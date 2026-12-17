@@ -1,294 +1,406 @@
 <template>
   <SettingsCard :title="sectionTitle" :section-id="sectionId">
+    <template #titleSuffix>
+      <AppLoading v-if="initialDetecting" class="agent-header-loading">
+        {{ t("settings.agentSetup.detectingShort") }}
+      </AppLoading>
+      <template v-else-if="setupItem">
+        <span class="status-badge" :data-tone="headerStatusTone">
+          {{ headerStatusLabel }}
+        </span>
+        <span
+          v-if="setupItem.status === 'installed' && !jobRunning && formattedVersion"
+          class="agent-header-version"
+        >
+          {{ formattedVersion }}
+        </span>
+      </template>
+      <span v-else-if="setupError" class="agent-header-error">
+        {{ translateMessage(setupError) }}
+      </span>
+    </template>
+
+    <template #actions>
+      <div class="agent-header-actions">
+        <button
+          type="button"
+          class="remote-text-link"
+          :disabled="controlsDisabled || setupLoading"
+          @click="recheckSetup"
+        >
+          {{
+            setupLoading
+              ? t("settings.agentSetup.detectingShort")
+              : t("settings.agentSetup.recheck")
+          }}
+        </button>
+      </div>
+    </template>
+
     <div class="agent-settings-fields" :aria-busy="preferences.saving">
-      <div class="agent-settings-basics">
-        <div class="setup-field">
-          <label :for="pathInputId">
-            {{ t("settings.agentPath") }} <span class="required-mark">*</span>
-          </label>
-          <div class="agent-path-row" :class="{ 'has-action': canPickFile }">
-            <AppInput
-              :id="pathInputId"
-              v-model="agentPath"
-              :maxlength="500"
-              :disabled="controlsDisabled"
-              :invalid="!!pathError"
-              :clear-label="t('settings.clearAgentPath')"
-              :aria-describedby="pathError ? pathErrorId : undefined"
-              autocomplete="off"
-              @change="commitPath"
-              @blur="commitPath"
-              @keydown.enter.prevent="commitPath"
-            />
-            <AppButton
-              v-if="canPickFile"
-              variant="secondary"
-              :disabled="controlsDisabled"
-              :aria-label="t('settings.browseAgentPathLabel')"
-              @mousedown.prevent
-              @click="filePicker.browse"
-            >
-              {{ t("settings.browseAgentPath") }}
-            </AppButton>
-          </div>
-          <p v-if="pathError" :id="pathErrorId" class="field-error">
-            {{ translateMessage(pathError) }}
-          </p>
+      <!-- Unified in-page navigation tabs -->
+      <div
+        v-if="setupItem"
+        class="agent-panel-tabs"
+        role="tablist"
+        :aria-label="t('settings.agentSetup.tabsLabel', { name: agentName })"
+      >
+        <button
+          type="button"
+          role="tab"
+          class="agent-panel-tab"
+          :aria-selected="activeTab === 'config'"
+          :data-state="activeTab === 'config' ? 'active' : 'inactive'"
+          @click="selectTab('config')"
+        >
+          {{ t("settings.agentSetup.tabConfig") }}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="agent-panel-tab"
+          :aria-selected="activeTab === 'install'"
+          :data-state="activeTab === 'install' ? 'active' : 'inactive'"
+          @click="selectTab('install')"
+        >
+          {{ t("settings.agentSetup.tabInstall") }}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="agent-panel-tab"
+          :aria-selected="activeTab === 'update'"
+          :data-state="activeTab === 'update' ? 'active' : 'inactive'"
+          @click="selectTab('update')"
+        >
+          {{ t("settings.agentSetup.tabUpdate") }}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="agent-panel-tab"
+          :aria-selected="activeTab === 'login'"
+          :data-state="activeTab === 'login' ? 'active' : 'inactive'"
+          @click="selectTab('login')"
+        >
+          {{ t("settings.agentSetup.tabLogin") }}
+        </button>
+      </div>
 
-          <div class="agent-setup-status-bar">
-            <AppLoading v-if="setupLoading && !setupItem" class="agent-setup-loading">
-              {{ t("settings.agentSetup.detecting") }}
-            </AppLoading>
-
-            <template v-else-if="setupItem">
-              <div class="agent-setup-status-summary">
-                <span class="status-badge" :data-tone="setupStatusTone">
-                  {{ setupStatusLabel }}
-                </span>
-                <span v-if="formattedVersion" class="agent-setup-version">
-                  {{ formattedVersion }}
-                </span>
-                <span
-                  v-if="showResolvedPath && setupItem.resolvedPath"
-                  class="agent-setup-resolved-path"
-                  :title="setupItem.resolvedPath"
-                >
-                  {{ setupItem.resolvedPath }}
-                </span>
-                <span v-else-if="setupStatusHint" class="agent-setup-status-hint">
-                  {{ setupStatusHint }}
-                </span>
-              </div>
-
-              <div class="agent-setup-status-actions">
-                <AppButton
-                  v-if="canUseDetectedDefaultPath"
-                  variant="plain"
-                  class="agent-models-action-btn agent-setup-action-btn"
-                  :disabled="controlsDisabled || setupLoading"
-                  :title="setupItem.detectedDefaultPath ?? undefined"
-                  @click="applyDetectedDefaultPath"
-                >
-                  {{ t("settings.agentSetup.useDetectedPath") }}
-                </AppButton>
-                <AppButton
-                  variant="plain"
-                  class="agent-models-action-btn agent-setup-action-btn"
-                  :disabled="controlsDisabled || setupLoading"
-                  @click="recheckSetup"
-                >
-                  {{
-                    setupLoading
-                      ? t("settings.agentSetup.detectingShort")
-                      : t("settings.agentSetup.recheck")
-                  }}
-                </AppButton>
-                <button
-                  type="button"
-                  class="agent-setup-guide-toggle"
-                  :aria-expanded="guideExpanded"
-                  @click="toggleGuideExpanded"
-                >
-                  <span>
-                    {{
-                      setupItem.status === "installed"
-                        ? t("settings.agentSetup.guideOrReinstall")
-                        : t("settings.agentSetup.installGuide")
-                    }}
-                  </span>
-                  <ChevronDown
-                    :size="13"
-                    :stroke-width="1.7"
-                    class="agent-models-toggle-icon"
-                    :class="{ expanded: guideExpanded }"
-                    aria-hidden="true"
-                  />
-                </button>
-              </div>
-            </template>
-
-            <div v-else-if="setupError" class="agent-setup-status-error">
-              <span class="agent-setup-status-hint">{{ translateMessage(setupError) }}</span>
-              <AppButton
-                variant="plain"
-                class="agent-models-action-btn agent-setup-action-btn"
-                :disabled="controlsDisabled || setupLoading"
-                @click="recheckSetup"
-              >
-                {{ t("settings.agentSetup.recheck") }}
-              </AppButton>
-            </div>
-          </div>
+      <!-- Compact running bar when viewing a different tab -->
+      <div
+        v-if="jobRunning && activeTab !== activeAction && setupItem?.installJob"
+        class="agent-running-bar"
+      >
+        <div class="agent-running-bar-info">
+          <AppSpinner />
+          <span>
+            {{
+              t(
+                activeAction === "update"
+                  ? "settings.agentSetup.updatingBannerText"
+                  : "settings.agentSetup.runningBannerText",
+                { name: agentName },
+              )
+            }}
+          </span>
+          <span v-if="setupItem.installJob.usingProxy" class="status-badge">
+            {{ t("settings.agentSetup.usingProxyTag") }}
+          </span>
         </div>
-
-        <AppSelect
-          :id="permissionInputId"
-          :model-value="currentConfig.permission"
-          :label="t('settings.agentPermission')"
-          :placeholder="t('settings.agentPermission')"
-          :options="permissionOptions"
-          :disabled="controlsDisabled"
-          @update:model-value="selectPermission"
-        />
-
-        <div class="setup-field">
-          <label :for="proxyInputId">HTTPS_PROXY</label>
-          <div class="agent-proxy-row" :class="{ 'has-action': props.runtime === 'codex' }">
-            <AppInput
-              :id="proxyInputId"
-              v-model="proxyInput"
-              :maxlength="500"
-              :disabled="controlsDisabled"
-              :invalid="proxyInvalid"
-              :clear-label="t('settings.clearAgentProxy')"
-              :aria-describedby="proxyInvalid ? proxyErrorId : undefined"
-              autocomplete="off"
-              spellcheck="false"
-              @change="commitProxy"
-              @blur="commitProxy"
-              @clear="commitProxy"
-              @keydown.enter.prevent="commitProxy"
-            />
-            <AppButton
-              v-if="props.runtime === 'codex'"
-              variant="secondary"
-              :disabled="restartDisabled"
-              @click="openProxyDialog"
-            >
-              {{ t("settings.applyCodexProxy") }}
-            </AppButton>
-          </div>
-          <p v-if="proxyInvalid" :id="proxyErrorId" class="field-error" role="alert">
-            {{ t("settings.agentProxyInvalid") }}
-          </p>
+        <div class="agent-running-bar-actions">
+          <button type="button" class="remote-text-link" @click="selectTab(activeAction)">
+            {{ t("settings.agentSetup.viewProgress") }}
+          </button>
+          <button
+            v-if="effectiveCanInstall"
+            type="button"
+            class="remote-text-link remote-text-link-danger"
+            :disabled="setupCancelling"
+            @click="handleCancelInstall"
+          >
+            {{ setupCancelling ? t("settings.agentSetup.cancellingInstall") : t("common.cancel") }}
+          </button>
         </div>
       </div>
 
-      <AgentInstallGuidePanel
-        v-if="setupItem && guideExpanded"
+      <!-- Tab: Install / Update / Sign in (rendered directly in-page) -->
+      <AgentLifecyclePanel
+        v-if="setupItem && activeTab !== 'config'"
+        :mode="activeTab"
         :agent-name="agentName"
-        :platform="agentSetup.platform"
         :item="setupItem"
         :logs="setupLogs"
         :can-install="effectiveCanInstall"
         :can-open-login-terminal="effectiveCanOpenLoginTerminal"
-        :starting-install="setupStarting"
+        :active-action="activeAction"
+        :session-job-id="sessionJobId"
+        :starting-install="confirmingInstall || setupStarting"
         :cancelling-install="setupCancelling"
         :opening-login-terminal="setupOpeningTerminal"
-        :action-error="panelActionError"
-        :disabled="controlsDisabled"
-        @request-install="openInstallDialog"
+        :controls-disabled="controlsDisabled"
+        :error="lifecycleError"
+        @start-install="handleStartInstall"
         @cancel-install="handleCancelInstall"
+        @dismiss-result="handleDismissResult"
         @open-login-terminal="handleOpenLoginTerminal"
-        @refresh-models="loadAllModels(true)"
+        @navigate-tab="selectTab"
       />
 
-      <div class="setup-field agent-models-field">
-        <div class="agent-models-header">
-          <div class="agent-models-title-row">
-            <span :id="modelsLabelId" class="agent-models-label">
-              {{ t("settings.agentModels") }}
-            </span>
-            <span class="agent-models-summary">{{ modelsSummary }}</span>
-            <AppButton
-              v-if="!modelsBlockedBySetup && !modelsPending && !modelsError && !loadFailed"
-              variant="plain"
-              class="agent-models-action-btn agent-models-refresh-btn"
-              :disabled="controlsDisabled"
-              @click="loadAllModels(true)"
-            >
-              {{ t("setup.refreshModels") }}
-            </AppButton>
+      <!-- Tab: Config -->
+      <template v-else>
+        <div v-if="setupItem?.status === 'invalid_path'" class="agent-state-surface">
+          <p class="agent-state-description">
+            {{ t("settings.agentSetup.invalidPathCardHint") }}
+          </p>
+
+          <div v-if="setupItem.detectedDefaultPath" class="agent-detected-recovery">
+            <div class="agent-detected-recovery-info">
+              <span class="agent-detected-recovery-title">
+                {{ t("settings.agentSetup.detectedDefaultPathTitle") }}
+              </span>
+              <code class="agent-detected-recovery-path" :title="setupItem.detectedDefaultPath">
+                {{ setupItem.detectedDefaultPath }}
+              </code>
+            </div>
+            <div class="agent-state-actions">
+              <AppButton
+                variant="primary"
+                :disabled="controlsDisabled || setupLoading"
+                @click="applyDetectedDefaultPath"
+              >
+                {{ t("settings.agentSetup.useDetectedDefaultPath") }}
+              </AppButton>
+              <AppButton
+                variant="secondary"
+                :disabled="controlsDisabled"
+                @click="selectTab('install')"
+              >
+                {{ t("settings.agentSetup.goToInstallAction") }}
+              </AppButton>
+            </div>
           </div>
-          <div v-if="showModelSearch" class="agent-models-search">
-            <AppInput
-              :id="modelsSearchId"
-              v-model="modelSearch"
-              :maxlength="120"
-              :placeholder="t('settings.agentModelsSearchPlaceholder')"
-              :aria-label="t('settings.agentModelsSearchPlaceholder')"
-              :clear-label="t('settings.agentModelsClearSearch')"
-              autocomplete="off"
-            />
+
+          <div v-else class="agent-state-actions">
+            <AppButton
+              variant="secondary"
+              :disabled="controlsDisabled"
+              @click="selectTab('install')"
+            >
+              {{ t("settings.agentSetup.goToInstallAction") }}
+            </AppButton>
           </div>
         </div>
 
-        <p v-if="modelsBlockedBySetup" class="agent-models-state">
-          {{ modelsSetupGuidance }}
+        <p
+          v-else-if="setupItem?.status === 'missing'"
+          class="agent-state-description agent-state-surface"
+        >
+          {{ t("settings.agentSetup.missingConfigHint", { name: agentName }) }}
         </p>
 
-        <AppLoading v-else-if="modelsPending" class="agent-models-state">
-          {{ t("models.loading") }}
-        </AppLoading>
+        <div class="agent-settings-basics">
+          <div class="setup-field">
+            <label :for="pathInputId">
+              {{ t("settings.agentPath") }} <span class="required-mark">*</span>
+            </label>
+            <div class="agent-path-row" :class="{ 'has-action': canPickFile }">
+              <AppInput
+                :id="pathInputId"
+                v-model="agentPath"
+                :maxlength="500"
+                :disabled="controlsDisabled"
+                :invalid="!!pathError"
+                :clear-label="t('settings.clearAgentPath')"
+                :aria-describedby="pathError ? pathErrorId : undefined"
+                autocomplete="off"
+                @change="commitPath"
+                @blur="commitPath"
+                @keydown.enter.prevent="commitPath"
+              />
+              <AppButton
+                v-if="canPickFile"
+                variant="secondary"
+                :disabled="controlsDisabled"
+                :aria-label="t('settings.browseAgentPathLabel')"
+                @mousedown.prevent
+                @click="filePicker.browse"
+              >
+                {{ t("settings.browseAgentPath") }}
+              </AppButton>
+            </div>
+            <p v-if="pathError" :id="pathErrorId" class="field-error">
+              {{ translateMessage(pathError) }}
+            </p>
+            <p
+              v-else-if="showResolvedPath && setupItem?.resolvedPath"
+              class="agent-resolved-path-caption"
+              :title="setupItem.resolvedPath"
+            >
+              {{ t("settings.agentSetup.resolvedPathLabel", { path: setupItem.resolvedPath }) }}
+            </p>
+          </div>
 
-        <div v-else-if="modelsError" class="agent-models-error" role="alert">
-          <p class="field-error">{{ translateMessage(modelsError) }}</p>
-          <AppButton variant="plain" class="agent-models-action-btn" @click="loadAllModels(true)">
-            {{ t("common.retry") }}
+          <AppSelect
+            v-if="!modelsBlockedBySetup"
+            :id="permissionInputId"
+            :model-value="currentConfig.permission"
+            :label="t('settings.agentPermission')"
+            :placeholder="t('settings.agentPermission')"
+            :options="permissionOptions"
+            :disabled="controlsDisabled"
+            @update:model-value="selectPermission"
+          />
+
+          <div class="setup-field">
+            <label :for="proxyInputId">HTTPS_PROXY</label>
+            <div class="agent-proxy-row" :class="{ 'has-action': props.runtime === 'codex' }">
+              <AppInput
+                :id="proxyInputId"
+                v-model="proxyInput"
+                :maxlength="500"
+                :disabled="controlsDisabled"
+                :invalid="proxyInvalid"
+                :clear-label="t('settings.clearAgentProxy')"
+                :aria-describedby="proxyInvalid ? proxyErrorId : undefined"
+                autocomplete="off"
+                spellcheck="false"
+                @change="commitProxy"
+                @blur="commitProxy"
+                @clear="commitProxy"
+                @keydown.enter.prevent="commitProxy"
+              />
+              <AppButton
+                v-if="props.runtime === 'codex'"
+                variant="secondary"
+                :disabled="restartDisabled"
+                @click="openProxyDialog"
+              >
+                {{ t("settings.applyCodexProxy") }}
+              </AppButton>
+            </div>
+            <p v-if="proxyInvalid" :id="proxyErrorId" class="field-error" role="alert">
+              {{ t("settings.agentProxyInvalid") }}
+            </p>
+          </div>
+        </div>
+
+        <div v-if="setupItem?.status === 'missing'" class="agent-state-actions">
+          <AppButton variant="secondary" :disabled="controlsDisabled" @click="selectTab('install')">
+            {{ t("settings.agentSetup.goToInstallAction") }}
           </AppButton>
         </div>
 
-        <p v-else-if="modelItems.length === 0" class="agent-models-state">
-          {{ t("settings.agentModelsEmpty") }}
-        </p>
-
-        <template v-else>
-          <p v-if="filteredModelItems.length === 0" class="agent-models-state">
-            {{ t("setup.noMatchingModels") }}
-          </p>
-
-          <div v-else class="agent-models-list" role="group" :aria-labelledby="modelsLabelId">
-            <button
-              v-for="item in modelDisplay.visibleItems"
-              :key="item.model"
-              type="button"
-              class="agent-model-option"
-              :aria-pressed="item.selected"
-              :disabled="controlsDisabled"
-              :title="
-                item.displayName === item.model ? item.model : `${item.displayName} (${item.model})`
-              "
-              @click="toggleModel(item.model, !item.selected)"
-            >
-              <span class="agent-model-option-body">
-                <span class="agent-model-option-heading">
-                  <span class="agent-model-option-name">{{ item.displayName }}</span>
-                  <span v-if="item.unavailable" class="agent-model-unavailable-tag">
-                    {{ t("settings.agentModelsUnavailableTag") }}
-                  </span>
-                </span>
-                <span v-if="item.displayName !== item.model" class="agent-model-option-id">
-                  {{ item.model }}
-                </span>
+        <div v-if="!modelsBlockedBySetup" class="setup-field agent-models-field">
+          <div class="agent-models-header">
+            <div class="agent-models-title-row">
+              <span :id="modelsLabelId" class="agent-models-label">
+                {{ t("settings.agentModels") }}
               </span>
-            </button>
+              <span class="agent-models-summary">{{ modelsSummary }}</span>
+              <AppButton
+                v-if="!modelsPending && !modelsError && !loadFailed"
+                variant="plain"
+                class="agent-models-action-btn agent-models-refresh-btn"
+                :disabled="controlsDisabled"
+                @click="loadAllModels(true)"
+              >
+                {{ t("setup.refreshModels") }}
+              </AppButton>
+            </div>
+            <div v-if="showModelSearch" class="agent-models-search">
+              <AppInput
+                :id="modelsSearchId"
+                v-model="modelSearch"
+                :maxlength="120"
+                :placeholder="t('settings.agentModelsSearchPlaceholder')"
+                :aria-label="t('settings.agentModelsSearchPlaceholder')"
+                :clear-label="t('settings.agentModelsClearSearch')"
+                autocomplete="off"
+              />
+            </div>
           </div>
 
-          <button
-            v-if="modelDisplay.canToggleUnselected"
-            type="button"
-            class="agent-models-toggle"
-            :aria-expanded="unselectedExpanded"
-            @click="toggleUnselectedExpanded"
-          >
-            <span>
-              {{
-                unselectedExpanded
-                  ? t("settings.agentModelsShowLess")
-                  : t("settings.agentModelsShowMore", { count: modelDisplay.hiddenUnselectedCount })
-              }}
-            </span>
-            <ChevronDown
-              :size="14"
-              :stroke-width="1.7"
-              class="agent-models-toggle-icon"
-              :class="{ expanded: unselectedExpanded }"
-              aria-hidden="true"
-            />
-          </button>
-        </template>
-      </div>
+          <AppLoading v-if="modelsPending" class="agent-models-state">
+            {{ t("models.loading") }}
+          </AppLoading>
 
+          <div v-else-if="modelsError" class="agent-models-error" role="alert">
+            <p class="field-error">{{ translateMessage(modelsError) }}</p>
+            <AppButton variant="plain" class="agent-models-action-btn" @click="loadAllModels(true)">
+              {{ t("common.retry") }}
+            </AppButton>
+          </div>
+
+          <p v-else-if="modelItems.length === 0" class="agent-models-state">
+            {{ t("settings.agentModelsEmpty") }}
+          </p>
+
+          <template v-else>
+            <p v-if="filteredModelItems.length === 0" class="agent-models-state">
+              {{ t("setup.noMatchingModels") }}
+            </p>
+
+            <div v-else class="agent-models-list" role="group" :aria-labelledby="modelsLabelId">
+              <button
+                v-for="item in modelDisplay.visibleItems"
+                :key="item.model"
+                type="button"
+                class="agent-model-option"
+                :aria-pressed="item.selected"
+                :disabled="controlsDisabled"
+                :title="
+                  item.displayName === item.model
+                    ? item.model
+                    : `${item.displayName} (${item.model})`
+                "
+                @click="toggleModel(item.model, !item.selected)"
+              >
+                <span class="agent-model-option-body">
+                  <span class="agent-model-option-heading">
+                    <span class="agent-model-option-name">{{ item.displayName }}</span>
+                    <span v-if="item.unavailable" class="agent-model-unavailable-tag">
+                      {{ t("settings.agentModelsUnavailableTag") }}
+                    </span>
+                  </span>
+                  <span v-if="item.displayName !== item.model" class="agent-model-option-id">
+                    {{ item.model }}
+                  </span>
+                </span>
+              </button>
+            </div>
+
+            <button
+              v-if="modelDisplay.canToggleUnselected"
+              type="button"
+              class="agent-models-toggle"
+              :aria-expanded="unselectedExpanded"
+              @click="toggleUnselectedExpanded"
+            >
+              <span>
+                {{
+                  unselectedExpanded
+                    ? t("settings.agentModelsShowLess")
+                    : t("settings.agentModelsShowMore", {
+                        count: modelDisplay.hiddenUnselectedCount,
+                      })
+                }}
+              </span>
+              <ChevronDown
+                :size="14"
+                :stroke-width="1.7"
+                class="agent-models-toggle-icon"
+                :class="{ expanded: unselectedExpanded }"
+                aria-hidden="true"
+              />
+            </button>
+          </template>
+        </div>
+      </template>
+
+      <p v-if="cardActionError" class="field-error" role="alert">
+        {{ translateMessage(cardActionError) }}
+      </p>
       <p v-if="saveError" class="field-error" role="alert">
         {{ translateMessage(saveError) }}
       </p>
@@ -322,21 +434,6 @@
       </footer>
     </div>
   </AppDialog>
-  <AgentInstallDialog
-    v-if="setupItem"
-    :open="installDialogOpen"
-    :agent-name="agentName"
-    :is-reinstall="setupItem.status === 'installed'"
-    :guide="setupItem.guide"
-    :platform="agentSetup.platform"
-    :saved-proxy="savedProxy"
-    :draft-proxy="draftProxyTrimmed"
-    :draft-proxy-invalid="draftProxyInvalid"
-    :submitting="confirmingInstall || setupStarting"
-    :error="installDialogError"
-    @close="installDialogOpen = false"
-    @confirm="confirmInstall"
-  />
 </template>
 
 <script setup lang="ts">
@@ -350,8 +447,10 @@
   import AppLoading from "@/components/AppLoading.vue";
   import AppSelect from "@/components/AppSelect.vue";
   import type { AppSelectOption } from "@/components/AppSelect.vue";
-  import AgentInstallDialog from "@/domains/settings/AgentInstallDialog.vue";
-  import AgentInstallGuidePanel from "@/domains/settings/AgentInstallGuidePanel.vue";
+  import AppSpinner from "@/components/AppSpinner.vue";
+  import AgentLifecyclePanel, {
+    type AgentPanelTab,
+  } from "@/domains/settings/AgentLifecyclePanel.vue";
   import {
     buildAgentModelItems,
     filterAgentModelItems,
@@ -374,15 +473,22 @@
   import { isRemoteMode } from "@/services/remoteContext";
   import type { AgentRuntime } from "@/services/roomApi";
   import { RUNTIME_REGISTRY } from "@/services/runtimeRegistry";
-  import { useAgentSetupStore } from "@/stores/agentSetup";
+  import { isValidAgentProxy, useAgentSetupStore } from "@/stores/agentSetup";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
 
   const props = withDefaults(
-    defineProps<{ runtime: AgentRuntime; sectionId: string; local?: boolean; active?: boolean }>(),
+    defineProps<{
+      runtime: AgentRuntime;
+      sectionId: string;
+      local?: boolean;
+      active?: boolean;
+      initialTab?: AgentPanelTab;
+    }>(),
     {
       local: false,
       active: true,
+      initialTab: undefined,
     },
   );
 
@@ -430,14 +536,20 @@
   const applyingProxy = ref(false);
   const applyProxyError = ref<MessageDescriptor | null>(null);
   const failedHere = ref(false);
-  const guideExpandedOverride = ref<boolean | null>(null);
-  const installDialogOpen = ref(false);
-  const installDialogError = ref<MessageDescriptor | null>(null);
+
+  const manualTabSelected = ref(Boolean(props.initialTab));
+  const activeTab = ref<AgentPanelTab>(props.initialTab ?? "config");
+  const activeAction = ref<"install" | "update">("install");
+  const sessionJobId = ref<string | null>(null);
+  const lifecycleError = ref<MessageDescriptor | null>(null);
+  const cardActionError = ref<MessageDescriptor | null>(null);
   const confirmingInstall = ref(false);
-  const panelActionError = ref<MessageDescriptor | null>(null);
 
   const setupItem = computed(() => agentSetup.items[props.runtime]);
   const setupLoading = computed(() => Boolean(agentSetup.loadingByRuntime[props.runtime]));
+  const initialDetecting = computed(
+    () => (setupLoading.value || agentSetup.loadingAll) && !setupItem.value,
+  );
   const setupStarting = computed(() => Boolean(agentSetup.startingByRuntime[props.runtime]));
   const setupCancelling = computed(() => Boolean(agentSetup.cancellingByRuntime[props.runtime]));
   const setupOpeningTerminal = computed(() =>
@@ -445,6 +557,7 @@
   );
   const setupError = computed(() => agentSetup.errorByRuntime[props.runtime] ?? null);
   const setupLogs = computed(() => agentSetup.getLogs(props.runtime));
+  const jobRunning = computed(() => setupItem.value?.installJob?.status === "running");
 
   const effectiveCanInstall = computed(() => agentSetup.canInstall && !isRemoteMode());
   const effectiveCanOpenLoginTerminal = computed(
@@ -464,21 +577,10 @@
     return true;
   });
 
-  const guideExpanded = computed(() => {
-    if (guideExpandedOverride.value !== null) {
-      return guideExpandedOverride.value;
+  const headerStatusTone = computed<"info" | "success" | "warning" | "danger">(() => {
+    if (jobRunning.value) {
+      return "info";
     }
-    const item = setupItem.value;
-    if (!item) {
-      return false;
-    }
-    if (item.installJob) {
-      return true;
-    }
-    return item.status !== "installed";
-  });
-
-  const setupStatusTone = computed<"success" | "warning" | "danger">(() => {
     switch (setupItem.value?.status) {
       case "installed":
         return "success";
@@ -489,14 +591,19 @@
     }
   });
 
-  const setupStatusLabel = computed(() => {
+  const headerStatusLabel = computed(() => {
+    if (jobRunning.value) {
+      return activeAction.value === "update"
+        ? t("settings.agentSetup.jobUpdating")
+        : t("settings.agentSetup.jobRunning");
+    }
     switch (setupItem.value?.status) {
       case "installed":
         return t("settings.agentSetup.statusInstalled");
       case "invalid_path":
         return t("settings.agentSetup.statusInvalidPath");
       default:
-        return t("settings.agentSetup.statusMissing");
+        return t("settings.agentSetup.statusMissingShort");
     }
   });
 
@@ -515,33 +622,6 @@
     }
     return item.resolvedPath !== item.configuredPath;
   });
-
-  const setupStatusHint = computed(() => {
-    const item = setupItem.value;
-    if (!item || item.status === "installed") {
-      return "";
-    }
-    if (item.status === "invalid_path") {
-      return item.detectedDefaultPath
-        ? t("settings.agentSetup.invalidPathWithDefault")
-        : t("settings.agentSetup.invalidPathHint");
-    }
-    return t("settings.agentSetup.missingHint");
-  });
-
-  const canUseDetectedDefaultPath = computed(
-    () =>
-      setupItem.value?.status === "invalid_path" && Boolean(setupItem.value.detectedDefaultPath),
-  );
-
-  const modelsSetupGuidance = computed(() =>
-    setupItem.value?.status === "invalid_path"
-      ? t("settings.agentSetup.modelsSkippedInvalidPath", { name: agentName.value })
-      : t("settings.agentSetup.modelsSkippedMissing", { name: agentName.value }),
-  );
-
-  const draftProxyTrimmed = computed(() => proxyInput.value.trim());
-  const draftProxyInvalid = computed(() => !isValidProxy(draftProxyTrimmed.value));
 
   const {
     allModels,
@@ -616,6 +696,27 @@
       }),
   );
 
+  function resolveDefaultTab(): AgentPanelTab {
+    const item = setupItem.value;
+    if (!item) {
+      return "config";
+    }
+    if (item.installJob?.status === "running") {
+      return item.status === "installed" ? "update" : "install";
+    }
+    if (item.status === "missing") {
+      return "install";
+    }
+    return "config";
+  }
+
+  function selectTab(tab: AgentPanelTab): void {
+    manualTabSelected.value = true;
+    activeTab.value = tab;
+    lifecycleError.value = null;
+    cardActionError.value = null;
+  }
+
   function toggleUnselectedExpanded(): void {
     manualExpansionSet = true;
     unselectedExpanded.value = !unselectedExpanded.value;
@@ -624,16 +725,13 @@
     }
   }
 
-  function toggleGuideExpanded(): void {
-    guideExpandedOverride.value = !guideExpanded.value;
-  }
-
   function requestOptions(): { local?: boolean } | undefined {
     return props.local ? { local: true } : undefined;
   }
 
   async function recheckSetup(): Promise<void> {
-    panelActionError.value = null;
+    cardActionError.value = null;
+    lifecycleError.value = null;
     await agentSetup.refreshRuntime(props.runtime, {
       refresh: true,
       ...requestOptions(),
@@ -646,6 +744,7 @@
       return;
     }
     pathError.value = null;
+    cardActionError.value = null;
     agentPath.value = detectedPath;
     const saved = await savePatch({ path: detectedPath });
     if (saved) {
@@ -656,63 +755,68 @@
     }
   }
 
-  function openInstallDialog(): void {
-    installDialogError.value = null;
-    panelActionError.value = null;
-    installDialogOpen.value = true;
-  }
-
-  async function confirmInstall(payload: { saveDraftProxy: boolean }): Promise<void> {
+  async function handleStartInstall(payload: { action: "install" | "update" }): Promise<void> {
     if (confirmingInstall.value || setupStarting.value) {
       return;
     }
-    if (draftProxyInvalid.value) {
-      proxyInvalid.value = true;
-      return;
-    }
+    const trimmedProxy = proxyInput.value.trim();
+    const hasUnsavedValidProxy =
+      trimmedProxy !== savedProxy.value && isValidAgentProxy(trimmedProxy);
+    activeAction.value = payload.action;
     confirmingInstall.value = true;
-    installDialogError.value = null;
-    panelActionError.value = null;
+    lifecycleError.value = null;
+    cardActionError.value = null;
     try {
-      if (payload.saveDraftProxy) {
-        const saved = await savePatch({ HTTPS_PROXY: draftProxyTrimmed.value });
+      if (hasUnsavedValidProxy) {
+        const saved = await savePatch({ HTTPS_PROXY: trimmedProxy });
         if (!saved) {
-          installDialogError.value = preferences.error ?? { key: "settings.saveFailed" };
+          lifecycleError.value = preferences.error ?? { key: "settings.saveFailed" };
           return;
         }
       }
-      await agentSetup.startInstall(props.runtime, requestOptions());
-      installDialogOpen.value = false;
-      guideExpandedOverride.value = true;
+      const started = await agentSetup.startInstall(props.runtime, requestOptions());
+      if (started) {
+        sessionJobId.value = started.jobId;
+      }
     } catch (caught) {
       if (caught instanceof ApiClientError && caught.code === "agent_install_in_progress") {
-        installDialogOpen.value = false;
-        guideExpandedOverride.value = true;
         toasts.info({ key: "errors.agent_install_in_progress" });
         return;
       }
-      installDialogError.value = describeApiError(caught, "settings.agentSetup.installStartFailed");
+      lifecycleError.value = describeApiError(caught, "settings.agentSetup.installStartFailed");
     } finally {
       confirmingInstall.value = false;
     }
   }
 
   async function handleCancelInstall(): Promise<void> {
-    panelActionError.value = null;
+    lifecycleError.value = null;
+    cardActionError.value = null;
     try {
       await agentSetup.cancelInstall(props.runtime, requestOptions());
     } catch (caught) {
-      panelActionError.value = describeApiError(caught, "settings.agentSetup.cancelFailed");
+      const descriptorError = describeApiError(caught, "settings.agentSetup.cancelFailed");
+      if (activeTab.value === "config") {
+        cardActionError.value = descriptorError;
+      } else {
+        lifecycleError.value = descriptorError;
+      }
     }
   }
 
+  function handleDismissResult(): void {
+    sessionJobId.value = null;
+    lifecycleError.value = null;
+  }
+
   async function handleOpenLoginTerminal(): Promise<void> {
-    panelActionError.value = null;
+    lifecycleError.value = null;
+    cardActionError.value = null;
     try {
       await agentSetup.openLoginTerminal(props.runtime, requestOptions());
       toasts.success({ key: "settings.agentSetup.loginTerminalOpened" });
     } catch (caught) {
-      panelActionError.value = describeApiError(
+      lifecycleError.value = describeApiError(
         caught,
         "settings.agentSetup.openLoginTerminalFailed",
       );
@@ -723,16 +827,53 @@
     [() => props.active, () => props.runtime],
     ([active, runtime], [, previousRuntime]) => {
       if (runtime !== previousRuntime) {
-        guideExpandedOverride.value = null;
-        panelActionError.value = null;
-        installDialogOpen.value = false;
-        installDialogError.value = null;
+        cardActionError.value = null;
+        lifecycleError.value = null;
+        manualTabSelected.value = Boolean(props.initialTab);
+        const currentJob = agentSetup.items[runtime]?.installJob;
+        if (currentJob?.status === "running") {
+          activeAction.value =
+            agentSetup.items[runtime]?.status === "installed" ? "update" : "install";
+          sessionJobId.value = currentJob.jobId;
+        } else {
+          activeAction.value =
+            agentSetup.items[runtime]?.status === "installed" ? "update" : "install";
+          sessionJobId.value = null;
+        }
+        activeTab.value = props.initialTab ?? resolveDefaultTab();
       }
       if (!active) {
         return;
       }
-      if (!agentSetup.items[runtime] && !agentSetup.loadingByRuntime[runtime]) {
+      if (
+        !agentSetup.items[runtime] &&
+        !agentSetup.loadingByRuntime[runtime] &&
+        !agentSetup.loadingAll
+      ) {
         void agentSetup.refreshRuntime(runtime, requestOptions());
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(
+    () =>
+      [
+        setupItem.value?.status,
+        setupItem.value?.installJob?.jobId,
+        setupItem.value?.installJob?.status,
+      ] as const,
+    ([status, jobId, jobStatus]) => {
+      if (jobStatus === "running" && jobId) {
+        sessionJobId.value = jobId;
+        if (!manualTabSelected.value) {
+          activeAction.value = status === "installed" ? "update" : "install";
+          activeTab.value = activeAction.value;
+        }
+        return;
+      }
+      if (!manualTabSelected.value && status) {
+        activeTab.value = resolveDefaultTab();
       }
     },
     { immediate: true },
@@ -841,27 +982,12 @@
     }
   }
 
-  function isValidProxy(value: string): boolean {
-    if (!value) {
-      return true;
-    }
-    if (value.length > 500 || !/^https?:\/\/[^\s@?#\\%/]+\/?$/i.test(value)) {
-      return false;
-    }
-    try {
-      const url = new URL(value);
-      return Boolean(url.hostname) && url.port !== "0";
-    } catch {
-      return false;
-    }
-  }
-
   async function commitProxy(): Promise<void> {
     if (controlsDisabled.value) {
       return;
     }
     const trimmed = proxyInput.value.trim();
-    proxyInvalid.value = !isValidProxy(trimmed);
+    proxyInvalid.value = !isValidAgentProxy(trimmed);
     if (proxyInvalid.value) {
       return;
     }
@@ -925,10 +1051,165 @@
 </script>
 
 <style scoped>
+  .agent-header-loading {
+    justify-content: flex-start;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+
+  .agent-header-version {
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 400;
+    white-space: nowrap;
+  }
+
+  .agent-header-error {
+    color: hsl(var(--destructive));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 400;
+  }
+
+  .agent-header-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+
   .agent-settings-fields {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
+    gap: 18px;
+  }
+
+  .agent-panel-tabs {
+    display: flex;
+    align-items: stretch;
+    gap: 20px;
+    border-bottom: 1px solid hsl(var(--border));
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .agent-panel-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .agent-panel-tab {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    padding: 4px 2px 8px;
+    margin-bottom: -1px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 400;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      color 120ms ease,
+      border-color 120ms ease;
+  }
+
+  .agent-panel-tab:hover,
+  .agent-panel-tab[data-state="active"] {
+    color: hsl(var(--foreground));
+  }
+
+  .agent-panel-tab[data-state="active"] {
+    border-bottom-color: hsl(var(--primary));
+  }
+
+  .agent-panel-tab:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+  }
+
+  .agent-running-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+    padding: 8px 12px;
+    border: 1px solid hsl(var(--primary) / 0.25);
+    border-radius: var(--radius-sm);
+    background: hsl(var(--primary) / 0.06);
+  }
+
+  .agent-running-bar-info {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 400;
+  }
+
+  .agent-running-bar-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .agent-state-surface {
+    display: grid;
+    gap: 16px;
+    max-width: 640px;
+  }
+
+  .agent-state-description {
+    margin: 0;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 400;
+  }
+
+  .agent-state-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 12px;
+  }
+
+  .agent-detected-recovery {
+    display: grid;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-sm);
+    background: hsl(var(--muted) / 0.35);
+  }
+
+  .agent-detected-recovery-info {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .agent-detected-recovery-title {
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 400;
+  }
+
+  .agent-detected-recovery-path {
+    color: hsl(var(--muted-foreground));
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    overflow-wrap: anywhere;
   }
 
   .agent-settings-basics {
@@ -951,94 +1232,17 @@
     column-gap: 8px;
   }
 
-  .agent-setup-status-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 6px 12px;
-    min-height: 24px;
-    margin-top: 2px;
-  }
-
-  .agent-setup-loading {
-    justify-content: flex-start;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
-
-  .agent-setup-status-summary,
-  .agent-setup-status-actions,
-  .agent-setup-status-error {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px 8px;
+  .agent-resolved-path-caption {
+    margin: 0;
     min-width: 0;
-  }
-
-  .agent-setup-status-summary {
-    flex: 1 1 180px;
-  }
-
-  .agent-setup-version {
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
-    white-space: nowrap;
-  }
-
-  .agent-setup-resolved-path {
-    min-width: 0;
-    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: hsl(var(--muted-foreground));
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
     font-weight: 400;
-  }
-
-  .agent-setup-status-hint {
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
-  }
-
-  .agent-setup-action-btn {
-    margin-inline: 0;
-  }
-
-  .agent-setup-guide-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 2px 6px;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
-    cursor: pointer;
-    transition:
-      background-color 120ms ease,
-      color 120ms ease;
-  }
-
-  .agent-setup-guide-toggle:hover {
-    background: hsl(var(--accent));
-    color: hsl(var(--foreground));
-  }
-
-  .agent-setup-guide-toggle:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 2px;
   }
 
   .agent-models-field {
@@ -1088,9 +1292,11 @@
     color: hsl(var(--primary));
     text-decoration: none;
   }
+
   .agent-models-action-btn:hover:not(:disabled) {
     background: hsl(var(--primary) / 0.1);
   }
+
   .agent-models-refresh-btn {
     margin-inline: 0;
   }
@@ -1236,6 +1442,9 @@
   }
 
   @media (hover: none), (pointer: coarse) {
+    .agent-panel-tab {
+      min-height: 44px;
+    }
     .agent-model-option {
       min-height: 44px;
       padding: 8px 10px;

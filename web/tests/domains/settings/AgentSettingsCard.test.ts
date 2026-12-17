@@ -9,6 +9,7 @@ import { enableRemoteMode, resetRemoteContextForTest } from "@/services/remoteCo
 import { fetchSessionModels } from "@/services/roomApi";
 import type * as roomApi from "@/services/roomApi";
 import { useAgentSetupStore } from "@/stores/agentSetup";
+import { usePreferencesStore } from "@/stores/preferences";
 
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -45,7 +46,9 @@ vi.mock("@/services/roomApi", async (importOriginal) => ({
   fetchSessionModels: vi.fn(),
 }));
 
-import AgentInstallDialog from "@/domains/settings/AgentInstallDialog.vue";
+import AgentLifecyclePanel, {
+  type AgentPanelTab,
+} from "@/domains/settings/AgentLifecyclePanel.vue";
 import AgentSettingsCard from "@/domains/settings/AgentSettingsCard.vue";
 
 function makeItem(
@@ -95,6 +98,8 @@ async function renderCard(
     canInstall?: boolean;
     canOpenLoginTerminal?: boolean;
     remote?: boolean;
+    savedProxy?: string;
+    initialTab?: AgentPanelTab;
   } = {},
 ): Promise<string> {
   if (options.remote) {
@@ -103,6 +108,10 @@ async function renderCard(
   const pinia = createPinia();
   setActivePinia(pinia);
   const setupStore = useAgentSetupStore(pinia);
+  const preferencesStore = usePreferencesStore(pinia);
+  if (options.savedProxy) {
+    preferencesStore.agents[runtime].HTTPS_PROXY = options.savedProxy;
+  }
   setupStore.platform = options.platform ?? "windows";
   setupStore.canInstall = options.canInstall ?? true;
   setupStore.canOpenLoginTerminal = options.canOpenLoginTerminal ?? true;
@@ -118,6 +127,7 @@ async function renderCard(
         sectionId: `settings-${runtime}`,
         local: true,
         active: true,
+        initialTab: options.initialTab,
       }),
   });
   app.use(pinia);
@@ -125,7 +135,42 @@ async function renderCard(
   return renderToString(app);
 }
 
-describe("AgentSettingsCard & AgentInstallDialog", () => {
+async function renderLifecyclePanel(
+  item: AgentSetupItem,
+  options: {
+    mode?: "install" | "update" | "login";
+    agentName?: string;
+    canInstall?: boolean;
+    canOpenLoginTerminal?: boolean;
+    activeAction?: "install" | "update";
+    sessionJobId?: string | null;
+    logs?: string[];
+  } = {},
+): Promise<string> {
+  const app = createSSRApp({
+    render: () =>
+      h(AgentLifecyclePanel, {
+        mode: options.mode ?? "install",
+        agentName: options.agentName ?? "Codex",
+        item,
+        logs: options.logs ?? item.installJob?.logs ?? [],
+        canInstall: options.canInstall ?? true,
+        canOpenLoginTerminal: options.canOpenLoginTerminal ?? true,
+        activeAction: options.activeAction ?? "install",
+        sessionJobId: options.sessionJobId ?? item.installJob?.jobId ?? null,
+        startingInstall: false,
+        cancellingInstall: false,
+        openingLoginTerminal: false,
+        controlsDisabled: false,
+        error: null,
+      }),
+  });
+  app.use(createPinia());
+  app.use(createAppI18n("zh-CN"));
+  return renderToString(app);
+}
+
+describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () => {
   beforeEach(() => {
     resetRemoteContextForTest();
     setActivePinia(createPinia());
@@ -136,20 +181,35 @@ describe("AgentSettingsCard & AgentInstallDialog", () => {
     vi.resetAllMocks();
   });
 
-  it("expands install guide and skips loading models when CLI is missing", async () => {
-    const html = await renderCard("codex", makeItem("codex", { status: "missing" }));
+  it("defaults missing agent directly to in-page Install tab without modal or duplicate proxy field and skips model loading", async () => {
+    const html = await renderCard("codex", makeItem("codex", { status: "missing" }), {
+      savedProxy: "http://127.0.0.1:7897",
+    });
 
-    expect(html).toContain("未检测到");
-    expect(html).toContain("推荐安装方式（Windows）");
-    expect(html).toContain("无需 Node.js / npm");
+    expect(html).toContain("未安装");
+    expect(html).toContain("重新检测");
+    expect(html).toContain('role="tablist"');
+    expect(html).toContain(">配置<");
+    expect(html).toContain(">安装<");
+    expect(html).toContain(">更新<");
+    expect(html).toContain(">登录<");
+    expect(html).toContain("官方一键安装");
+    expect(html).toContain("手动安装");
+    expect(html).toContain("chatgpt.com");
+    expect(html).toContain("%LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin");
+    expect(html).toContain("安装命令");
     expect(html).toContain("https://chatgpt.com/codex/install.ps1");
-    expect(html).toContain("一键安装");
-    expect(html).toContain("codex login");
-    expect(html).toContain("尚未检测到 Codex CLI");
+    expect(html).toContain("允许并安装");
+    expect(html).toContain("已安装？手动指定路径");
+    expect(html).not.toContain("HTTPS_PROXY");
+    expect(html).not.toContain('role="dialog"');
+    expect(html).not.toContain("Windows · powershell");
+    expect(html).not.toContain("Node.js");
+    expect(html).not.toContain("codex login");
     expect(fetchSessionModels).not.toHaveBeenCalled();
   });
 
-  it("collapses install guide by default when CLI is installed with version and resolved path", async () => {
+  it("defaults installed agent to in-page Config tab with visible path, permission, proxy, and models", async () => {
     vi.mocked(fetchSessionModels).mockResolvedValue([]);
     const html = await renderCard(
       "codex",
@@ -158,18 +218,29 @@ describe("AgentSettingsCard & AgentInstallDialog", () => {
         resolvedPath: "C:\\Users\\demo\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe",
         version: "0.118.0",
       }),
+      { savedProxy: "http://127.0.0.1:7897" },
     );
 
     expect(html).toContain("已安装");
     expect(html).toContain("v0.118.0");
+    expect(html).toContain("重新检测");
+    expect(html).toContain(">配置<");
+    expect(html).toContain(">安装<");
+    expect(html).toContain(">更新<");
+    expect(html).toContain(">登录<");
+    expect(html).toContain("CLI 路径");
     expect(html).toContain(
-      "C:\\Users\\demo\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe",
+      "实际路径：C:\\Users\\demo\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe",
     );
-    expect(html).toContain("安装指南 / 重装");
-    expect(html).not.toContain("推荐安装方式（Windows）");
+    expect(html).toContain("权限策略");
+    expect(html).toContain("HTTPS_PROXY");
+    expect(html).toContain("http://127.0.0.1:7897");
+    expect(html).toContain("可用模型");
+    expect(html).not.toContain("路径与代理");
+    expect(html).not.toContain('role="dialog"');
   });
 
-  it("offers one-click detected default path recovery and skips models when path is invalid", async () => {
+  it("defaults invalid_path agent to in-page Config tab with default-path recovery and skips model loading", async () => {
     const html = await renderCard(
       "codex",
       makeItem("codex", {
@@ -180,12 +251,15 @@ describe("AgentSettingsCard & AgentInstallDialog", () => {
     );
 
     expect(html).toContain("路径无效");
-    expect(html).toContain("使用检测路径");
-    expect(html).toContain("当前 Codex CLI 路径无效");
+    expect(html).toContain("改用检测到的默认路径");
+    expect(html).toContain("C:\\Users\\demo\\.codex\\bin\\codex.exe");
+    expect(html).toContain("CLI 路径");
+    expect(html).not.toContain("权限策略");
+    expect(html).not.toContain("可用模型");
     expect(fetchSessionModels).not.toHaveBeenCalled();
   });
 
-  it("degrades to read-only guide in remote mode or when canInstall is false", async () => {
+  it("renders manual install directly in-page on remote hosts with prerequisites and without one-click install", async () => {
     const html = await renderCard(
       "claude",
       makeItem("claude", {
@@ -204,15 +278,19 @@ describe("AgentSettingsCard & AgentInstallDialog", () => {
 
     expect(html).toContain("Windows 运行 Claude Code 需要 Git Bash");
     expect(html).toContain("一键安装仅支持在本机桌面端操作");
-    expect(html).not.toContain(">一键安装<");
-    expect(html).not.toContain("打开终端登录");
+    expect(html).toContain("安装命令");
+    expect(html).toContain("官方文档");
+    expect(html).toContain("其他安装方式");
+    expect(html).not.toContain("官方一键安装");
+    expect(html).not.toContain("允许并安装");
+    expect(html).not.toContain("codex login");
   });
 
-  it("keeps guide expanded and shows progress, proxy tag, cancel button, and logs during running install", async () => {
+  it("renders live running logs directly in-page on the active install tab", async () => {
     const html = await renderCard(
       "codex",
       makeItem("codex", {
-        status: "installed",
+        status: "missing",
         installJob: {
           jobId: "job_live",
           runtime: "codex",
@@ -235,62 +313,140 @@ describe("AgentSettingsCard & AgentInstallDialog", () => {
     expect(html).toContain("已通过代理");
     expect(html).toContain("Downloading installer...");
     expect(html).toContain("Installing binary...");
+    expect(html).toContain("取消安装");
+    expect(html).not.toContain('role="dialog"');
+  });
+
+  it("shows compact running bar when user switches to Config tab while installation is running", async () => {
+    const html = await renderCard(
+      "codex",
+      makeItem("codex", {
+        status: "missing",
+        installJob: {
+          jobId: "job_live",
+          runtime: "codex",
+          status: "running",
+          usingProxy: true,
+          startedAt: "2026-12-17T01:00:00Z",
+          finishedAt: null,
+          exitCode: null,
+          errorCode: null,
+          errorMessage: null,
+          logCursor: 1,
+          logs: ["Downloading installer..."],
+          logsTruncated: false,
+          pluginSyncTriggered: false,
+        },
+      }),
+      { initialTab: "config" },
+    );
+
+    expect(html).toContain("正在安装 Codex…");
+    expect(html).toContain("已通过代理");
+    expect(html).toContain("查看进度");
     expect(html).toContain("取消");
   });
 
-  it("renders AgentInstallDialog with command, domain, target dir, unsaved proxy notice, and cancel default focus target", async () => {
-    const item = makeItem("codex");
-    const app = createSSRApp({
-      render: () =>
-        h(AgentInstallDialog, {
-          open: true,
-          agentName: "Codex",
-          isReinstall: false,
-          guide: item.guide,
-          platform: "windows",
-          savedProxy: "",
-          draftProxy: "http://127.0.0.1:7897",
-          draftProxyInvalid: false,
-          submitting: false,
-          error: null,
-        }),
-    });
-    app.use(createPinia());
-    app.use(createAppI18n("zh-CN"));
+  it("renders in-page Update tab with current version, update command, and update action without duplicate proxy input", async () => {
+    const html = await renderCard(
+      "claude",
+      makeItem("claude", {
+        status: "installed",
+        version: "2.1.10",
+      }),
+      { initialTab: "update", savedProxy: "http://127.0.0.1:7897" },
+    );
 
-    const html = await renderToString(app);
-    expect(html).toContain("安装 Codex");
-    expect(html).toContain("chatgpt.com");
-    expect(html).toContain("%LOCALAPPDATA%\\Programs\\OpenAI\\Codex\\bin");
-    expect(html).toContain("https://chatgpt.com/codex/install.ps1");
-    expect(html).toContain("检测到未保存的 HTTPS_PROXY（http://127.0.0.1:7897）");
-    expect(html).toContain("保存代理并安装");
-    expect(html).toContain("data-agent-install-cancel");
+    expect(html).toContain("当前版本 v2.1.10");
+    expect(html).toContain("更新命令");
+    expect(html).toContain("允许并更新");
+    expect(html).not.toContain("HTTPS_PROXY");
+    expect(html).not.toContain("Windows · powershell");
+    expect(html).not.toContain("codex login");
   });
 
-  it("disables install confirmation in AgentInstallDialog when draft proxy is invalid", async () => {
-    const item = makeItem("codex");
-    const app = createSSRApp({
-      render: () =>
-        h(AgentInstallDialog, {
-          open: true,
-          agentName: "Codex",
-          isReinstall: true,
-          guide: item.guide,
-          platform: "windows",
-          savedProxy: "",
-          draftProxy: "not-a-proxy",
-          draftProxyInvalid: true,
-          submitting: false,
-          error: null,
-        }),
-    });
-    app.use(createPinia());
-    app.use(createAppI18n("zh-CN"));
+  it("renders in-page Login tab with login/verify commands and terminal action without redundant refresh models", async () => {
+    const html = await renderCard(
+      "codex",
+      makeItem("codex", {
+        status: "installed",
+        version: "0.118.0",
+      }),
+      { initialTab: "login", canOpenLoginTerminal: true },
+    );
 
-    const html = await renderToString(app);
-    expect(html).toContain("重新安装 / 更新 Codex");
-    expect(html).toContain("当前输入的 HTTPS_PROXY 格式无效");
-    expect(html).toMatch(/disabled[^>]*>[\s\S]*?允许并安装/);
+    expect(html).toContain("登录命令");
+    expect(html).toContain("codex login");
+    expect(html).toContain("校验命令");
+    expect(html).toContain("codex login status");
+    expect(html).toContain("打开终端登录");
+    expect(html).not.toContain("刷新模型");
+    expect(html).not.toContain("允许并安装");
+    expect(html).not.toContain("允许并更新");
+  });
+
+  it("renders in-place succeeded result with collapsed logs and navigation to login/config", async () => {
+    const html = await renderLifecyclePanel(
+      makeItem("codex", {
+        status: "installed",
+        version: "0.118.0",
+        resolvedPath: "C:\\Users\\demo\\.codex\\bin\\codex.exe",
+        installJob: {
+          jobId: "job_done",
+          runtime: "codex",
+          status: "succeeded",
+          usingProxy: false,
+          startedAt: "2026-12-17T01:00:00Z",
+          finishedAt: "2026-12-17T01:00:12Z",
+          exitCode: 0,
+          errorCode: null,
+          errorMessage: null,
+          logCursor: 1,
+          logs: ["Installed successfully"],
+          logsTruncated: false,
+          pluginSyncTriggered: true,
+        },
+      }),
+      { mode: "install", activeAction: "install", sessionJobId: "job_done" },
+    );
+
+    expect(html).toContain("安装完成");
+    expect(html).toContain("v0.118.0");
+    expect(html).toContain("后台已触发 Conflua 插件同步");
+    expect(html).toContain("前往登录");
+    expect(html).toContain("前往配置");
+    expect(html).toContain("展开日志");
+    expect(html).not.toContain("Installed successfully");
+    expect(html).not.toContain("codex login");
+  });
+
+  it("renders in-place failed result with localized error, expanded logs, and retry action", async () => {
+    const html = await renderLifecyclePanel(
+      makeItem("codex", {
+        status: "missing",
+        installJob: {
+          jobId: "job_fail",
+          runtime: "codex",
+          status: "failed",
+          usingProxy: false,
+          startedAt: "2026-12-17T01:00:00Z",
+          finishedAt: "2026-12-17T01:00:05Z",
+          exitCode: 1,
+          errorCode: "install_download_failed",
+          errorMessage: "curl failed",
+          logCursor: 1,
+          logs: ["curl: (7) Failed to connect"],
+          logsTruncated: false,
+          pluginSyncTriggered: false,
+        },
+      }),
+      { mode: "install", activeAction: "install", sessionJobId: "job_fail" },
+    );
+
+    expect(html).toContain("安装失败");
+    expect(html).toContain("（退出码 1）");
+    expect(html).toContain("curl: (7) Failed to connect");
+    expect(html).toContain("收起日志");
+    expect(html).toContain("重试");
   });
 });

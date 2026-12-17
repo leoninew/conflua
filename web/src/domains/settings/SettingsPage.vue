@@ -67,11 +67,10 @@
 
         <div v-show="activeGroup === 'agents'" id="settings-agents" tabindex="-1">
           <AgentSettingsCard
-            v-for="runtime in AGENT_RUNTIMES"
-            :key="runtime.id"
-            :runtime="runtime.id"
-            :section-id="`settings-${runtime.id}`"
-            :active="isAgentCardActive(runtime.id)"
+            :key="activeAgentRuntime"
+            :runtime="activeAgentRuntime"
+            :section-id="`settings-${activeAgentRuntime}`"
+            :active="activeGroup === 'agents'"
             local
           />
         </div>
@@ -113,15 +112,16 @@
     findScrollContainer,
     resolveScrollActiveSection,
   } from "@/domains/settings/settingsScrollSpy";
-  import { createViewportActivationObserver } from "@/domains/settings/settingsViewport";
   import UserNameSettingsCard from "@/domains/settings/UserNameSettingsCard.vue";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import type { AgentRuntime } from "@/services/roomApi";
-  import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
+  import { AGENT_RUNTIMES, isAgentRuntime } from "@/services/runtimeRegistry";
+  import { useAgentSetupStore } from "@/stores/agentSetup";
 
   const { t } = useI18n();
   const route = useRoute();
   const remoteAccess = useRemoteAccessBridge();
+  const agentSetup = useAgentSetupStore();
   const peerSwitcher = useOptionalDesktopPeerSwitcher();
   const showRemoteHostsCard = computed(() => Boolean(peerSwitcher?.available.value));
   const hasConnectionGroup = computed(
@@ -130,12 +130,46 @@
   const pageRoot = useTemplateRef<HTMLElement>("pageRoot");
 
   const activeGroup = ref<SettingsGroupId>("general");
-  const activatedAgents = ref<Partial<Record<AgentRuntime, boolean>>>({});
+  const agentsSetupLoadedOnce = ref(false);
   const activeSections = ref<Record<SettingsGroupId, string>>({
     general: "appearance",
     connection: "remote-lan",
     agents: AGENT_RUNTIMES[0].id,
   });
+
+  const activeAgentRuntime = computed<AgentRuntime>(() => {
+    const candidate = activeSections.value.agents;
+    return isAgentRuntime(candidate) ? candidate : AGENT_RUNTIMES[0].id;
+  });
+
+  function agentNavHint(runtime: AgentRuntime): string | undefined {
+    const item = agentSetup.items[runtime];
+    if (!item) {
+      return undefined;
+    }
+    if (item.installJob?.status === "running") {
+      return "settings.agentSetup.navHintInstalling";
+    }
+    if (item.status === "missing") {
+      return "settings.agentSetup.navHintMissing";
+    }
+    if (item.status === "invalid_path") {
+      return "settings.agentSetup.navHintInvalidPath";
+    }
+    return undefined;
+  }
+
+  function ensureAgentsSetupLoaded(): void {
+    if (agentsSetupLoadedOnce.value || agentSetup.loadingAll) {
+      return;
+    }
+    if (AGENT_RUNTIMES.every(({ id }) => Boolean(agentSetup.items[id]))) {
+      agentsSetupLoadedOnce.value = true;
+      return;
+    }
+    agentsSetupLoadedOnce.value = true;
+    void agentSetup.loadAll({ local: true });
+  }
 
   const pendingCount = computed(() => remoteAccess.snapshot.value?.pendingPairings.length ?? 0);
 
@@ -182,11 +216,15 @@
     {
       id: "agents",
       label: "settings.agents",
-      items: AGENT_RUNTIMES.map(({ id, icon, settingsSectionKey }) => ({
-        id,
-        icon,
-        label: settingsSectionKey,
-      })),
+      items: AGENT_RUNTIMES.map(({ id, icon, settingsSectionKey }) => {
+        const hint = agentNavHint(id);
+        return {
+          id,
+          icon,
+          label: settingsSectionKey,
+          ...(hint ? { hint } : {}),
+        };
+      }),
     },
   ]);
 
@@ -217,74 +255,18 @@
   const BACK_TO_TOP_THRESHOLD = 160;
   let scrollTarget: HTMLElement | Window | null = null;
   let scrollFrame = 0;
-  let agentViewportFrame = 0;
-  let stopAgentViewportObserver: (() => void) | null = null;
   let suppressScrollUntil = 0;
   const showBackToTop = ref(false);
 
-  function isAgentCardActive(runtime: AgentRuntime): boolean {
-    return activeGroup.value === "agents" && Boolean(activatedAgents.value[runtime]);
-  }
-
-  function stopAgentViewportObservation(): void {
-    if (agentViewportFrame) {
-      cancelAnimationFrame(agentViewportFrame);
-      agentViewportFrame = 0;
-    }
-    stopAgentViewportObserver?.();
-    stopAgentViewportObserver = null;
-  }
-
-  function observeVisibleAgentCards(): void {
-    stopAgentViewportObservation();
-    if (
-      activeGroup.value !== "agents" ||
-      typeof window === "undefined" ||
-      typeof document === "undefined"
-    ) {
-      return;
-    }
-    const targets = AGENT_RUNTIMES.flatMap(({ id }) => {
-      if (activatedAgents.value[id]) {
-        return [];
+  watch(
+    activeGroup,
+    (group) => {
+      if (group === "agents") {
+        ensureAgentsSetupLoaded();
       }
-      const section = document.getElementById(`settings-${id}`);
-      if (!section) {
-        return [];
-      }
-      const element = section.querySelector(".agent-models-field") ?? section;
-      return [{ id, element }];
-    });
-    if (!targets.length) {
-      return;
-    }
-    stopAgentViewportObserver = createViewportActivationObserver({
-      root: getScrollContainer(),
-      targets,
-      onVisible: (id) => {
-        activatedAgents.value = { ...activatedAgents.value, [id]: true };
-      },
-    });
-  }
-
-  function scheduleAgentViewportObservation(): void {
-    stopAgentViewportObservation();
-    if (activeGroup.value !== "agents" || typeof window === "undefined") {
-      return;
-    }
-    agentViewportFrame = requestAnimationFrame(() => {
-      agentViewportFrame = 0;
-      observeVisibleAgentCards();
-    });
-  }
-
-  watch(activeGroup, (group) => {
-    if (group === "agents") {
-      scheduleAgentViewportObservation();
-    } else {
-      stopAgentViewportObservation();
-    }
-  });
+    },
+    { immediate: true },
+  );
 
   function getScrollContainer(): HTMLElement | null {
     return typeof HTMLElement !== "undefined" && scrollTarget instanceof HTMLElement
@@ -315,6 +297,9 @@
 
   function focusSection(elementId: string, options: { focus?: boolean } = {}): void {
     suppressScrollUntil = Date.now() + 200;
+    if (typeof document === "undefined") {
+      return;
+    }
     const section = document.getElementById(elementId);
     if (!section) {
       return;
@@ -338,9 +323,6 @@
       window.scrollTo({ top: 0 });
     }
     syncActiveFromScroll();
-    if (group === "agents") {
-      scheduleAgentViewportObservation();
-    }
   }
 
   async function selectSection(
@@ -351,10 +333,20 @@
     activeGroup.value = group;
     activeSections.value[group] = id;
     await nextTick();
-    focusSection(`settings-${id}`, { focus: keyboard });
     if (group === "agents") {
-      scheduleAgentViewportObservation();
+      const container = getScrollContainer();
+      if (container) {
+        container.scrollTop = 0;
+      } else if (typeof window !== "undefined") {
+        window.scrollTo({ top: 0 });
+      }
+      if (keyboard) {
+        focusSection(`settings-${id}`, { focus: true });
+      }
+      updateBackToTopVisibility(container);
+      return;
     }
+    focusSection(`settings-${id}`, { focus: keyboard });
   }
 
   function syncActiveFromScroll(): void {
@@ -363,7 +355,7 @@
     }
     const container = getScrollContainer();
     updateBackToTopVisibility(container);
-    if (Date.now() < suppressScrollUntil) {
+    if (activeGroup.value === "agents" || Date.now() < suppressScrollUntil) {
       return;
     }
     const items = activeGroupItems.value;
@@ -412,13 +404,10 @@
     updateBackToTopVisibility();
     if (route.hash) {
       void syncHash(route.hash);
-    } else if (activeGroup.value === "agents") {
-      scheduleAgentViewportObservation();
     }
   });
 
   onBeforeUnmount(() => {
-    stopAgentViewportObservation();
     scrollTarget?.removeEventListener("scroll", onScroll);
     if (scrollFrame) {
       cancelAnimationFrame(scrollFrame);
@@ -435,9 +424,6 @@
     await nextTick();
     if (route.hash === hash && activeGroup.value === resolved.group) {
       focusSection(resolved.elementId);
-      if (resolved.group === "agents") {
-        scheduleAgentViewportObservation();
-      }
     }
   }
 

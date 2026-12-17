@@ -27,6 +27,21 @@ export const AGENT_INSTALL_POLL_INTERVAL_MS = 600;
 const MAX_RETAINED_LOG_LINES = 800;
 const MAX_CONSECUTIVE_POLL_ERRORS = 3;
 
+export function isValidAgentProxy(value: string): boolean {
+  if (!value) {
+    return true;
+  }
+  if (value.length > 500 || !/^https?:\/\/[^\s@?#\\%/]+\/?$/i.test(value)) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return Boolean(url.hostname) && url.port !== "0";
+  } catch {
+    return false;
+  }
+}
+
 type InstallSucceededListener = (runtime: AgentRuntime) => void;
 
 function createEmptyRevisionMap(): Record<AgentRuntime, number> {

@@ -1,0 +1,164 @@
+import { createPinia, setActivePinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSSRApp, h, type SetupContext } from "vue";
+import { createMemoryHistory, createRouter } from "vue-router";
+import { renderToString } from "vue/server-renderer";
+
+import { createAppI18n } from "@/i18n";
+import type { AgentSetupItem } from "@/services/agentSetupApi";
+import { resetRemoteContextForTest } from "@/services/remoteContext";
+import { fetchSessionModels } from "@/services/roomApi";
+import type * as roomApi from "@/services/roomApi";
+import { useAgentSetupStore } from "@/stores/agentSetup";
+
+vi.mock("reka-ui", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const passthrough = (_props: Record<string, unknown>, { slots }: SetupContext) =>
+    slots.default?.();
+
+  return {
+    ...actual,
+    DialogRoot: (props: { open?: boolean }, { slots }: SetupContext) =>
+      props.open ? h("div", { "data-dialog-open": "true" }, slots.default?.()) : null,
+    DialogPortal: passthrough,
+    DialogOverlay: () => h("div", { class: "dialog-overlay" }),
+    DialogContent: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
+      h("div", { role: "dialog", class: attrs.class }, slots.default?.()),
+    DialogTitle: (_props: Record<string, unknown>, { slots }: SetupContext) =>
+      h("h2", slots.default?.()),
+    DialogClose: passthrough,
+    DialogTrigger: passthrough,
+    SelectRoot: passthrough,
+    SelectTrigger: (_props: Record<string, unknown>, { slots }: SetupContext) =>
+      h("button", { type: "button" }, slots.default?.()),
+    SelectValue: (props: { placeholder?: string }) => h("span", props.placeholder ?? ""),
+    SelectIcon: passthrough,
+    SelectPortal: passthrough,
+    SelectContent: passthrough,
+    SelectViewport: passthrough,
+    SelectItem: passthrough,
+    SelectItemText: passthrough,
+    SwitchRoot: (_props: Record<string, unknown>, { slots }: SetupContext) =>
+      h("button", { type: "button", role: "switch" }, slots.default?.()),
+    SwitchThumb: () => h("span"),
+  };
+});
+
+vi.mock("@/services/roomApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof roomApi>()),
+  fetchSessionModels: vi.fn(),
+}));
+
+import SettingsPage from "@/domains/settings/SettingsPage.vue";
+
+function makeItem(
+  runtime: AgentSetupItem["runtime"],
+  overrides: Partial<AgentSetupItem> = {},
+): AgentSetupItem {
+  return {
+    runtime,
+    status: "installed",
+    configuredPath: runtime === "antigravity" ? "agy" : runtime,
+    resolvedPath: `C:\\bin\\${runtime}.exe`,
+    detectedDefaultPath: null,
+    version: "1.0.0",
+    httpsProxy: null,
+    prerequisites: [],
+    guide: {
+      docsUrl: `https://example.com/${runtime}`,
+      recommended: {
+        id: "native",
+        shell: "powershell",
+        command: `irm https://example.com/${runtime}/install.ps1 | iex`,
+        sourceDomain: "example.com",
+        targetDir: "%USERPROFILE%\\.local\\bin",
+        requiresNode: false,
+      },
+      alternatives: [],
+      loginCommand: `${runtime} login`,
+      verifyCommand: `${runtime} --version`,
+    },
+    installJob: null,
+    ...overrides,
+  };
+}
+
+describe("SettingsPage single-agent focus view", () => {
+  beforeEach(() => {
+    resetRemoteContextForTest();
+    setActivePinia(createPinia());
+    vi.mocked(fetchSessionModels).mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    resetRemoteContextForTest();
+    vi.resetAllMocks();
+  });
+
+  it("renders only the selected agent card and displays subtle nav hints for non-installed agents only", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const setupStore = useAgentSetupStore(pinia);
+    setupStore.platform = "windows";
+    setupStore.canInstall = true;
+    setupStore.canOpenLoginTerminal = true;
+    setupStore.items = {
+      codex: makeItem("codex", { status: "installed", version: "0.118.0" }),
+      antigravity: makeItem("antigravity", { status: "missing" }),
+      grok: makeItem("grok", { status: "invalid_path" }),
+      claude: makeItem("claude", {
+        status: "missing",
+        installJob: {
+          jobId: "job_claude",
+          runtime: "claude",
+          status: "running",
+          usingProxy: false,
+          startedAt: "2026-12-17T01:00:00Z",
+          finishedAt: null,
+          exitCode: null,
+          errorCode: null,
+          errorMessage: null,
+          logCursor: 0,
+          logs: [],
+          logsTruncated: false,
+          pluginSyncTriggered: false,
+        },
+      }),
+    };
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/settings", component: SettingsPage }],
+    });
+    await router.push("/settings#settings-grok");
+    await router.isReady();
+
+    const app = createSSRApp({
+      render: () => h(SettingsPage),
+    });
+    app.use(pinia);
+    app.use(router);
+    app.use(createAppI18n("zh-CN"));
+
+    const html = await renderToString(app);
+
+    // Only the selected agent card (#settings-grok) is mounted in #settings-agents
+    expect(html).toContain('id="settings-grok"');
+    expect(html).not.toContain('id="settings-codex"');
+    expect(html).not.toContain('id="settings-antigravity"');
+    expect(html).not.toContain('id="settings-claude"');
+
+    // Left nav shows subtle hints for missing / invalid_path / running, and keeps installed clean
+    expect(html).toMatch(
+      /href="#settings-antigravity"[\s\S]*?<span class="settings-index-hint"[^>]*>未安装<\/span>/,
+    );
+    expect(html).toMatch(
+      /href="#settings-grok"[\s\S]*?<span class="settings-index-hint"[^>]*>路径无效<\/span>/,
+    );
+    expect(html).toMatch(
+      /href="#settings-claude"[\s\S]*?<span class="settings-index-hint"[^>]*>安装中<\/span>/,
+    );
+    const codexNavMatch = html.match(/href="#settings-codex"[\s\S]*?<\/a>/);
+    expect(codexNavMatch?.[0]).not.toContain("settings-index-hint");
+  });
+});
