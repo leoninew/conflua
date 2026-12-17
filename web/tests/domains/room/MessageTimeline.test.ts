@@ -428,29 +428,132 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     expect(html).toContain('aria-label="复制消息 #1 链接"');
 
     const codeArticle = extractArticle(html, "msg-code");
-    expect(codeArticle).not.toContain("message-collapse-actions");
+    expect(codeArticle).not.toContain("message-collapse-action");
+    expect(codeArticle).not.toContain("message-collapse-toggle");
 
     const longArticle = extractArticle(html, "msg-long");
-    expect(longArticle).toContain("is-collapsed");
+    expect(longArticle).not.toContain("is-collapsed");
     expect(longArticle).toContain("message-content-shell");
-    expect(longArticle).toContain(
-      '<div class="message-collapse-actions"><button type="button" class="message-collapse-toggle"',
-    );
-    expect(longArticle).toContain("展开全部（25 行）");
+    expect(longArticle).toContain("message-collapse-action icon-button");
+    expect(longArticle).toContain('aria-expanded="true"');
+    expect(longArticle).toContain('title="收起长消息"');
+    expect(longArticle).toContain('data-icon="chevrons-down-up"');
+    expect(longArticle).not.toContain("message-collapse-actions");
+    expect(longArticle).not.toContain("message-collapse-toggle");
     expect(longArticle).not.toContain("is-jump-target");
 
     const targetArticle = extractArticle(html, "msg-target");
     expect(targetArticle).toContain("is-jump-target");
     expect(targetArticle).not.toContain("is-collapsed");
-    expect(targetArticle).toContain(
-      '<div class="message-collapse-actions"><button type="button" class="message-collapse-toggle"',
-    );
+    expect(targetArticle).toContain("message-collapse-action icon-button");
     expect(targetArticle).toContain('aria-expanded="true"');
-    expect(targetArticle).toContain("收起长消息");
+    expect(targetArticle).toContain('title="收起长消息"');
+    expect(targetArticle).not.toContain("message-collapse-toggle");
 
     expect(html).toContain("timeline-scroll-bottom-btn");
     expect(html).toContain("has-new");
     expect(html).toContain("回到底部 · 有新消息");
+  });
+
+  it("hides received delivery summary in timeline, shows active/error statuses, and places reply before copy-link", async () => {
+    stubWebSpeech();
+    resetSpeechPlaybackForTest();
+
+    function makeDelivery(
+      id: string,
+      status: RoomMessage["deliveries"][number]["status"],
+    ): RoomMessage["deliveries"][number] {
+      return {
+        id,
+        targetMemberId: "m-agent",
+        targetSessionId: "sess-m-agent",
+        clientMessageId: `cm-${id}`,
+        status,
+        submissionMethod: status === "queued" ? "queue" : "prompt",
+        steeredTurnId: null,
+        updatedAt: "2026-12-16T08:00:00Z",
+        deletedAt: null,
+        queuedAt: null,
+        receivedAt: status === "received" ? "2026-12-16T08:00:01Z" : null,
+        receivedItemId: status === "received" ? "item-1" : null,
+        receivedTurnId: status === "received" ? "turn-1" : null,
+        activationAttemptedAt: null,
+        note: null,
+        queuedSubmissionId: null,
+        receipt: null,
+        error: status === "rejected" || status === "unknown" ? "err" : null,
+      };
+    }
+
+    const messages: RoomMessage[] = [
+      {
+        ...makeMessage("msg-received", 1, "m-user", "Body 1"),
+        deliveries: [makeDelivery("d1", "received")],
+      },
+      {
+        ...makeMessage("msg-sending", 2, "m-user", "Body 2"),
+        deliveries: [makeDelivery("d2", "pending")],
+      },
+      {
+        ...makeMessage("msg-receiving", 3, "m-user", "Body 3"),
+        deliveries: [makeDelivery("d3", "queued")],
+      },
+      {
+        ...makeMessage("msg-failed", 4, "m-user", "Body 4"),
+        deliveries: [makeDelivery("d4", "rejected")],
+      },
+      {
+        ...makeMessage("msg-unknown", 5, "m-user", "Body 5"),
+        deliveries: [makeDelivery("d5", "unknown")],
+      },
+    ];
+
+    const app = createSSRApp({
+      render: () =>
+        h(MessageTimeline, {
+          messages,
+          members,
+          sessions: [],
+          loading: false,
+          unavailable: false,
+          hasMore: false,
+          hasNewer: false,
+          loadingOlder: false,
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    const receivedArticle = extractArticle(html, "msg-received");
+    expect(receivedArticle).not.toContain("message-delivery-summary");
+    expect(receivedArticle).not.toContain("已接收");
+
+    const sendingArticle = extractArticle(html, "msg-sending");
+    expect(sendingArticle).toContain('data-tone="info"');
+    expect(sendingArticle).toContain("发送中");
+
+    const receivingArticle = extractArticle(html, "msg-receiving");
+    expect(receivingArticle).toContain('data-tone="info"');
+    expect(receivingArticle).toContain("接收中");
+
+    const failedArticle = extractArticle(html, "msg-failed");
+    expect(failedArticle).toContain('data-tone="error"');
+    expect(failedArticle).toContain("发送失败");
+
+    const unknownArticle = extractArticle(html, "msg-unknown");
+    expect(unknownArticle).toContain('data-tone="warning"');
+    expect(unknownArticle).toContain("发送待确认");
+
+    // Verify action button order: copy -> reply -> copy-link -> speak
+    const copyIndex = receivedArticle.indexOf("message-copy ");
+    const replyIndex = receivedArticle.indexOf("message-reply ");
+    const copyLinkIndex = receivedArticle.indexOf("message-copy-link ");
+    const speakIndex = receivedArticle.indexOf("message-speak ");
+    expect(copyIndex).toBeGreaterThan(-1);
+    expect(replyIndex).toBeGreaterThan(copyIndex);
+    expect(copyLinkIndex).toBeGreaterThan(replyIndex);
+    expect(speakIndex).toBeGreaterThan(copyLinkIndex);
   });
 
   it("handles delegated code-block copy click, 1.8s copied state reset, and timer cleanup on unmount", async () => {
@@ -534,9 +637,10 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     expect(copyButtonEl.dataset.copied).toBe("true");
   });
 
-  it("toggles long-message collapse, resets on channelKey change, and tracks scroll-bottom unread count", async () => {
+  it("keeps long messages expanded by default, supports manual collapse, resets on channelKey change, and tracks scroll-bottom unread count", async () => {
     const longContent = Array.from({ length: 24 }, (_, i) => `Line ${i + 1}`).join("\n");
     const channelKey = ref("room-1:ch-1");
+    const jumpTargetMessageId = ref<string | undefined>(undefined);
     const highlightKeyword = ref<string | undefined>(undefined);
     const hasNewer = ref(false);
     const messages = ref<RoomMessage[]>([makeMessage("msg-long", 1, "m-agent", longContent)]);
@@ -553,6 +657,7 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     };
     const { setupState, timelineNode } = mountMessageTimeline(renderer, container, () => ({
       channelKey: channelKey.value,
+      jumpTargetMessageId: jumpTargetMessageId.value,
       highlightKeyword: highlightKeyword.value,
       messages: messages.value,
       members,
@@ -565,43 +670,46 @@ describe("MessageTimeline reading & interactive enhancements", () => {
       onLatest,
     }));
 
-    const rows = setupState.rows as Array<{
-      isCollapsed: boolean;
-      showCollapseToggle: boolean;
-      lineCount: number;
-    }>;
-    expect(rows[0]!.isCollapsed).toBe(true);
-    expect(rows[0]!.showCollapseToggle).toBe(true);
-    expect(rows[0]!.lineCount).toBe(24);
+    const getRow = () =>
+      (
+        setupState.rows as Array<{
+          isCollapsed: boolean;
+          showCollapseToggle: boolean;
+          lineCount: number;
+        }>
+      )[0]!;
+    expect(getRow().isCollapsed).toBe(false);
+    expect(getRow().showCollapseToggle).toBe(true);
+    expect(getRow().lineCount).toBe(24);
 
-    (setupState.toggleMessageExpanded as (id: string) => void)("msg-long");
+    // User collapses the long message manually
+    (setupState.toggleMessageCollapsed as (id: string) => void)("msg-long");
     await nextTick();
-    expect(
-      (setupState.rows as Array<{ isCollapsed: boolean; showCollapseToggle: boolean }>)[0]!
-        .isCollapsed,
-    ).toBe(false);
-    expect(
-      (setupState.rows as Array<{ isCollapsed: boolean; showCollapseToggle: boolean }>)[0]!
-        .showCollapseToggle,
-    ).toBe(true);
+    expect(getRow().isCollapsed).toBe(true);
+    expect(getRow().showCollapseToggle).toBe(true);
 
-    // Searching automatically expands and hides collapse toggle
+    // Searching automatically expands and hides collapse toggle; clearing restores manual collapse
     highlightKeyword.value = "Line 2";
     await nextTick();
-    expect(
-      (setupState.rows as Array<{ isCollapsed: boolean; showCollapseToggle: boolean }>)[0]!
-        .isCollapsed,
-    ).toBe(false);
-    expect(
-      (setupState.rows as Array<{ isCollapsed: boolean; showCollapseToggle: boolean }>)[0]!
-        .showCollapseToggle,
-    ).toBe(false);
+    expect(getRow().isCollapsed).toBe(false);
+    expect(getRow().showCollapseToggle).toBe(false);
     highlightKeyword.value = undefined;
     await nextTick();
-    expect(
-      (setupState.rows as Array<{ isCollapsed: boolean; showCollapseToggle: boolean }>)[0]!
-        .isCollapsed,
-    ).toBe(false);
+    expect(getRow().isCollapsed).toBe(true);
+    expect(getRow().showCollapseToggle).toBe(true);
+
+    // Jumping to a manually collapsed long message expands it and keeps it expanded
+    jumpTargetMessageId.value = "msg-long";
+    await nextTick();
+    expect(getRow().isCollapsed).toBe(false);
+    jumpTargetMessageId.value = undefined;
+    await nextTick();
+    expect(getRow().isCollapsed).toBe(false);
+
+    // Collapse again, then verify switching channelKey clears collapsedIds
+    (setupState.toggleMessageCollapsed as (id: string) => void)("msg-long");
+    await nextTick();
+    expect(getRow().isCollapsed).toBe(true);
 
     // Simulate user scrolling away > 120px from bottom
     timelineNode.scrollHeight = 1000;
@@ -634,12 +742,12 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     (setupState.handleScrollToBottomClick as () => void)();
     expect(onLatest).toHaveBeenCalledTimes(1);
 
-    // Switching channelKey resets expandedIds and unreadCount
+    // Switching channelKey resets collapsedIds and unreadCount (long messages default to expanded)
     hasNewer.value = false;
     channelKey.value = "room-1:ch-2";
-    messages.value = [makeMessage("msg-other", 1, "m-agent", longContent)];
+    messages.value = [makeMessage("msg-long", 1, "m-agent", longContent)];
     await nextTick();
-    expect((setupState.rows as Array<{ isCollapsed: boolean }>)[0]!.isCollapsed).toBe(true);
+    expect(getRow().isCollapsed).toBe(false);
     expect(setupState.unreadCount).toBe(0);
   });
 });

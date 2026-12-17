@@ -57,6 +57,7 @@
             :class="{
               'is-selected': message.id === selectedMessageId,
               'is-speaking': speech.speakingMessageId.value === message.id,
+              'is-collapsed': isCollapsed,
               'is-user': findMember(message.senderId)?.kind === 'human',
               'is-jump-target': message.id === jumpTargetMessageId,
             }"
@@ -123,7 +124,6 @@
                     <div
                       v-if="status"
                       class="message-delivery-summary"
-                      :class="{ 'is-complete': status.stage === 'received' }"
                       :aria-label="t('timeline.delivery')"
                     >
                       <span class="message-delivery-status" :data-tone="status.tone">
@@ -141,15 +141,6 @@
                         <AppIcon name="copy" />
                       </button>
                       <button
-                        type="button"
-                        class="message-copy-link icon-button"
-                        :aria-label="t('timeline.copyLinkMessage', { seq: message.seq })"
-                        :title="t('timeline.copyLink')"
-                        @click.stop="emit('copyLink', message)"
-                      >
-                        <AppIcon name="link" />
-                      </button>
-                      <button
                         v-if="!readonly"
                         type="button"
                         class="message-reply icon-button"
@@ -158,6 +149,15 @@
                         @click.stop="$emit('reply', message)"
                       >
                         <AppIcon name="reply" />
+                      </button>
+                      <button
+                        type="button"
+                        class="message-copy-link icon-button"
+                        :aria-label="t('timeline.copyLinkMessage', { seq: message.seq })"
+                        :title="t('timeline.copyLink')"
+                        @click.stop="emit('copyLink', message)"
+                      >
+                        <AppIcon name="link" />
                       </button>
                       <button
                         v-if="speech.isSupported()"
@@ -186,6 +186,26 @@
                           :name="speech.speakingMessageId.value === message.id ? 'stop' : 'volume'"
                         />
                       </button>
+                      <button
+                        v-if="showCollapseToggle"
+                        type="button"
+                        class="message-collapse-action icon-button"
+                        :class="{ 'is-active': isCollapsed }"
+                        :aria-label="
+                          isCollapsed
+                            ? t('timeline.expandMessage', { lines: lineCount })
+                            : t('timeline.collapseMessage')
+                        "
+                        :aria-expanded="!isCollapsed"
+                        :title="
+                          isCollapsed
+                            ? t('timeline.expandMessage', { lines: lineCount })
+                            : t('timeline.collapseMessage')
+                        "
+                        @click.stop="toggleMessageCollapsed(message.id)"
+                      >
+                        <AppIcon :name="isCollapsed ? 'chevrons-up-down' : 'chevrons-down-up'" />
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -210,19 +230,14 @@
                     @click="onMessageContentClick"
                     v-html="renderedContent"
                   ></div>
-                </div>
-                <div v-if="showCollapseToggle" class="message-collapse-actions">
                   <button
+                    v-if="showCollapseToggle && isCollapsed"
                     type="button"
                     class="message-collapse-toggle"
-                    :aria-expanded="!isCollapsed"
-                    @click.stop="toggleMessageExpanded(message.id)"
+                    aria-expanded="false"
+                    @click.stop="toggleMessageCollapsed(message.id)"
                   >
-                    {{
-                      isCollapsed
-                        ? t("timeline.expandMessage", { lines: lineCount })
-                        : t("timeline.collapseMessage")
-                    }}
+                    {{ t("timeline.expandMessage", { lines: lineCount }) }}
                   </button>
                 </div>
               </div>
@@ -360,7 +375,7 @@
   const lightboxOpen = ref(false);
   const lightboxImages = ref<LightboxImage[]>([]);
   const lightboxIndex = ref(0);
-  const expandedIds = ref<Set<string>>(new Set());
+  const collapsedIds = ref<Set<string>>(new Set());
   const unreadCount = ref(0);
   const sticky = useTimelineStickyBottom(() => timeline.value, scrollToEnd);
   const { locale, t } = useI18n();
@@ -382,7 +397,7 @@
       const nextTailSeq = latestMessageSeq(messages);
       if (channelKey !== lastChannelKey) {
         lastChannelKey = channelKey;
-        expandedIds.value = new Set();
+        collapsedIds.value = new Set();
         unreadCount.value = 0;
         lastTailSeq = nextTailSeq;
         return;
@@ -411,10 +426,10 @@
   watch(
     () => props.jumpTargetMessageId,
     (targetId) => {
-      if (targetId && !expandedIds.value.has(targetId)) {
-        const next = new Set(expandedIds.value);
-        next.add(targetId);
-        expandedIds.value = next;
+      if (targetId && collapsedIds.value.has(targetId)) {
+        const next = new Set(collapsedIds.value);
+        next.delete(targetId);
+        collapsedIds.value = next;
       }
     },
     { immediate: true },
@@ -444,14 +459,14 @@
     return t("timeline.scrollToBottom");
   });
 
-  function toggleMessageExpanded(messageId: string): void {
-    const next = new Set(expandedIds.value);
+  function toggleMessageCollapsed(messageId: string): void {
+    const next = new Set(collapsedIds.value);
     if (next.has(messageId)) {
       next.delete(messageId);
     } else {
       next.add(messageId);
     }
-    expandedIds.value = next;
+    collapsedIds.value = next;
   }
 
   function handleScrollToBottomClick(): void {
@@ -479,10 +494,8 @@
         highlightKeyword: props.highlightKeyword,
       });
       const isJumpTarget = message.id === props.jumpTargetMessageId;
-      const isCollapsed = isMessageCollapsible(message.content, {
-        highlightKeyword: props.highlightKeyword,
-        forceExpanded: expandedIds.value.has(message.id) || isJumpTarget,
-      });
+      const isCollapsed =
+        collapsibleByContent && collapsedIds.value.has(message.id) && !isJumpTarget;
       const showCollapseToggle = collapsibleByContent;
       return {
         message,
@@ -651,19 +664,22 @@
 
   function deliverySummary(message: RoomMessage):
     | {
-        stage: NonNullable<ReturnType<typeof deliveryStage>>;
-        tone: "info" | "success" | "error" | "warning";
+        stage: Exclude<NonNullable<ReturnType<typeof deliveryStage>>, "received">;
+        tone: "info" | "error" | "warning";
       }
     | undefined {
     const deliveries = message.deliveries.filter((delivery) => !delivery.deletedAt);
-    if (deliveries.some((delivery) => delivery.status === "rejected")) {
-      return { stage: "failed", tone: "error" };
-    }
-    if (deliveries.some((delivery) => delivery.status === "unknown")) {
-      return { stage: "unknown", tone: "warning" };
-    }
     const stage = deliveryStage(deliveries);
-    return stage ? { stage, tone: stage === "received" ? "success" : "info" } : undefined;
+    if (!stage || stage === "received") {
+      return undefined;
+    }
+    if (stage === "failed") {
+      return { stage, tone: "error" };
+    }
+    if (stage === "unknown") {
+      return { stage, tone: "warning" };
+    }
+    return { stage, tone: "info" };
   }
 
   async function copyMessage(message: RoomMessage): Promise<void> {

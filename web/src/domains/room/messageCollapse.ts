@@ -13,7 +13,7 @@ export function countMessageLines(content: string): number {
   return normalized.split("\n").length;
 }
 
-/** Determine whether a message body should initially collapse on the timeline. */
+/** Determine whether a message body is long enough to support collapsing on the timeline. */
 export function isMessageCollapsible(
   content: string,
   options?: { highlightKeyword?: string; forceExpanded?: boolean },
