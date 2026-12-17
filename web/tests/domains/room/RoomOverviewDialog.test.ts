@@ -278,6 +278,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
           hasActivity: false,
           draggable: true,
           highlighted: true,
+          keyboardHighlighted: false,
           choiceId: "opt-room-2",
         }),
     });
@@ -287,7 +288,106 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     expect(itemHtml).toContain('role="option"');
     expect(itemHtml).toContain('aria-selected="true"');
     expect(itemHtml).toContain("is-highlighted");
+    expect(itemHtml).not.toContain("is-keyboard-highlighted");
+    expect(itemHtml).not.toContain('data-keyboard-highlighted="true"');
     expect(itemHtml).toContain('aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"');
+
+    const kbApp = createSSRApp({
+      render: () =>
+        h(RoomOverviewItem, {
+          room: sampleRooms[1],
+          active: true,
+          hasActivity: false,
+          draggable: true,
+          highlighted: true,
+          keyboardHighlighted: true,
+          choiceId: "opt-room-2",
+        }),
+    });
+    kbApp.use(createAppI18n("zh-CN"));
+    const kbHtml = await renderToString(kbApp);
+    expect(kbHtml).toContain("is-current is-highlighted is-keyboard-highlighted");
+    expect(kbHtml).toContain('data-keyboard-highlighted="true"');
+  });
+
+  it("tracks keyboardNavActive on ArrowUp/ArrowDown in search or list and resets on pointermove or close", async () => {
+    interface MockNode {
+      tag: string;
+      parent: MockNode | null;
+      children: MockNode[];
+    }
+    const renderer = createRenderer<MockNode, MockNode>({
+      patchProp: () => undefined,
+      insert: (child, parent) => {
+        child.parent = parent;
+        parent.children.push(child);
+      },
+      remove: () => undefined,
+      createElement: (tag): MockNode => ({ tag, parent: null, children: [] }),
+      createText: (): MockNode => ({ tag: "#text", parent: null, children: [] }),
+      createComment: (): MockNode => ({ tag: "#comment", parent: null, children: [] }),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      parentNode: (node) => node.parent,
+      nextSibling: () => null,
+    });
+
+    const DialogMount = {
+      ...RoomOverviewDialog,
+      ssrRender: undefined,
+      render: () => null,
+    } as unknown as typeof RoomOverviewDialog;
+
+    const dialogOpen = ref(true);
+    let exposed: InstanceType<typeof RoomOverviewDialog> | null = null;
+    const container: MockNode = { tag: "root", parent: null, children: [] };
+    const app = renderer.createApp({
+      setup: () => () =>
+        h(DialogMount, {
+          open: dialogOpen.value,
+          rooms: sampleRooms,
+          activeRoomId: "room-2",
+          hasActivity: () => false,
+          ref: (instance: unknown) => {
+            exposed = instance as InstanceType<typeof RoomOverviewDialog> | null;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(createAppI18n("zh-CN"));
+    app.mount(container);
+    await nextTick();
+
+    // Opening dialog does not activate keyboard outline until arrow navigation occurs
+    expect(exposed!.keyboardNavActive).toBe(false);
+    expect(exposed!.highlightedIndex).toBe(1);
+
+    // Alt+ArrowDown must not activate keyboardNavActive
+    exposed!.handleSearchKeydown(makeKeyEvent("ArrowDown", { altKey: true }));
+    expect(exposed!.keyboardNavActive).toBe(false);
+
+    // ArrowDown activates keyboardNavActive and advances highlight
+    exposed!.handleSearchKeydown(makeKeyEvent("ArrowDown"));
+    expect(exposed!.keyboardNavActive).toBe(true);
+    expect(exposed!.highlightedIndex).toBe(2);
+
+    // Pointer movement inside list resets keyboardNavActive
+    exposed!.handleListPointerMove();
+    expect(exposed!.keyboardNavActive).toBe(false);
+
+    // List ArrowUp re-activates keyboardNavActive
+    const listUp = makeKeyEvent("ArrowUp");
+    exposed!.handleListKeydown(listUp);
+    expect(listUp.defaultPrevented).toBe(true);
+    expect(exposed!.keyboardNavActive).toBe(true);
+    expect(exposed!.highlightedIndex).toBe(1);
+
+    // Closing dialog resets keyboardNavActive
+    dialogOpen.value = false;
+    await nextTick();
+    expect(exposed!.keyboardNavActive).toBe(false);
+
+    app.unmount();
   });
 
   it("renders restrained top-bar overview button with AppTooltip shortcut and toggles via switch-project", async () => {

@@ -23,7 +23,14 @@
         />
       </div>
 
-      <div v-if="filteredRooms.length" ref="listWrapRef" class="project-overview-list-wrap">
+      <div
+        v-if="filteredRooms.length"
+        ref="listWrapRef"
+        class="project-overview-list-wrap"
+        :class="{ 'is-keyboard-nav': keyboardNavActive }"
+        @keydown="handleListKeydown"
+        @pointermove="handleListPointerMove"
+      >
         <VueDraggable
           v-if="canDragReorder"
           :id="listboxId"
@@ -45,6 +52,7 @@
             :room="room"
             :active="activeRoomId === room.id"
             :highlighted="highlightedIndex === index"
+            :keyboard-highlighted="keyboardNavActive && highlightedIndex === index"
             :has-activity="hasActivity(room.id)"
             :can-open-workspace="canOpenWorkspace"
             draggable
@@ -66,6 +74,7 @@
             :room="room"
             :active="activeRoomId === room.id"
             :highlighted="highlightedIndex === index"
+            :keyboard-highlighted="keyboardNavActive && highlightedIndex === index"
             :has-activity="hasActivity(room.id)"
             :can-open-workspace="canOpenWorkspace"
             @mouseenter="highlightedIndex = index"
@@ -127,6 +136,7 @@
   const listboxId = useId();
   const searchQuery = ref("");
   const highlightedIndex = ref(-1);
+  const keyboardNavActive = ref(false);
   const listWrapRef = ref<HTMLElement>();
 
   const filteredRooms = computed(() => filterProjects(props.rooms, searchQuery.value));
@@ -182,6 +192,7 @@
   watch(
     () => props.open,
     (open) => {
+      keyboardNavActive.value = false;
       if (open) {
         searchQuery.value = "";
         highlightedIndex.value = resolveInitialHighlightedIndex(
@@ -237,10 +248,45 @@
       highlightedIndex.value = -1;
       return;
     }
+    keyboardNavActive.value = true;
     const current = highlightedIndex.value;
     highlightedIndex.value =
       current < 0 ? (delta > 0 ? 0 : count - 1) : (current + delta + count) % count;
     void nextTick(scrollHighlightedIntoView);
+  }
+
+  function handleListPointerMove(): void {
+    if (keyboardNavActive.value) {
+      keyboardNavActive.value = false;
+    }
+  }
+
+  function focusHighlightedChoice(): void {
+    const container = listWrapRef.value;
+    if (!container || highlightedIndex.value < 0) {
+      return;
+    }
+    const choiceEl = container.querySelector<HTMLElement>(
+      `[data-overview-index="${highlightedIndex.value}"] .project-overview-choice`,
+    );
+    choiceEl?.focus();
+  }
+
+  function handleListKeydown(event: KeyboardEvent): void {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) {
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      moveHighlight(1);
+      void nextTick(focusHighlightedChoice);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      moveHighlight(-1);
+      void nextTick(focusHighlightedChoice);
+    }
   }
 
   function selectHighlightedRoom(): void {
@@ -294,6 +340,14 @@
     emit("update:open", false);
     emit("openTerminal", room);
   }
+
+  defineExpose({
+    highlightedIndex,
+    keyboardNavActive,
+    handleSearchKeydown,
+    handleListKeydown,
+    handleListPointerMove,
+  });
 </script>
 
 <style>
@@ -338,6 +392,11 @@
   }
   .project-overview-item.is-current.is-highlighted {
     background: color-mix(in srgb, hsl(var(--primary)) 16%, hsl(var(--card)));
+  }
+  .project-overview-item.is-keyboard-highlighted,
+  .project-overview-list-wrap.is-keyboard-nav .project-overview-item.is-highlighted {
+    outline: 1.5px dashed hsl(var(--primary));
+    outline-offset: -2px;
   }
   .project-overview-grip {
     display: inline-flex;

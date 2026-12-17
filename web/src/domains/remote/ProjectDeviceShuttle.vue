@@ -40,12 +40,15 @@
         <DropdownMenuPortal>
           <DropdownMenuContent
             class="room-switcher-menu project-shuttle-menu"
+            :class="{ 'is-keyboard-nav': keyboardNavActive }"
             side="bottom"
             align="end"
             :side-offset="6"
             :collision-padding="12"
             :aria-label="t('shuttle.menuAria')"
             loop
+            @keydown="handleDesktopMenuKeydown"
+            @pointermove="handleDesktopMenuPointerMove"
             @open-auto-focus="handleDesktopOpenAutoFocus"
             @close-auto-focus="handleDesktopCloseAutoFocus"
           >
@@ -398,7 +401,7 @@
     DropdownMenuSeparator,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, onActivated, onDeactivated, ref } from "vue";
+  import { computed, onActivated, onDeactivated, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -421,7 +424,9 @@
   const shuttle = useOptionalProjectShuttle();
   const sheetOpen = ref(false);
   const desktopMenuOpen = ref(false);
+  const keyboardNavActive = ref(false);
   const keepAliveActive = ref(true);
+  const KEYBOARD_NAV_KEYS = new Set(["ArrowUp", "ArrowDown", "Home", "End"]);
   let openedByShortcut = false;
   let suppressCloseAutoFocus = false;
   let previousFocus: HTMLElement | null = null;
@@ -475,13 +480,35 @@
     openedByShortcut = false;
     suppressCloseAutoFocus = false;
     previousFocus = null;
+    keyboardNavActive.value = false;
     desktopMenuOpen.value = false;
+  });
+  watch(desktopMenuOpen, (open) => {
+    if (!open) {
+      keyboardNavActive.value = false;
+    }
   });
 
   function handleDesktopOpenChange(open: boolean): void {
+    keyboardNavActive.value = false;
     desktopMenuOpen.value = open;
     if (open) {
       shuttle?.refreshOnOpen();
+    }
+  }
+
+  function handleDesktopMenuKeydown(event: KeyboardEvent): void {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) {
+      return;
+    }
+    if (KEYBOARD_NAV_KEYS.has(event.key)) {
+      keyboardNavActive.value = true;
+    }
+  }
+
+  function handleDesktopMenuPointerMove(): void {
+    if (keyboardNavActive.value) {
+      keyboardNavActive.value = false;
     }
   }
 
@@ -579,6 +606,9 @@
 
   defineExpose({
     desktopMenuOpen,
+    keyboardNavActive,
+    handleDesktopMenuKeydown,
+    handleDesktopMenuPointerMove,
     handleDesktopOpenAutoFocus,
     handleDesktopCloseAutoFocus,
     handleSelect,
@@ -811,6 +841,10 @@
     background: var(--selection-background);
     color: hsl(var(--primary));
     font-weight: 500;
+  }
+  .project-shuttle-menu.is-keyboard-nav .project-shuttle-item[data-highlighted] {
+    outline: 1.5px dashed hsl(var(--primary));
+    outline-offset: -2px;
   }
   .project-shuttle-item.is-offline,
   .project-shuttle-sheet-item.is-offline {

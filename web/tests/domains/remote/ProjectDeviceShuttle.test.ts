@@ -194,6 +194,9 @@ describe("ProjectDeviceShuttle", () => {
     expect(html).toContain('title="同项目设备 · leoninew/dotrack (Ctrl + Shift + K)"');
     expect(html).toContain('aria-keyshortcuts="Control+Shift+K"');
     expect("loop" in (contentPropsList[0] ?? {})).toBe(true);
+    expect(typeof contentPropsList[0]?.onKeydown).toBe("function");
+    expect(typeof contentPropsList[0]?.onPointermove).toBe("function");
+    expect(String(contentPropsList[0]?.class ?? "")).not.toContain("is-keyboard-nav");
     expect(html).not.toContain("project-shuttle-trigger-label");
     expect(html).not.toContain("project-shuttle-trigger-count");
     expect(html).not.toContain("跨设备");
@@ -447,10 +450,43 @@ describe("ProjectDeviceShuttle", () => {
     expect(openFocusEvent.preventDefault).toHaveBeenCalledOnce();
     expect(activeItem.focus).toHaveBeenCalledOnce();
 
-    // Pressing shortcut again closes menu and restores previous focus on close-auto-focus
+    // Pressing ArrowDown/Home/End activates keyboardNavActive; pointermove and close reset it
+    expect(exposed!.keyboardNavActive).toBe(false);
+    exposed!.handleDesktopMenuKeydown({
+      key: "ArrowDown",
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      isComposing: false,
+    } as KeyboardEvent);
+    expect(exposed!.keyboardNavActive).toBe(false);
+
+    exposed!.handleDesktopMenuKeydown({
+      key: "ArrowUp",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      isComposing: false,
+    } as KeyboardEvent);
+    expect(exposed!.keyboardNavActive).toBe(true);
+
+    exposed!.handleDesktopMenuPointerMove();
+    expect(exposed!.keyboardNavActive).toBe(false);
+
+    exposed!.handleDesktopMenuKeydown({
+      key: "Home",
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      isComposing: false,
+    } as KeyboardEvent);
+    expect(exposed!.keyboardNavActive).toBe(true);
+
+    // Pressing shortcut again closes menu, resets keyboardNavActive, and restores previous focus
     keydownHandlers.forEach((fn) => fn(openEvent));
     await nextTick();
     expect(exposed!.desktopMenuOpen).toBe(false);
+    expect(exposed!.keyboardNavActive).toBe(false);
     const closeFocusEvent = { preventDefault: vi.fn() } as unknown as Event;
     exposed!.handleDesktopCloseAutoFocus(closeFocusEvent);
     expect(closeFocusEvent.preventDefault).toHaveBeenCalledOnce();

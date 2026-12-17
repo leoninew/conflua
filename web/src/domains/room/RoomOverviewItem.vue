@@ -1,8 +1,13 @@
 <template>
   <li
     class="project-overview-item"
-    :class="{ 'is-current': active, 'is-highlighted': highlighted }"
+    :class="{
+      'is-current': active,
+      'is-highlighted': highlighted,
+      'is-keyboard-highlighted': keyboardHighlighted,
+    }"
     :data-highlighted="highlighted ? 'true' : undefined"
+    :data-keyboard-highlighted="keyboardHighlighted ? 'true' : undefined"
   >
     <button
       v-if="draggable"
@@ -115,6 +120,7 @@
     hasActivity: boolean;
     draggable?: boolean;
     highlighted?: boolean;
+    keyboardHighlighted?: boolean;
     choiceId?: string;
     canOpenWorkspace?: boolean;
   }>();
