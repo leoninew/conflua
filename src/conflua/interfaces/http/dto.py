@@ -3,6 +3,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
+from conflua.application.agent_setup.service import AgentSetupService
 from conflua.application.capabilities.ports import CapabilityDriver
 from conflua.application.channels.service import ChannelService
 from conflua.application.config import LoggingConfig
@@ -33,6 +34,7 @@ class HttpDependencies:
     logging: HttpLogging
     image_store: ImageStore | None = None
     preferences: PreferencesService | None = None
+    agent_setup: AgentSetupService | None = None
     allowed_models_provider: Callable[[AgentRuntime], Sequence[str]] | None = None
     terminal_service: SessionTerminalService | None = None
     session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH

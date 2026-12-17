@@ -67,10 +67,11 @@ from conflua.bootstrap.desktop_update import DesktopUpdateManager
 from conflua.bootstrap.http import build_app
 from conflua.bootstrap.logging import configure_logging
 from conflua.bootstrap.paths import resource_root, user_data_root
-from conflua.bootstrap.plugin_sync import start_plugin_sync
+from conflua.bootstrap.plugin_sync import start_plugin_sync, sync_host_plugin_async
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.settings import Settings
 from conflua.bootstrap.shell_env import hydrate_macos_shell_environment
+from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.persistence.dependencies import Database, create_repository_scope
 
 logger = logging.getLogger("conflua.desktop")
@@ -271,6 +272,27 @@ def run_desktop(
         webview_api=webview_api,
     )
     preferences = create_preferences_service(configured, user_root=state_root)
+    active_app_factory: AppFactory = app_factory
+    if _is_frozen() and app_factory is build_app:
+
+        def _on_agent_install_succeeded(runtime: AgentRuntime) -> bool:
+            return sync_host_plugin_async(
+                runtime,
+                preferences,
+                active_resources,
+                active_user_root,
+                host_timeout=configured.plugin_sync.host_timeout_seconds,
+                command_timeout=configured.plugin_sync.command_timeout_seconds,
+            )
+
+        def _frozen_app_factory(**kwargs: Any) -> FastAPI:
+            return build_app(
+                **kwargs,
+                on_agent_install_succeeded=_on_agent_install_succeeded,
+            )
+
+        active_app_factory = _frozen_app_factory
+
     logger.info("Starting the desktop application")
     started_at, run_id = datetime.now(UTC), uuid4().hex
     with (
@@ -278,7 +300,7 @@ def run_desktop(
         LocalApiServer(
             configured,
             static_directory,
-            app_factory=app_factory,
+            app_factory=active_app_factory,
             preferences_service=preferences,
             remote_user_root=state_root,
         ) as api_server,

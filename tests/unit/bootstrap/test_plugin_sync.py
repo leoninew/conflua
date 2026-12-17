@@ -317,7 +317,9 @@ def test_desktop_plugin_sync_uses_configured_grok_command_and_proxy(
 def test_host_failures_are_isolated_and_missing_hosts_skip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(shutil, "which", lambda command: None if command == "agy" else command)
+    monkeypatch.setattr(
+        shutil, "which", lambda command: command if command == "configured-codex" else None
+    )
     sync_host = Mock(side_effect=subprocess.TimeoutExpired("codex", 8))
     monkeypatch.setattr(sync, "_sync_host", sync_host)
 
@@ -1037,3 +1039,56 @@ def test_grok_preserves_disabled_state_and_verifies_after_install(tmp_path: Path
     ]
     with pytest.raises(RuntimeError, match="version and enabled state"):
         sync._sync_host(host_bad, resources, stage_root, executable)
+
+
+def test_sync_safely_uses_unified_default_directory_fallback_for_codex_and_agy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    local_app_data = tmp_path / "Local"
+    codex_exe = local_app_data / "Programs" / "OpenAI" / "Codex" / "bin" / "codex.exe"
+    agy_exe = local_app_data / "agy" / "bin" / "agy.exe"
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app_data))
+    monkeypatch.setattr(
+        "conflua.infrastructure.agent_setup.locator._read_windows_registry_path",
+        lambda: [],
+    )
+    known = {str(codex_exe), str(agy_exe)}
+    monkeypatch.setattr(shutil, "which", lambda cmd: cmd if cmd in known else None)
+
+    synced: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        sync,
+        "_sync_host",
+        lambda host, *_args: synced.append((host.name, host.executable)),
+    )
+
+    sync._sync_safely("codex", lambda: ("codex", ""), tmp_path, tmp_path, tmp_path)
+    sync._sync_safely("agy", lambda: ("agy", ""), tmp_path, tmp_path, tmp_path)
+
+    assert synced == [("codex", str(codex_exe)), ("agy", str(agy_exe))]
+
+
+def test_sync_host_plugin_async_spawns_single_host_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    thread = Mock()
+    monkeypatch.setattr(sync, "Thread", thread)
+
+    config = Mock()
+    config.antigravity_config.return_value = Mock(
+        command=("agy", "acp", "--stdio"),
+        https_proxy="http://127.0.0.1:7897",
+    )
+
+    triggered = sync.sync_host_plugin_async("antigravity", config, tmp_path, tmp_path)
+
+    assert triggered is True
+    thread.assert_called_once()
+    kwargs = thread.call_args.kwargs
+    assert kwargs["args"][0] == "agy"
+    assert kwargs["args"][1]() == ("agy", "http://127.0.0.1:7897")
+    assert kwargs["name"] == "conflua-plugin-sync-agy"
+    assert kwargs["daemon"] is True
+    thread.return_value.start.assert_called_once()

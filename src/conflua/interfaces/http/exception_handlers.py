@@ -8,6 +8,15 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from websockets.exceptions import WebSocketException
 
+from conflua.application.errors.agent_setup import (
+    AgentInstallConflictError,
+    AgentInstallNotFoundError,
+    AgentNotInstalledError,
+    AgentSetupError,
+    InstallerUnavailableError,
+    LocalOnlyOperationError,
+    LoginTerminalUnavailableError,
+)
 from conflua.application.errors.capabilities import CapabilityUnavailableError
 from conflua.application.errors.filesystem import DirectoryAccessError
 from conflua.application.errors.members import (
@@ -105,6 +114,23 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(RequestValidationError)(request_validation_exception_handler)
     for error_type in (RoomNotFoundError, RoomConflictError, RoomInputError):
         app.exception_handler(error_type)(room_exception_handler)
+    for agent_setup_error in _AGENT_SETUP_STATUS_CODES:
+        app.exception_handler(agent_setup_error)(agent_setup_exception_handler)
+
+
+_AGENT_SETUP_STATUS_CODES: dict[type[AgentSetupError], int] = {
+    LocalOnlyOperationError: 403,
+    AgentInstallNotFoundError: 404,
+    AgentInstallConflictError: 409,
+    AgentNotInstalledError: 409,
+    InstallerUnavailableError: 503,
+    LoginTerminalUnavailableError: 503,
+}
+
+
+async def agent_setup_exception_handler(request: Request, exc: AgentSetupError) -> JSONResponse:
+    status_code = _AGENT_SETUP_STATUS_CODES.get(type(exc), 500)
+    return error_json_response(request, status_code, str(exc), code=exc.code)
 
 
 async def preferences_exception_handler(

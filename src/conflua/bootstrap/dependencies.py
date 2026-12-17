@@ -1,5 +1,6 @@
 from collections.abc import Callable, Mapping, Sequence
 
+from conflua.application.agent_setup.service import AgentSetupService
 from conflua.application.capabilities.ports import CapabilityDriver
 from conflua.application.channels.service import ChannelService
 from conflua.application.config import AppConfig, TerminalConfig
@@ -15,6 +16,10 @@ from conflua.bootstrap.settings import LoggingSettings
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
 from conflua.infrastructure.acp.dependencies import create_acp_terminal_normalizer
+from conflua.infrastructure.agent_setup.runner import (
+    LocalAgentEnvironmentInspector,
+    LocalAgentInstaller,
+)
 from conflua.infrastructure.claude.dependencies import create_claude_terminal_normalizer
 from conflua.infrastructure.codex.dependencies import CodexDriver, create_codex_terminal_bridge
 from conflua.infrastructure.git.dependencies import create_git_worktrees
@@ -63,6 +68,19 @@ def create_terminal_service(
     )
 
 
+def create_agent_setup_service(
+    preferences: PreferencesService,
+    *,
+    on_install_succeeded: Callable[[AgentRuntime], bool] | None = None,
+) -> AgentSetupService:
+    return AgentSetupService(
+        preferences,
+        LocalAgentEnvironmentInspector(),
+        LocalAgentInstaller(),
+        on_install_succeeded=on_install_succeeded,
+    )
+
+
 def create_http_dependencies(
     database: Database,
     sessions: SessionDriver,
@@ -74,6 +92,7 @@ def create_http_dependencies(
     guard: OperationGuard,
     allowed_models_provider: Callable[[AgentRuntime], Sequence[str]],
     preferences: PreferencesService | None = None,
+    agent_setup: AgentSetupService | None = None,
     terminal_service: SessionTerminalService | None = None,
     session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
     config: AppConfig | None = None,
@@ -106,6 +125,7 @@ def create_http_dependencies(
         capability_driver=capabilities,
         image_store=image_store,
         preferences=preferences,
+        agent_setup=agent_setup,
         allowed_models_provider=allowed_models_provider,
         terminal_service=terminal_service,
         session_name_max_length=(

@@ -907,6 +907,21 @@ export default {
     directory_path_unsupported:
       "This path cannot be browsed (for example, a network share). Choose a local directory.",
     directory_unreadable: "Could not read this directory. Check the directory and try again.",
+    local_only_operation:
+      "This action is only available on the local desktop host and cannot be triggered remotely.",
+    agent_install_in_progress:
+      "An installation is already running for this agent. Wait for it to finish or cancel it first.",
+    agent_install_not_found: "No active installation job was found for this agent.",
+    installer_unavailable:
+      "Required host installer tools (such as PowerShell or curl) are unavailable. Follow the official docs to install manually.",
+    agent_not_installed: "This agent CLI is not installed yet. Install it first.",
+    login_terminal_unavailable:
+      "Could not open a local terminal automatically. Copy the login command above and run it manually.",
+    install_cancelled: "Installation was cancelled.",
+    install_download_failed:
+      "Failed to download the official installer script. Check your network or HTTPS_PROXY settings and try again.",
+    install_timeout: "Installation timed out. Check your network or proxy settings and try again.",
+    install_failed: "The installer exited with an error. Expand the logs for details.",
   },
   common: {
     removeSelection: "Remove {label}",
@@ -1050,6 +1065,100 @@ export default {
     agentModelsShowLess: "Hide unselected models",
     agentModelsUnavailableTag: "Unavailable",
     agentsSaved: "Agent settings saved",
+    agentSetup: {
+      detecting: "Checking CLI status…",
+      detectingShort: "Checking…",
+      recheck: "Recheck",
+      statusInstalled: "Installed",
+      statusMissing: "Not found",
+      statusInvalidPath: "Invalid path",
+      missingHint: "CLI executable not detected on this host",
+      invalidPathHint: "Configured CLI path does not exist or is not executable",
+      invalidPathWithDefault: "Configured path is invalid, but a default installation was found",
+      useDetectedPath: "Use detected path",
+      installGuide: "Install guide",
+      guideOrReinstall: "Install guide / Reinstall",
+      statusLoadFailed: "Unable to check CLI installation status",
+      modelsSkippedMissing:
+        "{name} CLI was not detected. Follow the install guide above before loading available models.",
+      modelsSkippedInvalidPath:
+        "The configured {name} CLI path is invalid. Fix the path or use the detected default path before loading models.",
+      platformCurrent: "Current OS",
+      recommendedTitle: "Recommended install ({platform})",
+      noNodeRequired: "No Node.js / npm required",
+      officialDocs: "Official docs",
+      copy: "Copy",
+      copyCommand: "Copy command",
+      copyLoginCommand: "Copy login command",
+      copyVerifyCommand: "Copy verification command",
+      copyFailed: "Could not copy text. Select and copy it manually.",
+      oneClickInstall: "One-click install",
+      reinstallAction: "Reinstall / Update",
+      startingInstall: "Starting install…",
+      cancellingInstall: "Cancelling…",
+      localOnlyInstallHint:
+        "One-click install is only available on the local desktop host. Copy the command above and run it on the target machine.",
+      jobRunning: "Installing…",
+      jobSucceeded: "Installed",
+      jobFailed: "Install failed",
+      jobCancelled: "Cancelled",
+      usingProxyTag: "Using proxy",
+      jobSucceededDetected: "{name} installation finished and host detection has been refreshed.",
+      jobSucceededDetectedWithPluginSync:
+        "{name} installation finished, host detection refreshed, and Conflua plugin sync started in the background.",
+      jobSucceededNotDetected:
+        "The installer exited without error, but {name} was not detected yet. Check the CLI path, click Recheck, or restart Conflua.",
+      jobCancelledHint: "Installation was cancelled. You can start it again at any time.",
+      jobFailedFallback: "Installation failed. Expand the logs for details.",
+      jobExitCode: "(exit code {code})",
+      postInstallLoginHint: "After signing in, refresh models to load available choices.",
+      copyLogs: "Copy logs",
+      showLogs: "Show logs",
+      hideLogs: "Hide logs",
+      logsTruncatedHint: "Output was truncated; showing the most recent lines.",
+      logsWaiting: "Waiting for installer output…",
+      loginTitle: "Sign in & verify",
+      loginCommandLabel: "Login",
+      verifyCommandLabel: "Verify",
+      openLoginTerminal: "Open terminal to sign in",
+      openingLoginTerminal: "Opening terminal…",
+      loginTerminalOpened: "Opened login command in a local terminal",
+      openLoginTerminalFailed:
+        "Could not open a local terminal. Copy the login command above and run it manually.",
+      loginAfterHint:
+        "Sign in with the CLI after installation, then click Refresh models to load available models.",
+      loginRemoteHint:
+        "Run the login command above in a terminal on the target machine, then refresh models.",
+      alternativeMethods: "Other install methods",
+      requiresNodeTag: "Requires Node.js",
+      prereqGitBash: "Claude Code on Windows requires Git Bash. Install Git for Windows first.",
+      prereqGeneric: "Missing prerequisite: {id}.",
+      viewPrerequisiteDocs: "Download guide",
+      dialogInstallTitle: "Install {name}",
+      dialogReinstallTitle: "Reinstall / Update {name}",
+      dialogInstallIntro:
+        "Confirm to run the official installer script on this machine to download and install the {name} CLI.",
+      dialogReinstallIntro:
+        "Confirm to run the official installer script again on this machine to reinstall or update the {name} CLI.",
+      dialogSourceDomain: "Official source",
+      dialogTargetDir: "Default directory",
+      dialogProxy: "Proxy",
+      dialogProxyDirect: "Direct (no HTTPS_PROXY configured)",
+      dialogProxyInvalidShort: "Invalid proxy URL",
+      dialogProxyInvalidHint:
+        "The entered HTTPS_PROXY address is invalid. Close this dialog and fix it before installing.",
+      dialogCommandLabel: "Official command to execute ({platform} · {shell})",
+      dialogUnsavedProxySet:
+        "Unsaved HTTPS_PROXY ({proxy}) detected. Confirming will save the proxy first and run the installer through it.",
+      dialogUnsavedProxyCleared:
+        "Unsaved proxy removal detected. Confirming will save direct connection first and run the installer.",
+      dialogConfirmInstall: "Allow and install",
+      dialogSaveProxyAndInstall: "Save proxy and install",
+      dialogSaveAndInstall: "Save and install",
+      installStartFailed: "Could not start the installation job. Please try again.",
+      cancelFailed: "Could not cancel the installation job. Please try again.",
+      installSucceededToast: "{name} installed",
+    },
     permissions: {
       codex: {
         fullAccess: "Full access (default allow)",

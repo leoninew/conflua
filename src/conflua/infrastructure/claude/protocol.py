@@ -12,6 +12,7 @@ from threading import Lock, Thread, current_thread
 from typing import Any
 from uuid import uuid4
 
+from conflua.infrastructure.agent_setup.locator import fallback_agent_executable
 from conflua.infrastructure.claude.errors import (
     ClaudeConfigurationError,
     ClaudeDisconnectedError,
@@ -26,8 +27,8 @@ def resolve_claude_command(command: Sequence[str]) -> list[str]:
     if not command or not command[0].strip():
         raise ClaudeConfigurationError("Claude command cannot be blank")
     executable = shutil.which(command[0])
-    if executable is None and command[0] == "claude":
-        executable = shutil.which(str(Path.home() / ".local/bin/claude"))
+    if executable is None:
+        executable = fallback_agent_executable("claude", command[0])
     path = Path(executable or command[0])
     if path.suffix.lower() in {".cmd", ".ps1"}:
         native = path.parent / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"

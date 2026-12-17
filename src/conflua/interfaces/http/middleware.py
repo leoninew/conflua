@@ -28,10 +28,13 @@ class RequestTransactionMiddleware:
         self.transaction_factory = transaction_factory
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope.get("path", "")
         if (
             scope["type"] != "http"
-            or is_local_peer_path(scope["path"])
-            or scope.get("path")
+            or is_local_peer_path(path)
+            or path == "/api/preferences/agents"
+            or path.startswith("/api/preferences/agents/")
+            or path
             in {
                 "/api/preferences",
                 "/api/preferences/codex-proxy/apply",

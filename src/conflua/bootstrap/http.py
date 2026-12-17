@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from starlette.concurrency import run_in_threadpool
 
+from conflua.application.agent_setup.service import AgentSetupService
 from conflua.application.capabilities.ports import CapabilityDriver
 from conflua.application.delivery.ports import DeliveryDriver
 from conflua.application.dto.preferences import (
@@ -20,7 +21,11 @@ from conflua.application.preferences.service import PreferencesService
 from conflua.application.runtimes.ports import TerminalEventSupport
 from conflua.application.terminal.service import SessionTerminalService
 from conflua.bootstrap.config import load_settings
-from conflua.bootstrap.dependencies import create_http_dependencies, create_terminal_service
+from conflua.bootstrap.dependencies import (
+    create_agent_setup_service,
+    create_http_dependencies,
+    create_terminal_service,
+)
 from conflua.bootstrap.paths import LocalStoragePaths, user_data_root
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.remote_access import (
@@ -80,6 +85,8 @@ def create_app(
     queue_driver: DeliveryDriver | None = None,
     capability_driver: CapabilityDriver | None = None,
     preferences_service: PreferencesService | None = None,
+    agent_setup_service: AgentSetupService | None = None,
+    on_agent_install_succeeded: Callable[[AgentRuntime], bool] | None = None,
     terminal_service: SessionTerminalService | None = None,
     enable_local_remote_access: bool = False,
     remote_user_root: Path | None = None,
@@ -98,6 +105,8 @@ def create_app(
             queue_driver=queue_driver,
             capability_driver=capability_driver,
             preferences_service=preferences_service,
+            agent_setup_service=agent_setup_service,
+            on_agent_install_succeeded=on_agent_install_succeeded,
             terminal_service=terminal_service,
             enable_local_remote_access=enable_local_remote_access,
             remote_user_root=remote_user_root,
@@ -184,6 +193,7 @@ def _build_lifespan(
     *,
     delivery_runner: DeliveryRunner,
     presence_runner: MemberPresenceRunner,
+    agent_setup: AgentSetupService,
     terminal_service: SessionTerminalService | None,
     runtime_router: RuntimeRouter | None,
     database: Database,
@@ -215,15 +225,18 @@ def _build_lifespan(
                 await run_in_threadpool(delivery_runner.close)
         finally:
             try:
-                if terminal_service is not None:
-                    await run_in_threadpool(terminal_service.close_all)
+                await run_in_threadpool(agent_setup.close)
             finally:
                 try:
-                    if runtime_router is not None:
-                        await run_in_threadpool(runtime_router.close)
+                    if terminal_service is not None:
+                        await run_in_threadpool(terminal_service.close_all)
                 finally:
-                    if owned:
-                        await run_in_threadpool(database.close)
+                    try:
+                        if runtime_router is not None:
+                            await run_in_threadpool(runtime_router.close)
+                    finally:
+                        if owned:
+                            await run_in_threadpool(database.close)
 
     return lifespan
 
@@ -275,6 +288,8 @@ def _configure_app(
     queue_driver: DeliveryDriver | None,
     capability_driver: CapabilityDriver | None,
     preferences_service: PreferencesService | None,
+    agent_setup_service: AgentSetupService | None,
+    on_agent_install_succeeded: Callable[[AgentRuntime], bool] | None,
     terminal_service: SessionTerminalService | None,
     enable_local_remote_access: bool,
     remote_user_root: Path | None,
@@ -284,6 +299,13 @@ def _configure_app(
         preferences_service
         if preferences_service is not None
         else create_preferences_service(configured)
+    )
+    agent_setup = (
+        agent_setup_service
+        if agent_setup_service is not None
+        else create_agent_setup_service(
+            preferences, on_install_succeeded=on_agent_install_succeeded
+        )
     )
     runtime_router: RuntimeRouter | None = None
     if session_driver is None or queue_driver is None or capability_driver is None:
@@ -326,6 +348,7 @@ def _configure_app(
         lifespan=_build_lifespan(
             delivery_runner=delivery_runner,
             presence_runner=presence_runner,
+            agent_setup=agent_setup,
             terminal_service=terminal_service,
             runtime_router=runtime_router,
             database=database,
@@ -343,6 +366,7 @@ def _configure_app(
     app.state.config = app_config
     app.state.database = database
     app.state.preferences = preferences
+    app.state.agent_setup = agent_setup
     app.state.runtime_router = runtime_router
     app.state.http_dependencies = create_http_dependencies(
         database,
@@ -354,6 +378,7 @@ def _configure_app(
         guard=guard,
         allowed_models_provider=preferences.allowed_models,
         preferences=preferences,
+        agent_setup=agent_setup,
         terminal_service=terminal_service,
         session_name_max_length=configured.session.name_max_length,
         config=app_config,
@@ -381,6 +406,8 @@ def build_app(
     queue_driver: DeliveryDriver | None = None,
     capability_driver: CapabilityDriver | None = None,
     preferences_service: PreferencesService | None = None,
+    agent_setup_service: AgentSetupService | None = None,
+    on_agent_install_succeeded: Callable[[AgentRuntime], bool] | None = None,
     terminal_service: SessionTerminalService | None = None,
     enable_local_remote_access: bool = False,
     remote_user_root: Path | None = None,
@@ -394,6 +421,8 @@ def build_app(
         queue_driver=queue_driver,
         capability_driver=capability_driver,
         preferences_service=preferences_service,
+        agent_setup_service=agent_setup_service,
+        on_agent_install_succeeded=on_agent_install_succeeded,
         terminal_service=terminal_service,
         enable_local_remote_access=enable_local_remote_access,
         remote_user_root=remote_user_root,

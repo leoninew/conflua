@@ -22,6 +22,8 @@ from time import monotonic
 from typing import Any, Literal
 
 from conflua.application.runtimes.ports import AgentRuntimeConfigProvider
+from conflua.domain.rooms.models import AgentRuntime
+from conflua.infrastructure.agent_setup.locator import resolve_agent_executable
 from conflua.infrastructure.antigravity.dialect import ANTIGRAVITY_CHILD_ENV
 from conflua.infrastructure.claude.protocol import resolve_claude_command
 from conflua.infrastructure.codex.rpc import resolve_codex_command, write_codex_config
@@ -61,6 +63,18 @@ HOST_MANIFESTS: dict[Host, str] = {
     "agy": AGY_PLUGIN_MANIFEST,
     "claude": CLAUDE_PLUGIN_MANIFEST,
     "grok": CLAUDE_PLUGIN_MANIFEST,
+}
+_HOST_TO_RUNTIME: dict[Host, AgentRuntime] = {
+    "codex": "codex",
+    "agy": "antigravity",
+    "claude": "claude",
+    "grok": "grok",
+}
+_RUNTIME_TO_HOST: dict[AgentRuntime, Host] = {
+    "codex": "codex",
+    "antigravity": "agy",
+    "claude": "claude",
+    "grok": "grok",
 }
 
 
@@ -772,10 +786,10 @@ def _sync_safely(
 ) -> None:
     try:
         path, proxy = configured()
-        resolved = shutil.which(path) or shutil.which(host_name)
-        if resolved is None and host_name in {"claude", "grok"}:
-            binary_dir = ".local/bin" if host_name == "claude" else ".grok/bin"
-            resolved = shutil.which(str(Path.home() / binary_dir / host_name))
+        runtime = _HOST_TO_RUNTIME[host_name]
+        resolved = resolve_agent_executable(runtime, path).resolved_path
+        if resolved is None and path != host_name:
+            resolved = resolve_agent_executable(runtime, host_name).resolved_path
         if resolved is None:
             logger.info("Skipping Conflua plugin synchronization for unavailable %s", host_name)
             return
@@ -792,6 +806,59 @@ def _sync_safely(
         logger.warning("%s Conflua plugin synchronization failed: %s", host_name, error)
 
 
+def _configured_host(
+    host_name: Host, config: AgentRuntimeConfigProvider
+) -> Callable[[], tuple[str, str]]:
+    if host_name == "codex":
+
+        def codex() -> tuple[str, str]:
+            runtime = config.codex_config()
+            return runtime.command[0], runtime.https_proxy
+
+        return codex
+    if host_name == "agy":
+
+        def agy() -> tuple[str, str]:
+            runtime = config.antigravity_config()
+            return runtime.command[0], runtime.https_proxy
+
+        return agy
+    if host_name == "grok":
+
+        def grok() -> tuple[str, str]:
+            runtime = config.grok_config()
+            return runtime.command[0], runtime.https_proxy
+
+        return grok
+
+    def claude() -> tuple[str, str]:
+        runtime = config.claude_config()
+        return runtime.command[0], runtime.https_proxy
+
+    return claude
+
+
+def sync_host_plugin_async(
+    runtime: AgentRuntime,
+    config: AgentRuntimeConfigProvider,
+    resources: Path,
+    user_root: Path,
+    *,
+    host_timeout: float = HOST_TIMEOUT,
+    command_timeout: float = COMMAND_TIMEOUT,
+) -> bool:
+    host_name = _RUNTIME_TO_HOST[runtime]
+    executable = Path(sys.executable).absolute()
+    Thread(
+        target=_sync_safely,
+        args=(host_name, _configured_host(host_name, config), resources, user_root, executable),
+        kwargs={"host_timeout": host_timeout, "command_timeout": command_timeout},
+        name=f"conflua-plugin-sync-{host_name}",
+        daemon=True,
+    ).start()
+    return True
+
+
 def start_plugin_sync(
     config: AgentRuntimeConfigProvider,
     resources: Path,
@@ -800,33 +867,12 @@ def start_plugin_sync(
     host_timeout: float = HOST_TIMEOUT,
     command_timeout: float = COMMAND_TIMEOUT,
 ) -> None:
-    def codex() -> tuple[str, str]:
-        runtime = config.codex_config()
-        return runtime.command[0], runtime.https_proxy
-
-    def agy() -> tuple[str, str]:
-        runtime = config.antigravity_config()
-        return runtime.command[0], runtime.https_proxy
-
-    def grok() -> tuple[str, str]:
-        runtime = config.grok_config()
-        return runtime.command[0], runtime.https_proxy
-
-    def claude() -> tuple[str, str]:
-        runtime = config.claude_config()
-        return runtime.command[0], runtime.https_proxy
-
     executable = Path(sys.executable).absolute()
-    workers: tuple[tuple[Host, Callable[[], tuple[str, str]]], ...] = (
-        ("codex", codex),
-        ("agy", agy),
-        ("claude", claude),
-        ("grok", grok),
-    )
-    for host_name, configured in workers:
+    hosts: tuple[Host, ...] = ("codex", "agy", "claude", "grok")
+    for host_name in hosts:
         Thread(
             target=_sync_safely,
-            args=(host_name, configured, resources, user_root, executable),
+            args=(host_name, _configured_host(host_name, config), resources, user_root, executable),
             kwargs={"host_timeout": host_timeout, "command_timeout": command_timeout},
             name=f"conflua-plugin-sync-{host_name}",
             daemon=True,

@@ -1,6 +1,6 @@
 # Prepare Agents & Plugin Sync
 
-Conflua coordinates the agent CLIs already installed and signed in on your computer. Set up any one or more of them to begin.
+Conflua coordinates the agent CLIs already installed and signed in on your computer. Set up any one or more of them to begin—even without Node.js or npm preinstalled, you can view OS-matched official native install commands and run a confirmed one-click install directly in **Settings → Agents** on Desktop.
 
 ## Install & Sign In
 
@@ -25,7 +25,8 @@ Every time Conflua Desktop starts, it automatically syncs the Conflua plugin (MC
 
 Open **Settings → Agents** on Desktop to configure each runtime individually:
 
-- **Executable Path**: Found automatically from `PATH`. If a CLI lives in a custom directory, browse to its full path and restart Conflua Desktop.
+- **Install Detection & One-Click Install**: Each agent card detects whether the CLI is available and shows its version and resolved path. When missing, the card expands OS-specific official native install commands (no Node.js / npm required) that you can copy or run locally after explicit confirmation—automatically inheriting any saved `HTTPS_PROXY`, refreshing detection and plugin sync on completion, and offering an **Open terminal to sign in** shortcut.
+- **Executable Path**: Resolved automatically from `PATH` and official default install locations. If a custom path is invalid while a default install exists, you can apply the detected path in one click or browse manually.
 - **Permission Policy**: Sets the default approval mode for newly created sessions (for example, Codex sessions created by Conflua allow direct workspace file access without per-step prompts).
 - **Allowed Models**: Optional filter for the Add Member model list; leave unchecked to show every model the runtime offers.
 - **Per-Runtime `HTTPS_PROXY`**: Enter an `http://` or `https://` proxy URL, or leave blank to inherit your system environment. Changes take effect on the next session for Antigravity, Grok Build, and Claude Code; for Codex, click **Restart and Apply** (which restarts the shared daemon and may interrupt active Codex turns).

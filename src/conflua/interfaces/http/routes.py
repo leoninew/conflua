@@ -15,6 +15,7 @@ from conflua.interfaces.http.filesystem import router as filesystem_router
 from conflua.interfaces.http.images.routes import router as image_router
 from conflua.interfaces.http.members.routes import router as member_router
 from conflua.interfaces.http.messages.routes import router as message_router
+from conflua.interfaces.http.preferences.agent_setup_routes import router as agent_setup_router
 from conflua.interfaces.http.preferences.routes import router as preferences_router
 from conflua.interfaces.http.queues.routes import router as queue_router
 from conflua.interfaces.http.rooms.routes import router as room_router
@@ -41,6 +42,7 @@ api_router = APIRouter(prefix="/api", dependencies=[Depends(reject_nul_in_connec
 api_router.include_router(app_info_router)
 api_router.include_router(diagnostics_router)
 api_router.include_router(preferences_router)
+api_router.include_router(agent_setup_router)
 api_router.include_router(room_router)
 api_router.include_router(channel_router)
 api_router.include_router(member_router)

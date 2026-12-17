@@ -22,6 +22,7 @@ from conflua import __version__
 from conflua.application.errors.members import CodexUnavailableError
 from conflua.application.runtimes.ports import CodexRuntimeConfig
 from conflua.infrastructure.acp.rpc import AcpRpcClient
+from conflua.infrastructure.agent_setup.locator import fallback_agent_executable
 from conflua.infrastructure.codex.errors import (
     CodexDaemonNotRunningError,
     ProxyConfigurationError,
@@ -47,7 +48,10 @@ class CodexRpc(Protocol):
 
 
 def _launch_command(command: Sequence[str]) -> list[str]:
-    executable = shutil.which(command[0]) or command[0]
+    executable = shutil.which(command[0])
+    if executable is None:
+        executable = fallback_agent_executable("codex", command[0])
+    executable = executable or command[0]
     path = Path(executable)
     if path.suffix.lower() not in {".cmd", ".bat", ".ps1"}:
         return [executable, *command[1:]]

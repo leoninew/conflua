@@ -4,7 +4,6 @@ import json
 import logging
 import shutil
 import subprocess
-import sys
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
@@ -18,6 +17,8 @@ from conflua.infrastructure.acp.errors import (
     AcpDisconnectedError,
     AcpRejectedError,
 )
+from conflua.infrastructure.agent_setup.catalog import runtime_for_command_name
+from conflua.infrastructure.agent_setup.locator import fallback_agent_executable
 from conflua.infrastructure.runtimes.network import child_environment
 
 logger = logging.getLogger(__name__)
@@ -27,23 +28,9 @@ type ServerRequestHandler = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 
 def _fallback_acp_executable(command_name: str) -> str | None:
-    home = Path.home()
-    candidates: tuple[Path, ...] = ()
-    if command_name == "grok":
-        candidates = (home / ".grok" / "bin" / "grok",)
-    elif command_name == "agy":
-        candidates = (
-            (
-                home / ".gemini" / "antigravity" / "bin" / "agy",
-                home / "Library" / "Application Support" / "Antigravity" / "bin" / "agy",
-            )
-            if sys.platform == "darwin"
-            else (home / ".gemini" / "antigravity" / "bin" / "agy",)
-        )
-    for candidate in candidates:
-        resolved = shutil.which(str(candidate))
-        if resolved is not None:
-            return resolved
+    runtime = runtime_for_command_name(command_name)
+    if runtime in {"antigravity", "grok"}:
+        return fallback_agent_executable(runtime, command_name)
     return None
 
 

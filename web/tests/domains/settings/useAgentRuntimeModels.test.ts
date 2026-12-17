@@ -158,4 +158,36 @@ describe("useAgentRuntimeModels", () => {
       scope.stop();
     }
   });
+
+  it("skips loading models when enabled is false and loads once enabled turns true", async () => {
+    vi.mocked(fetchSessionModels).mockResolvedValueOnce(AGY_MODELS);
+    const enabled = ref(false);
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useAgentRuntimeModels({
+        runtime: () => "antigravity",
+        local: () => true,
+        active: () => true,
+        enabled: () => enabled.value,
+      }),
+    )!;
+
+    try {
+      await flushPromises();
+      await nextTick();
+      expect(fetchSessionModels).not.toHaveBeenCalled();
+      expect(state.loading.value).toBe(false);
+      expect(state.loaded.value).toBe(false);
+      expect(state.error.value).toBeNull();
+
+      enabled.value = true;
+      await flushPromises();
+      await nextTick();
+      expect(fetchSessionModels).toHaveBeenCalledTimes(1);
+      expect(state.loaded.value).toBe(true);
+      expect(state.allModels.value).toEqual(AGY_MODELS);
+    } finally {
+      scope.stop();
+    }
+  });
 });

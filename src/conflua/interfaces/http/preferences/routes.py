@@ -3,7 +3,10 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Body
 
 from conflua.application.dto.preferences import Preferences, UpdatePreferences
-from conflua.interfaces.http.preferences.dependencies import PreferencesDependency
+from conflua.interfaces.http.preferences.dependencies import (
+    OptionalAgentSetupDependency,
+    PreferencesDependency,
+)
 
 router = APIRouter(prefix="/preferences", tags=["preferences"])
 
@@ -14,13 +17,20 @@ def get_preferences(service: PreferencesDependency) -> Preferences:
 
 
 @router.patch("")
-def update_preferences(request: UpdatePreferences, service: PreferencesDependency) -> Preferences:
-    return service.update(
+def update_preferences(
+    request: UpdatePreferences,
+    service: PreferencesDependency,
+    agent_setup: OptionalAgentSetupDependency,
+) -> Preferences:
+    updated = service.update(
         language=request.language,
         theme=request.theme,
         user_name=request.user_name,
         agents=request.agents,
     )
+    if request.agents is not None and agent_setup is not None:
+        agent_setup.invalidate_cache()
+    return updated
 
 
 @router.post("/codex-proxy/apply", status_code=204)

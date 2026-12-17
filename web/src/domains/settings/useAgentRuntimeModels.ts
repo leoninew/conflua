@@ -10,6 +10,7 @@ export function useAgentRuntimeModels(options: {
   runtime: () => AgentRuntime;
   local?: () => boolean;
   active?: () => boolean;
+  enabled?: () => boolean;
 }) {
   const preferences = usePreferencesStore();
   const runtimeModels = useRuntimeModelsStore();
@@ -23,6 +24,7 @@ export function useAgentRuntimeModels(options: {
 
   const isLocal = computed(() => Boolean(options.local?.()));
   const isActive = computed(() => options.active?.() ?? true);
+  const isEnabled = computed(() => options.enabled?.() ?? true);
   const currentConfig = computed(() => preferences.agents[options.runtime()]);
   const loadFailed = computed(() => preferences.error?.key === "settings.loadFailed");
   const effectiveModelProxy = computed(() =>
@@ -33,6 +35,8 @@ export function useAgentRuntimeModels(options: {
     const targetRuntime = options.runtime();
     const local = isLocal.value;
     const requestId = ++requestSeq;
+    loadedRuntime = targetRuntime;
+    loadedConfigKey = `${currentConfig.value.path}\0${effectiveModelProxy.value}`;
     error.value = null;
     if (!force) {
       const cached = runtimeModels.getCached(targetRuntime, { local });
@@ -73,13 +77,22 @@ export function useAgentRuntimeModels(options: {
   watch(
     [
       isActive,
+      isEnabled,
       options.runtime,
       () => currentConfig.value.path,
       effectiveModelProxy,
       () => preferences.loading,
       loadFailed,
     ],
-    ([active, runtime, path, proxy, prefsLoading, prefsLoadFailed]) => {
+    ([active, enabled, runtime, path, proxy, prefsLoading, prefsLoadFailed]) => {
+      if (!enabled) {
+        requestSeq += 1;
+        loading.value = false;
+        error.value = null;
+        loadedRuntime = null;
+        loadedConfigKey = null;
+        return;
+      }
       if (!active || prefsLoading || prefsLoadFailed) {
         return;
       }
