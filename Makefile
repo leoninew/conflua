@@ -2,7 +2,7 @@
 
 fix ?= 0
 profile ?= dev
-variant ?= debug
+variant ?= $(if $(filter prod,$(profile)),release,debug)
 serial ?=
 ANDROID_GRADLE_FLAGS ?=
 PNPM ?= $(if $(filter Windows_NT,$(OS)),corepack.cmd,corepack) pnpm
@@ -35,8 +35,8 @@ help:
 	@printf "  make android-deps     Install locked Capacitor Android dependencies\n"
 	@printf "  make android-sync     Sync mobile assets and Capacitor Android plugins\n"
 	@printf "  make android-test     Run Android unit tests\n"
-	@printf "  make android-build    Build Android APK (variant=debug|release, default debug)\n"
-	@printf "  make android-install  Build and install Android APK via adb (variant=debug|release, serial=<id>)\n"
+	@printf "  make android-build    Build Android APK (profile=dev|prod, variant=debug|release; prod defaults to release)\n"
+	@printf "  make android-install  Build and install Android APK via adb (profile=dev|prod, variant=debug|release, serial=<id>)\n"
 
 deps:
 	uv sync --all-groups --all-extras --locked

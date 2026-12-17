@@ -44,9 +44,10 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-t
 make android-deps                              # 安装锁定 mobile 依赖
 make android-sync                              # 构建 Local Hub 并同步 Capacitor Android 工程
 make android-test                              # 运行 Android JUnit 单元测试
-make android-build                             # 构建 Debug APK（默认 variant=debug）
-make android-build variant=release             # 构建 Release APK（需配置签名）
+make android-build                             # 默认 profile=dev、variant=debug（优先 data/conflua-debug.jks，否则回退用户目录）
+make android-build profile=prod                # 读取 .env.prod、默认 variant=release 并使用 release jks 签名
 make android-install serial=<serial>           # 编译并安装 Debug APK 到指定设备
+make android-install profile=prod serial=<serial> # 编译并安装 Release APK 到指定设备
 ```
 
 在 `mobile/` 目录内可用的维护脚本：

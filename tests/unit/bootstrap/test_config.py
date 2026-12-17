@@ -264,6 +264,10 @@ def test_load_settings_ignores_android_build_variables_in_profile_dotenv(
                 "CONFLUA_ANDROID_KEYSTORE_PASSWORD=secret",
                 "CONFLUA_ANDROID_KEY_ALIAS=conflua-debug",
                 "CONFLUA_ANDROID_KEY_PASSWORD=secret",
+                "CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH=data/conflua-debug.jks",
+                "CONFLUA_ANDROID_DEBUG_KEYSTORE_PASSWORD=secret",
+                "CONFLUA_ANDROID_DEBUG_KEY_ALIAS=conflua-debug",
+                "CONFLUA_ANDROID_DEBUG_KEY_PASSWORD=secret",
                 "CONFLUA_ANDROID_VERSION_NAME=0.1.0",
                 "CONFLUA_ANDROID_VERSION_CODE=1000",
             ]

@@ -25,17 +25,24 @@
   -alias conflua-release
 ```
 
-## 2. 本地构建签名 Release APK
+## 2. 本地按 Profile 签名构建（Debug / Release）
 
-`mobile/android/app/build.gradle` 支持通过 `mobile/android/keystore.properties` 或 `CONFLUA_ANDROID_*` 环境变量注入签名（`keystore.properties` 优先级高于环境变量）；`make android-build` / `make android-install` 会按 `profile=<profile>`（默认 `dev`）自动读取仓库根 `.env.<profile>` 中的工具链与签名变量（相对路径 `data/...` 自动按仓库根解析，终端显式环境变量优先级更高）。
+`mobile/android/app/build.gradle` 支持通过 `mobile/android/keystore.properties` 或环境变量注入签名（`keystore.properties` 优先级高于环境变量）；`make android-build` / `make android-install` 会通过 `scripts/android_run.py` 按 `profile=<profile>` 自动读取仓库根 `.env.<profile>` 中的工具链与签名变量（终端显式环境变量优先级更高）：
 
-### 方式 A：写入 `.env.<profile>`（推荐，配合 `Makefile` 使用）
+- **`profile=dev`（默认）**：默认构建 `variant=debug`（`app-debug.apk`），读取 `.env.dev`。签名密钥优先使用仓库 `data/` 目录中的调试密钥（如 `data/conflua-debug.jks`）；若 `data/` 中不存在，依次回退检查用户目录（`~/.conflua/data/`、`~/.android/`），均不存在时回退至 Android Gradle Plugin 默认的用户目录 `~/.android/debug.keystore`。
+- **`profile=prod`**：默认构建 `variant=release`（`app-release.apk`），读取 `.env.prod`，优先查找并使用仓库 `data/` 目录中的正式密钥（如 `data/conflua-release.jks`，不存在时再查找用户目录 `~/.conflua/data/`、`~/.android/`）；若配置了正式密钥路径但文件不存在，会在调用 Gradle 前立即报错中止。
 
-按 [`.env.example`](../../.env.example) 在 `.env.dev`（或 `.env.prod`）中配置本机路径与凭据后直接构建：
+> GitHub Actions 工作流（`.github/workflows/build-android.yml`）直接调用 `./gradlew` 并通过 Secrets 注入 `CONFLUA_ANDROID_KEYSTORE_*`，不受本地 `.env.<profile>` 与自定义 Debug 签名回退逻辑影响。
+
+### 方式 A：按 `.env.dev` / `.env.prod` 配置（推荐，配合 `Makefile` 使用）
+
+按 [`.env.example`](../../.env.example) 在 `.env.dev` 配置 Debug 签名、在 `.env.prod` 配置 Release 签名后直接构建或安装：
 
 ```bash
-make android-build variant=release               # 读取 .env.dev
-make android-build variant=release profile=prod  # 读取 .env.prod
+make android-build                          # 默认 profile=dev、variant=debug（优先 data/conflua-debug.jks，否则回退用户目录）
+make android-install serial=<serial>        # 编译并安装 Debug APK
+make android-build profile=prod             # 读取 .env.prod，默认 variant=release，使用 release jks
+make android-install profile=prod serial=<serial>
 ```
 
 ### 方式 B：终端临时环境变量（适合 CI 或单次覆盖）

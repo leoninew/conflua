@@ -13,6 +13,15 @@ if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.withInputStream { keystoreProperties.load(it) }
 }
 
+def debugStoreFile = keystoreProperties.getProperty('debugStoreFile') ?: System.getenv('CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH')
+def debugStorePassword = keystoreProperties.getProperty('debugStorePassword') ?: System.getenv('CONFLUA_ANDROID_DEBUG_KEYSTORE_PASSWORD')
+def debugKeyAlias = keystoreProperties.getProperty('debugKeyAlias') ?: System.getenv('CONFLUA_ANDROID_DEBUG_KEY_ALIAS')
+def debugKeyPassword = keystoreProperties.getProperty('debugKeyPassword') ?: System.getenv('CONFLUA_ANDROID_DEBUG_KEY_PASSWORD')
+def debugStoreFileObj = (debugStoreFile != null && !debugStoreFile.trim().isEmpty()) ? file(debugStoreFile.trim()) : null
+def hasDebugSigning = debugStoreFileObj != null &&
+        debugStoreFileObj.isFile() &&
+        [debugStorePassword, debugKeyAlias, debugKeyPassword].every { it != null && !it.trim().isEmpty() }
+
 def releaseStoreFile = keystoreProperties.getProperty('storeFile') ?: System.getenv('CONFLUA_ANDROID_KEYSTORE_PATH')
 def releaseStorePassword = keystoreProperties.getProperty('storePassword') ?: System.getenv('CONFLUA_ANDROID_KEYSTORE_PASSWORD')
 def releaseKeyAlias = keystoreProperties.getProperty('keyAlias') ?: System.getenv('CONFLUA_ANDROID_KEY_ALIAS')
@@ -38,6 +47,14 @@ android {
         }
     }
     signingConfigs {
+        if (hasDebugSigning) {
+            debug {
+                storeFile debugStoreFileObj
+                storePassword debugStorePassword
+                keyAlias debugKeyAlias
+                keyPassword debugKeyPassword
+            }
+        }
         if (hasReleaseSigning) {
             release {
                 storeFile file(releaseStoreFile)
@@ -51,6 +68,9 @@ android {
         debug {
             applicationIdSuffix ".debug"
             versionNameSuffix "-debug"
+            if (hasDebugSigning) {
+                signingConfig signingConfigs.debug
+            }
         }
         release {
             minifyEnabled true
