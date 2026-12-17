@@ -65,11 +65,23 @@ export interface AndroidShellBridge {
     targetServerDeviceId: string,
     accessMode: "lan" | "gate",
   ) => string | AndroidDeviceAuthSignature | null | undefined;
+  getNotificationPermissionState?: () => string;
+  requestNotificationPermission?: () =>
+    string | { ok: boolean; permission?: string; pending?: boolean };
+  notifyIncomingMessage?: (payloadJson: string) => boolean;
+  isBackgroundKeepAliveEnabled?: () => boolean;
+  setBackgroundKeepAlive?: (enabled: boolean) => boolean;
+  saveImageToGallery?: (base64Data: string, mimeType: string, fileName: string) => string;
+  shareImage?: (base64Data: string, mimeType: string, fileName: string) => string;
+  consumePendingShare?: () => string;
+  isVoiceInputSupported?: () => boolean;
+  startVoiceInput?: (requestId: string, lang: string) => string;
 }
 
 declare global {
   interface Window {
     __confluaAndroidShell?: AndroidShellBridge;
+    __confluaNavigateTargetPath?: (path: string) => boolean;
   }
 }
 

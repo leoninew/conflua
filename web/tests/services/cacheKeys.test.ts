@@ -119,6 +119,8 @@ describe("cacheKeys", () => {
     expect(clientCacheKey("device-label")).toBe("conflua:client:device-label");
     expect(clientCacheKey("auto-read-aloud")).toBe("conflua:client:auto-read-aloud");
     expect(clientCacheKey("keyboard-shortcuts")).toBe("conflua:client:keyboard-shortcuts");
+    expect(clientCacheKey("message-alerts")).toBe("conflua:client:message-alerts");
+    expect(clientCacheKey("ui-zoom")).toBe("conflua:client:ui-zoom");
 
     expect(remoteCacheKey("instances")).toBe("conflua:remote:instances");
     expect(remoteCacheKey("current-instance")).toBe("conflua:remote:current-instance");
