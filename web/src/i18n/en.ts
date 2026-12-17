@@ -1561,7 +1561,6 @@ export default {
     unset: "Not set",
     customized: "Customized",
     disabled: "Disabled",
-    composerNote: "In composer: Enter to send, Shift + Enter for new line",
     manageInSettings: "Manage shortcuts in Settings",
     groups: {
       switch: "Switching",
@@ -1582,6 +1581,8 @@ export default {
       toggleRightPanel: "Toggle right panel",
       openSettings: "Open / leave settings",
       showShortcuts: "Keyboard shortcuts",
+      sendMessage: "Send message (in composer)",
+      insertNewline: "New line (in composer)",
     },
     settings: {
       title: "Keyboard shortcuts",

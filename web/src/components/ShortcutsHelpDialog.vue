@@ -29,7 +29,6 @@
     </div>
 
     <footer class="shortcuts-help-footer">
-      <p class="shortcuts-help-note">{{ t("shortcuts.composerNote") }}</p>
       <button type="button" class="shortcuts-help-settings-link" @click="openShortcutSettings">
         <span>{{ t("shortcuts.manageInSettings") }}</span>
         <AppIcon name="arrow" />
@@ -61,15 +60,31 @@
   const remote = useRemoteContext();
   const isMac = isMacPlatform();
 
+  const composerStaticItems = computed(() => [
+    {
+      id: "composer-send-message",
+      label: t("shortcuts.actions.sendMessage"),
+      keys: ["Enter"],
+    },
+    {
+      id: "composer-insert-newline",
+      label: t("shortcuts.actions.insertNewline"),
+      keys: [isMac ? "⇧" : "Shift", "Enter"],
+    },
+  ]);
+
   const groups = computed(() =>
     SHORTCUT_GROUPS.map((group) => ({
       id: group,
       title: t(`shortcuts.groups.${group}`),
-      items: PC_SHORTCUTS.filter((item) => item.group === group).map((item) => ({
-        id: item.id,
-        label: t(item.labelKey),
-        keys: formatShortcutKeys(item.id, isMac),
-      })),
+      items: [
+        ...PC_SHORTCUTS.filter((item) => item.group === group).map((item) => ({
+          id: item.id,
+          label: t(item.labelKey),
+          keys: formatShortcutKeys(item.id, isMac),
+        })),
+        ...(group === "chat" ? composerStaticItems.value : []),
+      ],
     })),
   );
 
@@ -179,19 +194,12 @@
   .shortcuts-help-footer {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     flex-wrap: wrap;
     gap: 10px 16px;
     margin-top: 16px;
     padding-top: 12px;
     border-top: 1px solid hsl(var(--border));
-  }
-
-  .shortcuts-help-note {
-    margin: 0;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
   }
 
   .shortcuts-help-settings-link {

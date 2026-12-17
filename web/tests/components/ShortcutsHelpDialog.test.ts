@@ -80,11 +80,11 @@ describe("ShortcutsHelpDialog", () => {
 
     const html = await renderToString(app);
 
-    // Three group titles and all 13 action rows
+    // Three group titles and all 13 action rows + 2 fixed composer rows in chat group
     expect(html).toContain("切换");
     expect(html).toContain("聊天与频道");
     expect(html).toContain("工作区与面板");
-    expect((html.match(/class="shortcuts-help-row"/g) ?? []).length).toBe(PC_SHORTCUTS.length);
+    expect((html.match(/class="shortcuts-help-row"/g) ?? []).length).toBe(PC_SHORTCUTS.length + 2);
 
     // Updated custom shortcut (Ctrl + P) & cancelled shortcut (未设置)
     expect(html).toContain("切换项目（项目总览）");
@@ -94,8 +94,15 @@ describe("ShortcutsHelpDialog", () => {
     expect(html).toContain('class="shortcuts-help-unset"');
     expect(html).toContain(">未设置</span>");
 
-    // Footer composer note & manage link
-    expect(html).toContain("输入框内：Enter 发送，Shift + Enter 换行");
+    // Composer Enter & Shift+Enter rendered as standard kbd entries inside chat group, no footer note
+    const chatGroupMatch = html.match(/<section[^>]*><h3[^>]*>聊天与频道<\/h3>[\s\S]*?<\/section>/);
+    expect(chatGroupMatch?.[0]).toContain("发送消息（输入框内）");
+    expect(chatGroupMatch?.[0]).toContain("换行（输入框内）");
+    expect(chatGroupMatch?.[0]).toMatch(/<kbd class="shortcuts-help-kbd"[^>]*>Enter<\/kbd>/);
+    expect(chatGroupMatch?.[0]).toMatch(/<kbd class="shortcuts-help-kbd"[^>]*>Shift<\/kbd>/);
+
+    expect(html).not.toContain("shortcuts-help-note");
+    expect(html).not.toContain("输入框内：Enter 发送");
     expect(html).toContain("在设置中管理快捷键");
   });
 
@@ -126,6 +133,10 @@ describe("ShortcutsHelpDialog", () => {
     expect(html).toContain(">⌘</kbd>");
     expect(html).toContain(">⇧</kbd>");
     expect(html).toContain(">⌥</kbd>");
+    expect(html).toContain("Send message (in composer)");
+    expect(html).toContain("New line (in composer)");
+    expect(html).toContain(">Enter</kbd>");
+    expect(html).not.toContain("shortcuts-help-note");
   });
 
   it("targets preferences in local mode and client-settings in remote browser mode", async () => {

@@ -1459,7 +1459,6 @@ export default {
     unset: "未设置",
     customized: "已自定义",
     disabled: "已取消",
-    composerNote: "输入框内：Enter 发送，Shift + Enter 换行",
     manageInSettings: "在设置中管理快捷键",
     groups: {
       switch: "切换",
@@ -1480,6 +1479,8 @@ export default {
       toggleRightPanel: "折叠 / 展开右侧详情栏",
       openSettings: "打开 / 返回设置",
       showShortcuts: "快捷键速查",
+      sendMessage: "发送消息（输入框内）",
+      insertNewline: "换行（输入框内）",
     },
     settings: {
       title: "快捷键",
