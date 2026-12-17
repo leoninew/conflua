@@ -1,19 +1,33 @@
 from __future__ import annotations
 
 import ctypes
+import http.client
 import json
 import os
 import sys
+import urllib.error
+import urllib.parse
+import urllib.request
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from types import TracebackType
 
 LOCK_FILENAME = "desktop.lock"
 RUNTIME_FILENAME = "runtime.json"
+ACTIVATION_TOKEN_HEADER = "X-Conflua-Activation-Token"
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _ERROR_ACCESS_DENIED = 5
 _STILL_ACTIVE = 259
+
+
+@dataclass(frozen=True)
+class RuntimeEndpoint:
+    pid: int
+    url: str
+    activation_token: str | None = None
 
 
 class DesktopInstanceAlreadyRunningError(RuntimeError):
@@ -113,11 +127,22 @@ class DesktopInstanceLock:
         self.release()
 
 
-def write_runtime_endpoint(user_root: Path, url: str, *, pid: int | None = None) -> Path:
-    """Atomically publish the active desktop server URL and owner PID."""
+def write_runtime_endpoint(
+    user_root: Path,
+    url: str,
+    *,
+    pid: int | None = None,
+    activation_token: str | None = None,
+) -> Path:
+    """Atomically publish the active desktop server URL, owner PID, and activation token."""
     user_root.mkdir(parents=True, exist_ok=True)
     target = user_root / RUNTIME_FILENAME
-    payload = {"pid": os.getpid() if pid is None else pid, "url": url.rstrip("/")}
+    payload: dict[str, object] = {
+        "pid": os.getpid() if pid is None else pid,
+        "url": url.rstrip("/"),
+    }
+    if activation_token:
+        payload["activationToken"] = activation_token
     temp_path: Path | None = None
     try:
         with NamedTemporaryFile(
@@ -131,6 +156,9 @@ def write_runtime_endpoint(user_root: Path, url: str, *, pid: int | None = None)
             temp_path = Path(handle.name)
             json.dump(payload, handle, ensure_ascii=False, indent=2)
             handle.write("\n")
+        if os.name != "nt":
+            with suppress(OSError):
+                os.chmod(temp_path, 0o600)
         os.replace(temp_path, target)
     except BaseException:
         if temp_path is not None:
@@ -199,12 +227,12 @@ def is_desktop_exited(user_root: Path) -> bool:
     return not is_desktop_lock_held(user_root)
 
 
-def read_runtime_endpoint(user_root: Path) -> str | None:
-    """Return the active desktop base URL if ``runtime.json`` references a live PID."""
+def read_runtime_endpoint_info(user_root: Path) -> RuntimeEndpoint | None:
+    """Return active desktop endpoint metadata if ``runtime.json`` references a live PID."""
     target = user_root / RUNTIME_FILENAME
     try:
         payload = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeError, json.JSONDecodeError):
         return None
     if not isinstance(payload, dict):
         return None
@@ -217,4 +245,51 @@ def read_runtime_endpoint(user_root: Path) -> str | None:
     normalized = url.strip().rstrip("/")
     if not normalized.startswith(("http://", "https://")):
         return None
-    return normalized
+    raw_token = payload.get("activationToken")
+    token = raw_token.strip() if isinstance(raw_token, str) and raw_token.strip() else None
+    return RuntimeEndpoint(pid=pid, url=normalized, activation_token=token)
+
+
+def read_runtime_endpoint(user_root: Path) -> str | None:
+    """Return the active desktop base URL if ``runtime.json`` references a live PID."""
+    info = read_runtime_endpoint_info(user_root)
+    return info.url if info is not None else None
+
+
+def _is_loopback_http_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if parsed.scheme not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host not in _LOOPBACK_HOSTS:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return port is None or 1 <= port <= 65535
+
+
+def request_existing_instance_activation(user_root: Path, *, timeout_seconds: float = 2.0) -> bool:
+    """Request an already-running local desktop instance to restore and focus its window."""
+    info = read_runtime_endpoint_info(user_root)
+    if info is None or not info.activation_token or not _is_loopback_http_url(info.url):
+        return False
+    request = urllib.request.Request(
+        f"{info.url}/local/desktop/activate",
+        data=b"",
+        method="POST",
+        headers={
+            ACTIVATION_TOKEN_HEADER: info.activation_token,
+            "Content-Length": "0",
+        },
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=timeout_seconds) as response:
+            return int(getattr(response, "status", 0)) == 200
+    except (OSError, ValueError, urllib.error.URLError, http.client.HTTPException):
+        return False

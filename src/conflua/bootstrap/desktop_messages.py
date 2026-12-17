@@ -15,6 +15,11 @@ _MESSAGES: dict[ResolvedLanguage, dict[str, str]] = {
             "Conflua 桌面管理端已由用户正常关闭，本地服务即将停止，"
             "管理端重新上线前无须调用 Conflua MCP/CLI，无需排查或回复。"
         ),
+        "trayOpen": "打开 Conflua",
+        "trayQuit": "退出 Conflua",
+        "trayTooltip": "Conflua",
+        "trayTooltipUnread": "Conflua - 有未读消息",
+        "trayTooltipUnreadCount": "Conflua - {count} 个频道有未读消息",
     },
     "en": {
         "exitTitle": "Exit Conflua",
@@ -31,6 +36,11 @@ _MESSAGES: dict[ResolvedLanguage, dict[str, str]] = {
             "stopping. Do not call Conflua MCP/CLI until it is back online, and do not "
             "investigate or reply."
         ),
+        "trayOpen": "Open Conflua",
+        "trayQuit": "Quit Conflua",
+        "trayTooltip": "Conflua",
+        "trayTooltipUnread": "Conflua - Unread messages",
+        "trayTooltipUnreadCount": "Conflua - {count} channels with unread messages",
     },
 }
 

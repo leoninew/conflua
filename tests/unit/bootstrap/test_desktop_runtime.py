@@ -1,18 +1,25 @@
 import json
 import os
+import urllib.error
+import urllib.request
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from pytest import MonkeyPatch
 
 from conflua.bootstrap.desktop_runtime import (
+    ACTIVATION_TOKEN_HEADER,
     DesktopInstanceAlreadyRunningError,
     DesktopInstanceLock,
+    RuntimeEndpoint,
     clear_runtime_endpoint,
     is_desktop_exited,
     is_desktop_lock_held,
     is_process_alive,
     read_runtime_endpoint,
+    read_runtime_endpoint_info,
+    request_existing_instance_activation,
     write_runtime_endpoint,
 )
 
@@ -90,3 +97,77 @@ def test_is_desktop_exited_distinguishes_running_never_run_and_exited(tmp_path: 
 
     write_runtime_endpoint(tmp_path, "http://127.0.0.1:9085", pid=999999999)
     assert is_desktop_exited(tmp_path) is True
+
+
+def test_runtime_endpoint_info_and_activation_request(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    write_runtime_endpoint(
+        tmp_path,
+        "http://127.0.0.1:9088/",
+        activation_token="secret-token-123",
+    )
+    assert read_runtime_endpoint_info(tmp_path) == RuntimeEndpoint(
+        pid=os.getpid(),
+        url="http://127.0.0.1:9088",
+        activation_token="secret-token-123",
+    )
+    assert read_runtime_endpoint(tmp_path) == "http://127.0.0.1:9088"
+
+    captured: dict[str, object] = {}
+
+    class FakeResponse:
+        status = 200
+
+        def __enter__(self) -> "FakeResponse":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    class FakeOpener:
+        def open(self, request: urllib.request.Request, timeout: float) -> FakeResponse:
+            captured["url"] = request.full_url
+            captured["method"] = request.get_method()
+            headers = {k.lower(): v for k, v in request.header_items()}
+            captured["token"] = headers.get(ACTIVATION_TOKEN_HEADER.lower())
+            captured["timeout"] = timeout
+            return FakeResponse()
+
+    proxy_handlers: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        urllib.request,
+        "ProxyHandler",
+        lambda proxies=None: proxy_handlers.append(proxies or {}) or Mock(),
+    )
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_args: FakeOpener())
+
+    assert request_existing_instance_activation(tmp_path, timeout_seconds=1.5) is True
+    assert proxy_handlers == [{}]
+    assert captured == {
+        "url": "http://127.0.0.1:9088/local/desktop/activate",
+        "method": "POST",
+        "token": "secret-token-123",
+        "timeout": 1.5,
+    }
+
+    # Non-loopback host must be rejected without sending HTTP requests.
+    write_runtime_endpoint(
+        tmp_path,
+        "http://192.168.1.50:9088",
+        activation_token="secret-token-123",
+    )
+    assert request_existing_instance_activation(tmp_path) is False
+
+    # Missing token or transport failure returns False.
+    write_runtime_endpoint(tmp_path, "http://127.0.0.1:9088")
+    assert request_existing_instance_activation(tmp_path) is False
+
+    write_runtime_endpoint(tmp_path, "http://127.0.0.1:9088", activation_token="tok")
+
+    class FailingOpener:
+        def open(self, _request: urllib.request.Request, timeout: float) -> object:
+            raise urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_args: FailingOpener())
+    assert request_existing_instance_activation(tmp_path) is False

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import hmac
 import logging
 import socket
 import threading
@@ -13,11 +14,13 @@ from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from starlette.datastructures import State
 
 from conflua.application.config import AppConfig
 from conflua.application.preferences.service import PreferencesService
+from conflua.bootstrap.desktop_runtime import ACTIVATION_TOKEN_HEADER
 from conflua.bootstrap.http import build_app
 from conflua.bootstrap.paths import user_data_root
 from conflua.bootstrap.remote_access import (
@@ -278,6 +281,31 @@ class LocalApiServer:
 
     def __exit__(self, *_: object) -> None:
         self.stop()
+
+
+_ACTIVATION_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "testclient"})
+
+
+def mount_desktop_activation_route(
+    app: FastAPI,
+    *,
+    activation_token: str,
+    on_activate: Callable[[], None],
+) -> None:
+    """Expose a loopback-only route to restore and focus the running desktop window."""
+    if not activation_token:
+        raise ValueError("activation_token must not be empty")
+
+    @app.post("/local/desktop/activate", include_in_schema=False)
+    def activate_desktop_window(request: Request) -> JSONResponse:
+        client_host = request.client.host if request.client is not None else None
+        if request.scope.get("conflua_remote") or client_host not in _ACTIVATION_LOOPBACK_HOSTS:
+            return JSONResponse({"detail": "Forbidden"}, status_code=403)
+        provided_token = request.headers.get(ACTIVATION_TOKEN_HEADER, "")
+        if not provided_token or not hmac.compare_digest(provided_token, activation_token):
+            return JSONResponse({"detail": "Forbidden"}, status_code=403)
+        on_activate()
+        return JSONResponse({"status": "activated"}, status_code=200)
 
 
 def _create_remote_runtime(

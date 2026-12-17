@@ -13,13 +13,19 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
 
 from conflua.application.dto.desktop import DesktopExitSessionFailure, PublishedExitNotification
 from conflua.bootstrap import desktop
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.desktop import LocalApiServer
-from conflua.bootstrap.desktop_runtime import DesktopInstanceAlreadyRunningError
+from conflua.bootstrap.desktop_runtime import (
+    ACTIVATION_TOKEN_HEADER,
+    DesktopInstanceAlreadyRunningError,
+)
+from conflua.bootstrap.desktop_server import mount_desktop_activation_route
+from conflua.bootstrap.desktop_window_state import DesktopWindowState, DesktopWindowStateStore
 from conflua.bootstrap.settings import Settings
 
 
@@ -769,3 +775,330 @@ def test_desktop_exit_bridge_force_exit_proceeds_while_confirm_exit_is_blocked(
         desktop.EXIT_BRIDGE_REPLY_GRACE_SECONDS,
         exit_window.window.destroy,
     )
+
+
+def test_mount_desktop_activation_route_validates_loopback_and_token() -> None:
+    app = FastAPI()
+    activated = Mock()
+    mount_desktop_activation_route(
+        app,
+        activation_token="expected-token",
+        on_activate=activated,
+    )
+    client = TestClient(app)
+
+    assert client.post("/local/desktop/activate").status_code == 403
+    assert (
+        client.post(
+            "/local/desktop/activate",
+            headers={ACTIVATION_TOKEN_HEADER: "wrong-token"},
+        ).status_code
+        == 403
+    )
+    activated.assert_not_called()
+
+    response = client.post(
+        "/local/desktop/activate",
+        headers={ACTIVATION_TOKEN_HEADER: "expected-token"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"status": "activated"}
+    activated.assert_called_once_with()
+
+
+def test_activate_desktop_window_restores_and_focuses_safely(monkeypatch: MonkeyPatch) -> None:
+    window = MagicMock()
+    window.minimized = True
+    window.maximized = False
+    window.native = None
+    log = Mock()
+    monkeypatch.setattr(sys, "platform", "linux")
+
+    desktop.activate_desktop_window(window, log)
+    window.restore.assert_called_once_with()
+    window.show.assert_called_once_with()
+
+    window.show.side_effect = RuntimeError("gui error")
+    desktop.activate_desktop_window(window, log)
+    log.warning.assert_called_once()
+
+
+def _create_tray_exit_fixture(
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    *,
+    tray_available: bool = True,
+    close_behavior: str = "ask",
+) -> SimpleNamespace:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "index.html").touch()
+    store = DesktopWindowStateStore(tmp_path)
+    store.set_close_behavior(close_behavior)
+
+    settings = load_settings()
+    settings = settings.model_copy(
+        update={"static": settings.static.model_copy(update={"directory": tmp_path})}
+    )
+    app = FastAPI()
+    server = MagicMock()
+    server.return_value.__enter__.return_value = SimpleNamespace(
+        url="http://127.0.0.1:9081", app=app
+    )
+    preferences = Mock()
+    preferences.get.return_value.resolved_language = "zh-CN"
+    webview = MagicMock()
+    window = webview.create_window.return_value
+    loaded = window.events.loaded
+    closing = window.events.closing
+    confirmed = Mock()
+    worker = Mock()
+    timer = Mock()
+    notifications = Mock()
+    tray = Mock()
+    tray.available = tray_available
+
+    monkeypatch.setattr(desktop, "LocalApiServer", server)
+    monkeypatch.setattr(desktop, "configure_logging", Mock())
+    monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
+    monkeypatch.setattr(desktop, "_publish_exit_notifications", notifications)
+    monkeypatch.setattr(
+        desktop, "threading", SimpleNamespace(Lock=Lock, Timer=timer, Thread=worker)
+    )
+
+    desktop.run_desktop(
+        settings=settings,
+        resources=tmp_path,
+        user_root=tmp_path,
+        webview_api=webview,
+        on_confirmed_close=confirmed,
+        tray_controller=tray,
+    )
+    return SimpleNamespace(
+        app=app,
+        store=store,
+        tray=tray,
+        bridge=webview.create_window.call_args.kwargs["js_api"],
+        close=closing.__iadd__.call_args.args[0],
+        load=loaded.__iadd__.call_args.args[0],
+        window=window,
+        confirmed=confirmed,
+        worker=worker,
+        timer=timer,
+        notifications=notifications,
+    )
+
+
+def test_desktop_shell_bridge_state_unread_and_close_behavior(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    ctx = _create_tray_exit_fixture(tmp_path, monkeypatch, tray_available=True)
+
+    assert ctx.bridge.desktop_shell_get_state() == {
+        "trayAvailable": True,
+        "closeBehavior": "ask",
+        "platform": sys.platform,
+    }
+    assert ctx.bridge.desktop_shell_set_close_behavior("minimize_to_tray") == {
+        "trayAvailable": True,
+        "closeBehavior": "minimize_to_tray",
+        "platform": sys.platform,
+    }
+    assert ctx.store.load().close_behavior == "minimize_to_tray"
+    assert ctx.bridge.desktop_shell_set_unread_state(True, 3) == {"status": "ok"}
+    ctx.tray.set_unread.assert_called_once_with(True, 3)
+    # run_desktop finally stops the tray on exit.
+    ctx.tray.stop.assert_called()
+
+
+def test_desktop_tray_close_behavior_ask_minimize_and_remember(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    # 1. ask mode prompts even with 0 active sessions and sets canMinimizeToTray: true
+    ctx_ask = _create_tray_exit_fixture(
+        tmp_path / "ask", monkeypatch, tray_available=True, close_behavior="ask"
+    )
+    ctx_ask.load()
+    ctx_ask.window.evaluate_js.reset_mock()
+    ctx_ask.window.evaluate_js.return_value = True
+
+    assert ctx_ask.close() is False
+    worker = ctx_ask.worker.call_args.kwargs
+    worker["target"](*worker["args"])
+    ctx_ask.window.evaluate_js.assert_called_once_with(
+        "window.__confluaRequestDesktopExit ? "
+        "window.__confluaRequestDesktopExit({activeSessionCount: 0, canMinimizeToTray: true}) "
+        ": false"
+    )
+    assert ctx_ask.bridge.minimize_to_tray(remember=True) == {"status": "minimized"}
+    ctx_ask.window.hide.assert_called_once_with()
+    assert ctx_ask.store.load().close_behavior == "minimize_to_tray"
+    ctx_ask.confirmed.assert_not_called()
+
+    # 2. minimize_to_tray hides window directly without exiting
+    ctx_min = _create_tray_exit_fixture(
+        tmp_path / "min",
+        monkeypatch,
+        tray_available=True,
+        close_behavior="minimize_to_tray",
+    )
+    assert ctx_min.close() is False
+    ctx_min.window.hide.assert_called_once_with()
+    ctx_min.confirmed.assert_not_called()
+
+    # 3. confirm_exit(..., remember_exit=True) persists close_behavior="exit"
+    ctx_ask2 = _create_tray_exit_fixture(
+        tmp_path / "remember_exit",
+        monkeypatch,
+        tray_available=True,
+        close_behavior="ask",
+    )
+    assert ctx_ask2.bridge.confirm_exit(False, True) == {"status": "closing", "failures": []}
+    assert ctx_ask2.store.load().close_behavior == "exit"
+    ctx_ask2.confirmed.assert_called_once_with()
+
+
+def test_desktop_tray_quit_ignores_minimize_policy_and_restores_for_active_sessions(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    ctx_idle = _create_tray_exit_fixture(
+        tmp_path / "quit_idle",
+        monkeypatch,
+        tray_available=True,
+        close_behavior="minimize_to_tray",
+    )
+    ctx_idle.bridge._exit_bridge.request_quit()
+    ctx_idle.confirmed.assert_called_once_with()
+    ctx_idle.timer.return_value.start.assert_called_with()
+
+    ctx_busy = _create_tray_exit_fixture(
+        tmp_path / "quit_busy",
+        monkeypatch,
+        tray_available=True,
+        close_behavior="minimize_to_tray",
+    )
+    ctx_busy.app.state.runtime_router = Mock()
+    ctx_busy.app.state.runtime_router.active_managed_session_ids.return_value = ["s1"]
+    ctx_busy.load()
+    ctx_busy.window.evaluate_js.reset_mock()
+    ctx_busy.window.evaluate_js.return_value = True
+
+    ctx_busy.bridge._exit_bridge.request_quit()
+    ctx_busy.window.show.assert_called()
+    worker = ctx_busy.worker.call_args.kwargs
+    worker["target"](*worker["args"])
+    ctx_busy.window.evaluate_js.assert_called_once_with(
+        "window.__confluaRequestDesktopExit ? "
+        "window.__confluaRequestDesktopExit({activeSessionCount: 1}) : false"
+    )
+
+
+def test_main_activates_existing_instance_without_error_dialog(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    show = Mock()
+    monkeypatch.setattr(desktop, "user_data_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        desktop,
+        "run_desktop",
+        Mock(side_effect=DesktopInstanceAlreadyRunningError("http://127.0.0.1:9082")),
+    )
+    monkeypatch.setattr(desktop, "request_existing_instance_activation", Mock(return_value=True))
+    monkeypatch.setattr(desktop, "_show_startup_error", show)
+
+    desktop.main()
+
+    show.assert_not_called()
+
+
+def test_desktop_restores_and_persists_window_geometry(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    (tmp_path / "index.html").touch()
+    store = DesktopWindowStateStore(tmp_path)
+    store.save(DesktopWindowState(width=1400, height=900, x=150, y=80, maximized=True))
+
+    base_settings = load_settings()
+    settings = base_settings.model_copy(
+        update={
+            "static": base_settings.static.model_copy(update={"directory": tmp_path}),
+            "remote_access": base_settings.remote_access.model_copy(update={"enabled": False}),
+        }
+    )
+    preferences = Mock()
+    preferences.get.return_value.theme = "light"
+    api_server = MagicMock()
+    api_server.return_value.__enter__.return_value.url = "http://127.0.0.1:9081"
+
+    class FakeEvent:
+        def __init__(self) -> None:
+            self.handlers: list[Any] = []
+
+        def __iadd__(self, handler: Any) -> "FakeEvent":
+            self.handlers.append(handler)
+            return self
+
+        def fire(self, *args: Any) -> None:
+            for handler in self.handlers:
+                handler(*args)
+
+    window = MagicMock()
+    window.events.loaded = FakeEvent()
+    window.events.resized = FakeEvent()
+    window.events.moved = FakeEvent()
+    window.events.maximized = FakeEvent()
+    window.events.minimized = FakeEvent()
+    window.events.restored = FakeEvent()
+    webview_api = MagicMock()
+    webview_api.screens = [SimpleNamespace(x=0, y=0, width=1920, height=1080)]
+    webview_api.create_window.return_value = window
+
+    def simulate_lifecycle(**_kwargs: object) -> None:
+        window.events.loaded.fire()
+        window.events.restored.fire()
+        window.events.resized.fire(1280, 760)
+        window.events.moved.fire(220, 140)
+        window.events.minimized.fire()
+        window.events.moved.fire(-32000, -32000)
+
+    webview_api.start.side_effect = simulate_lifecycle
+    monkeypatch.setattr(desktop, "configure_logging", Mock())
+    monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
+    monkeypatch.setattr(desktop, "LocalApiServer", api_server)
+
+    desktop.run_desktop(
+        settings=settings, resources=tmp_path, user_root=tmp_path, webview_api=webview_api
+    )
+
+    create_kwargs = webview_api.create_window.call_args.kwargs
+    assert create_kwargs["width"] == 1400
+    assert create_kwargs["height"] == 900
+    assert create_kwargs["x"] == 150
+    assert create_kwargs["y"] == 80
+    window.maximize.assert_called_once_with()
+
+    saved = store.load()
+    assert saved.width == 1280
+    assert saved.height == 760
+    assert saved.x == 220
+    assert saved.y == 140
+    assert saved.maximized is False
+
+
+def test_desktop_window_bridge_delegates_workspace_actions() -> None:
+    actions = Mock()
+    actions.open_in_explorer.return_value = {"status": "ok"}
+    actions.open_in_terminal.return_value = {"status": "ok"}
+    bridge = desktop.DesktopWindowBridge(
+        Mock(),
+        Mock(),
+        workspace_actions=actions,
+    )
+
+    assert bridge.open_workspace_in_explorer("room-1") == {"status": "ok"}
+    actions.open_in_explorer.assert_called_once_with("room-1", None)
+    assert bridge.open_workspace_in_terminal("room-1", "ch-2") == {"status": "ok"}
+    actions.open_in_terminal.assert_called_once_with("room-1", "ch-2")
+
+    unavailable_bridge = desktop.DesktopWindowBridge(Mock(), Mock())
+    with pytest.raises(RuntimeError, match="workspace actions are unavailable"):
+        unavailable_bridge.open_workspace_in_explorer("room-1")
