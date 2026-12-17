@@ -23,6 +23,8 @@ export function createMessagePublication(
   toasts: Record<"error", (message: MessageDescriptor) => void>,
   finishDraft: (scope: string, sent: MessageDraft, snapshot: string) => void,
 ) {
+  let lastError: MessageDescriptor | null = null;
+
   function pending(key: string): PendingPublication | undefined {
     return readJSON<PendingPublication | undefined>(storage, key, undefined);
   }
@@ -39,6 +41,7 @@ export function createMessagePublication(
   }
 
   async function send(roomId: string, channelId: string, draft: MessageDraft, snapshot: string) {
+    lastError = null;
     const scope = channelCacheKey(roomId, channelId);
     const key = channelResourceKey(scope, "publication");
     const previous = pending(key);
@@ -57,7 +60,9 @@ export function createMessagePublication(
     try {
       message = await postRoomMessage(roomId, request, channelId);
     } catch (caught) {
-      toasts.error(describeApiError(caught, "errors.publish"));
+      const error = describeApiError(caught, "errors.publish");
+      lastError = error;
+      toasts.error(error);
       if (
         caught instanceof ApiClientError &&
         caught.kind === "http_error" &&
@@ -75,5 +80,5 @@ export function createMessagePublication(
     return message;
   }
 
-  return { send };
+  return { send, getLastError: () => lastError };
 }

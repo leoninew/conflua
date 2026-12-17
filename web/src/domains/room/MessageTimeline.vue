@@ -2,93 +2,80 @@
   <span v-if="loading || refreshing" class="sr-only" role="status">{{
     t(loading ? "timeline.loading" : "timeline.refreshing")
   }}</span>
-  <div
-    ref="timeline"
-    class="message-timeline"
-    :aria-busy="loading || refreshing || loadingOlder || loadingNewer"
-    :aria-label="t('timeline.label')"
-    @scroll="sticky.syncPinned"
-    @error.capture="onImageError"
-  >
-    <MessageTimelineSkeleton v-if="loading" :visible="skeletonVisible" />
-    <div v-else-if="unavailable" class="timeline-placeholder">{{ t("timeline.unavailable") }}</div>
-    <div v-else-if="messages.length === 0" class="timeline-placeholder">
-      <span class="empty-icon"><AppIcon name="chat" /></span>
-      <h3>{{ t(searching ? "timeline.noMatches" : "timeline.empty") }}</h3>
-    </div>
-    <template v-else>
-      <div v-if="hasMore" class="timeline-page-actions">
-        <AppButton
-          variant="plain"
-          :loading="loadingOlder"
-          :loading-label="t('common.loading')"
-          @click="$emit('loadOlder')"
-        >
-          {{ t("timeline.older") }}
-        </AppButton>
+  <div class="message-timeline-shell">
+    <div
+      ref="timeline"
+      class="message-timeline"
+      :aria-busy="loading || refreshing || loadingOlder || loadingNewer"
+      :aria-label="t('timeline.label')"
+      @scroll="sticky.syncPinned"
+      @error.capture="onImageError"
+    >
+      <MessageTimelineSkeleton v-if="loading" :visible="skeletonVisible" />
+      <div v-else-if="unavailable" class="timeline-placeholder">
+        {{ t("timeline.unavailable") }}
       </div>
-      <template
-        v-for="({ message, status, renderedContent, remainingCapabilities }, index) in rows"
-        :key="message.id"
-      >
-        <div v-if="startsNewDay(index)" class="timeline-date">
-          <span>{{ formatDate(message.createdAt) }}</span>
+      <div v-else-if="messages.length === 0" class="timeline-placeholder">
+        <span class="empty-icon"><AppIcon name="chat" /></span>
+        <h3>{{ t(searching ? "timeline.noMatches" : "timeline.empty") }}</h3>
+      </div>
+      <template v-else>
+        <div v-if="hasMore" class="timeline-page-actions">
+          <AppButton
+            variant="plain"
+            :loading="loadingOlder"
+            :loading-label="t('common.loading')"
+            @click="$emit('loadOlder')"
+          >
+            {{ t("timeline.older") }}
+          </AppButton>
         </div>
-        <div v-if="startsNewMinute(index)" class="timeline-time">
-          <time :datetime="message.createdAt">{{ formatMinute(message.createdAt) }}</time>
-        </div>
-        <article
-          class="message"
-          :data-message-id="message.id"
-          :class="{
-            'is-selected': message.id === selectedMessageId,
-            'is-speaking': speech.speakingMessageId.value === message.id,
-            'is-user': findMember(message.senderId)?.kind === 'human',
-          }"
-          tabindex="0"
-          :aria-label="t('timeline.authorMessage', { name: memberName(message.senderId) })"
-          @click="$emit('select', message.id)"
-          @keydown.enter.self.prevent="$emit('select', message.id)"
-          @keydown.space.self.prevent="$emit('select', message.id)"
+        <template
+          v-for="(
+            {
+              message,
+              status,
+              renderedContent,
+              remainingCapabilities,
+              isCollapsed,
+              showCollapseToggle,
+              lineCount,
+            },
+            index
+          ) in rows"
+          :key="message.id"
         >
-          <div class="message-body">
-            <div class="message-main">
-              <div class="message-heading">
-                <div class="message-heading-main">
-                  <MemberActionMenuButton
-                    :member="identityMember(message.senderId)"
-                    :action-member="findMember(message.senderId)"
-                    :session-name="sessionName(message.senderId)"
-                    :runtime="sessionRuntime(message.senderId)"
-                    appearance="author"
-                    :readonly="readonly"
-                    :busy="busy"
-                    :interrupting-member-ids="interruptingMemberIds"
-                    :resuming-member-ids="resumingMemberIds"
-                    :closing-session-member-ids="closingSessionMemberIds"
-                    @message-member="$emit('messageMember', $event)"
-                    @open-terminal="$emit('openTerminal', $event)"
-                    @interrupt-member="$emit('interruptMember', $event)"
-                    @resume-member="$emit('resumeMember', $event)"
-                    @edit-member="$emit('editMember', $event)"
-                    @close-member-session="$emit('closeMemberSession', $event)"
-                    @delete-member="$emit('deleteMember', $event)"
-                  />
-                  <div
-                    v-if="recipientIds(message).length"
-                    class="message-mentions"
-                    :aria-label="t('timeline.mentions')"
-                  >
-                    <AppIcon name="arrow" class="message-route-arrow" />
+          <div v-if="startsNewDay(index)" class="timeline-date">
+            <span>{{ formatDate(message.createdAt) }}</span>
+          </div>
+          <div v-if="startsNewMinute(index)" class="timeline-time">
+            <time :datetime="message.createdAt">{{ formatMinute(message.createdAt) }}</time>
+          </div>
+          <article
+            class="message"
+            :data-message-id="message.id"
+            :class="{
+              'is-selected': message.id === selectedMessageId,
+              'is-speaking': speech.speakingMessageId.value === message.id,
+              'is-user': findMember(message.senderId)?.kind === 'human',
+              'is-jump-target': message.id === jumpTargetMessageId,
+            }"
+            tabindex="0"
+            :aria-label="t('timeline.authorMessage', { name: memberName(message.senderId) })"
+            @click="$emit('select', message.id)"
+            @keydown.enter.self.prevent="$emit('select', message.id)"
+            @keydown.space.self.prevent="$emit('select', message.id)"
+          >
+            <div class="message-body">
+              <div class="message-main">
+                <div class="message-heading">
+                  <div class="message-heading-main">
                     <MemberActionMenuButton
-                      v-for="memberId in recipientIds(message)"
-                      :key="memberId"
-                      class="mention-chip"
-                      :member="identityMember(memberId)"
-                      :action-member="findMember(memberId)"
-                      :session-name="sessionName(memberId)"
-                      :runtime="sessionRuntime(memberId)"
-                      appearance="text"
+                      :member="identityMember(message.senderId)"
+                      :action-member="findMember(message.senderId)"
+                      :session-name="sessionName(message.senderId)"
+                      :runtime="sessionRuntime(message.senderId)"
+                      appearance="author"
                       :readonly="readonly"
                       :busy="busy"
                       :interrupting-member-ids="interruptingMemberIds"
@@ -102,107 +89,176 @@
                       @close-member-session="$emit('closeMemberSession', $event)"
                       @delete-member="$emit('deleteMember', $event)"
                     />
-                  </div>
-                </div>
-                <div class="message-heading-meta">
-                  <div
-                    v-if="status"
-                    class="message-delivery-summary"
-                    :class="{ 'is-complete': status.stage === 'received' }"
-                    :aria-label="t('timeline.delivery')"
-                  >
-                    <span class="message-delivery-status" :data-tone="status.tone">
-                      {{ t(`delivery.${status.stage}`) }}
-                    </span>
-                  </div>
-                  <div class="message-actions">
-                    <button
-                      type="button"
-                      class="message-copy icon-button"
-                      :aria-label="t('timeline.copyMessage', { seq: message.seq })"
-                      :title="t('timeline.copy')"
-                      @click.stop="copyMessage(message)"
+                    <div
+                      v-if="recipientIds(message).length"
+                      class="message-mentions"
+                      :aria-label="t('timeline.mentions')"
                     >
-                      <AppIcon name="copy" />
-                    </button>
-                    <button
-                      v-if="!readonly"
-                      type="button"
-                      class="message-reply icon-button"
-                      :aria-label="t('timeline.replyMessage', { seq: message.seq })"
-                      :title="t('timeline.reply')"
-                      @click.stop="$emit('reply', message)"
-                    >
-                      <AppIcon name="reply" />
-                    </button>
-                    <button
-                      v-if="speech.isSupported()"
-                      type="button"
-                      class="message-speak icon-button"
-                      :class="{ 'is-active': speech.speakingMessageId.value === message.id }"
-                      :aria-label="
-                        t(
-                          speech.speakingMessageId.value === message.id
-                            ? 'timeline.stopSpeakMessage'
-                            : 'timeline.speakMessage',
-                          { seq: message.seq },
-                        )
-                      "
-                      :aria-pressed="speech.speakingMessageId.value === message.id"
-                      :title="
-                        t(
-                          speech.speakingMessageId.value === message.id
-                            ? 'timeline.stopSpeak'
-                            : 'timeline.speak',
-                        )
-                      "
-                      @click.stop="toggleSpeakMessage(message)"
-                    >
-                      <AppIcon
-                        :name="speech.speakingMessageId.value === message.id ? 'stop' : 'volume'"
+                      <AppIcon name="arrow" class="message-route-arrow" />
+                      <MemberActionMenuButton
+                        v-for="memberId in recipientIds(message)"
+                        :key="memberId"
+                        class="mention-chip"
+                        :member="identityMember(memberId)"
+                        :action-member="findMember(memberId)"
+                        :session-name="sessionName(memberId)"
+                        :runtime="sessionRuntime(memberId)"
+                        appearance="text"
+                        :readonly="readonly"
+                        :busy="busy"
+                        :interrupting-member-ids="interruptingMemberIds"
+                        :resuming-member-ids="resumingMemberIds"
+                        :closing-session-member-ids="closingSessionMemberIds"
+                        @message-member="$emit('messageMember', $event)"
+                        @open-terminal="$emit('openTerminal', $event)"
+                        @interrupt-member="$emit('interruptMember', $event)"
+                        @resume-member="$emit('resumeMember', $event)"
+                        @edit-member="$emit('editMember', $event)"
+                        @close-member-session="$emit('closeMemberSession', $event)"
+                        @delete-member="$emit('deleteMember', $event)"
                       />
-                    </button>
+                    </div>
+                  </div>
+                  <div class="message-heading-meta">
+                    <div
+                      v-if="status"
+                      class="message-delivery-summary"
+                      :class="{ 'is-complete': status.stage === 'received' }"
+                      :aria-label="t('timeline.delivery')"
+                    >
+                      <span class="message-delivery-status" :data-tone="status.tone">
+                        {{ t(`delivery.${status.stage}`) }}
+                      </span>
+                    </div>
+                    <div class="message-actions">
+                      <button
+                        type="button"
+                        class="message-copy icon-button"
+                        :aria-label="t('timeline.copyMessage', { seq: message.seq })"
+                        :title="t('timeline.copy')"
+                        @click.stop="copyMessage(message)"
+                      >
+                        <AppIcon name="copy" />
+                      </button>
+                      <button
+                        type="button"
+                        class="message-copy-link icon-button"
+                        :aria-label="t('timeline.copyLinkMessage', { seq: message.seq })"
+                        :title="t('timeline.copyLink')"
+                        @click.stop="emit('copyLink', message)"
+                      >
+                        <AppIcon name="link" />
+                      </button>
+                      <button
+                        v-if="!readonly"
+                        type="button"
+                        class="message-reply icon-button"
+                        :aria-label="t('timeline.replyMessage', { seq: message.seq })"
+                        :title="t('timeline.reply')"
+                        @click.stop="$emit('reply', message)"
+                      >
+                        <AppIcon name="reply" />
+                      </button>
+                      <button
+                        v-if="speech.isSupported()"
+                        type="button"
+                        class="message-speak icon-button"
+                        :class="{ 'is-active': speech.speakingMessageId.value === message.id }"
+                        :aria-label="
+                          t(
+                            speech.speakingMessageId.value === message.id
+                              ? 'timeline.stopSpeakMessage'
+                              : 'timeline.speakMessage',
+                            { seq: message.seq },
+                          )
+                        "
+                        :aria-pressed="speech.speakingMessageId.value === message.id"
+                        :title="
+                          t(
+                            speech.speakingMessageId.value === message.id
+                              ? 'timeline.stopSpeak'
+                              : 'timeline.speak',
+                          )
+                        "
+                        @click.stop="toggleSpeakMessage(message)"
+                      >
+                        <AppIcon
+                          :name="speech.speakingMessageId.value === message.id ? 'stop' : 'volume'"
+                        />
+                      </button>
+                    </div>
                   </div>
                 </div>
+                <button
+                  v-if="message.replyToMessageId"
+                  type="button"
+                  class="message-reference"
+                  @click.stop="$emit('reference', message.replyToMessageId)"
+                >
+                  <AppIcon name="reply" />
+                  <span>{{
+                    t("timeline.reference", { reference: referenceLabel(message.replyToMessageId) })
+                  }}</span>
+                </button>
+                <CapabilityTags
+                  :capabilities="remainingCapabilities"
+                  :skill-descriptions="skillDescriptions"
+                />
+                <div class="message-content-shell" :class="{ 'is-collapsed': isCollapsed }">
+                  <div
+                    class="message-content"
+                    @click="onMessageContentClick"
+                    v-html="renderedContent"
+                  ></div>
+                </div>
+                <button
+                  v-if="showCollapseToggle"
+                  type="button"
+                  class="message-collapse-toggle"
+                  :aria-expanded="!isCollapsed"
+                  @click.stop="toggleMessageExpanded(message.id)"
+                >
+                  {{
+                    isCollapsed
+                      ? t("timeline.expandMessage", { lines: lineCount })
+                      : t("timeline.collapseMessage")
+                  }}
+                </button>
               </div>
-              <button
-                v-if="message.replyToMessageId"
-                type="button"
-                class="message-reference"
-                @click.stop="$emit('reference', message.replyToMessageId)"
-              >
-                <AppIcon name="reply" />
-                <span>{{
-                  t("timeline.reference", { reference: referenceLabel(message.replyToMessageId) })
-                }}</span>
-              </button>
-              <CapabilityTags
-                :capabilities="remainingCapabilities"
-                :skill-descriptions="skillDescriptions"
-              />
-              <div
-                class="message-content"
-                @click="onMessageContentClick"
-                v-html="renderedContent"
-              ></div>
             </div>
-          </div>
-        </article>
+          </article>
+        </template>
+        <div v-if="hasNewer" class="timeline-page-actions">
+          <AppButton
+            variant="plain"
+            :loading="loadingNewer"
+            :loading-label="t('common.loading')"
+            @click="$emit('loadNewer')"
+          >
+            {{ t("timeline.newer") }}
+          </AppButton>
+          <AppButton variant="plain" :disabled="loadingNewer" @click="$emit('latest')">{{
+            t("timeline.latest")
+          }}</AppButton>
+        </div>
       </template>
-      <div v-if="hasNewer" class="timeline-page-actions">
-        <AppButton
-          variant="plain"
-          :loading="loadingNewer"
-          :loading-label="t('common.loading')"
-          @click="$emit('loadNewer')"
-        >
-          {{ t("timeline.newer") }}
-        </AppButton>
-        <AppButton variant="plain" :disabled="loadingNewer" @click="$emit('latest')">{{
-          t("timeline.latest")
-        }}</AppButton>
-      </div>
-    </template>
+    </div>
+    <button
+      v-if="showScrollToBottom"
+      type="button"
+      class="timeline-scroll-bottom-btn"
+      :class="{ 'has-new': unreadCount > 0 || hasNewer }"
+      :aria-label="scrollToBottomLabel"
+      @click="handleScrollToBottomClick"
+    >
+      <span
+        v-if="unreadCount > 0 || hasNewer"
+        class="timeline-scroll-bottom-dot"
+        aria-hidden="true"
+      />
+      <AppIcon name="arrow-down" />
+      <span>{{ scrollToBottomLabel }}</span>
+    </button>
   </div>
   <ImageLightbox
     :open="lightboxOpen"
@@ -215,8 +271,9 @@
 <script setup lang="ts">
   import { copyText } from "@/utils/clipboard";
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
-  import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { constrainMessageClickSelection } from "@/domains/room/messageTextSelection";
+  import { countMessageLines, isMessageCollapsible } from "@/domains/room/messageCollapse";
   import { isTimelineAtEnd, useTimelineStickyBottom } from "@/domains/room/useTimelineStickyBottom";
   import { useI18n } from "vue-i18n";
 
@@ -243,6 +300,8 @@
   const props = withDefaults(
     defineProps<{
       readonly?: boolean;
+      channelKey?: string;
+      jumpTargetMessageId?: string;
       messages: RoomMessage[];
       members: Member[];
       sessions: Session[];
@@ -264,6 +323,8 @@
       closingSessionMemberIds?: readonly string[];
     }>(),
     {
+      channelKey: undefined,
+      jumpTargetMessageId: undefined,
       selectedMessageId: undefined,
       highlightKeyword: undefined,
       searching: false,
@@ -277,8 +338,9 @@
       closingSessionMemberIds: () => [],
     },
   );
-  defineEmits<{
+  const emit = defineEmits<{
     reply: [message: RoomMessage];
+    copyLink: [message: RoomMessage];
     reference: [messageId: string];
     select: [messageId: string];
     messageMember: [member: Member];
@@ -297,11 +359,108 @@
   const lightboxOpen = ref(false);
   const lightboxImages = ref<LightboxImage[]>([]);
   const lightboxIndex = ref(0);
+  const expandedIds = ref<Set<string>>(new Set());
+  const unreadCount = ref(0);
   const sticky = useTimelineStickyBottom(() => timeline.value, scrollToEnd);
   const { locale, t } = useI18n();
   const displayMemberName = useMemberDisplayName();
   const speech = useSpeechPlayback();
   const toasts = useToastsStore();
+  const codeCopyTimers = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>();
+
+  function latestMessageSeq(messages: readonly RoomMessage[]): number {
+    return messages.length > 0 ? messages[messages.length - 1].seq : 0;
+  }
+
+  let lastChannelKey = props.channelKey;
+  let lastTailSeq = latestMessageSeq(props.messages);
+
+  watch(
+    () => [props.channelKey, props.messages] as const,
+    ([channelKey, messages]) => {
+      const nextTailSeq = latestMessageSeq(messages);
+      if (channelKey !== lastChannelKey) {
+        lastChannelKey = channelKey;
+        expandedIds.value = new Set();
+        unreadCount.value = 0;
+        lastTailSeq = nextTailSeq;
+        return;
+      }
+      if (messages.length === 0) {
+        unreadCount.value = 0;
+        lastTailSeq = 0;
+        return;
+      }
+      if (lastTailSeq === 0) {
+        lastTailSeq = nextTailSeq;
+        return;
+      }
+      if (nextTailSeq > lastTailSeq) {
+        const added = messages.filter((item) => item.seq > lastTailSeq).length;
+        if (added > 0 && (!sticky.pinned.value || props.hasNewer)) {
+          unreadCount.value += added;
+        }
+        lastTailSeq = nextTailSeq;
+      } else if (nextTailSeq < lastTailSeq && props.loading) {
+        lastTailSeq = nextTailSeq;
+      }
+    },
+  );
+
+  watch(
+    () => props.jumpTargetMessageId,
+    (targetId) => {
+      if (targetId && !expandedIds.value.has(targetId)) {
+        const next = new Set(expandedIds.value);
+        next.add(targetId);
+        expandedIds.value = next;
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(
+    () => sticky.pinned.value && !props.hasNewer,
+    (atLatestEnd) => {
+      if (atLatestEnd) {
+        unreadCount.value = 0;
+      }
+    },
+  );
+
+  const showScrollToBottom = computed(
+    () =>
+      !props.loading && props.messages.length > 0 && (sticky.isScrolledAway(120) || props.hasNewer),
+  );
+
+  const scrollToBottomLabel = computed(() => {
+    if (unreadCount.value > 0) {
+      return t("timeline.scrollToBottomNewCount", { count: unreadCount.value });
+    }
+    if (props.hasNewer) {
+      return t("timeline.scrollToBottomNew");
+    }
+    return t("timeline.scrollToBottom");
+  });
+
+  function toggleMessageExpanded(messageId: string): void {
+    const next = new Set(expandedIds.value);
+    if (next.has(messageId)) {
+      next.delete(messageId);
+    } else {
+      next.add(messageId);
+    }
+    expandedIds.value = next;
+  }
+
+  function handleScrollToBottomClick(): void {
+    unreadCount.value = 0;
+    if (props.hasNewer) {
+      emit("latest");
+      return;
+    }
+    scrollToEnd();
+  }
 
   function toggleSpeakMessage(message: RoomMessage): void {
     speech.toggleMessageSpeech(message.id, message.content, locale.value);
@@ -312,17 +471,78 @@
         imageFailureText: t("timeline.imageFailed"),
         skillDescriptions: props.skillDescriptions,
         highlightKeyword: props.highlightKeyword,
+        copyCodeLabel: t("timeline.copyCode"),
+        copyCodeAriaLabel: t("timeline.copyCodeAria"),
       });
+      const collapsibleByContent = isMessageCollapsible(message.content, {
+        highlightKeyword: props.highlightKeyword,
+      });
+      const isJumpTarget = message.id === props.jumpTargetMessageId;
+      const isCollapsed = isMessageCollapsible(message.content, {
+        highlightKeyword: props.highlightKeyword,
+        forceExpanded: expandedIds.value.has(message.id) || isJumpTarget,
+      });
+      const showCollapseToggle = collapsibleByContent;
       return {
         message,
         status: deliverySummary(message),
         renderedContent: rendered.html,
         remainingCapabilities: rendered.remainingCapabilities,
+        isCollapsed,
+        showCollapseToggle,
+        lineCount: showCollapseToggle ? countMessageLines(message.content) : 0,
       };
     }),
   );
   let previousScroll = 0;
+
+  function resetCodeCopyButton(button: HTMLButtonElement): void {
+    const existingTimer = codeCopyTimers.get(button);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      codeCopyTimers.delete(button);
+    }
+    delete button.dataset.copied;
+    const label = button.querySelector<HTMLElement>(".message-code-copy-label");
+    if (label) {
+      label.textContent = t("timeline.copyCode");
+    }
+  }
+
+  async function copyCodeBlock(button: HTMLButtonElement): Promise<void> {
+    const codeText =
+      button.closest(".message-code-block")?.querySelector("pre code")?.textContent ?? "";
+    try {
+      await copyText(codeText);
+      const existingTimer = codeCopyTimers.get(button);
+      if (existingTimer !== undefined) {
+        clearTimeout(existingTimer);
+      }
+      button.dataset.copied = "true";
+      const label = button.querySelector<HTMLElement>(".message-code-copy-label");
+      if (label) {
+        label.textContent = t("timeline.codeCopied");
+      }
+      const timer = setTimeout(() => {
+        resetCodeCopyButton(button);
+      }, 1800);
+      codeCopyTimers.set(button, timer);
+      toasts.success({ key: "notice.copied" });
+    } catch {
+      toasts.error({ key: "notice.copyFailed" });
+    }
+  }
+
   function onMessageContentClick(event: MouseEvent): void {
+    const copyButton =
+      event.target instanceof Element
+        ? event.target.closest<HTMLButtonElement>("button[data-code-copy]")
+        : null;
+    if (copyButton) {
+      event.stopPropagation();
+      void copyCodeBlock(copyButton);
+      return;
+    }
     if (event.target instanceof HTMLImageElement && event.target.closest(".message-image-frame")) {
       const article = event.target.closest("article");
       if (article) {
@@ -478,6 +698,7 @@
   }
 
   function scrollToEnd(): void {
+    unreadCount.value = 0;
     if (timeline.value) {
       timeline.value.scrollTop = timeline.value.scrollHeight;
       sticky.markPinned(true);
@@ -558,6 +779,10 @@
   onBeforeUnmount(() => {
     sticky.disconnect();
     scrollRequest++;
+    for (const timer of codeCopyTimers.values()) {
+      clearTimeout(timer);
+    }
+    codeCopyTimers.clear();
   });
 
   defineExpose({

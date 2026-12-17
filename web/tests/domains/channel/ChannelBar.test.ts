@@ -1,12 +1,17 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, ref, type SetupContext } from "vue";
+import { createSSRApp, h, nextTick, ref, type SetupContext } from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
-import { roomCacheKey } from "@/services/cacheKeys";
+import { channelCacheKey, roomCacheKey } from "@/services/cacheKeys";
 import type { Channel } from "@/services/channelApi";
+import { resetDesktopShellUxForTest } from "@/services/desktopShellUx";
+import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
 import { useChannelsStore } from "@/stores/channels";
+import { createMessageDraftStorage, resetDraftPresenceForTest } from "@/stores/messageDrafts";
+import { useToastsStore } from "@/stores/toasts";
+import { desktopPeer } from "../../fixtures/desktopPeer";
 
 type CapturedMenuItem = {
   channelLabel?: string;
@@ -128,9 +133,16 @@ describe("ChannelBar archived channel menu", () => {
     capturedItems.length = 0;
     currentChannelLabel = undefined;
     setActivePinia(createPinia());
+    resetRemoteContextForTest();
+    resetDesktopShellUxForTest();
+    resetDraftPresenceForTest();
   });
 
   afterEach(() => {
+    resetRemoteContextForTest();
+    resetDesktopShellUxForTest();
+    resetDraftPresenceForTest();
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
 
@@ -184,6 +196,7 @@ describe("ChannelBar archived channel menu", () => {
     const archivedItems = capturedItems.filter((item) => item.channelLabel === archivedMenuLabel);
     expect(archivedItems.map((item) => item.label)).toEqual([
       i18n.global.t("common.edit"),
+      i18n.global.t("channel.exportMarkdown"),
       i18n.global.t("channel.restoreAction"),
       i18n.global.t("common.delete"),
     ]);
@@ -193,6 +206,135 @@ describe("ChannelBar archived channel menu", () => {
     expect(onEdit).toHaveBeenCalledWith(archivedChannel);
     expect(onUnarchive).not.toHaveBeenCalled();
     expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("includes Export Markdown across default, custom, and archived channel menus and shows draft badges only on inactive non-archived channels", async () => {
+    const i18n = createAppI18n("zh-CN");
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const defaultChannel = makeChannel({ id: "ch-default", name: "默认", isDefault: true });
+    const activeWithDraft = makeChannel({ id: "ch-draft", name: "Draft Topic" });
+    const activeWithoutDraft = makeChannel({ id: "ch-clean", name: "Clean Topic" });
+    const archivedWithDraft = makeChannel({
+      id: "ch-arch-draft",
+      name: "Archived Draft",
+      status: "archived",
+      archivedAt: "2026-12-01T00:00:00Z",
+    });
+    useChannelsStore().byRoom[roomCacheKey("room-1", "channels")] = [
+      defaultChannel,
+      activeWithDraft,
+      activeWithoutDraft,
+      archivedWithDraft,
+    ];
+
+    const saved = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => saved.get(k) ?? null,
+      setItem: (k: string, v: string) => void saved.set(k, v),
+      removeItem: (k: string) => void saved.delete(k),
+    };
+    const draftStorage = createMessageDraftStorage(storage);
+    draftStorage.save(channelCacheKey("room-1", "ch-default"), {
+      content: "current channel draft should stay hidden",
+      mentionedMemberIds: [],
+    });
+    draftStorage.save(channelCacheKey("room-1", "ch-draft"), {
+      content: "unsent message",
+      mentionedMemberIds: [],
+    });
+    draftStorage.save(channelCacheKey("room-1", "ch-arch-draft"), {
+      content: "archived draft should stay hidden",
+      mentionedMemberIds: [],
+    });
+
+    const onExport = vi.fn();
+    const customChannels = ref<Channel[]>([activeWithDraft, activeWithoutDraft]);
+
+    const app = createSSRApp({
+      setup() {
+        return () =>
+          h(ChannelBar, {
+            roomId: "room-1",
+            defaultChannel,
+            channels: customChannels.value,
+            "onUpdate:channels": (next: Channel[]) => {
+              customChannels.value = next;
+            },
+            archivedChannels: [archivedWithDraft],
+            archivedTotal: 1,
+            channelId: defaultChannel.id,
+            disabled: false,
+            onExport,
+          });
+      },
+    });
+    app.use(pinia);
+    app.use(i18n);
+
+    const html = await renderToString(app);
+
+    // Only the inactive active-channel with a non-empty draft renders the draft badge
+    const badges = html.match(/class="channel-draft-badge"/g) ?? [];
+    expect(badges).toHaveLength(1);
+    expect(html).toContain('title="有未发送草稿"');
+
+    // Export Markdown menu item works on default and custom channels
+    const defaultExport = capturedItems.find(
+      (item) =>
+        item.channelLabel ===
+          i18n.global.t("channel.manage", { name: i18n.global.t("channel.default") }) &&
+        item.label === i18n.global.t("channel.exportMarkdown"),
+    );
+    const customExport = capturedItems.find(
+      (item) =>
+        item.channelLabel === i18n.global.t("channel.manage", { name: "Draft Topic" }) &&
+        item.label === i18n.global.t("channel.exportMarkdown"),
+    );
+
+    expect(defaultExport).toBeDefined();
+    expect(customExport).toBeDefined();
+
+    defaultExport!.onSelect?.();
+    customExport!.onSelect?.();
+
+    // Selecting an archived channel expands the archived tree and exposes Export Markdown without a draft badge
+    capturedItems.length = 0;
+    const archivedApp = createSSRApp({
+      setup() {
+        return () =>
+          h(ChannelBar, {
+            roomId: "room-1",
+            defaultChannel,
+            channels: customChannels.value,
+            "onUpdate:channels": (next: Channel[]) => {
+              customChannels.value = next;
+            },
+            archivedChannels: [archivedWithDraft],
+            archivedTotal: 1,
+            channelId: archivedWithDraft.id,
+            disabled: false,
+            onExport,
+          });
+      },
+    });
+    archivedApp.use(pinia);
+    archivedApp.use(i18n);
+    const archivedHtml = await renderToString(archivedApp);
+    expect(archivedHtml).not.toContain('Archived Draft</span><span class="channel-draft-badge"');
+
+    const archivedExport = capturedItems.find(
+      (item) =>
+        item.channelLabel === i18n.global.t("channel.manage", { name: "Archived Draft" }) &&
+        item.label === i18n.global.t("channel.exportMarkdown"),
+    );
+    expect(archivedExport).toBeDefined();
+    archivedExport!.onSelect?.();
+
+    expect(onExport).toHaveBeenCalledTimes(3);
+    expect(onExport).toHaveBeenNthCalledWith(1, defaultChannel);
+    expect(onExport).toHaveBeenNthCalledWith(2, activeWithDraft);
+    expect(onExport).toHaveBeenNthCalledWith(3, archivedWithDraft);
   });
 
   it("renders chat icon for archived regular channels and git-branch icon for archived worktree channels", async () => {
@@ -337,5 +479,151 @@ describe("ChannelBar archived channel menu", () => {
     expect(html).not.toContain("D:/work/conflua-wt");
     expect(html).not.toMatch(/class="member-identity channel-tree-identity"[^>]*\stitle=/);
     expect(html.match(/channel-tree-tooltip-layer/g)).toHaveLength(4);
+  });
+
+  it("shows Open in file manager/terminal across default, custom, and archived channels only in local desktop shell and maps errors", async () => {
+    const i18n = createAppI18n("zh-CN");
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const defaultChannel = makeChannel({ id: "ch-default", name: "默认", isDefault: true });
+    const customChannel = makeChannel({
+      id: "ch-wt",
+      name: "Worktree",
+      workspaceKind: "worktree",
+      workingPath: "D:/work/conflua-wt",
+    });
+    const archivedChannel = makeChannel({
+      id: "ch-arch",
+      name: "Archived WT",
+      status: "archived",
+      workingPath: "D:/work/conflua-arch",
+      archivedAt: "2026-12-01T00:00:00Z",
+    });
+    useChannelsStore().byRoom[roomCacheKey("room-1", "channels")] = [
+      defaultChannel,
+      customChannel,
+      archivedChannel,
+    ];
+
+    const openExplorerMock = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "ok" })
+      .mockResolvedValueOnce({ status: "missing_path" })
+      .mockResolvedValueOnce({ status: "not_found" });
+    const openTerminalMock = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "ok" })
+      .mockResolvedValueOnce({ status: "unsupported", code: "terminal_unavailable" })
+      .mockResolvedValueOnce({ status: "error" });
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      pywebview: {
+        api: {
+          open_workspace_in_explorer: openExplorerMock,
+          open_workspace_in_terminal: openTerminalMock,
+        },
+      },
+    });
+    resetDesktopShellUxForTest();
+
+    const customChannels = ref<Channel[]>([customChannel]);
+    const renderChannelBar = () => {
+      const app = createSSRApp({
+        setup() {
+          return () =>
+            h(ChannelBar, {
+              roomId: "room-1",
+              defaultChannel,
+              channels: customChannels.value,
+              "onUpdate:channels": (next: Channel[]) => {
+                customChannels.value = next;
+              },
+              archivedChannels: [archivedChannel],
+              archivedTotal: 1,
+              channelId: archivedChannel.id,
+              disabled: false,
+            });
+        },
+      });
+      app.use(pinia);
+      app.use(i18n);
+      return renderToString(app);
+    };
+
+    // 1. Local desktop PC -> rendered for default, custom, and archived
+    capturedItems.length = 0;
+    const desktopHtml = await renderChannelBar();
+    expect(desktopHtml).toContain("在文件管理器中打开");
+    expect(desktopHtml).toContain("在终端中打开");
+
+    const explorerItems = capturedItems.filter((item) => item.label === "在文件管理器中打开");
+    const terminalItems = capturedItems.filter((item) => item.label === "在终端中打开");
+    expect(explorerItems).toHaveLength(3);
+    expect(terminalItems).toHaveLength(3);
+
+    const toasts = useToastsStore(pinia);
+    const observedToasts: string[] = [];
+    for (const trigger of [
+      () => explorerItems[0]!.onSelect?.(),
+      () => explorerItems[1]!.onSelect?.(),
+      () => explorerItems[2]!.onSelect?.(),
+      () => terminalItems[0]!.onSelect?.(),
+      () => terminalItems[1]!.onSelect?.(),
+      () => terminalItems[2]!.onSelect?.(),
+    ]) {
+      const lastIdBefore = toasts.items.at(-1)?.id;
+      trigger();
+      await nextTick();
+      await Promise.resolve();
+      const latest = toasts.items.at(-1);
+      if (latest && latest.id !== lastIdBefore) {
+        observedToasts.push(latest.message.key);
+      }
+    }
+
+    expect(openExplorerMock).toHaveBeenNthCalledWith(1, "room-1", "ch-default");
+    expect(openExplorerMock).toHaveBeenNthCalledWith(2, "room-1", "ch-wt");
+    expect(openExplorerMock).toHaveBeenNthCalledWith(3, "room-1", "ch-arch");
+    expect(openTerminalMock).toHaveBeenNthCalledWith(1, "room-1", "ch-default");
+    expect(openTerminalMock).toHaveBeenNthCalledWith(2, "room-1", "ch-wt");
+    expect(openTerminalMock).toHaveBeenNthCalledWith(3, "room-1", "ch-arch");
+
+    expect(observedToasts).toEqual([
+      "desktopShell.openPathMissing",
+      "desktopShell.openPathMissing",
+      "desktopShell.openTerminalUnavailable",
+      "desktopShell.openFailed",
+    ]);
+
+    // 2. Controlling a remote peer hides workspace open entries
+    selectDesktopPeer(desktopPeer({ targetId: "peer-remote", status: "authorized" }));
+    const remoteHtml = await renderChannelBar();
+    expect(remoteHtml).not.toContain("在文件管理器中打开");
+    expect(remoteHtml).not.toContain("在终端中打开");
+    resetRemoteContextForTest();
+
+    // 3. Mobile viewport hides workspace open entries
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      pywebview: {
+        api: {
+          open_workspace_in_explorer: openExplorerMock,
+          open_workspace_in_terminal: openTerminalMock,
+        },
+      },
+    });
+    resetDesktopShellUxForTest();
+    const mobileHtml = await renderChannelBar();
+    expect(mobileHtml).not.toContain("在文件管理器中打开");
+    expect(mobileHtml).not.toContain("在终端中打开");
   });
 });

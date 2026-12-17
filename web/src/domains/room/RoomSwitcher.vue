@@ -59,6 +59,14 @@
                   aria-hidden="true"
                 />
                 <span class="project-tab-name">{{ room.name }}</span>
+                <span
+                  v-if="roomHasDraft(room.id)"
+                  class="project-tab-draft-badge"
+                  :title="t('navigation.hasDraft')"
+                  aria-hidden="true"
+                >
+                  <AppIcon name="edit" />
+                </span>
               </button>
               <DropdownMenuRoot :modal="false" @update:open="setMenuOpen(room.id, $event)">
                 <DropdownMenuTrigger as-child>
@@ -87,6 +95,20 @@
                     <DropdownMenuItem class="room-menu-action" @select="handleEditRoom(room)">
                       <AppIcon name="edit" />{{ t("navigation.edit") }}
                     </DropdownMenuItem>
+                    <template v-if="canOpenLocalWorkspace && Boolean(room.workspacePath)">
+                      <DropdownMenuItem
+                        class="room-menu-action"
+                        @select="handleOpenRoomExplorer(room)"
+                      >
+                        <AppIcon name="folder-open" />{{ t("desktopShell.openInExplorer") }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        class="room-menu-action"
+                        @select="handleOpenRoomTerminal(room)"
+                      >
+                        <AppIcon name="terminal" />{{ t("desktopShell.openInTerminal") }}
+                      </DropdownMenuItem>
+                    </template>
                     <DropdownMenuItem
                       class="room-menu-action room-menu-danger"
                       @select="handleDeleteRoom(room)"
@@ -148,10 +170,13 @@
     v-model:rooms="rooms"
     :active-room-id="activeRoomId"
     :has-activity="roomHasActivity"
+    :can-open-workspace="canOpenLocalWorkspace"
     @select="handleSelectRoom"
     @create="startCreate"
     @edit="startEdit"
     @delete="startDelete"
+    @open-explorer="handleOpenRoomExplorer"
+    @open-terminal="handleOpenRoomTerminal"
     @move="moveRoom"
   />
 
@@ -201,18 +226,27 @@
   } from "@/domains/room/roomTabNavigation";
   import { useRoomCrud } from "@/domains/room/useRoomCrud";
   import {
+    canOpenLocalDesktopWorkspace,
+    openWorkspaceInExplorer,
+    openWorkspaceInTerminal,
+    type DesktopWorkspaceOpenResult,
+  } from "@/services/desktopShellUx";
+  import {
     formatAriaKeyshortcuts,
     formatShortcutKeys,
     useKeyboardShortcut,
   } from "@/services/keyboardShortcuts";
   import type { Room } from "@/services/roomApi";
+  import { hasRoomDraft } from "@/stores/messageDrafts";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useRoomsStore } from "@/stores/rooms";
+  import { useToastsStore } from "@/stores/toasts";
 
   const { t } = useI18n();
   const route = useRoute();
   const roomsStore = useRoomsStore();
   const activity = useNavigationActivity();
+  const toasts = useToastsStore();
 
   const roomNavigation = ref<HTMLElement>();
   const tabsScroller = ref<HTMLElement>();
@@ -225,6 +259,7 @@
       ? window.matchMedia("(max-width: 720px)")
       : undefined;
   const mobile = ref(mobileQuery?.matches ?? false);
+  const canOpenLocalWorkspace = computed(() => canOpenLocalDesktopWorkspace.value && !mobile.value);
 
   function syncViewport(): void {
     mobile.value = mobileQuery?.matches ?? false;
@@ -243,6 +278,7 @@
   );
   const roomHasActivity = (roomId: string) =>
     roomId !== activeRoomId.value && activity.unread.has(roomId);
+  const roomHasDraft = (roomId: string) => roomId !== activeRoomId.value && hasRoomDraft(roomId);
 
   const {
     rooms,
@@ -270,7 +306,14 @@
   } = useRoomCrud({ activeRoomId });
 
   function tabAriaLabel(room: Room): string {
-    return roomHasActivity(room.id) ? `${room.name} · ${t("navigation.newMessages")}` : room.name;
+    const notes: string[] = [];
+    if (roomHasActivity(room.id)) {
+      notes.push(t("navigation.newMessages"));
+    }
+    if (roomHasDraft(room.id)) {
+      notes.push(t("navigation.hasDraft"));
+    }
+    return notes.length ? `${room.name} · ${notes.join(" · ")}` : room.name;
   }
 
   let skipMenuCloseAutoFocus = false;
@@ -299,6 +342,41 @@
   function handleDeleteRoom(room: Room): void {
     skipMenuCloseAutoFocus = true;
     void startDelete(room);
+  }
+
+  function reportWorkspaceOpenFailure(result: DesktopWorkspaceOpenResult): void {
+    if (result.status === "ok") {
+      return;
+    }
+    if (result.status === "missing_path" || result.status === "not_found") {
+      toasts.error({ key: "desktopShell.openPathMissing" });
+      return;
+    }
+    if (result.status === "unsupported" && result.code === "terminal_unavailable") {
+      toasts.error({ key: "desktopShell.openTerminalUnavailable" });
+      return;
+    }
+    toasts.error({ key: "desktopShell.openFailed" });
+  }
+
+  async function openRoomWorkspace(
+    room: Room,
+    opener: (roomId: string) => Promise<DesktopWorkspaceOpenResult>,
+  ): Promise<void> {
+    try {
+      const result = await opener(room.id);
+      reportWorkspaceOpenFailure(result);
+    } catch {
+      toasts.error({ key: "desktopShell.openFailed" });
+    }
+  }
+
+  function handleOpenRoomExplorer(room: Room): void {
+    void openRoomWorkspace(room, openWorkspaceInExplorer);
+  }
+
+  function handleOpenRoomTerminal(room: Room): void {
+    void openRoomWorkspace(room, openWorkspaceInTerminal);
   }
 
   function handleTabsWheel(event: WheelEvent): void {
@@ -462,6 +540,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .project-tab-draft-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    color: hsl(var(--muted-foreground) / 0.72);
+  }
+  .project-tab-draft-badge :deep(svg) {
+    width: 12px;
+    height: 12px;
   }
   .project-tab-more {
     position: relative;

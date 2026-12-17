@@ -1,8 +1,17 @@
-import { nextTick, watch, watchPostEffect, type ComputedRef, type Ref } from "vue";
+import { nextTick, ref, watch, watchPostEffect, type ComputedRef, type Ref } from "vue";
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import type RoomComposer from "@/domains/room/RoomComposer.vue";
 import type RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
+import {
+  buildChannelExportFilename,
+  downloadMarkdownFile,
+  fetchAllChannelMessages,
+  formatChannelMarkdownExport,
+} from "@/domains/room/channelExport";
+import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
+import { buildMessageDeepLink } from "@/domains/room/messageDeepLink";
+import type { FailedSendState } from "@/domains/room/messageSendState";
 import type { useComposerFocus } from "@/domains/room/useComposerFocus";
 import type { useRoomDataSync } from "@/domains/room/useRoomDataSync";
 import { draftSnapshot } from "@/domains/room/useRoomDraft";
@@ -13,6 +22,9 @@ import {
 } from "@/domains/room/useRoomPanel";
 import type { useRoomResourceMutations } from "@/domains/room/useRoomResourceMutations";
 import type { useRoomSearch } from "@/domains/room/useRoomSearch";
+import type { MessageDescriptor } from "@/i18n";
+import type { Channel } from "@/services/channelApi";
+import { getGateServerDeviceId, useRemoteContext } from "@/services/remoteContext";
 import type {
   Member,
   MemberGroup,
@@ -22,7 +34,9 @@ import type {
 } from "@/services/roomApi";
 import { useSpeechPlayback } from "@/services/speechPlayback";
 import { useNavigationActivity } from "@/stores/navigationActivity";
+import { useRoomsStore } from "@/stores/rooms";
 import { useToastsStore } from "@/stores/toasts";
+import { copyText } from "@/utils/clipboard";
 
 export type RoomInteractionsOptions = {
   routeChannelId: () => string | undefined;
@@ -56,6 +70,7 @@ export type RoomInteractionsOptions = {
       draft: MessageDraft,
       snapshot: ReturnType<typeof draftSnapshot>,
     ) => Promise<RoomMessage | undefined>;
+    getLastError?: () => MessageDescriptor | null;
   };
   withoutMainTabPersist: (fn: () => void) => void;
   isMainTabPersistSuspended: () => boolean;
@@ -66,6 +81,9 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
   const speech = useSpeechPlayback();
   const activity = useNavigationActivity();
   const toasts = useToastsStore();
+  const roomsStore = useRoomsStore();
+  const remote = useRemoteContext();
+  const displayMemberName = useMemberDisplayName();
 
   const {
     active,
@@ -98,6 +116,8 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
   let pendingScrollMessageId: string | undefined;
   let savedChatPosition: ReturnType<InstanceType<typeof MessageTimeline>["capturePosition"]>;
   let savedChatQuery: string | undefined;
+  const sendFailure = ref<FailedSendState | null>(null);
+  const exportingChannelId = ref<string | null>(null);
 
   function scrollTimelineToMessage(messageId: string): void {
     const instance = timeline.value;
@@ -114,6 +134,7 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     pendingScrollMessageId = undefined;
     savedChatPosition = undefined;
     savedChatQuery = undefined;
+    sendFailure.value = null;
   });
 
   watch(
@@ -391,12 +412,31 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
       return;
     }
     const current = () => scope === requestScope.value;
+    const snapshotStr = draftSnapshot(editing);
+    const draftCopy: MessageDraft = {
+      ...draft,
+      mentionedMemberIds: [...draft.mentionedMemberIds],
+      ...(draft.mentionedGroupIds ? { mentionedGroupIds: [...draft.mentionedGroupIds] } : {}),
+      ...(draft.capabilities
+        ? { capabilities: draft.capabilities.map((capability) => ({ ...capability })) }
+        : {}),
+    };
+    sendFailure.value = null;
     sending.value = true;
     try {
-      const sentMessage = await publication.send(roomId, channelId, draft, draftSnapshot(editing));
+      const sentMessage = await publication.send(roomId, channelId, draft, snapshotStr);
       if (!sentMessage) {
+        if (current()) {
+          sendFailure.value = {
+            scope,
+            draft: draftCopy,
+            snapshot: snapshotStr,
+            error: publication.getLastError?.() ?? { key: "composer.sendFailed" },
+          };
+        }
         return;
       }
+      sendFailure.value = null;
       toasts.success({ key: "notice.published" });
       if (!current()) {
         return;
@@ -423,7 +463,98 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     }
   }
 
+  async function retryFailedSend(): Promise<void> {
+    const failure = sendFailure.value;
+    if (!failure || sending.value || failure.scope !== requestScope.value) {
+      return;
+    }
+    await sendMessage(failure.draft);
+  }
+
+  function dismissSendFailure(): void {
+    sendFailure.value = null;
+  }
+
+  async function copyMessageLink(message: RoomMessage): Promise<void> {
+    const channelId = currentChannelId.value;
+    if (!channelId) {
+      return;
+    }
+    const url = buildMessageDeepLink({
+      channelId,
+      seq: message.seq,
+      origin: typeof window !== "undefined" ? window.location?.origin : undefined,
+      baseUrl: import.meta.env.BASE_URL ?? "/",
+      serverDeviceId: getGateServerDeviceId(),
+      isRemoteGate: remote.accessMode.value === "gate",
+    });
+    try {
+      await copyText(url);
+      toasts.success({ key: "notice.linkCopied" });
+    } catch {
+      toasts.error({ key: "notice.copyFailed" });
+    }
+  }
+
+  async function exportChannelMarkdown(channel: Channel): Promise<void> {
+    const roomId = currentRoomId.value;
+    if (!roomId || exportingChannelId.value) {
+      return;
+    }
+    exportingChannelId.value = channel.id;
+    try {
+      const { messages, truncated } = await fetchAllChannelMessages(roomId, channel.id);
+      if (!messages.length) {
+        toasts.info({ key: "notice.exportEmpty" });
+        return;
+      }
+      const roomName =
+        snapshot.value?.room.name ??
+        roomsStore.rooms.find((room) => room.id === roomId)?.name ??
+        roomId;
+      const members = snapshot.value?.members ?? activeMembers.value;
+      const membersById = new Map(members.map((member) => [member.id, member]));
+      const senderFallbacks = new Map<string, string>();
+      for (const msg of messages) {
+        if (
+          !membersById.has(msg.senderId) &&
+          msg.senderName &&
+          !senderFallbacks.has(msg.senderId)
+        ) {
+          senderFallbacks.set(msg.senderId, msg.senderName);
+        }
+      }
+      const resolveMemberName = (memberId: string): string => {
+        const member = membersById.get(memberId);
+        if (member) {
+          return displayMemberName(member, memberId);
+        }
+        return senderFallbacks.get(memberId) ?? memberId;
+      };
+      const markdown = formatChannelMarkdownExport({
+        roomName,
+        channelName: channel.name,
+        messages,
+        members,
+        truncated,
+        resolveMemberName,
+      });
+      const filename = buildChannelExportFilename(roomName, channel.name);
+      if (!downloadMarkdownFile(filename, markdown)) {
+        toasts.error({ key: "notice.exportFailed" });
+        return;
+      }
+      toasts.success({ key: "notice.exported" });
+    } catch {
+      toasts.error({ key: "notice.exportFailed" });
+    } finally {
+      exportingChannelId.value = null;
+    }
+  }
+
   return {
+    sendFailure,
+    exportingChannelId,
     selectChannelFromMobile,
     selectMember,
     messageMember,
@@ -439,5 +570,9 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     quoteMessage,
     cancelReply,
     sendMessage,
+    retryFailedSend,
+    dismissSendFailure,
+    copyMessageLink,
+    exportChannelMarkdown,
   };
 }

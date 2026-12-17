@@ -102,14 +102,50 @@ describe("message publication", () => {
     new ApiClientError("bad request", "http_error", { status: 400 }),
   ])("reports a failed send and retains the editable draft", async (error) => {
     const { flow, toasts, editor, draftStorage, snapshot } = fixture();
+    expect(flow.getLastError()).toBeNull();
     vi.mocked(postRoomMessage).mockRejectedValueOnce(error);
 
     expect(await flow.send(roomId, channelId, draft, snapshot)).toBeUndefined();
 
     expect(postRoomMessage).toHaveBeenCalledOnce();
     expect(toasts.error).toHaveBeenCalledOnce();
+    expect(flow.getLastError()).not.toBeNull();
     expect(editor.drafts.value[scope]).toEqual(original);
     expect(draftStorage.load(scope)).toEqual(original);
     expect(flow).not.toHaveProperty("recover");
+  });
+
+  it("reuses publicationId on retry after non-4xx failure, clears pending cache on 4xx, and resets getLastError", async () => {
+    const { flow, saved, snapshot } = fixture();
+    saved.delete(key);
+
+    // Non-4xx failure retains publicationId for idempotent retry and records lastError
+    vi.mocked(postRoomMessage).mockRejectedValueOnce(
+      new ApiClientError("server error", "http_error", { status: 503, requestId: "req-503" }),
+    );
+    expect(await flow.send(roomId, channelId, draft, snapshot)).toBeUndefined();
+    const firstPubId = vi.mocked(postRoomMessage).mock.calls[0]?.[1].publicationId;
+    expect(firstPubId).toBeTruthy();
+    expect(saved.has(key)).toBe(true);
+    expect(flow.getLastError()).toMatchObject({
+      key: "errors.publish",
+      requestId: "req-503",
+    });
+
+    // Retry reuses exact publicationId and clears lastError at start of send
+    vi.mocked(postRoomMessage).mockResolvedValueOnce(message);
+    const retried = await flow.send(roomId, channelId, draft, snapshot);
+    expect(retried).toEqual(message);
+    expect(vi.mocked(postRoomMessage).mock.calls[1]?.[1].publicationId).toBe(firstPubId);
+    expect(flow.getLastError()).toBeNull();
+    expect(saved.has(key)).toBe(false);
+
+    // 4xx failure removes pending cache so subsequent send allocates a fresh publicationId
+    vi.mocked(postRoomMessage).mockRejectedValueOnce(
+      new ApiClientError("bad request", "http_error", { status: 400 }),
+    );
+    expect(await flow.send(roomId, channelId, draft, snapshot)).toBeUndefined();
+    expect(saved.has(key)).toBe(false);
+    expect(flow.getLastError()).not.toBeNull();
   });
 });

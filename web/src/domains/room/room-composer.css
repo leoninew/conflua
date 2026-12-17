@@ -269,3 +269,37 @@
 .composer-reply .icon-button {
   margin-left: auto;
 }
+.composer-send-failure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border: 1px solid hsl(var(--destructive) / 0.3);
+  border-radius: var(--radius-xs);
+  background: hsl(var(--destructive) / 0.08);
+  color: hsl(var(--destructive));
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+}
+.composer-send-failure-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+.composer-send-failure-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.composer-send-retry {
+  flex: none;
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+}
+.composer-send-dismiss {
+  flex: none;
+  color: hsl(var(--destructive));
+}

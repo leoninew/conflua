@@ -35,6 +35,14 @@
           formatProjectPathSummary(displayPath)
         }}</span>
       </span>
+      <span
+        v-if="hasDraft"
+        class="project-overview-draft-badge"
+        :title="t('navigation.hasDraft')"
+        aria-hidden="true"
+      >
+        <AppIcon name="edit" />
+      </span>
       <span class="project-overview-status" aria-hidden="true">
         <AppIcon v-if="active" name="check" />
         <span v-else-if="hasActivity" class="navigation-message-dot" />
@@ -65,6 +73,14 @@
             <DropdownMenuItem class="room-menu-action" @select="emit('edit')">
               <AppIcon name="edit" />{{ t("navigation.edit") }}
             </DropdownMenuItem>
+            <template v-if="showOpenActions">
+              <DropdownMenuItem class="room-menu-action" @select="emit('openExplorer')">
+                <AppIcon name="folder-open" />{{ t("desktopShell.openInExplorer") }}
+              </DropdownMenuItem>
+              <DropdownMenuItem class="room-menu-action" @select="emit('openTerminal')">
+                <AppIcon name="terminal" />{{ t("desktopShell.openInTerminal") }}
+              </DropdownMenuItem>
+            </template>
             <DropdownMenuItem class="room-menu-action room-menu-danger" @select="emit('delete')">
               <AppIcon name="trash" />{{ t("common.delete") }}
             </DropdownMenuItem>
@@ -88,7 +104,10 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import { formatProjectPathSummary, projectDisplayPath } from "@/domains/room/projectDisplay";
+  import { canOpenLocalDesktopWorkspace } from "@/services/desktopShellUx";
+  import { isMobileViewport } from "@/services/keyboardShortcuts";
   import type { Room } from "@/services/roomApi";
+  import { hasRoomDraft } from "@/stores/messageDrafts";
 
   const props = defineProps<{
     room: Room;
@@ -97,17 +116,26 @@
     draggable?: boolean;
     highlighted?: boolean;
     choiceId?: string;
+    canOpenWorkspace?: boolean;
   }>();
 
   const emit = defineEmits<{
     select: [];
     edit: [];
     delete: [];
+    openExplorer: [];
+    openTerminal: [];
     move: [delta: -1 | 1];
   }>();
 
   const { t } = useI18n();
   const displayPath = computed(() => projectDisplayPath(props.room));
+  const hasDraft = computed(() => !props.active && hasRoomDraft(props.room.id));
+  const showOpenActions = computed(
+    () =>
+      (props.canOpenWorkspace ?? (canOpenLocalDesktopWorkspace.value && !isMobileViewport())) &&
+      Boolean(props.room.workspacePath),
+  );
 
   function handleAltMove(delta: -1 | 1, event: KeyboardEvent): void {
     if (!props.draggable) {
@@ -118,3 +146,17 @@
     emit("move", delta);
   }
 </script>
+
+<style scoped>
+  .project-overview-draft-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    color: hsl(var(--muted-foreground) / 0.72);
+  }
+  .project-overview-draft-badge :deep(svg) {
+    width: 12px;
+    height: 12px;
+  }
+</style>

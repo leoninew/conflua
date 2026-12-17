@@ -1,11 +1,30 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, type SetupContext } from "vue";
+import {
+  createRenderer,
+  createSSRApp,
+  h,
+  nextTick,
+  ref,
+  ssrContextKey,
+  type Component,
+  type SetupContext,
+  type VNode,
+} from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
 import type { Member, RoomMessage } from "@/services/roomApi";
 import { resetSpeechPlaybackForTest, useSpeechPlayback } from "@/services/speechPlayback";
+import { useToastsStore } from "@/stores/toasts";
+
+const { copyTextMock } = vi.hoisted(() => ({
+  copyTextMock: vi.fn<(...args: unknown[]) => Promise<void>>(() => Promise.resolve()),
+}));
+
+vi.mock("@/utils/clipboard", () => ({
+  copyText: (...args: unknown[]) => copyTextMock(...args),
+}));
 
 vi.mock("@/components/AppIcon.vue", () => ({
   default: {
@@ -246,5 +265,372 @@ describe("MessageTimeline speech action", () => {
     expect(activeSecond).toContain("is-active");
     expect(activeSecond).toContain('aria-pressed="true"');
     expect(activeSecond).toContain('data-icon="stop"');
+  });
+});
+
+interface MockNode {
+  tag: string;
+  parent: MockNode | null;
+  children: MockNode[];
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+}
+
+function createInteractiveRenderer() {
+  return createRenderer<MockNode, MockNode>({
+    patchProp: () => undefined,
+    insert(child, parent, anchor) {
+      child.parent = parent;
+      if (anchor) {
+        const index = parent.children.indexOf(anchor);
+        if (index !== -1) {
+          parent.children.splice(index, 0, child);
+          return;
+        }
+      }
+      parent.children.push(child);
+    },
+    remove(child) {
+      const parent = child.parent;
+      if (parent) {
+        const index = parent.children.indexOf(child);
+        if (index !== -1) {
+          parent.children.splice(index, 1);
+        }
+        child.parent = null;
+      }
+    },
+    createElement: (tag): MockNode => ({
+      tag,
+      parent: null,
+      children: [],
+      scrollTop: 0,
+      scrollHeight: 1000,
+      clientHeight: 400,
+    }),
+    createText: (): MockNode => ({
+      tag: "#text",
+      parent: null,
+      children: [],
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+    }),
+    createComment: (): MockNode => ({
+      tag: "#comment",
+      parent: null,
+      children: [],
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+    }),
+    setText: () => undefined,
+    setElementText: () => undefined,
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => {
+      const parent = node.parent;
+      if (!parent) {
+        return null;
+      }
+      const index = parent.children.indexOf(node);
+      return index >= 0 && index + 1 < parent.children.length ? parent.children[index + 1] : null;
+    },
+  });
+}
+
+function mountMessageTimeline(
+  renderer: ReturnType<typeof createInteractiveRenderer>,
+  container: MockNode,
+  renderProps: () => Record<string, unknown>,
+) {
+  let setupState: Record<string, unknown> | undefined;
+  const TimelineForMount = {
+    ...MessageTimeline,
+    ssrRender: undefined,
+    render() {
+      return h("div", { ref: "timeline" });
+    },
+  } as unknown as Component;
+
+  const app = renderer.createApp({
+    render: () =>
+      h(TimelineForMount, {
+        ...renderProps(),
+        onVnodeMounted: (vnode: VNode) => {
+          setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
+            ?.setupState;
+        },
+      }),
+  });
+  app.provide(ssrContextKey, { modules: new Set() });
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  app.use(pinia);
+  app.use(createAppI18n("zh-CN"));
+  app.mount(container);
+
+  return {
+    app,
+    setupState: setupState!,
+    timelineNode: setupState!.timeline as MockNode,
+  };
+}
+
+describe("MessageTimeline reading & interactive enhancements", () => {
+  const members: Member[] = [
+    makeMember("m-user", "human", "用户"),
+    makeMember("m-agent", "agent", "助手"),
+  ];
+
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    copyTextMock.mockReset();
+    copyTextMock.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders code block copy header, jump target highlight, copyLink action, and long-message collapse", async () => {
+    const longContent = Array.from({ length: 25 }, (_, i) => `Line ${i + 1}`).join("\n");
+    const messages: RoomMessage[] = [
+      makeMessage("msg-code", 1, "m-agent", "```ts\nconst x = 1;\n```"),
+      makeMessage("msg-long", 2, "m-user", longContent),
+      makeMessage("msg-target", 3, "m-agent", longContent),
+    ];
+
+    const app = createSSRApp({
+      render: () =>
+        h(MessageTimeline, {
+          channelKey: "room-1:ch-1",
+          jumpTargetMessageId: "msg-target",
+          messages,
+          members,
+          sessions: [],
+          loading: false,
+          unavailable: false,
+          hasMore: false,
+          hasNewer: true,
+          loadingOlder: false,
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    expect(html).toContain('class="message-timeline-shell"');
+    expect(html).toContain('data-code-copy="true"');
+    expect(html).toContain('aria-label="复制代码块"');
+    expect(html).toContain("复制</span>");
+    expect(html).toContain('aria-label="复制消息 #1 链接"');
+
+    const longArticle = extractArticle(html, "msg-long");
+    expect(longArticle).toContain("is-collapsed");
+    expect(longArticle).toContain("message-content-shell");
+    expect(longArticle).toContain("展开全部（25 行）");
+    expect(longArticle).not.toContain("is-jump-target");
+
+    const targetArticle = extractArticle(html, "msg-target");
+    expect(targetArticle).toContain("is-jump-target");
+    expect(targetArticle).not.toContain("is-collapsed");
+    expect(targetArticle).toContain('aria-expanded="true"');
+    expect(targetArticle).toContain("收起长消息");
+
+    expect(html).toContain("timeline-scroll-bottom-btn");
+    expect(html).toContain("has-new");
+    expect(html).toContain("回到底部 · 有新消息");
+  });
+
+  it("handles delegated code-block copy click, 1.8s copied state reset, and timer cleanup on unmount", async () => {
+    vi.useFakeTimers();
+
+    class FakeElement {}
+    vi.stubGlobal("Element", FakeElement);
+    vi.stubGlobal("HTMLImageElement", class FakeImage extends FakeElement {});
+
+    const labelEl = { textContent: "复制" };
+    const codeEl = { textContent: "const answer = 42;" };
+    const codeBlockEl = {
+      querySelector: (selector: string) => (selector === "pre code" ? codeEl : null),
+    };
+    const copyButtonEl = Object.assign(new FakeElement(), {
+      dataset: {} as Record<string, string>,
+      closest(selector: string) {
+        if (selector === "button[data-code-copy]") {
+          return this;
+        }
+        if (selector === ".message-code-block") {
+          return codeBlockEl;
+        }
+        return null;
+      },
+      querySelector(selector: string) {
+        return selector === ".message-code-copy-label" ? labelEl : null;
+      },
+    });
+
+    const onSelect = vi.fn();
+    const renderer = createInteractiveRenderer();
+    const container: MockNode = {
+      tag: "root",
+      parent: null,
+      children: [],
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+    };
+    const { app, setupState } = mountMessageTimeline(renderer, container, () => ({
+      messages: [makeMessage("msg-1", 1, "m-agent", "```ts\nconst answer = 42;\n```")],
+      members,
+      sessions: [],
+      loading: false,
+      unavailable: false,
+      hasMore: false,
+      hasNewer: false,
+      loadingOlder: false,
+      onSelect,
+    }));
+
+    const stopPropagation = vi.fn();
+    const onMessageContentClick = setupState.onMessageContentClick as (event: unknown) => void;
+    onMessageContentClick({
+      target: copyButtonEl,
+      stopPropagation,
+    });
+    await Promise.resolve();
+
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(copyTextMock).toHaveBeenCalledWith("const answer = 42;");
+    expect(copyButtonEl.dataset.copied).toBe("true");
+    expect(labelEl.textContent).toBe("已复制");
+    expect(useToastsStore().items.at(-1)?.message).toEqual({ key: "notice.copied" });
+
+    vi.advanceTimersByTime(1800);
+    expect(copyButtonEl.dataset.copied).toBeUndefined();
+    expect(labelEl.textContent).toBe("复制");
+
+    // Re-trigger then unmount to verify timer cleanup does not mutate after unmount
+    onMessageContentClick({
+      target: copyButtonEl,
+      stopPropagation,
+    });
+    await Promise.resolve();
+    expect(copyButtonEl.dataset.copied).toBe("true");
+    app.unmount();
+    vi.runAllTimers();
+    expect(copyButtonEl.dataset.copied).toBe("true");
+  });
+
+  it("toggles long-message collapse, resets on channelKey change, and tracks scroll-bottom unread count", async () => {
+    const longContent = Array.from({ length: 24 }, (_, i) => `Line ${i + 1}`).join("\n");
+    const channelKey = ref("room-1:ch-1");
+    const highlightKeyword = ref<string | undefined>(undefined);
+    const hasNewer = ref(false);
+    const messages = ref<RoomMessage[]>([makeMessage("msg-long", 1, "m-agent", longContent)]);
+    const onLatest = vi.fn();
+
+    const renderer = createInteractiveRenderer();
+    const container: MockNode = {
+      tag: "root",
+      parent: null,
+      children: [],
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+    };
+    const { setupState, timelineNode } = mountMessageTimeline(renderer, container, () => ({
+      channelKey: channelKey.value,
+      highlightKeyword: highlightKeyword.value,
+      messages: messages.value,
+      members,
+      sessions: [],
+      loading: false,
+      unavailable: false,
+      hasMore: false,
+      hasNewer: hasNewer.value,
+      loadingOlder: false,
+      onLatest,
+    }));
+
+    const rows = setupState.rows as Array<{
+      isCollapsed: boolean;
+      showCollapseToggle: boolean;
+      lineCount: number;
+    }>;
+    expect(rows[0]!.isCollapsed).toBe(true);
+    expect(rows[0]!.showCollapseToggle).toBe(true);
+    expect(rows[0]!.lineCount).toBe(24);
+
+    (setupState.toggleMessageExpanded as (id: string) => void)("msg-long");
+    await nextTick();
+    expect(
+      (setupState.rows as Array<{ isCollapsed: boolean; showCollapseToggle: boolean }>)[0]!
+        .isCollapsed,
+    ).toBe(false);
+    expect(
+      (setupState.rows as Array<{ isCollapsed: boolean; showCollapseToggle: boolean }>)[0]!
+        .showCollapseToggle,
+    ).toBe(true);
+
+    // Searching automatically expands and hides collapse toggle
+    highlightKeyword.value = "Line 2";
+    await nextTick();
+    expect(
+      (setupState.rows as Array<{ isCollapsed: boolean; showCollapseToggle: boolean }>)[0]!
+        .isCollapsed,
+    ).toBe(false);
+    expect(
+      (setupState.rows as Array<{ isCollapsed: boolean; showCollapseToggle: boolean }>)[0]!
+        .showCollapseToggle,
+    ).toBe(false);
+    highlightKeyword.value = undefined;
+    await nextTick();
+    expect(
+      (setupState.rows as Array<{ isCollapsed: boolean; showCollapseToggle: boolean }>)[0]!
+        .isCollapsed,
+    ).toBe(false);
+
+    // Simulate user scrolling away > 120px from bottom
+    timelineNode.scrollHeight = 1000;
+    timelineNode.clientHeight = 400;
+    timelineNode.scrollTop = 200; // 400px from bottom
+    (setupState.sticky as { syncPinned: () => void }).syncPinned();
+    await nextTick();
+
+    expect(setupState.showScrollToBottom).toBe(true);
+    expect(setupState.scrollToBottomLabel).toBe("回到底部");
+
+    // New message arrives while scrolled away -> shows unread count
+    messages.value = [...messages.value, makeMessage("msg-2", 2, "m-user", "New message")];
+    await nextTick();
+    expect(setupState.unreadCount).toBe(1);
+    expect(setupState.scrollToBottomLabel).toBe("1 条新消息");
+
+    // Clicking button when !hasNewer scrolls to bottom and clears unreadCount
+    (setupState.handleScrollToBottomClick as () => void)();
+    await nextTick();
+    expect(timelineNode.scrollTop).toBe(1000);
+    expect(setupState.unreadCount).toBe(0);
+    expect(setupState.showScrollToBottom).toBe(false);
+
+    // When hasNewer is true, clicking button emits latest
+    hasNewer.value = true;
+    await nextTick();
+    expect(setupState.showScrollToBottom).toBe(true);
+    expect(setupState.scrollToBottomLabel).toBe("回到底部 · 有新消息");
+    (setupState.handleScrollToBottomClick as () => void)();
+    expect(onLatest).toHaveBeenCalledTimes(1);
+
+    // Switching channelKey resets expandedIds and unreadCount
+    hasNewer.value = false;
+    channelKey.value = "room-1:ch-2";
+    messages.value = [makeMessage("msg-other", 1, "m-agent", longContent)];
+    await nextTick();
+    expect((setupState.rows as Array<{ isCollapsed: boolean }>)[0]!.isCollapsed).toBe(true);
+    expect(setupState.unreadCount).toBe(0);
   });
 });

@@ -55,8 +55,11 @@ describe("roomSearchHighlight", () => {
     expect(rendered.html).toContain('<code><mark class="search-highlight">token</mark></code>');
     expect(rendered.html).toContain("&lt;script&gt;");
     expect(rendered.html).not.toContain("<script>");
+    expect(rendered.html).toContain('<span class="code-tok-keyword">const</span>');
+    expect(rendered.html).toContain(' <mark class="search-highlight">token</mark> = ');
     expect(rendered.html).toContain(
-      'const <mark class="search-highlight">token</mark> = &quot;&lt;tag&gt;&quot;;',
+      '<span class="code-tok-string">&quot;&lt;tag&gt;&quot;</span>;',
     );
+    expect(rendered.html).not.toContain("<tag>");
   });
 });

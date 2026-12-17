@@ -41,6 +41,9 @@ const sampleRooms: Room[] = [
 let capturedSearchProps: Record<string, unknown> = {};
 let capturedOverviewDialogOpen: boolean | undefined;
 let tooltipPropsList: Array<Record<string, unknown>> = [];
+const capturedDropdownItems: Array<{ menuLabel?: string; label: string; onSelect?: () => void }> =
+  [];
+let currentMenuLabel: string | undefined;
 const mockCrudRooms = ref<Room[]>([...sampleRooms]);
 const mockCrudLoading = ref(false);
 const mockCrudLoadFailed = ref(false);
@@ -71,8 +74,25 @@ vi.mock("reka-ui", async (importOriginal) => {
     DropdownMenuTrigger: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
       h("button", { type: "button", ...attrs }, slots.default?.()),
     DropdownMenuPortal: passthrough,
-    DropdownMenuContent: passthrough,
-    DropdownMenuItem: passthrough,
+    DropdownMenuContent: (props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
+      const label = attrs["aria-label"] ?? props["aria-label"];
+      currentMenuLabel = typeof label === "string" ? label : undefined;
+      return slots.default?.();
+    },
+    DropdownMenuItem: (props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
+      const rendered = slots.default?.() ?? [];
+      const text = rendered
+        .map((vnode) => (typeof vnode.children === "string" ? vnode.children : ""))
+        .join("")
+        .trim();
+      const onSelect = attrs.onSelect ?? props.onSelect;
+      capturedDropdownItems.push({
+        menuLabel: currentMenuLabel,
+        label: text,
+        onSelect: typeof onSelect === "function" ? (onSelect as () => void) : undefined,
+      });
+      return h("button", { type: "button" }, rendered);
+    },
     TooltipProvider: passthrough,
     TooltipRoot: passthrough,
     TooltipTrigger: passthrough,
@@ -139,7 +159,11 @@ import RoomOverviewDialog from "@/domains/room/RoomOverviewDialog.vue";
 import RoomOverviewItem from "@/domains/room/RoomOverviewItem.vue";
 import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
 import { createAppI18n } from "@/i18n";
+import { resetDesktopShellUxForTest } from "@/services/desktopShellUx";
 import { clearShortcutBinding, resetKeyboardShortcutsForTest } from "@/services/keyboardShortcuts";
+import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
+import { useToastsStore } from "@/stores/toasts";
+import { desktopPeer } from "../../fixtures/desktopPeer";
 
 function makeKeyEvent(key: string, extra: Partial<{ altKey: boolean; ctrlKey: boolean }> = {}) {
   const event = {
@@ -168,10 +192,14 @@ function makeKeyEvent(key: string, extra: Partial<{ altKey: boolean; ctrlKey: bo
 describe("RoomOverviewDialog and RoomSwitcher", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    resetRemoteContextForTest();
+    resetDesktopShellUxForTest();
     resetKeyboardShortcutsForTest();
     capturedSearchProps = {};
     capturedOverviewDialogOpen = undefined;
     tooltipPropsList = [];
+    capturedDropdownItems.length = 0;
+    currentMenuLabel = undefined;
     mockCrudRooms.value = [...sampleRooms];
     mockCrudLoading.value = false;
     mockCrudLoadFailed.value = false;
@@ -183,6 +211,8 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
   });
 
   afterEach(() => {
+    resetRemoteContextForTest();
+    resetDesktopShellUxForTest();
     resetKeyboardShortcutsForTest();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
@@ -403,5 +433,163 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     expect(startCreateMock).toHaveBeenCalledOnce();
 
     mountApp.unmount();
+  });
+
+  it("shows Open in file manager/terminal only in local desktop shell with workspacePath, passes only roomId, and maps errors to toasts", async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/", name: "room", component: { render: () => h("div") } }],
+    });
+    await router.push("/");
+    await router.isReady();
+
+    // 1. Browser (no pywebview) -> hidden in both RoomSwitcher and RoomOverviewItem
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+    const browserApp = createSSRApp({ render: () => h(RoomSwitcher) });
+    browserApp.use(createPinia());
+    browserApp.use(router);
+    browserApp.use(createAppI18n("zh-CN"));
+    const browserHtml = await renderToString(browserApp);
+    expect(browserHtml).not.toContain("在文件管理器中打开");
+    expect(browserHtml).not.toContain("在终端中打开");
+
+    // 2. Local desktop shell -> visible for rooms with workspacePath, hidden for empty workspacePath
+    const openExplorerMock = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "ok" })
+      .mockResolvedValueOnce({ status: "missing_path", code: "workspace_path_not_found" })
+      .mockResolvedValueOnce({ status: "not_found", code: "room_not_found" });
+    const openTerminalMock = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "ok" })
+      .mockResolvedValueOnce({ status: "unsupported", code: "terminal_unavailable" })
+      .mockRejectedValueOnce(new Error("boom"));
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      pywebview: {
+        api: {
+          open_workspace_in_explorer: openExplorerMock,
+          open_workspace_in_terminal: openTerminalMock,
+        },
+      },
+    });
+    resetDesktopShellUxForTest();
+
+    const noPathRoom: Room = {
+      id: "room-no-path",
+      name: "NoPath",
+      workspacePath: "",
+      rawWorkspacePath: "",
+      description: "",
+    };
+    mockCrudRooms.value = [sampleRooms[0], noPathRoom];
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    capturedDropdownItems.length = 0;
+
+    const i18n = createAppI18n("zh-CN");
+    const desktopApp = createSSRApp({ render: () => h(RoomSwitcher) });
+    desktopApp.use(pinia);
+    desktopApp.use(router);
+    desktopApp.use(i18n);
+    const desktopHtml = await renderToString(desktopApp);
+
+    expect(desktopHtml).toContain("在文件管理器中打开");
+    expect(desktopHtml).toContain("在终端中打开");
+
+    const alphaLabel = i18n.global.t("navigation.manageRoom", { name: "Alpha" });
+    const noPathLabel = i18n.global.t("navigation.manageRoom", { name: "NoPath" });
+    expect(
+      capturedDropdownItems.some(
+        (item) => item.menuLabel === noPathLabel && item.label === "在文件管理器中打开",
+      ),
+    ).toBe(false);
+
+    const alphaExplorer = capturedDropdownItems.find(
+      (item) => item.menuLabel === alphaLabel && item.label === "在文件管理器中打开",
+    );
+    const alphaTerminal = capturedDropdownItems.find(
+      (item) => item.menuLabel === alphaLabel && item.label === "在终端中打开",
+    );
+    expect(alphaExplorer).toBeDefined();
+    expect(alphaTerminal).toBeDefined();
+
+    // Invokes bridge with ONLY roomId (no path) and maps failure statuses to toasts
+    const toasts = useToastsStore(pinia);
+    const observedToasts: string[] = [];
+    for (const trigger of [
+      () => alphaExplorer!.onSelect?.(),
+      () => alphaExplorer!.onSelect?.(),
+      () => alphaExplorer!.onSelect?.(),
+      () => alphaTerminal!.onSelect?.(),
+      () => alphaTerminal!.onSelect?.(),
+      () => alphaTerminal!.onSelect?.(),
+    ]) {
+      const before = toasts.items.length;
+      const lastIdBefore = toasts.items.at(-1)?.id;
+      trigger();
+      await nextTick();
+      await Promise.resolve();
+      const latest = toasts.items.at(-1);
+      if (latest && (toasts.items.length > before || latest.id !== lastIdBefore)) {
+        observedToasts.push(latest.message.key);
+      }
+    }
+
+    expect(openExplorerMock).toHaveBeenNthCalledWith(1, "room-1", null);
+    expect(openTerminalMock).toHaveBeenNthCalledWith(1, "room-1", null);
+    expect(observedToasts).toEqual([
+      "desktopShell.openPathMissing",
+      "desktopShell.openPathMissing",
+      "desktopShell.openTerminalUnavailable",
+      "desktopShell.openFailed",
+    ]);
+
+    // 3. RoomOverviewDialog bubbles openExplorer / openTerminal from RoomOverviewItem
+    const onOpenExplorer = vi.fn();
+    const onOpenTerminal = vi.fn();
+    capturedDropdownItems.length = 0;
+    const overviewApp = createSSRApp({
+      render: () =>
+        h(RoomOverviewDialog, {
+          open: true,
+          rooms: [sampleRooms[0]],
+          activeRoomId: "room-1",
+          hasActivity: () => false,
+          canOpenWorkspace: true,
+          onOpenExplorer,
+          onOpenTerminal,
+        }),
+    });
+    overviewApp.use(pinia);
+    overviewApp.use(createAppI18n("zh-CN"));
+    await renderToString(overviewApp);
+
+    capturedDropdownItems.find((item) => item.label === "在文件管理器中打开")?.onSelect?.();
+    capturedDropdownItems.find((item) => item.label === "在终端中打开")?.onSelect?.();
+    expect(onOpenExplorer).toHaveBeenCalledWith(sampleRooms[0]);
+    expect(onOpenTerminal).toHaveBeenCalledWith(sampleRooms[0]);
+
+    // 4. Controlling a remote peer hides workspace open entries even in desktop shell
+    selectDesktopPeer(desktopPeer({ targetId: "peer-remote", status: "authorized" }));
+    const remoteApp = createSSRApp({ render: () => h(RoomSwitcher) });
+    remoteApp.use(pinia);
+    remoteApp.use(router);
+    remoteApp.use(i18n);
+    const remoteHtml = await renderToString(remoteApp);
+    expect(remoteHtml).not.toContain("在文件管理器中打开");
+    expect(remoteHtml).not.toContain("在终端中打开");
   });
 });

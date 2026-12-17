@@ -46,11 +46,14 @@
             :active="activeRoomId === room.id"
             :highlighted="highlightedIndex === index"
             :has-activity="hasActivity(room.id)"
+            :can-open-workspace="canOpenWorkspace"
             draggable
             @mouseenter="highlightedIndex = index"
             @select="selectFromOverview(room)"
             @edit="openEditFromOverview(room)"
             @delete="openDeleteFromOverview(room)"
+            @open-explorer="openExplorerFromOverview(room)"
+            @open-terminal="openTerminalFromOverview(room)"
             @move="(delta) => emit('move', room.id, delta)"
           />
         </VueDraggable>
@@ -64,10 +67,13 @@
             :active="activeRoomId === room.id"
             :highlighted="highlightedIndex === index"
             :has-activity="hasActivity(room.id)"
+            :can-open-workspace="canOpenWorkspace"
             @mouseenter="highlightedIndex = index"
             @select="selectFromOverview(room)"
             @edit="openEditFromOverview(room)"
             @delete="openDeleteFromOverview(room)"
+            @open-explorer="openExplorerFromOverview(room)"
+            @open-terminal="openTerminalFromOverview(room)"
           />
         </ul>
       </div>
@@ -102,6 +108,7 @@
     rooms: Room[];
     activeRoomId?: string;
     hasActivity: (roomId: string) => boolean;
+    canOpenWorkspace?: boolean;
   }>();
 
   const emit = defineEmits<{
@@ -111,6 +118,8 @@
     create: [];
     edit: [room: Room];
     delete: [room: Room];
+    openExplorer: [room: Room];
+    openTerminal: [room: Room];
     move: [roomId: string, delta: -1 | 1];
   }>();
 
@@ -274,6 +283,16 @@
   function openDeleteFromOverview(room: Room): void {
     emit("update:open", false);
     emit("delete", room);
+  }
+
+  function openExplorerFromOverview(room: Room): void {
+    emit("update:open", false);
+    emit("openExplorer", room);
+  }
+
+  function openTerminalFromOverview(room: Room): void {
+    emit("update:open", false);
+    emit("openTerminal", room);
   }
 </script>
 
