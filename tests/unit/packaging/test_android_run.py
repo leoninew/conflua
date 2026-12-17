@@ -75,7 +75,10 @@ def test_build_android_env_normalizes_windows_paths_and_resolves_adb(
 
     assert env["JAVA_HOME"].endswith("\\jdk-21")
     assert env["ANDROID_HOME"] == env["ANDROID_SDK_ROOT"]
-    assert script.resolve_adb_executable(env, platform="win32") == str(adb_file)
+    assert env["ANDROID_HOME"].endswith("\\sdk")
+    assert script.resolve_adb_executable({"ANDROID_HOME": str(sdk_dir)}, platform="win32") == str(
+        adb_file
+    )
     assert script.gradle_command("assembleDebug", gradle_flags="", env=env, platform="win32") == [
         "cmd.exe",
         "/c",

@@ -120,7 +120,7 @@ def test_locator_bare_command_falls_back_to_refreshed_registry_path_and_default_
     registry_codex = registry_bin / "codex.exe"
     monkeypatch.setattr(
         "conflua.infrastructure.agent_setup.locator._read_windows_registry_path",
-        lambda: [r"%USERPROFILE%\custom-bin"],
+        lambda: [f"%USERPROFILE%{os.sep}custom-bin"],
     )
     monkeypatch.setenv("USERPROFILE", str(tmp_path / "Profile"))
     monkeypatch.setattr(
