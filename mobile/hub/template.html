@@ -293,9 +293,19 @@
         <h2 id="add-title" class="modal-title">添加设备</h2>
 
         <div class="field">
-          <div class="field-label-row">
-            <label id="label-origin" for="input-origin">设备地址</label>
-            <button id="btn-add-scan-qr" type="button" class="field-action-btn" aria-label="扫描桌面端二维码添加设备">
+          <label id="label-origin" for="input-origin">设备地址</label>
+          <div class="field-input-row">
+            <input
+              id="input-origin"
+              class="input"
+              type="url"
+              inputmode="url"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              placeholder="http://192.168.1.10:9082 或 https://…?device=…"
+            />
+            <button id="btn-add-scan-qr" type="button" class="btn field-input-action" aria-label="扫描桌面端二维码添加设备">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect width="5" height="5" x="3" y="3" rx="1" />
                 <rect width="5" height="5" x="16" y="3" rx="1" />
@@ -313,16 +323,6 @@
               <span id="btn-add-scan-qr-text">扫一扫</span>
             </button>
           </div>
-          <input
-            id="input-origin"
-            class="input"
-            type="url"
-            inputmode="url"
-            autocomplete="off"
-            autocapitalize="none"
-            spellcheck="false"
-            placeholder="http://192.168.1.10:9082 或 https://…?device=…"
-          />
           <p id="origin-hint" class="field-hint">
             粘贴目标设备「设置 → 连接」中的完整地址，验证连通并完成配对后保存。
           </p>
