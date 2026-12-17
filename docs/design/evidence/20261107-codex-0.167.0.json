@@ -17,7 +17,7 @@
       "platformFamily": "windows",
       "platformOs": "windows"
     },
-    "projectFilter": "D:/SourceCodes/mywork/agent-relay",
+    "projectFilter": "D:/workspace/projects/agent-relay",
     "countOnFirstPage": 2,
     "hasMore": false,
     "readHistory": false,

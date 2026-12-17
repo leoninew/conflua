@@ -23,22 +23,22 @@ function flushPromises(): Promise<void> {
 }
 
 function makeListing(overrides: Partial<DirectoryListing> = {}): DirectoryListing {
-  const currentPath = overrides.currentPath ?? "D:/SourceCodes/mywork";
+  const currentPath = overrides.currentPath ?? "D:/Workspace/projects";
   const defaultRawCurrentPath = /^[a-zA-Z]:/.test(currentPath)
     ? currentPath.replaceAll("/", "\\")
     : currentPath;
   return {
     currentPath,
     rawCurrentPath: defaultRawCurrentPath,
-    parentPath: "D:/SourceCodes",
-    homePath: "C:/Users/leon",
+    parentPath: "D:/Workspace",
+    homePath: "C:/Users/demo",
     roots: [
       { name: "C:", path: "C:/" },
       { name: "D:", path: "D:/" },
     ],
     entries: [
-      { name: "conflua", path: "D:/SourceCodes/mywork/conflua", hidden: false },
-      { name: "gate", path: "D:/SourceCodes/mywork/gate", hidden: false },
+      { name: "conflua", path: "D:/Workspace/projects/conflua", hidden: false },
+      { name: "gate", path: "D:/Workspace/projects/gate", hidden: false },
     ],
     truncated: false,
     fallbackFrom: null,
@@ -58,7 +58,7 @@ describe("DirectoryPickerDialog controller and viewport", () => {
 
   it("loads initialPath, navigates, filters, toggles hidden, retries errors, and confirms selection", async () => {
     const open = ref(false);
-    const initialPath = ref<string | undefined>("D:/SourceCodes/mywork");
+    const initialPath = ref<string | undefined>("D:/Workspace/projects");
     const onClose = vi.fn();
     const onSelect = vi.fn();
 
@@ -66,24 +66,24 @@ describe("DirectoryPickerDialog controller and viewport", () => {
       .fn<(options: FetchDirectoriesOptions) => Promise<DirectoryListing>>()
       .mockResolvedValueOnce(
         makeListing({
-          fallbackFrom: "D:/SourceCodes/missing",
+          fallbackFrom: "D:/Workspace/missing",
           truncated: true,
         }),
       )
       .mockResolvedValueOnce(
         makeListing({
-          currentPath: "D:/SourceCodes/mywork/conflua",
-          parentPath: "D:/SourceCodes/mywork",
-          entries: [{ name: "web", path: "D:/SourceCodes/mywork/conflua/web", hidden: false }],
+          currentPath: "D:/Workspace/projects/conflua",
+          parentPath: "D:/Workspace/projects",
+          entries: [{ name: "web", path: "D:/Workspace/projects/conflua/web", hidden: false }],
         }),
       )
       .mockResolvedValueOnce(
         makeListing({
-          currentPath: "D:/SourceCodes/mywork/conflua",
-          parentPath: "D:/SourceCodes/mywork",
+          currentPath: "D:/Workspace/projects/conflua",
+          parentPath: "D:/Workspace/projects",
           entries: [
-            { name: ".git", path: "D:/SourceCodes/mywork/conflua/.git", hidden: true },
-            { name: "web", path: "D:/SourceCodes/mywork/conflua/web", hidden: false },
+            { name: ".git", path: "D:/Workspace/projects/conflua/.git", hidden: true },
+            { name: "web", path: "D:/Workspace/projects/conflua/web", hidden: false },
           ],
         }),
       )
@@ -96,16 +96,16 @@ describe("DirectoryPickerDialog controller and viewport", () => {
       )
       .mockResolvedValueOnce(
         makeListing({
-          currentPath: "D:/SourceCodes/mywork/conflua",
-          parentPath: "D:/SourceCodes/mywork",
-          entries: [{ name: "web", path: "D:/SourceCodes/mywork/conflua/web", hidden: false }],
+          currentPath: "D:/Workspace/projects/conflua",
+          parentPath: "D:/Workspace/projects",
+          entries: [{ name: "web", path: "D:/Workspace/projects/conflua/web", hidden: false }],
         }),
       )
       .mockResolvedValueOnce(
         makeListing({
-          currentPath: "D:/SourceCodes",
+          currentPath: "D:/Workspace",
           parentPath: "D:/",
-          entries: [{ name: "mywork", path: "D:/SourceCodes/mywork", hidden: false }],
+          entries: [{ name: "projects", path: "D:/Workspace/projects", hidden: false }],
         }),
       );
 
@@ -115,8 +115,8 @@ describe("DirectoryPickerDialog controller and viewport", () => {
         useDirectoryPicker({
           open: () => open.value,
           initialPath: () => initialPath.value,
-          quickPaths: () => ["C:/Users/leon", "D:/", "D:/Projects", "E:/Workspace"],
-          occupiedPaths: () => ["d:\\sourcecodes\\mywork\\conflua"],
+          quickPaths: () => ["C:/Users/demo", "D:/", "D:/Projects", "E:/Workspace"],
+          occupiedPaths: () => ["d:\\workspace\\projects\\conflua"],
           onClose,
           onSelect,
           fetch: fetchMock,
@@ -128,18 +128,18 @@ describe("DirectoryPickerDialog controller and viewport", () => {
       await flushPromises();
 
       expect(fetchMock).toHaveBeenCalledWith(
-        expect.objectContaining({ path: "D:/SourceCodes/mywork", includeHidden: false }),
+        expect.objectContaining({ path: "D:/Workspace/projects", includeHidden: false }),
       );
-      expect(picker.listing.value?.fallbackFrom).toBe("D:/SourceCodes/missing");
+      expect(picker.listing.value?.fallbackFrom).toBe("D:/Workspace/missing");
       expect(picker.listing.value?.truncated).toBe(true);
-      expect(picker.currentDisplayPath.value).toBe("D:\\SourceCodes\\mywork");
+      expect(picker.currentDisplayPath.value).toBe("D:\\Workspace\\projects");
       expect(picker.breadcrumbs.value).toEqual([
         { label: "D:", path: "D:/" },
-        { label: "SourceCodes", path: "D:/SourceCodes" },
-        { label: "mywork", path: "D:/SourceCodes/mywork" },
+        { label: "Workspace", path: "D:/Workspace" },
+        { label: "projects", path: "D:/Workspace/projects" },
       ]);
-      expect(picker.isOccupied("D:/SourceCodes/mywork/conflua")).toBe(true);
-      expect(picker.isOccupied("D:/SourceCodes/mywork/gate")).toBe(false);
+      expect(picker.isOccupied("D:/Workspace/projects/conflua")).toBe(true);
+      expect(picker.isOccupied("D:/Workspace/projects/gate")).toBe(false);
       // Deduplicates against homePath and roots
       expect(picker.extraQuickPaths.value).toEqual([
         { label: "Projects", path: "D:/Projects" },
@@ -151,17 +151,17 @@ describe("DirectoryPickerDialog controller and viewport", () => {
       expect(picker.filteredEntries.value.map((entry) => entry.name)).toEqual(["conflua"]);
 
       // Navigating into subfolder clears searchQuery
-      picker.navigateTo("D:/SourceCodes/mywork/conflua");
+      picker.navigateTo("D:/Workspace/projects/conflua");
       await flushPromises();
       expect(picker.searchQuery.value).toBe("");
-      expect(picker.listing.value?.currentPath).toBe("D:/SourceCodes/mywork/conflua");
+      expect(picker.listing.value?.currentPath).toBe("D:/Workspace/projects/conflua");
 
       // Toggling includeHidden refetches current path with includeHidden=true
       picker.includeHidden.value = true;
       await flushPromises();
       expect(fetchMock).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          path: "D:/SourceCodes/mywork/conflua",
+          path: "D:/Workspace/projects/conflua",
           includeHidden: true,
         }),
       );
@@ -174,7 +174,7 @@ describe("DirectoryPickerDialog controller and viewport", () => {
         key: "errors.directory_permission_denied",
         requestId: "req_perm",
       });
-      expect(picker.listing.value?.currentPath).toBe("D:/SourceCodes/mywork/conflua");
+      expect(picker.listing.value?.currentPath).toBe("D:/Workspace/projects/conflua");
       const i18n = createAppI18n("zh-CN");
       expect(i18n.global.t(picker.error.value!.key)).toContain("没有权限");
 
@@ -184,7 +184,7 @@ describe("DirectoryPickerDialog controller and viewport", () => {
       expect(picker.error.value).toBeNull();
       expect(fetchMock).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          path: "D:/SourceCodes/mywork/conflua",
+          path: "D:/Workspace/projects/conflua",
           includeHidden: true,
         }),
       );
@@ -192,12 +192,12 @@ describe("DirectoryPickerDialog controller and viewport", () => {
       // Going up loads parent
       picker.goUp();
       await flushPromises();
-      expect(picker.listing.value?.currentPath).toBe("D:/SourceCodes");
-      expect(picker.currentDisplayPath.value).toBe("D:\\SourceCodes");
+      expect(picker.listing.value?.currentPath).toBe("D:/Workspace");
+      expect(picker.currentDisplayPath.value).toBe("D:\\Workspace");
 
       // Confirm emits raw host path
       picker.confirmSelection();
-      expect(onSelect).toHaveBeenCalledWith("D:\\SourceCodes");
+      expect(onSelect).toHaveBeenCalledWith("D:\\Workspace");
     } finally {
       scope.stop();
     }

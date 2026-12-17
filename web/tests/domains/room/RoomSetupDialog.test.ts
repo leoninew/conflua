@@ -31,15 +31,15 @@ describe("RoomSetupDialog workspace directory picker integration", () => {
       {
         id: "room-1",
         name: "Conflua",
-        workspacePath: "D:/SourceCodes/mywork/conflua",
-        rawWorkspacePath: "D:\\SourceCodes\\mywork\\conflua",
+        workspacePath: "D:/Workspace/projects/conflua",
+        rawWorkspacePath: "D:\\Workspace\\projects\\conflua",
         description: "",
       },
       {
         id: "room-2",
         name: "Gate",
-        workspacePath: "D:/SourceCodes/mywork/gate",
-        rawWorkspacePath: "D:\\SourceCodes\\mywork\\gate",
+        workspacePath: "D:/Workspace/projects/gate",
+        rawWorkspacePath: "D:\\Workspace\\projects\\gate",
         description: "",
       },
     ];
@@ -82,10 +82,10 @@ describe("RoomSetupDialog workspace directory picker integration", () => {
     const harness = setupHarness();
     try {
       expect(harness.picker.canPickDirectory.value).toBe(false);
-      expect(harness.picker.quickParentPaths.value).toEqual(["D:/SourceCodes/mywork"]);
+      expect(harness.picker.quickParentPaths.value).toEqual(["D:/Workspace/projects"]);
       expect(harness.picker.occupiedPaths.value).toEqual([
-        "D:/SourceCodes/mywork/conflua",
-        "D:/SourceCodes/mywork/gate",
+        "D:/Workspace/projects/conflua",
+        "D:/Workspace/projects/gate",
       ]);
 
       // Browse opens embedded picker
@@ -97,16 +97,16 @@ describe("RoomSetupDialog workspace directory picker integration", () => {
         name: { key: "validation.name" },
         workspacePath: { key: "validation.path" },
       };
-      harness.picker.selectEmbedded("D:/SourceCodes/mywork/new-app");
+      harness.picker.selectEmbedded("D:/Workspace/projects/new-app");
       expect(harness.picker.directoryPickerOpen.value).toBe(false);
-      expect(harness.workspacePath.value).toBe("D:/SourceCodes/mywork/new-app");
+      expect(harness.workspacePath.value).toBe("D:/Workspace/projects/new-app");
       expect(harness.name.value).toBe("new-app");
       expect(harness.errors.value).toEqual({});
 
       // Selecting another folder does NOT overwrite non-empty user name
       harness.picker.browse();
-      harness.picker.selectEmbedded("D:/SourceCodes/mywork/another-app");
-      expect(harness.workspacePath.value).toBe("D:/SourceCodes/mywork/another-app");
+      harness.picker.selectEmbedded("D:/Workspace/projects/another-app");
+      expect(harness.workspacePath.value).toBe("D:/Workspace/projects/another-app");
       expect(harness.name.value).toBe("new-app");
 
       // Cancelling preserves existing workspacePath and name
@@ -114,7 +114,7 @@ describe("RoomSetupDialog workspace directory picker integration", () => {
       expect(harness.picker.directoryPickerOpen.value).toBe(true);
       harness.picker.closeEmbedded();
       expect(harness.picker.directoryPickerOpen.value).toBe(false);
-      expect(harness.workspacePath.value).toBe("D:/SourceCodes/mywork/another-app");
+      expect(harness.workspacePath.value).toBe("D:/Workspace/projects/another-app");
       expect(harness.name.value).toBe("new-app");
 
       // Selecting a filesystem root when name is empty does NOT fill name
@@ -136,20 +136,20 @@ describe("RoomSetupDialog workspace directory picker integration", () => {
     const editingRoom: Room = {
       id: "room-1",
       name: "Conflua",
-      workspacePath: "D:/SourceCodes/mywork/conflua",
-      rawWorkspacePath: "D:\\SourceCodes\\mywork\\conflua",
+      workspacePath: "D:/Workspace/projects/conflua",
+      rawWorkspacePath: "D:\\Workspace\\projects\\conflua",
       description: "",
     };
     const harness = setupHarness({ editingRoom });
     try {
-      expect(harness.picker.occupiedPaths.value).toEqual(["D:/SourceCodes/mywork/gate"]);
+      expect(harness.picker.occupiedPaths.value).toEqual(["D:/Workspace/projects/gate"]);
 
       // Even if user clears name while editing, picking a directory does not auto-fill it
       harness.name.value = "";
       harness.picker.browse();
       expect(harness.picker.directoryPickerOpen.value).toBe(true);
-      harness.picker.selectEmbedded("D:/SourceCodes/mywork/renamed-dir");
-      expect(harness.workspacePath.value).toBe("D:/SourceCodes/mywork/renamed-dir");
+      harness.picker.selectEmbedded("D:/Workspace/projects/renamed-dir");
+      expect(harness.workspacePath.value).toBe("D:/Workspace/projects/renamed-dir");
       expect(harness.name.value).toBe("");
     } finally {
       harness.dispose();
@@ -159,7 +159,7 @@ describe("RoomSetupDialog workspace directory picker integration", () => {
   it("keeps native pywebview pick_directory on local desktop shell and falls back to embedded picker for remote peers", async () => {
     const pickDirectory = vi.fn().mockResolvedValue({
       status: "selected",
-      path: "D:/SourceCodes/native-picked",
+      path: "D:/Workspace/native-picked",
     });
     vi.stubGlobal("window", {
       pywebview: { api: { pick_directory: pickDirectory } },
@@ -177,7 +177,7 @@ describe("RoomSetupDialog workspace directory picker integration", () => {
 
       expect(pickDirectory).toHaveBeenCalledOnce();
       expect(harness.picker.directoryPickerOpen.value).toBe(false);
-      expect(harness.workspacePath.value).toBe("D:/SourceCodes/native-picked");
+      expect(harness.workspacePath.value).toBe("D:/Workspace/native-picked");
       expect(harness.name.value).toBe("native-picked");
 
       // Switching to a remote desktop peer disables local native picker and routes Browse to DirectoryPickerDialog

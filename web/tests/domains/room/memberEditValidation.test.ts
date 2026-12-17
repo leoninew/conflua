@@ -153,11 +153,11 @@ describe("member validation and session rename rules", () => {
   });
 
   it("normalizes Windows, UNC, and POSIX working directories consistently", () => {
-    expect(normalizeWorkingDirectory("D:\\SourceCodes\\mywork\\conflua\\")).toBe(
-      "d:/sourcecodes/mywork/conflua",
+    expect(normalizeWorkingDirectory("D:\\Workspace\\projects\\conflua\\")).toBe(
+      "d:/workspace/projects/conflua",
     );
-    expect(normalizeWorkingDirectory("d:/SourceCodes/tmp/../mywork/conflua/")).toBe(
-      "d:/sourcecodes/mywork/conflua",
+    expect(normalizeWorkingDirectory("d:/Workspace/tmp/../projects/conflua/")).toBe(
+      "d:/workspace/projects/conflua",
     );
     expect(normalizeWorkingDirectory("C:\\")).toBe("c:/");
     expect(normalizeWorkingDirectory("\\\\Server\\Share\\Repo\\")).toBe("//server/share/repo");
@@ -172,7 +172,7 @@ describe("member validation and session rename rules", () => {
         id: "ch-default",
         roomId: "room-1",
         name: "默认",
-        workingPath: "D:\\SourceCodes\\conflua",
+        workingPath: "D:\\Workspace\\conflua",
         isDefault: true,
         status: "active",
         archivedAt: null,
@@ -181,7 +181,7 @@ describe("member validation and session rename rules", () => {
         id: "ch-same-dir",
         roomId: "room-1",
         name: "前端",
-        workingPath: "d:/sourcecodes/conflua/",
+        workingPath: "d:/workspace/conflua/",
         isDefault: false,
         status: "active",
         archivedAt: null,
@@ -190,7 +190,7 @@ describe("member validation and session rename rules", () => {
         id: "ch-worktree",
         roomId: "room-1",
         name: "实验分支",
-        workingPath: "D:\\SourceCodes\\conflua-wt",
+        workingPath: "D:\\Workspace\\conflua-wt",
         isDefault: false,
         status: "active",
         archivedAt: null,
@@ -199,7 +199,7 @@ describe("member validation and session rename rules", () => {
         id: "ch-archived-status",
         roomId: "room-1",
         name: "已归档",
-        workingPath: "D:\\SourceCodes\\conflua",
+        workingPath: "D:\\Workspace\\conflua",
         isDefault: false,
         status: "archived",
         archivedAt: "2026-12-01T00:00:00Z",
@@ -208,7 +208,7 @@ describe("member validation and session rename rules", () => {
         id: "ch-archived-timestamp",
         roomId: "room-1",
         name: "带归档时间",
-        workingPath: "D:\\SourceCodes\\conflua",
+        workingPath: "D:\\Workspace\\conflua",
         isDefault: false,
         status: "active",
         archivedAt: "2026-12-01T00:00:00Z",
@@ -217,7 +217,7 @@ describe("member validation and session rename rules", () => {
         id: "ch-other-room",
         roomId: "room-2",
         name: "别的项目",
-        workingPath: "D:\\SourceCodes\\conflua",
+        workingPath: "D:\\Workspace\\conflua",
         isDefault: false,
         status: "active",
         archivedAt: null,
@@ -227,7 +227,7 @@ describe("member validation and session rename rules", () => {
     const filtered = filterMigratableChannels({
       channels,
       currentChannelId: "ch-default",
-      currentWorkingPath: "D:/SourceCodes/conflua/",
+      currentWorkingPath: "D:/Workspace/conflua/",
     });
 
     expect(filtered.map((channel) => channel.id)).toEqual(["ch-default", "ch-same-dir"]);

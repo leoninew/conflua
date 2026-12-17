@@ -556,12 +556,12 @@ def test_acp_list_and_find_sessions_normalize_leading_slash_windows_cwd_and_refr
     rows: list[dict[str, Any]] = [
         {
             "sessionId": "11111111-1111-4111-8111-111111111111",
-            "cwd": "/D:/SourceCodes/mywork/conflua",
+            "cwd": "/D:/workspace/projects/conflua",
             "title": "Existing Agy Session",
         },
         {
             "sessionId": "22222222-2222-4222-8222-222222222222",
-            "cwd": "/D:/SourceCodes/mywork/other-repo",
+            "cwd": "/D:/workspace/projects/other-repo",
             "title": "Other Repo Session",
         },
     ]
@@ -586,16 +586,16 @@ def test_acp_list_and_find_sessions_normalize_leading_slash_windows_cwd_and_refr
         rpc_factory=DynamicListRpc,  # type: ignore[arg-type]
     )
     try:
-        listed = adapter.list_sessions(r"D:\SourceCodes\mywork\conflua")
+        listed = adapter.list_sessions(r"D:\workspace\projects\conflua")
         assert [item.id for item in listed] == ["11111111-1111-4111-8111-111111111111"]
-        assert listed[0].cwd == "D:/SourceCodes/mywork/conflua"
+        assert listed[0].cwd == "D:/workspace/projects/conflua"
         assert listed[0].status == "offline"
         assert listed[0].usable is True
 
         # Prime the 5-minute summary cache via find_session on the first session
         found_initial = adapter.find_session("11111111-1111-4111-8111-111111111111")
         assert found_initial is not None
-        assert found_initial.cwd == "D:/SourceCodes/mywork/conflua"
+        assert found_initial.cwd == "D:/workspace/projects/conflua"
 
         # A brand-new external session appears after the cache was primed;
         # refreshing the candidate list for the workspace merges it into cache
@@ -603,13 +603,13 @@ def test_acp_list_and_find_sessions_normalize_leading_slash_windows_cwd_and_refr
         rows.append(
             {
                 "sessionId": "33333333-3333-4333-8333-333333333333",
-                "cwd": "/D:/SourceCodes/mywork/conflua",
+                "cwd": "/D:/workspace/projects/conflua",
                 "title": "Fresh External Agy Session",
                 "updatedAt": "2026-12-13T06:00:00Z",
             }
         )
         rows[0]["updatedAt"] = "2026-12-12T10:00:00Z"
-        refreshed = adapter.list_sessions(r"D:\SourceCodes\mywork\conflua")
+        refreshed = adapter.list_sessions(r"D:\workspace\projects\conflua")
         # Ordered newest updatedAt first rather than by UUID string
         assert [item.id for item in refreshed] == [
             "33333333-3333-4333-8333-333333333333",
@@ -618,7 +618,7 @@ def test_acp_list_and_find_sessions_normalize_leading_slash_windows_cwd_and_refr
         found_fresh = adapter.find_session("33333333-3333-4333-8333-333333333333")
         assert found_fresh is not None
         assert found_fresh.name == "Fresh External Agy Session"
-        assert found_fresh.cwd == "D:/SourceCodes/mywork/conflua"
+        assert found_fresh.cwd == "D:/workspace/projects/conflua"
     finally:
         adapter.close()
 

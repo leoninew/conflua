@@ -3,7 +3,7 @@
 
 评估日期：2026-11-12。项目基线：`0e12906`。本文为已接受方案，用户随后授权五项 Implementation；实际实施与开发检查见 [SpecFlow 总计划](../plan/20261112-webview-desktop.md)。本评估本身不表示桌面运行验证通过。
 
-参考模板：`D:\SourceCodes\mywork\best-practices\templates\python-fastapi-webview`，其中锁定的 PyWebView 版本为 6.2.1。
+参考模板：Python FastAPI + PyWebView 参考模板，其中锁定的 PyWebView 版本为 6.2.1。
 
 ## 结论与范围
 

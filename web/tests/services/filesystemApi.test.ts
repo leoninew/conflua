@@ -11,10 +11,10 @@ import { desktopPeer } from "../fixtures/desktopPeer";
 
 function listingFixture(overrides: Partial<DirectoryListing> = {}): DirectoryListing {
   return {
-    currentPath: "D:/SourceCodes/mywork",
-    rawCurrentPath: "D:\\SourceCodes\\mywork",
-    parentPath: "D:/SourceCodes",
-    homePath: "C:/Users/leon",
+    currentPath: "D:/Workspace/projects",
+    rawCurrentPath: "D:\\Workspace\\projects",
+    parentPath: "D:/Workspace",
+    homePath: "C:/Users/demo",
     roots: [
       { name: "C:", path: "C:/" },
       { name: "D:", path: "D:/" },
@@ -22,7 +22,7 @@ function listingFixture(overrides: Partial<DirectoryListing> = {}): DirectoryLis
     entries: [
       {
         name: "conflua",
-        path: "D:/SourceCodes/mywork/conflua",
+        path: "D:/Workspace/projects/conflua",
         hidden: false,
       },
     ],
@@ -70,7 +70,7 @@ describe("filesystemApi", () => {
     const controller = new AbortController();
     await expect(
       fetchDirectories({
-        path: "  D:/SourceCodes/mywork  ",
+        path: "  D:/Workspace/projects  ",
         includeHidden: true,
         limit: 150,
         signal: controller.signal,
@@ -80,7 +80,7 @@ describe("filesystemApi", () => {
     const url = new URL(apiClient.getUri(secondConfig), "https://example.test");
     expect(url.pathname).toBe("/api/filesystem/directories");
     expect(Object.fromEntries(url.searchParams)).toEqual({
-      path: "D:/SourceCodes/mywork",
+      path: "D:/Workspace/projects",
       include_hidden: "true",
       limit: "150",
     });
@@ -96,7 +96,7 @@ describe("filesystemApi", () => {
     const fixture = listingFixture();
     const transport = respond(fixture);
 
-    await expect(fetchDirectories({ path: "D:/SourceCodes" })).resolves.toEqual(fixture);
+    await expect(fetchDirectories({ path: "D:/Workspace" })).resolves.toEqual(fixture);
     expect(transport.mock.calls[0][0].url).toBe(
       "/local/remote-proxy/peer-win-1/api/filesystem/directories",
     );

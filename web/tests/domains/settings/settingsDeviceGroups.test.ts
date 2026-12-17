@@ -63,24 +63,24 @@ describe("buildSettingsDeviceGroups", () => {
     });
     const multiGate = makeDeviceRow({
       id: "peer-2-gate",
-      label: "wh-zl-wangm25",
-      serverDeviceId: "wh-zl-wangm25-vnf5pz8c",
+      label: "dev-workstation",
+      serverDeviceId: "dev-workstation-vnf5pz8c",
       channels: [
         {
           id: "peer-2-gate",
           mode: "gate",
           origin: "https://conflua.preflite.cn",
-          title: "https://conflua.preflite.cn · wh-zl-wangm25-vnf5pz8c",
+          title: "https://conflua.preflite.cn · dev-workstation-vnf5pz8c",
           active: false,
           authorized: true,
         },
       ],
-      address: "https://conflua.preflite.cn · wh-zl-wangm25-vnf5pz8c",
+      address: "https://conflua.preflite.cn · dev-workstation-vnf5pz8c",
     });
     const multiLan = makeDeviceRow({
       id: "peer-2-lan",
-      label: "wh-zl-wangm25",
-      serverDeviceId: "wh-zl-wangm25-vnf5pz8c",
+      label: "dev-workstation",
+      serverDeviceId: "dev-workstation-vnf5pz8c",
       channels: [
         {
           id: "peer-2-lan",
@@ -111,8 +111,8 @@ describe("buildSettingsDeviceGroups", () => {
     });
     expect(groups[2]).toMatchObject({
       kind: "multi",
-      id: "device:wh-zl-wangm25-vnf5pz8c",
-      label: "wh-zl-wangm25",
+      id: "device:dev-workstation-vnf5pz8c",
+      label: "dev-workstation",
     });
     if (groups[2].kind === "multi") {
       expect(groups[2].endpoints.map((ep) => [ep.id, ep.icon, ep.address])).toEqual([

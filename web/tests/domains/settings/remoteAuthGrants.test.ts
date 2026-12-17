@@ -154,7 +154,7 @@ describe("aggregateDeviceGrants", () => {
   it("maps device labels to smartphone, desktop monitor, or fallback cloud icon", () => {
     expect(resolveGrantDeviceIcon("Conflua Android from V2507A")).toBe("smartphone");
     expect(resolveGrantDeviceIcon("My iPhone 16")).toBe("smartphone");
-    expect(resolveGrantDeviceIcon("Conflua Desktop from wh-zl-wangm25")).toBe("monitor");
+    expect(resolveGrantDeviceIcon("Conflua Desktop from dev-workstation")).toBe("monitor");
     expect(resolveGrantDeviceIcon("Chrome Browser")).toBe("monitor-cloud");
   });
 });

@@ -34,8 +34,8 @@ def test_normalize_and_derive_worktree_slugs() -> None:
 
 def test_sibling_worktree_path_and_branch_names() -> None:
     assert (
-        sibling_worktree_path("D:\\SourceCodes\\mywork\\conflua", "ai-mcp")
-        == "D:/SourceCodes/mywork/conflua-ai-mcp"
+        sibling_worktree_path("D:\\workspace\\projects\\conflua", "ai-mcp")
+        == "D:/workspace/projects/conflua-ai-mcp"
     )
     assert sibling_worktree_path("/workspace/repos/conflua", "ai-mcp") == (
         "/workspace/repos/conflua-ai-mcp"

@@ -13,8 +13,8 @@ const sampleRooms: Room[] = [
   {
     id: "r1",
     name: "Conflua",
-    workspacePath: "D:\\SourceCodes\\mywork\\conflua",
-    rawWorkspacePath: "D:\\SourceCodes\\mywork\\conflua",
+    workspacePath: "D:\\Workspace\\projects\\conflua",
+    rawWorkspacePath: "D:\\Workspace\\projects\\conflua",
     description: "",
   },
   {
@@ -37,10 +37,10 @@ describe("projectDisplay", () => {
   it("prefers rawWorkspacePath for display and falls back to workspacePath", () => {
     expect(
       projectDisplayPath({
-        workspacePath: "d:/sourcecodes/mywork/conflua",
-        rawWorkspacePath: "D:\\SourceCodes\\MyWork\\Conflua",
+        workspacePath: "d:/workspace/projects/conflua",
+        rawWorkspacePath: "D:\\Workspace\\Projects\\Conflua",
       }),
-    ).toBe("D:\\SourceCodes\\MyWork\\Conflua");
+    ).toBe("D:\\Workspace\\Projects\\Conflua");
     expect(
       projectDisplayPath({
         workspacePath: "/tmp/scratch",
@@ -51,15 +51,15 @@ describe("projectDisplay", () => {
   });
 
   it("keeps full paths up to the character limit and truncates longer paths at segment boundaries", () => {
-    expect(formatProjectPathSummary("D:\\SourceCodes\\mywork\\conflua")).toBe(
-      "D:\\SourceCodes\\mywork\\conflua",
+    expect(formatProjectPathSummary("D:\\Workspace\\projects\\conflua")).toBe(
+      "D:\\Workspace\\projects\\conflua",
     );
     expect(formatProjectPathSummary("/Users/alice/projects/docs-portal/")).toBe(
       "/Users/alice/projects/docs-portal",
     );
     expect(
       formatProjectPathSummary(
-        "D:\\SourceCodes\\organization\\workspace\\my-long-group\\sub-module\\conflua-app",
+        "D:\\Workspace\\organization\\workspace\\my-long-group\\sub-module\\conflua-app",
       ),
     ).toBe("…/workspace/my-long-group/sub-module/conflua-app");
     expect(formatProjectPathSummary("/tmp/scratch")).toBe("/tmp/scratch");
@@ -81,55 +81,55 @@ describe("projectDisplay", () => {
 
   it("uses room rawWorkspacePath when displaying non-worktree channel directories", () => {
     const room = {
-      workspacePath: "D:/SourceCodes/mywork/conflua",
-      rawWorkspacePath: "D:\\SourceCodes\\mywork\\conflua",
+      workspacePath: "D:/Workspace/projects/conflua",
+      rawWorkspacePath: "D:\\Workspace\\projects\\conflua",
     };
     expect(
       resolveChannelDisplayWorkingPath({
         room,
         channel: {
           workspaceKind: "existing",
-          workingPath: "D:/SourceCodes/mywork/conflua",
+          workingPath: "D:/Workspace/projects/conflua",
         },
-        snapshotWorkingPath: "D:/SourceCodes/mywork/conflua",
+        snapshotWorkingPath: "D:/Workspace/projects/conflua",
       }),
-    ).toBe("D:\\SourceCodes\\mywork\\conflua");
+    ).toBe("D:\\Workspace\\projects\\conflua");
 
     expect(
       resolveChannelDisplayWorkingPath({
         room,
         channel: {
           workspaceKind: "worktree",
-          workingPath: "D:/SourceCodes/mywork/conflua-feat",
+          workingPath: "D:/Workspace/projects/conflua-feat",
         },
-        snapshotWorkingPath: "D:/SourceCodes/mywork/conflua-feat",
+        snapshotWorkingPath: "D:/Workspace/projects/conflua-feat",
       }),
-    ).toBe("D:/SourceCodes/mywork/conflua-feat");
+    ).toBe("D:/Workspace/projects/conflua-feat");
 
     expect(
       resolveChannelDisplayWorkingPath({
         room,
         channel: undefined,
-        snapshotWorkingPath: "D:/SourceCodes/mywork/conflua-feat",
+        snapshotWorkingPath: "D:/Workspace/projects/conflua-feat",
       }),
-    ).toBe("D:/SourceCodes/mywork/conflua-feat");
+    ).toBe("D:/Workspace/projects/conflua-feat");
 
     expect(
       resolveChannelDisplayWorkingPath({
         room,
         channel: undefined,
-        snapshotWorkingPath: "D:/SourceCodes/mywork/conflua",
+        snapshotWorkingPath: "D:/Workspace/projects/conflua",
       }),
-    ).toBe("D:\\SourceCodes\\mywork\\conflua");
+    ).toBe("D:\\Workspace\\projects\\conflua");
 
     expect(
       resolveChannelDisplayWorkingPath({
         room: undefined,
         channel: {
           workspaceKind: "existing",
-          workingPath: "D:/SourceCodes/mywork/conflua",
+          workingPath: "D:/Workspace/projects/conflua",
         },
       }),
-    ).toBe("D:/SourceCodes/mywork/conflua");
+    ).toBe("D:/Workspace/projects/conflua");
   });
 });

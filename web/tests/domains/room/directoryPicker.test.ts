@@ -13,15 +13,15 @@ import {
 
 describe("directoryPicker helpers", () => {
   it("splits Windows and POSIX paths into navigable breadcrumbs", () => {
-    expect(parseDirectoryBreadcrumbs("D:/SourceCodes/mywork")).toEqual([
+    expect(parseDirectoryBreadcrumbs("D:/Workspace/projects")).toEqual([
       { label: "D:", path: "D:/" },
-      { label: "SourceCodes", path: "D:/SourceCodes" },
-      { label: "mywork", path: "D:/SourceCodes/mywork" },
+      { label: "Workspace", path: "D:/Workspace" },
+      { label: "projects", path: "D:/Workspace/projects" },
     ]);
-    expect(parseDirectoryBreadcrumbs("D:\\SourceCodes\\mywork\\")).toEqual([
+    expect(parseDirectoryBreadcrumbs("D:\\Workspace\\projects\\")).toEqual([
       { label: "D:", path: "D:/" },
-      { label: "SourceCodes", path: "D:/SourceCodes" },
-      { label: "mywork", path: "D:/SourceCodes/mywork" },
+      { label: "Workspace", path: "D:/Workspace" },
+      { label: "projects", path: "D:/Workspace/projects" },
     ]);
     expect(parseDirectoryBreadcrumbs("D:/")).toEqual([{ label: "D:", path: "D:/" }]);
     expect(parseDirectoryBreadcrumbs("D:")).toEqual([{ label: "D:", path: "D:/" }]);
@@ -37,8 +37,8 @@ describe("directoryPicker helpers", () => {
   });
 
   it("derives project names from leaf folders, ignores roots, and clamps to 80 chars", () => {
-    expect(deriveProjectNameFromPath("D:/SourceCodes/mywork/conflua")).toBe("conflua");
-    expect(deriveProjectNameFromPath("D:\\SourceCodes\\mywork\\conflua\\")).toBe("conflua");
+    expect(deriveProjectNameFromPath("D:/Workspace/projects/conflua")).toBe("conflua");
+    expect(deriveProjectNameFromPath("D:\\Workspace\\projects\\conflua\\")).toBe("conflua");
     expect(deriveProjectNameFromPath("/Users/alice/my-app/")).toBe("my-app");
     expect(deriveProjectNameFromPath("D:/")).toBe("");
     expect(deriveProjectNameFromPath("D:")).toBe("");
@@ -50,8 +50,8 @@ describe("directoryPicker helpers", () => {
   });
 
   it("normalizes compare keys with Windows case-insensitivity and POSIX case-sensitivity", () => {
-    expect(normalizeDirectoryCompareKey("D:\\SourceCodes\\Conflua\\")).toBe(
-      normalizeDirectoryCompareKey("d:/sourcecodes/conflua"),
+    expect(normalizeDirectoryCompareKey("D:\\Workspace\\Conflua\\")).toBe(
+      normalizeDirectoryCompareKey("d:/workspace/conflua"),
     );
     expect(normalizeDirectoryCompareKey("D:/")).toBe("d:/");
     expect(normalizeDirectoryCompareKey("d:")).toBe("d:/");
@@ -64,8 +64,8 @@ describe("directoryPicker helpers", () => {
   });
 
   it("extracts parent paths and ranks frequent unique quick parents with exclusions and limit", () => {
-    expect(extractParentDirectoryPath("D:/SourceCodes/mywork/conflua")).toBe(
-      "D:/SourceCodes/mywork",
+    expect(extractParentDirectoryPath("D:/Workspace/projects/conflua")).toBe(
+      "D:/Workspace/projects",
     );
     expect(extractParentDirectoryPath("D:/conflua")).toBe("D:/");
     expect(extractParentDirectoryPath("D:/")).toBeNull();
@@ -76,14 +76,14 @@ describe("directoryPicker helpers", () => {
     const rooms = [
       { workspacePath: "D:/other/a", rawWorkspacePath: "D:\\other\\a" },
       {
-        workspacePath: "D:/SourceCodes/mywork/conflua",
-        rawWorkspacePath: "D:\\SourceCodes\\mywork\\conflua",
+        workspacePath: "D:/Workspace/projects/conflua",
+        rawWorkspacePath: "D:\\Workspace\\projects\\conflua",
       },
       {
-        workspacePath: "d:/sourcecodes/mywork/gate",
-        rawWorkspacePath: "d:\\sourcecodes\\mywork\\gate",
+        workspacePath: "d:/workspace/projects/gate",
+        rawWorkspacePath: "d:\\workspace\\projects\\gate",
       },
-      { workspacePath: "C:/Users/leon/demo", rawWorkspacePath: "C:\\Users\\leon\\demo" },
+      { workspacePath: "C:/Users/demo/demo", rawWorkspacePath: "C:\\Users\\demo\\demo" },
       { workspacePath: "D:/root-only", rawWorkspacePath: "D:\\root-only" },
       { workspacePath: "E:/lab/one", rawWorkspacePath: "E:\\lab\\one" },
       { workspacePath: "F:/code/two", rawWorkspacePath: "F:\\code\\two" },
@@ -91,8 +91,8 @@ describe("directoryPicker helpers", () => {
       { workspacePath: "D:/", rawWorkspacePath: "D:\\" },
     ];
 
-    expect(deriveQuickParentPaths(rooms, ["C:/Users/leon", "D:/"])).toEqual([
-      "D:/SourceCodes/mywork",
+    expect(deriveQuickParentPaths(rooms, ["C:/Users/demo", "D:/"])).toEqual([
+      "D:/Workspace/projects",
       "D:/other",
       "E:/lab",
       "F:/code",
@@ -110,13 +110,13 @@ describe("directoryPicker helpers", () => {
     expect(filterDirectoryEntries(entries, "  CON  ")).toEqual([entries[0]]);
     expect(filterDirectoryEntries(entries, "missing")).toEqual([]);
 
-    expect(formatDirectoryChipLabel("D:/SourceCodes/mywork")).toBe("mywork");
+    expect(formatDirectoryChipLabel("D:/Workspace/projects")).toBe("projects");
     expect(formatDirectoryChipLabel("D:/")).toBe("D:");
     expect(formatDirectoryChipLabel("/")).toBe("/");
 
-    expect(formatDirectoryDisplayPath("D:/SourceCodes/mywork")).toBe("D:\\SourceCodes\\mywork");
+    expect(formatDirectoryDisplayPath("D:/Workspace/projects")).toBe("D:\\Workspace\\projects");
     expect(formatDirectoryDisplayPath("D:/")).toBe("D:\\");
-    expect(formatDirectoryDisplayPath("D:\\SourceCodes\\mywork\\")).toBe("D:\\SourceCodes\\mywork");
+    expect(formatDirectoryDisplayPath("D:\\Workspace\\projects\\")).toBe("D:\\Workspace\\projects");
     expect(formatDirectoryDisplayPath("/Users/alice/app")).toBe("/Users/alice/app");
     expect(formatDirectoryDisplayPath("/")).toBe("/");
     expect(formatDirectoryDisplayPath("   ")).toBe("");

@@ -182,12 +182,12 @@ def test_session_metadata_preserves_working_directory() -> None:
             "id": "original-id",
             "modelProvider": "codex",
             "name": "Review",
-            "cwd": "D:/SourceCodes/mywork/conflua",
+            "cwd": "D:/workspace/projects/conflua",
             "status": {"type": "notLoaded"},
         }
     )
 
-    assert session.cwd == "D:/SourceCodes/mywork/conflua"
+    assert session.cwd == "D:/workspace/projects/conflua"
 
 
 def test_start_codex_daemon_runs_start_command_and_handles_failures(
