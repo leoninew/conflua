@@ -45,6 +45,20 @@
               </span>
               <div class="local-address-copy-slot">
                 <button
+                  v-if="hasBothQrChannels"
+                  type="button"
+                  class="icon-button local-address-qr-toggle"
+                  :class="{ 'is-active': activeQrChannel === 'lan' }"
+                  :aria-label="
+                    t('remoteAccess.qrShowChannel', { channel: t('remoteAccess.lanTitle') })
+                  "
+                  :title="t('remoteAccess.qrShowChannel', { channel: t('remoteAccess.lanTitle') })"
+                  :aria-pressed="activeQrChannel === 'lan'"
+                  @click="selectQrChannel('lan')"
+                >
+                  <AppIcon name="qr-code" />
+                </button>
+                <button
                   v-if="resolved.lan.url"
                   type="button"
                   class="icon-button local-address-copy"
@@ -100,6 +114,20 @@
               </span>
               <div class="local-address-copy-slot">
                 <button
+                  v-if="hasBothQrChannels"
+                  type="button"
+                  class="icon-button local-address-qr-toggle"
+                  :class="{ 'is-active': activeQrChannel === 'gate' }"
+                  :aria-label="
+                    t('remoteAccess.qrShowChannel', { channel: t('gateways.relayTitle') })
+                  "
+                  :title="t('remoteAccess.qrShowChannel', { channel: t('gateways.relayTitle') })"
+                  :aria-pressed="activeQrChannel === 'gate'"
+                  @click="selectQrChannel('gate')"
+                >
+                  <AppIcon name="qr-code" />
+                </button>
+                <button
                   v-if="resolved.gate.url"
                   type="button"
                   class="icon-button local-address-copy"
@@ -125,6 +153,52 @@
         </ul>
       </div>
 
+      <section
+        v-if="activeQrUrl && activeQrChannel"
+        class="local-address-qr-card"
+        :aria-label="t('remoteAccess.qrTitle')"
+      >
+        <div class="local-address-qr-header">
+          <span class="local-address-qr-title">{{ t("remoteAccess.qrTitle") }}</span>
+          <div
+            v-if="hasBothQrChannels"
+            class="local-address-qr-tabs"
+            role="group"
+            :aria-label="t('remoteAccess.qrTitle')"
+          >
+            <button
+              type="button"
+              class="local-address-qr-tab"
+              :class="{ 'is-active': activeQrChannel === 'lan' }"
+              :aria-pressed="activeQrChannel === 'lan'"
+              @click="selectQrChannel('lan')"
+            >
+              {{ t("remoteAccess.lanTitle") }}
+            </button>
+            <button
+              type="button"
+              class="local-address-qr-tab"
+              :class="{ 'is-active': activeQrChannel === 'gate' }"
+              :aria-pressed="activeQrChannel === 'gate'"
+              @click="selectQrChannel('gate')"
+            >
+              {{ t("gateways.relayTitle") }}
+            </button>
+          </div>
+        </div>
+        <div class="local-address-qr-body">
+          <QrCodeSvg
+            :value="activeQrUrl"
+            :label="t('remoteAccess.qrAriaLabel', { channel: activeQrChannelLabel })"
+          />
+          <div class="local-address-qr-meta">
+            <span class="local-address-qr-channel">{{ activeQrChannelLabel }}</span>
+            <p class="local-address-qr-url" :title="activeQrUrl">{{ activeQrUrl }}</p>
+            <p class="local-address-qr-hint">{{ t("remoteAccess.qrHint") }}</p>
+          </div>
+        </div>
+      </section>
+
       <p v-if="bridge.error.value" class="field-error local-address-error" role="alert">
         {{ bridge.error.value }}
       </p>
@@ -147,6 +221,7 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
+  import QrCodeSvg from "@/components/QrCodeSvg.vue";
   import { resolveLocalConnectionAddresses } from "@/domains/remote/localConnectionAddresses";
   import { useTimedCopy } from "@/domains/settings/useSettingsCardHelpers";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
@@ -164,10 +239,61 @@
   const toasts = useToastsStore();
   const { copiedValue: copiedUrl, copy: copyTimedValue } = useTimedCopy();
 
+  type QrChannel = "lan" | "gate";
+
   const loading = ref(false);
+  const selectedQrChannel = ref<QrChannel>();
 
   const localDisplayName = computed(() => props.localLabel?.trim() || t("peers.local"));
   const resolved = computed(() => resolveLocalConnectionAddresses(bridge.snapshot.value));
+
+  const hasBothQrChannels = computed(() =>
+    Boolean(resolved.value.lan.url && resolved.value.gate.url),
+  );
+
+  const preferredQrChannel = computed<QrChannel | undefined>(() => {
+    if (resolved.value.lan.url && resolved.value.lan.liveState === "online") {
+      return "lan";
+    }
+    if (resolved.value.gate.url && resolved.value.gate.liveState === "online") {
+      return "gate";
+    }
+    if (resolved.value.lan.url) {
+      return "lan";
+    }
+    if (resolved.value.gate.url) {
+      return "gate";
+    }
+    return undefined;
+  });
+
+  const activeQrChannel = computed<QrChannel | undefined>(() => {
+    if (selectedQrChannel.value === "lan" && resolved.value.lan.url) {
+      return "lan";
+    }
+    if (selectedQrChannel.value === "gate" && resolved.value.gate.url) {
+      return "gate";
+    }
+    return preferredQrChannel.value;
+  });
+
+  const activeQrUrl = computed(() => {
+    if (activeQrChannel.value === "lan") {
+      return resolved.value.lan.url;
+    }
+    if (activeQrChannel.value === "gate") {
+      return resolved.value.gate.url;
+    }
+    return undefined;
+  });
+
+  const activeQrChannelLabel = computed(() =>
+    activeQrChannel.value === "gate" ? t("gateways.relayTitle") : t("remoteAccess.lanTitle"),
+  );
+
+  function selectQrChannel(channel: QrChannel): void {
+    selectedQrChannel.value = channel;
+  }
 
   const lanUnavailableMessage = computed(() => {
     switch (resolved.value.lan.unavailableReason) {
@@ -235,6 +361,7 @@
     () => props.open,
     (open) => {
       if (open) {
+        selectedQrChannel.value = undefined;
         void refreshSnapshot();
       }
     },
@@ -360,25 +487,117 @@
   .local-address-copy-slot {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-end;
+    gap: 2px;
     flex: none;
-    width: 28px;
+    min-width: 28px;
     height: 28px;
   }
-  .local-address-copy {
+  .local-address-copy,
+  .local-address-qr-toggle {
     width: 28px;
     height: 28px;
     color: hsl(var(--muted-foreground));
   }
-  .local-address-copy:hover {
+  .local-address-copy:hover,
+  .local-address-qr-toggle:hover {
     color: hsl(var(--foreground));
   }
-  .local-address-copy.is-copied {
+  .local-address-copy.is-copied,
+  .local-address-qr-toggle.is-active {
     color: hsl(var(--primary));
   }
-  .local-address-copy :deep(svg) {
+  .local-address-copy :deep(svg),
+  .local-address-qr-toggle :deep(svg) {
     width: 16px;
     height: 16px;
+  }
+  .local-address-qr-card {
+    display: grid;
+    gap: 12px;
+    padding: 12px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-md);
+    background: hsl(var(--muted) / 0.35);
+  }
+  .local-address-qr-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .local-address-qr-title {
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 500;
+    color: hsl(var(--foreground));
+  }
+  .local-address-qr-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-sm);
+    background: hsl(var(--background));
+  }
+  .local-address-qr-tab {
+    padding: 2px 10px;
+    border-radius: var(--radius-xs);
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    color: hsl(var(--muted-foreground));
+    cursor: pointer;
+    transition:
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+  .local-address-qr-tab:hover {
+    color: hsl(var(--foreground));
+  }
+  .local-address-qr-tab.is-active {
+    background: hsl(var(--primary) / 0.12);
+    color: hsl(var(--primary));
+    font-weight: 500;
+  }
+  .local-address-qr-body {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+  }
+  .local-address-qr-meta {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .local-address-qr-channel {
+    display: inline-flex;
+    align-items: center;
+    width: fit-content;
+    padding: 1px 8px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: hsl(var(--muted-foreground));
+    background: hsl(var(--background));
+  }
+  .local-address-qr-url {
+    margin: 0;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    color: hsl(var(--foreground));
+    overflow-wrap: anywhere;
+  }
+  .local-address-qr-hint {
+    margin: 0;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    color: hsl(var(--muted-foreground));
   }
   .local-address-error {
     margin: 0 0 0 30px;
@@ -389,14 +608,25 @@
     justify-content: flex-end;
     margin-top: 4px;
   }
+  @media (max-width: 480px) {
+    .local-address-qr-body {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+  }
   @media (hover: none), (pointer: coarse) {
     .local-address-endpoint-row {
       min-height: 40px;
     }
     .local-address-copy-slot,
-    .local-address-copy {
-      width: 36px;
+    .local-address-copy,
+    .local-address-qr-toggle {
+      min-width: 36px;
       height: 36px;
+    }
+    .local-address-copy,
+    .local-address-qr-toggle {
+      width: 36px;
     }
   }
 </style>
