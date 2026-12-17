@@ -1,13 +1,26 @@
-import { nextTick, type ComputedRef, type Ref } from "vue";
+import { nextTick, ref, type ComputedRef, type Ref } from "vue";
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import { loadRoomEventUpdates, tasksChanged } from "@/domains/room/roomEventUpdates";
+import { normalizeSearchPreviewText } from "@/domains/room/roomSearchHighlight";
 import type { useMessageQueue } from "@/domains/room/useMessageQueue";
 import type { useRoomPanel } from "@/domains/room/useRoomPanel";
+import { notifyIncomingAgentMessage } from "@/services/messageAlerts";
 import type { MessageQuery, RoomEventPage, RoomMessage, RoomMetadata } from "@/services/roomApi";
-import { subscribeRoomEvents } from "@/services/roomEvents";
+import { subscribeRoomEvents, type SyncState } from "@/services/roomEvents";
 import { planIncomingSpeech, useSpeechPlayback } from "@/services/speechPlayback";
 import { useRoomsStore } from "@/stores/rooms";
+
+const RECONNECT_BANNER_DEBOUNCE_MS = 1500;
+const ALERT_PREVIEW_MAX_LENGTH = 120;
+
+function buildAlertPreview(message: RoomMessage): string {
+  const normalized = normalizeSearchPreviewText(message.content, message.capabilities ?? []);
+  if (normalized.length <= ALERT_PREVIEW_MAX_LENGTH) {
+    return normalized;
+  }
+  return `${normalized.slice(0, ALERT_PREVIEW_MAX_LENGTH - 1).trimEnd()}…`;
+}
 
 export type RoomEventStreamOptions = {
   active: Ref<boolean>;
@@ -35,6 +48,9 @@ export type RoomEventStreamOptions = {
   ) => Promise<RoomMetadata>;
   clearUnavailableFilters: () => boolean;
   loadRoom: () => Promise<boolean>;
+  getChannelName?: (channelId: string) => string | undefined;
+  onAlertNavigate?: (channelId: string, seq: number) => void;
+  formatAlertTitle?: (senderName: string, roomName: string) => string;
 };
 
 export function useRoomEventStream(options: RoomEventStreamOptions) {
@@ -53,11 +69,44 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
   } = options;
   const { message: detailMessage, mainTab: activeMainTab } = roomPanel;
 
+  const syncState = ref<SyncState>("connected");
+  const showReconnectBanner = ref(false);
+  let reconnectBannerTimer: ReturnType<typeof setTimeout> | undefined;
   let stopEvents: (() => void) | undefined;
+
+  function clearReconnectBannerTimer(): void {
+    if (reconnectBannerTimer !== undefined) {
+      clearTimeout(reconnectBannerTimer);
+      reconnectBannerTimer = undefined;
+    }
+  }
+
+  function handleSyncStatus(state: SyncState): void {
+    syncState.value = state;
+    if (state === "connected") {
+      clearReconnectBannerTimer();
+      showReconnectBanner.value = false;
+      return;
+    }
+    if (state === "reconnecting") {
+      if (showReconnectBanner.value || reconnectBannerTimer !== undefined) {
+        return;
+      }
+      reconnectBannerTimer = setTimeout(() => {
+        reconnectBannerTimer = undefined;
+        if (syncState.value === "reconnecting") {
+          showReconnectBanner.value = true;
+        }
+      }, RECONNECT_BANNER_DEBOUNCE_MS);
+    }
+  }
 
   function stop(): void {
     stopEvents?.();
     stopEvents = undefined;
+    clearReconnectBannerTimer();
+    syncState.value = "connected";
+    showReconnectBanner.value = false;
   }
 
   function start(scope: string, roomId: string, version: number): void {
@@ -66,6 +115,9 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
     if (isArchivedChannel.value || !current || !channelId || version !== options.getLoadVersion()) {
       return;
     }
+    clearReconnectBannerTimer();
+    syncState.value = "connecting";
+    showReconnectBanner.value = false;
     stopEvents = subscribeRoomEvents(
       roomId,
       queueCursor.resume(current.eventId),
@@ -205,9 +257,53 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
               timeline.value?.scrollToEnd();
             }
           }
+          const humanMemberIds = new Set(
+            current.members.filter((member) => member.kind === "human").map((member) => member.id),
+          );
+          const channelName = options.getChannelName?.(channelId);
+          for (const item of current.messages) {
+            if (item.seq <= previousSeq) {
+              continue;
+            }
+            const sender = current.members.find((member) => member.id === item.senderId);
+            if (sender?.kind === "human") {
+              continue;
+            }
+            const mentionsUser =
+              item.recipientIds.some((id) => humanMemberIds.has(id)) ||
+              item.mentionedMemberIds.some((id) => humanMemberIds.has(id));
+            notifyIncomingAgentMessage(
+              {
+                roomId,
+                roomName: current.room.name,
+                channelId,
+                channelName,
+                seq: item.seq,
+                messageId: item.id,
+                senderName: sender?.name || item.senderName,
+                preview: buildAlertPreview(item),
+                mentionsUser,
+                createdAt: item.createdAt,
+              },
+              {
+                isAppVisible:
+                  typeof document === "undefined" ? true : document.visibilityState !== "hidden",
+                isViewingChannel: active.value && activeMainTab.value === "chat",
+                onNavigate: options.onAlertNavigate,
+                formatTitle: options.formatAlertTitle
+                  ? (payload) => options.formatAlertTitle!(payload.senderName, payload.roomName)
+                  : undefined,
+              },
+            );
+          }
         }
       },
-      undefined,
+      (state) => {
+        if (version !== options.getLoadVersion() || isArchivedChannel.value) {
+          return;
+        }
+        handleSyncStatus(state);
+      },
       channelId,
     );
   }
@@ -215,5 +311,7 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
   return {
     start,
     stop,
+    syncState,
+    showReconnectBanner,
   };
 }

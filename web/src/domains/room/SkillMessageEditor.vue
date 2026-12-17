@@ -766,6 +766,28 @@
     }
     uploads.destroy();
   });
+  function insertText(text: string): boolean {
+    const active = editor.value;
+    const normalized = text.replace(/\r\n?/g, "\n");
+    if (!active || props.disabled || composing || disposed || !normalized) {
+      return false;
+    }
+    const slice = new Slice(
+      messageSlice(active.state.schema, normalized, knownSkills(), props.roomId, props.channelId),
+      0,
+      0,
+    );
+    const tr = active.state.tr.replaceSelection(slice).scrollIntoView();
+    const nextLength = nodeSource(tr.doc).length;
+    const currentLength = nodeSource(active.state.doc).length;
+    if (nextLength > messageMaxLength && nextLength > currentLength) {
+      emit("tooLong");
+      return false;
+    }
+    active.view.dispatch(tr);
+    focus();
+    return true;
+  }
   function uploadImages(files: File[]): void {
     const active = editor.value;
     if (!active || !files.length || props.disabled || composing) {
@@ -775,7 +797,16 @@
     uploads.add(active.view, files);
     focus();
   }
-  defineExpose({ focus, blur, insertSkill, insertMember, dismissQuery, clear, uploadImages });
+  defineExpose({
+    focus,
+    blur,
+    insertText,
+    insertSkill,
+    insertMember,
+    dismissQuery,
+    clear,
+    uploadImages,
+  });
 </script>
 
 <style scoped>

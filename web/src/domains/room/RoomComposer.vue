@@ -37,7 +37,30 @@
           type="button"
           class="icon-button"
           :aria-label="t('composer.cancelReply')"
+          :title="t('composer.cancelReplyHint')"
           @click="$emit('cancelReply')"
+        >
+          <AppIcon name="close" />
+        </button>
+      </div>
+      <div v-if="sendFailure" class="composer-send-failure" role="alert">
+        <AppIcon name="alert-circle" class="composer-send-failure-icon" />
+        <span class="composer-send-failure-text">{{ sendFailureText }}</span>
+        <AppButton
+          type="button"
+          variant="secondary"
+          class="composer-send-retry"
+          :disabled="sending"
+          @click="$emit('retrySend')"
+        >
+          {{ t("composer.retrySend") }}
+        </AppButton>
+        <button
+          type="button"
+          class="icon-button composer-send-dismiss"
+          :aria-label="t('composer.dismissSendFailure')"
+          :title="t('composer.dismissSendFailure')"
+          @click="$emit('dismissSendFailure')"
         >
           <AppIcon name="close" />
         </button>
@@ -170,6 +193,28 @@
                   /></template>
                 </AppButton>
               </AppTooltip>
+              <AppTooltip
+                v-if="showVoiceInput"
+                :text="
+                  voiceListening ? t('composer.voiceInputListening') : t('composer.voiceInput')
+                "
+              >
+                <AppButton
+                  class="icon-button composer-voice-button"
+                  :class="{ 'is-listening': voiceListening }"
+                  variant="plain"
+                  data-testid="composer-voice-button"
+                  :aria-label="
+                    voiceListening ? t('composer.voiceInputListening') : t('composer.voiceInput')
+                  "
+                  :aria-pressed="voiceListening"
+                  :disabled="!ready || sending || composing || voiceListening"
+                  @mousedown.prevent
+                  @click="startVoiceInput"
+                >
+                  <template #icon><AppIcon name="mic" /></template>
+                </AppButton>
+              </AppTooltip>
               <AppTooltip :text="sendDisabledReason ?? t('composer.sendHint')">
                 <span
                   class="composer-send-trigger"
@@ -234,6 +279,12 @@
   import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { inlineSkills, messageText, referencedCapabilities } from "@/domains/room/inlineSkills";
+  import type { FailedSendState } from "@/domains/room/messageSendState";
+  import {
+    canUseAndroidVoiceInput,
+    isAndroidShell,
+    startAndroidVoiceInput,
+  } from "@/services/capacitorShell";
   import { useBackHandler } from "@/services/mobileBack";
   import type {
     CapabilityReference,
@@ -244,6 +295,7 @@
     Session,
     SkillReference,
   } from "@/services/roomApi";
+  import { useToastsStore } from "@/stores/toasts";
 
   const props = withDefaults(
     defineProps<{
@@ -255,6 +307,7 @@
       sessions: Session[];
       replyTo?: RoomMessage;
       sending: boolean;
+      sendFailure?: FailedSendState | null;
       ready?: boolean;
       collapsible?: boolean;
       catalog?: ComposerCatalog;
@@ -262,6 +315,7 @@
     }>(),
     {
       replyTo: undefined,
+      sendFailure: null,
       groups: () => [],
       messages: () => [],
       catalog: undefined,
@@ -270,11 +324,16 @@
       skillDescriptions: () => new Map(),
     },
   );
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const toasts = useToastsStore();
   const displayMemberName = useMemberDisplayName();
+  const voiceListening = ref(false);
+  const showVoiceInput = computed(() => isAndroidShell() && canUseAndroidVoiceInput());
   const emit = defineEmits<{
     send: [message: MessageDraft];
     cancelReply: [];
+    retrySend: [];
+    dismissSendFailure: [];
     ensureCapabilities: [];
     refreshCapabilities: [];
   }>();
@@ -370,6 +429,9 @@
   ): void {
     if (!props.ready || props.sending) {
       return;
+    }
+    if (props.sendFailure) {
+      emit("dismissSendFailure");
     }
     history.reset();
     insertionTooLong.value = false;
@@ -517,6 +579,16 @@
   const sendDisabledReason = computed(() =>
     validation.value.sendDisabledReasonKey ? t(validation.value.sendDisabledReasonKey) : undefined,
   );
+  const sendFailureText = computed(() => {
+    const error = props.sendFailure?.error;
+    if (!error?.key) {
+      return t("composer.sendFailed");
+    }
+    const text = t(error.key, error.params ?? {});
+    return error.requestId
+      ? `${text} (${t("common.requestId", { requestId: error.requestId })})`
+      : text;
+  });
 
   watch(
     () => [validation.value.hasContent, validation.value.hasRecipients] as const,
@@ -637,6 +709,97 @@
     editor.value?.uploadImages(files);
   }
 
+  async function startVoiceInput(): Promise<void> {
+    if (
+      !showVoiceInput.value ||
+      !props.ready ||
+      props.sending ||
+      composing.value ||
+      voiceListening.value
+    ) {
+      return;
+    }
+    const targetScope = `${props.roomId}:${props.channelId}`;
+    voiceListening.value = true;
+    try {
+      const result = await startAndroidVoiceInput(locale.value || "zh-CN");
+      if (`${props.roomId}:${props.channelId}` !== targetScope) {
+        return;
+      }
+      if (result.status === "result") {
+        if (result.text.trim()) {
+          if (editor.value?.insertText(result.text) && props.sendFailure) {
+            emit("dismissSendFailure");
+          }
+        }
+        return;
+      }
+      if (result.status === "error") {
+        toasts.error({
+          key:
+            result.error === "unsupported"
+              ? "composer.voiceInputUnsupported"
+              : "composer.voiceInputFailed",
+        });
+      }
+    } catch {
+      toasts.error({ key: "composer.voiceInputFailed" });
+    } finally {
+      voiceListening.value = false;
+    }
+  }
+
+  function applySharedDraft(payload: { text?: string; files?: File[] }): boolean {
+    if (!props.ready || props.sending || composing.value || !editor.value) {
+      return false;
+    }
+    const sharedText = typeof payload.text === "string" ? payload.text : "";
+    const sharedFiles = Array.isArray(payload.files)
+      ? payload.files.filter((file) => file instanceof File)
+      : [];
+    if (!sharedText.trim() && sharedFiles.length === 0) {
+      return false;
+    }
+
+    const wasCollapsed = isCollapsed.value;
+    if (wasCollapsed) {
+      expanded.value = reduceComposerExpanded(expanded.value, props.collapsible, "expand");
+    }
+
+    let insertedText = false;
+    if (sharedText.trim()) {
+      if (typeof editor.value.insertText === "function") {
+        insertedText = editor.value.insertText(sharedText);
+      } else {
+        const nextContent = content.value ? `${content.value}\n${sharedText}` : sharedText;
+        updateContent(nextContent, draftSkills.value, draft.value.memberMentions ?? []);
+        insertedText = true;
+      }
+    }
+
+    let uploadedFiles = false;
+    if (sharedFiles.length > 0) {
+      editor.value.uploadImages(sharedFiles);
+      uploadedFiles = true;
+    }
+
+    const applied = insertedText || uploadedFiles;
+    if (applied && props.sendFailure) {
+      emit("dismissSendFailure");
+    }
+    if (applied) {
+      if (wasCollapsed) {
+        void nextTick(() => {
+          editor.value?.focus();
+        });
+      } else {
+        editor.value.focus();
+      }
+    }
+    // D01: never invoke submit() or emit("send") for incoming OS share content.
+    return applied;
+  }
+
   function submit(): void {
     if (!validation.value.shouldRecordAttempt) {
       return;
@@ -664,6 +827,18 @@
       return;
     }
     if (autocompletePopup.value?.handleKeydown(event)) {
+      return;
+    }
+    if (
+      event.key === "Escape" &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !props.sending &&
+      props.replyTo
+    ) {
+      event.preventDefault();
+      emit("cancelReply");
       return;
     }
     if (
@@ -749,6 +924,7 @@
     selectGroup,
     focusMember,
     focusGroup,
+    applySharedDraft,
   });
 </script>
 
@@ -814,9 +990,14 @@
     align-items: center;
     gap: 4px;
   }
-  .composer-upload-button {
+  .composer-upload-button,
+  .composer-voice-button {
     min-width: 44px;
     min-height: 44px;
+  }
+  .composer-voice-button.is-listening {
+    color: hsl(var(--primary));
+    background: hsl(var(--primary) / 0.12);
   }
   .capability-input {
     position: relative;

@@ -1,0 +1,475 @@
+import { createPinia, setActivePinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createRenderer,
+  createSSRApp,
+  h,
+  nextTick,
+  ref,
+  ssrContextKey,
+  type SetupContext,
+} from "vue";
+import { createMemoryHistory, createRouter } from "vue-router";
+import { renderToString } from "vue/server-renderer";
+
+import { createAppI18n } from "@/i18n";
+import type { FailedSendState } from "@/domains/room/messageSendState";
+import { channelCacheKey } from "@/services/cacheKeys";
+import type { Room, RoomMessage } from "@/services/roomApi";
+import { createMessageDraftStorage, resetDraftPresenceForTest } from "@/stores/messageDrafts";
+import { useRoomsStore } from "@/stores/rooms";
+
+let mockPickerHandled = false;
+
+vi.mock("@/domains/room/SkillMessageEditor.vue", () => ({
+  default: {
+    name: "SkillMessageEditor",
+    setup(_props: Record<string, unknown>, { expose }: SetupContext) {
+      expose({ focus: vi.fn(), blur: vi.fn(), dismissQuery: vi.fn() });
+      return () => h("div", { class: "mock-skill-editor" });
+    },
+  },
+}));
+
+vi.mock("@/domains/room/ComposerAutocompletePopup.vue", () => ({
+  default: {
+    name: "ComposerAutocompletePopup",
+    setup(_props: Record<string, unknown>, { expose }: SetupContext) {
+      expose({
+        pickerOpen: false,
+        activeDescendant: undefined,
+        handleKeydown: () => mockPickerHandled,
+      });
+      return () => null;
+    },
+  },
+}));
+
+vi.mock("@/domains/room/RoomModelPicker.vue", () => ({
+  default: {
+    name: "RoomModelPicker",
+    setup: () => () => null,
+  },
+}));
+
+vi.mock("@/domains/room/useRoomCrud", () => ({
+  useRoomCrud: () => ({
+    rooms: ref<Room[]>([
+      {
+        id: "room-1",
+        name: "Active Project",
+        workspacePath: "D:/work/active",
+        rawWorkspacePath: "D:/work/active",
+        description: "",
+      },
+      {
+        id: "room-2",
+        name: "Draft Project",
+        workspacePath: "D:/work/draft",
+        rawWorkspacePath: "D:/work/draft",
+        description: "",
+      },
+      {
+        id: "room-3",
+        name: "Clean Project",
+        workspacePath: "D:/work/clean",
+        rawWorkspacePath: "D:/work/clean",
+        description: "",
+      },
+    ]),
+    moveRoom: vi.fn(),
+    loading: ref(false),
+    saving: ref(false),
+    loadFailed: ref(false),
+    editingRoom: ref(undefined),
+    roomDialogMode: ref("create"),
+    roomDialogError: ref(null),
+    roomToDelete: ref(undefined),
+    deleting: ref(false),
+    deleteError: ref(null),
+    roomDeletionPartial: ref(null),
+    closeDeleteDialog: vi.fn(),
+    deleteRoom: vi.fn(),
+    load: vi.fn(),
+    selectRoom: vi.fn(),
+    startCreate: vi.fn(),
+    saveRoom: vi.fn(),
+    startEdit: vi.fn(),
+    renameRoom: vi.fn(),
+    closeRoomDialog: vi.fn(),
+    startDelete: vi.fn(),
+  }),
+}));
+
+vi.mock("reka-ui", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const passthrough = (_props: Record<string, unknown>, { slots }: SetupContext) =>
+    slots.default?.();
+
+  return {
+    ...actual,
+    DropdownMenuRoot: passthrough,
+    DropdownMenuTrigger: passthrough,
+    DropdownMenuPortal: passthrough,
+    DropdownMenuContent: passthrough,
+    DropdownMenuItem: passthrough,
+    TooltipProvider: passthrough,
+    TooltipRoot: passthrough,
+    TooltipTrigger: passthrough,
+    TooltipPortal: passthrough,
+    TooltipContent: passthrough,
+    TooltipArrow: () => null,
+  };
+});
+
+import RoomComposer from "@/domains/room/RoomComposer.vue";
+import RoomOverviewItem from "@/domains/room/RoomOverviewItem.vue";
+import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
+
+const replyMessage: RoomMessage = {
+  id: "msg-1",
+  publicationId: "pub-1",
+  seq: 1,
+  senderId: "u-1",
+  senderName: "Alice",
+  content: "Quoted message",
+  mentionedMemberIds: [],
+  recipientIds: [],
+  replyToMessageId: null,
+  createdAt: "2026-12-17T08:00:00Z",
+  deliveries: [],
+};
+
+const sampleFailure: FailedSendState = {
+  scope: "conflua:room:room-1:channel:chan-1",
+  draft: { content: "hello", mentionedMemberIds: ["m-1"] },
+  snapshot: "snap",
+  error: { key: "errors.publish" },
+};
+
+interface MockNode {
+  tag: string;
+  props: Record<string, unknown>;
+  parent: MockNode | null;
+  children: MockNode[];
+}
+
+function createMockRenderer() {
+  return createRenderer<MockNode, MockNode>({
+    patchProp: (el, key, _prev, next) => {
+      el.props[key] = next;
+    },
+    insert(child, parent, anchor) {
+      child.parent = parent;
+      if (anchor) {
+        const index = parent.children.indexOf(anchor);
+        if (index !== -1) {
+          parent.children.splice(index, 0, child);
+          return;
+        }
+      }
+      parent.children.push(child);
+    },
+    remove(child) {
+      const parent = child.parent;
+      if (parent) {
+        const index = parent.children.indexOf(child);
+        if (index !== -1) {
+          parent.children.splice(index, 1);
+        }
+        child.parent = null;
+      }
+    },
+    createElement: (tag): MockNode => ({ tag, props: {}, parent: null, children: [] }),
+    createText: (): MockNode => ({ tag: "#text", props: {}, parent: null, children: [] }),
+    createComment: (): MockNode => ({ tag: "#comment", props: {}, parent: null, children: [] }),
+    setText: () => undefined,
+    setElementText: () => undefined,
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => {
+      const parent = node.parent;
+      if (!parent) {
+        return null;
+      }
+      const index = parent.children.indexOf(node);
+      return index >= 0 && index + 1 < parent.children.length ? parent.children[index + 1] : null;
+    },
+  });
+}
+
+describe("RoomComposer polish & room draft badges", () => {
+  beforeEach(() => {
+    mockPickerHandled = false;
+    setActivePinia(createPinia());
+    resetDraftPresenceForTest();
+  });
+
+  afterEach(() => {
+    resetDraftPresenceForTest();
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+  });
+
+  it("renders reply cancel hint, inline sendFailure retry banner, and fallback text", async () => {
+    const app = createSSRApp({
+      render: () =>
+        h(RoomComposer, {
+          roomId: "room-1",
+          channelId: "chan-1",
+          members: [],
+          sessions: [],
+          replyTo: replyMessage,
+          sending: false,
+          sendFailure: sampleFailure,
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+
+    const html = await renderToString(app);
+    expect(html).toContain('title="取消引用（Esc）"');
+    expect(html).toContain('class="composer-send-failure"');
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("消息发送失败");
+    expect(html).toMatch(/composer-send-retry[\s\S]*重试/);
+    expect(html).toContain('aria-label="忽略发送失败提示"');
+
+    // Empty error key falls back to composer.sendFailed
+    const fallbackApp = createSSRApp({
+      render: () =>
+        h(RoomComposer, {
+          roomId: "room-1",
+          channelId: "chan-1",
+          members: [],
+          sessions: [],
+          sending: true,
+          sendFailure: { ...sampleFailure, error: { key: "" } },
+        }),
+    });
+    fallbackApp.use(createPinia());
+    fallbackApp.use(createAppI18n("zh-CN"));
+    const fallbackHtml = await renderToString(fallbackApp);
+    expect(fallbackHtml).toContain("消息发送失败，内容已保留");
+    expect(fallbackHtml).toContain("disabled");
+  });
+
+  it("handles Esc cancelReply after autocomplete check and emits retrySend / dismissSendFailure", async () => {
+    const onCancelReply = vi.fn();
+    const onRetrySend = vi.fn();
+    const onDismissSendFailure = vi.fn();
+    const renderer = createMockRenderer();
+    const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
+
+    let setupState: Record<string, unknown> | undefined;
+    const MockPopup = {
+      setup(_props: Record<string, unknown>, { expose }: SetupContext) {
+        expose({
+          pickerOpen: false,
+          activeDescendant: undefined,
+          handleKeydown: () => mockPickerHandled,
+        });
+        return () => null;
+      },
+    };
+    const ComposerForMount = {
+      ...RoomComposer,
+      ssrRender: undefined,
+      render() {
+        return h("div", [h(MockPopup, { ref: "autocompletePopup" })]);
+      },
+    } as unknown as typeof RoomComposer;
+
+    const app = renderer.createApp({
+      render: () =>
+        h(ComposerForMount, {
+          roomId: "room-1",
+          channelId: "chan-1",
+          members: [],
+          sessions: [],
+          replyTo: replyMessage,
+          sending: false,
+          sendFailure: sampleFailure,
+          onCancelReply,
+          onRetrySend,
+          onDismissSendFailure,
+          onVnodeMounted: (vnode) => {
+            setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
+              ?.setupState;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    app.mount(container);
+
+    expect(setupState).toBeDefined();
+    const onKeydown = setupState!.onKeydown as (e: KeyboardEvent) => void;
+    const updateContent = setupState!.updateContent as (
+      c: string,
+      s: unknown[],
+      m: unknown[],
+      a?: string[],
+    ) => void;
+    expect(onKeydown).toBeTypeOf("function");
+    expect(updateContent).toBeTypeOf("function");
+
+    // 1. When autocomplete handles Esc, cancelReply must NOT fire
+    mockPickerHandled = true;
+    const pickerEscEvent = {
+      key: "Escape",
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      isComposing: false,
+      keyCode: 27,
+      preventDefault: vi.fn(),
+    } as unknown as KeyboardEvent;
+    onKeydown(pickerEscEvent);
+    expect(onCancelReply).not.toHaveBeenCalled();
+
+    // 2. When autocomplete is closed, Esc cancels reply
+    mockPickerHandled = false;
+    const escEvent = {
+      key: "Escape",
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      isComposing: false,
+      keyCode: 27,
+      preventDefault: vi.fn(),
+    } as unknown as KeyboardEvent;
+    onKeydown(escEvent);
+    expect(escEvent.preventDefault).toHaveBeenCalledOnce();
+    expect(onCancelReply).toHaveBeenCalledOnce();
+
+    // 3. Modifier + Esc does not cancel reply
+    const ctrlEscEvent = {
+      key: "Escape",
+      shiftKey: false,
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      isComposing: false,
+      keyCode: 27,
+      preventDefault: vi.fn(),
+    } as unknown as KeyboardEvent;
+    onKeydown(ctrlEscEvent);
+    expect(onCancelReply).toHaveBeenCalledOnce();
+
+    // 4. Editing content while sendFailure is present emits dismissSendFailure
+    updateContent("updated draft", [], []);
+    expect(onDismissSendFailure).toHaveBeenCalledOnce();
+
+    // 5. Retry / dismiss emits from RoomComposer
+    const emit = setupState!.emit as (event: string) => void;
+    emit("retrySend");
+    emit("dismissSendFailure");
+    expect(onRetrySend).toHaveBeenCalledOnce();
+    expect(onDismissSendFailure).toHaveBeenCalledTimes(2);
+
+    app.unmount();
+  });
+
+  it("shows draft badges in RoomSwitcher and RoomOverviewItem only for inactive rooms with unsent drafts", async () => {
+    const saved = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => void saved.set(key, value),
+      removeItem: (key: string) => void saved.delete(key),
+    };
+    const draftStorage = createMessageDraftStorage(storage);
+    // Active room has a draft (should stay hidden)
+    draftStorage.save(channelCacheKey("room-1", "chan-1"), {
+      content: "active draft",
+      mentionedMemberIds: [],
+    });
+    // Inactive room-2 has a draft (should show badge)
+    draftStorage.save(channelCacheKey("room-2", "chan-1"), {
+      content: "inactive draft",
+      mentionedMemberIds: [],
+    });
+    // Inactive room-3 has only recipients, no text/reply (should stay hidden)
+    draftStorage.save(channelCacheKey("room-3", "chan-1"), {
+      content: "   ",
+      mentionedMemberIds: ["m-1"],
+    });
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/room/:roomId", name: "room-entry", component: { render: () => h("div") } },
+      ],
+    });
+    await router.push("/room/room-1");
+    await router.isReady();
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      localStorage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+    });
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useRoomsStore(pinia);
+
+    const switcherApp = createSSRApp({
+      render: () => h(RoomSwitcher),
+    });
+    switcherApp.use(pinia);
+    switcherApp.use(router);
+    switcherApp.use(createAppI18n("zh-CN"));
+    const switcherHtml = await renderToString(switcherApp);
+
+    expect(switcherHtml.match(/class="project-tab-draft-badge"/g) ?? []).toHaveLength(1);
+    expect(switcherHtml).toContain('title="有未发送草稿"');
+
+    // RoomOverviewItem renders draft badge only when !active && hasRoomDraft(room.id)
+    const inactiveDraftItemApp = createSSRApp({
+      render: () =>
+        h(RoomOverviewItem, {
+          room: {
+            id: "room-2",
+            name: "Draft Project",
+            workspacePath: "D:/work/draft",
+            rawWorkspacePath: "D:/work/draft",
+            description: "",
+          },
+          active: false,
+          hasActivity: false,
+        }),
+    });
+    inactiveDraftItemApp.use(createAppI18n("zh-CN"));
+    const inactiveDraftHtml = await renderToString(inactiveDraftItemApp);
+    expect(inactiveDraftHtml).toContain('class="project-overview-draft-badge"');
+    expect(inactiveDraftHtml).toContain('title="有未发送草稿"');
+
+    const activeDraftItemApp = createSSRApp({
+      render: () =>
+        h(RoomOverviewItem, {
+          room: {
+            id: "room-1",
+            name: "Active Project",
+            workspacePath: "D:/work/active",
+            rawWorkspacePath: "D:/work/active",
+            description: "",
+          },
+          active: true,
+          hasActivity: false,
+        }),
+    });
+    activeDraftItemApp.use(createAppI18n("en"));
+    const activeDraftHtml = await renderToString(activeDraftItemApp);
+    expect(activeDraftHtml).not.toContain("project-overview-draft-badge");
+
+    await nextTick();
+  });
+});

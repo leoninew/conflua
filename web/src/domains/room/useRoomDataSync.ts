@@ -13,6 +13,7 @@ import { useI18n } from "vue-i18n";
 import { useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from "vue-router";
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
+import { readSeqQuery, stripSeqQuery } from "@/domains/room/messageDeepLink";
 import { messageQueryKey } from "@/domains/room/roomMessageQuery";
 import { createRoomMetadataLoader } from "@/domains/room/roomMetadataLoader";
 import type { useMessageQueue } from "@/domains/room/useMessageQueue";
@@ -28,6 +29,7 @@ import type { MessageDescriptor } from "@/i18n";
 import { describeApiError } from "@/services/api";
 import { roomCacheKey } from "@/services/cacheKeys";
 import { fetchChannel } from "@/services/channelApi";
+import { onNetworkReconnect } from "@/services/networkStatus";
 import {
   fetchRoomMetadata,
   fetchRoomSessions,
@@ -131,7 +133,7 @@ export type RoomDataSyncOptions = {
 };
 
 export function useRoomDataSync(options: RoomDataSyncOptions) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const speech = useSpeechPlayback();
   const currentRoute = useRoute();
   const router = useRouter();
@@ -181,6 +183,26 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
   const loadingOlder = ref(false);
   const loadingNewer = ref(false);
   const loadError = ref<MessageDescriptor | null>(null);
+  const jumpTargetMessageId = ref<string>();
+  const JUMP_HIGHLIGHT_DURATION_MS = 2200;
+  let jumpHighlightTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearJumpHighlight(): void {
+    clearTimeout(jumpHighlightTimer);
+    jumpHighlightTimer = undefined;
+    jumpTargetMessageId.value = undefined;
+  }
+
+  function triggerJumpHighlight(messageId: string): void {
+    clearTimeout(jumpHighlightTimer);
+    jumpTargetMessageId.value = messageId;
+    jumpHighlightTimer = setTimeout(() => {
+      jumpHighlightTimer = undefined;
+      if (jumpTargetMessageId.value === messageId) {
+        jumpTargetMessageId.value = undefined;
+      }
+    }, JUMP_HIGHLIGHT_DURATION_MS);
+  }
 
   function cancelQueries(): number {
     eventStream.stop();
@@ -271,6 +293,17 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     loadChannelMetadata,
     clearUnavailableFilters,
     loadRoom: () => messageSync.loadRoom(),
+    getChannelName: (targetChannelId) =>
+      currentRoomId.value
+        ? channelsStore.channel(currentRoomId.value, targetChannelId)?.name
+        : undefined,
+    onAlertNavigate: (targetChannelId, seq) => {
+      void router.push({
+        ...channelRoute(currentRoomId.value ?? "", targetChannelId),
+        query: { seq: String(seq) },
+      });
+    },
+    formatAlertTitle: (sender, room) => t("alerts.notificationTitle", { sender, room }),
   });
 
   const messageSync = useRoomMessageSync({
@@ -305,6 +338,20 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
   const startEvents = eventStream.start;
   const { loadRoom, loadLatest, loadOlder, loadNewer, jumpToMessageContext, showReference } =
     messageSync;
+
+  async function reconnectNow(): Promise<boolean> {
+    if (!currentRoomId.value || !currentChannelId.value) {
+      return false;
+    }
+    eventStream.stop();
+    return loadRoom();
+  }
+
+  const unsubscribeNetworkReconnect = onNetworkReconnect(() => {
+    if (active.value && currentRoomId.value && currentChannelId.value) {
+      void reconnectNow();
+    }
+  });
 
   async function resolveRoomIdForChannel(channelId: string): Promise<string | undefined> {
     if (currentRoomId.value && channelsStore.resolveChannelId(currentRoomId.value, channelId)) {
@@ -415,6 +462,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
 
   async function openRoom(roomId: string, requestedChannelId?: string): Promise<void> {
     initializationVersion++;
+    clearJumpHighlight();
     const version = cancelQueries();
     loading.value = true;
     loadError.value = null;
@@ -468,17 +516,104 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
       return;
     }
     const route = channelRoute(roomId, channelId);
-    if (requestedChannelId !== route.params.channelId || readRepoQuery(currentRoute.query)) {
-      void router.replace(route);
+    const requestedSeq = readSeqQuery(currentRoute.query);
+    const hasRepoQuery = Boolean(readRepoQuery(currentRoute.query));
+    const hasSeqParam = Object.prototype.hasOwnProperty.call(currentRoute.query, "seq");
+    if (requestedChannelId !== route.params.channelId || hasRepoQuery || hasSeqParam) {
+      const cleanedQuery = stripSeqQuery(currentRoute.query);
+      delete cleanedQuery.repo;
+      void router.replace({
+        ...route,
+        ...(Object.keys(cleanedQuery).length ? { query: cleanedQuery } : {}),
+      });
     }
-    await openChannel(roomId, channelId);
+    await openChannel(roomId, channelId, false, requestedSeq);
+  }
+
+  async function focusRequestedSeqMessage(
+    roomId: string,
+    channelId: string,
+    requestedSeq: number,
+  ): Promise<void> {
+    const found = visibleMessages.value.find((message) => message.seq === requestedSeq);
+    if (found) {
+      if (roomPanel.mainTab.value !== "chat") {
+        roomPanel.mainTab.value = "chat";
+      }
+      options.selectMessage(found.id);
+      triggerJumpHighlight(found.id);
+      await nextTick();
+      if (currentRoomId.value === roomId && currentChannelId.value === channelId) {
+        timeline.value?.scrollToMessage(found.id);
+      }
+      return;
+    }
+    toasts.info({ key: "timeline.messageNotFound", params: { seq: requestedSeq } });
+    await loadLatest();
+  }
+
+  function replaceWithoutSeqQuery(): void {
+    const cleanedQuery = stripSeqQuery(currentRoute.query);
+    delete cleanedQuery.repo;
+    if (currentRoute.name) {
+      void router.replace({
+        name: currentRoute.name,
+        params: currentRoute.params,
+        query: cleanedQuery,
+      });
+      return;
+    }
+    void router.replace({
+      path: currentRoute.path,
+      query: cleanedQuery,
+    });
+  }
+
+  async function jumpToSeqInCurrentChannel(requestedSeq: number): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (!roomId || !channelId || !active.value) {
+      return;
+    }
+    clearJumpHighlight();
+    replaceWithoutSeqQuery();
+    if (roomPanel.mainTab.value !== "chat") {
+      roomPanel.mainTab.value = "chat";
+    }
+    const existing = visibleMessages.value.find((message) => message.seq === requestedSeq);
+    if (existing) {
+      options.selectMessage(existing.id);
+      triggerJumpHighlight(existing.id);
+      await nextTick();
+      if (currentRoomId.value === roomId && currentChannelId.value === channelId) {
+        timeline.value?.scrollToMessage(existing.id);
+      }
+      return;
+    }
+    options.resetSearch();
+    if (!(await loadRoom({ aroundSeq: requestedSeq, preservePosition: false }))) {
+      return;
+    }
+    if (currentRoomId.value !== roomId || currentChannelId.value !== channelId) {
+      return;
+    }
+    await focusRequestedSeqMessage(roomId, channelId, requestedSeq);
   }
 
   async function openChannel(
     roomId: string,
     channelId: string,
     showDetails = false,
+    explicitSeq?: number,
   ): Promise<void> {
+    const requestedSeq = explicitSeq ?? readSeqQuery(currentRoute.query);
+    if (
+      explicitSeq === undefined &&
+      Object.prototype.hasOwnProperty.call(currentRoute.query, "seq")
+    ) {
+      replaceWithoutSeqQuery();
+    }
+    clearJumpHighlight();
     options.resetSearch();
     currentChannelId.value = channelId;
     queueCursor.reset();
@@ -496,6 +631,16 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     messageQueue.reset();
     replyTo.value = undefined;
     options.openDraft(scope);
+    if (requestedSeq !== undefined) {
+      if (!(await loadRoom({ aroundSeq: requestedSeq, initial: true, preservePosition: false }))) {
+        return;
+      }
+      if (currentRoomId.value !== roomId || currentChannelId.value !== channelId) {
+        return;
+      }
+      await focusRequestedSeqMessage(roomId, channelId, requestedSeq);
+      return;
+    }
     if (!(await loadRoom({ initial: true }))) {
       return;
     }
@@ -586,6 +731,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
 
   function pauseReads(): void {
     initializationVersion++;
+    clearJumpHighlight();
     cancelQueries();
     messageQueue.cancel();
     refreshController?.abort();
@@ -618,7 +764,30 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     }
   });
 
-  onBeforeUnmount(pauseReads);
+  onBeforeUnmount(() => {
+    unsubscribeNetworkReconnect();
+    pauseReads();
+  });
+
+  watch(
+    () => currentRoute.query.seq,
+    (nextSeq) => {
+      const requestedSeq = readSeqQuery({ seq: nextSeq });
+      if (requestedSeq === undefined) {
+        return;
+      }
+      const routeProps = options.getProps();
+      if (
+        !active.value ||
+        !currentRoomId.value ||
+        !currentChannelId.value ||
+        (routeProps.channelId && routeProps.channelId !== currentChannelId.value)
+      ) {
+        return;
+      }
+      void jumpToSeqInCurrentChannel(requestedSeq);
+    },
+  );
 
   watch(
     () => {
@@ -627,6 +796,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     },
     ([roomId, channelId]) => {
       if (!roomId && !channelId) {
+        clearJumpHighlight();
         cancelQueries();
         messageQueue.reset();
         options.withoutMainTabPersist(() => {
@@ -695,7 +865,10 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     loadingOlder,
     loadingNewer,
     loadError,
+    jumpTargetMessageId,
     metadataLoader,
+    syncState: eventStream.syncState,
+    showReconnectBanner: eventStream.showReconnectBanner,
     getLoadVersion: () => loadVersion,
     getInitializationVersion: () => initializationVersion,
     cancelQueries,
@@ -705,6 +878,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     clearUnavailableFilters,
     applyResourceChange,
     startEvents,
+    reconnectNow,
     loadRoom,
     loadLatest,
     loadOlder,
@@ -716,6 +890,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     selectChannel,
     retry,
     jumpToMessageContext,
+    triggerJumpHighlight,
     showReference,
     pauseReads,
   };

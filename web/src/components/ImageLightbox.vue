@@ -45,6 +45,45 @@
             >
               <AppIcon name="rotate-ccw" />
             </button>
+            <button
+              v-if="showAndroidMediaActions"
+              type="button"
+              class="image-lightbox-btn"
+              data-testid="lightbox-save-button"
+              :disabled="mediaBusy"
+              :aria-busy="mediaAction === 'save'"
+              :aria-label="t('lightbox.saveToGallery')"
+              :title="t('lightbox.saveToGallery')"
+              @click="handleSaveToGallery"
+            >
+              <AppIcon name="download" />
+            </button>
+            <button
+              v-if="showAndroidMediaActions"
+              type="button"
+              class="image-lightbox-btn"
+              data-testid="lightbox-share-button"
+              :disabled="mediaBusy"
+              :aria-busy="mediaAction === 'share'"
+              :aria-label="t('lightbox.share')"
+              :title="t('lightbox.share')"
+              @click="handleShareImage"
+            >
+              <AppIcon name="share" />
+            </button>
+            <button
+              v-if="showBrowserDownload"
+              type="button"
+              class="image-lightbox-btn"
+              data-testid="lightbox-download-button"
+              :disabled="mediaBusy"
+              :aria-busy="mediaAction === 'download'"
+              :aria-label="t('lightbox.download')"
+              :title="t('lightbox.download')"
+              @click="handleBrowserDownload"
+            >
+              <AppIcon name="download" />
+            </button>
             <a
               v-if="showExternalLink && currentImage"
               class="image-lightbox-btn"
@@ -141,8 +180,15 @@
     stepLightboxZoom,
     type LightboxImage,
   } from "@/components/imageLightboxState";
-  import { isAndroidShell } from "@/services/capacitorShell";
+  import {
+    canUseAndroidMediaActions,
+    downloadImageInBrowser,
+    isAndroidShell,
+    saveImageViaAndroid,
+    shareImageViaAndroid,
+  } from "@/services/capacitorShell";
   import { useBackHandler } from "@/services/mobileBack";
+  import { useToastsStore } from "@/stores/toasts";
 
   const props = withDefaults(
     defineProps<{
@@ -154,12 +200,15 @@
   );
   const emit = defineEmits<{ close: [] }>();
   const { t } = useI18n();
+  const toasts = useToastsStore();
 
   const currentIndex = ref(0);
   const zoom = ref(1);
   const offsetX = ref(0);
   const offsetY = ref(0);
   const dragging = ref(false);
+  const mediaAction = ref<"save" | "share" | "download" | null>(null);
+  const mediaBusy = computed(() => mediaAction.value !== null);
   const showExternalLink = computed(() => !isAndroidShell());
 
   let dragPointerId: number | null = null;
@@ -171,6 +220,10 @@
   let pinchStartZoom = 1;
 
   const currentImage = computed(() => props.images[currentIndex.value]);
+  const showAndroidMediaActions = computed(
+    () => Boolean(currentImage.value) && isAndroidShell() && canUseAndroidMediaActions(),
+  );
+  const showBrowserDownload = computed(() => Boolean(currentImage.value) && !isAndroidShell());
   const imageStyle = computed(() => ({
     transform: `translate3d(${offsetX.value}px, ${offsetY.value}px, 0) scale(${zoom.value})`,
   }));
@@ -245,6 +298,59 @@
     }
     currentIndex.value = stepLightboxIndex(currentIndex.value, props.images.length, 1);
     resetTransform();
+  }
+
+  async function handleSaveToGallery(): Promise<void> {
+    const image = currentImage.value;
+    if (!image || mediaBusy.value) {
+      return;
+    }
+    mediaAction.value = "save";
+    try {
+      const result = await saveImageViaAndroid(image.src, image.alt || undefined);
+      if (result.ok) {
+        toasts.success({ key: "lightbox.savedToGallery" });
+      } else {
+        toasts.error({ key: "lightbox.saveFailed" });
+      }
+    } catch {
+      toasts.error({ key: "lightbox.saveFailed" });
+    } finally {
+      mediaAction.value = null;
+    }
+  }
+
+  async function handleShareImage(): Promise<void> {
+    const image = currentImage.value;
+    if (!image || mediaBusy.value) {
+      return;
+    }
+    mediaAction.value = "share";
+    try {
+      const result = await shareImageViaAndroid(image.src, image.alt || undefined);
+      if (!result.ok) {
+        toasts.error({ key: "lightbox.shareFailed" });
+      }
+    } catch {
+      toasts.error({ key: "lightbox.shareFailed" });
+    } finally {
+      mediaAction.value = null;
+    }
+  }
+
+  async function handleBrowserDownload(): Promise<void> {
+    const image = currentImage.value;
+    if (!image || mediaBusy.value) {
+      return;
+    }
+    mediaAction.value = "download";
+    try {
+      await downloadImageInBrowser(image.src, image.alt || undefined);
+    } catch {
+      toasts.error({ key: "lightbox.downloadFailed" });
+    } finally {
+      mediaAction.value = null;
+    }
   }
 
   function handleWheel(event: WheelEvent): void {

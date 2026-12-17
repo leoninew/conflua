@@ -31,6 +31,7 @@
           v-model:channels="sortableChannels"
           v-bind="channelBarProps"
           v-on="bindChannelBarEvents(closeNavigation)"
+          @export="interactions.exportChannelMarkdown"
         />
         <MemberPanel
           :key="composerScope"
@@ -75,13 +76,33 @@
         />
         <TabsContent
           v-if="mobile"
+          ref="channelsPullRef"
           value="channels"
           class="conversation-tab-content mobile-tab-scroll"
+          v-on="pullRefreshListeners(channelsPull)"
         >
+          <div
+            v-if="mobile && channelsPull.phase.value !== 'idle'"
+            class="room-pull-refresh-indicator"
+            role="status"
+            aria-live="polite"
+            v-bind="pullRefreshIndicatorAttrs(channelsPull)"
+          >
+            <AppIcon
+              :name="channelsPull.phase.value === 'refreshing' ? 'loader' : 'arrow-down'"
+              class="room-pull-refresh-icon"
+              :class="{
+                'is-spinning': channelsPull.phase.value === 'refreshing',
+                'is-ready': channelsPull.phase.value === 'ready',
+              }"
+            />
+            <span>{{ pullRefreshLabel(channelsPull.phase.value) }}</span>
+          </div>
           <ChannelBar
             v-model:channels="sortableChannels"
             v-bind="channelBarProps"
             v-on="bindChannelBarEvents()"
+            @export="interactions.exportChannelMarkdown"
           />
         </TabsContent>
         <TabsContent
@@ -96,7 +117,29 @@
             v-on="bindMemberPanelEvents()"
           />
         </TabsContent>
-        <TabsContent value="chat" class="conversation-tab-content">
+        <TabsContent
+          ref="chatPullRef"
+          value="chat"
+          class="conversation-tab-content"
+          v-on="pullRefreshListeners(chatPull, '.room-composer')"
+        >
+          <div
+            v-if="mobile && chatPull.phase.value !== 'idle'"
+            class="room-pull-refresh-indicator"
+            role="status"
+            aria-live="polite"
+            v-bind="pullRefreshIndicatorAttrs(chatPull)"
+          >
+            <AppIcon
+              :name="chatPull.phase.value === 'refreshing' ? 'loader' : 'arrow-down'"
+              class="room-pull-refresh-icon"
+              :class="{
+                'is-spinning': chatPull.phase.value === 'refreshing',
+                'is-ready': chatPull.phase.value === 'ready',
+              }"
+            />
+            <span>{{ pullRefreshLabel(chatPull.phase.value) }}</span>
+          </div>
           <RoomSearchPanel
             :open="search.resultsOpen.value"
             :keyword="search.keyword.value"
@@ -116,8 +159,16 @@
             <span>{{ translateMessage(dataSync.loadError.value) }}</span>
             <button type="button" @click="dataSync.loadRoom()">{{ t("common.retry") }}</button>
           </div>
+          <RoomConnectionBanner
+            :offline="!network.isOnline.value"
+            :reconnecting="dataSync.showReconnectBanner.value && !isArchivedChannel"
+            :reconnected="network.reconnectedRecently.value"
+            :busy="dataSync.loading.value"
+            @reconnect="dataSync.reconnectNow"
+          />
           <MessageTimeline
             ref="timeline"
+            :channel-key="requestScope"
             :readonly="isArchivedChannel"
             :messages="dataSync.messagesCurrent.value ? visibleMessages : []"
             :has-more="snapshot.hasMore"
@@ -129,6 +180,7 @@
             :sessions="snapshot.sessions"
             :skill-descriptions="skillDescriptions"
             :selected-message-id="detailMessage?.id"
+            :jump-target-message-id="dataSync.jumpTargetMessageId.value"
             :highlight-keyword="search.keyword.value"
             :loading="dataSync.loading.value && !dataSync.messagesCurrent.value"
             :skeleton-visible="skeletonVisible"
@@ -147,6 +199,7 @@
             @load-newer="dataSync.loadNewer"
             @latest="dataSync.loadLatest"
             @reply="quoteMessage"
+            @copy-link="interactions.copyMessageLink"
             @reference="dataSync.showReference"
             @select="selectMessage"
             @message-member="messageMember"
@@ -190,6 +243,7 @@
             :messages="dataSync.messagesCurrent.value ? visibleMessages : []"
             :sessions="snapshot.sessions"
             :reply-to="replyTo"
+            :send-failure="interactions.sendFailure.value"
             :sending="sending || mutations.clearing.value"
             :ready="true"
             :collapsible="mobile"
@@ -198,10 +252,34 @@
             @ensure-capabilities="capabilities.ensureLoaded"
             @refresh-capabilities="capabilities.refresh"
             @send="sendMessage"
+            @retry-send="interactions.retryFailedSend"
+            @dismiss-send-failure="interactions.dismissSendFailure"
             @cancel-reply="cancelReply"
           />
         </TabsContent>
-        <TabsContent value="tasks" class="conversation-tab-content">
+        <TabsContent
+          ref="tasksPullRef"
+          value="tasks"
+          class="conversation-tab-content"
+          v-on="pullRefreshListeners(tasksPull, '.task-dag-container')"
+        >
+          <div
+            v-if="mobile && tasksPull.phase.value !== 'idle'"
+            class="room-pull-refresh-indicator"
+            role="status"
+            aria-live="polite"
+            v-bind="pullRefreshIndicatorAttrs(tasksPull)"
+          >
+            <AppIcon
+              :name="tasksPull.phase.value === 'refreshing' ? 'loader' : 'arrow-down'"
+              class="room-pull-refresh-icon"
+              :class="{
+                'is-spinning': tasksPull.phase.value === 'refreshing',
+                'is-ready': tasksPull.phase.value === 'ready',
+              }"
+            />
+            <span>{{ pullRefreshLabel(tasksPull.phase.value) }}</span>
+          </div>
           <TaskPanel
             v-if="taskChannelId"
             :key="taskChannelId"
@@ -334,11 +412,12 @@
 
 <script setup lang="ts">
   import { TabsContent, TabsRoot } from "reka-ui";
-  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
+  import { usePullToRefresh, type PullToRefreshPhase } from "@/composables/usePullToRefresh";
   import ChannelBar from "@/domains/channel/ChannelBar.vue";
   import { draftScope } from "@/domains/channel/channelRoutes";
   import { stepActiveChannelId } from "@/domains/channel/channelSelection";
@@ -350,6 +429,7 @@
   import { createMessagePublication } from "@/domains/room/messagePublication";
   import { resolveChannelDisplayWorkingPath } from "@/domains/room/projectDisplay";
   import RoomComposer from "@/domains/room/RoomComposer.vue";
+  import RoomConnectionBanner from "@/domains/room/RoomConnectionBanner.vue";
   import RoomConversationHeader from "@/domains/room/RoomConversationHeader.vue";
   import RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
   import RoomLoadingSkeleton from "@/domains/room/RoomLoadingSkeleton.vue";
@@ -384,7 +464,14 @@
     fetchAppInfo,
     normalizeSessionNameMaxLength,
   } from "@/services/appInfoApi";
+  import {
+    consumeAndroidPendingShare,
+    sharedImageToFile,
+    subscribeAndroidShareReceived,
+    type AndroidSharedPayload,
+  } from "@/services/capacitorShell";
   import { useKeyboardShortcut } from "@/services/keyboardShortcuts";
+  import { useNetworkStatus } from "@/services/networkStatus";
   import { fetchRoomSessions, type RoomMessage } from "@/services/roomApi";
   import { useChannelsStore } from "@/stores/channels";
   import { useRoomsStore } from "@/stores/rooms";
@@ -398,6 +485,7 @@
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
   const toasts = useToastsStore();
+  const network = useNetworkStatus();
 
   const active = ref(true);
   const currentRoomId = ref<string>();
@@ -685,6 +773,7 @@
       if (currentRoomId.value && currentChannelId.value && mutations.setupMode.value === "member") {
         void mutations.loadSessions();
       }
+      checkIncomingAndroidShare();
     },
     onResetRouteEmpty: () => {
       mutations.invalidateSessions();
@@ -955,14 +1044,197 @@
     }
   }
 
+  const channelsPullRef = ref<unknown>(null);
+  const chatPullRef = ref<unknown>(null);
+  const tasksPullRef = ref<unknown>(null);
+
+  function resolveTabElement(target: unknown): HTMLElement | null {
+    if (!target) {
+      return null;
+    }
+    if (typeof HTMLElement !== "undefined" && target instanceof HTMLElement) {
+      return target;
+    }
+    const el = (target as { $el?: unknown }).$el;
+    return typeof HTMLElement !== "undefined" && el instanceof HTMLElement ? el : null;
+  }
+
+  function pullRefreshLabel(phase: PullToRefreshPhase): string {
+    if (phase === "refreshing") {
+      return t("pullRefresh.refreshing");
+    }
+    if (phase === "ready") {
+      return t("pullRefresh.release");
+    }
+    return t("pullRefresh.pull");
+  }
+
+  function pullRefreshIndicatorAttrs(ptr: ReturnType<typeof usePullToRefresh>) {
+    const phase = ptr.phase.value;
+    const height = phase === "refreshing" ? 32 : Math.max(28, Math.round(ptr.pullDistance.value));
+    return {
+      "data-phase": phase,
+      style: { height: `${height}px` },
+    };
+  }
+
+  function pullRefreshListeners(ptr: ReturnType<typeof usePullToRefresh>, ignoreSelector?: string) {
+    return {
+      touchstart: (event: TouchEvent) => {
+        if (
+          ignoreSelector &&
+          typeof Element !== "undefined" &&
+          event.target instanceof Element &&
+          event.target.closest(ignoreSelector)
+        ) {
+          return;
+        }
+        ptr.onTouchStart(event);
+      },
+      touchmove: ptr.onTouchMove,
+      touchend: ptr.onTouchEnd,
+      touchcancel: ptr.onTouchCancel,
+    };
+  }
+
+  const channelsPull = usePullToRefresh({
+    enabled: () => mobile.value && activeMainTab.value === "channels",
+    refreshing: () => dataSync.loading.value,
+    canPull: () => (resolveTabElement(channelsPullRef.value)?.scrollTop ?? 0) <= 1,
+    onRefresh: async () => {
+      await dataSync.loadRoom();
+    },
+  });
+
+  const chatPull = usePullToRefresh({
+    enabled: () => mobile.value && activeMainTab.value === "chat",
+    refreshing: () => dataSync.loading.value,
+    canPull: () => {
+      if (search.resultsOpen.value) {
+        return false;
+      }
+      const timelineEl = resolveTabElement(chatPullRef.value)?.querySelector<HTMLElement>(
+        ".message-timeline",
+      );
+      return (timelineEl?.scrollTop ?? 0) <= 1;
+    },
+    onRefresh: async () => {
+      await dataSync.loadRoom();
+    },
+  });
+
+  const tasksPull = usePullToRefresh({
+    enabled: () => mobile.value && activeMainTab.value === "tasks",
+    refreshing: () => tasks.taskLoading.value,
+    canPull: () => {
+      const tabEl = resolveTabElement(tasksPullRef.value);
+      if (!tabEl) {
+        return true;
+      }
+      if (tabEl.querySelector(".task-dag-container")) {
+        return false;
+      }
+      const taskListEl = tabEl.querySelector<HTMLElement>(".task-list");
+      return taskListEl ? taskListEl.scrollTop <= 1 : true;
+    },
+    onRefresh: async () => {
+      await tasks.refreshTasks();
+    },
+  });
+
+  const pendingSharedPayload = ref<AndroidSharedPayload | null>(null);
+  let lastArchivedShareNoticeKey: string | null = null;
+  let applyingSharedDraft = false;
+  let stopAndroidShareListener: (() => void) | undefined;
+
+  async function tryApplyPendingShare(): Promise<void> {
+    if (applyingSharedDraft) {
+      return;
+    }
+    const pending = pendingSharedPayload.value;
+    if (!pending || !active.value || !snapshot.value || !currentChannelId.value) {
+      return;
+    }
+    if (isArchivedChannel.value) {
+      const noticeKey = `${pending.id}:${currentRoomId.value ?? ""}:${currentChannelId.value}`;
+      if (lastArchivedShareNoticeKey !== noticeKey) {
+        lastArchivedShareNoticeKey = noticeKey;
+        toasts.info({ key: "share.archivedChannelNotice" });
+      }
+      return;
+    }
+
+    applyingSharedDraft = true;
+    try {
+      if (mobile.value && activeMainTab.value !== "chat") {
+        activeMainTab.value = "chat";
+        await nextTick();
+      }
+      const latest = pendingSharedPayload.value;
+      if (!latest || isArchivedChannel.value || !composer.value) {
+        return;
+      }
+      const files: File[] = [];
+      for (const image of latest.images) {
+        try {
+          files.push(sharedImageToFile(image));
+        } catch {
+          // Ignore malformed image entries without aborting valid text/images.
+        }
+      }
+      const text = typeof latest.text === "string" ? latest.text : undefined;
+      if ((!text || !text.trim()) && files.length === 0) {
+        pendingSharedPayload.value = null;
+        lastArchivedShareNoticeKey = null;
+        toasts.info({ key: "share.emptyNotice" });
+        return;
+      }
+      const applied = composer.value.applySharedDraft({
+        ...(text !== undefined ? { text } : {}),
+        ...(files.length > 0 ? { files } : {}),
+      });
+      if (applied) {
+        pendingSharedPayload.value = null;
+        lastArchivedShareNoticeKey = null;
+        toasts.success({ key: "share.appliedToDraft" });
+      }
+    } finally {
+      applyingSharedDraft = false;
+    }
+  }
+
+  function checkIncomingAndroidShare(): void {
+    const incoming = consumeAndroidPendingShare();
+    if (!incoming) {
+      return;
+    }
+    pendingSharedPayload.value = incoming;
+    lastArchivedShareNoticeKey = null;
+    void tryApplyPendingShare();
+  }
+
+  watch(
+    [active, () => Boolean(snapshot.value), isArchivedChannel, () => composer.value],
+    () => {
+      if (pendingSharedPayload.value) {
+        void tryApplyPendingShare();
+      }
+    },
+    { flush: "post" },
+  );
+
   onMounted(() => {
     mobileQuery.addEventListener("change", syncMobileViewport);
+    stopAndroidShareListener = subscribeAndroidShareReceived(checkIncomingAndroidShare);
     void loadAppConfig();
     void dataSync.initialize();
+    checkIncomingAndroidShare();
   });
 
   onBeforeUnmount(() => {
     mobileQuery.removeEventListener("change", syncMobileViewport);
+    stopAndroidShareListener?.();
+    stopAndroidShareListener = undefined;
   });
 
   watch(isArchivedChannel, (archived) => {
@@ -1075,6 +1347,34 @@
   @media (max-width: 720px) {
     .room-alert {
       padding: 8px 16px;
+    }
+  }
+  .room-pull-refresh-indicator {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    overflow: hidden;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    user-select: none;
+  }
+  .room-pull-refresh-icon {
+    width: 14px;
+    height: 14px;
+    transition: transform 150ms ease;
+  }
+  .room-pull-refresh-icon.is-ready {
+    transform: rotate(180deg);
+  }
+  .room-pull-refresh-icon.is-spinning {
+    animation: room-pull-spin 0.9s linear infinite;
+  }
+  @keyframes room-pull-spin {
+    to {
+      transform: rotate(360deg);
     }
   }
 </style>
