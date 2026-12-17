@@ -64,6 +64,7 @@ class FakeRunner:
         grok_plugins: list[dict[str, Any]] | None = None,
         agy_plugins: list[dict[str, Any]] | None = None,
         codex_stale_marketplace: str | None = None,
+        unavailable: frozenset[str] = frozenset(),
     ) -> None:
         self.claude_plugins = list(claude_plugins or [])
         self.claude_marketplaces = list(claude_marketplaces or [])
@@ -72,10 +73,21 @@ class FakeRunner:
         self.grok_plugins = list(grok_plugins or [])
         self.agy_plugins = list(agy_plugins or [])
         self.codex_stale_marketplace = codex_stale_marketplace
+        self.unavailable = unavailable
+        self.inspected: list[tuple[str, tuple[str, ...]]] = []
         self.changes: list[tuple[str, tuple[str, ...]]] = []
+
+    def _ensure_runnable(self, target: Any) -> None:
+        if target.name in self.unavailable:
+            agent_mod = import_module("agent")
+            raise agent_mod.ClientUnavailableError(
+                f"could not execute {target.name} CLI: [Errno 8] Exec format error"
+            )
 
     def inspect(self, target: Any, arguments: Sequence[str]) -> Any:
         args = tuple(arguments)
+        self.inspected.append((target.name, args))
+        self._ensure_runnable(target)
         if target.name == "claude":
             if args == ("plugin", "list", "--json"):
                 return {"plugins": list(self.claude_plugins)}
@@ -100,6 +112,7 @@ class FakeRunner:
 
     def change(self, target: Any, arguments: Sequence[str]) -> str:
         args = tuple(arguments)
+        self._ensure_runnable(target)
         self.changes.append((target.name, args))
         if target.name == "claude":
             if args[:2] == ("plugin", "uninstall"):
@@ -382,3 +395,43 @@ def test_uninstall_handles_no_agent_clis_and_cli_uninstall_failure(
         run_subprocess=fake_uv_fail,
     )
     assert rc_fail == 1
+
+
+@pytest.mark.parametrize("broken", ["claude", "codex"])
+def test_uninstall_skips_agent_cli_that_cannot_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    uninstall = _load_uninstall(monkeypatch)
+    repo = _write_fake_repo(tmp_path)
+    runner = FakeRunner(
+        claude_plugins=[{"id": "conflua@conflua-local"}],
+        claude_marketplaces=[{"name": "conflua-local", "path": str(repo)}],
+        codex_plugins=[
+            {
+                "pluginId": "conflua@conflua-local",
+                "name": "conflua",
+                "marketplaceName": "conflua-local",
+            }
+        ],
+        codex_marketplaces=[{"name": "conflua-local", "root": str(repo)}],
+        grok_plugins=[{"name": "conflua"}],
+        agy_plugins=[{"name": "conflua"}],
+        unavailable=frozenset({broken}),
+    )
+    fake_uv, uv_calls = _make_fake_uv(tmp_path / "uv-tools", installed=True)
+
+    rc = uninstall.main(
+        [],
+        repo_root=repo,
+        find_command=lambda name: f"/usr/bin/{name}",
+        runner=runner,
+        run_subprocess=fake_uv,
+    )
+
+    assert rc == 0
+    assert all(client != broken for client, _args in runner.changes)
+    assert {client for client, _args in runner.changes} == {"claude", "codex", "grok", "agy"} - {
+        broken
+    }
+    assert len([client for client, _args in runner.inspected if client == broken]) == 1
+    assert ["uv", "tool", "uninstall", "conflua"] in uv_calls

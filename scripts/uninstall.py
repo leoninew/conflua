@@ -15,6 +15,7 @@ from agent import (
     CLIENTS,
     STALE_MARKETPLACE_MARKER,
     ClientTarget,
+    ClientUnavailableError,
     CommandRunner,
     MarketplaceSpec,
     Outcome,
@@ -28,6 +29,7 @@ from agent import (
     resolve_selected_assets,
     run_lifecycle,
     select_targets,
+    skip_unavailable_target,
 )
 
 RunSubprocess = Callable[..., subprocess.CompletedProcess[str]]
@@ -266,6 +268,7 @@ def remove_marketplaces(
     runner: CommandRunner,
     *,
     dry_run: bool,
+    outcomes: list[Outcome],
 ) -> bool:
     failed = False
     for target in targets:
@@ -284,6 +287,8 @@ def remove_marketplaces(
                     )
                     or failed
                 )
+        except ClientUnavailableError as error:
+            skip_unavailable_target(target, error, "marketplace", outcomes)
         except SyncError as error:
             logging.error(
                 "client=%s marketplace=%s action=failed reason=%s",
@@ -317,25 +322,21 @@ def main(
     args = build_parser().parse_args(argv)
     root = (repo_root or default_repository_root()).resolve()
     failed = False
+    outcomes: list[Outcome] = []
 
     try:
         manifest = load_manifest(root)
         selected_assets = resolve_selected_assets(manifest, "all")
         active_runner = runner or CommandRunner(manifest.root)
 
-        try:
-            targets, _ = select_targets(
-                CLIENTS,
-                explicit=False,
-                strict=False,
-                asset_label="all",
-                find_command=find_command,
-            )
-        except SyncError as error:
-            if "no selected client command is installed" not in str(error):
-                raise
-            logging.info("No supported agent CLI found; skipping plugin and marketplace removal.")
-            targets = []
+        targets, selection = select_targets(
+            CLIENTS,
+            explicit=False,
+            strict=False,
+            asset_label="all",
+            find_command=find_command,
+        )
+        outcomes.extend(selection)
 
         lifecycle_targets = list(targets)
         marketplace_targets = list(targets)
@@ -347,6 +348,13 @@ def main(
                     stale = _clear_stale_codex_marketplace(
                         manifest.marketplace, target, active_runner, dry_run=args.dry_run
                     )
+                except ClientUnavailableError as error:
+                    skip_unavailable_target(target, error, "all", outcomes)
+                    lifecycle_targets = [item for item in lifecycle_targets if item.name != "codex"]
+                    marketplace_targets = [
+                        item for item in marketplace_targets if item.name != "codex"
+                    ]
+                    continue
                 except SyncError as error:
                     logging.error(
                         "client=codex marketplace=%s action=failed reason=%s",
@@ -366,7 +374,6 @@ def main(
                     ]
 
         if lifecycle_targets:
-            outcomes: list[Outcome] = []
             lifecycle_rc = run_lifecycle(
                 manifest,
                 "remove",
@@ -375,9 +382,12 @@ def main(
                 dry_run=args.dry_run,
                 outcomes=outcomes,
                 runner=active_runner,
+                skip_unavailable=True,
             )
             if lifecycle_rc != 0:
                 failed = True
+            skipped = {outcome.client for outcome in outcomes if outcome.status == "skipped"}
+            marketplace_targets = [item for item in marketplace_targets if item.name not in skipped]
 
         if manifest.marketplace is not None and marketplace_targets:
             declared_plugin_names = frozenset(plugin.name for plugin in manifest.plugins)
@@ -388,6 +398,7 @@ def main(
                     marketplace_targets,
                     active_runner,
                     dry_run=args.dry_run,
+                    outcomes=outcomes,
                 )
                 or failed
             )
