@@ -22,19 +22,98 @@
     @update:open="open = $event"
     @close="open = false"
   >
-    <div v-if="rooms.length > 0" class="mobile-project-search">
-      <AppInput
-        v-model="searchQuery"
-        :placeholder="t('navigation.searchProjectsPlaceholder')"
-        :aria-label="t('navigation.searchProjects')"
-        :clear-label="t('navigation.clearProjectSearch')"
-        autocomplete="off"
-      />
+    <div v-if="rooms.length > 0" class="mobile-project-toolbar">
+      <div class="mobile-project-search">
+        <AppInput
+          v-model="searchQuery"
+          :placeholder="t('navigation.searchProjectsPlaceholder')"
+          :aria-label="t('navigation.searchProjects')"
+          :clear-label="t('navigation.clearProjectSearch')"
+          autocomplete="off"
+        />
+      </div>
+
+      <DropdownMenuRoot v-if="rooms.length > 1" :open="sortMenuOpen" @update:open="setSortMenuOpen">
+        <DropdownMenuTrigger as-child>
+          <button
+            type="button"
+            class="mobile-project-sort-trigger"
+            :class="{ 'is-active': isCustomSort }"
+            :aria-label="sortTriggerAriaLabel"
+            :title="sortTriggerAriaLabel"
+          >
+            <span
+              v-if="sortPreference.mode === 'default' && sortPreference.unreadFirst"
+              class="navigation-message-dot mobile-project-sort-unread-dot"
+              aria-hidden="true"
+            />
+            <AppIcon v-else :name="sortTriggerIcon" class="mobile-project-sort-icon" />
+            <span class="mobile-project-sort-label">{{ sortTriggerShortLabel }}</span>
+            <span
+              v-if="sortPreference.unreadFirst && sortPreference.mode !== 'default'"
+              class="navigation-message-dot mobile-project-sort-unread-dot"
+              aria-hidden="true"
+            />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent
+            class="room-switcher-menu mobile-project-sort-menu"
+            :aria-label="t('navigation.sortProjects')"
+            side="bottom"
+            align="end"
+            :side-offset="6"
+            :collision-padding="12"
+          >
+            <DropdownMenuRadioGroup
+              :model-value="sortPreference.mode"
+              @update:model-value="handleSelectSortMode"
+            >
+              <DropdownMenuRadioItem
+                v-for="option in sortModeOptions"
+                :key="option.value"
+                :value="option.value"
+                class="room-menu-action mobile-project-sort-option"
+              >
+                <span class="mobile-project-sort-option-main">
+                  <AppIcon :name="option.icon" />
+                  <span>{{ option.label }}</span>
+                </span>
+                <span class="mobile-project-sort-check" aria-hidden="true">
+                  <DropdownMenuItemIndicator>
+                    <AppIcon name="check" />
+                  </DropdownMenuItemIndicator>
+                </span>
+              </DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSeparator class="mobile-project-sort-separator" />
+            <DropdownMenuCheckboxItem
+              :model-value="sortPreference.unreadFirst"
+              class="room-menu-action mobile-project-sort-option"
+              @update:model-value="handleToggleUnreadFirst"
+            >
+              <span class="mobile-project-sort-option-main">
+                <span class="mobile-project-sort-option-dot" aria-hidden="true">
+                  <span class="navigation-message-dot" />
+                </span>
+                <span>{{ t("navigation.sortUnreadFirst") }}</span>
+              </span>
+              <span class="mobile-project-sort-check" aria-hidden="true">
+                <DropdownMenuItemIndicator>
+                  <AppIcon name="check" />
+                </DropdownMenuItemIndicator>
+              </span>
+            </DropdownMenuCheckboxItem>
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenuRoot>
     </div>
 
-    <div v-if="filteredRooms.length" class="mobile-project-list" role="list">
+    <p class="sr-only" role="status" aria-live="polite">{{ sortAnnouncement }}</p>
+
+    <div v-if="displayedRooms.length" class="mobile-project-list" role="list">
       <div
-        v-for="room in filteredRooms"
+        v-for="room in displayedRooms"
         :key="room.id"
         class="mobile-project-row"
         :class="{ 'is-current': room.id === activeRoomId }"
@@ -117,10 +196,15 @@
 
 <script setup lang="ts">
   import {
+    DropdownMenuCheckboxItem,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuItemIndicator,
     DropdownMenuPortal,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
     DropdownMenuRoot,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
   } from "reka-ui";
   import { computed, ref, watch } from "vue";
@@ -132,6 +216,12 @@
   import AppInput from "@/components/AppInput.vue";
   import AppSheet from "@/components/AppSheet.vue";
   import {
+    isMobileProjectSortMode,
+    sortProjects,
+    useMobileProjectSort,
+    type MobileProjectSortMode,
+  } from "@/domains/room/mobileProjectSort";
+  import {
     countUnreadProjects,
     filterProjects,
     formatProjectPathSummary,
@@ -140,20 +230,32 @@
   import { useBackHandler } from "@/services/mobileBack";
   import type { Room } from "@/services/roomApi";
 
+  type SortIconName = "arrow-up-down" | "arrow-down-a-z" | "arrow-up-z-a";
+
   const props = defineProps<{
     rooms: readonly Room[];
     activeRoomId?: string;
     hasActivity: (roomId: string) => boolean;
   }>();
   const emit = defineEmits<{ create: []; edit: [room: Room]; remove: [room: Room] }>();
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const router = useRouter();
   const open = ref(false);
   const searchQuery = ref("");
   const openMenuRoomId = ref<string>();
+  const sortMenuOpen = ref(false);
+  const sortAnnouncement = ref("");
+
+  const { sortPreference, isCustomSort, setSortMode, setUnreadFirst } = useMobileProjectSort();
 
   const currentRoom = computed(() => props.rooms.find((room) => room.id === props.activeRoomId));
   const filteredRooms = computed(() => filterProjects(props.rooms, searchQuery.value));
+  const displayedRooms = computed(() =>
+    sortProjects(filteredRooms.value, sortPreference.value, {
+      locale: locale.value,
+      hasActivity: props.hasActivity,
+    }),
+  );
   const hasOtherUnread = computed(
     () => countUnreadProjects(props.rooms, props.activeRoomId, props.hasActivity) > 0,
   );
@@ -161,12 +263,98 @@
     [t("navigation.projects"), currentRoom.value?.name].filter(Boolean).join(" · "),
   );
 
+  const sortModeOptions = computed<
+    readonly { value: MobileProjectSortMode; label: string; icon: SortIconName }[]
+  >(() => [
+    { value: "default", label: t("navigation.sortDefault"), icon: "arrow-up-down" },
+    { value: "name-asc", label: t("navigation.sortNameAsc"), icon: "arrow-down-a-z" },
+    { value: "name-desc", label: t("navigation.sortNameDesc"), icon: "arrow-up-z-a" },
+  ]);
+
+  const sortTriggerIcon = computed<SortIconName>(() => {
+    if (sortPreference.value.mode === "name-asc") {
+      return "arrow-down-a-z";
+    }
+    if (sortPreference.value.mode === "name-desc") {
+      return "arrow-up-z-a";
+    }
+    return "arrow-up-down";
+  });
+
+  const sortTriggerShortLabel = computed(() => {
+    if (sortPreference.value.mode === "name-asc") {
+      return t("navigation.sortNameAscShort");
+    }
+    if (sortPreference.value.mode === "name-desc") {
+      return t("navigation.sortNameDescShort");
+    }
+    if (sortPreference.value.unreadFirst) {
+      return t("navigation.sortUnreadShort");
+    }
+    return t("navigation.sortDefaultShort");
+  });
+
+  const sortTriggerAriaLabel = computed(() => {
+    const { mode, unreadFirst } = sortPreference.value;
+    if (mode === "default" && unreadFirst) {
+      return t("navigation.sortProjectsAria", { label: t("navigation.sortUnreadFirst") });
+    }
+    const label = sortTriggerShortLabel.value;
+    return unreadFirst
+      ? t("navigation.sortProjectsWithUnreadAria", { label })
+      : t("navigation.sortProjectsAria", { label });
+  });
+
+  function sortModeLabel(mode: MobileProjectSortMode): string {
+    if (mode === "name-asc") {
+      return t("navigation.sortNameAsc");
+    }
+    if (mode === "name-desc") {
+      return t("navigation.sortNameDesc");
+    }
+    return t("navigation.sortDefault");
+  }
+
+  function announceSortChange(): void {
+    const { mode, unreadFirst } = sortPreference.value;
+    const count = displayedRooms.value.length;
+    if (unreadFirst && mode === "default") {
+      sortAnnouncement.value = t("navigation.sortAnnounced", {
+        order: t("navigation.sortUnreadFirst"),
+        count,
+      });
+      return;
+    }
+    const order = sortModeLabel(mode);
+    sortAnnouncement.value = unreadFirst
+      ? t("navigation.sortAnnouncedWithUnread", { order, count })
+      : t("navigation.sortAnnounced", { order, count });
+  }
+
   watch(open, (show) => {
     openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
+    sortAnnouncement.value = "";
     if (show) {
       searchQuery.value = "";
     }
   });
+
+  watch(
+    () => props.rooms.length,
+    (count) => {
+      if (count <= 1) {
+        sortMenuOpen.value = false;
+      }
+    },
+  );
+
+  useBackHandler(
+    () => sortMenuOpen.value,
+    () => {
+      sortMenuOpen.value = false;
+    },
+  );
 
   useBackHandler(
     () => Boolean(openMenuRoomId.value),
@@ -175,8 +363,33 @@
     },
   );
 
+  function setSortMenuOpen(isOpen: boolean): void {
+    if (isOpen) {
+      openMenuRoomId.value = undefined;
+    }
+    sortMenuOpen.value = isOpen;
+  }
+
+  function handleSelectSortMode(value: unknown): void {
+    if (!isMobileProjectSortMode(value) || value === sortPreference.value.mode) {
+      return;
+    }
+    setSortMode(value);
+    announceSortChange();
+  }
+
+  function handleToggleUnreadFirst(checked: boolean | "indeterminate"): void {
+    const next = checked === true;
+    if (next === sortPreference.value.unreadFirst) {
+      return;
+    }
+    setUnreadFirst(next);
+    announceSortChange();
+  }
+
   function setMenuOpen(roomId: string, isOpen: boolean): void {
     if (isOpen) {
+      sortMenuOpen.value = false;
       openMenuRoomId.value = roomId;
     } else if (openMenuRoomId.value === roomId) {
       openMenuRoomId.value = undefined;
@@ -185,24 +398,28 @@
 
   function selectRoom(room: Room): void {
     openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
     open.value = false;
     void router.push({ name: "room-entry", params: { roomId: room.id } });
   }
 
   function triggerEdit(room: Room): void {
     openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
     open.value = false;
     emit("edit", room);
   }
 
   function triggerDelete(room: Room): void {
     openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
     open.value = false;
     emit("remove", room);
   }
 
   function triggerCreate(): void {
     openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
     open.value = false;
     emit("create");
   }
@@ -275,8 +492,120 @@
     height: 16px;
     color: hsl(var(--muted-foreground));
   }
-  .mobile-project-search {
+  .mobile-project-toolbar {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
     margin-bottom: 10px;
+  }
+  .mobile-project-search {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .mobile-project-search :deep(.app-input-control) {
+    min-height: 42px;
+  }
+  .mobile-project-search :deep(.app-clear-button) {
+    top: 50%;
+    transform: translateY(-50%);
+  }
+  .mobile-project-sort-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    flex: none;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1px solid hsl(var(--input));
+    border-radius: var(--radius-sm);
+    background: hsl(var(--card));
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      border-color 150ms,
+      background-color 150ms,
+      color 150ms;
+  }
+  .mobile-project-sort-trigger:hover,
+  .mobile-project-sort-trigger[aria-expanded="true"] {
+    background: hsl(var(--muted));
+  }
+  .mobile-project-sort-trigger.is-active {
+    border-color: hsl(var(--primary) / 0.45);
+    background: var(--selection-background);
+    color: hsl(var(--primary));
+  }
+  .mobile-project-sort-trigger.is-active:hover,
+  .mobile-project-sort-trigger.is-active[aria-expanded="true"] {
+    border-color: hsl(var(--primary) / 0.6);
+  }
+  .mobile-project-sort-trigger:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: -2px;
+  }
+  .mobile-project-sort-icon {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    color: hsl(var(--muted-foreground));
+  }
+  .mobile-project-sort-trigger.is-active .mobile-project-sort-icon {
+    color: hsl(var(--primary));
+  }
+  .mobile-project-sort-unread-dot {
+    flex: none;
+  }
+  :global(.room-switcher-menu.mobile-project-sort-menu) {
+    min-width: 196px;
+    max-width: min(260px, calc(100vw - 24px));
+  }
+  :global(.mobile-project-sort-option) {
+    justify-content: space-between;
+  }
+  :global(.mobile-project-sort-option[data-state="checked"]) {
+    color: hsl(var(--primary));
+    font-weight: 500;
+  }
+  :global(.mobile-project-sort-option[data-state="checked"] svg) {
+    color: hsl(var(--primary));
+  }
+  :global(.mobile-project-sort-option-main) {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  :global(.mobile-project-sort-option-dot) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    flex: none;
+  }
+  :global(.mobile-project-sort-check) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    flex: none;
+    color: hsl(var(--primary));
+  }
+  :global(.mobile-project-sort-check svg) {
+    width: 15px;
+    height: 15px;
+  }
+  :global(.mobile-project-sort-separator) {
+    height: 1px;
+    margin: 4px 6px;
+    background: hsl(var(--border));
   }
   .mobile-project-list {
     display: grid;

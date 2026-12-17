@@ -1,0 +1,169 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSSRApp, h, type SetupContext } from "vue";
+import { renderToString } from "vue/server-renderer";
+
+import { createAppI18n } from "@/i18n";
+import { appCacheKey } from "@/services/cacheKeys";
+import { resetRemoteContextForTest } from "@/services/remoteContext";
+import type { Room } from "@/services/roomApi";
+
+const pushMock = vi.hoisted(() => vi.fn());
+
+vi.mock("vue-router", () => ({
+  useRouter: () => ({ push: pushMock }),
+}));
+
+vi.mock("reka-ui", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const passthrough = (_props: Record<string, unknown>, { slots }: SetupContext) =>
+    slots.default?.();
+
+  const renderDiv =
+    (role?: string) =>
+    (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
+      h("div", { ...attrs, ...(role ? { role } : {}) }, slots.default?.());
+
+  return {
+    ...actual,
+    DialogClose: passthrough,
+    DialogContent: renderDiv("dialog"),
+    DialogOverlay: passthrough,
+    DialogPortal: passthrough,
+    DialogRoot: passthrough,
+    DialogTitle: renderDiv(),
+    DialogTrigger: passthrough,
+    DropdownMenuCheckboxItem: renderDiv("menuitemcheckbox"),
+    DropdownMenuContent: renderDiv("menu"),
+    DropdownMenuItem: renderDiv("menuitem"),
+    DropdownMenuItemIndicator: passthrough,
+    DropdownMenuPortal: passthrough,
+    DropdownMenuRadioGroup: renderDiv(),
+    DropdownMenuRadioItem: renderDiv("menuitemradio"),
+    DropdownMenuRoot: passthrough,
+    DropdownMenuSeparator: () => h("hr"),
+    DropdownMenuTrigger: passthrough,
+  };
+});
+
+import MobileRoomPicker from "@/domains/room/MobileRoomPicker.vue";
+
+function memoryStorage(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() {
+      return values.size;
+    },
+    key: (index) => [...values.keys()][index] ?? null,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => void values.set(key, value),
+    removeItem: (key) => void values.delete(key),
+    clear: () => values.clear(),
+  };
+}
+
+function makeRoom(id: string, name: string): Room {
+  return {
+    id,
+    name,
+    workspacePath: `/workspace/${id}`,
+    rawWorkspacePath: `/workspace/${id}`,
+    description: "",
+  };
+}
+
+function extractRenderedProjectNames(html: string): string[] {
+  return [...html.matchAll(/class="mobile-project-name"[^>]*>([^<]+)</g)].map(
+    (match) => match[1] ?? "",
+  );
+}
+
+describe("MobileRoomPicker", () => {
+  let local: Storage;
+
+  beforeEach(() => {
+    resetRemoteContextForTest();
+    local = memoryStorage();
+    vi.stubGlobal("window", { localStorage: local });
+  });
+
+  afterEach(() => {
+    pushMock.mockReset();
+    resetRemoteContextForTest();
+    vi.unstubAllGlobals();
+  });
+
+  it("hides the sort control when there is at most one project", async () => {
+    const app = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms: [makeRoom("r1", "Conflua")],
+          activeRoomId: "r1",
+          hasActivity: () => false,
+        }),
+    });
+    app.use(createAppI18n("zh-CN"));
+
+    const html = await renderToString(app);
+    expect(html).not.toContain("mobile-project-sort-trigger");
+    expect(extractRenderedProjectNames(html)).toEqual(["Conflua"]);
+  });
+
+  it("renders projects in persisted name order with unread-first priority and accessible sort labels", async () => {
+    local.setItem(
+      appCacheKey("mobile-projects-sort"),
+      JSON.stringify({ mode: "name-asc", unreadFirst: true }),
+    );
+    const rooms = [
+      makeRoom("r1", "Zebra"),
+      makeRoom("r2", "Alpha"),
+      makeRoom("r3", "Delta"),
+      makeRoom("r4", "Bravo"),
+    ];
+    const unread = new Set(["r3"]);
+
+    const app = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms,
+          activeRoomId: "r1",
+          hasActivity: (roomId) => unread.has(roomId),
+        }),
+    });
+    app.use(createAppI18n("zh-CN"));
+
+    const html = await renderToString(app);
+    expect(html).toContain("mobile-project-sort-trigger is-active");
+    expect(html).toContain('aria-label="项目排序：A-Z，未读优先"');
+    expect(html).toContain(">A-Z<");
+    expect(html).toContain("名称正序（A → Z）");
+    expect(html).toContain("名称倒序（Z → A）");
+    expect(html).toContain("未读优先");
+    expect(extractRenderedProjectNames(html)).toEqual(["Delta", "Alpha", "Bravo", "Zebra"]);
+  });
+
+  it("supports English labels and descending name sorting", async () => {
+    local.setItem(
+      appCacheKey("mobile-projects-sort"),
+      JSON.stringify({ mode: "name-desc", unreadFirst: false }),
+    );
+    const rooms = [makeRoom("r1", "app-2"), makeRoom("r2", "app-10"), makeRoom("r3", "Beta")];
+
+    const app = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms,
+          activeRoomId: "r1",
+          hasActivity: () => false,
+        }),
+    });
+    app.use(createAppI18n("en"));
+
+    const html = await renderToString(app);
+    expect(html).toContain('aria-label="Sort projects: Z-A"');
+    expect(html).toContain("Default order");
+    expect(html).toContain("Name (A → Z)");
+    expect(html).toContain("Name (Z → A)");
+    expect(html).toContain("Unread first");
+    expect(extractRenderedProjectNames(html)).toEqual(["Beta", "app-10", "app-2"]);
+  });
+});

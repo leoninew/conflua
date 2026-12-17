@@ -46,16 +46,20 @@ describe("cacheStorage", () => {
 
     const targetSelectedRoom = appCacheKey("selected-room", targetScope);
     const targetRoomOrder = appCacheKey("rooms-order", targetScope);
+    const targetMobileSort = appCacheKey("mobile-projects-sort", targetScope);
     const targetDraft = channelCacheKey("r1", "c1", "draft", targetScope);
     const otherSelectedRoom = appCacheKey("selected-room", otherScope);
+    const otherMobileSort = appCacheKey("mobile-projects-sort", otherScope);
     const localSelectedRoom = appCacheKey("selected-room", { kind: "local" });
     const clientTheme = clientCacheKey("theme");
     const remoteInstances = remoteCacheKey("instances");
 
     local.setItem(targetSelectedRoom, JSON.stringify("r1"));
     local.setItem(targetRoomOrder, JSON.stringify(["r1", "r2"]));
+    local.setItem(targetMobileSort, JSON.stringify({ mode: "name-asc", unreadFirst: true }));
     session.setItem(targetDraft, "unsent draft");
     local.setItem(otherSelectedRoom, JSON.stringify("r9"));
+    local.setItem(otherMobileSort, JSON.stringify({ mode: "name-desc", unreadFirst: false }));
     local.setItem(localSelectedRoom, JSON.stringify("r-local"));
     local.setItem(clientTheme, JSON.stringify("dark"));
     local.setItem(remoteInstances, "[]");
@@ -64,9 +68,13 @@ describe("cacheStorage", () => {
 
     expect(local.getItem(targetSelectedRoom)).toBeNull();
     expect(local.getItem(targetRoomOrder)).toBeNull();
+    expect(local.getItem(targetMobileSort)).toBeNull();
     expect(session.getItem(targetDraft)).toBeNull();
 
     expect(local.getItem(otherSelectedRoom)).toBe(JSON.stringify("r9"));
+    expect(local.getItem(otherMobileSort)).toBe(
+      JSON.stringify({ mode: "name-desc", unreadFirst: false }),
+    );
     expect(local.getItem(localSelectedRoom)).toBe(JSON.stringify("r-local"));
     expect(local.getItem(clientTheme)).toBe(JSON.stringify("dark"));
     expect(local.getItem(remoteInstances)).toBe("[]");

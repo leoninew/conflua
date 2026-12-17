@@ -11,6 +11,7 @@ export type AppResource =
   | "appearance"
   | "selected-room"
   | "rooms-order"
+  | "mobile-projects-sort"
   | "panels"
   | "message-dots-initialized"
   | "member-model-filter"
