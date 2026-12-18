@@ -70,7 +70,7 @@ def _start_webview(webview_api: Any, *, storage_path: Path, resources: Path) -> 
         debug=False,
         private_mode=False,
         storage_path=str(storage_path),
-        icon=str(resources / "assets" / ("conflua.png" if is_macos else "conflua.ico")),
+        icon=str(resources / "assets" / ("conflua-macos.png" if is_macos else "conflua.ico")),
     )
 
 

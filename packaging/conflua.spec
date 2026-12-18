@@ -12,7 +12,7 @@ if not (is_win and machine in {"amd64", "x86_64"}) and not (
     raise SystemExit("Build on Windows x64 or macOS with an x86_64/arm64 Python interpreter")
 
 root = Path(SPECPATH).parent
-app_icon = root / "assets" / ("conflua.png" if is_darwin else "conflua.ico")
+app_icon = root / "assets" / ("conflua-macos.png" if is_darwin else "conflua.ico")
 target_arch = machine if is_darwin else None
 runtime_imports = [
     "uvicorn.loops.asyncio",

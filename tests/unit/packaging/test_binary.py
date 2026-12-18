@@ -80,7 +80,7 @@ def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
     is_macos = system == "macos"
     package = root / ("Conflua.app" if is_macos else "conflua")
     runtime = package / "Contents" / "Frameworks" if is_macos else package / "_internal"
-    icon = "conflua.png" if is_macos else "conflua.ico"
+    icon = "conflua-macos.png" if is_macos else "conflua.ico"
     for relative in (
         f"resources/assets/{icon}",
         "resources/config/conflua.yaml",
@@ -429,3 +429,51 @@ def test_isolated_package_smokes_each_windows_entry(
         for argument in ("--help", "--invalid-smoke-option")
     ]
     smoke.assert_awaited_once_with(cli, package.parent)
+
+
+def test_macos_app_icon_has_hig_margins_and_encodes_as_icns() -> None:
+    import io
+
+    from PIL import Image
+
+    root = Path(__file__).resolve().parents[3]
+    icon_path = root / "assets" / "conflua-macos.png"
+    assert icon_path.is_file()
+
+    with Image.open(icon_path) as image:
+        assert image.size == (1024, 1024)
+        assert image.mode == "RGBA"
+        alpha = image.getchannel("A")
+        # Outer border must stay transparent (Apple HIG 100px inset around 824x824 icon)
+        assert alpha.getpixel((0, 512)) == 0
+        assert alpha.getpixel((1023, 512)) == 0
+        assert alpha.getpixel((512, 0)) == 0
+        assert alpha.getpixel((512, 1023)) == 0
+        opaque_bbox = alpha.point(lambda a: 255 if a >= 200 else 0).getbbox()
+        assert opaque_bbox == (100, 100, 924, 924)
+
+        icns_buffer = io.BytesIO()
+        image.save(icns_buffer, format="ICNS")
+        assert icns_buffer.getvalue()[:4] == b"icns"
+
+
+def test_start_webview_uses_padded_macos_icon_on_darwin(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import sys
+
+    from conflua.bootstrap import desktop_startup
+
+    webview_api = Mock()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    desktop_startup._start_webview(webview_api, storage_path=tmp_path / "web", resources=tmp_path)
+    assert webview_api.start.call_args.kwargs["gui"] == "cocoa"
+    assert webview_api.start.call_args.kwargs["icon"] == str(
+        tmp_path / "assets" / "conflua-macos.png"
+    )
+
+    webview_api.reset_mock()
+    monkeypatch.setattr(sys, "platform", "win32")
+    desktop_startup._start_webview(webview_api, storage_path=tmp_path / "web", resources=tmp_path)
+    assert webview_api.start.call_args.kwargs["gui"] == "edgechromium"
+    assert webview_api.start.call_args.kwargs["icon"] == str(tmp_path / "assets" / "conflua.ico")

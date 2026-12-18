@@ -81,7 +81,7 @@ def validate_package(package: Path, system: str, architecture: str, version: str
     runtime = package / "Contents" / "Frameworks" if is_macos else package / "_internal"
     executables = package / "Contents" / "MacOS" if is_macos else package
     suffix = "" if is_macos else ".exe"
-    icon = "conflua.png" if is_macos else "conflua.ico"
+    icon = "conflua-macos.png" if is_macos else "conflua.ico"
     specflow = f"resources/{PLUGIN_PATH.as_posix()}/skills/specflow"
     lead = f"resources/{PLUGIN_PATH.as_posix()}/skills/lead"
     for relative in (
