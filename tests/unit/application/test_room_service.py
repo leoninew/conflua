@@ -342,7 +342,10 @@ def test_room_service_create_and_update_inject_repository_key(
 
     created = service.create_room(CreateRoom(name="Conflua", workspace_path="D:/Work/conflua"))
     assert created.repository_key == "github.com/preflite/conflua"
-    assert created.model_dump(by_alias=True)["repositoryKey"] == "github.com/preflite/conflua"
+    assert created.created_at is not None
+    dumped_created = created.model_dump(by_alias=True)
+    assert dumped_created["repositoryKey"] == "github.com/preflite/conflua"
+    assert dumped_created["createdAt"] == created.created_at
 
     updated = service.update_room(
         room_state.room.id,

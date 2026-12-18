@@ -45,6 +45,7 @@ def room_from_model(record: RoomRecord) -> Room:
         workspace_path=record.workspace_path,
         raw_workspace_path=record.raw_workspace_path,
         description=record.description,
+        created_at=record.created_at,
         archived_at=record.deleted_at,
     )
 

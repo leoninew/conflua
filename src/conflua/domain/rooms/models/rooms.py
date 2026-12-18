@@ -22,6 +22,7 @@ class Room(RoomModel):
     workspace_path: str
     raw_workspace_path: str
     description: str
+    created_at: datetime | None = None
     archived_at: datetime | None = None
     repository_key: str | None = None
 

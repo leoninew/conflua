@@ -63,6 +63,7 @@ class RoomService:
                 workspace_path=workspace_path,
                 raw_workspace_path=request.workspace_path,
                 description="",
+                created_at=datetime.now(UTC),
                 repository_key=repository_key,
             )
             state = new_room_state(

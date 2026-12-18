@@ -61,13 +61,14 @@ function memoryStorage(): Storage {
   };
 }
 
-function makeRoom(id: string, name: string): Room {
+function makeRoom(id: string, name: string, createdAt?: string): Room {
   return {
     id,
     name,
     workspacePath: `/workspace/${id}`,
     rawWorkspacePath: `/workspace/${id}`,
     description: "",
+    ...(createdAt ? { createdAt } : {}),
   };
 }
 
@@ -137,6 +138,8 @@ describe("MobileRoomPicker", () => {
     expect(html).toContain(">A-Z<");
     expect(html).toContain("名称正序（A → Z）");
     expect(html).toContain("名称倒序（Z → A）");
+    expect(html).toContain("创建时间正序");
+    expect(html).toContain("创建时间倒序");
     expect(html).toContain("未读优先");
     expect(extractRenderedProjectNames(html)).toEqual(["Delta", "Alpha", "Bravo", "Zebra"]);
   });
@@ -163,7 +166,53 @@ describe("MobileRoomPicker", () => {
     expect(html).toContain("Default order");
     expect(html).toContain("Name (A → Z)");
     expect(html).toContain("Name (Z → A)");
+    expect(html).toContain("Created (oldest first)");
+    expect(html).toContain("Created (newest first)");
     expect(html).toContain("Unread first");
     expect(extractRenderedProjectNames(html)).toEqual(["Beta", "app-10", "app-2"]);
+  });
+
+  it("renders projects sorted by created time ascending and descending", async () => {
+    const rooms = [
+      makeRoom("r1", "Middle", "2026-06-01T00:00:00Z"),
+      makeRoom("r2", "Newest", "2026-12-01T00:00:00Z"),
+      makeRoom("r3", "Oldest", "2026-01-01T00:00:00Z"),
+    ];
+
+    local.setItem(
+      appCacheKey("mobile-projects-sort"),
+      JSON.stringify({ mode: "created-asc", unreadFirst: false }),
+    );
+    const ascApp = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms,
+          activeRoomId: "r1",
+          hasActivity: () => false,
+        }),
+    });
+    ascApp.use(createAppI18n("zh-CN"));
+    const ascHtml = await renderToString(ascApp);
+    expect(ascHtml).toContain('aria-label="项目排序：最早"');
+    expect(ascHtml).toContain(">最早<");
+    expect(extractRenderedProjectNames(ascHtml)).toEqual(["Oldest", "Middle", "Newest"]);
+
+    local.setItem(
+      appCacheKey("mobile-projects-sort"),
+      JSON.stringify({ mode: "created-desc", unreadFirst: false }),
+    );
+    const descApp = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms,
+          activeRoomId: "r1",
+          hasActivity: () => false,
+        }),
+    });
+    descApp.use(createAppI18n("zh-CN"));
+    const descHtml = await renderToString(descApp);
+    expect(descHtml).toContain('aria-label="项目排序：最新"');
+    expect(descHtml).toContain(">最新<");
+    expect(extractRenderedProjectNames(descHtml)).toEqual(["Newest", "Middle", "Oldest"]);
   });
 });

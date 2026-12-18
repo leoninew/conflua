@@ -293,6 +293,7 @@ export type Room = {
   workspacePath: string;
   rawWorkspacePath: string;
   description: string;
+  createdAt?: string | null;
   repositoryKey?: string | null;
 };
 

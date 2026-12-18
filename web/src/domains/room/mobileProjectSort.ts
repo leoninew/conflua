@@ -5,7 +5,8 @@ import type { Room } from "@/services/roomApi";
 import type { JSONStorage } from "@/services/storage";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 
-export type MobileProjectSortMode = "default" | "name-asc" | "name-desc";
+export type MobileProjectSortMode =
+  "default" | "name-asc" | "name-desc" | "created-asc" | "created-desc";
 
 export type MobileProjectSortPreference = {
   mode: MobileProjectSortMode;
@@ -16,6 +17,8 @@ export const MOBILE_PROJECT_SORT_MODES: readonly MobileProjectSortMode[] = [
   "default",
   "name-asc",
   "name-desc",
+  "created-asc",
+  "created-desc",
 ];
 
 export const DEFAULT_MOBILE_PROJECT_SORT: MobileProjectSortPreference = {
@@ -24,7 +27,13 @@ export const DEFAULT_MOBILE_PROJECT_SORT: MobileProjectSortPreference = {
 };
 
 export function isMobileProjectSortMode(value: unknown): value is MobileProjectSortMode {
-  return value === "default" || value === "name-asc" || value === "name-desc";
+  return (
+    value === "default" ||
+    value === "name-asc" ||
+    value === "name-desc" ||
+    value === "created-asc" ||
+    value === "created-desc"
+  );
 }
 
 export function parseMobileProjectSortPreference(raw: unknown): MobileProjectSortPreference {
@@ -42,6 +51,8 @@ export function isCustomMobileProjectSort(preference: MobileProjectSortPreferenc
   return preference.mode !== "default" || preference.unreadFirst;
 }
 
+const TSID_PATTERN = /^[0-7][0-9A-HJKMNP-TV-Z]{12}$/;
+
 function createNameCollator(locale?: string): Intl.Collator {
   const normalizedLocale = locale?.trim() || "zh-CN";
   return new Intl.Collator(normalizedLocale, {
@@ -50,7 +61,17 @@ function createNameCollator(locale?: string): Intl.Collator {
   });
 }
 
-export function sortProjects<RoomItem extends Pick<Room, "id" | "name">>(
+function parseCreatedAtMs(value?: string | null): number | null {
+  if (!value) {
+    return null;
+  }
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function sortProjects<
+  RoomItem extends Pick<Room, "id" | "name"> & Partial<Pick<Room, "createdAt">>,
+>(
   rooms: readonly RoomItem[],
   preference: MobileProjectSortPreference,
   options: {
@@ -62,14 +83,20 @@ export function sortProjects<RoomItem extends Pick<Room, "id" | "name">>(
     return [...rooms];
   }
 
-  const collator = preference.mode === "default" ? undefined : createNameCollator(options.locale);
+  const isNameSort = preference.mode === "name-asc" || preference.mode === "name-desc";
+  const isCreatedSort = preference.mode === "created-asc" || preference.mode === "created-desc";
+  const collator = isNameSort ? createNameCollator(options.locale) : undefined;
   const unreadCheck = preference.unreadFirst ? options.hasActivity : undefined;
   const indexed = rooms.map((room, index) => ({
     room,
     index,
     unread: unreadCheck ? Boolean(unreadCheck(room.id)) : false,
     name: room.name.trim(),
+    createdAtMs: isCreatedSort ? parseCreatedAtMs(room.createdAt) : null,
   }));
+  const useTsidFallback =
+    isCreatedSort &&
+    indexed.every((entry) => entry.createdAtMs !== null || TSID_PATTERN.test(entry.room.id));
 
   indexed.sort((left, right) => {
     if (unreadCheck && left.unread !== right.unread) {
@@ -82,6 +109,22 @@ export function sortProjects<RoomItem extends Pick<Room, "id" | "name">>(
           : collator.compare(right.name, left.name);
       if (comparison !== 0) {
         return comparison;
+      }
+    } else if (isCreatedSort) {
+      const ascending = preference.mode === "created-asc";
+      if (left.createdAtMs !== null && right.createdAtMs !== null) {
+        if (left.createdAtMs !== right.createdAtMs) {
+          return ascending
+            ? left.createdAtMs - right.createdAtMs
+            : right.createdAtMs - left.createdAtMs;
+        }
+      } else if (left.createdAtMs !== null || right.createdAtMs !== null) {
+        return left.createdAtMs !== null ? -1 : 1;
+      } else if (useTsidFallback && left.room.id !== right.room.id) {
+        const idComparison = left.room.id < right.room.id ? -1 : 1;
+        return ascending ? idComparison : -idComparison;
+      } else if (!ascending) {
+        return right.index - left.index;
       }
     }
     return left.index - right.index;

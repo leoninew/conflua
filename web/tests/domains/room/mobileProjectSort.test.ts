@@ -33,13 +33,19 @@ function memoryStorage(): Storage {
   };
 }
 
-function makeRoom(id: string, name: string, path = `/workspace/${id}`): Room {
+function makeRoom(
+  id: string,
+  name: string,
+  path = `/workspace/${id}`,
+  createdAt?: string | null,
+): Room {
   return {
     id,
     name,
     workspacePath: path,
     rawWorkspacePath: path,
     description: "",
+    ...(createdAt !== undefined ? { createdAt } : {}),
   };
 }
 
@@ -51,6 +57,14 @@ describe("mobileProjectSort", () => {
     });
     expect(parseMobileProjectSortPreference({ mode: "name-desc" })).toEqual({
       mode: "name-desc",
+      unreadFirst: false,
+    });
+    expect(parseMobileProjectSortPreference({ mode: "created-asc", unreadFirst: true })).toEqual({
+      mode: "created-asc",
+      unreadFirst: true,
+    });
+    expect(parseMobileProjectSortPreference({ mode: "created-desc" })).toEqual({
+      mode: "created-desc",
       unreadFirst: false,
     });
     expect(parseMobileProjectSortPreference({ mode: "recent", unreadFirst: true })).toEqual({
@@ -67,6 +81,8 @@ describe("mobileProjectSort", () => {
 
     expect(isCustomMobileProjectSort(DEFAULT_MOBILE_PROJECT_SORT)).toBe(false);
     expect(isCustomMobileProjectSort({ mode: "name-asc", unreadFirst: false })).toBe(true);
+    expect(isCustomMobileProjectSort({ mode: "created-asc", unreadFirst: false })).toBe(true);
+    expect(isCustomMobileProjectSort({ mode: "created-desc", unreadFirst: false })).toBe(true);
     expect(isCustomMobileProjectSort({ mode: "default", unreadFirst: true })).toBe(true);
   });
 
@@ -185,6 +201,46 @@ describe("mobileProjectSort", () => {
         { locale: "en", hasActivity },
       ).map((room) => room.id),
     ).toEqual(["r3", "r2", "r1"]);
+  });
+
+  it("sorts by createdAt ascending and descending with unread priority and TSID/index fallback", () => {
+    const rooms = [
+      makeRoom("r1", "Middle", "/work/mid", "2026-06-15T10:00:00Z"),
+      makeRoom("r2", "Newest", "/work/new", "2026-12-01T08:00:00Z"),
+      makeRoom("r3", "Oldest", "/work/old", "2026-01-05T12:00:00Z"),
+      makeRoom("r4", "SameAsMiddle", "/work/mid2", "2026-06-15T10:00:00Z"),
+    ];
+
+    expect(
+      sortProjects(rooms, { mode: "created-asc", unreadFirst: false }).map((room) => room.id),
+    ).toEqual(["r3", "r1", "r4", "r2"]);
+
+    expect(
+      sortProjects(rooms, { mode: "created-desc", unreadFirst: false }).map((room) => room.id),
+    ).toEqual(["r2", "r1", "r4", "r3"]);
+
+    const unread = new Set(["r3", "r2"]);
+    const hasActivity = (roomId: string) => unread.has(roomId);
+    expect(
+      sortProjects(rooms, { mode: "created-desc", unreadFirst: true }, { hasActivity }).map(
+        (room) => room.id,
+      ),
+    ).toEqual(["r2", "r3", "r1", "r4"]);
+
+    // Legacy server without createdAt falls back to chronological TSID order
+    const tsidRooms = [
+      makeRoom("0M00000000020", "Second"),
+      makeRoom("0M00000000030", "Third"),
+      makeRoom("0M00000000010", "First"),
+    ];
+    expect(
+      sortProjects(tsidRooms, { mode: "created-asc", unreadFirst: false }).map((room) => room.name),
+    ).toEqual(["First", "Second", "Third"]);
+    expect(
+      sortProjects(tsidRooms, { mode: "created-desc", unreadFirst: false }).map(
+        (room) => room.name,
+      ),
+    ).toEqual(["Third", "Second", "First"]);
   });
 });
 

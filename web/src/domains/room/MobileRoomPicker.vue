@@ -230,7 +230,8 @@
   import { useBackHandler } from "@/services/mobileBack";
   import type { Room } from "@/services/roomApi";
 
-  type SortIconName = "arrow-up-down" | "arrow-down-a-z" | "arrow-up-z-a";
+  type SortIconName =
+    "arrow-up-down" | "arrow-down-a-z" | "arrow-up-z-a" | "clock-arrow-down" | "clock-arrow-up";
 
   const props = defineProps<{
     rooms: readonly Room[];
@@ -269,6 +270,8 @@
     { value: "default", label: t("navigation.sortDefault"), icon: "arrow-up-down" },
     { value: "name-asc", label: t("navigation.sortNameAsc"), icon: "arrow-down-a-z" },
     { value: "name-desc", label: t("navigation.sortNameDesc"), icon: "arrow-up-z-a" },
+    { value: "created-asc", label: t("navigation.sortCreatedAsc"), icon: "clock-arrow-down" },
+    { value: "created-desc", label: t("navigation.sortCreatedDesc"), icon: "clock-arrow-up" },
   ]);
 
   const sortTriggerIcon = computed<SortIconName>(() => {
@@ -277,6 +280,12 @@
     }
     if (sortPreference.value.mode === "name-desc") {
       return "arrow-up-z-a";
+    }
+    if (sortPreference.value.mode === "created-asc") {
+      return "clock-arrow-down";
+    }
+    if (sortPreference.value.mode === "created-desc") {
+      return "clock-arrow-up";
     }
     return "arrow-up-down";
   });
@@ -287,6 +296,12 @@
     }
     if (sortPreference.value.mode === "name-desc") {
       return t("navigation.sortNameDescShort");
+    }
+    if (sortPreference.value.mode === "created-asc") {
+      return t("navigation.sortCreatedAscShort");
+    }
+    if (sortPreference.value.mode === "created-desc") {
+      return t("navigation.sortCreatedDescShort");
     }
     if (sortPreference.value.unreadFirst) {
       return t("navigation.sortUnreadShort");
@@ -311,6 +326,12 @@
     }
     if (mode === "name-desc") {
       return t("navigation.sortNameDesc");
+    }
+    if (mode === "created-asc") {
+      return t("navigation.sortCreatedAsc");
+    }
+    if (mode === "created-desc") {
+      return t("navigation.sortCreatedDesc");
     }
     return t("navigation.sortDefault");
   }
