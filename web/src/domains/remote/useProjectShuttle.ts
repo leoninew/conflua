@@ -78,7 +78,9 @@ export interface ProjectShuttleState {
   shuttleTo: (entry: ShuttleDeviceEntry, room: ShuttleRoomItem) => Promise<boolean>;
 }
 
-const projectShuttleKey: InjectionKey<ProjectShuttleState> = Symbol("project device shuttle");
+const projectShuttleKey: InjectionKey<ProjectShuttleState> = Symbol.for(
+  "conflua:project-device-shuttle",
+);
 const ANDROID_SWITCH_TIMEOUT_MS = 25_000;
 const INDEX_FRESH_MS = 15_000;
 

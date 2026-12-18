@@ -33,8 +33,28 @@ export function removeDeviceCacheStorage(scope: { kind: "peer" | "instance"; id:
     return;
   }
   removeByPrefix(prefix);
+  if (scope.kind === "peer") {
+    removeCurrentPeerEntry(id);
+    return;
+  }
   if (scope.kind === "instance") {
     removeRemoteProjectIndexEntry(id);
+  }
+}
+
+function removeCurrentPeerEntry(peerId: string): void {
+  const id = peerId.trim();
+  if (typeof window === "undefined" || !id) {
+    return;
+  }
+  try {
+    const storage = window.sessionStorage;
+    const key = remoteCacheKey("current-peer");
+    if (storage?.getItem(key)?.trim() === id) {
+      storage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage access errors.
   }
 }
 

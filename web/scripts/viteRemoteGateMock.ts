@@ -334,8 +334,7 @@ export function createViteRemoteGateMock(
     if (pathname === "/gate/access" || pathname === "/gate/pairing") {
       if (!serverDeviceId) {
         if (method === "GET" && pathname === "/gate/access" && !autoDetect) {
-          response.writeHead(404, { "Content-Type": "text/plain" }).end("Not Found");
-          return;
+          return sendJson(response, { mode: "local" });
         }
         return sendError(response, "invalid_device_routing");
       }
@@ -525,6 +524,10 @@ export function createViteRemoteGateMock(
     configureServer(server) {
       server.middlewares.use((request, response, next) => {
         const target = parseTarget(request);
+        if (request.method === "GET" && target.pathname === "/lan/access") {
+          sendJson(response, { mode: "local" });
+          return;
+        }
         if (target.pathname.startsWith("/gate/")) {
           void handleGate(request, response).catch(next);
           return;

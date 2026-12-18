@@ -88,6 +88,7 @@ export function selectDesktopPeer(target: RemotePeerTargetView | undefined): voi
   }
   const previous = desktopPeer.value;
   desktopPeer.value = target;
+  writeCurrentPeerToStorage(target?.status === "authorized" ? target.targetId : undefined);
   if (previous?.targetId !== target?.targetId || previous?.status !== target?.status) {
     sessionGeneration++;
     for (const listener of instanceChangeListeners) {
@@ -181,6 +182,46 @@ function safeStorage() {
     return browserStorage();
   } catch {
     return null;
+  }
+}
+
+function safeSessionStorage(): Storage | null {
+  try {
+    return typeof window !== "undefined" && window.sessionStorage ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readCurrentPeerFromStorage(): string | undefined {
+  const storage = safeSessionStorage();
+  if (!storage) {
+    return undefined;
+  }
+  try {
+    const raw = storage.getItem(remoteCacheKey("current-peer"));
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    return trimmed || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeCurrentPeerToStorage(id: string | undefined): void {
+  const storage = safeSessionStorage();
+  if (!storage) {
+    return;
+  }
+  try {
+    const key = remoteCacheKey("current-peer");
+    const trimmed = id?.trim();
+    if (trimmed) {
+      storage.setItem(key, trimmed);
+    } else {
+      storage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors.
   }
 }
 
@@ -625,6 +666,7 @@ export function initializeRemoteContextFromLocation(
 
 export function resetRemoteContextForTest(): void {
   desktopPeer.value = undefined;
+  writeCurrentPeerToStorage(undefined);
   accessMode.value = "local";
   lanLabel.value = undefined;
   serverDeviceId.value = undefined;

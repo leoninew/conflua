@@ -44,6 +44,11 @@ export type RoomMessageSyncOptions = {
   clearUnavailableFilters: () => boolean;
   markTasksStale: () => void;
   selectMessage: (messageId: string) => void;
+  onResourceNotFound?: (
+    code: "channel_not_found" | "room_not_found",
+    roomId: string,
+    channelId: string,
+  ) => Promise<boolean>;
 };
 
 export function useRoomMessageSync(options: RoomMessageSyncOptions) {
@@ -129,6 +134,7 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
       aroundSeq?: number;
       preservePosition?: boolean;
       initial?: boolean;
+      skipNotFoundRecovery?: boolean;
     } = {},
   ): Promise<boolean> {
     const roomId = currentRoomId.value;
@@ -155,6 +161,7 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
     const version = options.cancelQueries();
     loading.value = true;
     loadError.value = null;
+    let recovered = false;
     try {
       const result = await fetchRoom(
         roomId,
@@ -191,12 +198,24 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
       return true;
     } catch (caught) {
       if (version === options.getLoadVersion()) {
+        if (
+          !loadOptions.skipNotFoundRecovery &&
+          options.onResourceNotFound &&
+          caught instanceof ApiClientError &&
+          caught.kind === "http_error" &&
+          (caught.code === "channel_not_found" || caught.code === "room_not_found")
+        ) {
+          recovered = await options.onResourceNotFound(caught.code, roomId, channelId);
+          if (recovered || version !== options.getLoadVersion()) {
+            return false;
+          }
+        }
         loadError.value = describeApiError(caught, "errors.messageLoad");
         toasts.error(loadError.value);
       }
       return false;
     } finally {
-      if (version === options.getLoadVersion()) {
+      if (!recovered && version === options.getLoadVersion()) {
         loading.value = false;
       }
     }

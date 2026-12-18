@@ -1,6 +1,12 @@
-import { inject, provide, ref, watch, type InjectionKey, type Ref } from "vue";
+import { computed, inject, provide, ref, watch, type InjectionKey, type Ref } from "vue";
 import type { DeviceLiveStatus } from "@/domains/settings/unifiedDeviceTypes";
-import { activePeer, syncActiveDesktopPeer } from "@/services/remoteContext";
+import {
+  activePeer,
+  readCurrentPeerFromStorage,
+  selectDesktopPeer,
+  syncActiveDesktopPeer,
+  writeCurrentPeerToStorage,
+} from "@/services/remoteContext";
 import {
   checkPeerAccess,
   listPeerDirectory,
@@ -20,6 +26,7 @@ export interface DesktopPeerNavigationOptions {
 
 export interface DesktopPeerSwitcherState {
   available: Ref<boolean>;
+  restoring: Readonly<Ref<boolean>>;
   localLabel: Ref<string>;
   targets: Ref<RemotePeerTargetView[]>;
   liveStatuses: Ref<Record<string, DeviceLiveStatus>>;
@@ -50,7 +57,7 @@ export interface DesktopPeerSwitcherState {
   select: (target?: RemotePeerTargetView, destination?: PeerSwitchDestination) => void;
 }
 
-const key: InjectionKey<DesktopPeerSwitcherState> = Symbol("desktop peer switcher");
+const key: InjectionKey<DesktopPeerSwitcherState> = Symbol.for("conflua:desktop-peer-switcher");
 
 export function provideDesktopPeerSwitcher(
   enabled: Readonly<Ref<boolean>>,
@@ -58,6 +65,10 @@ export function provideDesktopPeerSwitcher(
   switchTarget: DesktopPeerSwitcherState["select"],
 ) {
   const available = ref(false);
+  const pendingRestoreTargetId = ref<string | undefined>(
+    activePeer.value ? undefined : readCurrentPeerFromStorage(),
+  );
+  const restoring = computed(() => enabled.value && Boolean(pendingRestoreTargetId.value));
   const localLabel = ref("");
   const targets = ref<RemotePeerTargetView[]>([]);
   const liveStatuses = ref<Record<string, DeviceLiveStatus>>({});
@@ -147,6 +158,7 @@ export function provideDesktopPeerSwitcher(
       }
       const controller = new AbortController();
       onCleanup(() => controller.abort());
+      const restoreTargetId = pendingRestoreTargetId.value;
       try {
         const directory = await listPeerDirectory(controller.signal);
         if (!controller.signal.aborted) {
@@ -154,12 +166,31 @@ export function provideDesktopPeerSwitcher(
           targets.value = directory.targets;
           pruneLiveStatuses(directory.targets.map((item) => item.targetId));
           available.value = true;
+          if (restoreTargetId && pendingRestoreTargetId.value === restoreTargetId) {
+            if (!activePeer.value) {
+              const matched = directory.targets.find(
+                (item) => item.targetId === restoreTargetId && item.status === "authorized",
+              );
+              if (matched) {
+                selectDesktopPeer(matched);
+              } else {
+                writeCurrentPeerToStorage(undefined);
+              }
+            }
+            pendingRestoreTargetId.value = undefined;
+          }
         }
       } catch {
-        if (!controller.signal.aborted && !desktop) {
-          localLabel.value = "";
-          targets.value = [];
-          liveStatuses.value = {};
+        if (!controller.signal.aborted) {
+          if (restoreTargetId && pendingRestoreTargetId.value === restoreTargetId) {
+            writeCurrentPeerToStorage(undefined);
+            pendingRestoreTargetId.value = undefined;
+          }
+          if (!desktop) {
+            localLabel.value = "";
+            targets.value = [];
+            liveStatuses.value = {};
+          }
         }
         return;
       }
@@ -185,6 +216,7 @@ export function provideDesktopPeerSwitcher(
   });
   const state: DesktopPeerSwitcherState = {
     available,
+    restoring,
     localLabel,
     targets,
     liveStatuses,
@@ -242,6 +274,7 @@ export function provideDesktopPeerSwitcher(
       notifyPeersChanged();
     },
     select(target, destination) {
+      pendingRestoreTargetId.value = undefined;
       managing.value = false;
       localAddressesOpen.value = false;
       addNavigateOnSuccess.value = true;

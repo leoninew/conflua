@@ -320,6 +320,7 @@ export const useRoomsStore = defineStore("rooms", () => {
     activityVersion,
     load,
     create,
+    evictRoom,
     update,
     remove,
     clear,

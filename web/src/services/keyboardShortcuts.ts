@@ -273,7 +273,8 @@ const UNSUPPORTED_PRIMARY_CODES = new Set([
 const RESERVED_MOD_CODES = new Set(["KeyW", "KeyT", "KeyN", "KeyR", "KeyQ", "Tab"]);
 const RESERVED_MOD_SHIFT_CODES = new Set(["KeyT", "KeyN", "KeyW", "KeyR"]);
 
-const SHORTCUTS_HELP_KEY: InjectionKey<ShortcutsHelpController> = Symbol("conflua:shortcuts-help");
+const SHORTCUTS_HELP_KEY: InjectionKey<ShortcutsHelpController> =
+  Symbol.for("conflua:shortcuts-help");
 
 export function provideShortcutsHelp(controller: ShortcutsHelpController): void {
   provide(SHORTCUTS_HELP_KEY, controller);

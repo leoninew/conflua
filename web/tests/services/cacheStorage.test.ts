@@ -104,16 +104,19 @@ describe("cacheStorage", () => {
     const peerDraft = channelCacheKey("r1", "c1", "draft", peerScope);
     const otherPeerRoom = appCacheKey("selected-room", otherPeerScope);
     const clientLang = clientCacheKey("language");
+    const currentPeerKey = remoteCacheKey("current-peer");
 
     local.setItem(peerSelectedRoom, JSON.stringify("r1"));
     local.setItem(peerChannel, JSON.stringify("c1"));
     local.setItem(peerMainTab, JSON.stringify("channels"));
     session.setItem(peerDraft, "peer draft");
+    session.setItem(currentPeerKey, peerScope.id);
     local.setItem(otherPeerRoom, JSON.stringify("r2"));
     local.setItem(clientLang, JSON.stringify("en"));
 
     removeDeviceCacheStorage({ kind: "peer", id: "   " });
     expect(local.getItem(peerSelectedRoom)).toBe(JSON.stringify("r1"));
+    expect(session.getItem(currentPeerKey)).toBe(peerScope.id);
 
     removeDeviceCacheStorage(peerScope);
 
@@ -121,7 +124,13 @@ describe("cacheStorage", () => {
     expect(local.getItem(peerChannel)).toBeNull();
     expect(local.getItem(peerMainTab)).toBeNull();
     expect(session.getItem(peerDraft)).toBeNull();
+    expect(session.getItem(currentPeerKey)).toBeNull();
     expect(local.getItem(otherPeerRoom)).toBe(JSON.stringify("r2"));
     expect(local.getItem(clientLang)).toBe(JSON.stringify("en"));
+
+    // Deleting a non-active peer preserves current-peer for another active peer.
+    session.setItem(currentPeerKey, otherPeerScope.id);
+    removeDeviceCacheStorage(peerScope);
+    expect(session.getItem(currentPeerKey)).toBe(otherPeerScope.id);
   });
 });

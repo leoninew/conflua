@@ -5,6 +5,13 @@ import {
   useDesktopPeerSwitcher,
 } from "@/domains/remote/desktopPeerSwitcher";
 import { apiClient } from "@/services/api";
+import { remoteCacheKey } from "@/services/cacheKeys";
+import {
+  activePeer,
+  activePeerId,
+  resetRemoteContextForTest,
+  selectDesktopPeer,
+} from "@/services/remoteContext";
 import { desktopPeer } from "../../fixtures/desktopPeer";
 
 const noopNode = () => ({});
@@ -43,8 +50,26 @@ function flushPromises() {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function memoryStorage(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() {
+      return values.size;
+    },
+    key: (index) => [...values.keys()][index] ?? null,
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => void values.set(key, value),
+    removeItem: (key) => void values.delete(key),
+    clear: () => values.clear(),
+  };
+}
+
 describe("provideDesktopPeerSwitcher", () => {
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => {
+    resetRemoteContextForTest();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
 
   it("loads the local host label in desktop shell and clears it when local mode disables", async () => {
     const view = desktopPeer();
@@ -231,6 +256,73 @@ describe("provideDesktopPeerSwitcher", () => {
     enabled.value = false;
     await nextTick();
     expect(state.liveStatuses.value).toEqual({});
+    unmount();
+  });
+
+  it("persists the active authorized desktop peer in sessionStorage and restores it across refresh", async () => {
+    const session = memoryStorage();
+    vi.stubGlobal("window", { sessionStorage: session });
+    const peerA = desktopPeer({ targetId: "peer-a", label: "Office PC", status: "authorized" });
+
+    selectDesktopPeer(peerA);
+    expect(session.getItem(remoteCacheKey("current-peer"))).toBe("peer-a");
+
+    // Simulate a page reload: in-memory activePeer resets while sessionStorage keeps current-peer.
+    resetRemoteContextForTest();
+    session.setItem(remoteCacheKey("current-peer"), "peer-a");
+
+    let resolveList!: (value: { data: { targets: (typeof peerA)[]; localLabel: string } }) => void;
+    vi.spyOn(apiClient, "get").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+    const enabled = ref(true);
+    const desktopShell = ref(true);
+    const { state, unmount } = mountSwitcherHost(enabled, desktopShell);
+
+    expect(state.restoring.value).toBe(true);
+    expect(activePeer.value).toBeUndefined();
+
+    resolveList({ data: { targets: [peerA], localLabel: "HOST" } });
+    await flushPromises();
+
+    expect(state.restoring.value).toBe(false);
+    expect(activePeerId.value).toBe("peer-a");
+    expect(activePeer.value).toEqual(peerA);
+    expect(session.getItem(remoteCacheKey("current-peer"))).toBe("peer-a");
+
+    // Switching back to local or revoking clears sessionStorage.
+    selectDesktopPeer(undefined);
+    expect(session.getItem(remoteCacheKey("current-peer"))).toBeNull();
+    unmount();
+  });
+
+  it("clears stale or unauthorized stored desktop peer and falls back to local on refresh", async () => {
+    const session = memoryStorage();
+    vi.stubGlobal("window", { sessionStorage: session });
+    const revokedPeer = desktopPeer({
+      targetId: "peer-revoked",
+      label: "Revoked PC",
+      status: "revoked",
+      hasGrant: false,
+    });
+    session.setItem(remoteCacheKey("current-peer"), "peer-revoked");
+
+    vi.spyOn(apiClient, "get").mockResolvedValueOnce({
+      data: { targets: [revokedPeer], localLabel: "HOST" },
+    });
+    const enabled = ref(true);
+    const desktopShell = ref(true);
+    const { state, unmount } = mountSwitcherHost(enabled, desktopShell);
+
+    expect(state.restoring.value).toBe(true);
+    await flushPromises();
+
+    expect(state.restoring.value).toBe(false);
+    expect(activePeer.value).toBeUndefined();
+    expect(session.getItem(remoteCacheKey("current-peer"))).toBeNull();
     unmount();
   });
 });

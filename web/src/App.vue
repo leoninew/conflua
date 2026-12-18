@@ -121,7 +121,10 @@
       <RouterView
         v-if="
           !switching &&
-          (!peerBlocked || isSettingsRoute || isConnectionsRoute || isClientSettingsRoute)
+          ((!peerSwitcher.restoring.value && !peerBlocked) ||
+            isSettingsRoute ||
+            isConnectionsRoute ||
+            isClientSettingsRoute)
         "
         v-slot="{ Component, route }"
       >
@@ -130,7 +133,13 @@
         </KeepAlive>
       </RouterView>
       <div
-        v-else-if="peerBlocked && !isSettingsRoute && !isConnectionsRoute && !isClientSettingsRoute"
+        v-else-if="
+          !peerSwitcher.restoring.value &&
+          peerBlocked &&
+          !isSettingsRoute &&
+          !isConnectionsRoute &&
+          !isClientSettingsRoute
+        "
         class="preferences-alert"
         role="status"
       >
@@ -268,18 +277,19 @@
   const remoteReady = computed(
     () => desktopShell.value || remote.remoteMode.value || remote.gateAvailable.value !== undefined,
   );
-  const canRunWorkspaceSession = computed(
-    () =>
-      remoteReady.value &&
-      !switching.value &&
-      !peerBlocked.value &&
-      (!remote.remoteMode.value ||
-        (Boolean(remote.serverDeviceId.value) && remote.authState.value === "authorized")),
-  );
   const desktopPeersEnabled = computed(
     () => remoteReady.value && remote.accessMode.value === "local",
   );
   const peerSwitcher = provideDesktopPeerSwitcher(desktopPeersEnabled, desktopShell, switchTarget);
+  const canRunWorkspaceSession = computed(
+    () =>
+      remoteReady.value &&
+      !switching.value &&
+      !peerSwitcher.restoring.value &&
+      !peerBlocked.value &&
+      (!remote.remoteMode.value ||
+        (Boolean(remote.serverDeviceId.value) && remote.authState.value === "authorized")),
+  );
   provideProjectShuttle({ canRunWorkspaceSession, peerSwitcher });
   const desktopSidebarMounted = useDesktopSidebarMounted();
   const isRemoteRoute = computed(

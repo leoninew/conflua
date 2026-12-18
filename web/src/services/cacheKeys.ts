@@ -8,7 +8,8 @@ export type ClientResource =
   | "keyboard-shortcuts"
   | "message-alerts"
   | "ui-zoom";
-export type RemoteResource = "instances" | "current-instance" | "lan-label" | "project-index";
+export type RemoteResource =
+  "instances" | "current-instance" | "current-peer" | "lan-label" | "project-index";
 export type MobileSessionResource = "splash-shown";
 
 export type DeviceCacheScope =

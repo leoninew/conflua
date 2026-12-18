@@ -26,7 +26,7 @@ import {
   type useRoomPanel,
 } from "@/domains/room/useRoomPanel";
 import type { MessageDescriptor } from "@/i18n";
-import { describeApiError } from "@/services/api";
+import { ApiClientError, describeApiError } from "@/services/api";
 import { roomCacheKey } from "@/services/cacheKeys";
 import { fetchChannel } from "@/services/channelApi";
 import { onNetworkReconnect } from "@/services/networkStatus";
@@ -68,6 +68,26 @@ export function readRepoQuery(query: LocationQuery): string | undefined {
 
 export function stripRepoQuery(query: LocationQuery): LocationQueryRaw {
   const next: LocationQueryRaw = { ...query };
+  delete next.repo;
+  return next;
+}
+
+type MissingResourceCode = "channel_not_found" | "room_not_found";
+
+function isMissingResourceError(
+  caught: unknown,
+  codes: readonly MissingResourceCode[],
+): caught is ApiClientError & { code: MissingResourceCode } {
+  return (
+    caught instanceof ApiClientError &&
+    caught.kind === "http_error" &&
+    caught.code !== undefined &&
+    (codes as readonly string[]).includes(caught.code)
+  );
+}
+
+function stripTransientRouteQueries(query: LocationQuery): LocationQueryRaw {
+  const next = stripSeqQuery(query);
   delete next.repo;
   return next;
 }
@@ -335,6 +355,36 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     clearUnavailableFilters,
     markTasksStale: options.markTasksStale,
     selectMessage: options.selectMessage,
+    onResourceNotFound: async (code, roomId, channelId) => {
+      if (code === "room_not_found") {
+        return fallbackToEntryRoom({
+          ensureRoomsLoaded: true,
+          evictRoomId: roomId,
+          checkCurrent: () => active.value,
+        });
+      }
+      try {
+        await refreshRoomChannels(roomId);
+      } catch (caught) {
+        if (isMissingResourceError(caught, ["room_not_found", "channel_not_found"])) {
+          return fallbackToEntryRoom({
+            ensureRoomsLoaded: true,
+            evictRoomId: roomId,
+            checkCurrent: () => active.value,
+          });
+        }
+        return false;
+      }
+      if (!active.value || currentRoomId.value !== roomId) {
+        return true;
+      }
+      const nextChannelId = channelsStore.entryChannelId(roomId);
+      if (!nextChannelId || nextChannelId === channelId) {
+        return false;
+      }
+      await openRoom(roomId, nextChannelId);
+      return true;
+    },
   });
 
   const startEvents = eventStream.start;
@@ -368,24 +418,97 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     return found.roomId;
   }
 
-  async function openDirectChannel(channelId: string): Promise<void> {
+  async function fallbackToEntryRoom(fallbackOptions?: {
+    ensureRoomsLoaded?: boolean;
+    evictRoomId?: string;
+    checkCurrent?: () => boolean;
+  }): Promise<boolean> {
+    const isCurrent = fallbackOptions?.checkCurrent ?? (() => active.value);
+    if (fallbackOptions?.evictRoomId) {
+      roomsStore.evictRoom(fallbackOptions.evictRoomId);
+    }
+    if (fallbackOptions?.ensureRoomsLoaded && !roomsStore.rooms.length) {
+      try {
+        await roomsStore.load();
+      } catch {
+        return false;
+      }
+      if (!isCurrent()) {
+        return false;
+      }
+      if (fallbackOptions.evictRoomId) {
+        roomsStore.evictRoom(fallbackOptions.evictRoomId);
+      }
+    }
+    const cleanedQuery = stripTransientRouteQueries(currentRoute.query);
+    const fallbackRoomId = roomsStore.entryRoomId();
+    currentRoomId.value = undefined;
+    currentChannelId.value = undefined;
+    loadError.value = null;
+    if (fallbackRoomId) {
+      await router.replace({
+        name: "room-entry",
+        params: { roomId: fallbackRoomId },
+        query: cleanedQuery,
+      });
+      return true;
+    }
+    await router.replace({
+      name: "room",
+      query: cleanedQuery,
+    });
+    if (isCurrent()) {
+      loading.value = false;
+    }
+    return true;
+  }
+
+  async function openDirectChannel(
+    channelId: string,
+    openOptions?: { roomsLoaded?: boolean },
+  ): Promise<void> {
     const version = ++initializationVersion;
+    const isCurrent = () => active.value && version === initializationVersion;
     loading.value = true;
     loadError.value = null;
     try {
       const roomId = await resolveRoomIdForChannel(channelId);
-      if (!active.value || version !== initializationVersion) {
+      if (!isCurrent()) {
         return;
       }
       if (!roomId) {
+        if (
+          await fallbackToEntryRoom({
+            ensureRoomsLoaded: !openOptions?.roomsLoaded,
+            checkCurrent: isCurrent,
+          })
+        ) {
+          return;
+        }
+        if (!isCurrent()) {
+          return;
+        }
         loadError.value = { key: "errors.channel_not_found" };
         loading.value = false;
         return;
       }
       await openRoom(roomId, channelId);
     } catch (caught) {
-      if (!active.value || version !== initializationVersion) {
+      if (!isCurrent()) {
         return;
+      }
+      if (isMissingResourceError(caught, ["channel_not_found", "room_not_found"])) {
+        if (
+          await fallbackToEntryRoom({
+            ensureRoomsLoaded: !openOptions?.roomsLoaded,
+            checkCurrent: isCurrent,
+          })
+        ) {
+          return;
+        }
+        if (!isCurrent()) {
+          return;
+        }
       }
       loadError.value = describeApiError(caught, "errors.channelLoad");
       toasts.error(loadError.value);
@@ -437,7 +560,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
         }
         await openRoom(routeProps.roomId, routeProps.channelId);
       } else if (routeProps.channelId) {
-        await openDirectChannel(routeProps.channelId);
+        await openDirectChannel(routeProps.channelId, { roomsLoaded: true });
       } else if (roomsStore.rooms.length) {
         const targetRoomId = roomsStore.entryRoomId();
         if (targetRoomId) {
@@ -475,14 +598,27 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     });
     currentRoomId.value = roomId;
     currentChannelId.value = undefined;
-    roomsStore.rememberRoom(roomId);
     options.onBeforeOpenRoom();
     const hadCachedChannels = Boolean(channelsStore.loadedRooms[roomCacheKey(roomId, "channels")]);
     try {
       await refreshRoomChannels(roomId);
-    } catch {
+    } catch (caught) {
       if (version !== loadVersion || !active.value) {
         return;
+      }
+      if (isMissingResourceError(caught, ["room_not_found", "channel_not_found"])) {
+        if (
+          await fallbackToEntryRoom({
+            ensureRoomsLoaded: true,
+            evictRoomId: roomId,
+            checkCurrent: () => version === loadVersion && active.value,
+          })
+        ) {
+          return;
+        }
+        if (version !== loadVersion || !active.value) {
+          return;
+        }
       }
       if (!hadCachedChannels) {
         loadError.value = channelsStore.errors[roomCacheKey(roomId, "channels")] ?? {
@@ -496,6 +632,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     if (version !== loadVersion || !active.value) {
       return;
     }
+    roomsStore.rememberRoom(roomId);
     const isProjectEntryCacheMiss =
       !requestedChannelId && !channelsStore.cachedActiveChannelId(roomId);
     if (isProjectEntryCacheMiss) {
@@ -518,8 +655,11 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
           channelId = lookedUp.id;
         }
       } catch {
-        // Fall through to channel_not_found state.
+        // Fall through to room entry channel fallback / channel_not_found state.
       }
+    }
+    if (!channelId && requestedChannelId) {
+      channelId = channelsStore.entryChannelId(roomId);
     }
     if (!channelId) {
       loadError.value = { key: "errors.channel_not_found" };
@@ -527,11 +667,17 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
       return;
     }
     const route = channelRoute(roomId, channelId);
+    const currentRouteChannelId =
+      typeof currentRoute.params.channelId === "string" ? currentRoute.params.channelId : undefined;
     const requestedSeq = readSeqQuery(currentRoute.query);
     const hasRepoQuery = Boolean(readRepoQuery(currentRoute.query));
     const hasSeqParam = Object.prototype.hasOwnProperty.call(currentRoute.query, "seq");
     const shouldReplaceRoute =
-      requestedChannelId !== route.params.channelId || hasRepoQuery || hasSeqParam;
+      currentRoute.name !== route.name ||
+      currentRouteChannelId !== route.params.channelId ||
+      requestedChannelId !== route.params.channelId ||
+      hasRepoQuery ||
+      hasSeqParam;
     const cleanedQuery = shouldReplaceRoute ? stripSeqQuery(currentRoute.query) : undefined;
     if (cleanedQuery) {
       delete cleanedQuery.repo;
