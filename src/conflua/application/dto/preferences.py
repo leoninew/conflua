@@ -228,6 +228,7 @@ class StoredRemoteGateway(BaseModel):
     id: str
     label: str
     url: str
+    enabled: bool | None = None
 
 
 class StoredRemoteAccessPreferences(BaseModel):

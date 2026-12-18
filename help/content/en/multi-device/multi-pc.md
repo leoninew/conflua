@@ -7,7 +7,7 @@ If you work across an office workstation, a home desktop, a MacBook, or a remote
 On the computer you want to control remotely, open **Settings → Connection** (or click the link icon beside the local PC in the bottom-left device menu to open the **Connection addresses** dialog):
 
 - **LAN**: Toggle individual network adapters on (physical adapters appear first and disabled virtual adapters can be expanded on demand; all enabled adapters share one port defaulting to `9082`). Each actively listening row provides a hover QR code icon and a one-click copy button on the right. Turn all adapters off to stop LAN listening.
-- **GATE**: Desktop connects to the default public relay (`https://conflua.preflite.cn`) out of the box (or you can add a self-hosted Gate). Use the copy button or hover QR code icon on the active gateway row to share its pairing link, or choose **Disable** in the row’s `...` menu to disconnect.
+- **GATE**: Desktop connects to the default public relay (`https://conflua.preflite.cn`) out of the box (and lets you add self-hosted Gates). Each gateway has its own toggle so you can keep **multiple gateways enabled concurrently** with isolated status and error reporting. Every enabled row provides an inline QR code button (hover preview or click for a scannable dialog) and a one-click copy button, toggle off to disconnect, and use the `...` menu for refresh, rename, and delete. The bottom-left **Connection addresses** dialog lists all enabled gateways as well.
 
 > Desktop apps display these cards by default. In headless server mode (`make webapi` or `python -m conflua.server`), set `CONFLUA_REMOTE_ACCESS__VISIBLE=true` in `.env` and restart.
 

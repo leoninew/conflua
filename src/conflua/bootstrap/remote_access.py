@@ -19,7 +19,9 @@ from conflua.application.dto.remote_access import (
     RemoteAccessSnapshot,
     SaveLanConfigRequest,
     SaveRemoteConfigRequest,
+    TunnelStatus,
     UpdateGatewayRequest,
+    pairing_url_for,
 )
 from conflua.application.dto.remote_peers import PeerError
 from conflua.application.remote_access.peer_projects import RemotePeerProjectsService
@@ -45,6 +47,7 @@ from conflua.infrastructure.remote_access.dependencies import (
     LanPairingBroker,
     RemoteAccessDatabase,
     RemoteAccessTunnelClient,
+    RemoteAccessTunnelPool,
     SqliteRemoteAccessStore,
     active_lan_interfaces,
     create_device_identity_store,
@@ -249,6 +252,31 @@ def snapshot_to_bridge_dict(
         }
         for item in resolved_interfaces
     ]
+    gateway_status_map = snapshot.gateway_status_map()
+    gateways = []
+    for gateway in config.gateways:
+        gw_status = (
+            gateway_status_map.get(gateway.id, TunnelStatus(connection_status="disabled"))
+            if gateway.enabled
+            else TunnelStatus(connection_status="disabled")
+        )
+        gw_pairing_url = (
+            pairing_url_for(gateway.url, config.server_device_id) or None
+            if gateway.enabled and config.server_device_id
+            else None
+        )
+        gateways.append(
+            {
+                "id": gateway.id,
+                "label": gateway.label,
+                "url": gateway.url,
+                "enabled": gateway.enabled,
+                "connectionStatus": gw_status.connection_status,
+                "lastError": gw_status.last_error,
+                "connectedAt": _format_dt(gw_status.connected_at),
+                "pairingUrl": gw_pairing_url,
+            }
+        )
     return {
         "lan": {
             "enabled": config.lan_enabled,
@@ -267,12 +295,11 @@ def snapshot_to_bridge_dict(
             "gateUrl": snapshot.config.gate_url,
             "serverDeviceId": snapshot.config.server_device_id,
             "hasDeviceSecret": snapshot.config.has_device_secret,
-            "pairingUrl": snapshot.config.pairing_url or None,
+            "pairingUrl": (
+                (snapshot.config.pairing_url or None) if snapshot.config.enabled else None
+            ),
         },
-        "gateways": [
-            {"id": gateway.id, "label": gateway.label, "url": gateway.url}
-            for gateway in snapshot.config.gateways
-        ],
+        "gateways": gateways,
         "connectionStatus": snapshot.connection_status,
         "lastError": snapshot.last_error,
         "connectedAt": _format_dt(snapshot.connected_at),
@@ -459,19 +486,32 @@ class DesktopRemoteAccessBridge:
         return self._bridge_dict(snapshot)
 
     def remote_access_update_gateway(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if not isinstance(payload, dict) or payload.keys() - {"gatewayId", "label", "url"}:
+        if not isinstance(payload, dict) or payload.keys() - {
+            "gatewayId",
+            "label",
+            "url",
+            "enabled",
+        }:
             raise ValueError("Invalid gateway update payload fields")
         gateway_id = payload.get("gatewayId")
         label = payload.get("label")
         url = payload.get("url")
+        enabled = payload.get("enabled")
         if not isinstance(gateway_id, str) or not gateway_id.strip():
             raise ValueError("gatewayId must be a non-empty string")
         if label is not None and not isinstance(label, str):
             raise ValueError("label must be a string when provided")
         if url is not None and not isinstance(url, str):
             raise ValueError("url must be a string when provided")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise ValueError("enabled must be a boolean when provided")
         snapshot = self._service.update_gateway(
-            UpdateGatewayRequest(gateway_id=gateway_id, label=label, url=url)
+            UpdateGatewayRequest(
+                gateway_id=gateway_id,
+                label=label,
+                url=url,
+                enabled=enabled,
+            )
         )
         return self._bridge_dict(snapshot)
 
@@ -492,7 +532,7 @@ class DesktopRemoteAccessRuntime:
         *,
         store: SqliteRemoteAccessStore,
         service: RemoteAccessService,
-        tunnel: RemoteAccessTunnelClient | None,
+        tunnel: RemoteAccessTunnelPool | RemoteAccessTunnelClient | None,
         bridge: DesktopRemoteAccessBridge,
         lan_listener: LanAccessListener,
         lan_broker: LanPairingBroker,
@@ -599,7 +639,10 @@ def create_desktop_remote_access(
         seed_secret = seed.device_secret.get_secret_value().strip() if seed.device_secret else ""
 
         has_existing_identity = bool(
-            existing.gate_url or existing.server_device_id or existing.has_device_secret
+            existing.gate_url
+            or existing.gateways
+            or existing.server_device_id
+            or existing.has_device_secret
         )
         gate_url = existing.gate_url or ("" if existing.gateways else seed.gate_url)
         server_device_id = existing.server_device_id or seed.server_device_id

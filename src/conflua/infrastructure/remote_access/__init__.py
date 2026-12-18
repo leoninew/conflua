@@ -32,6 +32,7 @@ from conflua.infrastructure.remote_access.protocol import (
 )
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 from conflua.infrastructure.remote_access.tunnel import RemoteAccessTunnelClient
+from conflua.infrastructure.remote_access.tunnel_pool import RemoteAccessTunnelPool
 
 __all__ = [
     "ASGIApp",
@@ -47,6 +48,7 @@ __all__ = [
     "MAX_CONCURRENT_STREAMS",
     "ProtocolError",
     "RemoteAccessTunnelClient",
+    "RemoteAccessTunnelPool",
     "STREAM_WINDOW_BYTES",
     "SqliteRemoteAccessStore",
     "StreamFlowWindow",

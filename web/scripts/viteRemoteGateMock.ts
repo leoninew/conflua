@@ -63,6 +63,28 @@ type Instance = {
   sockets: Set<Duplex>;
 };
 
+type MockConnectionStatus =
+  "disabled" | "disconnected" | "connecting" | "connected" | "auth_error" | "error";
+
+type MockGateway = {
+  id: string;
+  label: string;
+  url: string;
+  enabled: boolean;
+  connectionStatus: MockConnectionStatus;
+  lastError: string | null;
+  connectedAt: string | null;
+};
+
+const MOCK_CONNECTION_STATUSES = new Set<MockConnectionStatus>([
+  "disabled",
+  "disconnected",
+  "connecting",
+  "connected",
+  "auth_error",
+  "error",
+]);
+
 function fail(code: string, headers: Record<string, string> = {}) {
   const fixture = errors.get(code);
   if (!fixture) {
@@ -197,9 +219,11 @@ async function readJson(request: IncomingMessage): Promise<Record<string, unknow
 export function createViteRemoteGateMock(
   serverDeviceIds = "",
   now = Date.now,
-  options: { autoDetect?: boolean } = {},
+  options: { autoDetect?: boolean; mockLocalRemoteAccess?: boolean } = {},
 ): Plugin {
   const autoDetect = options.autoDetect ?? false;
+  const mockLocalRemoteAccess =
+    options.mockLocalRemoteAccess ?? process.env.VITE_REMOTE_ACCESS_MOCK === "1";
   const ids = new Set([
     "pc-a",
     "pc-b",
@@ -218,6 +242,211 @@ export function createViteRemoteGateMock(
   const pairings = new Map<string, Pairing>();
   const startsByIp = new Map<string, number[]>();
   const remoteRequests = new WeakSet<IncomingMessage>();
+  const localServerDeviceId = [...ids][0] ?? "pc-a";
+  const mockGateways: MockGateway[] = [
+    {
+      id: "gw_default",
+      label: "Default Gate",
+      url: "https://conflua.preflite.cn",
+      enabled: true,
+      connectionStatus: "connected",
+      lastError: null,
+      connectedAt: new Date(now()).toISOString(),
+    },
+    {
+      id: "gw_corp",
+      label: "Corp Gate",
+      url: "https://gate.corp.example",
+      enabled: false,
+      connectionStatus: "disabled",
+      lastError: null,
+      connectedAt: null,
+    },
+  ];
+
+  function buildGatewayPairingUrl(gateway: MockGateway): string | null {
+    if (!gateway.enabled || !localServerDeviceId) {
+      return null;
+    }
+    const base = gateway.url.replace(/\/+$/, "");
+    return `${base}/remote/pair?device=${encodeURIComponent(localServerDeviceId)}`;
+  }
+
+  function summarizeGatewaysStatus(): {
+    status: MockConnectionStatus;
+    lastError: string | null;
+    connectedAt: string | null;
+  } {
+    const enabled = mockGateways.filter((gw) => gw.enabled);
+    if (enabled.length === 0) {
+      return { status: "disabled", lastError: null, connectedAt: null };
+    }
+    const connected = enabled.find((gw) => gw.connectionStatus === "connected");
+    if (connected) {
+      return { status: "connected", lastError: null, connectedAt: connected.connectedAt };
+    }
+    const priority: MockConnectionStatus[] = [
+      "connecting",
+      "auth_error",
+      "error",
+      "disconnected",
+      "disabled",
+    ];
+    for (const candidate of priority) {
+      const matched = enabled.find((gw) => gw.connectionStatus === candidate);
+      if (matched) {
+        return {
+          status: matched.connectionStatus,
+          lastError: matched.lastError,
+          connectedAt: matched.connectedAt,
+        };
+      }
+    }
+    return { status: "disconnected", lastError: null, connectedAt: null };
+  }
+
+  function localRemoteAccessSnapshot() {
+    const primary = mockGateways.find((gw) => gw.enabled) ?? null;
+    const summary = summarizeGatewaysStatus();
+    return {
+      lan: {
+        enabled: false,
+        port: 9082,
+        status: "disabled",
+        lastError: null,
+        selectedHost: null,
+        enabledInterfaces: [],
+        addresses: [],
+        pairingUrl: null,
+      },
+      config: {
+        enabled: primary !== null,
+        gateUrl: primary?.url ?? "",
+        serverDeviceId: localServerDeviceId,
+        hasDeviceSecret: true,
+        pairingUrl: primary ? buildGatewayPairingUrl(primary) : null,
+      },
+      gateways: mockGateways.map((gw) => ({
+        id: gw.id,
+        label: gw.label,
+        url: gw.url,
+        enabled: gw.enabled,
+        connectionStatus: gw.connectionStatus,
+        lastError: gw.lastError,
+        connectedAt: gw.connectedAt,
+        pairingUrl: buildGatewayPairingUrl(gw),
+      })),
+      connectionStatus: summary.status,
+      lastError: summary.lastError,
+      connectedAt: summary.connectedAt,
+      pendingPairings: [],
+      grants: [],
+    };
+  }
+
+  async function handleLocalRemoteAccess(
+    request: IncomingMessage,
+    response: ServerResponse,
+    pathname: string,
+  ) {
+    const method = request.method ?? "GET";
+    if (method === "GET" && pathname === "/local/remote-access/state") {
+      return sendJson(response, localRemoteAccessSnapshot());
+    }
+    if (method === "POST" && pathname === "/local/remote-access/enabled") {
+      const body = await readJson(request);
+      if (!body || typeof body.enabled !== "boolean") {
+        return sendJson(response, { detail: "Invalid enabled payload." }, undefined, 400);
+      }
+      if (!body.enabled) {
+        for (const gw of mockGateways) {
+          gw.enabled = false;
+          gw.connectionStatus = "disabled";
+          gw.lastError = null;
+          gw.connectedAt = null;
+        }
+      } else if (!mockGateways.some((gw) => gw.enabled) && mockGateways.length > 0) {
+        const first = mockGateways[0];
+        first.enabled = true;
+        first.connectionStatus = "connected";
+        first.lastError = null;
+        first.connectedAt = new Date(now()).toISOString();
+      }
+      return sendJson(response, localRemoteAccessSnapshot());
+    }
+    if (method === "POST" && pathname === "/local/remote-access/gateways") {
+      const body = await readJson(request);
+      const rawUrl = typeof body?.url === "string" ? body.url.trim().replace(/\/+$/, "") : "";
+      if (!rawUrl) {
+        return sendJson(response, { detail: "Gateway URL is required." }, undefined, 400);
+      }
+      const activate = body?.activate === true;
+      const rawLabel = typeof body?.label === "string" ? body.label.trim() : "";
+      const next: MockGateway = {
+        id: `gw_${randomUUID().slice(0, 8)}`,
+        label: rawLabel || rawUrl,
+        url: rawUrl,
+        enabled: activate,
+        connectionStatus: activate ? "connected" : "disabled",
+        lastError: null,
+        connectedAt: activate ? new Date(now()).toISOString() : null,
+      };
+      mockGateways.push(next);
+      return sendJson(response, localRemoteAccessSnapshot());
+    }
+    const selectMatch = /^\/local\/remote-access\/gateways\/([^/]+)\/select$/.exec(pathname);
+    if (method === "POST" && selectMatch) {
+      const gatewayId = decodeURIComponent(selectMatch[1]);
+      const gw = mockGateways.find((item) => item.id === gatewayId);
+      if (!gw) {
+        return sendJson(response, { detail: "Gateway not found." }, undefined, 404);
+      }
+      gw.enabled = true;
+      gw.connectionStatus = "connected";
+      gw.lastError = null;
+      gw.connectedAt = new Date(now()).toISOString();
+      return sendJson(response, localRemoteAccessSnapshot());
+    }
+    const itemMatch = /^\/local\/remote-access\/gateways\/([^/]+)$/.exec(pathname);
+    if (itemMatch && (method === "PATCH" || method === "DELETE")) {
+      const gatewayId = decodeURIComponent(itemMatch[1]);
+      const index = mockGateways.findIndex((item) => item.id === gatewayId);
+      if (index < 0) {
+        return sendJson(response, { detail: "Gateway not found." }, undefined, 404);
+      }
+      const gw = mockGateways[index];
+      if (method === "DELETE") {
+        if (gw.enabled) {
+          return sendJson(
+            response,
+            { detail: "Disable the gateway before deleting it." },
+            undefined,
+            409,
+          );
+        }
+        mockGateways.splice(index, 1);
+        return sendJson(response, localRemoteAccessSnapshot());
+      }
+      const body = await readJson(request);
+      if (!body) {
+        return sendJson(response, { detail: "Invalid update payload." }, undefined, 400);
+      }
+      if (typeof body.label === "string" && body.label.trim()) {
+        gw.label = body.label.trim();
+      }
+      if (typeof body.url === "string" && body.url.trim()) {
+        gw.url = body.url.trim().replace(/\/+$/, "");
+      }
+      if (typeof body.enabled === "boolean") {
+        gw.enabled = body.enabled;
+        gw.connectionStatus = body.enabled ? "connected" : "disabled";
+        gw.lastError = null;
+        gw.connectedAt = body.enabled ? new Date(now()).toISOString() : null;
+      }
+      return sendJson(response, localRemoteAccessSnapshot());
+    }
+    return sendJson(response, { detail: "Not found." }, undefined, 404);
+  }
 
   function grantState(request: IncomingMessage, serverDeviceId: string, instance: Instance) {
     const token = readCookie(request, cookiePolicy.grantPrefix + serverDeviceId);
@@ -463,6 +692,27 @@ export function createViteRemoteGateMock(
       }
       return sendJson(response, { serverDeviceId: id, state });
     }
+    const gatewayControl = /^\/gate\/__dev\/gateway\/([^/]+)\/state$/.exec(pathname);
+    if (method === "POST" && gatewayControl) {
+      const gatewayId = decodeURIComponent(gatewayControl[1]);
+      const gw = mockGateways.find((item) => item.id === gatewayId);
+      if (!gw) {
+        return sendError(response, "device_not_found");
+      }
+      const body = await readJson(request);
+      const nextStatus = body?.connectionStatus;
+      if (
+        typeof nextStatus !== "string" ||
+        !MOCK_CONNECTION_STATUSES.has(nextStatus as MockConnectionStatus)
+      ) {
+        return sendError(response, "invalid_device_routing");
+      }
+      gw.connectionStatus = nextStatus as MockConnectionStatus;
+      gw.enabled = nextStatus !== "disabled";
+      gw.lastError = typeof body?.lastError === "string" ? body.lastError : null;
+      gw.connectedAt = nextStatus === "connected" ? new Date(now()).toISOString() : null;
+      return sendJson(response, { gateway: gw });
+    }
     sendError(response, "invalid_device_routing");
   }
 
@@ -526,6 +776,10 @@ export function createViteRemoteGateMock(
         const target = parseTarget(request);
         if (request.method === "GET" && target.pathname === "/lan/access") {
           sendJson(response, { mode: "local" });
+          return;
+        }
+        if (mockLocalRemoteAccess && target.pathname.startsWith("/local/remote-access")) {
+          void handleLocalRemoteAccess(request, response, target.pathname).catch(next);
           return;
         }
         if (target.pathname.startsWith("/gate/")) {

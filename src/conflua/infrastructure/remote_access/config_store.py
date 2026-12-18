@@ -23,9 +23,21 @@ from conflua.infrastructure.preferences.store import FilePreferencesStore
 from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
 
 
+def _normalize_optional_gate_url(raw: str) -> str:
+    if not raw:
+        return ""
+    try:
+        return validate_gate_url(raw)
+    except InvalidRemoteConfigError:
+        return ""
+
+
 def _decode_gateways(
     stored: StoredRemoteAccessPreferences, *, gate_url: str
 ) -> tuple[RemoteGateway, ...]:
+    normalized_gate_url = _normalize_optional_gate_url(gate_url)
+    has_explicit_gateway_enabled = any(item.enabled is not None for item in stored.gateways)
+    legacy_enabled = bool(stored.enabled)
     gateways: list[RemoteGateway] = []
     seen_urls: set[str] = set()
     seen_ids: set[str] = set()
@@ -41,16 +53,31 @@ def _decode_gateways(
             gateway_id = stable_gateway_id(normalized_url)
         cleaned_label = sanitize_printable_label(item.label)
         label = cleaned_label or default_gateway_label(normalized_url)
+        item_enabled = (
+            bool(item.enabled)
+            if has_explicit_gateway_enabled
+            else bool(
+                legacy_enabled and normalized_gate_url and normalized_url == normalized_gate_url
+            )
+        )
         seen_urls.add(normalized_url)
         seen_ids.add(gateway_id)
-        gateways.append(RemoteGateway(id=gateway_id, label=label, url=normalized_url))
-    normalized_gate_url = ""
-    if gate_url:
-        try:
-            normalized_gate_url = validate_gate_url(gate_url)
-        except InvalidRemoteConfigError:
-            normalized_gate_url = ""
-    return ensure_gateway_for_url(tuple(gateways), normalized_gate_url)
+        gateways.append(
+            RemoteGateway(
+                id=gateway_id,
+                label=label,
+                url=normalized_url,
+                enabled=item_enabled,
+            )
+        )
+    should_enable_ensured = bool(
+        not has_explicit_gateway_enabled and legacy_enabled and normalized_gate_url
+    )
+    return ensure_gateway_for_url(
+        tuple(gateways),
+        normalized_gate_url,
+        enabled=should_enable_ensured,
+    )
 
 
 def _decode_lan_interfaces(raw: Sequence[str] | None) -> tuple[str, ...] | None:
@@ -93,9 +120,23 @@ class RemoteConfigStore:
             if stored is None and identity is None:
                 return RemoteInstanceConfig()
             gate_url = str(stored.gate_url or "") if stored is not None else ""
+            gateways = _decode_gateways(stored, gate_url=gate_url) if stored is not None else ()
+            enabled_gateways = tuple(gw for gw in gateways if gw.enabled)
+            normalized_gate_url = _normalize_optional_gate_url(gate_url)
+            if enabled_gateways:
+                effective_enabled = True
+                effective_gate_url = (
+                    gate_url
+                    if normalized_gate_url
+                    and any(gw.url == normalized_gate_url for gw in enabled_gateways)
+                    else enabled_gateways[0].url
+                )
+            else:
+                effective_enabled = False
+                effective_gate_url = gate_url
             return RemoteInstanceConfig(
-                enabled=bool(stored.enabled) if stored is not None else False,
-                gate_url=gate_url,
+                enabled=effective_enabled,
+                gate_url=effective_gate_url,
                 server_device_id=identity.device_id if identity is not None else "",
                 device_secret=identity.device_secret if identity is not None else "",
                 lan_enabled=(
@@ -108,7 +149,7 @@ class RemoteConfigStore:
                 lan_interfaces=(
                     _decode_lan_interfaces(stored.lan_interfaces) if stored is not None else None
                 ),
-                gateways=_decode_gateways(stored, gate_url=gate_url) if stored is not None else (),
+                gateways=gateways,
             )
 
     def save_config(
@@ -123,9 +164,20 @@ class RemoteConfigStore:
     ) -> RemoteInstanceConfig:
         with self._lock:
             current = self.get_config()
-            next_gateways = (
-                ensure_gateway_for_url(current.gateways, gate_url) if gateways is None else gateways
-            )
+            if gateways is None:
+                normalized_gate_url = _normalize_optional_gate_url(gate_url)
+                next_gateways = ensure_gateway_for_url(
+                    current.gateways, normalized_gate_url, enabled=enabled
+                )
+                if enabled and normalized_gate_url:
+                    next_gateways = tuple(
+                        replace(gw, enabled=True) if gw.url == normalized_gate_url else gw
+                        for gw in next_gateways
+                    )
+                elif not enabled:
+                    next_gateways = tuple(replace(gw, enabled=False) for gw in next_gateways)
+            else:
+                next_gateways = gateways
             return self._persist_config(
                 replace(
                     current,
@@ -194,8 +246,49 @@ class RemoteConfigStore:
 
     def set_enabled(self, enabled: bool, *, updated_at: datetime) -> RemoteInstanceConfig:
         with self._lock:
+            current = self.get_config()
+            if not enabled:
+                next_gateways = tuple(replace(gw, enabled=False) for gw in current.gateways)
+                return self._persist_config(
+                    replace(
+                        current,
+                        enabled=False,
+                        gateways=next_gateways,
+                        updated_at=updated_at,
+                    )
+                )
+            if current.enabled_gateways:
+                return self._persist_config(
+                    replace(current, enabled=True, updated_at=updated_at)
+                )
+            normalized_gate_url = _normalize_optional_gate_url(current.gate_url)
+            gateways_pool = ensure_gateway_for_url(
+                current.gateways, normalized_gate_url, enabled=False
+            )
+            target = next(
+                (
+                    gw
+                    for gw in gateways_pool
+                    if normalized_gate_url and gw.url == normalized_gate_url
+                ),
+                next(iter(gateways_pool), None),
+            )
+            if target is not None:
+                next_gateways = tuple(
+                    replace(gw, enabled=True) if gw.id == target.id else gw
+                    for gw in gateways_pool
+                )
+                return self._persist_config(
+                    replace(
+                        current,
+                        enabled=True,
+                        gate_url=target.url,
+                        gateways=next_gateways,
+                        updated_at=updated_at,
+                    )
+                )
             return self._persist_config(
-                replace(self.get_config(), enabled=enabled, updated_at=updated_at)
+                replace(current, enabled=False, gateways=gateways_pool, updated_at=updated_at)
             )
 
     def _persist_config(self, config: RemoteInstanceConfig) -> RemoteInstanceConfig:
@@ -208,10 +301,22 @@ class RemoteConfigStore:
             )
             resolved_server_device_id = identity.device_id
             resolved_secret = identity.device_secret
+        enabled_gateways = tuple(gw for gw in config.gateways if gw.enabled)
+        summary_enabled = bool(enabled_gateways)
+        normalized_current_url = _normalize_optional_gate_url(config.gate_url)
+        if enabled_gateways:
+            if normalized_current_url and any(
+                gw.url == normalized_current_url for gw in enabled_gateways
+            ):
+                summary_gate_url = config.gate_url
+            else:
+                summary_gate_url = enabled_gateways[0].url
+        else:
+            summary_gate_url = config.gate_url
         self._preferences_store.update_remote_access(
             StoredRemoteAccessPreferences(
-                enabled=config.enabled,
-                gateUrl=config.gate_url,
+                enabled=summary_enabled,
+                gateUrl=summary_gate_url,
                 lanEnabled=config.lan_enabled,
                 lanPort=config.lan_port,
                 lanHost=config.lan_host,
@@ -219,13 +324,20 @@ class RemoteConfigStore:
                     list(config.lan_interfaces) if config.lan_interfaces is not None else None
                 ),
                 gateways=[
-                    StoredRemoteGateway(id=gw.id, label=gw.label, url=gw.url)
+                    StoredRemoteGateway(
+                        id=gw.id,
+                        label=gw.label,
+                        url=gw.url,
+                        enabled=gw.enabled,
+                    )
                     for gw in config.gateways
                 ],
             )
         )
         return replace(
             config,
+            enabled=summary_enabled,
+            gate_url=summary_gate_url,
             server_device_id=resolved_server_device_id,
             device_secret=resolved_secret,
         )

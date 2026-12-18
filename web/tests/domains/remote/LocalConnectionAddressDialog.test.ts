@@ -232,6 +232,68 @@ describe("LocalConnectionAddressDialog compact list with hover QR tooltips", () 
     expect(html).toContain(renderQrSvg(gateUrl).pathData);
   });
 
+  it("renders a row with tag, status, hover QR, copy action, and row error for each enabled gateway", async () => {
+    const defaultUrl = "https://conflua.preflite.cn/remote/pair?device=pc-home-01";
+    const corpUrl = "https://gate.corp.example/remote/pair?device=pc-home-01";
+    bridgeSnapshot.value = makeSnapshot({
+      config: {
+        enabled: true,
+        gateUrl: "https://conflua.preflite.cn",
+        serverDeviceId: "pc-home-01",
+        pairingUrl: defaultUrl,
+      },
+      gateways: [
+        {
+          id: "gw-1",
+          label: "Default Gate",
+          url: "https://conflua.preflite.cn",
+          enabled: true,
+          connectionStatus: "connected",
+          lastError: null,
+          connectedAt: "2026-12-18T12:00:00Z",
+          pairingUrl: defaultUrl,
+        },
+        {
+          id: "gw-2",
+          label: "Corp Gate",
+          url: "https://gate.corp.example",
+          enabled: true,
+          connectionStatus: "error",
+          lastError: "Gateway timeout",
+          connectedAt: null,
+          pairingUrl: corpUrl,
+        },
+        {
+          id: "gw-3",
+          label: "Backup Gate",
+          url: "https://gate.backup.example",
+          enabled: false,
+          connectionStatus: "disabled",
+          lastError: null,
+          connectedAt: null,
+          pairingUrl: null,
+        },
+      ],
+    });
+
+    const html = await renderDialog("zh-CN");
+    expect(html).toContain(defaultUrl);
+    expect(html).toContain(corpUrl);
+    expect(html).not.toContain("https://gate.backup.example");
+    expect(html).toContain("Default Gate");
+    expect(html).toContain("Corp Gate");
+    expect(html).toContain("Gateway timeout");
+    expect(html).toContain('aria-label="网关 · Default Gate 连接二维码"');
+    expect(html).toContain('aria-label="网关 · Corp Gate 连接二维码"');
+    expect(html).toContain('aria-label="复制网关 · Default Gate连接地址"');
+    expect(html).toContain('aria-label="复制网关 · Corp Gate连接地址"');
+    // 1 LAN + 2 enabled GATE rows
+    expect((html.match(/local-address-qr-trigger/g) ?? []).length).toBe(3);
+    expect((html.match(/local-address-copy/g) ?? []).length).toBe(3);
+    expect(html).toContain(renderQrSvg(defaultUrl).pathData);
+    expect(html).toContain(renderQrSvg(corpUrl).pathData);
+  });
+
   it("falls back to single unavailable LAN row when all multi-adapter entries are disabled", async () => {
     bridgeSnapshot.value = makeSnapshot({
       lan: {

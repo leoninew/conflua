@@ -40,6 +40,7 @@ class _UpdateGatewayBody(BaseModel):
 
     label: str | None = None
     url: str | None = None
+    enabled: bool | None = None
 
 
 class _SaveRemoteConfigBody(BaseModel):
@@ -231,6 +232,8 @@ async def update_local_remote_access_gateway(
         payload["label"] = body.label
     if body.url is not None:
         payload["url"] = body.url
+    if body.enabled is not None:
+        payload["enabled"] = body.enabled
     try:
         return await run_in_threadpool(controller.remote_access_update_gateway, payload)
     except Exception as exc:

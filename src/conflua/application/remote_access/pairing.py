@@ -116,6 +116,12 @@ class PairingCoordinator:
             or config.server_device_id != pending.server_device_id
         ):
             return False
+        if (
+            pending.access_mode == "gate"
+            and pending.gateway_id is not None
+            and not config.gateway_enabled(pending.gateway_id)
+        ):
+            return False
         if not verified_proof:
             validator = validate_proof or self.validate_pairing_proof
             try:
@@ -244,4 +250,13 @@ class PairingCoordinator:
             self._pending_generation += 1
             self._pending = {
                 key: item for key, item in self._pending.items() if item.access_mode != access_mode
+            }
+
+    def clear_gateway(self, gateway_id: str) -> None:
+        with self._lock:
+            self._pending_generation += 1
+            self._pending = {
+                key: item
+                for key, item in self._pending.items()
+                if not (item.access_mode == "gate" and item.gateway_id == gateway_id)
             }

@@ -18,152 +18,128 @@
             <li
               v-for="gw in pcGateways"
               :key="gw.id"
-              class="entity-card"
-              :class="{ 'is-active': isPcGatewayActive(gw) }"
+              class="entity-card gateway-card"
+              :class="{ 'is-active': isGatewayEnabled(gw) }"
+              :data-gateway-id="gw.id"
             >
-              <button
-                type="button"
-                class="entity-card-select"
-                :class="{ 'is-static': isPcGatewayActive(gw) }"
-                :disabled="busy"
-                :title="gw.url"
-                :aria-current="isPcGatewayActive(gw) ? 'true' : undefined"
-                @click="!isPcGatewayActive(gw) && selectPcGateway(gw)"
-              >
-                <AppIcon name="globe" class="entity-card-icon" />
-                <span class="entity-card-meta">
-                  <span class="entity-card-name-row">
-                    <span class="entity-card-name" :title="gw.label">{{ gw.label }}</span>
-                    <span
-                      v-if="
-                        isPcGatewayActive(gw) &&
-                        bridge.snapshot.value.connectionStatus !== 'connected'
-                      "
-                      class="status-badge"
-                      :data-tone="accessStatusTone(bridge.snapshot.value.connectionStatus)"
-                    >
-                      {{ t(`remoteAccess.status.${bridge.snapshot.value.connectionStatus}`) }}
+              <div class="gateway-row">
+                <div class="gateway-main">
+                  <AppIcon name="globe" class="entity-card-icon" />
+                  <span class="entity-card-meta">
+                    <span class="entity-card-name-row">
+                      <span class="entity-card-name" :title="gw.label">{{ gw.label }}</span>
+                      <span
+                        v-if="isGatewayEnabled(gw) && gatewayConnectionStatus(gw) !== 'connected'"
+                        class="status-badge"
+                        :data-tone="accessStatusTone(gatewayConnectionStatus(gw))"
+                      >
+                        {{ t(`remoteAccess.status.${gatewayConnectionStatus(gw)}`) }}
+                      </span>
                     </span>
+                    <span class="entity-card-subtitle" :title="gw.url">{{ gw.url }}</span>
                   </span>
-                  <span class="entity-card-subtitle" :title="gw.url">{{ gw.url }}</span>
-                </span>
-              </button>
-              <div class="entity-card-actions">
-                <template v-if="activeGatewayAccessUrl(gw)">
-                  <QrCodeHoverTooltip
-                    :value="!busy ? activeGatewayAccessUrl(gw) : null"
-                    :label="
-                      t('remoteAccess.qrAriaLabel', {
-                        channel: gw.label || t('gateways.relayTitle'),
-                      })
-                    "
-                  >
+                </div>
+                <div class="entity-card-actions gateway-actions">
+                  <span v-if="gatewayAccessUrl(gw)" class="gateway-inline-shortcuts">
+                    <QrCodeHoverTooltip
+                      :value="!busy ? gatewayAccessUrl(gw) : null"
+                      :label="qrAriaLabel(gw)"
+                    >
+                      <button
+                        type="button"
+                        class="icon-button gateway-qr-trigger"
+                        :disabled="busy"
+                        :aria-label="qrAriaLabel(gw)"
+                        @click="openQrDialog(gw)"
+                      >
+                        <AppIcon name="qr-code" />
+                      </button>
+                    </QrCodeHoverTooltip>
                     <button
                       type="button"
-                      class="icon-button gateway-qr-trigger"
+                      class="icon-button gateway-copy"
                       :disabled="busy"
                       :aria-label="
-                        t('remoteAccess.qrAriaLabel', {
-                          channel: gw.label || t('gateways.relayTitle'),
-                        })
+                        t(
+                          copiedUrl === gatewayAccessUrl(gw)
+                            ? 'remoteAccess.copied'
+                            : 'remoteAccess.copy',
+                        )
                       "
-                      @click.stop
+                      :title="
+                        t(
+                          copiedUrl === gatewayAccessUrl(gw)
+                            ? 'remoteAccess.copied'
+                            : 'remoteAccess.copy',
+                        )
+                      "
+                      @click="copyAccessUrl(gatewayAccessUrl(gw))"
                     >
-                      <AppIcon name="qr-code" />
+                      <AppIcon :name="copiedUrl === gatewayAccessUrl(gw) ? 'check' : 'copy'" />
                     </button>
-                  </QrCodeHoverTooltip>
-                  <button
-                    type="button"
-                    class="icon-button gateway-copy"
+                  </span>
+                  <SwitchRoot
+                    :model-value="isGatewayEnabled(gw)"
+                    class="app-switch gateway-switch"
                     :disabled="busy"
-                    :aria-label="
-                      t(
-                        copiedUrl === activeGatewayAccessUrl(gw)
-                          ? 'remoteAccess.copied'
-                          : 'remoteAccess.copy',
-                      )
-                    "
-                    :title="
-                      t(
-                        copiedUrl === activeGatewayAccessUrl(gw)
-                          ? 'remoteAccess.copied'
-                          : 'remoteAccess.copy',
-                      )
-                    "
-                    @click.stop="copyAccessUrl(activeGatewayAccessUrl(gw))"
+                    :aria-label="t('gateways.toggleGateway', { name: gw.label || gw.url })"
+                    @update:model-value="(next) => togglePcGateway(gw, Boolean(next))"
                   >
-                    <AppIcon :name="copiedUrl === activeGatewayAccessUrl(gw) ? 'check' : 'copy'" />
-                  </button>
-                </template>
-                <DropdownMenuRoot :modal="false">
-                  <DropdownMenuTrigger as-child>
-                    <button
-                      type="button"
-                      class="icon-button entity-card-more"
-                      :disabled="busy"
-                      :aria-label="t('gateways.relayManage', { name: gw.label })"
-                      :title="t('gateways.relayManage', { name: gw.label })"
-                      @click.stop
-                    >
-                      <AppIcon name="more" />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuPortal>
-                    <DropdownMenuContent
-                      class="room-switcher-menu"
-                      :aria-label="t('gateways.relayManage', { name: gw.label })"
-                      side="bottom"
-                      align="end"
-                      :side-offset="4"
-                      :collision-padding="12"
-                    >
-                      <DropdownMenuItem
-                        v-if="activeGatewayAccessUrl(gw)"
-                        class="room-menu-action"
+                    <SwitchThumb class="app-switch-thumb" />
+                  </SwitchRoot>
+                  <DropdownMenuRoot :modal="false">
+                    <DropdownMenuTrigger as-child>
+                      <button
+                        type="button"
+                        class="icon-button entity-card-more gateway-more"
                         :disabled="busy"
-                        @select="copyAccessUrl(activeGatewayAccessUrl(gw))"
+                        :aria-label="t('gateways.relayManage', { name: gw.label })"
+                        :title="t('gateways.relayManage', { name: gw.label })"
                       >
-                        <AppIcon name="copy" />{{ t("remoteAccess.copy") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        v-if="isPcGatewayActive(gw)"
-                        class="room-menu-action"
-                        :disabled="busy"
-                        @select="selectPcGateway(gw)"
+                        <AppIcon name="more" />
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuPortal>
+                      <DropdownMenuContent
+                        class="room-switcher-menu"
+                        :aria-label="t('gateways.relayManage', { name: gw.label })"
+                        side="bottom"
+                        align="end"
+                        :side-offset="4"
+                        :collision-padding="12"
                       >
-                        <AppIcon name="refresh" />{{ t("gateways.refresh") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        v-if="isPcGatewayActive(gw)"
-                        class="room-menu-action"
-                        :disabled="busy"
-                        @select="disablePcGateway"
-                      >
-                        <AppIcon name="close" />{{ t("gateways.disable") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        :disabled="busy"
-                        @select="startRename({ id: gw.id, label: gw.label })"
-                      >
-                        <AppIcon name="edit" />{{ t("peers.renameShort") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action room-menu-danger"
-                        :disabled="busy || isPcGatewayActive(gw)"
-                        @select="startDelete({ id: gw.id, label: gw.label })"
-                      >
-                        <AppIcon name="trash" />{{ t("common.delete") }}
-                      </DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenuPortal>
-                </DropdownMenuRoot>
+                        <DropdownMenuItem
+                          v-if="isGatewayEnabled(gw)"
+                          class="room-menu-action"
+                          :disabled="busy"
+                          @select="refreshPcGateway(gw)"
+                        >
+                          <AppIcon name="refresh" />{{ t("gateways.refresh") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          class="room-menu-action"
+                          :disabled="busy"
+                          @select="startRename({ id: gw.id, label: gw.label })"
+                        >
+                          <AppIcon name="edit" />{{ t("peers.renameShort") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          class="room-menu-action room-menu-danger"
+                          :disabled="busy || isGatewayEnabled(gw)"
+                          @select="startDelete({ id: gw.id, label: gw.label })"
+                        >
+                          <AppIcon name="trash" />{{ t("common.delete") }}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenuPortal>
+                  </DropdownMenuRoot>
+                </div>
               </div>
+              <p v-if="gatewayLastError(gw)" class="field-error gateway-error" role="alert">
+                {{ gatewayLastError(gw) }}
+              </p>
             </li>
           </ul>
-          <p v-if="bridge.snapshot.value.lastError" class="field-error" role="alert">
-            {{ bridge.snapshot.value.lastError }}
-          </p>
         </section>
       </template>
     </div>
@@ -284,6 +260,30 @@
       </footer>
     </div>
   </AppDialog>
+
+  <AppDialog
+    :open="Boolean(qrTarget)"
+    :title="qrDialogTitle"
+    :busy="false"
+    content-class="gateway-qr-dialog"
+    @close="closeQrDialog"
+  >
+    <div v-if="qrTarget" class="gateway-qr-dialog-body">
+      <div class="gateway-qr-frame">
+        <QrCodeSvg :value="qrTarget.url" :label="qrDialogTitle" :size="200" />
+      </div>
+      <p class="gateway-qr-hint">{{ t("remoteAccess.qrHint") }}</p>
+      <code class="gateway-qr-url">{{ qrTarget.url }}</code>
+      <footer class="dialog-actions">
+        <AppButton variant="secondary" @click="closeQrDialog">
+          {{ t("common.close") }}
+        </AppButton>
+        <AppButton variant="primary" @click="copyAccessUrl(qrTarget.url)">
+          {{ t(copiedUrl === qrTarget.url ? "remoteAccess.copied" : "remoteAccess.copy") }}
+        </AppButton>
+      </footer>
+    </div>
+  </AppDialog>
 </template>
 
 <script setup lang="ts">
@@ -293,8 +293,10 @@
     DropdownMenuPortal,
     DropdownMenuRoot,
     DropdownMenuTrigger,
+    SwitchRoot,
+    SwitchThumb,
   } from "reka-ui";
-  import { computed, ref } from "vue";
+  import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
@@ -303,6 +305,7 @@
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import QrCodeHoverTooltip from "@/components/QrCodeHoverTooltip.vue";
+  import QrCodeSvg from "@/components/QrCodeSvg.vue";
   import { accessStatusTone } from "@/domains/settings/accessStatusTone";
   import {
     gatewayPreflightErrorKey,
@@ -312,7 +315,11 @@
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import { normalizeEndpointOrigin } from "@/domains/settings/unifiedDeviceTypes";
   import { useAsyncCardAction, useTimedCopy } from "@/domains/settings/useSettingsCardHelpers";
-  import { useRemoteAccessBridge, type RemoteGatewayItem } from "@/services/remoteAccessBridge";
+  import {
+    useRemoteAccessBridge,
+    type RemoteConnectionStatus,
+    type RemoteGatewayItem,
+  } from "@/services/remoteAccessBridge";
   import { useToastsStore } from "@/stores/toasts";
 
   interface RelayTargetRef {
@@ -356,29 +363,124 @@
   const deleteBusy = ref(false);
   const deleteError = ref<string | null>(null);
 
-  function isPcGatewayActive(gw: RemoteGatewayItem): boolean {
+  const qrTargetId = ref<string | null>(null);
+
+  const hasPerGatewayFields = computed(() =>
+    pcGateways.value.some(
+      (item) =>
+        typeof item.enabled === "boolean" ||
+        item.connectionStatus !== undefined ||
+        item.lastError !== undefined,
+    ),
+  );
+
+  function matchesLegacyActiveGateway(gw: RemoteGatewayItem): boolean {
     const config = bridge.snapshot.value?.config;
-    return Boolean(config?.enabled && config.gateUrl === gw.url);
+    if (!config?.enabled || !config.gateUrl) {
+      return false;
+    }
+    return (
+      config.gateUrl === gw.url ||
+      normalizeEndpointOrigin(config.gateUrl) === normalizeEndpointOrigin(gw.url)
+    );
+  }
+
+  function isGatewayEnabled(gw: RemoteGatewayItem): boolean {
+    if (typeof gw.enabled === "boolean") {
+      return gw.enabled;
+    }
+    return matchesLegacyActiveGateway(gw);
+  }
+
+  function gatewayConnectionStatus(gw: RemoteGatewayItem): RemoteConnectionStatus {
+    if (gw.connectionStatus !== undefined) {
+      return gw.connectionStatus;
+    }
+    if (!isGatewayEnabled(gw)) {
+      return "disabled";
+    }
+    return bridge.snapshot.value?.connectionStatus ?? "disconnected";
+  }
+
+  function gatewayLastError(gw: RemoteGatewayItem): string | null {
+    if (gw.lastError !== undefined) {
+      return gw.lastError?.trim() || null;
+    }
+    if (!hasPerGatewayFields.value && isGatewayEnabled(gw)) {
+      return bridge.snapshot.value?.lastError?.trim() || null;
+    }
+    return null;
   }
 
   function buildGateAccessUrl(baseUrl: string, serverDeviceId: string): string {
     return `${normalizeEndpointOrigin(baseUrl)}/remote/pair?device=${encodeURIComponent(serverDeviceId)}`;
   }
 
-  function pcGatewayAccessUrl(gw: RemoteGatewayItem): string | null {
+  function gatewayAccessUrl(gw: RemoteGatewayItem): string | null {
+    if (!isGatewayEnabled(gw)) {
+      return null;
+    }
+    const direct = gw.pairingUrl?.trim();
+    if (direct) {
+      return direct;
+    }
     const config = bridge.snapshot.value?.config;
     if (!config) {
       return null;
     }
     const base = normalizeEndpointOrigin(gw.url);
-    if (normalizeEndpointOrigin(config.gateUrl) === base && config.pairingUrl) {
-      return config.pairingUrl;
+    if (config.gateUrl && normalizeEndpointOrigin(config.gateUrl) === base && config.pairingUrl) {
+      return config.pairingUrl.trim() || null;
     }
-    return config.serverDeviceId ? buildGateAccessUrl(base, config.serverDeviceId) : null;
+    return config.serverDeviceId.trim()
+      ? buildGateAccessUrl(base, config.serverDeviceId.trim())
+      : null;
   }
 
-  function activeGatewayAccessUrl(gw: RemoteGatewayItem): string | null {
-    return isPcGatewayActive(gw) ? pcGatewayAccessUrl(gw) : null;
+  function qrAriaLabel(gw: Pick<RemoteGatewayItem, "label">): string {
+    return t("remoteAccess.qrAriaLabel", {
+      channel: gw.label || t("gateways.relayTitle"),
+    });
+  }
+
+  const qrTarget = computed<{ id: string; label: string; url: string } | null>(() => {
+    if (!qrTargetId.value) {
+      return null;
+    }
+    const gw = pcGateways.value.find((item) => item.id === qrTargetId.value);
+    if (!gw) {
+      return null;
+    }
+    const url = gatewayAccessUrl(gw);
+    if (!url) {
+      return null;
+    }
+    return {
+      id: gw.id,
+      label: gw.label,
+      url,
+    };
+  });
+
+  const qrDialogTitle = computed(() =>
+    qrTarget.value ? qrAriaLabel({ label: qrTarget.value.label }) : "",
+  );
+
+  watch(qrTarget, (next) => {
+    if (!next && qrTargetId.value !== null) {
+      qrTargetId.value = null;
+    }
+  });
+
+  function openQrDialog(gw: RemoteGatewayItem): void {
+    if (busy.value || !gatewayAccessUrl(gw)) {
+      return;
+    }
+    qrTargetId.value = gw.id;
+  }
+
+  function closeQrDialog(): void {
+    qrTargetId.value = null;
   }
 
   async function copyAccessUrl(url: string | null): Promise<void> {
@@ -393,12 +495,18 @@
     }
   }
 
-  function selectPcGateway(gw: RemoteGatewayItem): void {
-    void run(() => bridge.selectGateway(gw.id));
+  function togglePcGateway(gw: RemoteGatewayItem, enabled: boolean): void {
+    if (busy.value) {
+      return;
+    }
+    void run(() => bridge.setGatewayEnabled(gw.id, enabled));
   }
 
-  function disablePcGateway(): void {
-    void run(() => bridge.setEnabled(false));
+  function refreshPcGateway(gw: RemoteGatewayItem): void {
+    if (busy.value) {
+      return;
+    }
+    void run(() => bridge.selectGateway(gw.id));
   }
 
   function openAddDialog(): void {
@@ -519,6 +627,15 @@
       deleteBusy.value = false;
     }
   }
+
+  defineExpose({
+    qrTarget,
+    openQrDialog,
+    closeQrDialog,
+    togglePcGateway,
+    refreshPcGateway,
+    copyAccessUrl,
+  });
 </script>
 
 <style scoped>
@@ -546,6 +663,36 @@
     align-items: center;
     gap: 16px;
   }
+  .gateway-card {
+    display: grid;
+    gap: 6px;
+    padding: 8px 8px 8px 12px;
+  }
+  .gateway-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+    min-height: 40px;
+  }
+  .gateway-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .gateway-actions {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .gateway-inline-shortcuts {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
   .gateway-qr-trigger,
   .gateway-copy {
     width: 30px;
@@ -557,9 +704,62 @@
     width: 16px;
     height: 16px;
   }
+  .gateway-error {
+    margin: 0;
+    padding-left: 26px;
+  }
+  :global(.app-dialog.gateway-qr-dialog) {
+    width: min(360px, calc(100vw - 32px));
+  }
+  .gateway-qr-dialog-body {
+    display: grid;
+    gap: 12px;
+  }
+  .gateway-qr-frame {
+    justify-self: center;
+    padding: 12px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-md);
+    background: #ffffff;
+  }
+  .gateway-qr-hint {
+    margin: 0;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    text-align: center;
+  }
+  .gateway-qr-url {
+    display: block;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: hsl(var(--muted));
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    word-break: break-all;
+    user-select: all;
+  }
+  @media (max-width: 480px) {
+    .gateway-row {
+      flex-wrap: wrap;
+    }
+    .gateway-actions {
+      margin-left: auto;
+    }
+  }
   @media (hover: none), (pointer: coarse) {
+    .gateway-actions {
+      gap: 8px;
+    }
+    .gateway-switch::after {
+      content: "";
+      position: absolute;
+      inset: -8px -2px;
+    }
     .gateway-qr-trigger,
-    .gateway-copy {
+    .gateway-copy,
+    .gateway-more {
       width: 36px;
       height: 36px;
     }

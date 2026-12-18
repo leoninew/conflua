@@ -49,6 +49,7 @@ vi.mock("@/services/remoteAccessBridge", () => ({
     refresh: vi.fn(),
     saveLanConfig: vi.fn(),
     selectGateway: vi.fn(),
+    setGatewayEnabled: vi.fn(),
     setEnabled: vi.fn(),
     addGateway: vi.fn(),
     updateGateway: vi.fn(),
@@ -284,5 +285,60 @@ describe("Settings connection cards hover QR tooltips", () => {
     expect(capturedQrTooltips).toHaveLength(0);
     expect(disabledHtml.match(/gateway-qr-trigger/g) ?? []).toHaveLength(0);
     expect(disabledHtml.match(/gateway-copy/g) ?? []).toHaveLength(0);
+
+    // Multi-gateway concurrent state: 2 enabled gateways + 1 disabled gateway
+    capturedQrTooltips.length = 0;
+    bridgeState.snapshot = makeSnapshot({
+      gateways: [
+        {
+          id: "gw-1",
+          label: "Primary Gate",
+          url: "https://conflua.preflite.cn",
+          enabled: true,
+          connectionStatus: "connected",
+          lastError: null,
+          connectedAt: "2026-12-18T12:00:00Z",
+          pairingUrl: "https://conflua.preflite.cn/remote/pair?device=dev-box-01",
+        },
+        {
+          id: "gw-2",
+          label: "Corp Gate",
+          url: "https://corp.example.com",
+          enabled: true,
+          connectionStatus: "connecting",
+          lastError: null,
+          connectedAt: null,
+          pairingUrl: "https://corp.example.com/remote/pair?device=dev-box-01",
+        },
+        {
+          id: "gw-3",
+          label: "Backup Gate",
+          url: "https://backup.example.com",
+          enabled: false,
+          connectionStatus: "disabled",
+          lastError: null,
+          connectedAt: null,
+          pairingUrl: null,
+        },
+      ],
+    });
+    const multiApp = createSSRApp({ render: () => h(RemoteGatewaysCard) });
+    multiApp.use(createPinia());
+    multiApp.use(createAppI18n("zh-CN"));
+    const multiHtml = await renderToString(multiApp);
+
+    expect(multiHtml.match(/gateway-qr-trigger/g)).toHaveLength(2);
+    expect(multiHtml.match(/gateway-copy/g)).toHaveLength(2);
+    expect(multiHtml).toContain("连接中");
+    expect(capturedQrTooltips).toEqual([
+      {
+        value: "https://conflua.preflite.cn/remote/pair?device=dev-box-01",
+        label: "Primary Gate 连接二维码",
+      },
+      {
+        value: "https://corp.example.com/remote/pair?device=dev-box-01",
+        label: "Corp Gate 连接二维码",
+      },
+    ]);
   });
 });

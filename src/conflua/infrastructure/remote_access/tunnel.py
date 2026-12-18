@@ -98,7 +98,10 @@ def _opt_str(payload: dict[str, Any], key: str) -> str | None:
 
 
 def _build_pending_pairing(
-    payload: dict[str, Any], default_server_device_id: str
+    payload: dict[str, Any],
+    default_server_device_id: str,
+    *,
+    gateway_id: str | None = None,
 ) -> PendingPairing:
     return PendingPairing(
         request_id=str(payload.get("requestId") or ""),
@@ -113,6 +116,7 @@ def _build_pending_pairing(
         client_public_key=_opt_str(payload, "clientPublicKey"),
         client_proof=_opt_str(payload, "clientProof"),
         client_proof_issued_at=_opt_str(payload, "clientProofIssuedAt"),
+        gateway_id=gateway_id,
     )
 
 
@@ -122,6 +126,7 @@ class RemoteAccessTunnelClient:
         app: ASGIApp,
         service: RemoteAccessService,
         *,
+        gateway_id: str | None = None,
         loop: asyncio.AbstractEventLoop | None = None,
         connect_fn: ConnectFn = _default_connect,
         heartbeat_interval_seconds: float = HEARTBEAT_INTERVAL_SECONDS,
@@ -134,6 +139,7 @@ class RemoteAccessTunnelClient:
     ) -> None:
         self._app = app
         self._service = service
+        self._gateway_id = gateway_id
         self._loop = loop
         self._connect_fn = connect_fn
         self._heartbeat_interval_seconds = heartbeat_interval_seconds
@@ -171,6 +177,10 @@ class RemoteAccessTunnelClient:
         )
 
     @property
+    def gateway_id(self) -> str | None:
+        return self._gateway_id
+
+    @property
     def _streams(self) -> dict[int, _ActiveStream]:
         return self._stream_mux.streams
 
@@ -201,6 +211,29 @@ class RemoteAccessTunnelClient:
     def status(self) -> TunnelStatus:
         with self._state_lock:
             return self._status
+
+    def status_by_gateway(self) -> dict[str, TunnelStatus]:
+        if self._gateway_id is None:
+            return {}
+        return {self._gateway_id: self.status()}
+
+    def reconnect(self) -> None:
+        with self._state_lock:
+            if self._closed or not self._desired_config.enabled:
+                return
+            self._desired_generation += 1
+            loop = self._loop
+        if loop is not None and not loop.is_closed():
+            self._schedule(self._reconcile_config_async())
+
+    def reconnect_gateway(self, gateway_id: str) -> None:
+        if self._gateway_id is None or self._gateway_id == gateway_id:
+            self.reconnect()
+
+    def mark_closing(self) -> None:
+        with self._state_lock:
+            self._closed = True
+            self._desired_generation += 1
 
     def _set_status(
         self,
@@ -259,7 +292,19 @@ class RemoteAccessTunnelClient:
         if loop is not None and not closed and not loop.is_closed():
             self._schedule(coro_factory())
 
-    def send_pair_decision(self, result: PairingApprovalResult) -> None:
+    def send_pair_decision(
+        self,
+        result: PairingApprovalResult,
+        /,
+        *,
+        gateway_id: str | None = None,
+    ) -> None:
+        if (
+            gateway_id is not None
+            and self._gateway_id is not None
+            and gateway_id != self._gateway_id
+        ):
+            return
         payload = build_pair_decision(
             request_id=result.request_id,
             approved=result.approved,
@@ -717,7 +762,11 @@ class RemoteAccessTunnelClient:
             return
         if frame.frame_type == FrameType.PAIR_REQUEST:
             payload = decode_json_payload(frame)
-            pending = _build_pending_pairing(payload, config.server_device_id)
+            pending = _build_pending_pairing(
+                payload,
+                config.server_device_id,
+                gateway_id=self._gateway_id,
+            )
             if pending.request_id:
                 self._service.register_pair_request(pending)
             return

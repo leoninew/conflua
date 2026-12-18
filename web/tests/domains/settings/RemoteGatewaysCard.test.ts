@@ -1,6 +1,14 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, ref, type SetupContext } from "vue";
+import {
+  createRenderer,
+  createSSRApp,
+  h,
+  nextTick,
+  ref,
+  ssrContextKey,
+  type SetupContext,
+} from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
@@ -11,24 +19,34 @@ const clipboard = vi.hoisted(() => ({ copyText: vi.fn<(text: string) => Promise<
 
 vi.mock("@/utils/clipboard", () => clipboard);
 
-const bridgeState = vi.hoisted(() => ({
-  available: true,
-  snapshot: null as RemoteAccessStateSnapshot | null,
-  error: null as string | null,
+const bridgeMocks = vi.hoisted(() => ({
+  refresh: vi.fn(),
+  saveLanConfig: vi.fn(),
+  selectGateway: vi.fn<(id: string) => Promise<void>>(),
+  setGatewayEnabled: vi.fn<(id: string, enabled: boolean) => Promise<void>>(),
+  setEnabled: vi.fn(),
+  addGateway: vi.fn(),
+  updateGateway: vi.fn(),
+  deleteGateway: vi.fn(),
 }));
+
+const bridgeAvailableRef = ref(true);
+const bridgeSnapshotRef = ref<RemoteAccessStateSnapshot | null>(null);
+const bridgeErrorRef = ref<string | null>(null);
 
 vi.mock("@/services/remoteAccessBridge", () => ({
   useRemoteAccessBridge: () => ({
-    available: ref(bridgeState.available),
-    snapshot: ref(bridgeState.snapshot),
-    error: ref(bridgeState.error),
-    refresh: vi.fn(),
-    saveLanConfig: vi.fn(),
-    selectGateway: vi.fn(),
-    setEnabled: vi.fn(),
-    addGateway: vi.fn(),
-    updateGateway: vi.fn(),
-    deleteGateway: vi.fn(),
+    available: bridgeAvailableRef,
+    snapshot: bridgeSnapshotRef,
+    error: bridgeErrorRef,
+    refresh: bridgeMocks.refresh,
+    saveLanConfig: bridgeMocks.saveLanConfig,
+    selectGateway: (id: string) => bridgeMocks.selectGateway(id),
+    setGatewayEnabled: (id: string, enabled: boolean) => bridgeMocks.setGatewayEnabled(id, enabled),
+    setEnabled: bridgeMocks.setEnabled,
+    addGateway: bridgeMocks.addGateway,
+    updateGateway: bridgeMocks.updateGateway,
+    deleteGateway: bridgeMocks.deleteGateway,
   }),
 }));
 
@@ -45,8 +63,45 @@ vi.mock("@/components/QrCodeHoverTooltip.vue", () => ({
   },
 }));
 
-type CapturedMenuItem = { menu: string; text: string; onSelect?: () => void };
+vi.mock("@/components/AppDialog.vue", () => ({
+  default: {
+    name: "AppDialog",
+    props: {
+      open: { type: Boolean, default: false },
+      title: { type: String, default: "" },
+      busy: { type: Boolean, default: false },
+      contentClass: { type: String, default: "" },
+    },
+    emits: ["close"],
+    setup(props: { open: boolean; title: string; contentClass?: string }, { slots }: SetupContext) {
+      return () =>
+        props.open
+          ? h(
+              "div",
+              {
+                role: "dialog",
+                "data-dialog-title": props.title,
+                class: props.contentClass,
+              },
+              slots.default?.(),
+            )
+          : null;
+    },
+  },
+}));
+
+type CapturedMenuItem = {
+  menu: string;
+  text: string;
+  disabled: boolean;
+  onSelect?: () => void;
+};
 const capturedMenus: Array<{ label: string; items: CapturedMenuItem[] }> = [];
+const capturedSwitches: Array<{
+  ariaLabel: string;
+  modelValue: boolean;
+  onUpdateModelValue?: (next: boolean) => void;
+}> = [];
 let currentMenuLabel = "";
 
 vi.mock("reka-ui", async (importOriginal) => {
@@ -56,13 +111,6 @@ vi.mock("reka-ui", async (importOriginal) => {
 
   return {
     ...actual,
-    DialogRoot: () => null,
-    DialogPortal: passthrough,
-    DialogOverlay: () => null,
-    DialogContent: passthrough,
-    DialogTitle: passthrough,
-    DialogClose: passthrough,
-    DialogTrigger: passthrough,
     DropdownMenuRoot: passthrough,
     DropdownMenuTrigger: passthrough,
     DropdownMenuPortal: passthrough,
@@ -83,14 +131,104 @@ vi.mock("reka-ui", async (importOriginal) => {
       capturedMenus.at(-1)?.items.push({
         menu: currentMenuLabel,
         text,
+        disabled: Boolean(props.disabled),
         onSelect: props.onSelect as (() => void) | undefined,
       });
-      return h("div", { role: "menuitem" }, children);
+      return h(
+        "div",
+        { role: "menuitem", "aria-disabled": props.disabled ? "true" : undefined },
+        children,
+      );
     },
+    SwitchRoot: {
+      name: "SwitchRoot",
+      props: {
+        modelValue: { type: Boolean, default: false },
+        disabled: { type: Boolean, default: false },
+        "onUpdate:modelValue": { type: Function, default: undefined },
+      },
+      setup(
+        props: {
+          modelValue: boolean;
+          disabled: boolean;
+          "onUpdate:modelValue"?: (v: boolean) => void;
+        },
+        { attrs, slots }: SetupContext,
+      ) {
+        return () => {
+          const ariaLabel = typeof attrs["aria-label"] === "string" ? attrs["aria-label"] : "";
+          capturedSwitches.push({
+            ariaLabel,
+            modelValue: props.modelValue,
+            onUpdateModelValue: props["onUpdate:modelValue"],
+          });
+          return h(
+            "button",
+            {
+              type: "button",
+              role: "switch",
+              "aria-checked": String(props.modelValue),
+              disabled: props.disabled || undefined,
+              ...attrs,
+            },
+            slots.default?.(),
+          );
+        };
+      },
+    },
+    SwitchThumb: () => h("span"),
   };
 });
 
 import RemoteGatewaysCard from "@/domains/settings/RemoteGatewaysCard.vue";
+
+interface MockNode {
+  tag: string;
+  props: Record<string, unknown>;
+  parent: MockNode | null;
+  children: MockNode[];
+}
+
+function createMockRenderer() {
+  return createRenderer<MockNode, MockNode>({
+    patchProp: (el, key, _prev, next) => {
+      el.props[key] = next;
+    },
+    insert(child, parent, anchor) {
+      child.parent = parent;
+      if (anchor) {
+        const index = parent.children.indexOf(anchor);
+        if (index >= 0) {
+          parent.children.splice(index, 0, child);
+          return;
+        }
+      }
+      parent.children.push(child);
+    },
+    remove(child) {
+      if (!child.parent) {
+        return;
+      }
+      const index = child.parent.children.indexOf(child);
+      if (index >= 0) {
+        child.parent.children.splice(index, 1);
+      }
+    },
+    createElement: (tag) => ({ tag, props: {}, parent: null, children: [] }),
+    createText: (text) => ({ tag: "#text", props: { text }, parent: null, children: [] }),
+    createComment: (text) => ({ tag: "#comment", props: { text }, parent: null, children: [] }),
+    setText: () => {},
+    setElementText: () => {},
+    parentNode: (node) => node.parent,
+    nextSibling: (node) => {
+      if (!node.parent) {
+        return null;
+      }
+      const index = node.parent.children.indexOf(node);
+      return index >= 0 ? (node.parent.children[index + 1] ?? null) : null;
+    },
+  });
+}
 
 function makeSnapshot(
   overrides: Partial<RemoteAccessStateSnapshot> = {},
@@ -108,11 +246,31 @@ function makeSnapshot(
         id: "gw-1",
         label: "Primary Gate",
         url: "https://conflua.preflite.cn",
+        enabled: true,
+        connectionStatus: "connected",
+        lastError: null,
+        connectedAt: "2026-12-18T12:00:00Z",
+        pairingUrl: "https://conflua.preflite.cn/remote/pair?device=dev-box-01",
       },
       {
         id: "gw-2",
+        label: "Corp Gate",
+        url: "https://corp.example.com",
+        enabled: true,
+        connectionStatus: "error",
+        lastError: "TLS handshake failed",
+        connectedAt: null,
+        pairingUrl: "https://corp.example.com/remote/pair?device=dev-box-01",
+      },
+      {
+        id: "gw-3",
         label: "Backup Gate",
         url: "https://backup.example.com",
+        enabled: false,
+        connectionStatus: "disabled",
+        lastError: null,
+        connectedAt: null,
+        pairingUrl: null,
       },
     ],
     lan: {
@@ -126,8 +284,8 @@ function makeSnapshot(
       lastError: null,
     },
     connectionStatus: "connected",
-    lastError: null,
-    connectedAt: "2026-12-17T12:00:00Z",
+    lastError: "Global legacy error should not duplicate",
+    connectedAt: "2026-12-18T12:00:00Z",
     pendingPairings: [],
     grants: [],
     ...overrides,
@@ -135,21 +293,28 @@ function makeSnapshot(
 }
 
 async function renderCard(): Promise<string> {
+  capturedMenus.length = 0;
+  capturedSwitches.length = 0;
   const app = createSSRApp({ render: () => h(RemoteGatewaysCard) });
   app.use(createAppI18n("zh-CN"));
   return renderToString(app);
 }
 
-describe("RemoteGatewaysCard copy address menu item", () => {
+describe("RemoteGatewaysCard multi-gateway switches, menu, errors, and QR dialog", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     setActivePinia(createPinia());
     capturedMenus.length = 0;
-    bridgeState.available = true;
-    bridgeState.snapshot = makeSnapshot();
-    bridgeState.error = null;
+    capturedSwitches.length = 0;
+    bridgeAvailableRef.value = true;
+    bridgeSnapshotRef.value = makeSnapshot();
+    bridgeErrorRef.value = null;
     clipboard.copyText.mockReset();
     clipboard.copyText.mockResolvedValue(undefined);
+    bridgeMocks.setGatewayEnabled.mockReset();
+    bridgeMocks.setGatewayEnabled.mockResolvedValue(undefined);
+    bridgeMocks.selectGateway.mockReset();
+    bridgeMocks.selectGateway.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -157,61 +322,214 @@ describe("RemoteGatewaysCard copy address menu item", () => {
     vi.useRealTimers();
   });
 
-  it("shows copy address only in the active gateway more menu and copies its pairing URL", async () => {
-    await renderCard();
+  it("renders static rows with per-gateway switches, inline shortcuts only on enabled rows, status badge only when non-connected, and per-row errors", async () => {
+    const html = await renderCard();
 
-    expect(capturedMenus).toHaveLength(2);
-    expect(capturedMenus[0].items.map((item) => item.text)).toEqual([
-      "复制地址",
-      "刷新",
-      "停用",
-      "重命名",
-      "删除",
+    // Card body is static (no full-row click switch button)
+    expect(html).not.toContain("entity-card-select");
+    expect(html.match(/class="gateway-main"/g)).toHaveLength(3);
+
+    // Inline shortcuts (QR + copy) appear only on the 2 enabled gateways
+    expect(html.match(/gateway-inline-shortcuts/g)).toHaveLength(2);
+    expect(html.match(/gateway-qr-trigger/g)).toHaveLength(2);
+    expect(html.match(/gateway-copy/g)).toHaveLength(2);
+
+    // 3 switches reflect independent enabled states
+    expect(capturedSwitches.map((sw) => [sw.ariaLabel, sw.modelValue])).toEqual([
+      ["切换 Primary Gate 网关状态", true],
+      ["切换 Corp Gate 网关状态", true],
+      ["切换 Backup Gate 网关状态", false],
     ]);
-    expect(capturedMenus[1].items.map((item) => item.text)).toEqual(["重命名", "删除"]);
 
-    capturedMenus[0].items[0].onSelect?.();
-    await Promise.resolve();
-    await Promise.resolve();
+    // Status badge shown only for enabled non-connected gateway (Corp Gate: error)
+    expect(html.match(/status-badge/g)).toHaveLength(1);
+    expect(html).toContain("连接错误");
 
-    expect(clipboard.copyText).toHaveBeenCalledWith(
-      "https://conflua.preflite.cn/remote/pair?device=dev-box-01",
+    // Per-gateway error renders inside failing row only; global snapshot.lastError is not rendered
+    expect(html.match(/gateway-error/g)).toHaveLength(1);
+    expect(html).toContain("TLS handshake failed");
+    expect(html).not.toContain("Global legacy error should not duplicate");
+
+    // Right-edge anchor order inside actions: [shortcuts] -> [switch] -> [more]
+    const firstRowActions = html.slice(
+      html.indexOf('data-gateway-id="gw-1"'),
+      html.indexOf('data-gateway-id="gw-2"'),
     );
-    expect(useToastsStore().items.at(-1)).toMatchObject({
-      tone: "success",
-      message: { key: "remoteAccess.copied" },
-    });
+    expect(firstRowActions.indexOf("gateway-inline-shortcuts")).toBeLessThan(
+      firstRowActions.indexOf("gateway-switch"),
+    );
+    expect(firstRowActions.indexOf("gateway-switch")).toBeLessThan(
+      firstRowActions.indexOf("gateway-more"),
+    );
   });
 
-  it("omits copy address from all gateway menus when gateway access is disabled", async () => {
-    bridgeState.snapshot = makeSnapshot({
-      config: {
-        enabled: false,
-        gateUrl: "",
-        serverDeviceId: "dev-box-01",
-        pairingUrl: null,
-        hasDeviceSecret: false,
-      },
-    });
-
+  it("builds menus by enabled state, disables delete for enabled gateways, and triggers refresh and independent switch toggles", async () => {
     await renderCard();
 
-    expect(capturedMenus).toHaveLength(2);
-    expect(capturedMenus[0].items.map((item) => item.text)).toEqual(["重命名", "删除"]);
-    expect(capturedMenus[1].items.map((item) => item.text)).toEqual(["重命名", "删除"]);
-  });
+    expect(capturedMenus).toHaveLength(3);
+    expect(capturedMenus[0].items.map((item) => [item.text, item.disabled])).toEqual([
+      ["刷新", false],
+      ["重命名", false],
+      ["删除", true],
+    ]);
+    expect(capturedMenus[1].items.map((item) => [item.text, item.disabled])).toEqual([
+      ["刷新", false],
+      ["重命名", false],
+      ["删除", true],
+    ]);
+    expect(capturedMenus[2].items.map((item) => [item.text, item.disabled])).toEqual([
+      ["重命名", false],
+      ["删除", false],
+    ]);
 
-  it("shows a copy failure toast when copying from the gateway menu fails", async () => {
-    clipboard.copyText.mockRejectedValue(new Error("denied"));
-
-    await renderCard();
+    // Refresh calls selectGateway(id)
     capturedMenus[0].items[0].onSelect?.();
     await Promise.resolve();
-    await Promise.resolve();
+    expect(bridgeMocks.selectGateway).toHaveBeenCalledWith("gw-1");
 
-    expect(useToastsStore().items.at(-1)).toMatchObject({
+    // Independent Switch toggles call setGatewayEnabled(id, next)
+    capturedSwitches[2].onUpdateModelValue?.(true);
+    await Promise.resolve();
+    expect(bridgeMocks.setGatewayEnabled).toHaveBeenCalledWith("gw-3", true);
+
+    capturedSwitches[0].onUpdateModelValue?.(false);
+    await Promise.resolve();
+    expect(bridgeMocks.setGatewayEnabled).toHaveBeenCalledWith("gw-1", false);
+  });
+
+  it("opens the QR dialog for enabled gateways, copies its pairing URL, and closes automatically when disabled", async () => {
+    const renderer = createMockRenderer();
+    const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
+    let exposed: InstanceType<typeof RemoteGatewaysCard> | null = null;
+
+    const CardMount = {
+      ...RemoteGatewaysCard,
+      ssrRender: undefined,
+      render: () => h("div"),
+    } as unknown as typeof RemoteGatewaysCard;
+
+    const app = renderer.createApp({
+      render: () =>
+        h(CardMount, {
+          ref: (instance: unknown) => {
+            exposed = instance as InstanceType<typeof RemoteGatewaysCard> | null;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    app.mount(container);
+    await nextTick();
+
+    const corpGateway = bridgeSnapshotRef.value!.gateways![1];
+    const disabledGateway = bridgeSnapshotRef.value!.gateways![2];
+
+    expect(exposed!.qrTarget).toBeNull();
+
+    // Disabled gateway cannot open QR dialog
+    exposed!.openQrDialog(disabledGateway);
+    await nextTick();
+    expect(exposed!.qrTarget).toBeNull();
+
+    // Enabled gateway opens QR dialog with exact pairing URL
+    exposed!.openQrDialog(corpGateway);
+    await nextTick();
+    expect(exposed!.qrTarget).toEqual({
+      id: "gw-2",
+      label: "Corp Gate",
+      url: "https://corp.example.com/remote/pair?device=dev-box-01",
+    });
+
+    // Copying from QR dialog copies the pairing URL
+    await exposed!.copyAccessUrl(exposed!.qrTarget!.url);
+    expect(clipboard.copyText).toHaveBeenCalledWith(
+      "https://corp.example.com/remote/pair?device=dev-box-01",
+    );
+
+    // Disabling the gateway automatically closes the QR dialog and clears target state
+    bridgeSnapshotRef.value = makeSnapshot({
+      gateways: bridgeSnapshotRef.value!.gateways!.map((item) =>
+        item.id === "gw-2" ? { ...item, enabled: false, pairingUrl: null } : item,
+      ),
+    });
+    await nextTick();
+    expect(exposed!.qrTarget).toBeNull();
+
+    // Re-enabling the gateway does not spontaneously reopen the closed QR dialog
+    bridgeSnapshotRef.value = makeSnapshot();
+    await nextTick();
+    expect(exposed!.qrTarget).toBeNull();
+
+    app.unmount();
+  });
+
+  it("falls back smoothly to legacy config.enabled + config.gateUrl snapshots when gateways omit per-item fields", async () => {
+    bridgeSnapshotRef.value = makeSnapshot({
+      config: {
+        enabled: true,
+        gateUrl: "https://conflua.preflite.cn",
+        serverDeviceId: "dev-box-01",
+        pairingUrl: "https://conflua.preflite.cn/remote/pair?device=dev-box-01",
+        hasDeviceSecret: true,
+      },
+      gateways: [
+        {
+          id: "gw-1",
+          label: "Primary Gate",
+          url: "https://conflua.preflite.cn",
+        },
+        {
+          id: "gw-2",
+          label: "Backup Gate",
+          url: "https://backup.example.com",
+        },
+      ],
+      connectionStatus: "connecting",
+      lastError: "Legacy gateway retrying",
+    });
+
+    const html = await renderCard();
+    expect(capturedSwitches.map((sw) => sw.modelValue)).toEqual([true, false]);
+    expect(html.match(/gateway-inline-shortcuts/g)).toHaveLength(1);
+    expect(html).toContain("连接中");
+    expect(html.match(/gateway-error/g)).toHaveLength(1);
+    expect(html).toContain("Legacy gateway retrying");
+  });
+
+  it("shows a copy failure toast when copying a gateway pairing URL fails", async () => {
+    clipboard.copyText.mockRejectedValue(new Error("denied"));
+    const renderer = createMockRenderer();
+    const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
+    let exposed: InstanceType<typeof RemoteGatewaysCard> | null = null;
+
+    const CardMount = {
+      ...RemoteGatewaysCard,
+      ssrRender: undefined,
+      render: () => h("div"),
+    } as unknown as typeof RemoteGatewaysCard;
+
+    const pinia = createPinia();
+    const app = renderer.createApp({
+      render: () =>
+        h(CardMount, {
+          ref: (instance: unknown) => {
+            exposed = instance as InstanceType<typeof RemoteGatewaysCard> | null;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(createAppI18n("zh-CN"));
+    app.mount(container);
+    await nextTick();
+
+    await exposed!.copyAccessUrl("https://conflua.preflite.cn/remote/pair?device=dev-box-01");
+
+    expect(useToastsStore(pinia).items.at(-1)).toMatchObject({
       tone: "error",
       message: { key: "remoteAccess.copyFailed" },
     });
+    app.unmount();
   });
 });

@@ -110,21 +110,85 @@
           </p>
         </li>
 
-        <li class="local-address-endpoint">
+        <template v-if="resolved.gateItems.length > 0">
+          <li
+            v-for="item in resolved.gateItems"
+            :key="item.id || item.url"
+            class="local-address-endpoint"
+          >
+            <div class="local-address-endpoint-row">
+              <AppIcon
+                name="globe"
+                class="local-address-endpoint-icon"
+                :title="gateItemChannelLabel(item)"
+              />
+              <span class="local-address-endpoint-url" :title="item.url">
+                {{ item.url }}
+              </span>
+              <span v-if="item.label" class="local-address-adapter-tag" :title="item.label">
+                {{ item.label }}
+              </span>
+              <span
+                v-if="item.liveState !== 'online'"
+                class="device-live-status local-address-live-status"
+                :data-status="item.liveState"
+                :title="gateItemStatusTooltip(item)"
+                :aria-busy="item.liveState === 'connecting' || undefined"
+              >
+                <AppSpinner v-if="item.liveState === 'connecting'" class="device-status-spinner" />
+                <span class="local-address-status-label">{{ gateItemStatusLabel(item) }}</span>
+              </span>
+              <div class="local-address-actions">
+                <QrCodeHoverTooltip
+                  :value="item.url"
+                  :label="
+                    t('remoteAccess.qrAriaLabel', {
+                      channel: gateItemChannelLabel(item),
+                    })
+                  "
+                >
+                  <button
+                    type="button"
+                    class="icon-button local-address-qr-trigger"
+                    :aria-label="
+                      t('remoteAccess.qrAriaLabel', {
+                        channel: gateItemChannelLabel(item),
+                      })
+                    "
+                  >
+                    <AppIcon name="qr-code" />
+                  </button>
+                </QrCodeHoverTooltip>
+                <button
+                  type="button"
+                  class="icon-button local-address-copy"
+                  :class="{ 'is-copied': copiedUrl === item.url }"
+                  :title="t(copiedUrl === item.url ? 'remoteAccess.copied' : 'remoteAccess.copy')"
+                  :aria-label="
+                    t('remoteAccess.localAddressesCopyChannel', {
+                      channel: gateItemChannelLabel(item),
+                    })
+                  "
+                  @click="copyAddress(item.url)"
+                >
+                  <AppIcon :name="copiedUrl === item.url ? 'check' : 'copy'" />
+                </button>
+              </div>
+            </div>
+            <p v-if="item.error" class="field-error local-address-error" role="alert">
+              {{ item.error }}
+            </p>
+          </li>
+        </template>
+
+        <li v-else class="local-address-endpoint">
           <div class="local-address-endpoint-row">
             <AppIcon
               name="globe"
               class="local-address-endpoint-icon"
               :title="t('gateways.relayTitle')"
             />
-            <span
-              v-if="resolved.gate.url"
-              class="local-address-endpoint-url"
-              :title="resolved.gate.url"
-            >
-              {{ resolved.gate.url }}
-            </span>
-            <span v-else class="local-address-endpoint-empty" :title="gateUnavailableMessage">
+            <span class="local-address-endpoint-empty" :title="gateUnavailableMessage">
               {{ gateUnavailableMessage }}
             </span>
             <span
@@ -140,46 +204,7 @@
               />
               <span class="local-address-status-label">{{ gateStatusLabel }}</span>
             </span>
-            <div class="local-address-actions">
-              <QrCodeHoverTooltip
-                v-if="resolved.gate.url"
-                :value="resolved.gate.url"
-                :label="
-                  t('remoteAccess.qrAriaLabel', {
-                    channel: t('gateways.relayTitle'),
-                  })
-                "
-              >
-                <button
-                  type="button"
-                  class="icon-button local-address-qr-trigger"
-                  :aria-label="
-                    t('remoteAccess.qrAriaLabel', {
-                      channel: t('gateways.relayTitle'),
-                    })
-                  "
-                >
-                  <AppIcon name="qr-code" />
-                </button>
-              </QrCodeHoverTooltip>
-              <button
-                v-if="resolved.gate.url"
-                type="button"
-                class="icon-button local-address-copy"
-                :class="{ 'is-copied': copiedUrl === resolved.gate.url }"
-                :title="
-                  t(copiedUrl === resolved.gate.url ? 'remoteAccess.copied' : 'remoteAccess.copy')
-                "
-                :aria-label="
-                  t('remoteAccess.localAddressesCopyChannel', {
-                    channel: t('gateways.relayTitle'),
-                  })
-                "
-                @click="copyAddress(resolved.gate.url)"
-              >
-                <AppIcon :name="copiedUrl === resolved.gate.url ? 'check' : 'copy'" />
-              </button>
-            </div>
+            <div class="local-address-actions" />
           </div>
           <p v-if="resolved.gate.error" class="field-error local-address-error" role="alert">
             {{ resolved.gate.error }}
@@ -212,6 +237,7 @@
   import QrCodeHoverTooltip from "@/components/QrCodeHoverTooltip.vue";
   import {
     resolveLocalConnectionAddresses,
+    type LocalGateEndpointView,
     type LocalLanEndpointView,
   } from "@/domains/remote/localConnectionAddresses";
   import { useTimedCopy } from "@/domains/settings/useSettingsCardHelpers";
@@ -283,6 +309,25 @@
   }
 
   function lanItemStatusTooltip(item: LocalLanEndpointView): string {
+    return t(`remoteAccess.status.${item.status}`);
+  }
+
+  function gateItemChannelLabel(item: LocalGateEndpointView): string {
+    const base = t("gateways.relayTitle");
+    if (resolved.value.gateItems.length > 1 && item.label) {
+      return `${base} · ${item.label}`;
+    }
+    return base;
+  }
+
+  function gateItemStatusLabel(item: LocalGateEndpointView): string {
+    if (item.status === "disconnected") {
+      return t("peers.liveStatus.offline");
+    }
+    return t(`remoteAccess.status.${item.status}`);
+  }
+
+  function gateItemStatusTooltip(item: LocalGateEndpointView): string {
     return t(`remoteAccess.status.${item.status}`);
   }
 

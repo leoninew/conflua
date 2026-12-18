@@ -161,21 +161,65 @@ def test_local_remote_access_gateway_http_endpoints(tmp_path: Path) -> None:
                 "id": second_id,
                 "label": "Office Gate",
                 "url": "https://office.gate.example",
+                "enabled": False,
+                "connectionStatus": "disabled",
+                "lastError": None,
+                "connectedAt": None,
+                "pairingUrl": None,
             }
 
+            # PATCH with enabled=true enables second gateway without disabling first gateway
+            toggled_on = client.patch(
+                f"/local/remote-access/gateways/{second_id}",
+                json={"enabled": True},
+            )
+            assert toggled_on.status_code == 200
+            assert [gw["enabled"] for gw in toggled_on.json()["gateways"]] == [True, True]
+            assert toggled_on.json()["gateways"][1]["pairingUrl"] is not None
+
+            # POST /select keeps other gateways enabled and updates summary gateUrl
             selected = client.post(f"/local/remote-access/gateways/{second_id}/select")
             assert selected.status_code == 200
             assert selected.json()["config"]["gateUrl"] == "https://office.gate.example"
+            assert [gw["enabled"] for gw in selected.json()["gateways"]] == [True, True]
+
+            # Deleting an enabled gateway returns 409; disabling it first allows deletion
+            assert client.delete(f"/local/remote-access/gateways/{gw_id}").status_code == 409
+            disabled_first = client.patch(
+                f"/local/remote-access/gateways/{gw_id}",
+                json={"enabled": False},
+            )
+            assert disabled_first.status_code == 200
+            assert [gw["enabled"] for gw in disabled_first.json()["gateways"]] == [False, True]
+            assert disabled_first.json()["gateways"][0]["connectionStatus"] == "disabled"
+            assert disabled_first.json()["gateways"][0]["pairingUrl"] is None
 
             deleted = client.delete(f"/local/remote-access/gateways/{gw_id}")
             assert deleted.status_code == 200
             assert [gw["id"] for gw in deleted.json()["gateways"]] == [second_id]
+
+            # Legacy POST /enabled false disables all, true re-enables first/current gateway
+            all_off = client.post("/local/remote-access/enabled", json={"enabled": False})
+            assert all_off.status_code == 200
+            assert all_off.json()["config"]["enabled"] is False
+            assert all_off.json()["gateways"][0]["enabled"] is False
+            all_on = client.post("/local/remote-access/enabled", json={"enabled": True})
+            assert all_on.status_code == 200
+            assert all_on.json()["config"]["enabled"] is True
+            assert all_on.json()["gateways"][0]["enabled"] is True
 
             assert client.post("/local/remote-access/gateways/missing/select").status_code == 404
             assert client.patch("/local/remote-access/gateways/missing", json={}).status_code == 404
             assert (
                 client.patch(f"/local/remote-access/gateways/{second_id}", json={}).status_code
                 == 400
+            )
+            assert (
+                client.patch(
+                    f"/local/remote-access/gateways/{second_id}",
+                    json={"enabled": "true"},
+                ).status_code
+                == 422
             )
             assert (
                 client.post(

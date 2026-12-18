@@ -93,6 +93,28 @@ describe("desktop remote access bridge", () => {
       { ...base, gateways: [{ id: "gw-1" }] },
       {
         ...base,
+        gateways: [{ id: "gw-1", label: "Gate", url: "https://g.example", enabled: "yes" }],
+      },
+      {
+        ...base,
+        gateways: [
+          { id: "gw-1", label: "Gate", url: "https://g.example", connectionStatus: "bad" },
+        ],
+      },
+      {
+        ...base,
+        gateways: [{ id: "gw-1", label: "Gate", url: "https://g.example", lastError: 500 }],
+      },
+      {
+        ...base,
+        gateways: [{ id: "gw-1", label: "Gate", url: "https://g.example", connectedAt: 123 }],
+      },
+      {
+        ...base,
+        gateways: [{ id: "gw-1", label: "Gate", url: "https://g.example", pairingUrl: 456 }],
+      },
+      {
+        ...base,
         pendingPairings: [
           {
             requestId: "p",
@@ -418,16 +440,35 @@ describe("desktop remote access bridge", () => {
     }
   });
 
-  it("supports multi-gateway CRUD over both PyWebView single-arg and local HTTP transports", async () => {
+  it("supports multi-gateway CRUD and independent enable toggles over PyWebView and local HTTP transports", async () => {
     const gateway = { id: "gw-1", label: "Team Gate", url: "https://gate.team.example" };
+    const gatewayWithState = {
+      ...gateway,
+      enabled: true,
+      connectionStatus: "connected" as const,
+      lastError: null,
+      connectedAt: "2026-12-18T12:00:00Z",
+      pairingUrl: "https://gate.team.example/remote/pair?device=pc-test",
+    };
+    const secondaryGateway = {
+      id: "gw-2",
+      label: "Corp Gate",
+      url: "https://gate.corp.example",
+      enabled: false,
+      connectionStatus: "disabled" as const,
+      lastError: null,
+      connectedAt: null,
+      pairingUrl: null,
+    };
     const withGateway = { ...base, gateways: [gateway] };
+    const withMultiState = {
+      ...base,
+      gateways: [gatewayWithState, secondaryGateway],
+    };
     const api = {
-      remote_access_get_state: vi.fn().mockResolvedValue(withGateway),
+      remote_access_get_state: vi.fn().mockResolvedValue(withMultiState),
       remote_access_add_gateway: vi.fn().mockResolvedValue(withGateway),
-      remote_access_update_gateway: vi.fn().mockResolvedValue({
-        ...base,
-        gateways: [{ ...gateway, label: "Renamed" }],
-      }),
+      remote_access_update_gateway: vi.fn().mockResolvedValue(withMultiState),
       remote_access_select_gateway: vi.fn().mockResolvedValue({
         ...withGateway,
         config: { ...base.config, enabled: true, gateUrl: gateway.url },
@@ -441,6 +482,11 @@ describe("desktop remote access bridge", () => {
     vi.stubGlobal("window", nativeWindow);
 
     let service = await import("@/services/remoteAccessBridge");
+    expect(service.parseRemoteAccessSnapshot(withMultiState).gateways).toEqual([
+      gatewayWithState,
+      secondaryGateway,
+    ]);
+
     let bridge = service.useRemoteAccessBridge();
     await bridge.addGateway({ url: gateway.url, label: gateway.label, activate: true });
     expect(api.remote_access_add_gateway).toHaveBeenCalledWith({
@@ -454,6 +500,12 @@ describe("desktop remote access bridge", () => {
       gatewayId: "gw-1",
       label: "Renamed",
     });
+    await bridge.setGatewayEnabled("gw-1", true);
+    expect(api.remote_access_update_gateway).toHaveBeenCalledWith({
+      gatewayId: "gw-1",
+      enabled: true,
+    });
+    expect(bridge.snapshot.value?.gateways).toEqual([gatewayWithState, secondaryGateway]);
     await bridge.selectGateway("gw-1");
     expect(api.remote_access_select_gateway).toHaveBeenCalledWith("gw-1");
     await bridge.deleteGateway("gw-1");
@@ -472,7 +524,7 @@ describe("desktop remote access bridge", () => {
         return {
           ok: true,
           status: 200,
-          json: async () => ({ ...base, gateways: [{ ...gateway, label: "Renamed" }] }),
+          json: async () => withMultiState,
         };
       }
       if (url === "/local/remote-access/gateways/gw-1/select" && init?.method === "POST") {
@@ -500,6 +552,7 @@ describe("desktop remote access bridge", () => {
       setGateAvailable(false);
       await bridge.addGateway({ url: gateway.url, label: gateway.label });
       await bridge.updateGateway("gw-1", { label: "Renamed" });
+      await bridge.setGatewayEnabled("gw-1", false);
       await bridge.selectGateway("gw-1");
       await bridge.deleteGateway("gw-1");
       expect(fetchMock).toHaveBeenCalledWith(
@@ -514,6 +567,13 @@ describe("desktop remote access bridge", () => {
         expect.objectContaining({
           method: "PATCH",
           body: JSON.stringify({ label: "Renamed" }),
+        }),
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/local/remote-access/gateways/gw-1",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ enabled: false }),
         }),
       );
       expect(fetchMock).toHaveBeenCalledWith(

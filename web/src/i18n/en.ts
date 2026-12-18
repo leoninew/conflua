@@ -12,6 +12,7 @@ export default {
     relayAdded: "Gateway added",
     relayRenamed: "Gateway name updated",
     relayDeleted: "Gateway deleted",
+    toggleGateway: "Toggle gateway {name}",
     disable: "Disable",
     refresh: "Refresh",
     pcUrlPlaceholder: "https://conflua.preflite.cn",

@@ -772,3 +772,101 @@ def test_config_store_persists_and_preserves_lan_interfaces(tmp_path: Path) -> N
         assert store.get_config().lan_interfaces == ()
     finally:
         store.close()
+
+
+def test_config_store_migrates_legacy_single_gateway_and_syncs_multi_gateway_writeback(
+    tmp_path: Path,
+) -> None:
+    from conflua.application.dto.remote_access import RemoteGateway
+
+    # 1. Legacy preferences with top-level enabled + gateUrl and gateway items lacking enabled
+    legacy_dir = tmp_path / "legacy_multi"
+    legacy_dir.mkdir()
+    (legacy_dir / "preferences.json").write_text(
+        json.dumps(
+            {
+                "remoteAccess": {
+                    "enabled": True,
+                    "gateUrl": "https://gate-b.example/",
+                    "gateways": [
+                        {"id": "gw-a", "label": "Gate A", "url": "https://gate-a.example"},
+                        {"id": "gw-b", "label": "Gate B", "url": "https://gate-b.example"},
+                    ],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = SqliteRemoteAccessStore(legacy_dir / "remote_access.db")
+    try:
+        migrated = store.get_config()
+        assert migrated.enabled is True
+        assert migrated.gate_url == "https://gate-b.example/"
+        assert [(gw.id, gw.enabled) for gw in migrated.gateways] == [
+            ("gw-a", False),
+            ("gw-b", True),
+        ]
+
+        # Writing back two enabled gateways syncs summary enabled and gateUrl
+        now = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+        saved = store.save_gateways(
+            gateways=(
+                RemoteGateway(
+                    id="gw-a", label="Gate A", url="https://gate-a.example", enabled=True
+                ),
+                RemoteGateway(
+                    id="gw-b", label="Gate B", url="https://gate-b.example", enabled=True
+                ),
+            ),
+            server_device_id="pc-multi-01",
+            device_secret="sec_multi_secret_value_1234567890",
+            updated_at=now,
+        )
+        assert saved.enabled is True
+        raw = json.loads((legacy_dir / "preferences.json").read_text(encoding="utf-8"))
+        assert raw["remoteAccess"]["enabled"] is True
+        assert [gw["enabled"] for gw in raw["remoteAccess"]["gateways"]] == [True, True]
+
+        # Disabling gw-b shifts summary gateUrl to remaining enabled gateway gw-a
+        only_a = store.save_gateways(
+            gateways=(
+                RemoteGateway(
+                    id="gw-a", label="Gate A", url="https://gate-a.example", enabled=True
+                ),
+                RemoteGateway(
+                    id="gw-b", label="Gate B", url="https://gate-b.example", enabled=False
+                ),
+            ),
+            updated_at=now,
+        )
+        assert only_a.enabled is True
+        assert only_a.gate_url == "https://gate-a.example"
+
+        # Explicit enabled=false on all gateways is authoritative even if legacy enabled=true
+        raw = json.loads((legacy_dir / "preferences.json").read_text(encoding="utf-8"))
+        raw["remoteAccess"]["enabled"] = True
+        for gw in raw["remoteAccess"]["gateways"]:
+            gw["enabled"] = False
+        (legacy_dir / "preferences.json").write_text(json.dumps(raw), encoding="utf-8")
+        reloaded = store.get_config()
+        assert reloaded.enabled is False
+        assert all(not gw.enabled for gw in reloaded.gateways)
+    finally:
+        store.close()
+
+    # 2. Legacy preferences with enabled=True and gateUrl only (empty gateways)
+    legacy_single_dir = tmp_path / "legacy_single"
+    legacy_single_dir.mkdir()
+    (legacy_single_dir / "preferences.json").write_text(
+        json.dumps({"remoteAccess": {"enabled": True, "gateUrl": "https://only.gate.example"}}),
+        encoding="utf-8",
+    )
+    single_store = SqliteRemoteAccessStore(legacy_single_dir / "remote_access.db")
+    try:
+        cfg = single_store.get_config()
+        assert cfg.enabled is True
+        assert len(cfg.gateways) == 1
+        assert cfg.gateways[0].url == "https://only.gate.example"
+        assert cfg.gateways[0].enabled is True
+    finally:
+        single_store.close()

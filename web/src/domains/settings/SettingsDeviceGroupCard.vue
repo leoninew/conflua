@@ -119,18 +119,18 @@
             :collision-padding="12"
           >
             <DropdownMenuItem
-              v-if="resolveEndpointShareUrl(group.endpoint)"
-              class="room-menu-action"
-              @select="copyEndpointAddress(group.endpoint)"
-            >
-              <AppIcon name="copy" />{{ t("remoteAccess.copy") }}
-            </DropdownMenuItem>
-            <DropdownMenuItem
               v-if="group.endpoint.device.canRefresh"
               class="room-menu-action"
               @select="emit('refresh', group.endpoint.device)"
             >
               <AppIcon name="refresh" />{{ t("gateways.refresh") }}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              v-if="resolveEndpointShareUrl(group.endpoint)"
+              class="room-menu-action"
+              @select="copyEndpointAddress(group.endpoint)"
+            >
+              <AppIcon name="copy" />{{ t("remoteAccess.copy") }}
             </DropdownMenuItem>
             <DropdownMenuItem
               v-if="group.endpoint.device.canRename"

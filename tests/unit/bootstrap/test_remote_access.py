@@ -934,3 +934,80 @@ def test_per_interface_lan_bridge_snapshot_dhcp_rebind_and_partial_errors(
         assert prefs["remoteAccess"]["lanInterfaces"] == []
     finally:
         runtime.close()
+
+
+def test_desktop_bridge_multi_gateway_snapshot_toggle_and_restart_persistence(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.active_lan_interfaces",
+        lambda: [LanInterface("192.168.1.10", "Wi-Fi")],
+    )
+    settings = load_settings()
+    first = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=settings,
+    )
+    try:
+        initial = first.bridge.remote_access_get_state()
+        device_id = initial["config"]["serverDeviceId"]
+        gw1 = initial["gateways"][0]
+        assert gw1["enabled"] is True
+        assert gw1["pairingUrl"] == f"https://conflua.preflite.cn/remote/pair?device={device_id}"
+        assert gw1["connectionStatus"] == "disabled"
+        assert gw1["lastError"] is None
+        assert gw1["connectedAt"] is None
+
+        # Adding a second gateway defaults to disabled (D04)
+        added = first.bridge.remote_access_add_gateway(
+            {"url": "https://corp.gate.example/", "label": "Corp Gate"}
+        )
+        gw2 = added["gateways"][1]
+        assert gw2 == {
+            "id": gw2["id"],
+            "label": "Corp Gate",
+            "url": "https://corp.gate.example",
+            "enabled": False,
+            "connectionStatus": "disabled",
+            "lastError": None,
+            "connectedAt": None,
+            "pairingUrl": None,
+        }
+
+        # Enabling gw2 via remote_access_update_gateway keeps gw1 enabled concurrently
+        enabled_both = first.bridge.remote_access_update_gateway(
+            {"gatewayId": gw2["id"], "enabled": True}
+        )
+        assert enabled_both["config"]["enabled"] is True
+        assert [gw["enabled"] for gw in enabled_both["gateways"]] == [True, True]
+        assert (
+            enabled_both["gateways"][1]["pairingUrl"]
+            == f"https://corp.gate.example/remote/pair?device={device_id}"
+        )
+
+        # Reject invalid enabled type
+        with pytest.raises(ValueError, match="enabled must be a boolean"):
+            first.bridge.remote_access_update_gateway(
+                {"gatewayId": gw2["id"], "enabled": "yes"}  # type: ignore[dict-item]
+            )
+    finally:
+        first.close()
+
+    # Restart preserves both enabled gateways without clobbering
+    restarted = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=settings,
+    )
+    try:
+        state = restarted.bridge.remote_access_get_state()
+        assert state["config"]["enabled"] is True
+        assert [(gw["url"], gw["enabled"]) for gw in state["gateways"]] == [
+            ("https://conflua.preflite.cn", True),
+            ("https://corp.gate.example", True),
+        ]
+    finally:
+        restarted.close()

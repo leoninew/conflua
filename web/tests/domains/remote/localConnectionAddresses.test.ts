@@ -50,6 +50,7 @@ describe("resolveLocalConnectionAddresses", () => {
         error: null,
         unavailableReason: "disabled",
       },
+      gateItems: [],
     });
   });
 
@@ -80,6 +81,16 @@ describe("resolveLocalConnectionAddresses", () => {
       error: null,
       unavailableReason: null,
     });
+    expect(resolved.gateItems).toEqual([
+      {
+        id: "https://conflua.preflite.cn",
+        label: "",
+        url: "https://conflua.preflite.cn/remote/pair?device=work-pc",
+        liveState: "online",
+        status: "connected",
+        error: null,
+      },
+    ]);
   });
 
   it("builds multi-adapter lanItems with per-adapter liveState and excludes disabled or empty adapters", () => {
@@ -369,5 +380,106 @@ describe("resolveLocalConnectionAddresses", () => {
       error: "Tunnel handshake failed",
       unavailableReason: "unconfigured",
     });
+    expect(unconfiguredWithError.gateItems).toEqual([]);
+  });
+
+  it("builds multi-gateway gateItems with per-gateway status, fallback URLs, and excludes disabled entries", () => {
+    const resolved = resolveLocalConnectionAddresses(
+      makeSnapshot({
+        gateways: [
+          {
+            id: "gw-1",
+            label: "Default Gate",
+            url: "https://conflua.preflite.cn",
+            enabled: true,
+            connectionStatus: "connected",
+            lastError: null,
+            connectedAt: "2026-12-18T12:00:00Z",
+            pairingUrl: "https://conflua.preflite.cn/remote/pair?device=work-pc",
+          },
+          {
+            id: "gw-2",
+            label: "Corp Gate",
+            url: "https://gate.corp.example/",
+            enabled: true,
+            connectionStatus: "connecting",
+            lastError: null,
+            connectedAt: null,
+            pairingUrl: null,
+          },
+          {
+            id: "gw-3",
+            label: "Lab Gate",
+            url: "https://gate.lab.example",
+            enabled: true,
+            connectionStatus: "auth_error",
+            lastError: "Invalid device secret",
+            connectedAt: null,
+            pairingUrl: "https://gate.lab.example/remote/pair?device=work-pc",
+          },
+          {
+            id: "gw-4",
+            label: "Backup Gate",
+            url: "https://gate.backup.example",
+            enabled: false,
+            connectionStatus: "disabled",
+            lastError: null,
+            connectedAt: null,
+            pairingUrl: null,
+          },
+        ],
+      }),
+    );
+
+    expect(resolved.gateItems).toEqual([
+      {
+        id: "gw-1",
+        label: "Default Gate",
+        url: "https://conflua.preflite.cn/remote/pair?device=work-pc",
+        liveState: "online",
+        status: "connected",
+        error: null,
+      },
+      {
+        id: "gw-2",
+        label: "Corp Gate",
+        url: "https://gate.corp.example/remote/pair?device=work-pc",
+        liveState: "connecting",
+        status: "connecting",
+        error: null,
+      },
+      {
+        id: "gw-3",
+        label: "Lab Gate",
+        url: "https://gate.lab.example/remote/pair?device=work-pc",
+        liveState: "error",
+        status: "auth_error",
+        error: "Invalid device secret",
+      },
+    ]);
+
+    const allDisabled = resolveLocalConnectionAddresses(
+      makeSnapshot({
+        config: {
+          enabled: false,
+          gateUrl: "",
+          serverDeviceId: "work-pc",
+          pairingUrl: null,
+        },
+        gateways: [
+          {
+            id: "gw-1",
+            label: "Default Gate",
+            url: "https://conflua.preflite.cn",
+            enabled: false,
+            connectionStatus: "disabled",
+            lastError: null,
+            pairingUrl: null,
+          },
+        ],
+        connectionStatus: "disabled",
+      }),
+    );
+    expect(allDisabled.gateItems).toEqual([]);
   });
 });

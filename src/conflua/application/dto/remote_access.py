@@ -171,7 +171,10 @@ def normalize_gateway_label(raw: str | None, url: str, *, allow_fallback: bool) 
 
 
 def ensure_gateway_for_url(
-    gateways: tuple[RemoteGateway, ...], gate_url: str
+    gateways: tuple[RemoteGateway, ...],
+    gate_url: str,
+    *,
+    enabled: bool = False,
 ) -> tuple[RemoteGateway, ...]:
     if not gate_url or any(gw.url == gate_url for gw in gateways):
         return gateways
@@ -181,6 +184,7 @@ def ensure_gateway_for_url(
             id=stable_gateway_id(gate_url),
             label=default_gateway_label(gate_url),
             url=gate_url,
+            enabled=enabled,
         ),
     )
 
@@ -190,6 +194,7 @@ class RemoteGateway:
     id: str
     label: str
     url: str
+    enabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -204,6 +209,7 @@ class UpdateGatewayRequest:
     gateway_id: str
     label: str | None = None
     url: str | None = None
+    enabled: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -227,8 +233,17 @@ class RemoteInstanceConfig:
                 self, "lan_interfaces", normalize_lan_interfaces(self.lan_interfaces)
             )
 
+    @property
+    def enabled_gateways(self) -> tuple[RemoteGateway, ...]:
+        return tuple(gw for gw in self.gateways if gw.enabled)
+
+    def gateway_enabled(self, gateway_id: str) -> bool:
+        return any(gw.id == gateway_id and gw.enabled for gw in self.gateways)
+
     def mode_enabled(self, mode: AccessMode) -> bool:
-        return self.lan_enabled if mode == "lan" else self.enabled
+        if mode == "lan":
+            return self.lan_enabled
+        return self.enabled or any(gw.enabled for gw in self.gateways)
 
     @property
     def has_device_secret(self) -> bool:
@@ -280,6 +295,7 @@ class PendingPairing:
     client_public_key: str | None = None
     client_proof: str | None = None
     client_proof_issued_at: str | None = None
+    gateway_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -315,11 +331,27 @@ class PairingApprovalResult:
     device_token: str | None = field(default=None, repr=False)
 
 
+_TUNNEL_STATUS_PRIORITY: dict[ConnectionStatus, int] = {
+    "connected": 0,
+    "connecting": 1,
+    "auth_error": 2,
+    "error": 3,
+    "disconnected": 4,
+    "disabled": 5,
+}
+
+
 @dataclass(frozen=True)
 class TunnelStatus:
     connection_status: ConnectionStatus = "disabled"
     last_error: str | None = None
     connected_at: datetime | None = None
+
+
+def aggregate_tunnel_statuses(statuses: Sequence[TunnelStatus]) -> TunnelStatus:
+    if not statuses:
+        return TunnelStatus(connection_status="disabled")
+    return min(statuses, key=lambda item: _TUNNEL_STATUS_PRIORITY[item.connection_status])
 
 
 @dataclass(frozen=True)
@@ -342,3 +374,7 @@ class RemoteAccessSnapshot:
     pending_pairings: tuple[PendingPairing, ...]
     grants: tuple[DeviceGrant, ...]
     lan_status: LanListenerStatus = LanListenerStatus()
+    gateway_statuses: tuple[tuple[str, TunnelStatus], ...] = ()
+
+    def gateway_status_map(self) -> dict[str, TunnelStatus]:
+        return dict(self.gateway_statuses)

@@ -55,6 +55,9 @@ from conflua.infrastructure.remote_access.tunnel import (
 from conflua.infrastructure.remote_access.tunnel import (
     RemoteAccessTunnelClient as RemoteAccessTunnelClient,
 )
+from conflua.infrastructure.remote_access.tunnel_pool import (
+    RemoteAccessTunnelPool as RemoteAccessTunnelPool,
+)
 
 __all__ = [
     "ASGIApp",
@@ -66,6 +69,7 @@ __all__ = [
     "LanPairingBroker",
     "RemoteAccessDatabase",
     "RemoteAccessTunnelClient",
+    "RemoteAccessTunnelPool",
     "RemoteConfigStore",
     "RemotePeerClient",
     "RemotePeerProxy",
@@ -149,10 +153,10 @@ def create_remote_access_tunnel(
     config: RemoteAccessConfig | None = None,
     loop: asyncio.AbstractEventLoop | None = None,
     connect_fn: ConnectFn | None = None,
-) -> RemoteAccessTunnelClient:
+) -> RemoteAccessTunnelPool:
     resolved_config = config or RemoteAccessConfig()
     kwargs: dict[str, ConnectFn] = {"connect_fn": connect_fn} if connect_fn is not None else {}
-    tunnel = RemoteAccessTunnelClient(
+    tunnel = RemoteAccessTunnelPool(
         app,
         service,
         loop=loop,

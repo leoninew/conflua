@@ -12,6 +12,7 @@ export default {
     relayAdded: "网关已添加",
     relayRenamed: "网关名称已更新",
     relayDeleted: "网关已删除",
+    toggleGateway: "切换 {name} 网关状态",
     disable: "停用",
     refresh: "刷新",
     pcUrlPlaceholder: "https://conflua.preflite.cn",

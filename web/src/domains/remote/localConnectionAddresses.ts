@@ -30,6 +30,16 @@ export interface LocalConnectionAddressSnapshot {
     readonly serverDeviceId: string;
     readonly pairingUrl: string | null;
   };
+  readonly gateways?: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly url: string;
+    readonly enabled?: boolean;
+    readonly connectionStatus?: RemoteConnectionStatus;
+    readonly lastError?: string | null;
+    readonly connectedAt?: string | null;
+    readonly pairingUrl?: string | null;
+  }[];
   readonly connectionStatus: RemoteConnectionStatus;
   readonly lastError: string | null;
 }
@@ -59,10 +69,20 @@ export interface LocalLanEndpointView {
   error: string | null;
 }
 
+export interface LocalGateEndpointView {
+  id: string;
+  label: string;
+  url: string;
+  liveState: LocalChannelLiveState;
+  status: RemoteConnectionStatus;
+  error: string | null;
+}
+
 export interface LocalConnectionAddressesView {
   lan: LocalLanAddressView;
   lanItems: LocalLanEndpointView[];
   gate: LocalGateAddressView;
+  gateItems: LocalGateEndpointView[];
 }
 
 function resolveLanAddress(lan: LocalConnectionAddressSnapshot["lan"]): LocalLanAddressView {
@@ -250,13 +270,86 @@ function resolveLanItems(
   ];
 }
 
+function resolveGateItems(
+  snapshot: LocalConnectionAddressSnapshot | null | undefined,
+  resolvedGate: LocalGateAddressView,
+): LocalGateEndpointView[] {
+  if (!snapshot) {
+    return [];
+  }
+
+  const gateways = snapshot.gateways ?? [];
+  const hasGatewayEnabledFlag = gateways.some((item) => typeof item.enabled === "boolean");
+  const normalizedConfigOrigin = snapshot.config.gateUrl
+    ? normalizeEndpointOrigin(snapshot.config.gateUrl)
+    : "";
+
+  if (hasGatewayEnabledFlag) {
+    const items: LocalGateEndpointView[] = [];
+    const serverDeviceId = snapshot.config.serverDeviceId.trim();
+    const configPairingUrl = snapshot.config.pairingUrl?.trim() || "";
+    for (const gw of gateways) {
+      if (gw.enabled !== true) {
+        continue;
+      }
+      const normalizedOrigin = gw.url ? normalizeEndpointOrigin(gw.url) : "";
+      const directPairingUrl = gw.pairingUrl?.trim() || "";
+      const url =
+        directPairingUrl ||
+        (normalizedOrigin && normalizedOrigin === normalizedConfigOrigin && configPairingUrl
+          ? configPairingUrl
+          : "") ||
+        (normalizedOrigin && serverDeviceId
+          ? buildGateAccessUrl(normalizedOrigin, serverDeviceId)
+          : "");
+      if (!url) {
+        continue;
+      }
+      const status: RemoteConnectionStatus = gw.connectionStatus ?? snapshot.connectionStatus;
+      const error = gw.lastError?.trim() || null;
+      items.push({
+        id: gw.id,
+        label: gw.label.trim() || normalizedOrigin || gw.url.trim(),
+        url,
+        liveState: resolveGateLiveState(status),
+        status,
+        error,
+      });
+    }
+    return items;
+  }
+
+  if (!resolvedGate.url) {
+    return [];
+  }
+
+  const matched = gateways.find(
+    (item) =>
+      item.url === snapshot.config.gateUrl ||
+      (normalizedConfigOrigin && normalizeEndpointOrigin(item.url) === normalizedConfigOrigin),
+  );
+
+  return [
+    {
+      id: matched?.id ?? (normalizedConfigOrigin || "gate"),
+      label: matched?.label.trim() ?? "",
+      url: resolvedGate.url,
+      liveState: resolvedGate.liveState,
+      status: resolvedGate.status,
+      error: resolvedGate.error,
+    },
+  ];
+}
+
 export function resolveLocalConnectionAddresses(
   snapshot: LocalConnectionAddressSnapshot | null | undefined,
 ): LocalConnectionAddressesView {
   const lan = resolveLanAddress(snapshot?.lan);
+  const gate = resolveGateAddress(snapshot);
   return {
     lan,
     lanItems: resolveLanItems(snapshot?.lan, lan),
-    gate: resolveGateAddress(snapshot),
+    gate,
+    gateItems: resolveGateItems(snapshot, gate),
   };
 }

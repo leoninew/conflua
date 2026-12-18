@@ -192,12 +192,30 @@ def test_multi_gateway_crud_selection_and_active_protection(tmp_path: Path) -> N
         with pytest.raises(GatewayNotFoundError):
             service.select_gateway("gw_missing")
 
-        # Switching to first gateway allows deleting second gateway
+        # Selecting first gateway enables it concurrently without disabling second gateway
         selected = service.select_gateway(first.id)
         assert selected.config.enabled is True
         assert selected.config.gate_url == first.url
+        assert [gw.enabled for gw in selected.config.gateways] == [True, True]
+        tunnel.reconnect_gateway.assert_not_called()
+
+        # Selecting an already-enabled gateway forces reconnect on that gateway only
+        service.select_gateway(first.id)
+        tunnel.reconnect_gateway.assert_called_once_with(first.id)
+
+        # Second gateway is still enabled so deleting it must still fail with GatewayInUseError
+        with pytest.raises(GatewayInUseError):
+            service.delete_gateway(second.id)
+
+        # Disabling second gateway independently allows deleting it while first stays enabled
+        disabled_second = service.update_gateway(
+            UpdateGatewayRequest(gateway_id=second.id, enabled=False)
+        )
+        assert disabled_second.config.enabled is True
+        assert [gw.enabled for gw in disabled_second.config.gateways] == [True, False]
         after_delete = service.delete_gateway(second.id)
         assert [gw.id for gw in after_delete.config.gateways] == [first.id]
+        assert after_delete.config.enabled is True
 
         # Disabling active gateway allows deleting it and clears gateUrl
         service.set_enabled(False)
@@ -890,5 +908,169 @@ def test_save_lan_config_validates_and_applies_per_interface_selection(tmp_path:
         reconciled = service.reconcile_lan_listener(active)
         assert reconciled.lan_status.listening_hosts == ("192.168.1.10",)
         notified.assert_called_once_with()
+    finally:
+        store.close()
+
+
+def test_multi_gateway_pairing_routing_isolation_and_status_aggregation(tmp_path: Path) -> None:
+    from conflua.application.remote_access.device_crypto import (
+        KEY_ALGORITHM,
+        generate_ecdsa_p256_keypair,
+        public_key_fingerprint,
+    )
+
+    clock = FakeClock(datetime(2026, 12, 18, 12, 0, tzinfo=UTC))
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    tunnel = Mock()
+    per_gw_status: dict[str, TunnelStatus] = {}
+    tunnel.status_by_gateway.side_effect = lambda: dict(per_gw_status)
+    tunnel.status.return_value = TunnelStatus(connection_status="disabled")
+    service = RemoteAccessService(store, tunnel=tunnel, now_fn=clock)
+
+    try:
+        s1 = service.add_gateway(
+            AddGatewayRequest(url="https://gate-a.example", label="Gate A", activate=True)
+        )
+        s2 = service.add_gateway(
+            AddGatewayRequest(url="https://gate-b.example", label="Gate B", activate=False)
+        )
+        gw_a = s2.config.gateways[0]
+        gw_b = s2.config.gateways[1]
+        assert gw_a.enabled is True
+        assert gw_b.enabled is False
+
+        # Independently enable Gate B via update_gateway -> both enabled concurrently
+        both = service.update_gateway(UpdateGatewayRequest(gateway_id=gw_b.id, enabled=True))
+        assert [gw.enabled for gw in both.config.gateways] == [True, True]
+        assert both.config.server_device_id == s1.config.server_device_id
+
+        # Status priority: connected > connecting > auth_error > error > disconnected > disabled
+        connected_at = clock()
+        per_gw_status.update(
+            {
+                gw_a.id: TunnelStatus(connection_status="connected", connected_at=connected_at),
+                gw_b.id: TunnelStatus(connection_status="error", last_error="boom"),
+            }
+        )
+        snap = service.get_snapshot()
+        assert snap.connection_status == "connected"
+        assert snap.connected_at == connected_at
+        assert snap.gateway_status_map()[gw_a.id].connection_status == "connected"
+        assert snap.gateway_status_map()[gw_b.id].connection_status == "error"
+        assert snap.gateway_status_map()[gw_b.id].last_error == "boom"
+
+        per_gw_status[gw_a.id] = TunnelStatus(connection_status="connecting")
+        per_gw_status[gw_b.id] = TunnelStatus(connection_status="auth_error", last_error="bad")
+        assert service.get_snapshot().connection_status == "connecting"
+
+        per_gw_status[gw_a.id] = TunnelStatus(connection_status="disconnected", last_error="drop")
+        assert service.get_snapshot().connection_status == "auth_error"
+        assert service.get_snapshot().last_error == "bad"
+
+        per_gw_status[gw_b.id] = TunnelStatus(connection_status="error", last_error="cfg")
+        assert service.get_snapshot().connection_status == "error"
+
+        # Seed a trusted device & gate auth challenge to verify single-gateway disable preserves it
+        pub, _priv = generate_ecdsa_p256_keypair()
+        client_id = "and-1122334455667788"
+        store.upsert_trusted_device(
+            client_device_id=client_id,
+            server_device_id=both.config.server_device_id,
+            device_label="Phone",
+            key_algorithm=KEY_ALGORITHM,
+            public_key=pub,
+            fingerprint=public_key_fingerprint(pub),
+            now=clock(),
+        )
+        challenge = service.issue_device_auth_challenge(
+            client_device_id=client_id, access_mode="gate"
+        )
+
+        # Register pending pairings from Gate A and Gate B
+        p_a1 = PendingPairing(
+            request_id="pair_a1",
+            server_device_id=both.config.server_device_id,
+            device_label="Phone A1",
+            fingerprint="fp-a1",
+            confirm_code="111111",
+            received_at=clock(),
+            expires_at=clock() + timedelta(seconds=120),
+            gateway_id=gw_a.id,
+        )
+        p_a2 = PendingPairing(
+            request_id="pair_a2",
+            server_device_id=both.config.server_device_id,
+            device_label="Phone A2",
+            fingerprint="fp-a2",
+            confirm_code="222222",
+            received_at=clock() + timedelta(seconds=1),
+            expires_at=clock() + timedelta(seconds=120),
+            gateway_id=gw_a.id,
+        )
+        p_b1 = PendingPairing(
+            request_id="pair_b1",
+            server_device_id=both.config.server_device_id,
+            device_label="Phone B1",
+            fingerprint="fp-b1",
+            confirm_code="333333",
+            received_at=clock() + timedelta(seconds=2),
+            expires_at=clock() + timedelta(seconds=120),
+            gateway_id=gw_b.id,
+        )
+        assert service.register_pair_request(p_a1) is True
+        assert service.register_pair_request(p_a2) is True
+        assert service.register_pair_request(p_b1) is True
+
+        # Approving pair_a1 routes pair decision specifically to gw_a.id
+        approved_a1 = service.approve_pairing("pair_a1")
+        tunnel.send_pair_decision.assert_called_once_with(approved_a1, gateway_id=gw_a.id)
+
+        # Disabling Gate A clears only Gate A pending pairings, keeping pair_b1 & challenge
+        after_disable_a = service.update_gateway(
+            UpdateGatewayRequest(gateway_id=gw_a.id, enabled=False)
+        )
+        assert [p.request_id for p in after_disable_a.pending_pairings] == ["pair_b1"]
+        assert challenge.challenge_id in service._device_auth._auth_challenges
+        assert after_disable_a.gateway_status_map()[gw_a.id].connection_status == "disabled"
+
+        # New pair request from disabled Gate A is rejected
+        assert (
+            service.register_pair_request(
+                PendingPairing(
+                    request_id="pair_a3",
+                    server_device_id=both.config.server_device_id,
+                    device_label="Phone A3",
+                    fingerprint="fp-a3",
+                    confirm_code="444444",
+                    received_at=clock(),
+                    expires_at=clock() + timedelta(seconds=120),
+                    gateway_id=gw_a.id,
+                )
+            )
+            is False
+        )
+
+        # Disabling the last enabled gateway (Gate B) clears remaining gate pairings and challenges
+        after_disable_b = service.update_gateway(
+            UpdateGatewayRequest(gateway_id=gw_b.id, enabled=False)
+        )
+        assert after_disable_b.config.enabled is False
+        assert after_disable_b.pending_pairings == ()
+        assert service._device_auth._auth_challenges == {}
+
+        # Legacy set_enabled(True) when all disabled re-enables first gateway
+        re_enabled = service.set_enabled(True)
+        assert re_enabled.config.enabled is True
+        assert [gw.enabled for gw in re_enabled.config.gateways] == [True, False]
+
+        # Legacy set_enabled(True) when already enabled keeps all currently enabled gateways
+        service.update_gateway(UpdateGatewayRequest(gateway_id=gw_b.id, enabled=True))
+        kept = service.set_enabled(True)
+        assert [gw.enabled for gw in kept.config.gateways] == [True, True]
+
+        # Legacy set_enabled(False) disables all gateways
+        all_off = service.set_enabled(False)
+        assert all_off.config.enabled is False
+        assert [gw.enabled for gw in all_off.config.gateways] == [False, False]
     finally:
         store.close()

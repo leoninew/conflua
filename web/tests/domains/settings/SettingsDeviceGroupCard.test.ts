@@ -100,7 +100,7 @@ describe("SettingsDeviceGroupCard copy address menu item", () => {
     ])[0] as SettingsDeviceGroup;
 
     await renderCard(group);
-    expect(menuItems.map((item) => item.text)).toEqual(["复制地址", "刷新", "重命名", "移除设备"]);
+    expect(menuItems.map((item) => item.text)).toEqual(["刷新", "复制地址", "重命名", "移除设备"]);
 
     copyItems()[0].onSelect?.();
     await Promise.resolve();

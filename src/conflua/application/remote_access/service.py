@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from conflua.application.dto.remote_access import (
@@ -20,6 +21,7 @@ from conflua.application.dto.remote_access import (
     SaveRemoteConfigRequest,
     TunnelStatus,
     UpdateGatewayRequest,
+    aggregate_tunnel_statuses,
     ensure_gateway_for_url,
     generate_gateway_id,
     normalize_gateway_label,
@@ -206,7 +208,18 @@ class RemoteAccessService:
         else:
             next_enabled = bool(request.enabled)
 
-        next_gateways = ensure_gateway_for_url(existing.gateways, gate_url)
+        ensured_gateways = ensure_gateway_for_url(
+            existing.gateways, gate_url, enabled=next_enabled
+        )
+        next_gateways = tuple(
+            replace(gw, enabled=bool(next_enabled and gate_url and gw.url == gate_url))
+            for gw in ensured_gateways
+        )
+        disabled_gateway_ids = [
+            gw.id
+            for gw in existing.gateways
+            if gw.enabled and not any(item.id == gw.id and item.enabled for item in next_gateways)
+        ]
 
         saved = self._store.save_config(
             enabled=next_enabled,
@@ -221,6 +234,9 @@ class RemoteAccessService:
             self._device_auth.clear_all_challenges()
         elif not saved.enabled:
             self._clear_mode("gate")
+        else:
+            for disabled_id in disabled_gateway_ids:
+                self._pairing.clear_gateway(disabled_id)
         if self._tunnel is not None:
             self._tunnel.apply_config(saved)
 
@@ -235,6 +251,7 @@ class RemoteAccessService:
                 id=generate_gateway_id(),
                 label=label,
                 url=normalized_url,
+                enabled=bool(request.activate),
             )
             next_gateways = (*existing.gateways, gateway)
             if request.activate:
@@ -252,8 +269,12 @@ class RemoteAccessService:
         with self._config_lock:
             existing = self._store.get_config()
             target = self._find_gateway(existing, request.gateway_id)
-            if request.label is None and request.url is None:
-                raise InvalidRemoteConfigError("At least one of label or url must be provided")
+            if request.label is None and request.url is None and request.enabled is None:
+                raise InvalidRemoteConfigError(
+                    "At least one of label, url, or enabled must be provided"
+                )
+            if request.enabled is not None and not isinstance(request.enabled, bool):
+                raise InvalidRemoteConfigError("enabled must be a boolean")
             next_url = validate_gate_url(request.url) if request.url is not None else target.url
             if next_url != target.url and any(
                 gw.id != target.id and gw.url == next_url for gw in existing.gateways
@@ -264,18 +285,57 @@ class RemoteAccessService:
                 if request.label is not None
                 else target.label
             )
-            updated_gateway = RemoteGateway(id=target.id, label=next_label, url=next_url)
+            next_enabled = target.enabled if request.enabled is None else request.enabled
+            updated_gateway = RemoteGateway(
+                id=target.id,
+                label=next_label,
+                url=next_url,
+                enabled=next_enabled,
+            )
             next_gateways = tuple(
                 updated_gateway if gw.id == target.id else gw for gw in existing.gateways
             )
             url_changed = next_url != target.url
-            is_selected = existing.gate_url == target.url
+            enabled_changed = next_enabled != target.enabled
+            enabled_gateways = [gw for gw in next_gateways if gw.enabled]
+
+            server_device_id: str | None = None
+            device_secret: str | None = None
+            if next_enabled:
+                server_device_id, device_secret = self._resolve_identity(existing)
+
+            next_gate_url: str | None
+            if enabled_gateways:
+                if existing.gate_url == target.url and next_enabled:
+                    next_gate_url = next_url
+                elif any(gw.url == existing.gate_url for gw in enabled_gateways):
+                    next_gate_url = existing.gate_url
+                else:
+                    next_gate_url = enabled_gateways[0].url
+            elif target.enabled and not next_enabled:
+                next_gate_url = ""
+            elif existing.gate_url == target.url and url_changed:
+                next_gate_url = next_url
+            else:
+                next_gate_url = None
+
             saved = self._store.save_gateways(
                 gateways=next_gateways,
-                gate_url=next_url if (is_selected and url_changed) else None,
+                gate_url=next_gate_url,
+                enabled=bool(enabled_gateways),
+                server_device_id=server_device_id,
+                device_secret=device_secret,
                 updated_at=self._now_fn(),
             )
-            if existing.enabled and is_selected and url_changed and self._tunnel is not None:
+            if target.enabled and not next_enabled:
+                if not saved.enabled:
+                    self._clear_mode("gate")
+                else:
+                    self._pairing.clear_gateway(target.id)
+            elif target.enabled and next_enabled and url_changed:
+                self._pairing.clear_gateway(target.id)
+
+            if self._tunnel is not None and (enabled_changed or (next_enabled and url_changed)):
                 self._tunnel.apply_config(saved)
         self.notify_state_changed()
         return self.get_snapshot()
@@ -284,11 +344,19 @@ class RemoteAccessService:
         with self._config_lock:
             existing = self._store.get_config()
             target = self._find_gateway(existing, gateway_id)
+            was_enabled = target.enabled
+            next_gateways = tuple(
+                replace(gw, enabled=True) if gw.id == target.id else gw for gw in existing.gateways
+            )
             self._activate_gateway_locked(
                 existing,
-                gateways=existing.gateways,
+                gateways=next_gateways,
                 gate_url=target.url,
             )
+            if was_enabled and self._tunnel is not None:
+                reconnect = getattr(self._tunnel, "reconnect_gateway", None)
+                if callable(reconnect):
+                    reconnect(target.id)
         self.notify_state_changed()
         return self.get_snapshot()
 
@@ -296,7 +364,7 @@ class RemoteAccessService:
         with self._config_lock:
             existing = self._store.get_config()
             target = self._find_gateway(existing, gateway_id)
-            if existing.enabled and existing.gate_url == target.url:
+            if target.enabled:
                 raise GatewayInUseError(target.id)
             next_gateways = tuple(gw for gw in existing.gateways if gw.id != target.id)
             clear_gate_url = existing.gate_url == target.url
@@ -317,7 +385,20 @@ class RemoteAccessService:
     def _set_gate_enabled(self, enabled: bool) -> None:
         existing = self._store.get_config()
         if enabled:
-            validate_gate_url(existing.gate_url)
+            if existing.enabled_gateways:
+                target_url = existing.enabled_gateways[0].url
+            else:
+                matched = next(
+                    (
+                        gw
+                        for gw in existing.gateways
+                        if existing.gate_url and gw.url == existing.gate_url
+                    ),
+                    None,
+                )
+                fallback = matched or next(iter(existing.gateways), None)
+                target_url = fallback.url if fallback is not None else existing.gate_url
+            validate_gate_url(target_url)
             validate_server_device_id(existing.server_device_id)
             if not existing.has_device_secret:
                 raise InvalidRemoteConfigError(
@@ -461,7 +542,10 @@ class RemoteAccessService:
             if self._lan_runtime is not None:
                 self._lan_runtime.send_pair_decision(result)
         elif self._tunnel is not None:
-            self._tunnel.send_pair_decision(result)
+            if pending.gateway_id is not None:
+                self._tunnel.send_pair_decision(result, gateway_id=pending.gateway_id)
+            else:
+                self._tunnel.send_pair_decision(result)
 
     def verify_grant_token(
         self, server_device_id: str, grant_token: str, *, access_mode: AccessMode = "gate"
@@ -517,13 +601,55 @@ class RemoteAccessService:
         now = self._now_fn()
         pending = self._pairing.list_pending(now)
         session_revoked = self._device_auth.snapshot_session_revoked_grants()
-        tunnel_status = (
-            self._tunnel.status()
-            if self._tunnel is not None
-            else TunnelStatus(connection_status="disconnected" if config.enabled else "disabled")
-        )
+
+        status_map: dict[str, TunnelStatus] = {}
+        if self._tunnel is not None:
+            status_by_gw_fn = getattr(self._tunnel, "status_by_gateway", None)
+            raw_statuses = status_by_gw_fn() if callable(status_by_gw_fn) else None
+            if isinstance(raw_statuses, dict):
+                status_map = {
+                    gw_id: st
+                    for gw_id, st in raw_statuses.items()
+                    if isinstance(gw_id, str) and isinstance(st, TunnelStatus)
+                }
+
         if not config.enabled:
             tunnel_status = TunnelStatus(connection_status="disabled")
+            gateway_statuses = tuple(
+                (gw.id, TunnelStatus(connection_status="disabled")) for gw in config.gateways
+            )
+        elif self._tunnel is None:
+            tunnel_status = TunnelStatus(connection_status="disconnected")
+            gateway_statuses = tuple(
+                (
+                    gw.id,
+                    TunnelStatus(
+                        connection_status="disconnected" if gw.enabled else "disabled"
+                    ),
+                )
+                for gw in config.gateways
+            )
+        else:
+            fallback_status = self._tunnel.status()
+            per_gateway: list[tuple[str, TunnelStatus]] = []
+            enabled_statuses: list[TunnelStatus] = []
+            for gw in config.gateways:
+                if not gw.enabled:
+                    st = TunnelStatus(connection_status="disabled")
+                elif status_map:
+                    st = status_map.get(gw.id, TunnelStatus(connection_status="disconnected"))
+                    enabled_statuses.append(st)
+                else:
+                    st = fallback_status
+                    enabled_statuses.append(st)
+                per_gateway.append((gw.id, st))
+            gateway_statuses = tuple(per_gateway)
+            tunnel_status = (
+                aggregate_tunnel_statuses(enabled_statuses)
+                if enabled_statuses and status_map
+                else fallback_status
+            )
+
         active_grants = self._store.list_grants(include_revoked=False)
         active_ids = {grant.grant_id for grant in active_grants}
         grants = tuple(
@@ -548,6 +674,7 @@ class RemoteAccessService:
             pending_pairings=pending,
             grants=grants,
             lan_status=(self._lan_listener.status() if self._lan_listener else LanListenerStatus()),
+            gateway_statuses=gateway_statuses,
         )
 
     def _clear_mode(self, access_mode: AccessMode) -> None:

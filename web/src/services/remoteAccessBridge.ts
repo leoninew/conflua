@@ -48,6 +48,11 @@ export interface RemoteGatewayItem {
   id: string;
   label: string;
   url: string;
+  enabled?: boolean;
+  connectionStatus?: RemoteConnectionStatus;
+  lastError?: string | null;
+  connectedAt?: string | null;
+  pairingUrl?: string | null;
 }
 
 export interface AddRemoteGatewayInput {
@@ -59,6 +64,7 @@ export interface AddRemoteGatewayInput {
 export interface UpdateRemoteGatewayInput {
   label?: string;
   url?: string;
+  enabled?: boolean;
 }
 
 export interface RemoteAccessStateSnapshot {
@@ -217,14 +223,45 @@ export function parseRemoteAccessSnapshot(value: unknown): RemoteAccessStateSnap
     }
     gateways = state.gateways.map((item) => {
       const gateway = record(item);
-      if (!strings(gateway, ["id", "label", "url"])) {
+      if (
+        !strings(gateway, ["id", "label", "url"]) ||
+        (gateway.enabled !== undefined && typeof gateway.enabled !== "boolean") ||
+        (gateway.connectionStatus !== undefined &&
+          (typeof gateway.connectionStatus !== "string" ||
+            !statuses.includes(gateway.connectionStatus))) ||
+        (gateway.lastError !== undefined &&
+          gateway.lastError !== null &&
+          typeof gateway.lastError !== "string") ||
+        (gateway.connectedAt !== undefined &&
+          gateway.connectedAt !== null &&
+          typeof gateway.connectedAt !== "string") ||
+        (gateway.pairingUrl !== undefined &&
+          gateway.pairingUrl !== null &&
+          typeof gateway.pairingUrl !== "string")
+      ) {
         throw new Error("Invalid gateway item response.");
       }
-      return {
+      const parsedGateway: RemoteGatewayItem = {
         id: String(gateway.id),
         label: String(gateway.label),
         url: String(gateway.url),
       };
+      if (gateway.enabled !== undefined) {
+        parsedGateway.enabled = gateway.enabled;
+      }
+      if (gateway.connectionStatus !== undefined) {
+        parsedGateway.connectionStatus = gateway.connectionStatus as RemoteConnectionStatus;
+      }
+      if (gateway.lastError !== undefined) {
+        parsedGateway.lastError = gateway.lastError;
+      }
+      if (gateway.connectedAt !== undefined) {
+        parsedGateway.connectedAt = gateway.connectedAt;
+      }
+      if (gateway.pairingUrl !== undefined) {
+        parsedGateway.pairingUrl = gateway.pairingUrl;
+      }
+      return parsedGateway;
     });
   }
   const pendingPairings = state.pendingPairings.map((item) => {
@@ -527,6 +564,17 @@ async function invoke(
 }
 
 export function useRemoteAccessBridge() {
+  const updateGateway = (gatewayId: string, payload: UpdateRemoteGatewayInput) =>
+    invoke(
+      "remote_access_update_gateway",
+      { gatewayId, ...payload },
+      {
+        path: `/gateways/${encodeURIComponent(gatewayId)}`,
+        method: "PATCH",
+        body: payload,
+      },
+    );
+
   return {
     available: readonly(available),
     snapshot: readonly(snapshot),
@@ -562,16 +610,9 @@ export function useRemoteAccessBridge() {
         method: "POST",
         body: payload,
       }),
-    updateGateway: (gatewayId: string, payload: UpdateRemoteGatewayInput) =>
-      invoke(
-        "remote_access_update_gateway",
-        { gatewayId, ...payload },
-        {
-          path: `/gateways/${encodeURIComponent(gatewayId)}`,
-          method: "PATCH",
-          body: payload,
-        },
-      ),
+    updateGateway,
+    setGatewayEnabled: (gatewayId: string, enabled: boolean) =>
+      updateGateway(gatewayId, { enabled }),
     selectGateway: (gatewayId: string) =>
       invoke("remote_access_select_gateway", gatewayId, {
         path: `/gateways/${encodeURIComponent(gatewayId)}/select`,
