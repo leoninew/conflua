@@ -52,7 +52,7 @@
           </label>
           <button
             type="button"
-            class="secondary-button alert-test-sound-btn"
+            class="remote-text-link alert-test-sound-link"
             @click="handlePreviewSound"
           >
             {{ t("alerts.testSound") }}
@@ -231,11 +231,8 @@
     font-weight: 400;
   }
 
-  .alert-test-sound-btn {
-    padding: 4px 12px;
-    min-height: 28px;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
+  .alert-test-sound-link {
+    margin-inline: 0;
   }
 
   .alert-settings-hint {

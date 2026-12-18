@@ -208,9 +208,7 @@ class RemoteAccessService:
         else:
             next_enabled = bool(request.enabled)
 
-        ensured_gateways = ensure_gateway_for_url(
-            existing.gateways, gate_url, enabled=next_enabled
-        )
+        ensured_gateways = ensure_gateway_for_url(existing.gateways, gate_url, enabled=next_enabled)
         next_gateways = tuple(
             replace(gw, enabled=bool(next_enabled and gate_url and gw.url == gate_url))
             for gw in ensured_gateways
@@ -623,9 +621,7 @@ class RemoteAccessService:
             gateway_statuses = tuple(
                 (
                     gw.id,
-                    TunnelStatus(
-                        connection_status="disconnected" if gw.enabled else "disabled"
-                    ),
+                    TunnelStatus(connection_status="disconnected" if gw.enabled else "disabled"),
                 )
                 for gw in config.gateways
             )

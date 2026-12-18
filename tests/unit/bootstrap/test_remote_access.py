@@ -989,9 +989,7 @@ def test_desktop_bridge_multi_gateway_snapshot_toggle_and_restart_persistence(
 
         # Reject invalid enabled type
         with pytest.raises(ValueError, match="enabled must be a boolean"):
-            first.bridge.remote_access_update_gateway(
-                {"gatewayId": gw2["id"], "enabled": "yes"}  # type: ignore[dict-item]
-            )
+            first.bridge.remote_access_update_gateway({"gatewayId": gw2["id"], "enabled": "yes"})
     finally:
         first.close()
 

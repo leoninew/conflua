@@ -140,8 +140,10 @@ async def test_tunnel_pool_concurrent_gateways_pairing_routing_and_incremental_l
             )
         )
         await _wait_until(
-            lambda: service.get_snapshot().gateway_status_map()[gw_a.id].connection_status
-            == "connected"
+            lambda: (
+                service.get_snapshot().gateway_status_map()[gw_a.id].connection_status
+                == "connected"
+            )
         )
 
         # 2. Add Gate B (disabled by default per D04), then enable it concurrently
@@ -175,8 +177,10 @@ async def test_tunnel_pool_concurrent_gateways_pairing_routing_and_incremental_l
             )
         )
         await _wait_until(
-            lambda: service.get_snapshot().gateway_status_map()[gw_b.id].connection_status
-            == "connected"
+            lambda: (
+                service.get_snapshot().gateway_status_map()[gw_b.id].connection_status
+                == "connected"
+            )
         )
         assert service.get_snapshot().connection_status == "connected"
 
@@ -256,8 +260,10 @@ async def test_tunnel_pool_concurrent_gateways_pairing_routing_and_incremental_l
             )
         )
         await _wait_until(
-            lambda: service.get_snapshot().gateway_status_map()[gw_a.id].connection_status
-            == "connected"
+            lambda: (
+                service.get_snapshot().gateway_status_map()[gw_a.id].connection_status
+                == "connected"
+            )
         )
 
         # 5. Updating Gate A URL rebuilds ONLY Gate A, leaving Gate B connected
@@ -280,8 +286,10 @@ async def test_tunnel_pool_concurrent_gateways_pairing_routing_and_incremental_l
             )
         )
         await _wait_until(
-            lambda: service.get_snapshot().gateway_status_map()[gw_a.id].connection_status
-            == "auth_error"
+            lambda: (
+                service.get_snapshot().gateway_status_map()[gw_a.id].connection_status
+                == "auth_error"
+            )
         )
         # Gate A is auth_error, Gate B is connected -> overall aggregate stays connected
         snap_mixed = service.get_snapshot()

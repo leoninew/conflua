@@ -187,6 +187,8 @@ describe("AlertSettingsCard", () => {
     expect(html).toContain("当前运行环境不支持浏览器系统通知");
     expect(html).toContain("消息到达轻提示音");
     expect(html).toContain("试听");
+    expect(html).toContain("remote-text-link alert-test-sound-link");
+    expect(html).not.toContain("secondary-button");
     expect(html).toMatch(/role="switch"[^>]*disabled/);
     expect(html).toMatch(/role="radiogroup"[^>]*data-disabled/);
   });

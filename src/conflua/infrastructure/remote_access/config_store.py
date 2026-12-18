@@ -258,9 +258,7 @@ class RemoteConfigStore:
                     )
                 )
             if current.enabled_gateways:
-                return self._persist_config(
-                    replace(current, enabled=True, updated_at=updated_at)
-                )
+                return self._persist_config(replace(current, enabled=True, updated_at=updated_at))
             normalized_gate_url = _normalize_optional_gate_url(current.gate_url)
             gateways_pool = ensure_gateway_for_url(
                 current.gateways, normalized_gate_url, enabled=False
@@ -275,8 +273,7 @@ class RemoteConfigStore:
             )
             if target is not None:
                 next_gateways = tuple(
-                    replace(gw, enabled=True) if gw.id == target.id else gw
-                    for gw in gateways_pool
+                    replace(gw, enabled=True) if gw.id == target.id else gw for gw in gateways_pool
                 )
                 return self._persist_config(
                     replace(

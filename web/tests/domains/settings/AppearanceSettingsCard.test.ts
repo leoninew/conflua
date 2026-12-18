@@ -139,7 +139,9 @@ describe("AppearanceSettingsCard UI zoom controls", () => {
     const pcHtml = await renderToString(pcApp);
 
     expect(pcHtml).toContain("界面缩放");
-    expect(pcHtml).toMatch(/data-testid="appearance-zoom-value"[^>]*>100%</);
+    expect(pcHtml).toContain('role="spinbutton"');
+    expect(pcHtml).toContain('data-testid="appearance-zoom-value"');
+    expect(pcHtml).toContain('value="100%"');
     expect(pcHtml).toContain('data-zoom-action="out"');
     expect(pcHtml).toContain('data-zoom-action="in"');
     expect(pcHtml).toContain('data-zoom-action="reset"');
@@ -177,8 +179,8 @@ describe("AppearanceSettingsCard UI zoom controls", () => {
     atMaxApp.use(createPinia());
     atMaxApp.use(createAppI18n("zh-CN"));
     const atMaxHtml = await renderToString(atMaxApp);
-    expect(atMaxHtml).toContain(">130%<");
-    expect(atMaxHtml).toMatch(/data-zoom-action="in"[^>]*disabled/);
+    expect(atMaxHtml).toContain('value="130%"');
+    expect(atMaxHtml).toMatch(/<button[^>]*disabled[^>]*data-zoom-action="in"/);
 
     uiZoom.setZoom(85);
     const atMinApp = createSSRApp({
@@ -187,8 +189,8 @@ describe("AppearanceSettingsCard UI zoom controls", () => {
     atMinApp.use(createPinia());
     atMinApp.use(createAppI18n("zh-CN"));
     const atMinHtml = await renderToString(atMinApp);
-    expect(atMinHtml).toContain(">85%<");
-    expect(atMinHtml).toMatch(/data-zoom-action="out"[^>]*disabled/);
+    expect(atMinHtml).toContain('value="85%"');
+    expect(atMinHtml).toMatch(/<button[^>]*disabled[^>]*data-zoom-action="out"/);
 
     const renderer = createMockRenderer();
     const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
