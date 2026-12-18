@@ -102,6 +102,7 @@ describe("remote instance store isolation & reset", () => {
       rooms.rooms = [snapshot.room];
       rooms.sync(snapshot, "channel-default");
       uiOrder.rooms = [snapshot.room.id];
+      uiOrder.collapsedRooms = ["other-room"];
       uiOrder.channels = { [snapshot.room.id]: ["ch-2", "ch-1"] };
       uiOrder.memberTrees = { [`${snapshot.room.id}:ch-1`]: ["member:m1"] };
       uiOrder.loaded = true;
@@ -158,6 +159,7 @@ describe("remote instance store isolation & reset", () => {
       expect(runtimeModels.entries).toEqual({});
       expect(models.entries).toEqual({});
       expect(uiOrder.rooms).toEqual([]);
+      expect(uiOrder.collapsedRooms).toEqual([]);
       expect(uiOrder.channels).toEqual({});
       expect(uiOrder.memberTrees).toEqual({});
       expect(uiOrder.loaded).toBe(false);

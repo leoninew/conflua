@@ -33,6 +33,7 @@ describe("useUiOrderStore", () => {
     expect(normalizeUiOrder(null)).toEqual({
       version: 1,
       rooms: [],
+      collapsedRooms: [],
       channels: {},
       memberTrees: {},
     });
@@ -40,6 +41,7 @@ describe("useUiOrderStore", () => {
       normalizeUiOrder({
         version: 99,
         rooms: [" r2 ", "r1", "r2", 123, "", "bad\nid"],
+        collapsed_rooms: [" r3 ", "r1", "r3", 99, "", "bad\nid"],
         channels: {
           "room-a": ["ch-2", "ch-1", "ch-2", null],
           "room-empty": ["  "],
@@ -52,6 +54,7 @@ describe("useUiOrderStore", () => {
     ).toEqual({
       version: 1,
       rooms: ["r2", "r1"],
+      collapsedRooms: ["r3", "r1"],
       channels: { "room-a": ["ch-2", "ch-1"] },
       memberTrees: { "room-a:ch-1": ["group:g1", "member:m1"] },
     });
@@ -180,5 +183,55 @@ describe("useUiOrderStore", () => {
     await store.flush();
 
     expect(store.getMemberTreeOrder("r1", "c1")).toEqual(["member:m2", "group:g1"]);
+  });
+
+  it("persists collapsedRooms via collapseRoom/uncollapseRoom and protects optimistic updates", async () => {
+    const initialLoad = deferred<UiOrder>();
+    vi.mocked(fetchUiOrder).mockReturnValueOnce(initialLoad.promise);
+    vi.mocked(updateUiOrder)
+      .mockResolvedValueOnce({
+        version: 1,
+        rooms: [],
+        collapsedRooms: ["r2"],
+        channels: {},
+        memberTrees: {},
+      })
+      .mockResolvedValueOnce({
+        version: 1,
+        rooms: [],
+        collapsedRooms: [],
+        channels: {},
+        memberTrees: {},
+      });
+
+    const store = useUiOrderStore();
+    const loadPromise = store.load();
+    store.collapseRoom("r2");
+    store.collapseRoom("r2"); // duplicate is ignored
+
+    initialLoad.resolve({
+      version: 1,
+      rooms: ["r1", "r2"],
+      collapsedRooms: [],
+      channels: {},
+      memberTrees: {},
+    });
+    await loadPromise;
+    await store.flush();
+
+    expect(store.rooms).toEqual(["r1", "r2"]);
+    expect(store.collapsedRooms).toEqual(["r2"]);
+    expect(updateUiOrder).toHaveBeenNthCalledWith(1, { collapsedRooms: ["r2"] });
+
+    store.uncollapseRoom("r2");
+    store.uncollapseRoom("r2"); // absent is ignored
+    await store.flush();
+
+    expect(store.collapsedRooms).toEqual([]);
+    expect(updateUiOrder).toHaveBeenNthCalledWith(2, { collapsedRooms: [] });
+
+    store.collapseRoom("r1");
+    store.reset();
+    expect(store.collapsedRooms).toEqual([]);
   });
 });

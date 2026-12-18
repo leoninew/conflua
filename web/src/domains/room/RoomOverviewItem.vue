@@ -3,6 +3,7 @@
     class="project-overview-item"
     :class="{
       'is-current': active,
+      'is-collapsed': collapsed,
       'is-highlighted': highlighted,
       'is-keyboard-highlighted': keyboardHighlighted,
     }"
@@ -39,6 +40,9 @@
         <span v-if="displayPath" class="project-overview-item-path">{{
           formatProjectPathSummary(displayPath)
         }}</span>
+      </span>
+      <span v-if="collapsed" class="project-overview-collapsed-badge">
+        {{ t("navigation.collapsed") }}
       </span>
       <span
         v-if="hasDraft"
@@ -77,6 +81,21 @@
           >
             <DropdownMenuItem class="room-menu-action" @select="emit('edit')">
               <AppIcon name="edit" />{{ t("navigation.edit") }}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              v-if="showCollapseAction && collapsed"
+              class="room-menu-action"
+              @select="emit('uncollapse')"
+            >
+              <AppIcon name="chevrons-up-down" />{{ t("navigation.uncollapse") }}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              v-else-if="showCollapseAction"
+              class="room-menu-action"
+              :disabled="!canCollapse"
+              @select="emit('collapse')"
+            >
+              <AppIcon name="chevrons-down-up" />{{ t("navigation.collapse") }}
             </DropdownMenuItem>
             <template v-if="showOpenActions">
               <DropdownMenuItem class="room-menu-action" @select="emit('openExplorer')">
@@ -123,11 +142,16 @@
     keyboardHighlighted?: boolean;
     choiceId?: string;
     canOpenWorkspace?: boolean;
+    collapsed?: boolean;
+    canCollapse?: boolean;
+    showCollapseAction?: boolean;
   }>();
 
   const emit = defineEmits<{
     select: [];
     edit: [];
+    collapse: [];
+    uncollapse: [];
     delete: [];
     openExplorer: [];
     openTerminal: [];
@@ -154,6 +178,21 @@
 </script>
 
 <style scoped>
+  .project-overview-item.is-collapsed .project-overview-item-name {
+    color: hsl(var(--muted-foreground));
+  }
+  .project-overview-collapsed-badge {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: hsl(var(--muted));
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 500;
+  }
   .project-overview-draft-badge {
     display: inline-flex;
     align-items: center;

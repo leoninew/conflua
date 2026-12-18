@@ -512,6 +512,9 @@ export default {
     reorderRoom: "{name}（拖动排序，或按 Alt+上下方向键）",
     manageRoom: "管理项目：{name}",
     edit: "编辑",
+    collapse: "折叠",
+    uncollapse: "取消折叠",
+    collapsed: "已折叠",
   },
   queue: {
     title: "队列",

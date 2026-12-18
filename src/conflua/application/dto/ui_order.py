@@ -108,6 +108,7 @@ class UiOrder(BaseModel):
 
     version: int = UI_ORDER_VERSION
     rooms: _OrderIds = Field(default_factory=list)
+    collapsed_rooms: _OrderIds = Field(default_factory=list, alias="collapsedRooms")
     channels: _OrderMap = Field(default_factory=dict)
     member_trees: _OrderMap = Field(default_factory=dict, alias="memberTrees")
 
@@ -116,6 +117,7 @@ class UpdateUiOrder(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     rooms: _OrderIds | None = None
+    collapsed_rooms: _OrderIds | None = Field(default=None, alias="collapsedRooms")
     channels: _OrderPatchMap | None = None
     member_trees: _OrderPatchMap | None = Field(default=None, alias="memberTrees")
 
@@ -132,12 +134,16 @@ def parse_stored_ui_order(raw: object) -> UiOrder:
     """Parse a persisted ui-order.json payload leniently, ignoring malformed entries."""
     if not isinstance(raw, Mapping):
         return UiOrder()
+    collapsed_rooms_raw = raw.get("collapsedRooms")
+    if collapsed_rooms_raw is None:
+        collapsed_rooms_raw = raw.get("collapsed_rooms")
     member_trees_raw = raw.get("memberTrees")
     if member_trees_raw is None:
         member_trees_raw = raw.get("member_trees")
     return UiOrder(
         version=UI_ORDER_VERSION,
         rooms=_sanitize_id_list(raw.get("rooms")),
+        collapsedRooms=_sanitize_id_list(collapsed_rooms_raw),
         channels=_sanitize_order_map(raw.get("channels")),
         memberTrees=_sanitize_order_map(member_trees_raw),
     )

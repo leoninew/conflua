@@ -64,11 +64,12 @@ export function normalizeUiOrderMap(raw: unknown): Record<string, string[]> {
   return result;
 }
 
-export function normalizeUiOrder(raw: unknown): UiOrder {
+export function normalizeUiOrder(raw: unknown): Required<UiOrder> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return {
       version: UI_ORDER_VERSION,
       rooms: [],
+      collapsedRooms: [],
       channels: {},
       memberTrees: {},
     };
@@ -77,6 +78,7 @@ export function normalizeUiOrder(raw: unknown): UiOrder {
   return {
     version: UI_ORDER_VERSION,
     rooms: normalizeUiOrderIds(payload.rooms),
+    collapsedRooms: normalizeUiOrderIds(payload.collapsedRooms ?? payload.collapsed_rooms),
     channels: normalizeUiOrderMap(payload.channels),
     memberTrees: normalizeUiOrderMap(payload.memberTrees ?? payload.member_trees),
   };
@@ -84,6 +86,7 @@ export function normalizeUiOrder(raw: unknown): UiOrder {
 
 export const useUiOrderStore = defineStore("uiOrder", () => {
   const rooms = ref<string[]>([]);
+  const collapsedRooms = ref<string[]>([]);
   const channels = ref<Record<string, string[]>>({});
   const memberTrees = ref<Record<string, string[]>>({});
   const loaded = ref(false);
@@ -94,23 +97,29 @@ export const useUiOrderStore = defineStore("uiOrder", () => {
   let flushPromise: Promise<void> | undefined;
 
   let roomsRevision = 0;
+  let collapsedRoomsRevision = 0;
   const channelRevisions = new Map<string, number>();
   const memberTreeRevisions = new Map<string, number>();
 
   let queuedRooms: string[] | undefined;
+  let queuedCollapsedRooms: string[] | undefined;
   const queuedChannels = new Map<string, string[] | null>();
   const queuedMemberTrees = new Map<string, string[] | null>();
 
   function applyRemoteOrder(
-    remote: UiOrder,
+    remote: Required<UiOrder>,
     snapshot: {
       roomsRev: number;
+      collapsedRoomsRev: number;
       channelRevs: Map<string, number>;
       treeRevs: Map<string, number>;
     },
   ): void {
     if (roomsRevision === snapshot.roomsRev) {
       rooms.value = remote.rooms;
+    }
+    if (collapsedRoomsRevision === snapshot.collapsedRoomsRev) {
+      collapsedRooms.value = remote.collapsedRooms;
     }
 
     const nextChannels: Record<string, string[]> = { ...remote.channels };
@@ -147,6 +156,7 @@ export const useUiOrderStore = defineStore("uiOrder", () => {
     const version = generation;
     const snapshot = {
       roomsRev: roomsRevision,
+      collapsedRoomsRev: collapsedRoomsRevision,
       channelRevs: new Map(channelRevisions),
       treeRevs: new Map(memberTreeRevisions),
     };
@@ -183,7 +193,12 @@ export const useUiOrderStore = defineStore("uiOrder", () => {
   }
 
   function hasQueuedUpdates(): boolean {
-    return queuedRooms !== undefined || queuedChannels.size > 0 || queuedMemberTrees.size > 0;
+    return (
+      queuedRooms !== undefined ||
+      queuedCollapsedRooms !== undefined ||
+      queuedChannels.size > 0 ||
+      queuedMemberTrees.size > 0
+    );
   }
 
   function scheduleFlush(): Promise<void> {
@@ -198,6 +213,10 @@ export const useUiOrderStore = defineStore("uiOrder", () => {
           patch.rooms = queuedRooms;
           queuedRooms = undefined;
         }
+        if (queuedCollapsedRooms !== undefined) {
+          patch.collapsedRooms = queuedCollapsedRooms;
+          queuedCollapsedRooms = undefined;
+        }
         if (queuedChannels.size > 0) {
           patch.channels = Object.fromEntries(queuedChannels.entries());
           queuedChannels.clear();
@@ -208,6 +227,7 @@ export const useUiOrderStore = defineStore("uiOrder", () => {
         }
         const snapshot = {
           roomsRev: roomsRevision,
+          collapsedRoomsRev: collapsedRoomsRevision,
           channelRevs: new Map(channelRevisions),
           treeRevs: new Map(memberTreeRevisions),
         };
@@ -245,6 +265,30 @@ export const useUiOrderStore = defineStore("uiOrder", () => {
     roomsRevision += 1;
     queuedRooms = cleaned;
     void scheduleFlush();
+  }
+
+  function setCollapsedRooms(ids: readonly string[]): void {
+    const cleaned = normalizeUiOrderIds(ids);
+    collapsedRooms.value = cleaned;
+    collapsedRoomsRevision += 1;
+    queuedCollapsedRooms = cleaned;
+    void scheduleFlush();
+  }
+
+  function collapseRoom(roomId: string): void {
+    const cleanedId = roomId.trim();
+    if (!cleanedId || collapsedRooms.value.includes(cleanedId)) {
+      return;
+    }
+    setCollapsedRooms([...collapsedRooms.value, cleanedId]);
+  }
+
+  function uncollapseRoom(roomId: string): void {
+    const cleanedId = roomId.trim();
+    if (!cleanedId || !collapsedRooms.value.includes(cleanedId)) {
+      return;
+    }
+    setCollapsedRooms(collapsedRooms.value.filter((id) => id !== cleanedId));
   }
 
   function getChannelOrder(roomId: string | undefined): string[] {
@@ -305,20 +349,24 @@ export const useUiOrderStore = defineStore("uiOrder", () => {
     pendingLoad = undefined;
     flushPromise = undefined;
     rooms.value = [];
+    collapsedRooms.value = [];
     channels.value = {};
     memberTrees.value = {};
     loaded.value = false;
     loading.value = false;
     roomsRevision = 0;
+    collapsedRoomsRevision = 0;
     channelRevisions.clear();
     memberTreeRevisions.clear();
     queuedRooms = undefined;
+    queuedCollapsedRooms = undefined;
     queuedChannels.clear();
     queuedMemberTrees.clear();
   }
 
   return {
     rooms,
+    collapsedRooms,
     channels,
     memberTrees,
     loaded,
@@ -327,6 +375,9 @@ export const useUiOrderStore = defineStore("uiOrder", () => {
     ensureLoaded,
     flush,
     setRoomOrder,
+    setCollapsedRooms,
+    collapseRoom,
+    uncollapseRoom,
     getChannelOrder,
     setChannelOrder,
     getMemberTreeOrder,

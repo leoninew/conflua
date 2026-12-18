@@ -50,6 +50,11 @@ class FileUiOrderStore:
             merged = UiOrder(
                 version=UI_ORDER_VERSION,
                 rooms=list(patch.rooms) if patch.rooms is not None else list(stored.rooms),
+                collapsedRooms=(
+                    list(patch.collapsed_rooms)
+                    if patch.collapsed_rooms is not None
+                    else list(stored.collapsed_rooms)
+                ),
                 channels=_merge_order_map(stored.channels, patch.channels),
                 memberTrees=_merge_order_map(stored.member_trees, patch.member_trees),
             )

@@ -41,13 +41,18 @@ const sampleRooms: Room[] = [
 let capturedSearchProps: Record<string, unknown> = {};
 let capturedOverviewDialogOpen: boolean | undefined;
 let tooltipPropsList: Array<Record<string, unknown>> = [];
-const capturedDropdownItems: Array<{ menuLabel?: string; label: string; onSelect?: () => void }> =
-  [];
+const capturedDropdownItems: Array<{
+  menuLabel?: string;
+  label: string;
+  disabled: boolean;
+  onSelect?: () => void;
+}> = [];
 let currentMenuLabel: string | undefined;
 const mockCrudRooms = ref<Room[]>([...sampleRooms]);
 const mockCrudLoading = ref(false);
 const mockCrudLoadFailed = ref(false);
 const startCreateMock = vi.fn();
+const selectRoomMock = vi.fn();
 
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -85,13 +90,15 @@ vi.mock("reka-ui", async (importOriginal) => {
         .map((vnode) => (typeof vnode.children === "string" ? vnode.children : ""))
         .join("")
         .trim();
+      const disabled = Boolean(props.disabled ?? attrs.disabled);
       const onSelect = attrs.onSelect ?? props.onSelect;
       capturedDropdownItems.push({
         menuLabel: currentMenuLabel,
         label: text,
+        disabled,
         onSelect: typeof onSelect === "function" ? (onSelect as () => void) : undefined,
       });
-      return h("button", { type: "button" }, rendered);
+      return h("button", { type: "button", disabled }, rendered);
     },
     TooltipProvider: passthrough,
     TooltipRoot: passthrough,
@@ -145,7 +152,7 @@ vi.mock("@/domains/room/useRoomCrud", () => ({
     closeDeleteDialog: vi.fn(),
     deleteRoom: vi.fn(),
     load: vi.fn(),
-    selectRoom: vi.fn(),
+    selectRoom: selectRoomMock,
     startCreate: startCreateMock,
     saveRoom: vi.fn(),
     startEdit: vi.fn(),
@@ -162,7 +169,9 @@ import { createAppI18n } from "@/i18n";
 import { resetDesktopShellUxForTest } from "@/services/desktopShellUx";
 import { clearShortcutBinding, resetKeyboardShortcutsForTest } from "@/services/keyboardShortcuts";
 import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
+import { useNavigationActivity } from "@/stores/navigationActivity";
 import { useToastsStore } from "@/stores/toasts";
+import { useUiOrderStore } from "@/stores/uiOrder";
 import { desktopPeer } from "../../fixtures/desktopPeer";
 
 function makeKeyEvent(key: string, extra: Partial<{ altKey: boolean; ctrlKey: boolean }> = {}) {
@@ -204,6 +213,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     mockCrudLoading.value = false;
     mockCrudLoadFailed.value = false;
     startCreateMock.mockReset();
+    selectRoomMock.mockReset();
     vi.stubGlobal("navigator", {
       platform: "Win32",
       userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
@@ -691,5 +701,140 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     const remoteHtml = await renderToString(remoteApp);
     expect(remoteHtml).not.toContain("在文件管理器中打开");
     expect(remoteHtml).not.toContain("在终端中打开");
+  });
+
+  it("collapses desktop project tabs via ... menu, flags collapsed unread activity, and uncollapses on selection", async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/", name: "room", component: { render: () => h("div") } },
+        { path: "/room/:roomId", name: "room-entry", component: { render: () => h("div") } },
+      ],
+    });
+    await router.push("/room/room-1");
+    await router.isReady();
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const uiOrder = useUiOrderStore(pinia);
+    const collapseSpy = vi.spyOn(uiOrder, "collapseRoom").mockImplementation((roomId: string) => {
+      if (!uiOrder.collapsedRooms.includes(roomId)) {
+        uiOrder.collapsedRooms = [...uiOrder.collapsedRooms, roomId];
+      }
+    });
+    const uncollapseSpy = vi
+      .spyOn(uiOrder, "uncollapseRoom")
+      .mockImplementation((roomId: string) => {
+        uiOrder.collapsedRooms = uiOrder.collapsedRooms.filter((id) => id !== roomId);
+      });
+
+    const i18n = createAppI18n("zh-CN");
+    const renderSwitcher = async () => {
+      capturedDropdownItems.length = 0;
+      const app = createSSRApp({ render: () => h(RoomSwitcher) });
+      app.use(pinia);
+      app.use(router);
+      app.use(i18n);
+      return renderToString(app);
+    };
+
+    const initialHtml = await renderSwitcher();
+    expect(initialHtml).toContain('data-room-id="room-1"');
+    expect(initialHtml).toContain('data-room-id="room-2"');
+    expect(initialHtml).toContain('data-room-id="room-3"');
+
+    // Collapse non-active tab room-2 -> hides it from top bar without changing active room
+    const betaMenuLabel = i18n.global.t("navigation.manageRoom", { name: "Beta" });
+    const betaCollapse = capturedDropdownItems.find(
+      (item) => item.menuLabel === betaMenuLabel && item.label === "折叠",
+    );
+    expect(betaCollapse).toBeDefined();
+    expect(betaCollapse!.disabled).toBe(false);
+    betaCollapse!.onSelect?.();
+    expect(collapseSpy).toHaveBeenCalledWith("room-2");
+    expect(selectRoomMock).not.toHaveBeenCalled();
+
+    // Mark collapsed room-2 as having unread activity -> overview trigger shows unread dot
+    const activity = useNavigationActivity(pinia);
+    activity.unread.set("room-2", new Set(["ch-1"]));
+
+    const afterCollapseHtml = await renderSwitcher();
+    expect(afterCollapseHtml).toContain('data-room-id="room-1"');
+    expect(afterCollapseHtml).not.toContain('data-room-id="room-2"');
+    expect(afterCollapseHtml).toContain('data-room-id="room-3"');
+    expect(afterCollapseHtml).toContain("project-switcher-overview-dot");
+
+    // Collapsing active tab room-1 switches to adjacent visible tab room-3
+    const alphaMenuLabel = i18n.global.t("navigation.manageRoom", { name: "Alpha" });
+    const alphaCollapse = capturedDropdownItems.find(
+      (item) => item.menuLabel === alphaMenuLabel && item.label === "折叠",
+    );
+    expect(alphaCollapse!.disabled).toBe(false);
+    alphaCollapse!.onSelect?.();
+    expect(collapseSpy).toHaveBeenCalledWith("room-1");
+    expect(selectRoomMock).toHaveBeenCalledWith(sampleRooms[2]);
+
+    // When only room-3 remains visible, its Collapse action is disabled
+    await router.push("/room/room-3");
+    await router.isReady();
+    const lastVisibleHtml = await renderSwitcher();
+    expect(lastVisibleHtml).toContain('data-room-id="room-3"');
+    expect(lastVisibleHtml).not.toContain('data-room-id="room-1"');
+    const gammaMenuLabel = i18n.global.t("navigation.manageRoom", { name: "Gamma" });
+    const gammaCollapse = capturedDropdownItems.find(
+      (item) => item.menuLabel === gammaMenuLabel && item.label === "折叠",
+    );
+    expect(gammaCollapse!.disabled).toBe(true);
+
+    // Navigating to previously collapsed room-2 automatically uncollapses it
+    await router.push("/room/room-2");
+    await router.isReady();
+    await renderSwitcher();
+    expect(uncollapseSpy).toHaveBeenCalledWith("room-2");
+    expect(uiOrder.collapsedRooms).not.toContain("room-2");
+
+    // RoomOverviewDialog shows collapsed badge and Uncollapse/Collapse actions
+    const onCollapse = vi.fn();
+    const onUncollapse = vi.fn();
+    capturedDropdownItems.length = 0;
+    const overviewApp = createSSRApp({
+      render: () =>
+        h(RoomOverviewDialog, {
+          open: true,
+          rooms: sampleRooms,
+          activeRoomId: "room-2",
+          hasActivity: () => false,
+          collapsedRoomIds: new Set(["room-1"]),
+          canCollapseRoom: (roomId: string) => roomId !== "room-1",
+          onCollapse,
+          onUncollapse,
+        }),
+    });
+    overviewApp.use(pinia);
+    overviewApp.use(i18n);
+    const overviewHtml = await renderToString(overviewApp);
+    expect(overviewHtml).toContain("已折叠");
+    expect(overviewHtml).toContain("project-overview-collapsed-badge");
+
+    const overviewUncollapse = capturedDropdownItems.find(
+      (item) => item.menuLabel === alphaMenuLabel && item.label === "取消折叠",
+    );
+    const overviewCollapse = capturedDropdownItems.find(
+      (item) => item.menuLabel === betaMenuLabel && item.label === "折叠",
+    );
+    expect(overviewUncollapse).toBeDefined();
+    expect(overviewCollapse).toBeDefined();
+    overviewUncollapse!.onSelect?.();
+    overviewCollapse!.onSelect?.();
+    expect(onUncollapse).toHaveBeenCalledWith(sampleRooms[0]);
+    expect(onCollapse).toHaveBeenCalledWith(sampleRooms[1]);
   });
 });

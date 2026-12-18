@@ -20,20 +20,20 @@
           @wheel="handleTabsWheel"
         >
           <VueDraggable
-            v-model="rooms"
+            v-model="visibleRooms"
             tag="div"
             class="project-tabs-list"
             draggable=".project-tab-item"
             filter=".project-tab-more"
             :prevent-on-filter="false"
             direction="horizontal"
-            :disabled="rooms.length <= 1 || Boolean(openMenuRoomId)"
+            :disabled="visibleRooms.length <= 1 || Boolean(openMenuRoomId)"
             ghost-class="project-tab-drag-ghost"
             chosen-class="project-tab-drag-chosen"
             :animation="150"
           >
             <div
-              v-for="room in rooms"
+              v-for="room in visibleRooms"
               :key="room.id"
               :data-room-id="room.id"
               class="project-tab-item"
@@ -50,8 +50,8 @@
                 :title="projectDisplayPath(room) || room.name"
                 aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
                 @click="handleSelectRoom(room)"
-                @keydown.alt.left.prevent.stop="moveRoom(room.id, -1)"
-                @keydown.alt.right.prevent.stop="moveRoom(room.id, 1)"
+                @keydown.alt.left.prevent.stop="moveVisibleTab(room.id, -1)"
+                @keydown.alt.right.prevent.stop="moveVisibleTab(room.id, 1)"
               >
                 <span
                   v-if="roomHasActivity(room.id)"
@@ -94,6 +94,13 @@
                   >
                     <DropdownMenuItem class="room-menu-action" @select="handleEditRoom(room)">
                       <AppIcon name="edit" />{{ t("navigation.edit") }}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      class="room-menu-action"
+                      :disabled="!canCollapseTab(room.id)"
+                      @select="handleCollapseRoom(room)"
+                    >
+                      <AppIcon name="chevrons-down-up" />{{ t("navigation.collapse") }}
                     </DropdownMenuItem>
                     <template v-if="canOpenLocalWorkspace && Boolean(room.workspacePath)">
                       <DropdownMenuItem
@@ -144,6 +151,11 @@
             @click="overviewOpen = true"
           >
             <AppIcon name="layout-grid" />
+            <span
+              v-if="hasCollapsedActivity"
+              class="navigation-message-dot project-switcher-overview-dot"
+              aria-hidden="true"
+            />
           </button>
         </AppTooltip>
       </div>
@@ -171,9 +183,13 @@
     :active-room-id="activeRoomId"
     :has-activity="roomHasActivity"
     :can-open-workspace="canOpenLocalWorkspace"
+    :collapsed-room-ids="effectiveCollapsedRoomIds"
+    :can-collapse-room="canCollapseTab"
     @select="handleSelectRoom"
     @create="startCreate"
     @edit="startEdit"
+    @collapse="handleCollapseRoom"
+    @uncollapse="handleUncollapseRoom"
     @delete="startDelete"
     @open-explorer="handleOpenRoomExplorer"
     @open-terminal="handleOpenRoomTerminal"
@@ -221,6 +237,13 @@
   import RoomOverviewDialog from "@/domains/room/RoomOverviewDialog.vue";
   import RoomSetupDialog from "@/domains/room/RoomSetupDialog.vue";
   import {
+    canCollapseRoom,
+    mergeVisibleRoomOrder,
+    moveVisibleRoomOrder,
+    nextRoomAfterCollapse,
+    resolveVisibleRooms,
+  } from "@/domains/room/roomTabCollapse";
+  import {
     applyHorizontalTabWheel,
     scrollActiveRoomTabIntoView,
   } from "@/domains/room/roomTabNavigation";
@@ -241,10 +264,12 @@
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { useRoomsStore } from "@/stores/rooms";
   import { useToastsStore } from "@/stores/toasts";
+  import { useUiOrderStore } from "@/stores/uiOrder";
 
   const { t } = useI18n();
   const route = useRoute();
   const roomsStore = useRoomsStore();
+  const uiOrderStore = useUiOrderStore();
   const activity = useNavigationActivity();
   const toasts = useToastsStore();
 
@@ -253,6 +278,7 @@
   const mobilePicker = ref<InstanceType<typeof MobileRoomPicker>>();
   const overviewOpen = ref(false);
   const openMenuRoomId = ref<string>();
+  const collapsingRoomId = ref<string>();
 
   const mobileQuery =
     typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -304,6 +330,65 @@
     closeRoomDialog,
     startDelete,
   } = useRoomCrud({ activeRoomId });
+
+  const collapsedRoomSet = computed(() => new Set(uiOrderStore.collapsedRooms));
+  const visibleRooms = computed<Room[]>({
+    get: () =>
+      resolveVisibleRooms(
+        rooms.value,
+        collapsedRoomSet.value,
+        activeRoomId.value,
+        collapsingRoomId.value,
+      ),
+    set: (nextVisible) => {
+      rooms.value = mergeVisibleRoomOrder(rooms.value, nextVisible);
+    },
+  });
+  const effectiveCollapsedRoomIds = computed(() => {
+    const visibleIds = new Set(visibleRooms.value.map((room) => room.id));
+    return new Set(rooms.value.filter((room) => !visibleIds.has(room.id)).map((room) => room.id));
+  });
+  const hasCollapsedActivity = computed(() =>
+    rooms.value.some(
+      (room) => effectiveCollapsedRoomIds.value.has(room.id) && roomHasActivity(room.id),
+    ),
+  );
+
+  function canCollapseTab(roomId: string): boolean {
+    return canCollapseRoom(rooms.value, collapsedRoomSet.value, activeRoomId.value, roomId);
+  }
+
+  function moveVisibleTab(roomId: string, delta: -1 | 1): void {
+    const next = moveVisibleRoomOrder(rooms.value, visibleRooms.value, roomId, delta);
+    if (next) {
+      rooms.value = next;
+    }
+  }
+
+  function handleCollapseRoom(room: Room): void {
+    skipMenuCloseAutoFocus = true;
+    if (!canCollapseTab(room.id)) {
+      return;
+    }
+    if (activeRoomId.value === room.id) {
+      const next = nextRoomAfterCollapse(visibleRooms.value, room.id);
+      if (!next) {
+        return;
+      }
+      collapsingRoomId.value = room.id;
+      uiOrderStore.collapseRoom(room.id);
+      selectRoom(next);
+      return;
+    }
+    uiOrderStore.collapseRoom(room.id);
+  }
+
+  function handleUncollapseRoom(room: Room): void {
+    if (collapsingRoomId.value === room.id) {
+      collapsingRoomId.value = undefined;
+    }
+    uiOrderStore.uncollapseRoom(room.id);
+  }
 
   function tabAriaLabel(room: Room): string {
     const notes: string[] = [];
@@ -385,11 +470,32 @@
 
   function handleSelectRoom(room: Room): void {
     overviewOpen.value = false;
+    if (collapsingRoomId.value === room.id) {
+      collapsingRoomId.value = undefined;
+    }
+    uiOrderStore.uncollapseRoom(room.id);
     selectRoom(room);
   }
 
   watch(
-    [activeRoomId, mobile, loading, loadFailed, () => rooms.value.length],
+    [activeRoomId, () => uiOrderStore.collapsedRooms],
+    ([currentRoomId]) => {
+      if (collapsingRoomId.value && currentRoomId !== collapsingRoomId.value) {
+        collapsingRoomId.value = undefined;
+      }
+      if (
+        currentRoomId &&
+        currentRoomId !== collapsingRoomId.value &&
+        collapsedRoomSet.value.has(currentRoomId)
+      ) {
+        uiOrderStore.uncollapseRoom(currentRoomId);
+      }
+    },
+    { immediate: true },
+  );
+
+  watch(
+    [activeRoomId, mobile, loading, loadFailed, () => visibleRooms.value.length],
     ([, isMobile, isLoading, isFailed, count]) => {
       if (isMobile || isLoading || isFailed || count === 0) {
         return;
@@ -593,10 +699,16 @@
   }
   .project-switcher-add,
   .project-switcher-overview {
+    position: relative;
     width: 30px;
     height: 30px;
     border: 0;
     border-radius: var(--radius-sm);
+  }
+  .project-switcher-overview-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
   }
   .project-switcher-add:hover,
   .project-switcher-overview:hover {

@@ -526,6 +526,9 @@ export default {
     reorderRoom: "{name} (drag to reorder, or use Alt and the up/down arrow keys)",
     manageRoom: "Manage project: {name}",
     edit: "Edit",
+    collapse: "Collapse",
+    uncollapse: "Uncollapse",
+    collapsed: "Collapsed",
   },
   queue: {
     title: "Queue",

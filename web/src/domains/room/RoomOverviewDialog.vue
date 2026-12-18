@@ -55,10 +55,15 @@
             :keyboard-highlighted="keyboardNavActive && highlightedIndex === index"
             :has-activity="hasActivity(room.id)"
             :can-open-workspace="canOpenWorkspace"
+            :collapsed="Boolean(collapsedRoomIds?.has(room.id))"
+            :can-collapse="canCollapseRoom ? canCollapseRoom(room.id) : false"
+            :show-collapse-action="Boolean(collapsedRoomIds)"
             draggable
             @mouseenter="highlightedIndex = index"
             @select="selectFromOverview(room)"
             @edit="openEditFromOverview(room)"
+            @collapse="emit('collapse', room)"
+            @uncollapse="emit('uncollapse', room)"
             @delete="openDeleteFromOverview(room)"
             @open-explorer="openExplorerFromOverview(room)"
             @open-terminal="openTerminalFromOverview(room)"
@@ -77,9 +82,14 @@
             :keyboard-highlighted="keyboardNavActive && highlightedIndex === index"
             :has-activity="hasActivity(room.id)"
             :can-open-workspace="canOpenWorkspace"
+            :collapsed="Boolean(collapsedRoomIds?.has(room.id))"
+            :can-collapse="canCollapseRoom ? canCollapseRoom(room.id) : false"
+            :show-collapse-action="Boolean(collapsedRoomIds)"
             @mouseenter="highlightedIndex = index"
             @select="selectFromOverview(room)"
             @edit="openEditFromOverview(room)"
+            @collapse="emit('collapse', room)"
+            @uncollapse="emit('uncollapse', room)"
             @delete="openDeleteFromOverview(room)"
             @open-explorer="openExplorerFromOverview(room)"
             @open-terminal="openTerminalFromOverview(room)"
@@ -118,6 +128,8 @@
     activeRoomId?: string;
     hasActivity: (roomId: string) => boolean;
     canOpenWorkspace?: boolean;
+    collapsedRoomIds?: ReadonlySet<string>;
+    canCollapseRoom?: (roomId: string) => boolean;
   }>();
 
   const emit = defineEmits<{
@@ -126,6 +138,8 @@
     select: [room: Room];
     create: [];
     edit: [room: Room];
+    collapse: [room: Room];
+    uncollapse: [room: Room];
     delete: [room: Room];
     openExplorer: [room: Room];
     openTerminal: [room: Room];

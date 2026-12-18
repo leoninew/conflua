@@ -3,12 +3,14 @@ import { apiClient } from "@/services/api";
 export type UiOrder = {
   version: number;
   rooms: string[];
+  collapsedRooms?: string[];
   channels: Record<string, string[]>;
   memberTrees: Record<string, string[]>;
 };
 
 export type UiOrderPatch = {
   rooms?: string[];
+  collapsedRooms?: string[];
   channels?: Record<string, string[] | null>;
   memberTrees?: Record<string, string[] | null>;
 };

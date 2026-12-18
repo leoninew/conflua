@@ -54,7 +54,9 @@ def test_ui_order_paths_follow_profile_and_explicit_root(
 def test_file_store_returns_empty_without_creating_file_when_missing(tmp_path: Path) -> None:
     path = tmp_path / UI_ORDER_FILENAME
     store = FileUiOrderStore(path)
-    assert store.load() == UiOrder(version=UI_ORDER_VERSION, rooms=[], channels={}, memberTrees={})
+    assert store.load() == UiOrder(
+        version=UI_ORDER_VERSION, rooms=[], collapsedRooms=[], channels={}, memberTrees={}
+    )
     assert not path.exists()
 
 
@@ -81,6 +83,7 @@ def test_partially_corrupted_file_keeps_valid_entries_and_ignores_bad_ones(tmp_p
             {
                 "version": 999,
                 "rooms": [" r2 ", 42, "", "r1", "r2", "bad\nid", None],
+                "collapsed_rooms": [" r3 ", "r1", "r3", 99, "bad\nid", ""],
                 "channels": {
                     "room-a": ["ch-2", "ch-1", "ch-2", 123, ""],
                     "room-empty": [123, "   "],
@@ -101,6 +104,7 @@ def test_partially_corrupted_file_keeps_valid_entries_and_ignores_bad_ones(tmp_p
     assert loaded.model_dump(by_alias=True) == {
         "version": 1,
         "rooms": ["r2", "r1"],
+        "collapsedRooms": ["r3", "r1"],
         "channels": {"room-a": ["ch-2", "ch-1"]},
         "memberTrees": {"room-a:ch-1": ["group:g1", "member:m1"]},
     }
@@ -114,22 +118,26 @@ def test_file_store_partial_updates_preserve_other_scopes_and_delete_empty_or_nu
 
     first = service.update(UpdateUiOrder.model_validate({"rooms": ["r2", "r1", "r2"]}))
     assert first.rooms == ["r2", "r1"]
+    assert first.collapsed_rooms == []
 
     second = service.update(
         UpdateUiOrder.model_validate(
             {
+                "collapsedRooms": ["r2", "r2"],
                 "channels": {"r1": ["c2", "c1"], "r2": ["c9"]},
                 "memberTrees": {"r1:c1": ["group:g1", "member:m1"]},
             }
         )
     )
     assert second.rooms == ["r2", "r1"]
+    assert second.collapsed_rooms == ["r2"]
     assert second.channels == {"r1": ["c2", "c1"], "r2": ["c9"]}
     assert second.member_trees == {"r1:c1": ["group:g1", "member:m1"]}
 
-    # Updating only r1 channels preserves r2 channels, rooms, and memberTrees
+    # Updating only r1 channels preserves r2 channels, rooms, collapsedRooms, and memberTrees
     third = service.update(UpdateUiOrder.model_validate({"channels": {"r1": ["c1", "c2"]}}))
     assert third.rooms == ["r2", "r1"]
+    assert third.collapsed_rooms == ["r2"]
     assert third.channels == {"r1": ["c1", "c2"], "r2": ["c9"]}
     assert third.member_trees == {"r1:c1": ["group:g1", "member:m1"]}
 
@@ -137,11 +145,13 @@ def test_file_store_partial_updates_preserve_other_scopes_and_delete_empty_or_nu
     fourth = service.update(
         UpdateUiOrder.model_validate(
             {
+                "collapsedRooms": [],
                 "channels": {"r2": None, "r1": []},
                 "memberTrees": {"r1:c1": None},
             }
         )
     )
+    assert fourth.collapsed_rooms == []
     assert fourth.channels == {}
     assert fourth.member_trees == {}
     assert fourth.rooms == ["r2", "r1"]
@@ -150,6 +160,7 @@ def test_file_store_partial_updates_preserve_other_scopes_and_delete_empty_or_nu
     assert persisted == {
         "version": 1,
         "rooms": ["r2", "r1"],
+        "collapsedRooms": [],
         "channels": {},
         "memberTrees": {},
     }
@@ -159,10 +170,12 @@ def test_update_dto_rejects_empty_null_extra_and_control_chars() -> None:
     for invalid in (
         {},
         {"rooms": None},
+        {"collapsedRooms": None},
         {"channels": None},
         {"memberTrees": None},
         {"rooms": ["r1"], "unknown": []},
         {"rooms": ["bad\nid"]},
+        {"collapsedRooms": ["bad\nid"]},
         {"channels": {"bad\nkey": ["c1"]}},
     ):
         with pytest.raises(ValidationError):
@@ -217,6 +230,7 @@ def test_http_ui_order_routes_bypass_db_transaction_and_handle_errors(tmp_path: 
         assert initial.json() == {
             "version": 1,
             "rooms": [],
+            "collapsedRooms": [],
             "channels": {},
             "memberTrees": {},
         }
@@ -225,6 +239,7 @@ def test_http_ui_order_routes_bypass_db_transaction_and_handle_errors(tmp_path: 
             "/api/ui-order",
             json={
                 "rooms": ["r2", "r1"],
+                "collapsedRooms": ["r1"],
                 "channels": {"r1": ["c2", "c1"]},
                 "memberTrees": {"r1:c1": ["group:g1", "member:m1"]},
             },
@@ -233,6 +248,7 @@ def test_http_ui_order_routes_bypass_db_transaction_and_handle_errors(tmp_path: 
         assert patched.json() == {
             "version": 1,
             "rooms": ["r2", "r1"],
+            "collapsedRooms": ["r1"],
             "channels": {"r1": ["c2", "c1"]},
             "memberTrees": {"r1:c1": ["group:g1", "member:m1"]},
         }
