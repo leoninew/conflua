@@ -16,6 +16,8 @@ let tooltipRenderCount = 0;
 let contentPropsList: Array<Record<string, unknown>> = [];
 let mockAvailable = ref(true);
 let mockLocalLabel = ref("Workstation");
+let mockTargets = ref<RemotePeerTargetView[]>([]);
+let mockLiveStatuses = ref<Record<string, DeviceLiveStatus>>({});
 const selectMock = vi.fn();
 
 vi.mock("@/components/AppTooltip.vue", () => ({
@@ -36,8 +38,8 @@ vi.mock("@/domains/remote/desktopPeerSwitcher", async (importOriginal) => {
     useDesktopPeerSwitcher: () => ({
       available: mockAvailable,
       localLabel: mockLocalLabel,
-      targets: ref([]),
-      liveStatuses: ref({}),
+      targets: mockTargets,
+      liveStatuses: mockLiveStatuses,
       setLiveStatus: vi.fn(),
       pruneLiveStatuses: vi.fn(),
       probeTargetStatus: vi.fn(),
@@ -73,14 +75,13 @@ vi.mock("reka-ui", async (importOriginal) => {
       return slots.default?.();
     },
     DropdownMenuSeparator: () => h("hr"),
-    DropdownMenuGroup: passthrough,
-    DropdownMenuLabel: passthrough,
     DropdownMenuItem: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
       h("div", { role: "menuitem", ...attrs }, slots.default?.()),
   };
 });
 
 import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
+import type { DeviceLiveStatus } from "@/domains/settings/unifiedDeviceTypes";
 import { createAppI18n } from "@/i18n";
 import {
   clearShortcutBinding,
@@ -88,6 +89,8 @@ import {
   setShortcutBinding,
 } from "@/services/keyboardShortcuts";
 import { resetRemoteContextForTest } from "@/services/remoteContext";
+import type { RemotePeerTargetView } from "@/services/remotePeersApi";
+import { desktopPeer } from "../../fixtures/desktopPeer";
 
 async function makeRouter() {
   const router = createRouter({
@@ -108,6 +111,8 @@ describe("DesktopPeerSwitcher component", () => {
     contentPropsList = [];
     mockAvailable = ref(true);
     mockLocalLabel = ref("Workstation");
+    mockTargets = ref([]);
+    mockLiveStatuses = ref({});
     selectMock.mockReset();
     vi.stubGlobal("navigator", {
       platform: "Win32",
@@ -403,5 +408,42 @@ describe("DesktopPeerSwitcher component", () => {
     expect(previousFocus.focus).toHaveBeenCalledOnce();
 
     sidebarApp.unmount();
+  });
+
+  it("renders multi-endpoint devices as flat items with LAN first and offline text status", async () => {
+    const router = await makeRouter();
+    mockTargets.value = [
+      desktopPeer({
+        targetId: "peer-gate",
+        label: "Studio PC",
+        mode: "gate",
+        baseUrl: "https://conflua.preflite.cn",
+        serverDeviceId: "studio-01",
+      }),
+      desktopPeer({
+        targetId: "peer-lan",
+        label: "Studio PC",
+        mode: "lan",
+        baseUrl: "http://10.126.126.5:9082",
+        serverDeviceId: "studio-01",
+      }),
+    ];
+    mockLiveStatuses.value = {
+      "peer-lan": "online",
+      "peer-gate": "offline",
+    };
+
+    const app = createSSRApp({
+      render: () => h(DesktopPeerSwitcher),
+    });
+    app.use(createPinia());
+    app.use(router);
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    expect(html.match(/peer-menu-single/g)).toHaveLength(2);
+    expect(html.indexOf("10.126.126.5:9082")).toBeLessThan(html.indexOf("conflua.preflite.cn"));
+    expect(html).toContain('data-status="offline"');
+    expect(html).toContain("离线");
   });
 });

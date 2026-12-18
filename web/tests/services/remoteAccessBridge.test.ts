@@ -83,6 +83,12 @@ describe("desktop remote access bridge", () => {
       },
       { ...base, lan: { ...lan, addresses: [{}] } },
       { ...base, lan: { ...lan, status: "connected" } },
+      { ...base, lan: { ...lan, enabledInterfaces: "192.168.1.10" } },
+      { ...base, lan: { ...lan, enabledInterfaces: [123] } },
+      { ...base, lan: { ...lan, addresses: [{ ...address, enabled: "true" }] } },
+      { ...base, lan: { ...lan, addresses: [{ ...address, listening: 1 }] } },
+      { ...base, lan: { ...lan, addresses: [{ ...address, isVirtual: "no" }] } },
+      { ...base, lan: { ...lan, addresses: [{ ...address, error: 500 }] } },
       { ...base, gateways: "not-an-array" },
       { ...base, gateways: [{ id: "gw-1" }] },
       {
@@ -149,6 +155,63 @@ describe("desktop remote access bridge", () => {
       "and-9f8e7d6c5b4a3210",
       "and-9f8e7d6c5b4a3210",
     ]);
+  });
+
+  it("validates multi-adapter LAN snapshots and forwards interfaces in saveLanConfig", async () => {
+    const multiLan = {
+      ...lan,
+      enabledInterfaces: ["192.168.1.10", "10.0.0.5"],
+      addresses: [
+        {
+          ...address,
+          enabled: true,
+          listening: true,
+          isVirtual: false,
+          error: null,
+        },
+        {
+          host: "10.0.0.5",
+          label: "Ethernet",
+          url: "http://10.0.0.5:9082",
+          preferred: false,
+          enabled: true,
+          listening: false,
+          isVirtual: false,
+          error: "Port in use",
+        },
+        {
+          host: "192.168.56.1",
+          label: "VirtualBox",
+          url: "http://192.168.56.1:9082",
+          preferred: false,
+          enabled: false,
+          listening: false,
+          isVirtual: true,
+          error: null,
+        },
+      ],
+    };
+    const nativeWindow = new EventTarget() as EventTarget & {
+      pywebview?: { api: Record<string, unknown> };
+    };
+    const api = {
+      remote_access_get_state: vi.fn().mockResolvedValue({ ...base, lan: multiLan }),
+      remote_access_save_lan_config: vi.fn().mockResolvedValue({ ...base, lan: multiLan }),
+    };
+    nativeWindow.pywebview = { api };
+    vi.stubGlobal("window", nativeWindow);
+
+    const service = await import("@/services/remoteAccessBridge");
+    const parsed = service.parseRemoteAccessSnapshot({ ...base, lan: multiLan });
+    expect(parsed.lan).toEqual(multiLan);
+
+    const bridge = service.useRemoteAccessBridge();
+    await bridge.saveLanConfig({ port: 9082, interfaces: ["192.168.1.10", "10.0.0.5"] });
+    expect(api.remote_access_save_lan_config).toHaveBeenCalledWith({
+      port: 9082,
+      interfaces: ["192.168.1.10", "10.0.0.5"],
+    });
+    expect(bridge.snapshot.value?.lan?.enabledInterfaces).toEqual(["192.168.1.10", "10.0.0.5"]);
   });
 
   it("calls each action on its bound API and prevents stale refreshes from replacing newer state", async () => {

@@ -28,7 +28,6 @@
           :active-switching-id="activeSwitchingId"
           @select="handleDeviceRowClick"
           @refresh="handleRefreshDevice"
-          @refresh-group="handleRefreshDeviceGroup"
           @rename="startRename"
           @remove-device="startRemoveDevice"
         />
@@ -74,7 +73,6 @@
             :active-switching-id="activeSwitchingId"
             @select="handleDeviceRowClick"
             @refresh="handleRefreshDevice"
-            @refresh-group="handleRefreshDeviceGroup"
             @rename="startRename"
             @remove-device="startRemoveDevice"
           />
@@ -277,13 +275,6 @@
     if (device.source === "web-gate" || device.source === "web-lan") {
       await webClient.probeRow(device);
     }
-  }
-
-  async function handleRefreshDeviceGroup(devices: UnifiedDeviceRow[]): Promise<void> {
-    if (isSwitchingBusy.value) {
-      return;
-    }
-    await Promise.all(devices.map((device) => handleRefreshDevice(device)));
   }
 
   function startRename(device: UnifiedDeviceRow): void {

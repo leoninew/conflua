@@ -4,7 +4,10 @@ import {
   peerModeIcon,
   type PeerEndpointIcon,
 } from "@/domains/remote/peerMenuGroups";
-import type { UnifiedDeviceRow } from "@/domains/settings/unifiedDeviceTypes";
+import {
+  normalizeEndpointOrigin,
+  type UnifiedDeviceRow,
+} from "@/domains/settings/unifiedDeviceTypes";
 
 export interface SettingsDeviceEndpoint {
   id: string;
@@ -25,13 +28,7 @@ export type SettingsDeviceGroup =
       id: string;
       label: string;
       endpoint: SettingsDeviceEndpoint;
-    }
-  | {
-      kind: "multi";
-      id: string;
-      label: string;
-      primaryDevice: UnifiedDeviceRow;
-      endpoints: SettingsDeviceEndpoint[];
+      endpointCount: number;
     };
 
 function resolveEndpointMode(device: UnifiedDeviceRow): "lan" | "gate" {
@@ -44,6 +41,33 @@ function resolveEndpointMode(device: UnifiedDeviceRow): "lan" | "gate" {
 function resolveEndpointAddress(device: UnifiedDeviceRow): string {
   const origin = device.channels[0]?.origin || device.address;
   return formatCompactPeerAddress(origin);
+}
+
+export function resolveEndpointShareUrl(endpoint: SettingsDeviceEndpoint): string | null {
+  if (endpoint.device.statusBadge === "revoked") {
+    return null;
+  }
+  const rawOrigin = endpoint.device.channels[0]?.origin ?? "";
+  const origin = normalizeEndpointOrigin(rawOrigin);
+  if (!/^https?:\/\//i.test(origin)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(origin);
+    if (parsed.username || parsed.password) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  if (endpoint.mode === "lan") {
+    return origin;
+  }
+  const serverDeviceId = endpoint.device.serverDeviceId?.trim();
+  if (!serverDeviceId) {
+    return null;
+  }
+  return `${origin}/remote/pair?device=${encodeURIComponent(serverDeviceId)}`;
 }
 
 export function buildSettingsDeviceGroups(
@@ -90,20 +114,13 @@ export function buildSettingsDeviceGroups(
     if (!group) {
       continue;
     }
-    if (group.endpoints.length === 1) {
+    for (const endpoint of group.endpoints) {
       result.push({
         kind: "single",
-        id: group.id,
+        id: endpoint.id,
         label: group.label,
-        endpoint: group.endpoints[0],
-      });
-    } else {
-      result.push({
-        kind: "multi",
-        id: group.id,
-        label: group.label,
-        primaryDevice: group.endpoints[0].device,
-        endpoints: group.endpoints,
+        endpoint,
+        endpointCount: group.endpoints.length,
       });
     }
   }

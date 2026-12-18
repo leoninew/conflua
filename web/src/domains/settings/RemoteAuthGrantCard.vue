@@ -7,8 +7,8 @@
           class="remote-auth-device-icon"
         />
         <div class="remote-auth-meta">
-          <span class="remote-auth-label">{{ device.deviceLabel }}</span>
-          <span v-if="compactActivityText" class="remote-auth-subtitle">
+          <span class="entity-card-name">{{ device.deviceLabel }}</span>
+          <span v-if="compactActivityText" class="entity-card-subtitle">
             {{ compactActivityText }}
           </span>
         </div>
@@ -164,7 +164,7 @@
 <style scoped>
   .remote-auth-card {
     gap: 12px;
-    padding: 8px 12px;
+    padding: 8px 8px 8px 12px;
   }
   .remote-auth-card:hover {
     border-color: hsl(var(--border));
@@ -175,7 +175,8 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 2px 0;
+    min-height: 40px;
+    padding: 0;
     border-radius: var(--radius-xs);
     outline: none;
     transition: opacity 120ms ease;
@@ -203,27 +204,6 @@
     min-width: 0;
     display: grid;
     gap: 2px;
-  }
-  .remote-auth-label {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--font-size-body);
-    line-height: 1.35;
-    font-weight: 400;
-    color: hsl(var(--foreground));
-  }
-  .remote-auth-subtitle {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: var(--font-size-caption);
-    line-height: 1.35;
-    font-weight: 400;
-    font-variant-numeric: tabular-nums;
-    color: hsl(var(--muted-foreground));
   }
   .remote-auth-actions {
     gap: 8px;

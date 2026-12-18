@@ -72,13 +72,25 @@ export interface RemoteAccessStateSnapshot {
   grants: DeviceGrantItem[];
 }
 
+export interface LanAccessAddress {
+  host: string;
+  label: string;
+  url: string;
+  preferred: boolean;
+  enabled?: boolean;
+  listening?: boolean;
+  isVirtual?: boolean;
+  error?: string | null;
+}
+
 export interface LanAccessState {
   enabled: boolean;
   port: number;
   status: "disabled" | "listening" | "error";
   lastError: string | null;
   selectedHost: string | null;
-  addresses: { host: string; label: string; url: string; preferred: boolean }[];
+  enabledInterfaces?: string[];
+  addresses: LanAccessAddress[];
   pairingUrl: string | null;
 }
 
@@ -86,6 +98,7 @@ export interface LanConfigInput {
   enabled?: boolean;
   port?: number;
   host?: string;
+  interfaces?: string[];
 }
 
 export interface RemoteAccessConfigInput {
@@ -131,6 +144,7 @@ let initialized = false;
 let version = 0;
 let transport: TransportMode = "none";
 let httpProbed = false;
+let httpProbePromise: Promise<TransportMode> | null = null;
 let httpPollTimer: ReturnType<typeof setInterval> | undefined;
 let lastStateEtag: string | null = null;
 
@@ -168,15 +182,29 @@ export function parseRemoteAccessSnapshot(value: unknown): RemoteAccessStateSnap
   }
   if (state.lan !== undefined) {
     const lan = record(state.lan);
+    const validEnabledInterfaces =
+      lan.enabledInterfaces === undefined ||
+      (Array.isArray(lan.enabledInterfaces) &&
+        lan.enabledInterfaces.every((item) => typeof item === "string"));
     if (
       typeof lan.enabled !== "boolean" ||
       !Number.isInteger(lan.port) ||
       !["disabled", "listening", "error"].includes(String(lan.status)) ||
       !nullableStrings(lan, ["lastError", "selectedHost", "pairingUrl"]) ||
+      !validEnabledInterfaces ||
       !Array.isArray(lan.addresses) ||
       !lan.addresses.every((item) => {
         const address = record(item);
-        return strings(address, ["host", "label", "url"]) && typeof address.preferred === "boolean";
+        return (
+          strings(address, ["host", "label", "url"]) &&
+          typeof address.preferred === "boolean" &&
+          (address.enabled === undefined || typeof address.enabled === "boolean") &&
+          (address.listening === undefined || typeof address.listening === "boolean") &&
+          (address.isVirtual === undefined || typeof address.isVirtual === "boolean") &&
+          (address.error === undefined ||
+            address.error === null ||
+            typeof address.error === "string")
+        );
       })
     ) {
       throw new Error("Invalid LAN access response.");
@@ -348,32 +376,40 @@ async function detectTransport(): Promise<TransportMode> {
   if (transport === "http") {
     return "http";
   }
+  if (httpProbePromise) {
+    return httpProbePromise;
+  }
   if (httpProbed || !isLocalTarget() || typeof fetch !== "function") {
     return "none";
   }
   httpProbed = true;
-  try {
-    const appInfo = await fetchAppInfo();
+  httpProbePromise = (async (): Promise<TransportMode> => {
+    try {
+      const appInfo = await fetchAppInfo();
+      if (typeof api()?.remote_access_get_state === "function") {
+        stopHttpPolling();
+        transport = "native";
+        return "native";
+      }
+      if (appInfo.remoteAccessVisible === true && canUseLocalTransport()) {
+        transport = "http";
+        startHttpPolling();
+        return "http";
+      }
+    } catch {
+      // Non-local or mocked test environments without /api/app stay unavailable.
+    }
     if (typeof api()?.remote_access_get_state === "function") {
       stopHttpPolling();
       transport = "native";
       return "native";
     }
-    if (appInfo.remoteAccessVisible === true && canUseLocalTransport()) {
-      transport = "http";
-      startHttpPolling();
-      return "http";
-    }
-  } catch {
-    // Non-local or mocked test environments without /api/app stay unavailable.
-  }
-  if (typeof api()?.remote_access_get_state === "function") {
-    stopHttpPolling();
-    transport = "native";
-    return "native";
-  }
-  transport = "none";
-  return "none";
+    transport = "none";
+    return "none";
+  })().finally(() => {
+    httpProbePromise = null;
+  });
+  return httpProbePromise;
 }
 
 async function apply(result: Promise<unknown> | unknown, current: number) {

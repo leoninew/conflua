@@ -5,85 +5,230 @@
     section-id="settings-remote-lan"
   >
     <template #titleSuffix>
-      <span class="status-badge" :data-tone="accessStatusTone(lan.status)">
-        {{ t(`remoteAccess.status.${lan.status}`) }}
+      <span v-if="lan.status === 'error'" class="status-badge" data-tone="danger">
+        {{ t("remoteAccess.status.error") }}
       </span>
     </template>
     <template #actions>
       <div class="remote-header-actions">
-        <button
-          type="button"
-          class="remote-text-link"
-          :disabled="busy || refreshingAdapters"
-          @click="refreshAdapters"
-        >
-          {{ t("remoteAccess.refreshAdapters") }}
-        </button>
-        <button
-          type="button"
-          class="remote-text-link"
-          :disabled="busy || !lanUrl"
-          @click="lanUrl && copyLink(lanUrl)"
-        >
-          {{ t(copied && copied === lanUrl ? "remoteAccess.copied" : "remoteAccess.copy") }}
-        </button>
-      </div>
-    </template>
-
-    <div class="remote-section">
-      <form class="lan-controls-row" novalidate @submit.prevent="flushPortSave">
-        <AppSelect
-          id="remote-lan-host"
-          :label="t('remoteAccess.lanHost')"
-          :placeholder="t('remoteAccess.selectHost')"
-          :model-value="lan.enabled ? (lan.selectedHost ?? '') : NO_HOST"
-          :options="hostOptions"
-          :disabled="busy || (!lan.addresses.length && !lan.enabled)"
-          @update:model-value="chooseHost"
-        />
-        <div class="setup-field">
-          <label for="remote-lan-port">{{ t("remoteAccess.lanPort") }}</label>
-          <div class="lan-port-row">
+        <form class="lan-port-inline" novalidate @submit.prevent="flushPortSave">
+          <label for="remote-lan-port" class="lan-port-label">
+            {{ t("remoteAccess.lanPort") }}
+          </label>
+          <div class="lan-port-input-wrap">
             <AppInput
               id="remote-lan-port"
               v-model="lanPort"
               inputmode="numeric"
+              :clearable="false"
               :disabled="busy"
-              :clear-label="t('remoteAccess.clear')"
               :invalid="Boolean(portError)"
               :aria-describedby="portError ? 'remote-port-error' : undefined"
               @update:model-value="schedulePortSave"
               @blur="flushPortSave"
             />
           </div>
-        </div>
-      </form>
+        </form>
+        <button
+          type="button"
+          class="remote-text-link"
+          :disabled="busy || refreshingAdapters"
+          @click="refreshAdapters"
+        >
+          <AppIcon name="refresh" :class="{ 'is-spinning': refreshingAdapters }" />
+          <span>{{ t("remoteAccess.refreshAdapters") }}</span>
+        </button>
+      </div>
+    </template>
+
+    <div class="remote-section">
       <p v-if="portError" id="remote-port-error" class="field-error" role="alert">
         {{ portError }}
       </p>
-      <p v-if="lan.lastError" class="field-error" role="alert">{{ lan.lastError }}</p>
+
+      <p v-if="!hasAnyAdapters" class="remote-empty-text">
+        {{ t("remoteAccess.lanNoAdapters") }}
+      </p>
+
+      <template v-else>
+        <ul
+          v-if="visibleOnlineAdapters.length > 0 || offlineAdapters.length > 0"
+          class="entity-card-list"
+          :aria-label="t('remoteAccess.lanTitle')"
+        >
+          <li
+            v-for="row in visibleOnlineAdapters"
+            :key="row.key"
+            class="entity-card lan-adapter-card"
+            :class="{ 'is-active': row.enabled && row.listening }"
+            :data-adapter-key="row.key"
+          >
+            <div class="lan-adapter-row">
+              <div class="lan-adapter-main">
+                <AppIcon name="network" class="entity-card-icon" />
+                <span class="entity-card-meta">
+                  <span class="entity-card-name-row">
+                    <span class="entity-card-name" :title="row.displayName">{{
+                      row.displayName
+                    }}</span>
+                    <span v-if="row.isVirtual" class="status-badge">
+                      {{ t("remoteAccess.lanVirtualTag") }}
+                    </span>
+                  </span>
+                  <span class="entity-card-subtitle" :title="row.url || row.host">
+                    {{ row.url || row.host }}
+                  </span>
+                </span>
+              </div>
+              <div class="entity-card-actions lan-adapter-actions">
+                <template v-if="row.enabled && row.listening && row.url">
+                  <QrCodeHoverTooltip
+                    :value="!busy ? row.url : null"
+                    :label="t('remoteAccess.qrAriaLabel', { channel: row.displayName || row.host })"
+                  >
+                    <button
+                      type="button"
+                      class="icon-button lan-adapter-qr-trigger"
+                      :disabled="busy"
+                      :aria-label="
+                        t('remoteAccess.qrAriaLabel', { channel: row.displayName || row.host })
+                      "
+                      @click.stop
+                    >
+                      <AppIcon name="qr-code" />
+                    </button>
+                  </QrCodeHoverTooltip>
+                  <button
+                    type="button"
+                    class="icon-button lan-adapter-copy"
+                    :disabled="busy"
+                    :aria-label="
+                      t(copied === row.url ? 'remoteAccess.copied' : 'remoteAccess.copy')
+                    "
+                    :title="t(copied === row.url ? 'remoteAccess.copied' : 'remoteAccess.copy')"
+                    @click="copyLink(row.url)"
+                  >
+                    <AppIcon :name="copied === row.url ? 'check' : 'copy'" />
+                  </button>
+                </template>
+                <SwitchRoot
+                  :model-value="row.enabled"
+                  class="app-switch"
+                  :disabled="busy"
+                  :aria-label="
+                    t('remoteAccess.lanToggleAdapter', { name: row.displayName || row.host })
+                  "
+                  @update:model-value="(next) => toggleAdapter(row.interfaceName, Boolean(next))"
+                >
+                  <SwitchThumb class="app-switch-thumb" />
+                </SwitchRoot>
+              </div>
+            </div>
+            <p v-if="row.error" class="field-error lan-adapter-error" role="alert">
+              {{ row.error }}
+            </p>
+          </li>
+
+          <li
+            v-for="row in offlineAdapters"
+            :key="row.key"
+            class="entity-card lan-adapter-card is-offline"
+            :data-adapter-key="row.key"
+          >
+            <div class="lan-adapter-row">
+              <div class="lan-adapter-main">
+                <AppIcon name="network" class="entity-card-icon" />
+                <span class="entity-card-meta">
+                  <span class="entity-card-name-row">
+                    <span class="entity-card-name" :title="row.displayName">{{
+                      row.displayName
+                    }}</span>
+                  </span>
+                  <span class="entity-card-subtitle">{{
+                    t("remoteAccess.lanAdapterOffline")
+                  }}</span>
+                </span>
+              </div>
+              <div class="entity-card-actions lan-adapter-actions">
+                <SwitchRoot
+                  :model-value="true"
+                  class="app-switch"
+                  :disabled="busy"
+                  :aria-label="t('remoteAccess.lanToggleAdapter', { name: row.displayName })"
+                  @update:model-value="(next) => toggleAdapter(row.interfaceName, Boolean(next))"
+                >
+                  <SwitchThumb class="app-switch-thumb" />
+                </SwitchRoot>
+              </div>
+            </div>
+          </li>
+        </ul>
+
+        <div v-if="collapsedVirtualAdapters.length > 0" class="lan-virtual-toggle-row">
+          <button
+            type="button"
+            class="entity-card-collapse-toggle"
+            :aria-expanded="showVirtual ? 'true' : 'false'"
+            @click="showVirtual = !showVirtual"
+          >
+            <AppIcon
+              :name="showVirtual ? 'chevron-down' : 'chevron'"
+              class="entity-card-collapse-chevron"
+            />
+            <span>{{
+              showVirtual
+                ? t("remoteAccess.lanHideVirtual")
+                : t("remoteAccess.lanShowVirtual", { count: collapsedVirtualAdapters.length })
+            }}</span>
+          </button>
+        </div>
+      </template>
+
+      <p v-if="showGlobalLanError" class="field-error" role="alert">{{ lan.lastError }}</p>
       <p v-if="actionError" class="field-error" role="alert">{{ actionError }}</p>
     </div>
   </SettingsCard>
 </template>
 
 <script setup lang="ts">
+  import { SwitchRoot, SwitchThumb } from "reka-ui";
   import { computed, onBeforeUnmount, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
+  import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
-  import AppSelect from "@/components/AppSelect.vue";
-  import { accessStatusTone } from "@/domains/settings/accessStatusTone";
+  import QrCodeHoverTooltip from "@/components/QrCodeHoverTooltip.vue";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import { useAsyncCardAction, useTimedCopy } from "@/domains/settings/useSettingsCardHelpers";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
+  import { useToastsStore } from "@/stores/toasts";
 
-  const NO_HOST = "__none__";
+  interface OnlineAdapterRow {
+    kind: "online";
+    key: string;
+    interfaceName: string;
+    displayName: string;
+    host: string;
+    url: string;
+    enabled: boolean;
+    listening: boolean;
+    isVirtual: boolean;
+    error: string | null;
+  }
+
+  interface OfflineAdapterRow {
+    kind: "offline";
+    key: string;
+    interfaceName: string;
+    displayName: string;
+  }
 
   const { t } = useI18n();
   const bridge = useRemoteAccessBridge();
+  const toasts = useToastsStore();
 
   const refreshingAdapters = ref(false);
+  const showVirtual = ref(false);
   const portError = ref("");
   let portSaveTimer: ReturnType<typeof setTimeout> | undefined;
   let portSavePending = false;
@@ -109,19 +254,93 @@
     { immediate: true },
   );
 
-  const hostOptions = computed(() => [
-    { value: NO_HOST, label: t("remoteAccess.lanDisabledOption") },
-    ...(lan.value?.addresses ?? []).map(({ host, label }) => ({
-      value: host,
-      label: label && label !== host ? `${host} · ${label}` : host,
-    })),
-  ]);
-
-  const lanUrl = computed(() => {
-    if (!lan.value?.enabled || !lan.value.selectedHost || !lan.value.pairingUrl) {
-      return null;
+  const onlineAdapters = computed<OnlineAdapterRow[]>(() => {
+    const lanState = lan.value;
+    if (!lanState) {
+      return [];
     }
-    return lan.value.pairingUrl.replace(/\/+$/, "");
+    return lanState.addresses.map((addr) => {
+      const interfaceName = (addr.label || addr.host).trim();
+      const enabled =
+        typeof addr.enabled === "boolean"
+          ? addr.enabled
+          : Boolean(
+              lanState.enabled && lanState.selectedHost && addr.host === lanState.selectedHost,
+            );
+      const listening =
+        typeof addr.listening === "boolean"
+          ? addr.listening
+          : Boolean(enabled && lanState.status === "listening");
+      return {
+        kind: "online",
+        key: `online:${interfaceName.toLowerCase()}:${addr.host}`,
+        interfaceName,
+        displayName: addr.label || addr.host,
+        host: addr.host,
+        url: addr.url ? addr.url.replace(/\/+$/, "") : "",
+        enabled,
+        listening,
+        isVirtual: Boolean(addr.isVirtual),
+        error: addr.error?.trim() ? addr.error.trim() : null,
+      };
+    });
+  });
+
+  const offlineAdapters = computed<OfflineAdapterRow[]>(() => {
+    const enabledNames = lan.value?.enabledInterfaces ?? [];
+    if (enabledNames.length === 0) {
+      return [];
+    }
+    const onlineKeys = new Set(
+      onlineAdapters.value
+        .flatMap((row) => [row.interfaceName.toLowerCase(), row.host.toLowerCase()])
+        .filter(Boolean),
+    );
+    const seen = new Set<string>();
+    const result: OfflineAdapterRow[] = [];
+    for (const rawName of enabledNames) {
+      const trimmed = rawName.trim();
+      if (!trimmed) {
+        continue;
+      }
+      const lower = trimmed.toLowerCase();
+      if (onlineKeys.has(lower) || seen.has(lower)) {
+        continue;
+      }
+      seen.add(lower);
+      result.push({
+        kind: "offline",
+        key: `offline:${lower}`,
+        interfaceName: trimmed,
+        displayName: trimmed,
+      });
+    }
+    return result;
+  });
+
+  const primaryOnlineAdapters = computed(() =>
+    onlineAdapters.value.filter((row) => !row.isVirtual || row.enabled),
+  );
+  const collapsedVirtualAdapters = computed(() =>
+    onlineAdapters.value.filter((row) => row.isVirtual && !row.enabled),
+  );
+  const visibleOnlineAdapters = computed(() =>
+    showVirtual.value
+      ? [...primaryOnlineAdapters.value, ...collapsedVirtualAdapters.value]
+      : primaryOnlineAdapters.value,
+  );
+  const hasAnyAdapters = computed(
+    () =>
+      primaryOnlineAdapters.value.length > 0 ||
+      offlineAdapters.value.length > 0 ||
+      collapsedVirtualAdapters.value.length > 0,
+  );
+  const showGlobalLanError = computed(() => {
+    const msg = lan.value?.lastError?.trim();
+    if (!msg) {
+      return false;
+    }
+    return !onlineAdapters.value.some((row) => row.error === msg);
   });
 
   onBeforeUnmount(() => {
@@ -179,52 +398,163 @@
     });
   }
 
-  function chooseHost(host: string): void {
-    if (host === NO_HOST) {
-      void run(() => bridge.saveLanConfig({ host: "", enabled: false }));
-      return;
+  function currentEnabledInterfaces(): string[] {
+    const lanState = lan.value;
+    if (!lanState) {
+      return [];
     }
-    void run(() => bridge.saveLanConfig({ host, enabled: true }));
+    if (Array.isArray(lanState.enabledInterfaces)) {
+      return lanState.enabledInterfaces.map((item) => item.trim()).filter(Boolean);
+    }
+    return onlineAdapters.value.filter((row) => row.enabled).map((row) => row.interfaceName);
   }
 
-  function copyLink(url: string): void {
-    void run(async () => {
-      try {
-        await copyTimedValue(url);
-      } catch {
-        throw new Error(t("remoteAccess.copyFailed"));
-      }
-    });
+  function toggleAdapter(interfaceName: string, enable: boolean): void {
+    if (busy.value) {
+      return;
+    }
+    const target = interfaceName.trim();
+    if (!target) {
+      return;
+    }
+    const targetLower = target.toLowerCase();
+    const existing = currentEnabledInterfaces();
+    const nextInterfaces = enable
+      ? existing.some((item) => item.toLowerCase() === targetLower)
+        ? existing
+        : [...existing, target]
+      : existing.filter((item) => item.toLowerCase() !== targetLower);
+
+    void run(() =>
+      bridge.saveLanConfig({
+        interfaces: nextInterfaces,
+        enabled: nextInterfaces.length > 0,
+      }),
+    );
   }
+
+  async function copyLink(url: string): Promise<void> {
+    if (!url) {
+      return;
+    }
+    try {
+      await copyTimedValue(url);
+      toasts.success({ key: "remoteAccess.copied" });
+    } catch {
+      toasts.error({ key: "remoteAccess.copyFailed" });
+    }
+  }
+
+  defineExpose({
+    lanPort,
+    portError,
+    showVirtual,
+    toggleAdapter,
+    flushPortSave,
+    copyLink,
+  });
 </script>
 
 <style scoped>
   .remote-section {
-    --remote-control-width: 22rem;
     display: grid;
-    gap: 12px;
-  }
-  .lan-controls-row {
-    display: grid;
-    grid-template-columns: minmax(0, var(--remote-control-width)) auto;
-    justify-content: start;
-    align-items: start;
-    gap: 12px;
-  }
-  .lan-port-row {
-    width: 7.5rem;
+    gap: 10px;
   }
   .remote-header-actions {
     display: inline-flex;
     align-items: center;
-    gap: 16px;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .lan-port-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .lan-port-label {
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    white-space: nowrap;
+  }
+  .lan-port-input-wrap {
+    width: 5rem;
+  }
+  .lan-port-input-wrap :deep(.app-input-control) {
+    min-height: 28px;
+    padding: 2px 8px;
+    font-variant-numeric: tabular-nums;
+  }
+  .remote-empty-text {
+    margin: 0;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .lan-adapter-card {
+    display: grid;
+    gap: 6px;
+    padding: 8px 12px;
+  }
+  .lan-adapter-card.is-offline {
+    opacity: 0.72;
+  }
+  .lan-adapter-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-width: 0;
+    min-height: 40px;
+  }
+  .lan-adapter-main {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .lan-adapter-actions {
+    gap: 6px;
+  }
+  .lan-adapter-qr-trigger,
+  .lan-adapter-copy {
+    width: 30px;
+    height: 30px;
+    color: hsl(var(--muted-foreground));
+  }
+  .lan-adapter-qr-trigger :deep(svg),
+  .lan-adapter-copy :deep(svg) {
+    width: 16px;
+    height: 16px;
+  }
+  .lan-adapter-error {
+    margin: 0;
+    padding-left: 26px;
+  }
+  .lan-virtual-toggle-row {
+    display: flex;
+    align-items: center;
+  }
+  .remote-header-actions :deep(.is-spinning) {
+    animation: lan-refresh-spin 900ms linear infinite;
+  }
+  @keyframes lan-refresh-spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
   }
   .remote-section .field-error {
     margin: 0;
   }
-  @media (max-width: 640px) {
-    .lan-controls-row {
-      grid-template-columns: minmax(0, 1fr);
+  @media (hover: none), (pointer: coarse) {
+    .lan-adapter-qr-trigger,
+    .lan-adapter-copy {
+      width: 36px;
+      height: 36px;
     }
   }
 </style>

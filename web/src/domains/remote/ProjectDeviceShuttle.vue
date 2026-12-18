@@ -78,122 +78,59 @@
             </div>
             <DropdownMenuSeparator class="project-shuttle-separator" />
             <div class="project-shuttle-list">
-              <template v-for="entry in shuttle.entries.value" :key="entry.key">
-                <DropdownMenuItem
-                  v-if="entry.rooms.length === 1"
-                  class="project-shuttle-item"
-                  :class="{
-                    'is-active': entry.rooms[0].isCurrentRoom,
-                    'is-offline': !entry.isCurrentDevice && entry.liveStatus === 'offline',
-                  }"
-                  :aria-current="entry.rooms[0].isCurrentRoom ? 'true' : undefined"
-                  :title="formatSingleItemTitle(entry, entry.rooms[0])"
-                  @select="handleSelect(entry, entry.rooms[0])"
+              <DropdownMenuItem
+                v-for="item in shuttleItems"
+                :key="item.key"
+                class="project-shuttle-item"
+                :class="{
+                  'is-active': item.room.isCurrentRoom,
+                  'is-offline': !item.entry.isCurrentDevice && item.entry.liveStatus === 'offline',
+                }"
+                :aria-current="item.room.isCurrentRoom ? 'true' : undefined"
+                :title="formatSingleItemTitle(item.entry, item.room)"
+                @select="handleSelect(item.entry, item.room)"
+              >
+                <AppIcon :name="item.entry.modeIcon" class="project-shuttle-item-icon" />
+                <span class="project-shuttle-item-main">
+                  <span class="project-shuttle-item-label">{{ item.primaryLabel }}</span>
+                  <span v-if="item.secondaryLabel" class="project-shuttle-subitem-path">{{
+                    item.secondaryLabel
+                  }}</span>
+                </span>
+                <AppSpinner
+                  v-if="isRoomSwitching(item.entry, item.room)"
+                  class="device-status-spinner"
+                />
+                <span
+                  v-else-if="
+                    !item.entry.isCurrentDevice && item.entry.liveStatus === 'unauthorized'
+                  "
+                  class="status-badge"
+                  data-tone="warning"
                 >
-                  <AppIcon :name="entry.modeIcon" class="project-shuttle-item-icon" />
-                  <span class="project-shuttle-item-main">
-                    <span class="project-shuttle-item-label">{{ entry.label }}</span>
+                  {{ t("shuttle.unauthorized") }}
+                </span>
+                <span
+                  v-else-if="!item.entry.isCurrentDevice && item.entry.liveStatus === 'checking'"
+                  class="device-live-status project-shuttle-live-status"
+                  data-status="checking"
+                  aria-busy="true"
+                  aria-hidden="true"
+                >
+                  <AppSpinner class="device-status-spinner" />
+                </span>
+                <span
+                  v-else-if="!item.entry.isCurrentDevice && item.entry.liveStatus === 'offline'"
+                  class="device-live-status project-shuttle-live-status"
+                  data-status="offline"
+                  :title="t('peers.liveStatus.offline')"
+                  aria-hidden="true"
+                >
+                  <span class="device-live-status-label">
+                    {{ t("peers.liveStatus.offline") }}
                   </span>
-                  <AppSpinner
-                    v-if="isRoomSwitching(entry, entry.rooms[0])"
-                    class="device-status-spinner"
-                  />
-                  <AppIcon
-                    v-else-if="entry.rooms[0].isCurrentRoom"
-                    name="check"
-                    class="project-shuttle-check"
-                  />
-                  <span
-                    v-else-if="entry.liveStatus === 'unauthorized'"
-                    class="status-badge"
-                    data-tone="warning"
-                  >
-                    {{ t("shuttle.unauthorized") }}
-                  </span>
-                  <span
-                    v-else-if="entry.liveStatus === 'checking'"
-                    class="device-live-status project-shuttle-live-status"
-                    data-status="checking"
-                    aria-busy="true"
-                    aria-hidden="true"
-                  >
-                    <AppSpinner class="device-status-spinner" />
-                  </span>
-                  <span
-                    v-else-if="entry.liveStatus === 'online' || entry.liveStatus === 'offline'"
-                    class="device-live-status project-shuttle-live-status"
-                    :data-status="entry.liveStatus"
-                    :title="t(`peers.liveStatus.${entry.liveStatus}`)"
-                    aria-hidden="true"
-                  >
-                    <span class="device-status-dot" :data-status="entry.liveStatus" />
-                  </span>
-                </DropdownMenuItem>
-                <DropdownMenuGroup v-else class="project-shuttle-group">
-                  <DropdownMenuLabel class="project-shuttle-group-header" :title="entry.label">
-                    <AppIcon :name="entry.modeIcon" class="project-shuttle-item-icon" />
-                    <span class="project-shuttle-item-label">{{ entry.label }}</span>
-                    <span
-                      v-if="!entry.isCurrentDevice && entry.liveStatus === 'unauthorized'"
-                      class="status-badge"
-                      data-tone="warning"
-                    >
-                      {{ t("shuttle.unauthorized") }}
-                    </span>
-                    <span
-                      v-else-if="!entry.isCurrentDevice && entry.liveStatus === 'checking'"
-                      class="device-live-status project-shuttle-live-status"
-                      data-status="checking"
-                      aria-busy="true"
-                      aria-hidden="true"
-                    >
-                      <AppSpinner class="device-status-spinner" />
-                    </span>
-                    <span
-                      v-else-if="
-                        !entry.isCurrentDevice &&
-                        (entry.liveStatus === 'online' || entry.liveStatus === 'offline')
-                      "
-                      class="device-live-status project-shuttle-live-status"
-                      :data-status="entry.liveStatus"
-                      :title="t(`peers.liveStatus.${entry.liveStatus}`)"
-                      aria-hidden="true"
-                    >
-                      <span class="device-status-dot" :data-status="entry.liveStatus" />
-                    </span>
-                  </DropdownMenuLabel>
-                  <div class="project-shuttle-sublist">
-                    <DropdownMenuItem
-                      v-for="room in entry.rooms"
-                      :key="room.id"
-                      class="project-shuttle-item project-shuttle-subitem"
-                      :class="{
-                        'is-active': room.isCurrentRoom,
-                        'is-offline': !entry.isCurrentDevice && entry.liveStatus === 'offline',
-                      }"
-                      :aria-current="room.isCurrentRoom ? 'true' : undefined"
-                      :title="room.rawWorkspacePath || room.workspacePath"
-                      @select="handleSelect(entry, room)"
-                    >
-                      <span class="project-shuttle-item-main">
-                        <span class="project-shuttle-subitem-name">{{ room.name }}</span>
-                        <span v-if="room.pathSummary" class="project-shuttle-subitem-path">{{
-                          room.pathSummary
-                        }}</span>
-                      </span>
-                      <AppSpinner
-                        v-if="isRoomSwitching(entry, room)"
-                        class="device-status-spinner"
-                      />
-                      <AppIcon
-                        v-else-if="room.isCurrentRoom"
-                        name="check"
-                        class="project-shuttle-check"
-                      />
-                    </DropdownMenuItem>
-                  </div>
-                </DropdownMenuGroup>
-              </template>
+                </span>
+              </DropdownMenuItem>
             </div>
           </DropdownMenuContent>
         </DropdownMenuPortal>
@@ -213,27 +150,27 @@
         <AppSpinner class="project-shuttle-mobile-spinner" />
       </button>
       <template v-else>
-        <AppTooltip :text="triggerTitle">
-          <button
-            type="button"
-            class="icon-button project-shuttle-mobile-trigger"
-            :disabled="Boolean(shuttle.switchingKey.value)"
-            :aria-label="triggerAriaLabel"
-            @click="openMobileSheet"
-          >
-            <AppSpinner
-              v-if="Boolean(shuttle.switchingKey.value)"
-              class="project-shuttle-mobile-spinner"
-            />
-            <ArrowLeftRight
-              v-else
-              :size="20"
-              :stroke-width="1.7"
-              aria-hidden="true"
-              focusable="false"
-            />
-          </button>
-        </AppTooltip>
+        <button
+          type="button"
+          class="icon-button project-shuttle-mobile-trigger"
+          :disabled="Boolean(shuttle.switchingKey.value)"
+          :title="triggerTitle"
+          :aria-label="triggerAriaLabel"
+          :aria-expanded="sheetOpen"
+          @click="openMobileSheet"
+        >
+          <AppSpinner
+            v-if="Boolean(shuttle.switchingKey.value)"
+            class="project-shuttle-mobile-spinner"
+          />
+          <ArrowLeftRight
+            v-else
+            :size="20"
+            :stroke-width="1.7"
+            aria-hidden="true"
+            focusable="false"
+          />
+        </button>
         <AppSheet
           :open="sheetOpen"
           :title="t('shuttle.title')"
@@ -266,122 +203,59 @@
             </button>
           </div>
           <div class="project-shuttle-sheet-list" role="list" :aria-label="t('shuttle.menuAria')">
-            <template v-for="entry in shuttle.entries.value" :key="entry.key">
-              <button
-                v-if="entry.rooms.length === 1"
-                type="button"
-                role="listitem"
-                class="project-shuttle-sheet-item"
-                :class="{
-                  'is-active': entry.rooms[0].isCurrentRoom,
-                  'is-offline': !entry.isCurrentDevice && entry.liveStatus === 'offline',
-                }"
-                :aria-current="entry.rooms[0].isCurrentRoom ? 'true' : undefined"
-                :disabled="Boolean(shuttle.switchingKey.value)"
-                @click="handleMobileSelect(entry, entry.rooms[0])"
+            <button
+              v-for="item in shuttleItems"
+              :key="item.key"
+              type="button"
+              role="listitem"
+              class="project-shuttle-sheet-item"
+              :class="{
+                'is-active': item.room.isCurrentRoom,
+                'is-offline': !item.entry.isCurrentDevice && item.entry.liveStatus === 'offline',
+              }"
+              :aria-current="item.room.isCurrentRoom ? 'true' : undefined"
+              :disabled="Boolean(shuttle.switchingKey.value)"
+              @click="handleMobileSelect(item.entry, item.room)"
+            >
+              <AppIcon :name="item.entry.modeIcon" class="project-shuttle-item-icon" />
+              <span class="project-shuttle-item-main">
+                <span class="project-shuttle-item-label">{{ item.primaryLabel }}</span>
+                <span v-if="item.secondaryLabel" class="project-shuttle-subitem-path">{{
+                  item.secondaryLabel
+                }}</span>
+              </span>
+              <AppSpinner
+                v-if="isRoomSwitching(item.entry, item.room)"
+                class="device-status-spinner"
+              />
+              <span
+                v-else-if="!item.entry.isCurrentDevice && item.entry.liveStatus === 'unauthorized'"
+                class="status-badge"
+                data-tone="warning"
               >
-                <AppIcon :name="entry.modeIcon" class="project-shuttle-item-icon" />
-                <span class="project-shuttle-item-main">
-                  <span class="project-shuttle-item-label">{{ entry.label }}</span>
+                {{ t("shuttle.unauthorized") }}
+              </span>
+              <span
+                v-else-if="!item.entry.isCurrentDevice && item.entry.liveStatus === 'checking'"
+                class="device-live-status project-shuttle-live-status"
+                data-status="checking"
+                aria-busy="true"
+                aria-hidden="true"
+              >
+                <AppSpinner class="device-status-spinner" />
+              </span>
+              <span
+                v-else-if="!item.entry.isCurrentDevice && item.entry.liveStatus === 'offline'"
+                class="device-live-status project-shuttle-live-status"
+                data-status="offline"
+                :title="t('peers.liveStatus.offline')"
+                aria-hidden="true"
+              >
+                <span class="device-live-status-label">
+                  {{ t("peers.liveStatus.offline") }}
                 </span>
-                <AppSpinner
-                  v-if="isRoomSwitching(entry, entry.rooms[0])"
-                  class="device-status-spinner"
-                />
-                <AppIcon
-                  v-else-if="entry.rooms[0].isCurrentRoom"
-                  name="check"
-                  class="project-shuttle-check"
-                />
-                <span
-                  v-else-if="entry.liveStatus === 'unauthorized'"
-                  class="status-badge"
-                  data-tone="warning"
-                >
-                  {{ t("shuttle.unauthorized") }}
-                </span>
-                <span
-                  v-else-if="entry.liveStatus === 'checking'"
-                  class="device-live-status project-shuttle-live-status"
-                  data-status="checking"
-                  aria-busy="true"
-                  aria-hidden="true"
-                >
-                  <AppSpinner class="device-status-spinner" />
-                </span>
-                <span
-                  v-else-if="entry.liveStatus === 'online' || entry.liveStatus === 'offline'"
-                  class="device-live-status project-shuttle-live-status"
-                  :data-status="entry.liveStatus"
-                  :title="t(`peers.liveStatus.${entry.liveStatus}`)"
-                  aria-hidden="true"
-                >
-                  <span class="device-status-dot" :data-status="entry.liveStatus" />
-                </span>
-              </button>
-              <div v-else class="project-shuttle-sheet-group" role="listitem">
-                <div class="project-shuttle-group-header is-sheet">
-                  <AppIcon :name="entry.modeIcon" class="project-shuttle-item-icon" />
-                  <span class="project-shuttle-item-label">{{ entry.label }}</span>
-                  <span
-                    v-if="!entry.isCurrentDevice && entry.liveStatus === 'unauthorized'"
-                    class="status-badge"
-                    data-tone="warning"
-                  >
-                    {{ t("shuttle.unauthorized") }}
-                  </span>
-                  <span
-                    v-else-if="!entry.isCurrentDevice && entry.liveStatus === 'checking'"
-                    class="device-live-status project-shuttle-live-status"
-                    data-status="checking"
-                    aria-busy="true"
-                    aria-hidden="true"
-                  >
-                    <AppSpinner class="device-status-spinner" />
-                  </span>
-                  <span
-                    v-else-if="
-                      !entry.isCurrentDevice &&
-                      (entry.liveStatus === 'online' || entry.liveStatus === 'offline')
-                    "
-                    class="device-live-status project-shuttle-live-status"
-                    :data-status="entry.liveStatus"
-                    :title="t(`peers.liveStatus.${entry.liveStatus}`)"
-                    aria-hidden="true"
-                  >
-                    <span class="device-status-dot" :data-status="entry.liveStatus" />
-                  </span>
-                </div>
-                <div class="project-shuttle-sublist is-sheet">
-                  <button
-                    v-for="room in entry.rooms"
-                    :key="room.id"
-                    type="button"
-                    class="project-shuttle-sheet-item project-shuttle-subitem"
-                    :class="{
-                      'is-active': room.isCurrentRoom,
-                      'is-offline': !entry.isCurrentDevice && entry.liveStatus === 'offline',
-                    }"
-                    :aria-current="room.isCurrentRoom ? 'true' : undefined"
-                    :disabled="Boolean(shuttle.switchingKey.value)"
-                    @click="handleMobileSelect(entry, room)"
-                  >
-                    <span class="project-shuttle-item-main">
-                      <span class="project-shuttle-subitem-name">{{ room.name }}</span>
-                      <span v-if="room.pathSummary" class="project-shuttle-subitem-path">{{
-                        room.pathSummary
-                      }}</span>
-                    </span>
-                    <AppSpinner v-if="isRoomSwitching(entry, room)" class="device-status-spinner" />
-                    <AppIcon
-                      v-else-if="room.isCurrentRoom"
-                      name="check"
-                      class="project-shuttle-check"
-                    />
-                  </button>
-                </div>
-              </div>
-            </template>
+              </span>
+            </button>
           </div>
         </AppSheet>
       </template>
@@ -393,9 +267,7 @@
   import { ArrowLeftRight } from "@lucide/vue";
   import {
     DropdownMenuContent,
-    DropdownMenuGroup,
     DropdownMenuItem,
-    DropdownMenuLabel,
     DropdownMenuPortal,
     DropdownMenuRoot,
     DropdownMenuSeparator,
@@ -407,7 +279,6 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppSheet from "@/components/AppSheet.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
-  import AppTooltip from "@/components/AppTooltip.vue";
   import type { ShuttleDeviceEntry, ShuttleRoomItem } from "@/domains/remote/projectShuttle";
   import { useOptionalProjectShuttle } from "@/domains/remote/useProjectShuttle";
   import {
@@ -445,6 +316,26 @@
     shuttleShortcutText.value
       ? `${baseTriggerTitle.value} (${shuttleShortcutText.value})`
       : baseTriggerTitle.value,
+  );
+
+  interface FlatShuttleItem {
+    key: string;
+    entry: ShuttleDeviceEntry;
+    room: ShuttleRoomItem;
+    primaryLabel: string;
+    secondaryLabel: string | null;
+  }
+
+  const shuttleItems = computed<FlatShuttleItem[]>(() =>
+    (shuttle?.entries.value ?? []).flatMap((entry) =>
+      entry.rooms.map((room) => ({
+        key: `${entry.key}:${room.id}`,
+        entry,
+        room,
+        primaryLabel: entry.label,
+        secondaryLabel: entry.rooms.length > 1 ? room.pathSummary || null : null,
+      })),
+    ),
   );
 
   const triggerAriaLabel = computed(() =>
@@ -778,6 +669,15 @@
     opacity: 0.7;
     cursor: wait;
   }
+  .project-shuttle-repo-header.is-sheet .project-shuttle-refresh-button {
+    width: 36px;
+    height: 36px;
+    margin: -7px -6px -7px 0;
+  }
+  .project-shuttle-repo-header.is-sheet .project-shuttle-refresh-icon {
+    width: 16px;
+    height: 16px;
+  }
   .project-shuttle-refresh-icon {
     width: 13px;
     height: 13px;
@@ -870,8 +770,7 @@
     display: grid;
     gap: 1px;
   }
-  .project-shuttle-item-label,
-  .project-shuttle-subitem-name {
+  .project-shuttle-item-label {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -891,54 +790,8 @@
   .project-shuttle-sheet-item.is-active .project-shuttle-subitem-path {
     color: hsl(var(--primary) / 0.78);
   }
-  .project-shuttle-check {
-    flex: none;
-    width: 15px;
-    height: 15px;
-    margin-left: auto;
-    color: hsl(var(--primary));
-  }
   .project-shuttle-live-status {
     margin-left: auto;
-  }
-  .project-shuttle-group,
-  .project-shuttle-sheet-group {
-    display: grid;
-    gap: 2px;
-    margin-top: 2px;
-  }
-  .project-shuttle-group:first-child,
-  .project-shuttle-sheet-group:first-child {
-    margin-top: 0;
-  }
-  .project-shuttle-group-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    padding: 5px 8px 2px;
-    color: hsl(var(--foreground));
-    font-size: var(--font-size-body);
-    line-height: 1.35;
-    user-select: none;
-  }
-  .project-shuttle-group-header.is-sheet {
-    padding: 6px 10px 4px;
-  }
-  .project-shuttle-sublist {
-    display: grid;
-    gap: 2px;
-    margin-left: 15px;
-    padding-left: 8px;
-    border-left: 1px solid hsl(var(--border) / 0.75);
-  }
-  .project-shuttle-sublist.is-sheet {
-    margin-left: 17px;
-    padding-left: 10px;
-  }
-  .project-shuttle-subitem {
-    min-height: 30px;
-    padding: 5px 8px;
   }
   .project-shuttle-sheet-list {
     display: grid;

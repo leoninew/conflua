@@ -5,7 +5,7 @@
       <TooltipPortal>
         <div class="app-tooltip-layer">
           <TooltipContent
-            class="app-tooltip"
+            :class="['app-tooltip', contentClass]"
             :aria-label="text || undefined"
             :side-offset="6"
             :collision-padding="12"
@@ -48,6 +48,7 @@
   const props = defineProps<{
     text?: string;
     shortcut?: string | readonly string[];
+    contentClass?: string;
   }>();
   const open = defineModel<boolean | undefined>("open");
   const slots = useSlots();

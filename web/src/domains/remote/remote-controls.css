@@ -170,10 +170,6 @@
   white-space: nowrap;
 }
 
-.device-live-status[data-status="online"] {
-  color: hsl(var(--success));
-}
-
 .device-live-status-label {
   white-space: nowrap;
 }
@@ -183,23 +179,6 @@
   width: 14px;
   height: 14px;
   color: hsl(var(--muted-foreground));
-}
-
-.device-status-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-}
-
-.device-status-dot[data-status="online"] {
-  background: hsl(var(--success));
-  box-shadow: 0 0 0 2px hsl(var(--success) / 0.18);
-}
-
-.device-status-dot[data-status="offline"] {
-  border: 1.5px solid hsl(var(--muted-foreground) / 0.55);
-  background: transparent;
 }
 
 .remote-text-link {
@@ -291,8 +270,6 @@
 }
 
 @media (max-width: 720px) {
-  .device-live-status-label,
-  .device-mode-label,
   .device-local-tag,
   .remote-channel-label {
     display: none;

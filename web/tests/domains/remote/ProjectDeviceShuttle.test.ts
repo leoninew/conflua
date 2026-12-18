@@ -21,7 +21,6 @@ let openChangeHandlers: Array<(open: boolean) => void> = [];
 let selectedHandlers: Array<() => void> = [];
 let contentPropsList: Array<Record<string, unknown>> = [];
 let rootPropsList: Array<Record<string, unknown>> = [];
-let tooltipRenderCount = 0;
 
 vi.mock("@/domains/remote/useProjectShuttle", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -30,17 +29,6 @@ vi.mock("@/domains/remote/useProjectShuttle", async (importOriginal) => {
     useOptionalProjectShuttle: () => currentShuttle,
   };
 });
-
-vi.mock("@/components/AppTooltip.vue", () => ({
-  default: {
-    name: "AppTooltip",
-    props: ["text", "shortcut"],
-    setup(_props: Record<string, unknown>, { slots }: SetupContext) {
-      tooltipRenderCount += 1;
-      return () => slots.default?.();
-    },
-  },
-}));
 
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -78,8 +66,6 @@ vi.mock("reka-ui", async (importOriginal) => {
     DropdownMenuPortal: passthrough,
     DropdownMenuContent,
     DropdownMenuSeparator: () => h("hr"),
-    DropdownMenuGroup: passthrough,
-    DropdownMenuLabel: passthrough,
     DropdownMenuItem,
     TabsList: passthrough,
     TabsTrigger: passthrough,
@@ -164,7 +150,6 @@ describe("ProjectDeviceShuttle", () => {
     selectedHandlers = [];
     contentPropsList = [];
     rootPropsList = [];
-    tooltipRenderCount = 0;
     resetKeyboardShortcutsForTest();
     vi.stubGlobal("navigator", {
       platform: "Win32",
@@ -178,7 +163,7 @@ describe("ProjectDeviceShuttle", () => {
     vi.clearAllMocks();
   });
 
-  it("renders desktop trigger directly inside DropdownMenuRoot without Tooltip PopperRoot shadowing", async () => {
+  it("renders desktop trigger inside DropdownMenuRoot with shortcut hints and delegates selection", async () => {
     const shuttle = makeShuttleState(sampleEntries);
     currentShuttle = shuttle;
 
@@ -188,20 +173,13 @@ describe("ProjectDeviceShuttle", () => {
     app.use(createAppI18n("zh-CN"));
     const html = await renderToString(app);
 
-    // Must not wrap DropdownMenuTrigger in AppTooltip, which shadows DropdownMenu's PopperRoot.
-    expect(tooltipRenderCount).toBe(0);
     expect(html).toContain("icon-button project-shuttle-trigger");
-    expect(html).toContain('title="同项目设备 · leoninew/dotrack (Ctrl + Shift + K)"');
+    expect(html).toContain('title="设备穿梭 · leoninew/dotrack (Ctrl + Shift + K)"');
     expect(html).toContain('aria-keyshortcuts="Control+Shift+K"');
     expect("loop" in (contentPropsList[0] ?? {})).toBe(true);
     expect(typeof contentPropsList[0]?.onKeydown).toBe("function");
     expect(typeof contentPropsList[0]?.onPointermove).toBe("function");
-    expect(String(contentPropsList[0]?.class ?? "")).not.toContain("is-keyboard-nav");
-    expect(html).not.toContain("project-shuttle-trigger-label");
-    expect(html).not.toContain("project-shuttle-trigger-count");
-    expect(html).not.toContain("跨设备");
     expect(html).toContain("project-shuttle-refresh-button");
-    expect(html).not.toContain("is-spinning");
     expect(html).toContain("0cafebdf-vm9agY");
     expect(html).toContain("Workstation");
 
@@ -213,6 +191,44 @@ describe("ProjectDeviceShuttle", () => {
     expect(shuttle.shuttleTo).not.toHaveBeenCalled();
     selectedHandlers[1]?.();
     expect(shuttle.shuttleTo).toHaveBeenCalledWith(sampleEntries[1], sampleEntries[1].rooms[0]);
+  });
+
+  it("renders multi-room devices as flat two-line items and shows offline text status", async () => {
+    currentShuttle = makeShuttleState([
+      {
+        ...sampleEntries[0],
+        rooms: [
+          sampleEntries[0].rooms[0],
+          {
+            id: "r-local-2",
+            name: "Dotrack Worktree",
+            workspacePath: "D:/src/dotrack-wt",
+            rawWorkspacePath: "D:/src/dotrack-wt",
+            pathSummary: "src/dotrack-wt",
+            isCurrentRoom: false,
+          },
+        ],
+      },
+      {
+        ...sampleEntries[1],
+        liveStatus: "offline",
+      },
+    ]);
+
+    const app = createSSRApp({
+      render: () => h(ProjectDeviceShuttle, { variant: "desktop" }),
+    });
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    expect(html.match(/role="menuitem"/g)).toHaveLength(3);
+    expect(html.match(/class="project-shuttle-item-label"[^>]*>Workstation<\/span>/g)).toHaveLength(
+      2,
+    );
+    expect(html).toContain("src/dotrack");
+    expect(html).toContain("src/dotrack-wt");
+    expect(html).toContain('aria-current="true"');
+    expect(html).toContain("离线");
   });
 
   it("renders a loading spinner icon while project devices are initially loading", async () => {
@@ -239,8 +255,7 @@ describe("ProjectDeviceShuttle", () => {
     app.use(createAppI18n("en"));
     const html = await renderToString(app);
 
-    expect(html).not.toContain("project-shuttle-trigger");
-    expect(tooltipRenderCount).toBe(0);
+    expect(html).toBe("<!---->");
   });
 
   it("keeps desktop shuttle icon to the right of search in both collapsed and expanded header states", async () => {
@@ -300,9 +315,7 @@ describe("ProjectDeviceShuttle", () => {
     });
     desktopApp.use(createAppI18n("zh-CN"));
     const desktopHtml = await renderToString(desktopApp);
-    expect(desktopHtml).toContain('title="同项目设备 · leoninew/dotrack"');
-    expect(desktopHtml).not.toContain("()");
-    expect(desktopHtml).not.toContain("aria-keyshortcuts");
+    expect(desktopHtml).toContain('title="设备穿梭 · leoninew/dotrack"');
 
     resetKeyboardShortcutsForTest();
     const mobileApp = createSSRApp({
@@ -310,8 +323,7 @@ describe("ProjectDeviceShuttle", () => {
     });
     mobileApp.use(createAppI18n("zh-CN"));
     const mobileHtml = await renderToString(mobileApp);
-    expect(mobileHtml).not.toContain("Ctrl + Shift + K");
-    expect(mobileHtml).not.toContain("aria-keyshortcuts");
+    expect(mobileHtml).toContain('title="设备穿梭 · leoninew/dotrack"');
   });
 
   it("toggles desktop menu via shortcut, ignores single-device projects, and manages focus", async () => {

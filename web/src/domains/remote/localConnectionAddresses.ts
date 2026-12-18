@@ -11,9 +11,16 @@ export interface LocalConnectionAddressSnapshot {
     readonly status: LanAccessState["status"];
     readonly lastError: string | null;
     readonly selectedHost: string | null;
+    readonly enabledInterfaces?: readonly string[];
     readonly addresses: readonly {
       readonly host: string;
       readonly label: string;
+      readonly url?: string;
+      readonly preferred?: boolean;
+      readonly enabled?: boolean;
+      readonly listening?: boolean;
+      readonly isVirtual?: boolean;
+      readonly error?: string | null;
     }[];
     readonly pairingUrl: string | null;
   };
@@ -43,8 +50,18 @@ export interface LocalGateAddressView {
   unavailableReason: LocalGateUnavailableReason | null;
 }
 
+export interface LocalLanEndpointView {
+  host: string;
+  label: string;
+  url: string;
+  liveState: LocalChannelLiveState;
+  status: LanAccessState["status"];
+  error: string | null;
+}
+
 export interface LocalConnectionAddressesView {
   lan: LocalLanAddressView;
+  lanItems: LocalLanEndpointView[];
   gate: LocalGateAddressView;
 }
 
@@ -156,11 +173,90 @@ function resolveGateAddress(
   };
 }
 
+function normalizeLanUrl(value: string | null | undefined): string {
+  return value ? value.trim().replace(/\/+$/, "") : "";
+}
+
+function resolveLanItems(
+  lan: LocalConnectionAddressSnapshot["lan"],
+  resolvedLan: LocalLanAddressView,
+): LocalLanEndpointView[] {
+  if (!lan || !lan.enabled) {
+    return [];
+  }
+
+  const hasAdapterEnabledFlag = lan.addresses.some((item) => typeof item.enabled === "boolean");
+  const selectedHost = lan.selectedHost?.trim() || null;
+
+  if (hasAdapterEnabledFlag) {
+    const items: LocalLanEndpointView[] = [];
+    for (const item of lan.addresses) {
+      if (item.enabled !== true) {
+        continue;
+      }
+      const host = item.host.trim();
+      const rawUrl =
+        normalizeLanUrl(item.url) ||
+        (selectedHost && host === selectedHost ? normalizeLanUrl(lan.pairingUrl) : "");
+      if (!rawUrl) {
+        continue;
+      }
+      const error = item.error?.trim() || null;
+      const isListening =
+        typeof item.listening === "boolean" ? item.listening : lan.status === "listening";
+      let liveState: LocalChannelLiveState;
+      let status: LanAccessState["status"];
+      if (error) {
+        liveState = "error";
+        status = "error";
+      } else if (isListening) {
+        liveState = "online";
+        status = "listening";
+      } else {
+        liveState = "offline";
+        status = "disabled";
+      }
+      items.push({
+        host,
+        label: item.label.trim() || host,
+        url: rawUrl,
+        liveState,
+        status,
+        error,
+      });
+    }
+    return items;
+  }
+
+  if (!resolvedLan.url) {
+    return [];
+  }
+
+  const matched = selectedHost
+    ? lan.addresses.find((item) => item.host.trim() === selectedHost)
+    : undefined;
+  const host = selectedHost || matched?.host.trim() || "";
+  const label = matched?.label.trim() || host;
+
+  return [
+    {
+      host,
+      label,
+      url: resolvedLan.url,
+      liveState: resolvedLan.liveState,
+      status: resolvedLan.status,
+      error: resolvedLan.error,
+    },
+  ];
+}
+
 export function resolveLocalConnectionAddresses(
   snapshot: LocalConnectionAddressSnapshot | null | undefined,
 ): LocalConnectionAddressesView {
+  const lan = resolveLanAddress(snapshot?.lan);
   return {
-    lan: resolveLanAddress(snapshot?.lan),
+    lan,
+    lanItems: resolveLanItems(snapshot?.lan, lan),
     gate: resolveGateAddress(snapshot),
   };
 }

@@ -4,7 +4,6 @@ import {
   createRenderer,
   createSSRApp,
   h,
-  nextTick,
   ref,
   ssrContextKey,
   type Component,
@@ -21,6 +20,7 @@ const bridgeSnapshot = ref<LocalConnectionAddressSnapshot | null>(null);
 const bridgeError = ref<string | null>(null);
 const bridgeRefresh = vi.fn().mockResolvedValue(undefined);
 const copyTextMock = vi.fn().mockResolvedValue(undefined);
+const routerPushMock = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@/services/remoteAccessBridge", () => ({
   useRemoteAccessBridge: () => ({
@@ -36,9 +36,26 @@ vi.mock("@/utils/clipboard", () => ({
 
 vi.mock("vue-router", () => ({
   useRouter: () => ({
-    push: vi.fn(),
+    push: routerPushMock,
   }),
 }));
+
+vi.mock("reka-ui", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const passthrough = (_props: Record<string, unknown>, { slots }: SetupContext) =>
+    slots.default?.();
+
+  return {
+    ...actual,
+    TooltipProvider: passthrough,
+    TooltipRoot: passthrough,
+    TooltipTrigger: passthrough,
+    TooltipPortal: passthrough,
+    TooltipContent: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
+      h("div", { role: "tooltip", class: attrs.class }, slots.default?.()),
+    TooltipArrow: () => h("span", { class: "tooltip-arrow-stub" }),
+  };
+});
 
 vi.mock("@/components/AppDialog.vue", () => ({
   default: {
@@ -116,7 +133,7 @@ async function renderDialog(locale: "zh-CN" | "en" = "zh-CN"): Promise<string> {
   return renderToString(app);
 }
 
-describe("LocalConnectionAddressDialog simplified single-card layout", () => {
+describe("LocalConnectionAddressDialog compact list with hover QR tooltips", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     bridgeSnapshot.value = null;
@@ -124,40 +141,129 @@ describe("LocalConnectionAddressDialog simplified single-card layout", () => {
     bridgeRefresh.mockClear();
     copyTextMock.mockReset();
     copyTextMock.mockResolvedValue(undefined);
+    routerPushMock.mockReset();
+    routerPushMock.mockResolvedValue(undefined);
   });
 
-  it("omits redundant list/channel-pill/hint and renders unavailable message without QR when no URL is available", async () => {
+  it("renders compact LAN & GATE list rows without QR card, encoding exact standard URLs in hover tooltips", async () => {
+    const lanUrl = "http://192.168.1.20:9082";
+    const gateUrl = "https://gate.example.com/remote/pair?device=pc-home-01";
+    bridgeSnapshot.value = makeSnapshot();
+
+    const html = await renderDialog("zh-CN");
+    expect(html).toContain('class="local-address-endpoints" aria-label="Studio PC"');
+    expect(html).toContain(lanUrl);
+    expect(html).toContain(gateUrl);
+    expect((html.match(/local-address-qr-trigger/g) ?? []).length).toBe(2);
+    expect((html.match(/local-address-copy/g) ?? []).length).toBe(2);
+    expect(html).toContain('aria-label="局域网 连接二维码"');
+    expect(html).toContain('aria-label="网关 连接二维码"');
+    expect(html).toContain('aria-label="复制局域网连接地址"');
+    expect(html).toContain('aria-label="复制网关连接地址"');
+    expect(html).toContain(renderQrSvg(lanUrl).pathData);
+    expect(html).toContain(renderQrSvg(gateUrl).pathData);
+    expect(html).toContain("width:156px;height:156px;");
+    expect(html).not.toContain("token=");
+  });
+
+  it("renders a row with hover QR and copy action for each enabled LAN adapter alongside GATE", async () => {
+    const wlanUrl = "http://192.168.1.20:9082";
+    const ethUrl = "http://10.0.0.5:9082";
+    const gateUrl = "https://gate.example.com/remote/pair?device=pc-home-01";
+    bridgeSnapshot.value = makeSnapshot({
+      lan: {
+        enabled: true,
+        status: "listening",
+        lastError: null,
+        selectedHost: "192.168.1.20",
+        enabledInterfaces: ["192.168.1.20", "10.0.0.5"],
+        addresses: [
+          {
+            host: "192.168.1.20",
+            label: "WLAN",
+            url: wlanUrl,
+            preferred: true,
+            enabled: true,
+            listening: true,
+            isVirtual: false,
+            error: null,
+          },
+          {
+            host: "10.0.0.5",
+            label: "Ethernet",
+            url: ethUrl,
+            preferred: false,
+            enabled: true,
+            listening: false,
+            isVirtual: false,
+            error: "Address already in use",
+          },
+          {
+            host: "192.168.56.1",
+            label: "VirtualBox",
+            url: "http://192.168.56.1:9082",
+            preferred: false,
+            enabled: false,
+            listening: false,
+            isVirtual: true,
+            error: null,
+          },
+        ],
+        pairingUrl: wlanUrl,
+      },
+    });
+
+    const html = await renderDialog("zh-CN");
+    expect(html).toContain(wlanUrl);
+    expect(html).toContain(ethUrl);
+    expect(html).toContain(gateUrl);
+    expect(html).not.toContain("http://192.168.56.1:9082");
+    expect(html).toContain("WLAN");
+    expect(html).toContain("Ethernet");
+    expect(html).toContain("Address already in use");
+    expect(html).toContain('aria-label="局域网 · WLAN 连接二维码"');
+    expect(html).toContain('aria-label="局域网 · Ethernet 连接二维码"');
+    expect(html).toContain('aria-label="复制局域网 · WLAN连接地址"');
+    expect(html).toContain('aria-label="复制局域网 · Ethernet连接地址"');
+    expect((html.match(/local-address-qr-trigger/g) ?? []).length).toBe(3);
+    expect((html.match(/local-address-copy/g) ?? []).length).toBe(3);
+    expect(html).toContain(renderQrSvg(wlanUrl).pathData);
+    expect(html).toContain(renderQrSvg(ethUrl).pathData);
+    expect(html).toContain(renderQrSvg(gateUrl).pathData);
+  });
+
+  it("falls back to single unavailable LAN row when all multi-adapter entries are disabled", async () => {
     bridgeSnapshot.value = makeSnapshot({
       lan: {
         enabled: false,
         status: "disabled",
         lastError: null,
         selectedHost: null,
-        addresses: [],
+        enabledInterfaces: [],
+        addresses: [
+          {
+            host: "192.168.1.20",
+            label: "WLAN",
+            url: "http://192.168.1.20:9082",
+            preferred: true,
+            enabled: false,
+            listening: false,
+            isVirtual: false,
+            error: null,
+          },
+        ],
         pairingUrl: null,
       },
-      config: {
-        enabled: false,
-        gateUrl: "",
-        serverDeviceId: "",
-        pairingUrl: null,
-      },
-      connectionStatus: "disconnected",
     });
 
     const html = await renderDialog("zh-CN");
-    expect(html).not.toContain("local-address-group");
-    expect(html).not.toContain("local-address-qr-channel");
-    expect(html).not.toContain("local-address-qr-hint");
-    expect(html).toContain("local-address-qr-card");
-    expect(html).toContain("local-address-qr-tabs");
-    expect(html).not.toContain('role="img"');
-    expect(html).not.toContain("local-address-copy");
-    expect(html).toContain("device-live-status");
     expect(html).toContain("局域网访问已停用，可在连接设置中开启。");
+    expect(html).not.toContain("http://192.168.1.20:9082");
+    expect((html.match(/local-address-qr-trigger/g) ?? []).length).toBe(1);
+    expect((html.match(/local-address-copy/g) ?? []).length).toBe(1);
   });
 
-  it("renders status indicator, copy button, and exact raw URL inside QR card without redundant elements", async () => {
+  it("omits QR triggers and copy buttons on unavailable rows while keeping connecting status and messages", async () => {
     const gateUrl = "https://gate.example.com/remote/pair?device=pc-home-01";
     bridgeSnapshot.value = makeSnapshot({
       lan: {
@@ -177,55 +283,44 @@ describe("LocalConnectionAddressDialog simplified single-card layout", () => {
       connectionStatus: "connecting",
     });
 
-    const html = await renderDialog("zh-CN");
-    const expectedSvg = renderQrSvg(gateUrl);
-    expect(html).not.toContain("local-address-group");
-    expect(html).not.toContain("local-address-qr-channel");
-    expect(html).not.toContain("local-address-qr-hint");
-    expect(html).toContain("local-address-qr-card");
-    expect(html).toContain("local-address-qr-tabs");
-    expect(html).toContain('aria-label="网关 连接二维码"');
-    expect(html).toContain(expectedSvg.pathData);
-    expect(html).toContain('data-spinner="true"');
-    expect(html).toContain('aria-label="复制网关连接地址"');
-    expect(html).toContain('data-icon="copy"');
-    expect(html).toContain(gateUrl);
-    expect(html).not.toContain("token=");
-  });
+    const partialHtml = await renderDialog("zh-CN");
+    expect(partialHtml).toContain("局域网访问已停用，可在连接设置中开启。");
+    expect(partialHtml).toContain('data-spinner="true"');
+    expect((partialHtml.match(/local-address-qr-trigger/g) ?? []).length).toBe(1);
+    expect((partialHtml.match(/local-address-copy/g) ?? []).length).toBe(1);
+    expect(partialHtml).toContain(renderQrSvg(gateUrl).pathData);
 
-  it("prioritizes online LAN > online GATE > first available URL by default", async () => {
-    const lanUrl = "http://192.168.1.20:9082";
-    const gateUrl = "https://gate.example.com/remote/pair?device=pc-home-01";
-
-    // Both online -> defaults to LAN
-    bridgeSnapshot.value = makeSnapshot();
-    const lanDefaultHtml = await renderDialog("en");
-    expect(lanDefaultHtml).toContain("local-address-qr-tabs");
-    expect(lanDefaultHtml).toContain('aria-label="LAN connection QR code"');
-    expect(lanDefaultHtml).toContain(renderQrSvg(lanUrl).pathData);
-    expect(lanDefaultHtml).toContain('aria-label="Copy LAN connection address"');
-
-    // LAN offline/error with URL present, GATE online -> defaults to GATE
+    // Both unavailable -> zero QR triggers, zero QR SVGs, both unavailable hints shown
     bridgeSnapshot.value = makeSnapshot({
       lan: {
-        enabled: true,
-        status: "error",
-        lastError: "Port unavailable",
-        selectedHost: "192.168.1.20",
-        addresses: [{ host: "192.168.1.20", label: "WLAN" }],
-        pairingUrl: lanUrl,
+        enabled: false,
+        status: "disabled",
+        lastError: null,
+        selectedHost: null,
+        addresses: [],
+        pairingUrl: null,
       },
-      connectionStatus: "connected",
+      config: {
+        enabled: false,
+        gateUrl: "",
+        serverDeviceId: "",
+        pairingUrl: null,
+      },
+      connectionStatus: "disconnected",
     });
-    const gatePreferredHtml = await renderDialog("en");
-    expect(gatePreferredHtml).toContain('aria-label="GATE connection QR code"');
-    expect(gatePreferredHtml).toContain(renderQrSvg(gateUrl).pathData);
-    expect(gatePreferredHtml).toContain('aria-label="Copy GATE connection address"');
+
+    const emptyHtml = await renderDialog("en");
+    expect(emptyHtml).not.toContain("local-address-qr-trigger");
+    expect(emptyHtml).not.toContain("local-address-copy");
+    expect(emptyHtml).not.toContain('role="img"');
+    expect(emptyHtml).toContain("LAN access is disabled. Enable it in Connection settings.");
+    expect(emptyHtml).toContain(
+      "GATE access is disabled. Enable a gateway in Connection settings.",
+    );
   });
 
-  it("switches between LAN and GATE interactively, copies active URL, shows unavailable state on disabled tab, and resets on reopen", async () => {
+  it("copies addresses and closes dialog before navigating to connection settings", async () => {
     const lanUrl = "http://192.168.1.20:9082";
-    const gateUrl = "https://gate.example.com/remote/pair?device=pc-home-01";
     bridgeSnapshot.value = makeSnapshot();
 
     interface MockNode {
@@ -272,7 +367,7 @@ describe("LocalConnectionAddressDialog simplified single-card layout", () => {
       },
     });
 
-    const open = ref(true);
+    const onClose = vi.fn();
     let setupState: Record<string, unknown> | undefined;
     const DialogForMount = {
       ...LocalConnectionAddressDialog,
@@ -283,7 +378,8 @@ describe("LocalConnectionAddressDialog simplified single-card layout", () => {
     const app = renderer.createApp({
       render: () =>
         h(DialogForMount, {
-          open: open.value,
+          open: true,
+          onClose,
           onVnodeMounted: (vnode: VNode) => {
             setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
               ?.setupState;
@@ -295,41 +391,15 @@ describe("LocalConnectionAddressDialog simplified single-card layout", () => {
     app.use(createAppI18n("zh-CN"));
     app.mount({ tag: "root", parent: null, children: [] });
 
-    expect(setupState?.activeQrChannel).toBe("lan");
-    expect(setupState?.activeQrUrl).toBe(lanUrl);
-    expect(setupState?.activeStatusLabel).toBe("在线");
+    await (setupState?.copyAddress as (url: string) => Promise<void>)(lanUrl);
+    expect(copyTextMock).toHaveBeenCalledWith(lanUrl);
+    expect(setupState?.copiedUrl).toBe(lanUrl);
 
-    (setupState?.selectQrChannel as (ch: "lan" | "gate") => void)("gate");
-    await nextTick();
-    expect(setupState?.activeQrChannel).toBe("gate");
-    expect(setupState?.activeQrUrl).toBe(gateUrl);
-    expect(setupState?.activeStatusLabel).toBe("在线");
-
-    await (setupState?.copyAddress as (url: string) => Promise<void>)(gateUrl);
-    expect(copyTextMock).toHaveBeenCalledWith(gateUrl);
-    expect(setupState?.copiedUrl).toBe(gateUrl);
-
-    // Switching to an unavailable channel stays on that tab and exposes its unavailable message
-    bridgeSnapshot.value = makeSnapshot({
-      config: {
-        enabled: false,
-        gateUrl: "",
-        serverDeviceId: "",
-        pairingUrl: null,
-      },
-      connectionStatus: "disconnected",
+    (setupState?.openConnectionSettings as () => void)();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(routerPushMock).toHaveBeenCalledWith({
+      name: "preferences",
+      hash: "#settings-remote-lan",
     });
-    await nextTick();
-    expect(setupState?.activeQrChannel).toBe("gate");
-    expect(setupState?.activeQrUrl).toBeNull();
-    expect(setupState?.activeUnavailableMessage).toBe("网关访问已停用，可在连接设置中启用网关。");
-
-    // Reopening resets selected tab to highest-priority available channel (LAN)
-    open.value = false;
-    await nextTick();
-    open.value = true;
-    await nextTick();
-    expect(setupState?.activeQrChannel).toBe("lan");
-    expect(setupState?.activeQrUrl).toBe(lanUrl);
   });
 });

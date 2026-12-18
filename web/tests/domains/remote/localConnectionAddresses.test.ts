@@ -42,6 +42,7 @@ describe("resolveLocalConnectionAddresses", () => {
         error: null,
         unavailableReason: "disabled",
       },
+      lanItems: [],
       gate: {
         status: "disabled",
         liveState: "offline",
@@ -62,6 +63,16 @@ describe("resolveLocalConnectionAddresses", () => {
       error: null,
       unavailableReason: null,
     });
+    expect(resolved.lanItems).toEqual([
+      {
+        host: "192.168.1.20",
+        label: "WLAN",
+        url: "http://192.168.1.20:9082",
+        liveState: "online",
+        status: "listening",
+        error: null,
+      },
+    ]);
     expect(resolved.gate).toEqual({
       status: "connected",
       liveState: "online",
@@ -69,6 +80,126 @@ describe("resolveLocalConnectionAddresses", () => {
       error: null,
       unavailableReason: null,
     });
+  });
+
+  it("builds multi-adapter lanItems with per-adapter liveState and excludes disabled or empty adapters", () => {
+    const resolved = resolveLocalConnectionAddresses(
+      makeSnapshot({
+        lan: {
+          enabled: true,
+          status: "listening",
+          lastError: null,
+          selectedHost: "192.168.1.20",
+          enabledInterfaces: ["192.168.1.20", "10.0.0.5", "172.16.0.9"],
+          addresses: [
+            {
+              host: "192.168.1.20",
+              label: "WLAN",
+              url: "http://192.168.1.20:9082/",
+              preferred: true,
+              enabled: true,
+              listening: true,
+              isVirtual: false,
+              error: null,
+            },
+            {
+              host: "10.0.0.5",
+              label: "Ethernet",
+              url: "http://10.0.0.5:9082",
+              preferred: false,
+              enabled: true,
+              listening: false,
+              isVirtual: false,
+              error: "Bind failed",
+            },
+            {
+              host: "172.16.0.9",
+              label: "USB LAN",
+              url: "http://172.16.0.9:9082",
+              preferred: false,
+              enabled: true,
+              listening: false,
+              isVirtual: false,
+              error: null,
+            },
+            {
+              host: "",
+              label: "Offline NIC",
+              url: "",
+              preferred: false,
+              enabled: true,
+              listening: false,
+              isVirtual: false,
+              error: null,
+            },
+            {
+              host: "192.168.56.1",
+              label: "VirtualBox",
+              url: "http://192.168.56.1:9082",
+              preferred: false,
+              enabled: false,
+              listening: false,
+              isVirtual: true,
+              error: null,
+            },
+          ],
+          pairingUrl: "http://192.168.1.20:9082",
+        },
+      }),
+    );
+
+    expect(resolved.lanItems).toEqual([
+      {
+        host: "192.168.1.20",
+        label: "WLAN",
+        url: "http://192.168.1.20:9082",
+        liveState: "online",
+        status: "listening",
+        error: null,
+      },
+      {
+        host: "10.0.0.5",
+        label: "Ethernet",
+        url: "http://10.0.0.5:9082",
+        liveState: "error",
+        status: "error",
+        error: "Bind failed",
+      },
+      {
+        host: "172.16.0.9",
+        label: "USB LAN",
+        url: "http://172.16.0.9:9082",
+        liveState: "offline",
+        status: "disabled",
+        error: null,
+      },
+    ]);
+
+    const allDisabled = resolveLocalConnectionAddresses(
+      makeSnapshot({
+        lan: {
+          enabled: true,
+          status: "disabled",
+          lastError: null,
+          selectedHost: null,
+          enabledInterfaces: [],
+          addresses: [
+            {
+              host: "192.168.1.20",
+              label: "WLAN",
+              url: "http://192.168.1.20:9082",
+              preferred: true,
+              enabled: false,
+              listening: false,
+              isVirtual: false,
+              error: null,
+            },
+          ],
+          pairingUrl: null,
+        },
+      }),
+    );
+    expect(allDisabled.lanItems).toEqual([]);
   });
 
   it("classifies LAN disabled, no_adapter, error, and not_listening states", () => {

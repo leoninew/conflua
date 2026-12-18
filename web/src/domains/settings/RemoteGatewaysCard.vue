@@ -6,20 +6,6 @@
           <AppIcon name="plus" />
           <span>{{ t("gateways.relayAdd") }}</span>
         </button>
-        <button
-          type="button"
-          class="remote-text-link"
-          :disabled="busy || !activeAccessUrl"
-          @click="copyAccessUrl(activeAccessUrl)"
-        >
-          {{
-            t(
-              copiedUrl && copiedUrl === activeAccessUrl
-                ? "remoteAccess.copied"
-                : "remoteAccess.copy",
-            )
-          }}
-        </button>
       </div>
     </template>
 
@@ -49,16 +35,66 @@
                   <span class="entity-card-name-row">
                     <span class="entity-card-name" :title="gw.label">{{ gw.label }}</span>
                     <span
-                      v-if="isPcGatewayActive(gw)"
+                      v-if="
+                        isPcGatewayActive(gw) &&
+                        bridge.snapshot.value.connectionStatus !== 'connected'
+                      "
                       class="status-badge"
                       :data-tone="accessStatusTone(bridge.snapshot.value.connectionStatus)"
                     >
                       {{ t(`remoteAccess.status.${bridge.snapshot.value.connectionStatus}`) }}
                     </span>
                   </span>
+                  <span class="entity-card-subtitle" :title="gw.url">{{ gw.url }}</span>
                 </span>
               </button>
               <div class="entity-card-actions">
+                <template v-if="activeGatewayAccessUrl(gw)">
+                  <QrCodeHoverTooltip
+                    :value="!busy ? activeGatewayAccessUrl(gw) : null"
+                    :label="
+                      t('remoteAccess.qrAriaLabel', {
+                        channel: gw.label || t('gateways.relayTitle'),
+                      })
+                    "
+                  >
+                    <button
+                      type="button"
+                      class="icon-button gateway-qr-trigger"
+                      :disabled="busy"
+                      :aria-label="
+                        t('remoteAccess.qrAriaLabel', {
+                          channel: gw.label || t('gateways.relayTitle'),
+                        })
+                      "
+                      @click.stop
+                    >
+                      <AppIcon name="qr-code" />
+                    </button>
+                  </QrCodeHoverTooltip>
+                  <button
+                    type="button"
+                    class="icon-button gateway-copy"
+                    :disabled="busy"
+                    :aria-label="
+                      t(
+                        copiedUrl === activeGatewayAccessUrl(gw)
+                          ? 'remoteAccess.copied'
+                          : 'remoteAccess.copy',
+                      )
+                    "
+                    :title="
+                      t(
+                        copiedUrl === activeGatewayAccessUrl(gw)
+                          ? 'remoteAccess.copied'
+                          : 'remoteAccess.copy',
+                      )
+                    "
+                    @click.stop="copyAccessUrl(activeGatewayAccessUrl(gw))"
+                  >
+                    <AppIcon :name="copiedUrl === activeGatewayAccessUrl(gw) ? 'check' : 'copy'" />
+                  </button>
+                </template>
                 <DropdownMenuRoot :modal="false">
                   <DropdownMenuTrigger as-child>
                     <button
@@ -81,6 +117,14 @@
                       :side-offset="4"
                       :collision-padding="12"
                     >
+                      <DropdownMenuItem
+                        v-if="activeGatewayAccessUrl(gw)"
+                        class="room-menu-action"
+                        :disabled="busy"
+                        @select="copyAccessUrl(activeGatewayAccessUrl(gw))"
+                      >
+                        <AppIcon name="copy" />{{ t("remoteAccess.copy") }}
+                      </DropdownMenuItem>
                       <DropdownMenuItem
                         v-if="isPcGatewayActive(gw)"
                         class="room-menu-action"
@@ -258,6 +302,7 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
+  import QrCodeHoverTooltip from "@/components/QrCodeHoverTooltip.vue";
   import { accessStatusTone } from "@/domains/settings/accessStatusTone";
   import {
     gatewayPreflightErrorKey,
@@ -332,13 +377,9 @@
     return config.serverDeviceId ? buildGateAccessUrl(base, config.serverDeviceId) : null;
   }
 
-  const activeAccessUrl = computed<string | null>(() => {
-    if (!isPcLocal.value) {
-      return null;
-    }
-    const active = pcGateways.value.find((gw) => isPcGatewayActive(gw));
-    return active ? pcGatewayAccessUrl(active) : null;
-  });
+  function activeGatewayAccessUrl(gw: RemoteGatewayItem): string | null {
+    return isPcGatewayActive(gw) ? pcGatewayAccessUrl(gw) : null;
+  }
 
   async function copyAccessUrl(url: string | null): Promise<void> {
     if (!url) {
@@ -504,5 +545,23 @@
     display: inline-flex;
     align-items: center;
     gap: 16px;
+  }
+  .gateway-qr-trigger,
+  .gateway-copy {
+    width: 30px;
+    height: 30px;
+    color: hsl(var(--muted-foreground));
+  }
+  .gateway-qr-trigger :deep(svg),
+  .gateway-copy :deep(svg) {
+    width: 16px;
+    height: 16px;
+  }
+  @media (hover: none), (pointer: coarse) {
+    .gateway-qr-trigger,
+    .gateway-copy {
+      width: 36px;
+      height: 36px;
+    }
   }
 </style>

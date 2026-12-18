@@ -86,15 +86,15 @@
           <div v-if="revokedGrants.length" class="remote-auth-revoked-section">
             <button
               type="button"
-              class="remote-auth-revoked-toggle"
+              class="entity-card-collapse-toggle"
               :aria-expanded="revokedExpanded"
               @click="revokedExpanded = !revokedExpanded"
             >
               <AppIcon
                 :name="revokedExpanded ? 'chevron-down' : 'chevron'"
-                class="remote-auth-revoked-chevron"
+                class="entity-card-collapse-chevron"
               />
-              <span>{{ t("remoteAccess.grantStatus.revoked") }} ({{ revokedGrants.length }})</span>
+              <span>{{ t("remoteAccess.revokedCount", { count: revokedGrants.length }) }}</span>
             </button>
             <ul
               v-if="revokedExpanded"
@@ -342,37 +342,6 @@
   .remote-auth-revoked-section {
     display: grid;
     gap: 8px;
-  }
-  .remote-auth-revoked-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    justify-self: start;
-    padding: 2px 6px;
-    margin-left: -6px;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    cursor: pointer;
-    transition:
-      background-color 120ms ease,
-      color 120ms ease;
-  }
-  .remote-auth-revoked-toggle:hover {
-    background: hsl(var(--muted));
-    color: hsl(var(--foreground));
-  }
-  .remote-auth-revoked-toggle:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 1px;
-  }
-  .remote-auth-revoked-chevron {
-    width: 14px;
-    height: 14px;
-    flex: none;
   }
   .remote-auth-device-icon {
     flex: none;
