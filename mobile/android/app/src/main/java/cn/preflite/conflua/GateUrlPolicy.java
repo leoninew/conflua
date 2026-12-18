@@ -150,6 +150,26 @@ final class GateUrlPolicy {
         return normalized != null && isLanHost(URI.create(normalized).getHost());
     }
 
+    static String lanIpv4SubnetKey(String origin) {
+        String normalized = normalize(origin);
+        if (normalized == null) {
+            return null;
+        }
+        URI uri = URI.create(normalized);
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (scheme == null || host == null || !isIpv4(host)) {
+            return null;
+        }
+        int lastDot = host.lastIndexOf('.');
+        if (lastDot <= 0) {
+            return null;
+        }
+        int port = uri.getPort();
+        int effectivePort = port > 0 ? port : ("https".equalsIgnoreCase(scheme) ? 443 : 80);
+        return scheme.toLowerCase(Locale.ROOT) + "://" + host.substring(0, lastDot) + ":" + effectivePort;
+    }
+
     static Navigation classify(String value, String gateOrigin) {
         URI url = parseWebUrl(value);
         if (url == null) {

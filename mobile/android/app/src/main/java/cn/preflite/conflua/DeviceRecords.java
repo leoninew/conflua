@@ -149,6 +149,14 @@ final class DeviceRecords {
         );
     }
 
+    static boolean isSameLanIpv4SubnetEndpoint(EndpointRecord first, EndpointRecord second) {
+        if (first == null || second == null || !"lan".equals(first.mode) || !"lan".equals(second.mode)) {
+            return false;
+        }
+        String firstKey = GateUrlPolicy.lanIpv4SubnetKey(first.origin);
+        return firstKey != null && firstKey.equals(GateUrlPolicy.lanIpv4SubnetKey(second.origin));
+    }
+
     static DeviceRecord withEndpoint(
         DeviceRecord device,
         EndpointRecord endpoint,
@@ -156,11 +164,34 @@ final class DeviceRecords {
         boolean customized,
         long lastUsedAt
     ) {
+        return withEndpoint(device, endpoint, label, customized, lastUsedAt, true);
+    }
+
+    static DeviceRecord withEndpoint(
+        DeviceRecord device,
+        EndpointRecord endpoint,
+        String label,
+        boolean customized,
+        long lastUsedAt,
+        boolean preferIncomingSameSubnet
+    ) {
         List<EndpointRecord> endpoints = new ArrayList<>();
         boolean replaced = false;
+        boolean sameDevice = !device.serverDeviceId.isEmpty();
+        boolean hasExactMatch = device.endpoint(endpoint.id) != null;
         for (EndpointRecord previous : device.endpoints) {
             if (previous.id.equals(endpoint.id)) {
                 endpoints.add(mergeEndpointRecords(previous, endpoint));
+                replaced = true;
+            } else if (sameDevice && isSameLanIpv4SubnetEndpoint(previous, endpoint)) {
+                if (hasExactMatch || replaced) {
+                    continue;
+                }
+                if (preferIncomingSameSubnet) {
+                    endpoints.add(mergeSameSubnetEndpointRecords(previous, endpoint));
+                } else {
+                    endpoints.add(mergeSameSubnetEndpointRecords(endpoint, previous));
+                }
                 replaced = true;
             } else {
                 endpoints.add(previous);
@@ -170,6 +201,19 @@ final class DeviceRecords {
             endpoints.add(endpoint);
         }
         return new DeviceRecord(device.id, device.serverDeviceId, label, customized, lastUsedAt, endpoints);
+    }
+
+    static EndpointRecord mergeSameSubnetEndpointRecords(
+        EndpointRecord replaced,
+        EndpointRecord winner
+    ) {
+        String serverDeviceId = !winner.serverDeviceId.isEmpty()
+            ? winner.serverDeviceId
+            : replaced.serverDeviceId;
+        long lastUsedAt = Math.max(replaced.lastUsedAt, winner.lastUsedAt);
+        return new EndpointRecord(
+            winner.id, winner.mode, winner.origin, serverDeviceId, lastUsedAt, winner.authState
+        );
     }
 
     static EndpointRecord mergeEndpointRecords(EndpointRecord previous, EndpointRecord incoming) {

@@ -80,6 +80,26 @@ def normalize_peer_origin(mode: AccessMode, raw: str) -> str:
     return f"{parts.scheme}://{host}{suffix}"
 
 
+def lan_ipv4_subnet_key(base_url: str) -> tuple[str, tuple[int, int, int], int] | None:
+    """Return ``(scheme, (a, b, c), port)`` for IPv4 LAN URLs so same-/24 DHCP drift merges."""
+    try:
+        parts = urlsplit(base_url)
+        port = parts.port
+        host = parts.hostname or ""
+        if not parts.scheme or not host:
+            return None
+        address = ip_address(host)
+    except ValueError:
+        return None
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if not isinstance(address, IPv4Address):
+        return None
+    octets = address.packed
+    effective_port = port if port is not None else (443 if parts.scheme.lower() == "https" else 80)
+    return (parts.scheme.lower(), (octets[0], octets[1], octets[2]), effective_port)
+
+
 @dataclass(frozen=True)
 class CreatePeerRequest:
     mode: AccessMode

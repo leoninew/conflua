@@ -18,6 +18,7 @@ from conflua.application.dto.remote_peers import (
     PeerStatus,
     RemotePeerTarget,
     RemotePeerTargetView,
+    lan_ipv4_subnet_key,
     resolve_existing_device_label,
 )
 from conflua.application.remote_access.ports import (
@@ -259,8 +260,21 @@ class RemotePeerService:
     ) -> RemotePeerTarget | None:
         if server_device_id:
             for peer in peers:
-                if peer.mode == "lan" and peer.server_device_id == server_device_id:
+                if (
+                    peer.mode == "lan"
+                    and peer.base_url == base_url
+                    and peer.server_device_id == server_device_id
+                ):
                     return peer
+            subnet_key = lan_ipv4_subnet_key(base_url)
+            if subnet_key is not None:
+                for peer in peers:
+                    if (
+                        peer.mode == "lan"
+                        and peer.server_device_id == server_device_id
+                        and lan_ipv4_subnet_key(peer.base_url) == subnet_key
+                    ):
+                        return peer
         for peer in peers:
             if peer.mode == "lan" and peer.base_url == base_url and not peer.server_device_id:
                 return peer
@@ -349,7 +363,7 @@ class RemotePeerService:
                     probed_server_device_id = verified_server_id or probed_server_device_id
                     remote_label = verified_label or remote_label
             else:
-                # Never send an existing grant_token to a different, unverified LAN IP.
+                # Never send an existing grant_token to a different or unverified LAN address.
                 probe_target = blank_target
         else:
             existing = self._find_matching_peer(existing_peers, request)

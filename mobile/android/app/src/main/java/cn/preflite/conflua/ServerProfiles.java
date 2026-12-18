@@ -177,7 +177,8 @@ final class ServerProfiles {
                     owned,
                     combinedLabel,
                     combinedCustom,
-                    Math.max(merged.lastUsedAt, endpointOwner.lastUsedAt)
+                    Math.max(merged.lastUsedAt, endpointOwner.lastUsedAt),
+                    false
                 );
             }
             devices.put(merged.id, merged);
@@ -238,6 +239,8 @@ final class ServerProfiles {
         target = findDeviceByEndpoint(endpointId);
         if (activate) {
             activeDeviceId = target.id;
+            activeEndpointId = endpointId;
+        } else if (target.id.equals(activeDeviceId) && target.endpoint(activeEndpointId) == null) {
             activeEndpointId = endpointId;
         }
         persist();
@@ -305,6 +308,9 @@ final class ServerProfiles {
             devices.put(target.id, target);
             mergeMatchingDevices(target);
             target = findDeviceByEndpoint(endpointId);
+        }
+        if (target != null && target.id.equals(activeDeviceId) && target.endpoint(activeEndpointId) == null) {
+            activeEndpointId = endpointId;
         }
         persist();
         return new DeviceRecords.DeviceSelection(target, target.endpoint(endpointId), false);
@@ -393,7 +399,9 @@ final class ServerProfiles {
         }
         DeviceRecords.DeviceRecord merged = existing;
         for (DeviceRecords.EndpointRecord endpoint : incoming.endpoints) {
-            merged = DeviceRecords.withEndpoint(merged, endpoint, merged.label, merged.labelCustomized, merged.lastUsedAt);
+            merged = DeviceRecords.withEndpoint(
+                merged, endpoint, merged.label, merged.labelCustomized, merged.lastUsedAt, false
+            );
         }
         if (incoming.labelCustomized && !merged.labelCustomized) {
             merged = DeviceRecords.withLabel(merged, incoming.label, true);
@@ -429,9 +437,12 @@ final class ServerProfiles {
                 ? target.label
                 : (other.labelCustomized ? other.label : target.label);
             DeviceRecords.DeviceRecord merged = target;
+            DeviceRecords.EndpointRecord previousActive = other.id.equals(activeDeviceId)
+                ? other.endpoint(activeEndpointId)
+                : null;
             for (DeviceRecords.EndpointRecord endpoint : other.endpoints) {
                 merged = DeviceRecords.withEndpoint(
-                    merged, endpoint, label, custom, Math.max(merged.lastUsedAt, other.lastUsedAt)
+                    merged, endpoint, label, custom, Math.max(merged.lastUsedAt, other.lastUsedAt), false
                 );
             }
             merged = DeviceRecords.withLabel(merged, label, custom);
@@ -440,6 +451,18 @@ final class ServerProfiles {
             projectIndex.mergeDevices(merged.id, other.id);
             if (other.id.equals(activeDeviceId)) {
                 activeDeviceId = merged.id;
+                if (merged.endpoint(activeEndpointId) == null && !merged.endpoints.isEmpty()) {
+                    DeviceRecords.EndpointRecord replacement = null;
+                    if (previousActive != null) {
+                        for (DeviceRecords.EndpointRecord candidate : merged.endpoints) {
+                            if (DeviceRecords.isSameLanIpv4SubnetEndpoint(previousActive, candidate)) {
+                                replacement = candidate;
+                                break;
+                            }
+                        }
+                    }
+                    activeEndpointId = replacement != null ? replacement.id : merged.endpoints.get(0).id;
+                }
             }
             target = merged;
         }

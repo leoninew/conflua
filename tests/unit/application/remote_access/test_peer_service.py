@@ -11,7 +11,12 @@ from urllib.parse import urlsplit
 import httpx2 as httpx
 import pytest
 
-from conflua.application.dto.remote_peers import CreatePeerRequest, PeerError, RemotePeerTargetView
+from conflua.application.dto.remote_peers import (
+    CreatePeerRequest,
+    PeerError,
+    RemotePeerTargetView,
+    lan_ipv4_subnet_key,
+)
 from conflua.application.remote_access.peer_service import RemotePeerService
 from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
 from conflua.infrastructure.remote_access.peer_client import RemotePeerClient
@@ -286,7 +291,7 @@ def test_prepare_draft_pairing_dedup_rename_and_scope_delete(tmp_path: Path) -> 
             assert lan_first.serverDeviceId == "inst-pc-1"
             assert lan_first.label == "Studio PC"
 
-            # 5) Unpaired new LAN URL returns draft without mutating lan_first until claimed
+            # 5) Second LAN URL for same PC adds a distinct endpoint and keeps lan_first intact
             prep2_state, lan2_draft = await service.prepare_target(
                 CreatePeerRequest("lan", "http://studio.local:9080")
             )
@@ -296,15 +301,16 @@ def test_prepare_draft_pairing_dedup_rename_and_scope_delete(tmp_path: Path) -> 
             assert service.get_target(lan_first.targetId).base_url == "http://192.168.1.10:9080"
             t_lan2 = await service.create_pairing(lan2_draft.targetId, "PC-A")
             lan_second = await service.claim_pairing(lan2_draft.targetId, t_lan2.requestId)
-            assert lan_second.targetId == lan_first.targetId
+            assert lan_second.targetId != lan_first.targetId
             assert lan_second.baseUrl == "http://studio.local:9080"
             assert lan_second.label == "Studio PC"
+            assert service.get_target(lan_first.targetId).base_url == "http://192.168.1.10:9080"
 
             readd_labeled_state, lan_readd = await service.prepare_target(
                 CreatePeerRequest("lan", "http://studio.local:9080", label="Renamed Studio")
             )
             assert readd_labeled_state == "authorized"
-            assert lan_readd.targetId == lan_first.targetId
+            assert lan_readd.targetId == lan_second.targetId
             assert all(t.label == "Renamed Studio" for t in service.list_targets())
 
             # 6) PATCH rename atomically updates all channels sharing server_device_id
@@ -317,13 +323,14 @@ def test_prepare_draft_pairing_dedup_rename_and_scope_delete(tmp_path: Path) -> 
             await service.delete(lan_second.targetId, scope="endpoint")
             clear_spy.assert_called_once_with(lan_second.targetId)
             remaining = service.list_targets()
-            assert {t.targetId for t in remaining} == {gate_ep.targetId}
+            assert {t.targetId for t in remaining} == {lan_first.targetId, gate_ep.targetId}
 
             # 8) scope=device removes all remaining channels of inst-pc-1 and clears sessions
             clear_spy.reset_mock()
             await service.delete(gate_ep.targetId, scope="device")
             assert service.list_targets() == []
             assert {call.args[0] for call in clear_spy.call_args_list} == {
+                lan_first.targetId,
                 gate_ep.targetId,
             }
 
@@ -477,7 +484,7 @@ def test_prepare_and_check_access_propagate_409_peer_device_changed(
     asyncio.run(scenario())
 
 
-def test_lan_ip_drift_and_swap_merges_by_device_id_and_reclaims_gate_peers(
+def test_lan_ip_drift_and_swap_avoids_deadlock_and_reclaims_stale_endpoints(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     expires = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
@@ -607,8 +614,8 @@ def test_lan_ip_drift_and_swap_merges_by_device_id_and_reclaims_gate_peers(
             # Gate endpoint for pc-b still works
             assert (await service.check_access(gate_b.target_id))[0] == "authorized"
 
-            # 2) Preparing .20 discovers pc-a anonymously, NEVER sends old tok-pc-a to .20,
-            #    migrates via challenge auth, and reclaims pc-b's stale LAN endpoint
+            # 2) Preparing .20 (same /24 as .10) discovers pc-a anonymously, NEVER sends old
+            #    tok-pc-a to .20, migrates lan_a in-place via challenge auth, and reclaims lan_b
             sent_auth_headers.clear()
             clear_spy.reset_mock()
             state_a, view_a = await service.prepare_target(
@@ -624,7 +631,7 @@ def test_lan_ip_drift_and_swap_merges_by_device_id_and_reclaims_gate_peers(
             assert target_ids == {lan_a.target_id, gate_b.target_id}
 
             # 3) Preparing .10 discovers pc-b (which trusts us via Gate), silently authenticates,
-            #    creates new LAN endpoint inheriting "Box B"
+            #    and creates new LAN endpoint inheriting "Box B"
             state_b, view_b_lan = await service.prepare_target(
                 CreatePeerRequest("lan", "http://10.126.126.10:9082")
             )
@@ -661,10 +668,10 @@ def test_lan_ip_drift_and_swap_merges_by_device_id_and_reclaims_gate_peers(
             ticket_c = await service.create_pairing(draft_c.targetId, "Client")
             claimed_c = await service.claim_pairing(draft_c.targetId, ticket_c.requestId)
             assert claimed_c.serverDeviceId == "pc-c"
-            # Pure-LAN pc-a is preserved!
+            # Pure single-LAN pc-a is preserved!
             all_ids = {t.targetId for t in service.list_targets()}
             assert {
-                lan_a.target_id,
+                view_a.targetId,
                 gate_b.target_id,
                 view_b_lan.targetId,
                 claimed_c.targetId,
@@ -754,7 +761,7 @@ def test_lan_new_ip_never_sends_old_token_and_preserves_existing_until_claimed(
             assert still_intact.base_url == "http://10.0.0.10:9082"
             assert still_intact.grant_token == old_token
 
-            # 3) Only after pairing is claimed does existing migrate base_url & rotate grant_token
+            # 3) Only after pairing is claimed does same-/24 existing migrate base_url & token
             _, draft2 = await service.prepare_target(
                 CreatePeerRequest("lan", "http://10.0.0.99:9082")
             )
@@ -765,5 +772,148 @@ def test_lan_new_ip_never_sends_old_token_and_preserves_existing_until_claimed(
             assert claimed.label == "Original Desktop"
             assert claimed.grantId == "grant-new-ip"
             assert service.get_target(existing.target_id).grant_token == "tok-fresh-after-pair"
+
+    asyncio.run(scenario())
+
+
+def test_lan_ipv4_subnet_key_extracts_first_three_octets_with_scheme_and_port() -> None:
+    assert lan_ipv4_subnet_key("http://192.168.1.10:9082") == ("http", (192, 168, 1), 9082)
+    assert lan_ipv4_subnet_key("http://192.168.1.250:9082") == ("http", (192, 168, 1), 9082)
+    assert lan_ipv4_subnet_key("http://192.168.2.10:9082") == ("http", (192, 168, 2), 9082)
+    assert lan_ipv4_subnet_key("http://192.168.1.10") == ("http", (192, 168, 1), 80)
+    assert lan_ipv4_subnet_key("https://192.168.1.10") == ("https", (192, 168, 1), 443)
+    assert lan_ipv4_subnet_key("http://[::ffff:192.168.1.10]:9082") == (
+        "http",
+        (192, 168, 1),
+        9082,
+    )
+    assert lan_ipv4_subnet_key("http://studio.local:9082") is None
+    assert lan_ipv4_subnet_key("http://localhost:9082") is None
+    assert lan_ipv4_subnet_key("http://[fc00::1]:9082") is None
+
+
+def test_same_device_supports_multiple_lan_subnets_and_merges_same_subnet_drift(
+    tmp_path: Path,
+) -> None:
+    expires = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
+    valid_tokens: dict[str, str] = {}
+    trusted = False
+    grant_seq = 0
+
+    def transport_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal trusted, grant_seq
+        host = request.url.host or ""
+        if request.url.path == "/lan/access":
+            auth = request.headers.get("authorization")
+            expected = valid_tokens.get(host)
+            state = "authorized" if expected and auth == f"Bearer {expected}" else "unpaired"
+            return httpx.Response(
+                200,
+                json={"state": state, "serverDeviceId": "pc-multi", "label": "Office-PC"},
+            )
+        if request.url.path == "/lan/auth/challenge":
+            if not trusted:
+                return httpx.Response(401, json={"code": "device_not_trusted"})
+            safe_host = host.replace(".", "_")
+            return httpx.Response(
+                200,
+                json={
+                    "challengeId": f"chl-{safe_host}",
+                    "nonce": f"nonce-{safe_host}",
+                    "serverDeviceId": "pc-multi",
+                    "expiresAt": expires,
+                },
+            )
+        if request.url.path == "/lan/auth/exchange":
+            grant_seq += 1
+            tok = f"tok-{host}-{grant_seq}"
+            valid_tokens[host] = tok
+            return httpx.Response(
+                200,
+                json={
+                    "status": "authorized",
+                    "serverDeviceId": "pc-multi",
+                    "grantId": f"grant-{grant_seq}",
+                    "grantToken": tok,
+                },
+            )
+        if request.url.path == "/lan/pairing":
+            return httpx.Response(
+                201,
+                json={
+                    "requestId": "req-subnet-a",
+                    "confirmCode": "123456",
+                    "status": "pending",
+                    "serverDeviceId": "pc-multi",
+                    "expiresAt": expires,
+                },
+            )
+        if request.url.path == "/lan/pairing/req-subnet-a/claim":
+            trusted = True
+            grant_seq += 1
+            tok = f"tok-{host}-{grant_seq}"
+            valid_tokens[host] = tok
+            return httpx.Response(
+                200,
+                json={
+                    "status": "claimed",
+                    "serverDeviceId": "pc-multi",
+                    "grantId": f"grant-{grant_seq}",
+                    "grantToken": tok,
+                },
+            )
+        pytest.fail(f"Unexpected path: {request.method} {request.url}")
+
+    async def scenario() -> None:
+        with closing(SqliteRemoteAccessStore(tmp_path / "remote_access.db")) as store:
+            client = RemotePeerClient(transport=httpx.MockTransport(transport_handler))
+            service = RemotePeerService(
+                store, client, DeviceIdentityStore(tmp_path / "device.json")
+            )
+
+            # 1) Add LAN subnet A via pairing
+            state_a, draft_a = await service.prepare_target(
+                CreatePeerRequest("lan", "http://192.168.1.10:9082")
+            )
+            assert state_a == "unpaired"
+            ticket_a = await service.create_pairing(draft_a.targetId, "Laptop")
+            ep_a = await service.claim_pairing(draft_a.targetId, ticket_a.requestId)
+            assert ep_a.baseUrl == "http://192.168.1.10:9082"
+            assert ep_a.label == "Office-PC"
+
+            # 2) Add different subnets B (10.0.0.x) and C (192.168.2.x) -> all 3 coexist!
+            state_b, ep_b = await service.prepare_target(
+                CreatePeerRequest("lan", "http://10.0.0.10:9082")
+            )
+            assert state_b == "authorized"
+            assert ep_b.targetId != ep_a.targetId
+
+            state_c, ep_c = await service.prepare_target(
+                CreatePeerRequest("lan", "http://192.168.2.10:9082")
+            )
+            assert state_c == "authorized"
+            assert len({ep_a.targetId, ep_b.targetId, ep_c.targetId}) == 3
+
+            # 3) Add 192.168.1.88 (same first 3 octets as subnet A) -> merges into ep_a in-place!
+            state_a2, ep_a2 = await service.prepare_target(
+                CreatePeerRequest("lan", "http://192.168.1.88:9082")
+            )
+            assert state_a2 == "authorized"
+            assert ep_a2.targetId == ep_a.targetId
+            assert ep_a2.baseUrl == "http://192.168.1.88:9082"
+
+            targets = service.list_targets()
+            assert {t.baseUrl for t in targets} == {
+                "http://192.168.1.88:9082",
+                "http://10.0.0.10:9082",
+                "http://192.168.2.10:9082",
+            }
+            assert (await service.check_access(ep_a2.targetId))[0] == "authorized"
+            assert (await service.check_access(ep_b.targetId))[0] == "authorized"
+            assert (await service.check_access(ep_c.targetId))[0] == "authorized"
+
+            # 4) Removing subnet A with scope=endpoint keeps subnets B & C intact
+            await service.delete(ep_a2.targetId, scope="endpoint")
+            assert {t.targetId for t in service.list_targets()} == {ep_b.targetId, ep_c.targetId}
 
     asyncio.run(scenario())

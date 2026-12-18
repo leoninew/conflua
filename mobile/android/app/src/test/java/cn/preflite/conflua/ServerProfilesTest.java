@@ -395,4 +395,51 @@ public class ServerProfilesTest {
         assertTrue(reloaded.reloadBackgroundKeepAliveFromStore());
         assertFalse(reloaded.backgroundKeepAlive());
     }
+
+    @Test
+    public void mergesSameIpv4Slash24LanEndpointsWhilePreservingOtherSubnets() {
+        MemoryStore store = new MemoryStore();
+        ServerProfiles profiles = new ServerProfiles(store);
+
+        DeviceRecords.DeviceSelection lanA = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.10:9082", "pc-multi", "Office PC", true, true
+        );
+        profiles.syncEndpointState("lan", lanA.endpoint.origin, "pc-multi", "Office PC", "authorized");
+
+        // Different subnets and non-IPv4 hosts coexist on the same device.
+        DeviceRecords.DeviceSelection lanB = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.2.10:9082", "pc-multi", "", false, false
+        );
+        DeviceRecords.DeviceSelection lanC = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://10.0.0.10:9082", "pc-multi", "", false, false
+        );
+        DeviceRecords.DeviceSelection lanLocal = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://studio.local:9082", "pc-multi", "", false, false
+        );
+        assertEquals(1, profiles.deviceCount());
+        assertEquals(4, profiles.getDevice(lanA.device.id).endpoints.size());
+
+        // Same first 3 octets (192.168.1.*) replaces .10 in-place and keeps active endpoint valid.
+        DeviceRecords.DeviceSelection drifted = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.55:9082", "pc-multi", "", false, false
+        );
+        profiles.syncEndpointState("lan", drifted.endpoint.origin, "pc-multi", "Office PC", "authorized");
+
+        DeviceRecords.DeviceRecord updated = profiles.getDevice(lanA.device.id);
+        assertEquals(4, updated.endpoints.size());
+        assertNull(updated.endpoint(lanA.endpoint.id));
+        assertNotNull(updated.endpoint(drifted.endpoint.id));
+        assertNotNull(updated.endpoint(lanB.endpoint.id));
+        assertNotNull(updated.endpoint(lanC.endpoint.id));
+        assertNotNull(updated.endpoint(lanLocal.endpoint.id));
+        assertEquals(drifted.endpoint.id, profiles.activeEndpointId());
+        assertEquals("http://192.168.1.55:9082", profiles.activeOrigin());
+
+        // Different device on the same /24 stays separate.
+        DeviceRecords.DeviceSelection otherDevice = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.88:9082", "pc-other", "Other PC", true, false
+        );
+        assertEquals(2, profiles.deviceCount());
+        assertFalse(otherDevice.device.id.equals(updated.id));
+    }
 }

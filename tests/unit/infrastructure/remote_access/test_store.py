@@ -644,43 +644,100 @@ def test_bootstrap_shares_single_remote_access_database_in_both_orders(tmp_path:
             runtime2.close()
 
 
-def test_upsert_peer_merges_lan_by_server_device_id_and_reclaims_stale_endpoints(
+def test_upsert_peer_merges_same_lan_subnet_keeps_other_subnets_and_reclaims_stale(
     tmp_path: Path,
 ) -> None:
     store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
     try:
-        # 1. Pure-LAN peer with custom label migrates IP in-place while preserving target_id & label
+        # 1. Same device + same IPv4 /24 (first 3 octets match, last octet differs) merges in-place
         lan_a = store.upsert_peer(
             CreatePeerRequest("lan", "http://192.168.1.10:9082", label="Studio A"),
             probed_server_device_id="pc-a",
             remote_label="Host-A",
         )
         lan_a = store.save_peer_access(lan_a, "pc-a", "authorized", "g-a", "tok-a")
-        migrated_a = store.upsert_peer(
+        merged_same_subnet = store.upsert_peer(
             CreatePeerRequest("lan", "http://192.168.1.20:9082"),
             probed_server_device_id="pc-a",
             remote_label="Host-A-New",
         )
-        assert migrated_a.target_id == lan_a.target_id
-        assert migrated_a.base_url == "http://192.168.1.20:9082"
-        assert migrated_a.label == "Studio A"
-        assert migrated_a.grant_token == "tok-a"
+        assert merged_same_subnet.target_id == lan_a.target_id
+        assert merged_same_subnet.base_url == "http://192.168.1.20:9082"
+        assert merged_same_subnet.label == "Studio A"
+        assert merged_same_subnet.grant_token == "tok-a"
 
-        # 2. Pure-LAN peer with fallback base_url label updates label when remote_label is None
+        # Different IPv4 /24 subnets and non-IPv4 hosts for the SAME device coexist as separate rows
+        lan_a_other_third = store.upsert_peer(
+            CreatePeerRequest("lan", "http://192.168.2.20:9082"),
+            probed_server_device_id="pc-a",
+        )
+        lan_a_ten = store.upsert_peer(
+            CreatePeerRequest("lan", "http://10.0.0.20:9082"),
+            probed_server_device_id="pc-a",
+        )
+        lan_a_https = store.upsert_peer(
+            CreatePeerRequest("lan", "https://192.168.1.25:8443"),
+            probed_server_device_id="pc-a",
+        )
+        lan_a_local = store.upsert_peer(
+            CreatePeerRequest("lan", "http://studio.local:9082"),
+            probed_server_device_id="pc-a",
+        )
+        assert (
+            len(
+                {
+                    lan_a.target_id,
+                    lan_a_other_third.target_id,
+                    lan_a_ten.target_id,
+                    lan_a_https.target_id,
+                    lan_a_local.target_id,
+                }
+            )
+            == 5
+        )
+        assert lan_a_other_third.label == "Studio A"
+        assert lan_a_ten.label == "Studio A"
+        assert store.get_peer(lan_a.target_id).base_url == "http://192.168.1.20:9082"
+
+        # Subsequent drift on 192.168.1.x updates ONLY lan_a without touching other subnets
+        drifted_again = store.upsert_peer(
+            CreatePeerRequest("lan", "http://192.168.1.99:9082", label="Studio Main"),
+            probed_server_device_id="pc-a",
+        )
+        assert drifted_again.target_id == lan_a.target_id
+        assert drifted_again.base_url == "http://192.168.1.99:9082"
+        assert store.get_peer(lan_a_other_third.target_id).base_url == "http://192.168.2.20:9082"
+        assert store.get_peer(lan_a_ten.target_id).base_url == "http://10.0.0.20:9082"
+        assert all(p.label == "Studio Main" for p in store.list_peers_by_server_device("pc-a"))
+
+        # 2. Pure-LAN peer with fallback base_url label updates label on same-/24 IP drift
         fallback_peer = store.upsert_peer(
-            CreatePeerRequest("lan", "http://192.168.1.30:9082"),
+            CreatePeerRequest("lan", "http://192.168.3.30:9082"),
             probed_server_device_id="pc-fallback",
         )
-        assert fallback_peer.label == "http://192.168.1.30:9082"
+        assert fallback_peer.label == "http://192.168.3.30:9082"
         migrated_fallback = store.upsert_peer(
-            CreatePeerRequest("lan", "http://192.168.1.31:9082"),
+            CreatePeerRequest("lan", "http://192.168.3.31:9082"),
             probed_server_device_id="pc-fallback",
         )
         assert migrated_fallback.target_id == fallback_peer.target_id
-        assert migrated_fallback.base_url == "http://192.168.1.31:9082"
-        assert migrated_fallback.label == "http://192.168.1.31:9082"
+        assert migrated_fallback.base_url == "http://192.168.3.31:9082"
+        assert migrated_fallback.label == "http://192.168.3.31:9082"
 
-        # 3. Reclaim stale LAN endpoints at base_url: Gate+LAN deleted, pure-LAN preserved
+        # Legacy unprobed LAN row (empty server_device_id) binds in-place at the same base_url
+        legacy_lan = store.upsert_peer(CreatePeerRequest("lan", "http://192.168.4.30:9082"))
+        assert legacy_lan.server_device_id == ""
+        bound_legacy = store.upsert_peer(
+            CreatePeerRequest("lan", "http://192.168.4.30:9082"),
+            probed_server_device_id="pc-legacy",
+            remote_label="Legacy Host",
+        )
+        assert bound_legacy.target_id == legacy_lan.target_id
+        assert bound_legacy.server_device_id == "pc-legacy"
+        assert bound_legacy.label == "Legacy Host"
+
+        # 3. Reclaim stale LAN endpoints at base_url: multi-endpoint (Gate or multi-LAN) deleted,
+        #    pure single-LAN preserved
         gate_b = store.upsert_peer(
             CreatePeerRequest("gate", "https://gate.example", "pc-b", "Box B")
         )
@@ -692,14 +749,22 @@ def test_upsert_peer_merges_lan_by_server_device_id_and_reclaims_stale_endpoints
             CreatePeerRequest("lan", "http://192.168.1.40:9082", label="Pure LAN C"),
             probed_server_device_id="pc-c",
         )
+        lan_d1 = store.upsert_peer(
+            CreatePeerRequest("lan", "http://192.168.1.40:9082", label="Multi-LAN D"),
+            probed_server_device_id="pc-d",
+        )
+        lan_d2 = store.upsert_peer(
+            CreatePeerRequest("lan", "http://10.10.10.40:9082"),
+            probed_server_device_id="pc-d",
+        )
         removed = store.reclaim_stale_lan_base_url(
             "http://192.168.1.40:9082", owner_server_device_id="pc-a"
         )
-        assert removed == [lan_b.target_id]
+        assert set(removed) == {lan_b.target_id, lan_d1.target_id}
         remaining_ids = {p.target_id for p in store.list_peers()}
-        assert gate_b.target_id in remaining_ids
-        assert lan_c.target_id in remaining_ids
+        assert {gate_b.target_id, lan_c.target_id, lan_d2.target_id} <= remaining_ids
         assert lan_b.target_id not in remaining_ids
+        assert lan_d1.target_id not in remaining_ids
     finally:
         store.close()
 

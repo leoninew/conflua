@@ -552,7 +552,7 @@ def test_http_lan_ip_drift_reprepares_without_409_deadlock_and_returns_409_on_st
         assert stale_access.status_code == 409
         assert stale_access.json()["code"] == "peer_device_changed"
 
-        # Re-preparing .20 migrates pc-1 via challenge auth (never sends old token to .20)
+        # Re-preparing .20 (same /24) migrates pc-1 in-place via challenge auth (no old token sent)
         lan_access_auth_headers.clear()
         migrated = client.post(
             f"{ROOT}/prepare", json={"mode": "lan", "baseUrl": "http://192.168.10.20:9082"}
@@ -568,6 +568,22 @@ def test_http_lan_ip_drift_reprepares_without_409_deadlock_and_returns_409_on_st
         remaining_ids = {t["targetId"] for t in remaining}
         assert remaining_ids == {pc1_lan["targetId"], pc2_gate["targetId"]}
         assert pc2_lan["targetId"] not in remaining_ids
+
+        # Adding a different subnet for pc-1 keeps .20 intact as a second LAN endpoint
+        ip_owners["10.20.30.10"] = ("pc-1", "Alpha")
+        pc1_second_subnet = client.post(
+            f"{ROOT}/prepare", json={"mode": "lan", "baseUrl": "http://10.20.30.10:9082"}
+        )
+        assert pc1_second_subnet.status_code == 200
+        second_target = pc1_second_subnet.json()["target"]
+        assert second_target["targetId"] != pc1_lan["targetId"]
+        assert second_target["baseUrl"] == "http://10.20.30.10:9082"
+        all_targets = client.get(ROOT).json()["targets"]
+        assert {t["targetId"] for t in all_targets} == {
+            pc1_lan["targetId"],
+            second_target["targetId"],
+            pc2_gate["targetId"],
+        }
 
 
 def test_http_local_remote_peers_projects_contract_and_secret_boundary(

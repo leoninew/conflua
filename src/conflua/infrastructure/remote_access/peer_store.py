@@ -8,6 +8,7 @@ from conflua.application.dto.remote_peers import (
     CreatePeerRequest,
     PeerStatus,
     RemotePeerTarget,
+    lan_ipv4_subnet_key,
     resolve_existing_device_label,
 )
 from conflua.application.remote_access.device_crypto import format_iso_utc
@@ -92,10 +93,24 @@ class SqlitePeerStore:
                 if effective_server_device_id:
                     existing_row = conn.execute(
                         "SELECT * FROM remote_peer_targets "
-                        "WHERE mode='lan' AND server_device_id=? "
+                        "WHERE mode='lan' AND base_url=? AND server_device_id=? "
                         "ORDER BY created_at, target_id LIMIT 1",
-                        (effective_server_device_id,),
+                        (request.base_url, effective_server_device_id),
                     ).fetchone()
+                    if existing_row is None:
+                        subnet_key = lan_ipv4_subnet_key(request.base_url)
+                        if subnet_key is not None:
+                            lan_rows = conn.execute(
+                                "SELECT * FROM remote_peer_targets "
+                                "WHERE mode='lan' AND server_device_id=? "
+                                "ORDER BY created_at, target_id",
+                                (effective_server_device_id,),
+                            ).fetchall()
+                            for candidate_row in lan_rows:
+                                candidate_key = lan_ipv4_subnet_key(str(candidate_row["base_url"]))
+                                if candidate_key == subnet_key:
+                                    existing_row = candidate_row
+                                    break
                 if existing_row is None:
                     fallback_sql = (
                         "SELECT * FROM remote_peer_targets "

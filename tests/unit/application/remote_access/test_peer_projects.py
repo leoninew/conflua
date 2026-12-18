@@ -264,6 +264,24 @@ def test_peer_projects_isolates_offline_device_from_healthy_device_and_handles_n
             assert healthy_peer.preferredTargetId == healthy.target_id
             assert [room.id for room in healthy_peer.rooms] == ["r-ok"]
 
+            # Same device with two LAN subnets: offline subnet A falls back to online subnet B
+            subnet_a = store.upsert_peer(
+                CreatePeerRequest("lan", "http://192.168.1.50:9080", "dev-multi", label="Multi NIC")
+            )
+            subnet_a = store.save_peer_access(subnet_a, "dev-multi", "authorized", "g3", "tok-a")
+            subnet_b = store.upsert_peer(
+                CreatePeerRequest("lan", "http://10.0.0.60:9080", "dev-multi")
+            )
+            subnet_b = store.save_peer_access(subnet_b, "dev-multi", "authorized", "g4", "tok-b")
+            multi_result = await projects.list_projects(
+                local_label="LOCAL", local_rooms=[], refresh=True
+            )
+            multi_peer = {item.deviceKey: item for item in multi_result.peers}["device:dev-multi"]
+            assert multi_peer.liveStatus == "online"
+            assert multi_peer.preferredTargetId == subnet_b.target_id
+            assert set(multi_peer.targetIds) == {subnet_a.target_id, subnet_b.target_id}
+            assert [room.id for room in multi_peer.rooms] == ["r-ok"]
+
     asyncio.run(scenario())
 
 
