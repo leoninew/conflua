@@ -65,6 +65,7 @@ class _SaveLanConfigBody(BaseModel):
     enabled: bool = False
     port: int = Field(default=9082, ge=1024, le=65535)
     host: str = ""
+    interfaces: list[str] | None = None
 
 
 def _map_error(exc: Exception) -> HTTPException:

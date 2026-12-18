@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
 from conflua.application.dto.remote_access import (
@@ -9,6 +9,7 @@ from conflua.application.dto.remote_access import (
     AddGatewayRequest,
     DeviceAuthChallenge,
     DeviceGrant,
+    LanInterface,
     LanListenerStatus,
     PairingApprovalResult,
     PendingPairing,
@@ -328,17 +329,56 @@ class RemoteAccessService:
         if self._tunnel is not None:
             self._tunnel.apply_config(updated)
 
-    def save_lan_config(self, request: SaveLanConfigRequest) -> RemoteAccessSnapshot:
+    def _apply_lan_listener(
+        self,
+        config: RemoteInstanceConfig,
+        *,
+        interfaces: Sequence[LanInterface] | None = None,
+    ) -> None:
+        if self._lan_listener is None:
+            return
+        if interfaces is None:
+            self._lan_listener.apply_config(config)
+        else:
+            self._lan_listener.apply_config(config, interfaces=interfaces)
+
+    def save_lan_config(
+        self,
+        request: SaveLanConfigRequest,
+        *,
+        interfaces: Sequence[LanInterface] | None = None,
+    ) -> RemoteAccessSnapshot:
         with self._config_lock:
             current = self._store.get_config()
             host = current.lan_host if request.host is None else request.host
             enabled = current.lan_enabled if request.enabled is None else request.enabled
-            if request.host == "" and request.enabled is None:
-                enabled = False
+            next_interfaces = current.lan_interfaces
+
+            if request.interfaces is not None:
+                next_interfaces = request.interfaces
+                if request.interfaces == ():
+                    enabled = False
+                    host = ""
+                elif request.enabled is None:
+                    enabled = True
+            else:
+                if request.host == "" and request.enabled is None:
+                    enabled = False
+                    if next_interfaces is not None:
+                        next_interfaces = ()
+                elif request.host and next_interfaces is not None and interfaces is not None:
+                    matched = next(
+                        (item.label for item in interfaces if item.host == request.host),
+                        None,
+                    )
+                    if matched is not None:
+                        next_interfaces = (matched,)
+
             saved = self._store.save_lan_config(
                 enabled=enabled,
                 port=current.lan_port if request.port is None else request.port,
                 host=host,
+                interfaces=next_interfaces,
                 server_device_id=(
                     current.server_device_id or (generate_server_device_id() if enabled else "")
                 ),
@@ -348,9 +388,22 @@ class RemoteAccessService:
                 self._clear_mode("lan")
                 if self._lan_runtime is not None:
                     self._lan_runtime.on_lan_disabled()
-            if self._lan_listener is not None:
-                self._lan_listener.apply_config(saved)
+            self._apply_lan_listener(saved, interfaces=interfaces)
         self.notify_state_changed()
+        return self.get_snapshot()
+
+    def reconcile_lan_listener(
+        self, interfaces: Sequence[LanInterface] | None = None
+    ) -> RemoteAccessSnapshot:
+        changed = False
+        with self._config_lock:
+            config = self._store.get_config()
+            if self._lan_listener is not None:
+                before = self._lan_listener.status()
+                self._apply_lan_listener(config, interfaces=interfaces)
+                changed = self._lan_listener.status() != before
+        if changed:
+            self.notify_state_changed()
         return self.get_snapshot()
 
     def validate_pairing_proof(

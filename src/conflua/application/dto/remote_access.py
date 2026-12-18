@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from ipaddress import IPv4Address, IPv4Network
@@ -50,11 +50,39 @@ def is_lan_host(host: str) -> bool:
     return any(address in network for network in _PRIVATE_NETWORKS)
 
 
+def normalize_lan_interfaces(raw: Sequence[str]) -> tuple[str, ...]:
+    if isinstance(raw, (str, bytes)) or not isinstance(raw, Sequence):
+        raise InvalidRemoteConfigError("interfaces must be a list of interface names")
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            raise InvalidRemoteConfigError("interface names must be strings")
+        if any(not ch.isprintable() for ch in item):
+            raise InvalidRemoteConfigError("interface name contains invalid characters")
+        cleaned = item.strip()
+        if not cleaned or len(cleaned) > 128:
+            raise InvalidRemoteConfigError("interface name must be between 1 and 128 characters")
+        key = cleaned.casefold()
+        if key not in seen:
+            seen.add(key)
+            normalized.append(cleaned)
+    return tuple(normalized)
+
+
+@dataclass(frozen=True)
+class LanInterface:
+    host: str
+    label: str
+    is_virtual: bool = False
+
+
 @dataclass(frozen=True)
 class SaveLanConfigRequest:
     enabled: bool | None = None
     port: int | None = None
     host: str | None = None
+    interfaces: tuple[str, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.enabled is not None and not isinstance(self.enabled, bool):
@@ -65,6 +93,8 @@ class SaveLanConfigRequest:
             not isinstance(self.host, str) or (self.host and not is_lan_host(self.host))
         ):
             raise InvalidRemoteConfigError("host must be a private IPv4 address or empty")
+        if self.interfaces is not None:
+            object.__setattr__(self, "interfaces", normalize_lan_interfaces(self.interfaces))
 
 
 def validate_server_device_id(raw: str) -> str:
@@ -186,11 +216,16 @@ class RemoteInstanceConfig:
     lan_enabled: bool = False
     lan_port: int = 9082
     lan_host: str = ""
+    lan_interfaces: tuple[str, ...] | None = None
     gateways: tuple[RemoteGateway, ...] = ()
 
     def __post_init__(self) -> None:
         if not 1024 <= self.lan_port <= 65535:
             raise InvalidRemoteConfigError("LAN port must be between 1024 and 65535")
+        if self.lan_interfaces is not None and not isinstance(self.lan_interfaces, tuple):
+            object.__setattr__(
+                self, "lan_interfaces", normalize_lan_interfaces(self.lan_interfaces)
+            )
 
     def mode_enabled(self, mode: AccessMode) -> bool:
         return self.lan_enabled if mode == "lan" else self.enabled
@@ -291,6 +326,11 @@ class TunnelStatus:
 class LanListenerStatus:
     status: Literal["disabled", "listening", "error"] = "disabled"
     last_error: str | None = None
+    listening_hosts: tuple[str, ...] = ()
+    host_errors: tuple[tuple[str, str], ...] = ()
+
+    def host_error_map(self) -> dict[str, str]:
+        return dict(self.host_errors)
 
 
 @dataclass(frozen=True)

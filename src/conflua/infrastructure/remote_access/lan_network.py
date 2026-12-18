@@ -1,12 +1,14 @@
 import logging
 import socket
 import sys
-from dataclasses import dataclass
 from ipaddress import IPv4Address
 from pathlib import Path
 
 import psutil
 
+from conflua.application.dto.remote_access import (
+    LanInterface as LanInterface,
+)
 from conflua.application.dto.remote_access import is_lan_host
 from conflua.infrastructure.remote_access.windows_adapters import AdapterInfo, windows_adapter_info
 
@@ -30,13 +32,6 @@ _VIRTUAL_NAMES = (
     "br-",
     "loopback",
 )
-
-
-@dataclass(frozen=True)
-class LanInterface:
-    host: str
-    label: str
-    is_virtual: bool = False
 
 
 def _default_route_host() -> str | None:

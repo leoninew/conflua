@@ -17,7 +17,7 @@ from websockets.exceptions import ConnectionClosedError
 from websockets.sync.client import ClientConnection, connect
 from websockets.typing import Origin
 
-from conflua.application.dto.remote_access import DeviceGrant, SaveLanConfigRequest
+from conflua.application.dto.remote_access import DeviceGrant, LanInterface, SaveLanConfigRequest
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.remote_access import DesktopRemoteAccessRuntime, create_desktop_remote_access
 from conflua.infrastructure.remote_access.lan_gate import LanConnectionRegistry
@@ -66,7 +66,13 @@ def test_revoke_racing_socket_authorization_observes_registration() -> None:
 
 
 @pytest.fixture
-def server(tmp_path: Path) -> Iterator[tuple[int, DesktopRemoteAccessRuntime]]:
+def server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[int, DesktopRemoteAccessRuntime]]:
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.active_lan_interfaces",
+        lambda: [LanInterface("127.0.0.1", "Loopback")],
+    )
     app = FastAPI()
 
     @app.websocket("/api/{path:path}")

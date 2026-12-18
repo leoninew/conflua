@@ -130,12 +130,14 @@ def create_remote_access_service(
 def create_lan_access_runtime(
     app: ASGIApp,
     service: RemoteAccessService,
+    *,
+    interfaces_fn: Callable[[], list[LanInterface]] = active_lan_interfaces,
 ) -> tuple[LanAccessListener, LanPairingBroker]:
     lan_broker = LanPairingBroker(service)
     lan_registry = LanConnectionRegistry()
     lan_gate = LanAccessAsgiGate(app, service, lan_broker, lan_registry)
     service.set_lan_runtime(LanAccessRuntime(lan_broker, lan_gate, lan_registry))
-    lan_listener = LanAccessListener(lan_gate)
+    lan_listener = LanAccessListener(lan_gate, interfaces_fn=interfaces_fn)
     service.attach_lan_listener(lan_listener)
     return lan_listener, lan_broker
 

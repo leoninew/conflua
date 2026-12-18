@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
 
@@ -52,6 +53,24 @@ def _decode_gateways(
     return ensure_gateway_for_url(tuple(gateways), normalized_gate_url)
 
 
+def _decode_lan_interfaces(raw: Sequence[str] | None) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    decoded: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        cleaned = sanitize_printable_label(item, max_length=128)
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key not in seen:
+            seen.add(key)
+            decoded.append(cleaned)
+    return tuple(decoded)
+
+
 class RemoteConfigStore:
     def __init__(
         self,
@@ -86,6 +105,9 @@ class RemoteConfigStore:
                 ),
                 lan_port=stored.lan_port if stored is not None else 9082,
                 lan_host=stored.lan_host if stored is not None else "",
+                lan_interfaces=(
+                    _decode_lan_interfaces(stored.lan_interfaces) if stored is not None else None
+                ),
                 gateways=_decode_gateways(stored, gate_url=gate_url) if stored is not None else (),
             )
 
@@ -145,15 +167,26 @@ class RemoteConfigStore:
             )
 
     def save_lan_config(
-        self, *, enabled: bool, port: int, host: str, server_device_id: str, updated_at: datetime
+        self,
+        *,
+        enabled: bool,
+        port: int,
+        host: str,
+        server_device_id: str,
+        updated_at: datetime,
+        interfaces: tuple[str, ...] | None = None,
     ) -> RemoteInstanceConfig:
         with self._lock:
+            current = self.get_config()
             return self._persist_config(
                 replace(
-                    self.get_config(),
+                    current,
                     lan_enabled=enabled,
                     lan_port=port,
                     lan_host=host,
+                    lan_interfaces=(
+                        current.lan_interfaces if interfaces is None else tuple(interfaces)
+                    ),
                     server_device_id=server_device_id,
                     updated_at=updated_at,
                 )
@@ -182,6 +215,9 @@ class RemoteConfigStore:
                 lanEnabled=config.lan_enabled,
                 lanPort=config.lan_port,
                 lanHost=config.lan_host,
+                lanInterfaces=(
+                    list(config.lan_interfaces) if config.lan_interfaces is not None else None
+                ),
                 gateways=[
                     StoredRemoteGateway(id=gw.id, label=gw.label, url=gw.url)
                     for gw in config.gateways

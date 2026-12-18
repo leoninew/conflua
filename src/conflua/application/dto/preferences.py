@@ -238,6 +238,7 @@ class StoredRemoteAccessPreferences(BaseModel):
     lan_enabled: bool | None = Field(default=None, alias="lanEnabled")
     lan_port: int = Field(default=9082, alias="lanPort", ge=1024, le=65535)
     lan_host: str = Field(default="", alias="lanHost")
+    lan_interfaces: list[str] | None = Field(default=None, alias="lanInterfaces")
     gateways: list[StoredRemoteGateway] = Field(default_factory=list)
 
 

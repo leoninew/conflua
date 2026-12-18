@@ -29,11 +29,20 @@ def reserved_port() -> Iterator[socket.socket]:
         yield reserved
 
 
-def _get(port: int, path: str) -> tuple[int, bytes]:
-    with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as connection:
+def _get(port: int, path: str, *, host: str = "127.0.0.1") -> tuple[int, bytes]:
+    with closing(HTTPConnection(host, port, timeout=2)) as connection:
         connection.request("GET", path)
         response = connection.getresponse()
         return response.status, response.read()
+
+
+def _can_bind_loopback(host: str) -> bool:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind((host, 0))
+        return True
+    except OSError:
+        return False
 
 
 def test_listener_serves_asgi_app(reserved_port: socket.socket) -> None:
@@ -43,11 +52,12 @@ def test_listener_serves_asgi_app(reserved_port: socket.socket) -> None:
         seen(scope["path"])
         await Response("served")(scope, receive, send)
 
-    listener = LanAccessListener(app)
+    listener = LanAccessListener(app, interfaces_fn=lambda: [LanInterface("127.0.0.1", "Loopback")])
     port = reserved_port.getsockname()[1]
     reserved_port.close()
     try:
         listener.apply_config(RemoteInstanceConfig(lan_port=port, lan_enabled=True))
+        assert listener.status().listening_hosts == ("127.0.0.1",)
         assert _get(port, "/api/app") == (200, b"served")
         seen.assert_called_once_with("/api/app")
     finally:
@@ -116,7 +126,9 @@ def test_listener_detects_worker_exit_and_restarts(
 
     port = reserved_port.getsockname()[1]
     reserved_port.close()
-    listener = LanAccessListener(FastAPI())
+    listener = LanAccessListener(
+        FastAPI(), interfaces_fn=lambda: [LanInterface("127.0.0.1", "Loopback")]
+    )
     config = RemoteInstanceConfig(lan_enabled=True, lan_port=port)
     try:
         with monkeypatch.context() as scoped:
@@ -150,7 +162,9 @@ def test_listener_retains_timed_out_worker_until_it_exits(
     monkeypatch.setattr(
         "conflua.infrastructure.remote_access.lan_listener._STOP_TIMEOUT_SECONDS", 0.05
     )
-    listener = LanAccessListener(FastAPI())
+    listener = LanAccessListener(
+        FastAPI(), interfaces_fn=lambda: [LanInterface("127.0.0.1", "Loopback")]
+    )
     config = RemoteInstanceConfig(lan_enabled=True, lan_port=reserved_port.getsockname()[1])
     reserved_port.close()
     try:
@@ -179,3 +193,128 @@ def test_unix_interface_hardware_and_link_signals(
     assert lan_network._is_virtual("en9", None, "up", "10.20.0.2", "10.20.0.255")
     assert lan_network._is_virtual("en9", None, "up", None, None)
     assert not lan_network._is_virtual("en0", None, "up,broadcast", None, "10.20.0.255")
+
+
+def test_listener_binds_selected_interfaces_with_single_server_and_blocks_disabled(
+    reserved_port: socket.socket,
+) -> None:
+    if not (_can_bind_loopback("127.0.0.2") and _can_bind_loopback("127.0.0.3")):
+        pytest.skip("Multiple loopback addresses unavailable on this host")
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await Response(f"ok:{scope['path']}")(scope, receive, send)
+
+    interfaces = [
+        LanInterface("127.0.0.1", "Wi-Fi"),
+        LanInterface("127.0.0.2", "Ethernet"),
+        LanInterface("127.0.0.3", "VPN", is_virtual=True),
+    ]
+    listener = LanAccessListener(app, interfaces_fn=lambda: list(interfaces))
+    port = reserved_port.getsockname()[1]
+    reserved_port.close()
+    try:
+        config = RemoteInstanceConfig(
+            lan_enabled=True,
+            lan_port=port,
+            lan_interfaces=("wi-fi", "Ethernet"),
+        )
+        listener.apply_config(config)
+        first_server = listener._server
+        assert first_server is not None
+        status = listener.status()
+        assert status.status == "listening"
+        assert status.listening_hosts == ("127.0.0.1", "127.0.0.2")
+        assert status.host_errors == ()
+        assert _get(port, "/ping", host="127.0.0.1") == (200, b"ok:/ping")
+        assert _get(port, "/ping", host="127.0.0.2") == (200, b"ok:/ping")
+        with pytest.raises(OSError):
+            _get(port, "/ping", host="127.0.0.3")
+
+        # Re-applying identical config is idempotent and keeps the same server instance.
+        listener.apply_config(config)
+        assert listener._server is first_server
+    finally:
+        listener.close()
+
+
+def test_listener_isolates_single_interface_bind_failure_and_all_failure(
+    reserved_port: socket.socket,
+) -> None:
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await Response("ok")(scope, receive, send)
+
+    port = reserved_port.getsockname()[1]
+    reserved_port.close()
+    interfaces = [
+        LanInterface("127.0.0.1", "Wi-Fi"),
+        LanInterface("203.0.113.1", "Broken"),
+    ]
+    listener = LanAccessListener(app, interfaces_fn=lambda: list(interfaces))
+    try:
+        # Partial bind: Wi-Fi binds while Broken fails without blocking Wi-Fi.
+        listener.apply_config(
+            RemoteInstanceConfig(
+                lan_enabled=True,
+                lan_port=port,
+                lan_interfaces=("Wi-Fi", "Broken"),
+            )
+        )
+        partial = listener.status()
+        assert partial.status == "listening"
+        assert partial.listening_hosts == ("127.0.0.1",)
+        assert "203.0.113.1" in partial.host_error_map()
+        assert partial.last_error == partial.host_error_map()["203.0.113.1"]
+        assert _get(port, "/health", host="127.0.0.1") == (200, b"ok")
+
+        # All targets failing transitions to error status cleanly.
+        listener.apply_config(
+            RemoteInstanceConfig(
+                lan_enabled=True,
+                lan_port=port,
+                lan_interfaces=("Broken",),
+            )
+        )
+        failed = listener.status()
+        assert failed.status == "error"
+        assert failed.listening_hosts == ()
+        assert "203.0.113.1" in failed.host_error_map()
+        assert failed.last_error is not None
+    finally:
+        listener.close()
+
+
+def test_listener_rebinds_on_dhcp_ip_change_and_disables_when_targets_empty(
+    reserved_port: socket.socket,
+) -> None:
+    if not _can_bind_loopback("127.0.0.2"):
+        pytest.skip("Secondary loopback address unavailable on this host")
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        await Response("ok")(scope, receive, send)
+
+    current = [LanInterface("127.0.0.1", "Wi-Fi")]
+    listener = LanAccessListener(app, interfaces_fn=lambda: list(current))
+    port = reserved_port.getsockname()[1]
+    reserved_port.close()
+    config = RemoteInstanceConfig(lan_enabled=True, lan_port=port, lan_interfaces=("Wi-Fi",))
+    try:
+        listener.apply_config(config)
+        assert listener.status().listening_hosts == ("127.0.0.1",)
+        assert _get(port, "/", host="127.0.0.1") == (200, b"ok")
+
+        # DHCP changes Wi-Fi IP from 127.0.0.1 to 127.0.0.2
+        current = [LanInterface("127.0.0.2", "Wi-Fi")]
+        listener.apply_config(config)
+        assert listener.status().listening_hosts == ("127.0.0.2",)
+        assert _get(port, "/", host="127.0.0.2") == (200, b"ok")
+        with pytest.raises(OSError):
+            _get(port, "/", host="127.0.0.1")
+
+        # Interface goes offline -> empty targets cleanly stop listener as disabled
+        current = []
+        listener.apply_config(config)
+        assert listener.status().status == "disabled"
+        assert listener.status().listening_hosts == ()
+        assert listener.status().last_error is None
+    finally:
+        listener.close()

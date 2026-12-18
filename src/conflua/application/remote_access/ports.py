@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from datetime import datetime
 from typing import Any, Protocol
@@ -8,6 +8,7 @@ from typing import Any, Protocol
 from conflua.application.dto.remote_access import (
     AccessMode,
     DeviceGrant,
+    LanInterface,
     LanListenerStatus,
     PairingApprovalResult,
     RemoteGateway,
@@ -62,7 +63,14 @@ class RemoteAccessStorePort(Protocol):
     def set_enabled(self, enabled: bool, *, updated_at: datetime) -> RemoteInstanceConfig: ...
 
     def save_lan_config(
-        self, *, enabled: bool, port: int, host: str, server_device_id: str, updated_at: datetime
+        self,
+        *,
+        enabled: bool,
+        port: int,
+        host: str,
+        server_device_id: str,
+        updated_at: datetime,
+        interfaces: tuple[str, ...] | None = None,
     ) -> RemoteInstanceConfig: ...
 
     def create_grant(
@@ -171,7 +179,12 @@ class DeviceIdentityStorePort(Protocol):
 
 
 class LanListenerPort(Protocol):
-    def apply_config(self, config: RemoteInstanceConfig) -> None: ...
+    def apply_config(
+        self,
+        config: RemoteInstanceConfig,
+        *,
+        interfaces: Sequence[LanInterface] | None = None,
+    ) -> None: ...
 
     def status(self) -> LanListenerStatus: ...
 

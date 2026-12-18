@@ -815,3 +815,80 @@ def test_session_revoked_grants_cache_is_bounded(
         assert visible_ids == list(reversed(grant_ids[-3:]))
     finally:
         store.close()
+
+
+def test_save_lan_config_validates_and_applies_per_interface_selection(tmp_path: Path) -> None:
+    from conflua.application.dto.remote_access import LanInterface, LanListenerStatus
+
+    for invalid in (["  "], ["ok\x00bad"], ["a" * 129], [123]):
+        with pytest.raises(InvalidRemoteConfigError):
+            SaveLanConfigRequest(interfaces=invalid)  # type: ignore[arg-type]
+
+    normalized = SaveLanConfigRequest(interfaces=(" Wi-Fi ", "wi-fi", "Ethernet"))
+    assert normalized.interfaces == ("Wi-Fi", "Ethernet")
+
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    service = RemoteAccessService(store)
+    listener = Mock()
+    listener.status.return_value = LanListenerStatus("listening", listening_hosts=("192.168.1.10",))
+    lan_runtime = Mock()
+    service.attach_lan_listener(listener)
+    service.set_lan_runtime(lan_runtime)
+    active = [
+        LanInterface("192.168.1.10", "Wi-Fi"),
+        LanInterface("10.0.0.1", "VPN", is_virtual=True),
+    ]
+    try:
+        # Non-empty interfaces auto-enables LAN and generates device ID
+        enabled = service.save_lan_config(
+            SaveLanConfigRequest(interfaces=("Wi-Fi",), port=9123),
+            interfaces=active,
+        )
+        assert enabled.config.lan_enabled is True
+        assert enabled.config.lan_port == 9123
+        assert enabled.config.lan_interfaces == ("Wi-Fi",)
+        assert SERVER_DEVICE_ID_PATTERN.fullmatch(enabled.config.server_device_id)
+        applied_cfg = listener.apply_config.call_args.args[0]
+        assert applied_cfg.lan_interfaces == ("Wi-Fi",)
+        assert applied_cfg.lan_enabled is True
+        assert listener.apply_config.call_args.kwargs == {"interfaces": active}
+
+        # Legacy host update while lan_interfaces is active syncs lan_interfaces
+        synced = service.save_lan_config(
+            SaveLanConfigRequest(host="10.0.0.1"),
+            interfaces=active,
+        )
+        assert synced.config.lan_host == "10.0.0.1"
+        assert synced.config.lan_interfaces == ("VPN",)
+
+        # Empty interfaces disables LAN, clears host, and runs on_lan_disabled
+        disabled = service.save_lan_config(
+            SaveLanConfigRequest(interfaces=()),
+            interfaces=active,
+        )
+        assert disabled.config.lan_enabled is False
+        assert disabled.config.lan_interfaces == ()
+        assert disabled.config.lan_host == ""
+        lan_runtime.on_lan_disabled.assert_called_once_with()
+
+        # Reconcile passes refreshed interfaces and notifies only when status changes
+        notified = Mock()
+        service.set_on_state_changed(notified)
+        listener.status.side_effect = [
+            LanListenerStatus("disabled"),
+            LanListenerStatus("disabled"),
+            LanListenerStatus("disabled"),
+        ]
+        service.reconcile_lan_listener(active)
+        notified.assert_not_called()
+
+        listener.status.side_effect = [
+            LanListenerStatus("disabled"),
+            LanListenerStatus("listening", listening_hosts=("192.168.1.10",)),
+            LanListenerStatus("listening", listening_hosts=("192.168.1.10",)),
+        ]
+        reconciled = service.reconcile_lan_listener(active)
+        assert reconciled.lan_status.listening_hosts == ("192.168.1.10",)
+        notified.assert_called_once_with()
+    finally:
+        store.close()

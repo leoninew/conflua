@@ -186,3 +186,63 @@ def test_local_remote_access_gateway_http_endpoints(tmp_path: Path) -> None:
             )
     finally:
         runtime.close()
+
+
+def test_local_remote_access_lan_interfaces_http_validation_and_persistence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.active_lan_interfaces",
+        lambda: [
+            LanInterface("127.0.0.1", "Wi-Fi"),
+            LanInterface("10.0.0.1", "VPN", is_virtual=True),
+        ],
+    )
+    runtime = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=load_settings(),
+    )
+    app = FastAPI()
+    app.state.local_remote_access = runtime.bridge
+    app.include_router(router)
+    try:
+        with TestClient(app) as client:
+            assert (
+                client.put("/local/remote-access/lan/config", json={"interfaces": None}).status_code
+                == 400
+            )
+            assert (
+                client.put(
+                    "/local/remote-access/lan/config", json={"interfaces": ["   "]}
+                ).status_code
+                == 400
+            )
+            assert (
+                client.put(
+                    "/local/remote-access/lan/config", json={"interfaces": [123]}
+                ).status_code
+                == 422
+            )
+
+            disabled = client.put("/local/remote-access/lan/config", json={"interfaces": []})
+            assert disabled.status_code == 200
+            assert disabled.json()["lan"]["enabled"] is False
+            assert disabled.json()["lan"]["enabledInterfaces"] == []
+            assert disabled.json()["lan"]["status"] == "disabled"
+
+            enabled = client.put(
+                "/local/remote-access/lan/config",
+                json={"interfaces": ["Wi-Fi"], "port": 19182},
+            )
+            assert enabled.status_code == 200
+            lan = enabled.json()["lan"]
+            assert lan["enabled"] is True
+            assert lan["enabledInterfaces"] == ["Wi-Fi"]
+            assert lan["addresses"][0]["enabled"] is True
+            assert lan["addresses"][0]["isVirtual"] is False
+            assert lan["addresses"][1]["enabled"] is False
+            assert lan["addresses"][1]["isVirtual"] is True
+    finally:
+        runtime.close()

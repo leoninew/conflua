@@ -201,18 +201,51 @@ def snapshot_to_bridge_dict(
 ) -> dict[str, Any]:
     resolved_interfaces = active_lan_interfaces() if interfaces is None else interfaces
     config = snapshot.config
-    hosts = [item.host for item in resolved_interfaces]
-    selected = (
-        (config.lan_host if config.lan_host in hosts else next(iter(hosts), None))
-        if config.lan_enabled
-        else None
-    )
+    lan_status = snapshot.lan_status
+    listening_hosts = set(lan_status.listening_hosts)
+    error_map = lan_status.host_error_map()
+
+    if not config.lan_enabled:
+        enabled_interfaces: list[str] = []
+        enabled_keys: set[str] = set()
+    elif config.lan_interfaces is not None:
+        enabled_interfaces = list(config.lan_interfaces)
+        enabled_keys = {label.casefold() for label in config.lan_interfaces}
+    else:
+        legacy_target = next(
+            (
+                item
+                for item in resolved_interfaces
+                if config.lan_host and item.host == config.lan_host
+            ),
+            next(iter(resolved_interfaces), None),
+        )
+        enabled_interfaces = [legacy_target.label] if legacy_target is not None else []
+        enabled_keys = {legacy_target.label.casefold()} if legacy_target is not None else set()
+
+    listening_active = [item.host for item in resolved_interfaces if item.host in listening_hosts]
+    enabled_active = [
+        item.host for item in resolved_interfaces if item.label.casefold() in enabled_keys
+    ]
+    if not config.lan_enabled:
+        selected: str | None = None
+    elif listening_active:
+        selected = config.lan_host if config.lan_host in listening_active else listening_active[0]
+    elif enabled_active:
+        selected = config.lan_host if config.lan_host in enabled_active else enabled_active[0]
+    else:
+        selected = None
+
     addresses = [
         {
             "host": item.host,
             "label": item.label,
             "url": f"http://{item.host}:{config.lan_port}",
             "preferred": item.host == selected,
+            "enabled": item.label.casefold() in enabled_keys,
+            "listening": item.host in listening_hosts,
+            "isVirtual": item.is_virtual,
+            "error": error_map.get(item.host),
         }
         for item in resolved_interfaces
     ]
@@ -220,12 +253,13 @@ def snapshot_to_bridge_dict(
         "lan": {
             "enabled": config.lan_enabled,
             "port": config.lan_port,
-            "status": snapshot.lan_status.status,
-            "lastError": snapshot.lan_status.last_error,
+            "status": lan_status.status,
+            "lastError": lan_status.last_error,
             "selectedHost": selected,
+            "enabledInterfaces": enabled_interfaces,
             "addresses": addresses,
             "pairingUrl": f"http://{selected}:{config.lan_port}"
-            if config.lan_enabled and selected and snapshot.lan_status.status == "listening"
+            if config.lan_enabled and selected and lan_status.status == "listening"
             else None,
         },
         "config": {
@@ -331,7 +365,9 @@ class DesktopRemoteAccessBridge:
         )
 
     def remote_access_refresh_state(self) -> dict[str, Any]:
-        return self.remote_access_get_state(refresh_interfaces=True)
+        interfaces = self._get_lan_interfaces(refresh=True)
+        snapshot = self._service.reconcile_lan_listener(interfaces)
+        return snapshot_to_bridge_dict(snapshot, interfaces=interfaces)
 
     def remote_access_save_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(payload, dict):
@@ -364,12 +400,25 @@ class DesktopRemoteAccessBridge:
         return self._bridge_dict(self._service.set_enabled(enabled))
 
     def remote_access_save_lan_config(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if not isinstance(payload, dict) or payload.keys() - {"enabled", "port", "host"}:
+        if not isinstance(payload, dict) or payload.keys() - {
+            "enabled",
+            "port",
+            "host",
+            "interfaces",
+        }:
             raise ValueError("Invalid LAN configuration fields")
         if any(value is None for value in payload.values()):
             raise ValueError("LAN configuration fields cannot be null")
+        if "interfaces" in payload:
+            raw_interfaces = payload["interfaces"]
+            if not isinstance(raw_interfaces, list) or not all(
+                isinstance(item, str) for item in raw_interfaces
+            ):
+                raise ValueError("interfaces must be a list of strings")
         request = SaveLanConfigRequest(**payload)
-        return self._bridge_dict(self._service.save_lan_config(request), refresh_interfaces=True)
+        interfaces = self._get_lan_interfaces(refresh=True)
+        snapshot = self._service.save_lan_config(request, interfaces=interfaces)
+        return snapshot_to_bridge_dict(snapshot, interfaces=interfaces)
 
     def remote_access_set_lan_enabled(self, enabled: bool) -> dict[str, Any]:
         return self.remote_access_save_lan_config({"enabled": enabled})
@@ -537,6 +586,7 @@ def create_desktop_remote_access(
         lan_listener, lan_broker = create_lan_access_runtime(
             app if app is not None else _noop_asgi_app,
             service,
+            interfaces_fn=lambda: active_lan_interfaces(),
         )
         service.set_on_state_changed(bridge.notify_ui)
 

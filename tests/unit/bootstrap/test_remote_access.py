@@ -1,9 +1,11 @@
 import json
 import socket
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
 from fastapi import FastAPI
 from pytest import MonkeyPatch
 
@@ -22,6 +24,7 @@ from conflua.bootstrap.desktop import (
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.remote_access import DesktopRemoteAccessBridge, create_desktop_remote_access
 from conflua.bootstrap.settings import Settings
+from conflua.infrastructure.remote_access.lan_listener import _resolve_target_hosts
 from conflua.infrastructure.remote_access.lan_network import LanInterface
 
 
@@ -32,16 +35,60 @@ def _free_port() -> int:
 
 
 class _StubLanListener:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        interfaces_fn: Callable[[], list[LanInterface]] | None = None,
+        failing_hosts: dict[str, str] | None = None,
+    ) -> None:
         self.applied: list[RemoteInstanceConfig] = []
+        self._interfaces_fn = interfaces_fn
+        self._failing_hosts = failing_hosts or {}
         self._status = LanListenerStatus()
 
     def status(self) -> LanListenerStatus:
         return self._status
 
-    def apply_config(self, config: RemoteInstanceConfig) -> None:
+    def apply_config(
+        self,
+        config: RemoteInstanceConfig,
+        *,
+        interfaces: Sequence[LanInterface] | None = None,
+    ) -> None:
         self.applied.append(config)
-        self._status = LanListenerStatus("listening") if config.lan_enabled else LanListenerStatus()
+        if not config.lan_enabled:
+            self._status = LanListenerStatus()
+            return
+        resolved = (
+            list(interfaces)
+            if interfaces is not None
+            else (self._interfaces_fn() if self._interfaces_fn is not None else [])
+        )
+        targets = _resolve_target_hosts(config, resolved) if resolved else ()
+        if not resolved and not targets:
+            self._status = LanListenerStatus("listening")
+            return
+        if not targets:
+            self._status = LanListenerStatus("disabled")
+            return
+        bound = tuple(host for host in targets if host not in self._failing_hosts)
+        errors = tuple(
+            (host, self._failing_hosts[host]) for host in targets if host in self._failing_hosts
+        )
+        if bound:
+            self._status = LanListenerStatus(
+                "listening",
+                errors[0][1] if errors else None,
+                listening_hosts=bound,
+                host_errors=errors,
+            )
+        else:
+            self._status = LanListenerStatus(
+                "error",
+                errors[0][1] if errors else "bind failed",
+                listening_hosts=(),
+                host_errors=errors,
+            )
 
     def close(self) -> None:
         self._status = LanListenerStatus()
@@ -89,12 +136,13 @@ def test_remote_access_settings_map_to_app_config(monkeypatch: MonkeyPatch) -> N
 def test_desktop_window_bridge_remote_access_contract_and_notifications(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
+    fake_interfaces = [
+        LanInterface("192.168.1.10", "Wi-Fi"),
+        LanInterface("10.0.0.1", "VPN", is_virtual=True),
+    ]
     monkeypatch.setattr(
         "conflua.bootstrap.remote_access.active_lan_interfaces",
-        lambda: [
-            LanInterface("192.168.1.10", "Wi-Fi"),
-            LanInterface("10.0.0.1", "VPN"),
-        ],
+        lambda: list(fake_interfaces),
     )
     settings: Settings = load_settings()
     runtime = create_desktop_remote_access(
@@ -102,6 +150,9 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
         loop=None,
         user_root=tmp_path,
         settings=settings,
+    )
+    runtime.service.attach_lan_listener(
+        _StubLanListener(interfaces_fn=lambda: list(fake_interfaces))
     )
     window = Mock()
     runtime.attach_window(window)
@@ -127,6 +178,7 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
                 "status": "disabled",
                 "lastError": None,
                 "selectedHost": "192.168.1.10",
+                "enabledInterfaces": ["Wi-Fi"],
                 "pairingUrl": None,
                 "addresses": [
                     {
@@ -134,12 +186,20 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
                         "label": "Wi-Fi",
                         "url": "http://192.168.1.10:9082",
                         "preferred": True,
+                        "enabled": True,
+                        "listening": False,
+                        "isVirtual": False,
+                        "error": None,
                     },
                     {
                         "host": "10.0.0.1",
                         "label": "VPN",
                         "url": "http://10.0.0.1:9082",
                         "preferred": False,
+                        "enabled": False,
+                        "listening": False,
+                        "isVirtual": True,
+                        "error": None,
                     },
                 ],
             },
@@ -498,7 +558,14 @@ def test_create_desktop_remote_access_enables_lan_by_default_and_listens_on_star
     finally:
         runtime.close()
 
-    # 2. Real LanAccessListener starts listening on 0.0.0.0:<port> when lanEnabled is unset
+    # 2. Real LanAccessListener starts listening on the active interface when lanEnabled is unset
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.active_lan_interfaces",
+        lambda: [
+            LanInterface("127.0.0.1", "Wi-Fi"),
+            LanInterface("10.0.0.1", "VPN", is_virtual=True),
+        ],
+    )
     live_root = tmp_path / "live"
     live_root.mkdir()
     live_port = _free_port()
@@ -517,10 +584,13 @@ def test_create_desktop_remote_access_enables_lan_by_default_and_listens_on_star
         live_state = live_runtime.bridge.remote_access_get_state()
         assert live_state["lan"]["enabled"] is True
         assert live_state["lan"]["status"] == "listening"
-        assert live_state["lan"]["selectedHost"] == "192.168.1.10"
-        assert live_state["lan"]["pairingUrl"] == f"http://192.168.1.10:{live_port}"
+        assert live_state["lan"]["selectedHost"] == "127.0.0.1"
+        assert live_state["lan"]["enabledInterfaces"] == ["Wi-Fi"]
+        assert live_state["lan"]["pairingUrl"] == f"http://127.0.0.1:{live_port}"
         assert live_state["lan"]["addresses"][0]["preferred"] is True
+        assert live_state["lan"]["addresses"][0]["listening"] is True
         assert live_state["lan"]["addresses"][1]["preferred"] is False
+        assert live_state["lan"]["addresses"][1]["listening"] is False
     finally:
         live_runtime.close()
 
@@ -591,6 +661,9 @@ def test_lan_remembers_selected_adapter_falls_back_when_offline_and_recovers(
         user_root=tmp_path,
         settings=settings,
     )
+    first.service.attach_lan_listener(
+        _StubLanListener(interfaces_fn=lambda: list(current_interfaces))
+    )
     try:
         saved = first.bridge.remote_access_save_lan_config(
             {"host": "10.0.0.1", "port": lan_port, "enabled": True}
@@ -613,6 +686,9 @@ def test_lan_remembers_selected_adapter_falls_back_when_offline_and_recovers(
         loop=None,
         user_root=tmp_path,
         settings=settings,
+    )
+    restarted.service.attach_lan_listener(
+        _StubLanListener(interfaces_fn=lambda: list(current_interfaces))
     )
     try:
         restarted.start()
@@ -781,3 +857,80 @@ def test_lan_respects_explicit_disable_and_legacy_disabled_config_across_restart
         assert raw_toggled["remoteAccess"]["lanHost"] == "10.0.0.1"
     finally:
         restarted_toggled.close()
+
+
+def test_per_interface_lan_bridge_snapshot_dhcp_rebind_and_partial_errors(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    current_interfaces = [
+        LanInterface("192.168.1.10", "Wi-Fi", is_virtual=False),
+        LanInterface("10.0.0.2", "Ethernet", is_virtual=False),
+        LanInterface("172.18.0.1", "WSL", is_virtual=True),
+    ]
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.active_lan_interfaces",
+        lambda: list(current_interfaces),
+    )
+    settings = load_settings()
+    lan_port = _free_port()
+    runtime = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=settings,
+    )
+    stub = _StubLanListener(
+        interfaces_fn=lambda: list(current_interfaces),
+        failing_hosts={"192.168.1.10": "address already in use"},
+    )
+    runtime.service.attach_lan_listener(stub)
+    try:
+        # Invalid interfaces payload rejected
+        with pytest.raises(ValueError, match="interfaces must be a list of strings"):
+            runtime.bridge.remote_access_save_lan_config({"interfaces": "Wi-Fi"})
+
+        # Enable Wi-Fi (fails bind) + Ethernet (succeeds) while leaving WSL disabled
+        saved = runtime.bridge.remote_access_save_lan_config(
+            {"interfaces": ["Wi-Fi", "Ethernet"], "port": lan_port}
+        )
+        lan = saved["lan"]
+        assert lan["enabled"] is True
+        assert lan["status"] == "listening"
+        assert lan["enabledInterfaces"] == ["Wi-Fi", "Ethernet"]
+        assert lan["selectedHost"] == "10.0.0.2"
+        assert lan["pairingUrl"] == f"http://10.0.0.2:{lan_port}"
+        assert lan["lastError"] == "address already in use"
+        by_label = {item["label"]: item for item in lan["addresses"]}
+        assert by_label["Wi-Fi"]["enabled"] is True
+        assert by_label["Wi-Fi"]["listening"] is False
+        assert by_label["Wi-Fi"]["error"] == "address already in use"
+        assert by_label["Ethernet"]["enabled"] is True
+        assert by_label["Ethernet"]["listening"] is True
+        assert by_label["Ethernet"]["preferred"] is True
+        assert by_label["Ethernet"]["error"] is None
+        assert by_label["WSL"]["enabled"] is False
+        assert by_label["WSL"]["listening"] is False
+        assert by_label["WSL"]["isVirtual"] is True
+
+        # DHCP changes Wi-Fi to a new IP (no longer failing) -> refresh reconciles and rebinds
+        current_interfaces = [
+            LanInterface("192.168.1.88", "Wi-Fi", is_virtual=False),
+            LanInterface("10.0.0.2", "Ethernet", is_virtual=False),
+        ]
+        refreshed = runtime.bridge.remote_access_refresh_state()
+        assert refreshed["lan"]["status"] == "listening"
+        assert refreshed["lan"]["lastError"] is None
+        assert refreshed["lan"]["selectedHost"] == "192.168.1.88"
+        assert [a["listening"] for a in refreshed["lan"]["addresses"]] == [True, True]
+
+        # Disabling all interfaces via [] disables LAN and persists []
+        disabled = runtime.bridge.remote_access_save_lan_config({"interfaces": []})
+        assert disabled["lan"]["enabled"] is False
+        assert disabled["lan"]["status"] == "disabled"
+        assert disabled["lan"]["enabledInterfaces"] == []
+        assert disabled["lan"]["selectedHost"] is None
+        assert disabled["lan"]["pairingUrl"] is None
+        prefs = json.loads((tmp_path / "preferences.json").read_text(encoding="utf-8"))
+        assert prefs["remoteAccess"]["lanInterfaces"] == []
+    finally:
+        runtime.close()

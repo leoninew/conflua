@@ -720,5 +720,55 @@ def test_config_store_maps_unset_and_explicit_lan_enabled_safely(tmp_path: Path)
         try:
             config = store.get_config()
             assert config.lan_enabled is expected
+            assert config.lan_interfaces is None
         finally:
             store.close()
+
+
+def test_config_store_persists_and_preserves_lan_interfaces(tmp_path: Path) -> None:
+    store = SqliteRemoteAccessStore(tmp_path / "remote_access.db")
+    prefs_path = tmp_path / "preferences.json"
+    now = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+    try:
+        # Unset lan_interfaces omits lanInterfaces from preferences.json
+        initial = store.save_lan_config(
+            enabled=True, port=9082, host="", server_device_id="pc-lan-01", updated_at=now
+        )
+        assert initial.lan_interfaces is None
+        raw = json.loads(prefs_path.read_text(encoding="utf-8"))
+        assert "lanInterfaces" not in raw["remoteAccess"]
+
+        # Explicit tuple persists to lanInterfaces
+        selected = store.save_lan_config(
+            enabled=True,
+            port=9083,
+            host="",
+            interfaces=("Wi-Fi", "Ethernet"),
+            server_device_id="pc-lan-01",
+            updated_at=now,
+        )
+        assert selected.lan_interfaces == ("Wi-Fi", "Ethernet")
+        raw = json.loads(prefs_path.read_text(encoding="utf-8"))
+        assert raw["remoteAccess"]["lanInterfaces"] == ["Wi-Fi", "Ethernet"]
+
+        # Calling save_lan_config without interfaces preserves existing tuple
+        preserved = store.save_lan_config(
+            enabled=False, port=9083, host="", server_device_id="pc-lan-01", updated_at=now
+        )
+        assert preserved.lan_interfaces == ("Wi-Fi", "Ethernet")
+
+        # Explicit empty tuple persists [] (all disabled)
+        empty = store.save_lan_config(
+            enabled=False,
+            port=9083,
+            host="",
+            interfaces=(),
+            server_device_id="pc-lan-01",
+            updated_at=now,
+        )
+        assert empty.lan_interfaces == ()
+        raw = json.loads(prefs_path.read_text(encoding="utf-8"))
+        assert raw["remoteAccess"]["lanInterfaces"] == []
+        assert store.get_config().lan_interfaces == ()
+    finally:
+        store.close()

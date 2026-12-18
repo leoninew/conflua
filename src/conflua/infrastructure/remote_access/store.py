@@ -146,7 +146,14 @@ class SqliteRemoteAccessStore:
         )
 
     def save_lan_config(
-        self, *, enabled: bool, port: int, host: str, server_device_id: str, updated_at: datetime
+        self,
+        *,
+        enabled: bool,
+        port: int,
+        host: str,
+        server_device_id: str,
+        updated_at: datetime,
+        interfaces: tuple[str, ...] | None = None,
     ) -> RemoteInstanceConfig:
         return self._config_store.save_lan_config(
             enabled=enabled,
@@ -154,6 +161,7 @@ class SqliteRemoteAccessStore:
             host=host,
             server_device_id=server_device_id,
             updated_at=updated_at,
+            interfaces=interfaces,
         )
 
     def set_enabled(self, enabled: bool, *, updated_at: datetime) -> RemoteInstanceConfig:
