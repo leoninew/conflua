@@ -115,14 +115,7 @@ class DesktopExitBridge:
         self._exit_in_progress = False
         self._exit_dialog_open = False
 
-    def confirm_exit(
-        self, close_sessions: bool = False, remember_exit: bool = False
-    ) -> dict[str, Any]:
-        if remember_exit and self._window_state_store is not None:
-            try:
-                self._window_state_store.set_close_behavior("exit")
-            except Exception:
-                logger.warning("Unable to persist exit close behavior", exc_info=True)
+    def confirm_exit(self, close_sessions: bool = False) -> dict[str, Any]:
         if self._begin_exit():
             try:
                 if close_sessions:
@@ -137,30 +130,6 @@ class DesktopExitBridge:
                 with self._lock:
                     self._exit_in_progress = False
         return {"status": "closing", "failures": []}
-
-    def minimize_to_tray(self, remember: bool = False) -> dict[str, str]:
-        if (
-            self._tray_controller is None
-            or not self._tray_controller.available
-            or self._window is None
-        ):
-            return {"status": "unsupported"}
-        with self._lock:
-            if self._close_confirmed or self._exit_in_progress:
-                return {"status": "unsupported"}
-            self._exit_dialog_open = False
-        if remember and self._window_state_store is not None:
-            try:
-                self._window_state_store.set_close_behavior("minimize_to_tray")
-            except Exception:
-                logger.warning("Unable to persist minimize_to_tray close behavior", exc_info=True)
-        self._flush_geometry_safely()
-        try:
-            self._window.hide()
-        except Exception:
-            logger.exception("Unable to hide desktop window to tray")
-            return {"status": "unsupported"}
-        return {"status": "minimized"}
 
     def request_quit(self) -> None:
         with self._lock:
@@ -178,7 +147,7 @@ class DesktopExitBridge:
         self._show_window_safely()
         threading.Thread(
             target=self._request_exit_confirmation,
-            args=(active_count if page_loaded else None, False),
+            args=(active_count if page_loaded else None,),
             name="conflua-desktop-exit",
             daemon=True,
         ).start()
@@ -290,7 +259,7 @@ class DesktopExitBridge:
         if tray_available and self._read_close_behavior() == "ask":
             threading.Thread(
                 target=self._request_exit_confirmation,
-                args=(active_count if page_loaded else None, True),
+                args=(active_count if page_loaded else None,),
                 name="conflua-desktop-exit",
                 daemon=True,
             ).start()
@@ -307,17 +276,10 @@ class DesktopExitBridge:
         ).start()
         return False
 
-    def _request_exit_confirmation(
-        self, active_count: int | None, can_minimize_to_tray: bool = False
-    ) -> None:
+    def _request_exit_confirmation(self, active_count: int | None) -> None:
         if active_count is not None:
             try:
-                script = (
-                    _exit_confirmation_script(active_count, can_minimize_to_tray=True)
-                    if can_minimize_to_tray
-                    else _exit_confirmation_script(active_count)
-                )
-                if self._window.evaluate_js(script) is True:
+                if self._window.evaluate_js(_exit_confirmation_script(active_count)) is True:
                     return
             except Exception:
                 logger.warning("Unable to request the desktop exit dialog", exc_info=True)

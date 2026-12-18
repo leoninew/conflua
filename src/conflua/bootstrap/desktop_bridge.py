@@ -131,15 +131,8 @@ class DesktopWindowBridge:
         self._window_state_store = window_state_store
         self._tray_controller = tray_controller
 
-    def confirm_exit(
-        self, close_sessions: bool = False, remember_exit: bool = False
-    ) -> dict[str, Any]:
-        if remember_exit:
-            return self._exit_bridge.confirm_exit(close_sessions, remember_exit=True)
+    def confirm_exit(self, close_sessions: bool = False) -> dict[str, Any]:
         return self._exit_bridge.confirm_exit(close_sessions)
-
-    def minimize_to_tray(self, remember: bool = False) -> dict[str, str]:
-        return self._exit_bridge.minimize_to_tray(remember=bool(remember))
 
     def desktop_shell_get_state(self) -> dict[str, Any]:
         close_behavior = (
@@ -309,13 +302,7 @@ def _serialize_exit_failures(failures: Sequence[DesktopExitSessionFailure]) -> l
     ]
 
 
-def _exit_confirmation_script(active_count: int, *, can_minimize_to_tray: bool = False) -> str:
-    if can_minimize_to_tray:
-        return (
-            "window.__confluaRequestDesktopExit ? "
-            f"window.__confluaRequestDesktopExit({{activeSessionCount: {active_count}, "
-            "canMinimizeToTray: true}) : false"
-        )
+def _exit_confirmation_script(active_count: int) -> str:
     return (
         "window.__confluaRequestDesktopExit ? "
         f"window.__confluaRequestDesktopExit({{activeSessionCount: {active_count}}}) : false"

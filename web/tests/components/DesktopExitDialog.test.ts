@@ -81,7 +81,6 @@ import {
   cancelDesktopExit,
   confirmDesktopExit,
   forceDesktopExit,
-  minimizeDesktopToTray,
   registerDesktopExitHandler,
   useDesktopExitDialog,
 } from "@/services/desktopExit";
@@ -340,84 +339,49 @@ describe("DesktopExitDialog and desktopExit bridge", () => {
     }
   });
 
-  it("supports minimizeToTray, rememberChoice, and closePrompt / tray button rendering", async () => {
-    const minimize_to_tray = vi.fn().mockResolvedValue({ status: "minimized" });
+  it("renders idle close confirmation, active session confirmation, force exit state, and cleans up on unmount", async () => {
     const confirm_exit = vi.fn().mockResolvedValue({ status: "closing", failures: [] });
     const win = {
       pywebview: {
-        api: { minimize_to_tray, confirm_exit },
+        api: { confirm_exit },
       },
     } as unknown as Window;
     vi.stubGlobal("window", win);
-
-    await expect(minimizeDesktopToTray(true)).resolves.toBe(true);
-    expect(minimize_to_tray).toHaveBeenCalledWith(true);
 
     const scope = effectScope();
     try {
       const dialog = scope.run(() => useDesktopExitDialog())!;
       dialog.mount();
-
-      // Case 1: 0 active sessions + canMinimizeToTray -> closePrompt, rememberChoice, tray button, no closeSessions
-      expect(
-        win.__confluaRequestDesktopExit?.({ activeSessionCount: 0, canMinimizeToTray: true }),
-      ).toBe(true);
-      expect(dialog.canMinimizeToTray.value).toBe(true);
       dialogMocks.override = dialog;
 
+      // 0 active sessions -> concise exit prompt with confirm action
+      expect(win.__confluaRequestDesktopExit?.({ activeSessionCount: 0 })).toBe(true);
       const ssrZeroApp = createSSRApp({ render: () => h(DesktopExitDialog) });
       ssrZeroApp.use(createPinia());
       ssrZeroApp.use(createAppI18n("zh-CN"));
       const zeroHtml = await renderToString(ssrZeroApp);
-      expect(zeroHtml).toContain("当前无活跃托管会话");
-      expect(zeroHtml).not.toContain("退出时同时关闭活跃会话");
-      expect(zeroHtml).toContain('data-testid="desktop-exit-remember"');
-      expect(zeroHtml).toContain('data-testid="desktop-exit-minimize"');
-      expect(zeroHtml).toContain("最小化到托盘");
+      expect(zeroHtml).toContain("确定要退出 Conflua 吗？退出将停止本地服务。");
+      expect(zeroHtml).toContain("退出");
 
-      // Trigger minimizeToTray with rememberChoice=true
-      dialog.rememberChoice.value = true;
-      await dialog.minimizeToTray();
-      expect(minimize_to_tray).toHaveBeenLastCalledWith(true);
-      expect(dialog.open.value).toBe(false);
-
-      // Case 2: active sessions > 0 + canMinimizeToTray -> confirm text + closeSessions + rememberChoice + tray button
-      expect(
-        win.__confluaRequestDesktopExit?.({ activeSessionCount: 2, canMinimizeToTray: true }),
-      ).toBe(true);
+      // active sessions > 0 -> session count warning + closeSessions checkbox
+      expect(win.__confluaRequestDesktopExit?.({ activeSessionCount: 2 })).toBe(true);
       const ssrActiveApp = createSSRApp({ render: () => h(DesktopExitDialog) });
       ssrActiveApp.use(createPinia());
       ssrActiveApp.use(createAppI18n("zh-CN"));
       const activeHtml = await renderToString(ssrActiveApp);
       expect(activeHtml).toContain("当前有 2 个活跃会话");
       expect(activeHtml).toContain("退出时同时关闭活跃会话");
-      expect(activeHtml).toContain('data-testid="desktop-exit-remember"');
-      expect(activeHtml).toContain('data-testid="desktop-exit-minimize"');
 
-      // Confirming exit passes rememberChoice when checked
-      dialog.rememberChoice.value = true;
       await dialog.confirmExit();
-      expect(confirm_exit).toHaveBeenCalledWith(false, true);
+      expect(confirm_exit).toHaveBeenCalledWith(false);
 
-      // Case 3: forceExit fallback hides minimize-to-tray & rememberChoice
+      // forceExit fallback renders force-exit button
       dialog.allowForceExit.value = true;
       const ssrForceApp = createSSRApp({ render: () => h(DesktopExitDialog) });
       ssrForceApp.use(createPinia());
       ssrForceApp.use(createAppI18n("zh-CN"));
       const forceHtml = await renderToString(ssrForceApp);
       expect(forceHtml).toContain("仍要退出");
-      expect(forceHtml).not.toContain('data-testid="desktop-exit-minimize"');
-      expect(forceHtml).not.toContain('data-testid="desktop-exit-remember"');
-
-      // Case 4: !canMinimizeToTray hides minimize-to-tray & rememberChoice even with 0 sessions
-      dialog.allowForceExit.value = false;
-      dialog.canMinimizeToTray.value = false;
-      const ssrNoTrayApp = createSSRApp({ render: () => h(DesktopExitDialog) });
-      ssrNoTrayApp.use(createPinia());
-      ssrNoTrayApp.use(createAppI18n("zh-CN"));
-      const noTrayHtml = await renderToString(ssrNoTrayApp);
-      expect(noTrayHtml).not.toContain('data-testid="desktop-exit-minimize"');
-      expect(noTrayHtml).not.toContain('data-testid="desktop-exit-remember"');
 
       dialog.unmount();
     } finally {

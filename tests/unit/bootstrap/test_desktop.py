@@ -911,10 +911,10 @@ def test_desktop_shell_bridge_state_unread_and_close_behavior(
     ctx.tray.stop.assert_called()
 
 
-def test_desktop_tray_close_behavior_ask_minimize_and_remember(
+def test_desktop_tray_close_behavior_ask_minimize_and_exit(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    # 1. ask mode prompts even with 0 active sessions and sets canMinimizeToTray: true
+    # 1. ask mode prompts even with 0 active sessions
     ctx_ask = _create_tray_exit_fixture(
         tmp_path / "ask", monkeypatch, tray_available=True, close_behavior="ask"
     )
@@ -927,12 +927,8 @@ def test_desktop_tray_close_behavior_ask_minimize_and_remember(
     worker["target"](*worker["args"])
     ctx_ask.window.evaluate_js.assert_called_once_with(
         "window.__confluaRequestDesktopExit ? "
-        "window.__confluaRequestDesktopExit({activeSessionCount: 0, canMinimizeToTray: true}) "
-        ": false"
+        "window.__confluaRequestDesktopExit({activeSessionCount: 0}) : false"
     )
-    assert ctx_ask.bridge.minimize_to_tray(remember=True) == {"status": "minimized"}
-    ctx_ask.window.hide.assert_called_once_with()
-    assert ctx_ask.store.load().close_behavior == "minimize_to_tray"
     ctx_ask.confirmed.assert_not_called()
 
     # 2. minimize_to_tray hides window directly without exiting
@@ -946,16 +942,16 @@ def test_desktop_tray_close_behavior_ask_minimize_and_remember(
     ctx_min.window.hide.assert_called_once_with()
     ctx_min.confirmed.assert_not_called()
 
-    # 3. confirm_exit(..., remember_exit=True) persists close_behavior="exit"
-    ctx_ask2 = _create_tray_exit_fixture(
-        tmp_path / "remember_exit",
+    # 3. exit mode closes immediately when there are no active sessions
+    ctx_exit = _create_tray_exit_fixture(
+        tmp_path / "exit",
         monkeypatch,
         tray_available=True,
-        close_behavior="ask",
+        close_behavior="exit",
     )
-    assert ctx_ask2.bridge.confirm_exit(False, True) == {"status": "closing", "failures": []}
-    assert ctx_ask2.store.load().close_behavior == "exit"
-    ctx_ask2.confirmed.assert_called_once_with()
+    assert ctx_exit.close() is True
+    ctx_exit.confirmed.assert_called_once_with()
+    ctx_exit.worker.assert_not_called()
 
 
 def test_desktop_tray_quit_ignores_minimize_policy_and_restores_for_active_sessions(

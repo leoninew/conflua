@@ -18,14 +18,13 @@ export type DesktopWorkspaceOpenResult = {
 
 declare global {
   interface PyWebViewApi {
-    confirm_exit?: (closeSessions: boolean, rememberExit?: boolean) => Promise<unknown> | unknown;
+    confirm_exit?: (closeSessions: boolean) => Promise<unknown> | unknown;
     desktop_shell_get_state?: () => Promise<unknown> | unknown;
     desktop_shell_set_close_behavior?: (behavior: string) => Promise<unknown> | unknown;
     desktop_shell_set_unread_state?: (
       hasUnread: boolean,
       unreadChannelCount?: number,
     ) => Promise<unknown> | unknown;
-    minimize_to_tray?: (remember?: boolean) => Promise<unknown> | unknown;
     open_workspace_in_explorer?: (
       roomId: string,
       channelId?: string | null,
