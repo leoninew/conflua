@@ -336,3 +336,87 @@ describe("MessageDetails message action menu", () => {
     expect(capturedItems).toHaveLength(0);
   });
 });
+
+describe("MessageDetails folder menu", () => {
+  beforeEach(() => {
+    capturedItems.length = 0;
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("renders Close all sessions directly above Resume offline members and emits closable members", async () => {
+    const i18n = createAppI18n("zh-CN");
+    const onCloseMemberSessions = vi.fn();
+    const members: Member[] = [
+      {
+        id: "m-busy",
+        sessionId: "s-busy",
+        kind: "agent",
+        groupId: null,
+        name: "忙碌",
+        initials: "忙",
+        presence: "busy",
+        activity: "工作中",
+        activitySource: "codex",
+        observedAt: "2026-12-16T08:00:00Z",
+        deletedAt: null,
+      },
+      {
+        id: "m-available",
+        sessionId: "s-available",
+        kind: "agent",
+        groupId: null,
+        name: "空闲",
+        initials: "空",
+        presence: "available",
+        activity: "空闲",
+        activitySource: "codex",
+        observedAt: "2026-12-16T08:00:00Z",
+        deletedAt: null,
+      },
+      {
+        id: "m-offline",
+        sessionId: "s-offline",
+        kind: "agent",
+        groupId: null,
+        name: "离线",
+        initials: "离",
+        presence: "offline",
+        activity: "离线",
+        activitySource: "codex",
+        observedAt: "2026-12-16T08:00:00Z",
+        deletedAt: null,
+      },
+    ];
+
+    const app = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          readonly: false,
+          roomId: "room-1",
+          channelId: "ch-1",
+          rootGroup: true,
+          members,
+          sessions: [],
+          onCloseMemberSessions,
+        }),
+    });
+    app.use(createPinia());
+    app.use(i18n);
+    await renderToString(app);
+
+    expect(capturedItems.map((item) => item.label)).toEqual([
+      i18n.global.t("sidebar.addMember"),
+      i18n.global.t("sidebar.closeAllSessions"),
+      i18n.global.t("sidebar.resumeOfflineMembers"),
+    ]);
+    expect(capturedItems[1]!.disabled).toBe(false);
+
+    capturedItems[1]!.onSelect?.();
+    expect(onCloseMemberSessions).toHaveBeenCalledOnce();
+    expect(onCloseMemberSessions).toHaveBeenCalledWith([members[1]]);
+  });
+});

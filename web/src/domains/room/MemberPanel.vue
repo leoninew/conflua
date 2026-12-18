@@ -158,6 +158,19 @@
                         <DropdownMenuItem
                           class="room-menu-action"
                           :disabled="
+                            busy ||
+                            batchClosingSessions ||
+                            folderClosableSessionMembers(item.value).length === 0
+                          "
+                          @select="closeFolderSessions(item.value)"
+                        >
+                          <AppSpinner v-if="batchClosingSessions" />
+                          <AppIcon v-else name="power" />
+                          <span>{{ folderCloseSessionsLabel }}</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          class="room-menu-action"
+                          :disabled="
                             busy || batchResuming || folderResumableMembers(item.value).length === 0
                           "
                           @select="resumeFolder(item.value)"
@@ -372,6 +385,7 @@
     type PanelTreeNode,
   } from "@/domains/room/memberTree";
   import { isResumableMember } from "@/domains/room/useMemberResume";
+  import { isClosableSessionMember } from "@/domains/room/useMemberSessionClose";
   import type { Member, MemberGroup, RoomSnapshot } from "@/services/roomApi";
 
   const { t } = useI18n();
@@ -391,6 +405,7 @@
     resumingMemberIds: string[];
     closingSessionMemberIds?: string[];
     batchResuming?: boolean;
+    batchClosingSessions?: boolean;
     nameMaxLength?: number;
   }>();
   const emit = defineEmits<{
@@ -407,6 +422,7 @@
     interrupt: [member: Member];
     resume: [member: Member];
     closeSession: [member: Member];
+    closeMemberSessions: [members: Member[]];
     resumeMembers: [members: Member[]];
     openTerminal: [member: Member];
     viewMemberDetails: [member: Member];
@@ -634,6 +650,24 @@
 
   function addToFolder(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {
     emit("addMemberToGroup", node.kind === "root" ? null : node.group);
+  }
+
+  function folderClosableSessionMembers(
+    node: Extract<PanelTreeNode, { kind: "root" | "group" }>,
+  ): Member[] {
+    return collectFolderMembers(node).filter(isClosableSessionMember);
+  }
+
+  const folderCloseSessionsLabel = computed(() =>
+    props.batchClosingSessions ? t("sidebar.closingSessions") : t("sidebar.closeAllSessions"),
+  );
+
+  function closeFolderSessions(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {
+    const members = folderClosableSessionMembers(node);
+    if (!members.length) {
+      return;
+    }
+    emit("closeMemberSessions", members);
   }
 
   function folderResumableMembers(

@@ -5,6 +5,15 @@ import { closeRoomMemberSession } from "@/services/roomApi";
 import type { ChangedMember, Member } from "@/services/roomApi";
 import { useToastsStore } from "@/stores/toasts";
 
+export function isClosableSessionMember(member: Member): boolean {
+  return (
+    member.kind === "agent" &&
+    !member.deletedAt &&
+    Boolean(member.sessionId) &&
+    member.presence === "available"
+  );
+}
+
 export function useMemberSessionClose(
   roomId: () => string | undefined,
   channelId: () => string | undefined,
@@ -12,47 +21,51 @@ export function useMemberSessionClose(
 ) {
   const toasts = useToastsStore();
   const pending = ref(new Map<string, { memberId: string; scope: string }>());
+  const batchScopes = ref(new Set<string>());
   const scope = () => JSON.stringify([roomId(), channelId()]);
   const closingSessionMemberIds = computed(() =>
     [...pending.value.values()]
       .filter((request) => request.scope === scope())
       .map((request) => request.memberId),
   );
+  const batchClosingSessions = computed(() => batchScopes.value.has(scope()));
 
-  async function closeMemberSession(member: Member): Promise<void> {
-    const currentRoom = roomId();
-    const currentChannel = channelId();
-    if (
-      !currentRoom ||
-      !currentChannel ||
-      member.kind !== "agent" ||
-      member.deletedAt ||
-      !member.sessionId ||
-      member.presence !== "available"
-    ) {
-      return;
+  async function closeSingle(
+    member: Member,
+    currentRoom: string,
+    currentChannel: string,
+    currentScope: string,
+    notify: boolean,
+  ): Promise<"closed" | "failed" | "skipped"> {
+    if (!isClosableSessionMember(member)) {
+      return "skipped";
     }
     const key = JSON.stringify([currentRoom, currentChannel, member.id]);
     if (pending.value.has(key)) {
-      return;
+      return "skipped";
     }
-    const currentScope = scope();
     pending.value.set(key, { memberId: member.id, scope: currentScope });
     let closed: ChangedMember | undefined;
+    let outcome: "closed" | "failed" = "closed";
     try {
       closed = await closeRoomMemberSession(currentRoom, member.id, currentChannel);
       if (scope() !== currentScope) {
-        return;
+        return outcome;
       }
-      toasts.success({
-        key: "notice.memberSessionClosed",
-        params: { name: member.name },
-      });
+      if (notify) {
+        toasts.success({
+          key: "notice.memberSessionClosed",
+          params: { name: member.name },
+        });
+      }
     } catch (caught) {
+      outcome = "failed";
       if (scope() !== currentScope) {
-        return;
+        return outcome;
       }
-      toasts.error(describeApiError(caught, "errors.memberCloseSession"));
+      if (notify) {
+        toasts.error(describeApiError(caught, "errors.memberCloseSession"));
+      }
     } finally {
       try {
         if (scope() === currentScope) {
@@ -66,7 +79,87 @@ export function useMemberSessionClose(
         pending.value.delete(key);
       }
     }
+    return outcome;
   }
 
-  return { closingSessionMemberIds, closeMemberSession };
+  async function closeMemberSession(member: Member): Promise<void> {
+    const currentRoom = roomId();
+    const currentChannel = channelId();
+    if (!currentRoom || !currentChannel) {
+      return;
+    }
+    await closeSingle(member, currentRoom, currentChannel, scope(), true);
+  }
+
+  async function closeMemberSessions(members: readonly Member[]): Promise<void> {
+    const currentRoom = roomId();
+    const currentChannel = channelId();
+    if (!currentRoom || !currentChannel) {
+      return;
+    }
+    const currentScope = scope();
+    if (batchScopes.value.has(currentScope)) {
+      return;
+    }
+    const seen = new Set<string>();
+    const targets: Member[] = [];
+    for (const member of members) {
+      if (seen.has(member.id) || !isClosableSessionMember(member)) {
+        continue;
+      }
+      seen.add(member.id);
+      targets.push(member);
+    }
+    if (!targets.length) {
+      return;
+    }
+    if (targets.length === 1) {
+      await closeSingle(targets[0], currentRoom, currentChannel, currentScope, true);
+      return;
+    }
+    batchScopes.value.add(currentScope);
+    let succeeded = 0;
+    let failed = 0;
+    try {
+      for (const member of targets) {
+        if (scope() !== currentScope) {
+          return;
+        }
+        const outcome = await closeSingle(member, currentRoom, currentChannel, currentScope, false);
+        if (outcome === "closed") {
+          succeeded += 1;
+        } else if (outcome === "failed") {
+          failed += 1;
+        }
+      }
+    } finally {
+      batchScopes.value.delete(currentScope);
+    }
+    if (scope() !== currentScope) {
+      return;
+    }
+    if (succeeded > 0 && failed === 0) {
+      toasts.success({
+        key: "notice.memberSessionsClosed",
+        params: { count: succeeded },
+      });
+    } else if (succeeded > 0 && failed > 0) {
+      toasts.error({
+        key: "notice.memberSessionsClosePartial",
+        params: { succeeded, failed },
+      });
+    } else if (failed > 0) {
+      toasts.error({
+        key: "notice.memberSessionsCloseFailed",
+        params: { failed },
+      });
+    }
+  }
+
+  return {
+    closingSessionMemberIds,
+    batchClosingSessions,
+    closeMemberSession,
+    closeMemberSessions,
+  };
 }

@@ -120,4 +120,123 @@ describe("member session close", () => {
     await state.closeMemberSession(availableMember({ deletedAt: "2026-11-29T00:00:00Z" }));
     expect(closeRoomMemberSession).not.toHaveBeenCalled();
   });
+
+  it("closes available member sessions sequentially in order and shows a single summary toast", async () => {
+    const first = availableMember({ id: "m1", name: "甲" });
+    const busy = availableMember({ id: "m-busy", name: "忙碌", presence: "busy" });
+    const offline = availableMember({ id: "m-offline", name: "离线", presence: "offline" });
+    const second = availableMember({ id: "m2", name: "乙" });
+
+    let resolveFirst!: (result: ChangedMember) => void;
+    let resolveSecond!: (result: ChangedMember) => void;
+    vi.mocked(closeRoomMemberSession)
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSecond = resolve;
+        }),
+      );
+
+    const state = harness();
+    const run = state.closeMemberSessions([first, busy, offline, second, first]);
+
+    expect(state.batchClosingSessions.value).toBe(true);
+    expect(closeRoomMemberSession).toHaveBeenCalledTimes(1);
+    expect(closeRoomMemberSession).toHaveBeenNthCalledWith(1, "room", "m1", "channel");
+    expect(state.closingSessionMemberIds.value).toEqual(["m1"]);
+
+    // Overlapping batch trigger in same scope is ignored
+    await state.closeMemberSessions([second]);
+    expect(closeRoomMemberSession).toHaveBeenCalledTimes(1);
+
+    resolveFirst(closedReceipt(first));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(closeRoomMemberSession).toHaveBeenCalledTimes(2);
+    expect(closeRoomMemberSession).toHaveBeenNthCalledWith(2, "room", "m2", "channel");
+    expect(state.closingSessionMemberIds.value).toEqual(["m2"]);
+
+    resolveSecond(closedReceipt(second));
+    await run;
+
+    expect(state.batchClosingSessions.value).toBe(false);
+    expect(state.closingSessionMemberIds.value).toEqual([]);
+    expect(state.toasts.items).toHaveLength(1);
+    expect(state.toasts.items[0]).toMatchObject({
+      tone: "success",
+      message: { key: "notice.memberSessionsClosed", params: { count: 2 } },
+    });
+  });
+
+  it("shows single-member toast when batch close has only one closable member", async () => {
+    const only = availableMember({ id: "m1", name: "甲" });
+    const offline = availableMember({ id: "m-offline", name: "离线", presence: "offline" });
+    vi.mocked(closeRoomMemberSession).mockResolvedValueOnce(closedReceipt(only));
+
+    const state = harness();
+    await state.closeMemberSessions([only, offline]);
+
+    expect(closeRoomMemberSession).toHaveBeenCalledTimes(1);
+    expect(state.toasts.items).toHaveLength(1);
+    expect(state.toasts.items[0]).toMatchObject({
+      tone: "success",
+      message: { key: "notice.memberSessionClosed", params: { name: "甲" } },
+    });
+  });
+
+  it("continues closing remaining sessions when one fails and reports partial or all-failed summary", async () => {
+    const first = availableMember({ id: "m1", name: "甲" });
+    const second = availableMember({ id: "m2", name: "乙" });
+    vi.mocked(closeRoomMemberSession)
+      .mockRejectedValueOnce(new ApiClientError("busy", "http_error", { status: 409 }))
+      .mockResolvedValueOnce(closedReceipt(second));
+
+    const state = harness();
+    await state.closeMemberSessions([first, second]);
+
+    expect(closeRoomMemberSession).toHaveBeenCalledTimes(2);
+    expect(state.toasts.items).toHaveLength(1);
+    expect(state.toasts.items[0]).toMatchObject({
+      tone: "error",
+      message: { key: "notice.memberSessionsClosePartial", params: { succeeded: 1, failed: 1 } },
+    });
+
+    vi.mocked(closeRoomMemberSession)
+      .mockRejectedValueOnce(new ApiClientError("busy", "http_error", { status: 409 }))
+      .mockRejectedValueOnce(new ApiClientError("busy", "http_error", { status: 409 }));
+    await state.closeMemberSessions([first, second]);
+
+    expect(state.toasts.items[1]).toMatchObject({
+      tone: "error",
+      message: { key: "notice.memberSessionsCloseFailed", params: { failed: 2 } },
+    });
+  });
+
+  it("stops sequential batch close when switching channels mid-run", async () => {
+    const first = availableMember({ id: "m1", name: "甲" });
+    const second = availableMember({ id: "m2", name: "乙" });
+    let resolveFirst!: (result: ChangedMember) => void;
+    vi.mocked(closeRoomMemberSession).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveFirst = resolve;
+      }),
+    );
+
+    const state = harness();
+    const run = state.closeMemberSessions([first, second]);
+    state.channel.value = "other-channel";
+    expect(state.batchClosingSessions.value).toBe(false);
+
+    resolveFirst(closedReceipt(first));
+    await run;
+
+    expect(closeRoomMemberSession).toHaveBeenCalledTimes(1);
+    expect(state.toasts.items).toEqual([]);
+  });
 });

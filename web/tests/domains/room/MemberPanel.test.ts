@@ -15,6 +15,7 @@ type CapturedTreeItem = {
 type CapturedMenuItem = {
   menuLabel?: string;
   label: string;
+  disabled: boolean;
   onSelect?: () => void;
 };
 
@@ -51,15 +52,16 @@ vi.mock("reka-ui", async (importOriginal) => {
     return h("div", slots.default?.());
   };
 
-  const DropdownMenuItem = (_props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
+  const DropdownMenuItem = (props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
     const rendered = slots.default?.() ?? [];
     const label = rendered
       .map((vnode) => (typeof vnode.children === "string" ? vnode.children : ""))
       .join("")
       .trim();
+    const disabled = Boolean(props.disabled ?? attrs.disabled);
     const onSelect = attrs.onSelect as (() => void) | undefined;
-    capturedMenuItems.push({ menuLabel: currentMenuLabel, label, onSelect });
-    return h("button", { type: "button" }, rendered);
+    capturedMenuItems.push({ menuLabel: currentMenuLabel, label, disabled, onSelect });
+    return h("button", { type: "button", disabled }, rendered);
   };
 
   return {
@@ -79,7 +81,10 @@ async function renderMemberPanel(
   options: {
     readonly?: boolean;
     tapOpensMenu?: boolean;
+    batchClosingSessions?: boolean;
+    allOffline?: boolean;
     onViewMemberDetails?: ReturnType<typeof vi.fn>;
+    onCloseMemberSessions?: ReturnType<typeof vi.fn>;
   } = {},
 ): Promise<string> {
   capturedTreeItems.length = 0;
@@ -88,6 +93,13 @@ async function renderMemberPanel(
   currentMenuLabel = undefined;
   const snapshot = roomFixture();
   snapshot.members[1]!.presence = "offline";
+  if (options.allOffline) {
+    for (const member of snapshot.members) {
+      if (member.kind === "agent") {
+        member.presence = "offline";
+      }
+    }
+  }
   const app = createSSRApp({
     render: () =>
       h(MemberPanel, {
@@ -98,7 +110,9 @@ async function renderMemberPanel(
         busy: false,
         interruptingMemberIds: [],
         resumingMemberIds: [],
+        batchClosingSessions: options.batchClosingSessions ?? false,
         onViewMemberDetails: options.onViewMemberDetails,
+        onCloseMemberSessions: options.onCloseMemberSessions,
       }),
   });
   app.use(createPinia());
@@ -197,5 +211,48 @@ describe("MemberPanel member node click behavior", () => {
 
     expect(onViewMemberDetails).toHaveBeenCalledOnce();
     expect(onViewMemberDetails.mock.calls[0]?.[0]).toMatchObject({ id: "frontend-worker" });
+  });
+});
+
+describe("MemberPanel folder batch session close menu", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("renders Close all sessions directly above Resume offline members and emits closable members", async () => {
+    const onCloseMemberSessions = vi.fn();
+    await renderMemberPanel({ onCloseMemberSessions });
+
+    const rootMenuItems = capturedMenuItems.filter((item) => item.menuLabel?.includes("全部"));
+    expect(rootMenuItems.map((item) => item.label)).toEqual([
+      "添加成员",
+      "关闭所有会话",
+      "批量恢复成员",
+    ]);
+    const closeAllItem = rootMenuItems[1]!;
+    expect(closeAllItem.disabled).toBe(false);
+
+    closeAllItem.onSelect?.();
+
+    expect(onCloseMemberSessions).toHaveBeenCalledOnce();
+    expect(onCloseMemberSessions.mock.calls[0]?.[0].map((m: { id: string }) => m.id)).toEqual([
+      "test-worker",
+    ]);
+  });
+
+  it("disables Close all sessions when batchClosingSessions is active or no closable members exist", async () => {
+    await renderMemberPanel({ batchClosingSessions: true });
+    let rootMenuItems = capturedMenuItems.filter((item) => item.menuLabel?.includes("全部"));
+    expect(rootMenuItems[1]!.label).toBe("正在关闭会话…");
+    expect(rootMenuItems[1]!.disabled).toBe(true);
+
+    await renderMemberPanel({ allOffline: true });
+    rootMenuItems = capturedMenuItems.filter((item) => item.menuLabel?.includes("全部"));
+    expect(rootMenuItems[1]!.label).toBe("关闭所有会话");
+    expect(rootMenuItems[1]!.disabled).toBe(true);
   });
 });

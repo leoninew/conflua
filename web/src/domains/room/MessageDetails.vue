@@ -444,6 +444,17 @@
                   </DropdownMenuItem>
                   <DropdownMenuItem
                     class="room-menu-action"
+                    :disabled="
+                      busy || batchClosingSessions || folderClosableSessionMembers.length === 0
+                    "
+                    @select="handleCloseFolderSessions"
+                  >
+                    <AppSpinner v-if="batchClosingSessions" />
+                    <AppIcon v-else name="power" />
+                    <span>{{ folderCloseSessionsLabel }}</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    class="room-menu-action"
                     :disabled="busy || batchResuming || folderResumableMembers.length === 0"
                     @select="handleResumeFolderMembers"
                   >
@@ -614,6 +625,7 @@
   } from "@/domains/room/memberTree";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import { isResumableMember } from "@/domains/room/useMemberResume";
+  import { isClosableSessionMember } from "@/domains/room/useMemberSessionClose";
   import {
     describeMemberModel,
     isModelEligibleMember,
@@ -652,6 +664,7 @@
       resumingMemberIds?: string[];
       closingSessionMemberIds?: string[];
       batchResuming?: boolean;
+      batchClosingSessions?: boolean;
       busy?: boolean;
     }>(),
     {
@@ -667,6 +680,7 @@
       resumingMemberIds: () => [],
       closingSessionMemberIds: () => [],
       batchResuming: false,
+      batchClosingSessions: false,
       busy: false,
     },
   );
@@ -730,6 +744,7 @@
     closeMemberSession: [member: Member];
     messageGroup: [group: MemberGroup];
     addMemberToGroup: [group: MemberGroup | null];
+    closeMemberSessions: [members: Member[]];
     resumeMembers: [members: Member[]];
     editGroup: [group: MemberGroup];
     deleteGroup: [group: MemberGroup];
@@ -771,7 +786,7 @@
   const activeAgents = computed(() =>
     props.members.filter((item) => item.kind === "agent" && !item.deletedAt),
   );
-  const folderResumableMembers = computed(() => {
+  const folderMembers = computed(() => {
     if (!props.group && !props.rootGroup) {
       return [];
     }
@@ -781,8 +796,23 @@
     if (!node || node.kind === "member") {
       return [];
     }
-    return collectFolderMembers(node).filter(isResumableMember);
+    return collectFolderMembers(node);
   });
+  const folderClosableSessionMembers = computed(() =>
+    folderMembers.value.filter(isClosableSessionMember),
+  );
+  const folderCloseSessionsLabel = computed(() =>
+    props.batchClosingSessions ? t("sidebar.closingSessions") : t("sidebar.closeAllSessions"),
+  );
+
+  function handleCloseFolderSessions(): void {
+    if (!folderClosableSessionMembers.value.length) {
+      return;
+    }
+    emit("closeMemberSessions", folderClosableSessionMembers.value);
+  }
+
+  const folderResumableMembers = computed(() => folderMembers.value.filter(isResumableMember));
   const folderResumeLabel = computed(() =>
     props.batchResuming ? t("sidebar.resumingMembers") : t("sidebar.resumeOfflineMembers"),
   );

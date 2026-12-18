@@ -14,6 +14,7 @@ function createBindingsHarness() {
   const messageMember = vi.fn(async () => {});
   const messageGroup = vi.fn(async () => {});
   const closeMemberSession = vi.fn(async () => {});
+  const closeMemberSessions = vi.fn(async () => {});
   const resumeMembers = vi.fn(async () => {});
   const mutations = {
     saving: ref(false),
@@ -59,6 +60,7 @@ function createBindingsHarness() {
     resumingMemberIds: computed(() => []),
     closingSessionMemberIds: computed(() => []),
     batchResuming: computed(() => false),
+    batchClosingSessions: computed(() => false),
     sessionNameMaxLength: ref(24),
     mutations,
     moveChannel: vi.fn(),
@@ -67,6 +69,7 @@ function createBindingsHarness() {
     interruptMember: vi.fn(),
     resumeMember: vi.fn(),
     closeMemberSession,
+    closeMemberSessions,
     resumeMembers,
     openMemberTerminal: vi.fn(),
     viewMemberDetails: vi.fn(),
@@ -83,12 +86,13 @@ function createBindingsHarness() {
     messageMember,
     messageGroup,
     closeMemberSession,
+    closeMemberSessions,
     resumeMembers,
   };
 }
 
 describe("useRoomSidebarBindings", () => {
-  it("binds messageMember, messageGroup, closeSession and resumeMembers for both desktop and mobile member panels", () => {
+  it("binds messageMember, messageGroup, closeSession, closeMemberSessions and resumeMembers for both desktop and mobile member panels", () => {
     const {
       bindings,
       member,
@@ -96,19 +100,24 @@ describe("useRoomSidebarBindings", () => {
       messageMember,
       messageGroup,
       closeMemberSession,
+      closeMemberSessions,
       resumeMembers,
     } = createBindingsHarness();
     const closeNavigation = vi.fn();
+
+    expect(bindings.memberPanelProps.value.batchClosingSessions).toBe(false);
 
     const desktopEvents = bindings.bindMemberPanelEvents(closeNavigation);
     desktopEvents.messageMember(member);
     desktopEvents.messageGroup(group);
     desktopEvents.closeSession(member);
+    desktopEvents.closeMemberSessions([member]);
     desktopEvents.resumeMembers([member]);
 
     expect(messageMember).toHaveBeenCalledWith(member);
     expect(messageGroup).toHaveBeenCalledWith(group);
     expect(closeMemberSession).toHaveBeenCalledWith(member);
+    expect(closeMemberSessions).toHaveBeenCalledWith([member]);
     expect(resumeMembers).toHaveBeenCalledWith([member]);
     expect(closeNavigation).toHaveBeenCalledTimes(2);
 
@@ -116,11 +125,13 @@ describe("useRoomSidebarBindings", () => {
     mobileEvents.messageMember(member);
     mobileEvents.messageGroup(group);
     mobileEvents.closeSession(member);
+    mobileEvents.closeMemberSessions([member]);
     mobileEvents.resumeMembers([member]);
 
     expect(messageMember).toHaveBeenCalledTimes(2);
     expect(messageGroup).toHaveBeenCalledTimes(2);
     expect(closeMemberSession).toHaveBeenCalledTimes(2);
+    expect(closeMemberSessions).toHaveBeenCalledTimes(2);
     expect(resumeMembers).toHaveBeenCalledTimes(2);
   });
 });

@@ -339,6 +339,7 @@
         :resuming-member-ids="resumingMemberIds"
         :closing-session-member-ids="closingSessionMemberIds"
         :batch-resuming="batchResuming"
+        :batch-closing-sessions="batchClosingSessions"
         :busy="
           sending ||
           mutations.saving.value ||
@@ -361,6 +362,7 @@
         @close-member-session="closeMemberSession"
         @message-group="messageGroup"
         @add-member-to-group="mutations.openMemberSetup($event?.id)"
+        @close-member-sessions="closeMemberSessions"
         @resume-members="resumeMembers"
         @edit-group="mutations.openMemberGroup($event)"
         @delete-group="mutations.openDelete({ kind: 'group', node: $event })"
@@ -844,18 +846,19 @@
       roomsStore.syncMetadata(metadata, channelId);
     },
   );
-  const { closingSessionMemberIds, closeMemberSession } = useMemberSessionClose(
-    () => (active.value ? currentRoomId.value : undefined),
-    () => currentChannelId.value,
-    async (roomId, channelId, closed) => {
-      if (closed) {
-        dataSync.applyResourceChange(closed.metadata, channelId);
-        return;
-      }
-      const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, true);
-      roomsStore.syncMetadata(metadata, channelId);
-    },
-  );
+  const { closingSessionMemberIds, batchClosingSessions, closeMemberSession, closeMemberSessions } =
+    useMemberSessionClose(
+      () => (active.value ? currentRoomId.value : undefined),
+      () => currentChannelId.value,
+      async (roomId, channelId, closed) => {
+        if (closed) {
+          dataSync.applyResourceChange(closed.metadata, channelId);
+          return;
+        }
+        const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, true);
+        roomsStore.syncMetadata(metadata, channelId);
+      },
+    );
 
   const interactions = useRoomInteractions({
     routeChannelId: () => props.channelId,
@@ -934,6 +937,7 @@
       resumingMemberIds,
       closingSessionMemberIds,
       batchResuming,
+      batchClosingSessions,
       sessionNameMaxLength,
       mutations,
       moveChannel,
@@ -942,6 +946,7 @@
       interruptMember,
       resumeMember,
       closeMemberSession,
+      closeMemberSessions,
       resumeMembers,
       openMemberTerminal,
       viewMemberDetails,
