@@ -38,6 +38,7 @@ class RequestTransactionMiddleware:
             in {
                 "/api/preferences",
                 "/api/preferences/codex-proxy/apply",
+                "/api/ui-order",
                 "/api/app",
                 "/api/filesystem/directories",
             }

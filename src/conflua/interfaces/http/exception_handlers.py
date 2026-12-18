@@ -42,6 +42,7 @@ from conflua.application.errors.members import (
     SessionUnavailableError,
 )
 from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
+from conflua.application.errors.ui_order import UiOrderReadError, UiOrderWriteError
 from conflua.domain.rooms.errors import (
     RoomConflictError,
     RoomInputError,
@@ -90,6 +91,8 @@ def _unavailable_reason(exc: BaseException) -> str:
 def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(PreferenceReadError)(preferences_exception_handler)
     app.exception_handler(PreferenceWriteError)(preferences_exception_handler)
+    app.exception_handler(UiOrderReadError)(ui_order_exception_handler)
+    app.exception_handler(UiOrderWriteError)(ui_order_exception_handler)
     app.exception_handler(SessionCreationUnknownError)(session_creation_unknown_handler)
     app.exception_handler(MemberAdditionFailedError)(member_addition_failed_handler)
     app.exception_handler(MemberRemovalPartialError)(member_removal_partial_handler)
@@ -144,6 +147,17 @@ async def preferences_exception_handler(
     response = error_json_response(request, 503, code=code)
     get_logger(request).error(
         "Preferences operation failed request_id=%s", response.headers["X-Request-Id"], exc_info=exc
+    )
+    return response
+
+
+async def ui_order_exception_handler(
+    request: Request, exc: UiOrderReadError | UiOrderWriteError
+) -> JSONResponse:
+    code = "ui_order_read_failed" if isinstance(exc, UiOrderReadError) else "ui_order_save_failed"
+    response = error_json_response(request, 503, code=code)
+    get_logger(request).error(
+        "UI order operation failed request_id=%s", response.headers["X-Request-Id"], exc_info=exc
     )
     return response
 

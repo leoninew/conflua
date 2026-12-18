@@ -22,6 +22,7 @@ from conflua.interfaces.http.rooms.routes import router as room_router
 from conflua.interfaces.http.sessions.routes import router as session_router
 from conflua.interfaces.http.tasks.routes import router as task_router
 from conflua.interfaces.http.terminal.routes import router as terminal_router
+from conflua.interfaces.http.ui_order.routes import router as ui_order_router
 
 
 async def reject_nul_in_connection_parameters(connection: HTTPConnection) -> None:
@@ -42,6 +43,7 @@ api_router = APIRouter(prefix="/api", dependencies=[Depends(reject_nul_in_connec
 api_router.include_router(app_info_router)
 api_router.include_router(diagnostics_router)
 api_router.include_router(preferences_router)
+api_router.include_router(ui_order_router)
 api_router.include_router(agent_setup_router)
 api_router.include_router(room_router)
 api_router.include_router(channel_router)

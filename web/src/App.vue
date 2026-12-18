@@ -244,6 +244,7 @@
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useRoomsStore } from "@/stores/rooms";
+  import { useUiOrderStore } from "@/stores/uiOrder";
 
   const { t } = useI18n();
   const currentRoute = useRoute();
@@ -255,6 +256,7 @@
   const preferences = usePreferencesStore();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
+  const uiOrder = useUiOrderStore();
   const activity = useNavigationActivity();
   const network = useNetworkStatus();
   const remote = useRemoteContext();
@@ -727,6 +729,7 @@
       }
       if (allowed) {
         void preferences.load();
+        void uiOrder.load();
       }
     },
     { immediate: true },

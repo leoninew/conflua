@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClientError } from "@/services/api";
 import { clearRoom, deleteRoom, fetchRooms, updateRoom } from "@/services/roomApi";
+import { fetchUiOrder, updateUiOrder } from "@/services/uiOrderApi";
 import { appCacheKey, channelCacheKey, roomCacheKey } from "@/services/cacheKeys";
 import {
   enableRemoteMode,
@@ -11,6 +12,7 @@ import {
 } from "@/services/remoteContext";
 import { useChannelsStore } from "@/stores/channels";
 import { useRoomsStore } from "@/stores/rooms";
+import { useUiOrderStore } from "@/stores/uiOrder";
 
 import { roomFixture } from "../fixtures/room";
 
@@ -20,6 +22,10 @@ vi.mock("@/services/roomApi", () => ({
   deleteRoom: vi.fn(),
   fetchRooms: vi.fn(),
   updateRoom: vi.fn(),
+}));
+vi.mock("@/services/uiOrderApi", () => ({
+  fetchUiOrder: vi.fn(),
+  updateUiOrder: vi.fn(),
 }));
 
 function storageFixture(): Storage {
@@ -42,6 +48,18 @@ describe("room state", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(fetchUiOrder).mockResolvedValue({
+      version: 1,
+      rooms: [],
+      channels: {},
+      memberTrees: {},
+    });
+    vi.mocked(updateUiOrder).mockResolvedValue({
+      version: 1,
+      rooms: [],
+      channels: {},
+      memberTrees: {},
+    });
     resetRemoteContextForTest();
     local = storageFixture();
     session = storageFixture();
@@ -467,14 +485,19 @@ describe("room state", () => {
     // Switch to another device and reset memory state
     selectInstance("pc-work-02");
     store.reset();
+    const uiOrder = useUiOrderStore();
+    uiOrder.reset();
     store.rooms = [first, second, third];
-    local.setItem(appCacheKey("rooms-order"), JSON.stringify(["room-3", "room-1"]));
+    // Stale localStorage rooms-order must not override server ui-order
+    local.setItem(appCacheKey("rooms-order"), JSON.stringify(["room-2", "room-1"]));
+    uiOrder.rooms = ["room-3", "room-1"];
     expect(store.entryRoomId()).toBe("room-3");
     store.rememberRoom("room-3");
 
     // Switch back to first device and reset -> restores room-2 from device cache
     selectInstance("pc-home-01");
     store.reset();
+    uiOrder.reset();
     store.rooms = [first, second, third];
     expect(store.entryRoomId()).toBe("room-2");
 
@@ -537,5 +560,31 @@ describe("room state", () => {
     store.removeMessages(initial.room.id, ["non-existent"], "channel-default");
     store.removeMessages(initial.room.id, ["msg-0002"], "missing-channel");
     expect(updated.messages.map((message) => message.id)).toEqual(["msg-0002"]);
+  });
+
+  it("loads server ui-order alongside rooms and still succeeds when ui-order fetch fails", async () => {
+    const first = { ...roomFixture().room, id: "room-1" };
+    const second = { ...first, id: "room-2" };
+    vi.mocked(fetchRooms).mockResolvedValue([first, second]);
+    vi.mocked(fetchUiOrder).mockResolvedValueOnce({
+      version: 1,
+      rooms: ["room-2", "room-1"],
+      channels: {},
+      memberTrees: {},
+    });
+
+    const store = useRoomsStore();
+    await store.load();
+    await useUiOrderStore().ensureLoaded();
+    expect(store.entryRoomId()).toBe("room-2");
+
+    // Reset and simulate /api/ui-order failing -> rooms still load normally
+    store.reset();
+    useUiOrderStore().reset();
+    vi.mocked(fetchUiOrder).mockRejectedValueOnce(new Error("ui-order unavailable"));
+    await store.load();
+    await useUiOrderStore().ensureLoaded();
+    expect(store.rooms.map((room) => room.id)).toEqual(["room-1", "room-2"]);
+    expect(store.entryRoomId()).toBe("room-1");
   });
 });

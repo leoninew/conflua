@@ -1,15 +1,15 @@
 import { computed, nextTick, ref, watch, type ComputedRef } from "vue";
 import { useRouter } from "vue-router";
 
-import { useStoredOrder } from "@/composables/useStoredOrder";
+import { useOrderedItems } from "@/composables/useStoredOrder";
 import { useRoomDeletion } from "@/domains/room/roomDeleteDialog";
 import type { MessageDescriptor } from "@/i18n";
 import { describeApiError } from "@/services/api";
-import { appCacheKey } from "@/services/cacheKeys";
 import type { CreateRoom, Room, UpdateRoom } from "@/services/roomApi";
 import { useChannelsStore } from "@/stores/channels";
 import { useRoomsStore } from "@/stores/rooms";
 import { useToastsStore } from "@/stores/toasts";
+import { useUiOrderStore } from "@/stores/uiOrder";
 
 export type UseRoomCrudOptions = {
   activeRoomId: ComputedRef<string | undefined>;
@@ -20,10 +20,12 @@ export function useRoomCrud(options: UseRoomCrudOptions) {
   const router = useRouter();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
+  const uiOrderStore = useUiOrderStore();
   const toasts = useToastsStore();
 
-  const { orderedItems: rooms, moveItem: moveRoom } = useStoredOrder(
-    () => appCacheKey("rooms-order"),
+  const { orderedItems: rooms, moveItem: moveRoom } = useOrderedItems(
+    () => uiOrderStore.rooms,
+    (ids) => uiOrderStore.setRoomOrder(ids),
     () => roomsStore.rooms,
   );
 

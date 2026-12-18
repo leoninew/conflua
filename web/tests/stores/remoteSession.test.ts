@@ -18,6 +18,7 @@ import { bindRemoteStoreLifecycle } from "@/stores/remoteSession";
 import { useRoomsStore } from "@/stores/rooms";
 import { useRuntimeModelsStore } from "@/stores/runtimeModels";
 import { useSessionModelsStore } from "@/stores/sessionModels";
+import { useUiOrderStore } from "@/stores/uiOrder";
 
 import { roomFixture } from "../fixtures/room";
 import { desktopPeer } from "../fixtures/desktopPeer";
@@ -95,10 +96,15 @@ describe("remote instance store isolation & reset", () => {
       const prefs = usePreferencesStore();
       const runtimeModels = useRuntimeModelsStore();
       const models = useSessionModelsStore();
+      const uiOrder = useUiOrderStore();
 
       const snapshot = roomFixture();
       rooms.rooms = [snapshot.room];
       rooms.sync(snapshot, "channel-default");
+      uiOrder.rooms = [snapshot.room.id];
+      uiOrder.channels = { [snapshot.room.id]: ["ch-2", "ch-1"] };
+      uiOrder.memberTrees = { [`${snapshot.room.id}:ch-1`]: ["member:m1"] };
+      uiOrder.loaded = true;
       channels.loadedRooms[channelCacheKey(snapshot.room.id, "channel-default")] = true;
       activity.apply([{ roomId: snapshot.room.id, channelId: "channel-default", latestSeq: 5 }]);
       activity.apply([{ roomId: snapshot.room.id, channelId: "channel-default", latestSeq: 8 }]);
@@ -151,6 +157,10 @@ describe("remote instance store isolation & reset", () => {
       expect(prefs.resolvedLanguage).toBe(mode === "peer" ? "zh-CN" : "en");
       expect(runtimeModels.entries).toEqual({});
       expect(models.entries).toEqual({});
+      expect(uiOrder.rooms).toEqual([]);
+      expect(uiOrder.channels).toEqual({});
+      expect(uiOrder.memberTrees).toEqual({});
+      expect(uiOrder.loaded).toBe(false);
     },
   );
 

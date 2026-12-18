@@ -20,6 +20,7 @@ from conflua.application.members.sessions import SessionDriver
 from conflua.application.preferences.service import PreferencesService
 from conflua.application.runtimes.ports import TerminalEventSupport
 from conflua.application.terminal.service import SessionTerminalService
+from conflua.application.ui_order.service import UiOrderService
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.dependencies import (
     create_agent_setup_service,
@@ -35,6 +36,7 @@ from conflua.bootstrap.remote_access import (
 )
 from conflua.bootstrap.settings import Settings
 from conflua.bootstrap.storage import open_database
+from conflua.bootstrap.ui_order import create_ui_order_service
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.antigravity.dependencies import create_antigravity_adapter
 from conflua.infrastructure.claude.dependencies import create_claude_adapter
@@ -85,6 +87,7 @@ def create_app(
     queue_driver: DeliveryDriver | None = None,
     capability_driver: CapabilityDriver | None = None,
     preferences_service: PreferencesService | None = None,
+    ui_order_service: UiOrderService | None = None,
     agent_setup_service: AgentSetupService | None = None,
     on_agent_install_succeeded: Callable[[AgentRuntime], bool] | None = None,
     terminal_service: SessionTerminalService | None = None,
@@ -105,6 +108,7 @@ def create_app(
             queue_driver=queue_driver,
             capability_driver=capability_driver,
             preferences_service=preferences_service,
+            ui_order_service=ui_order_service,
             agent_setup_service=agent_setup_service,
             on_agent_install_succeeded=on_agent_install_succeeded,
             terminal_service=terminal_service,
@@ -288,6 +292,7 @@ def _configure_app(
     queue_driver: DeliveryDriver | None,
     capability_driver: CapabilityDriver | None,
     preferences_service: PreferencesService | None,
+    ui_order_service: UiOrderService | None,
     agent_setup_service: AgentSetupService | None,
     on_agent_install_succeeded: Callable[[AgentRuntime], bool] | None,
     terminal_service: SessionTerminalService | None,
@@ -299,6 +304,20 @@ def _configure_app(
         preferences_service
         if preferences_service is not None
         else create_preferences_service(configured)
+    )
+    ui_order_root = (
+        remote_user_root.resolve()
+        if remote_user_root is not None
+        else (
+            preferences.store.path.parent
+            if isinstance(preferences.store, FilePreferencesStore)
+            else None
+        )
+    )
+    ui_order = (
+        ui_order_service
+        if ui_order_service is not None
+        else create_ui_order_service(configured, user_root=ui_order_root)
     )
     agent_setup = (
         agent_setup_service
@@ -366,6 +385,7 @@ def _configure_app(
     app.state.config = app_config
     app.state.database = database
     app.state.preferences = preferences
+    app.state.ui_order = ui_order
     app.state.agent_setup = agent_setup
     app.state.runtime_router = runtime_router
     app.state.http_dependencies = create_http_dependencies(
@@ -378,6 +398,7 @@ def _configure_app(
         guard=guard,
         allowed_models_provider=preferences.allowed_models,
         preferences=preferences,
+        ui_order=ui_order,
         agent_setup=agent_setup,
         terminal_service=terminal_service,
         session_name_max_length=configured.session.name_max_length,
@@ -406,6 +427,7 @@ def build_app(
     queue_driver: DeliveryDriver | None = None,
     capability_driver: CapabilityDriver | None = None,
     preferences_service: PreferencesService | None = None,
+    ui_order_service: UiOrderService | None = None,
     agent_setup_service: AgentSetupService | None = None,
     on_agent_install_succeeded: Callable[[AgentRuntime], bool] | None = None,
     terminal_service: SessionTerminalService | None = None,
@@ -421,6 +443,7 @@ def build_app(
         queue_driver=queue_driver,
         capability_driver=capability_driver,
         preferences_service=preferences_service,
+        ui_order_service=ui_order_service,
         agent_setup_service=agent_setup_service,
         on_agent_install_succeeded=on_agent_install_succeeded,
         terminal_service=terminal_service,

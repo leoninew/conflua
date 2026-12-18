@@ -3,12 +3,9 @@ import { ref } from "vue";
 
 import { ApiClientError } from "@/services/api";
 import { useChannelsStore } from "@/stores/channels";
+import { useUiOrderStore } from "@/stores/uiOrder";
 import { snapshotScope } from "@/domains/channel/channelRoutes";
-import {
-  createRoomSelectionStorage,
-  readStoredRoomOrder,
-  resolveEntryRoomId,
-} from "@/domains/room/roomSelection";
+import { createRoomSelectionStorage, resolveEntryRoomId } from "@/domains/room/roomSelection";
 import { roomCacheKey } from "@/services/cacheKeys";
 import { removeRoomCacheStorage } from "@/services/cacheStorage";
 
@@ -47,6 +44,8 @@ export const useRoomsStore = defineStore("rooms", () => {
 
   async function load(): Promise<void> {
     const version = loadGeneration;
+    const uiOrder = useUiOrderStore();
+    void uiOrder.ensureLoaded();
     pending ??= fetchRooms();
     try {
       const loaded = await pending;
@@ -137,7 +136,7 @@ export const useRoomsStore = defineStore("rooms", () => {
     }
     return resolveEntryRoomId(rooms.value, {
       preferredRoomId: recentRoomId.value ?? storedId,
-      orderedRoomIds: readStoredRoomOrder(),
+      orderedRoomIds: useUiOrderStore().rooms,
     });
   }
 

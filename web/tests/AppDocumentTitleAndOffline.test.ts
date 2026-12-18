@@ -66,6 +66,20 @@ vi.mock("@/services/preferencesApi", async (importOriginal) => {
     fetchPreferences: vi.fn().mockResolvedValue({}),
   };
 });
+vi.mock("@/services/uiOrderApi", () => ({
+  fetchUiOrder: vi.fn().mockResolvedValue({
+    version: 1,
+    rooms: [],
+    channels: {},
+    memberTrees: {},
+  }),
+  updateUiOrder: vi.fn().mockResolvedValue({
+    version: 1,
+    rooms: [],
+    channels: {},
+    memberTrees: {},
+  }),
+}));
 vi.mock("@/services/remoteAccessBridge", () => ({
   initRemoteAccessBridge: vi.fn(),
   useRemoteAccessBridge: () => ({

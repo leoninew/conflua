@@ -1,13 +1,15 @@
 import { computed } from "vue";
 
-import { useStoredOrder } from "@/composables/useStoredOrder";
+import { useOrderedItems } from "@/composables/useStoredOrder";
 import type { Channel } from "@/services/channelApi";
-import { roomCacheKey } from "@/services/cacheKeys";
+import { useUiOrderStore } from "@/stores/uiOrder";
 
 export function useChannelOrder(roomId: () => string | undefined, channels: () => Channel[]) {
+  const uiOrderStore = useUiOrderStore();
   const defaultChannel = computed(() => channels().find((channel) => channel.isDefault));
-  const { orderedItems: sortableChannels, moveItem: moveChannel } = useStoredOrder(
-    () => roomCacheKey(roomId() ?? "", "channels-order"),
+  const { orderedItems: sortableChannels, moveItem: moveChannel } = useOrderedItems(
+    () => uiOrderStore.getChannelOrder(roomId()),
+    (ids) => uiOrderStore.setChannelOrder(roomId(), ids),
     () => channels().filter((channel) => !channel.isDefault),
   );
   const availableChannels = computed(() => [

@@ -22,6 +22,7 @@ from conflua.application.errors.members import (
     SessionUnavailableError,
 )
 from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
+from conflua.application.errors.ui_order import UiOrderReadError, UiOrderWriteError
 
 __all__ = [
     "ActivationRejectedError",
@@ -45,4 +46,6 @@ __all__ = [
     "SubmissionRejectedError",
     "SubmissionUnknownError",
     "TargetSessionUnavailableError",
+    "UiOrderReadError",
+    "UiOrderWriteError",
 ]

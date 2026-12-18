@@ -8,6 +8,7 @@ import { usePreferencesStore } from "@/stores/preferences";
 import { useRoomsStore } from "@/stores/rooms";
 import { useRuntimeModelsStore } from "@/stores/runtimeModels";
 import { useSessionModelsStore } from "@/stores/sessionModels";
+import { useUiOrderStore } from "@/stores/uiOrder";
 
 export function resetInstanceStores(pinia?: Pinia): void {
   useNavigationActivity(pinia).reset();
@@ -17,6 +18,7 @@ export function resetInstanceStores(pinia?: Pinia): void {
   useRuntimeModelsStore(pinia).reset();
   useSessionModelsStore(pinia).reset();
   usePreferencesStore(pinia).reset();
+  useUiOrderStore(pinia).reset();
 }
 
 export function bindRemoteStoreLifecycle(pinia?: Pinia): () => void {

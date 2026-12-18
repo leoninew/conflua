@@ -1,22 +1,19 @@
+import { createPinia, setActivePinia } from "pinia";
 import { effectScope, ref } from "vue";
 import type { EffectScope } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useChannelOrder } from "@/domains/channel/useChannelOrder";
 import type { Channel } from "@/services/channelApi";
-import type * as storage from "@/services/storage";
-import { roomCacheKey } from "@/services/cacheKeys";
+import { fetchUiOrder, updateUiOrder } from "@/services/uiOrderApi";
+import { useUiOrderStore } from "@/stores/uiOrder";
+
+vi.mock("@/services/uiOrderApi", () => ({
+  fetchUiOrder: vi.fn(),
+  updateUiOrder: vi.fn(),
+}));
 
 const DEFAULT_CHANNEL_ID = "0000000000123";
-const saved = vi.hoisted(() => new Map<string, string>());
-vi.mock("@/services/storage", async (importOriginal) => ({
-  ...(await importOriginal<typeof storage>()),
-  browserStorage: () => ({
-    getItem: (key: string) => saved.get(key) ?? null,
-    setItem: (key: string, value: string) => saved.set(key, value),
-    removeItem: (key: string) => saved.delete(key),
-  }),
-}));
 
 function channel(id: string): Channel {
   return {
@@ -36,33 +33,68 @@ describe("channel order", () => {
   let scope: EffectScope;
 
   beforeEach(() => {
-    saved.clear();
+    vi.resetAllMocks();
+    vi.mocked(fetchUiOrder).mockResolvedValue({
+      version: 1,
+      rooms: [],
+      channels: {},
+      memberTrees: {},
+    });
+    vi.mocked(updateUiOrder).mockImplementation(async (patch) => ({
+      version: 1,
+      rooms: patch.rooms ?? [],
+      channels: Object.fromEntries(
+        Object.entries(patch.channels ?? {}).filter(([, value]) => Array.isArray(value)),
+      ) as Record<string, string[]>,
+      memberTrees: {},
+    }));
+    setActivePinia(createPinia());
     scope = effectScope();
   });
+
   afterEach(() => scope.stop());
 
-  it("pins the default channel even when the previously saved order moved it", () => {
-    saved.set(roomCacheKey("room", "channels-order"), '["second","channel-default","first"]');
-    const channels = [channel("first"), channel(DEFAULT_CHANNEL_ID), channel("second")];
+  it("pins the default channel, ignores stale IDs, appends new channels, and persists to server ui-order", async () => {
+    const uiOrder = useUiOrderStore();
+    uiOrder.channels = { room: ["second", "deleted-channel", DEFAULT_CHANNEL_ID, "first"] };
+    const channels = ref([
+      channel("first"),
+      channel(DEFAULT_CHANNEL_ID),
+      channel("second"),
+      channel("third-new"),
+    ]);
     const order = scope.run(() =>
       useChannelOrder(
         () => "room",
-        () => channels,
+        () => channels.value,
       ),
     )!;
 
     expect(order.defaultChannel.value?.id).toBe(DEFAULT_CHANNEL_ID);
-    expect(order.sortableChannels.value.map((item) => item.id)).toEqual(["second", "first"]);
+    expect(order.sortableChannels.value.map((item) => item.id)).toEqual([
+      "second",
+      "first",
+      "third-new",
+    ]);
     expect(order.availableChannels.value.map((item) => item.id)).toEqual([
       DEFAULT_CHANNEL_ID,
       "second",
       "first",
+      "third-new",
     ]);
 
     order.sortableChannels.value = order.sortableChannels.value.toReversed();
-    expect(saved.get(roomCacheKey("room", "channels-order"))).toBe('["first","second"]');
+    await uiOrder.flush();
+    expect(updateUiOrder).toHaveBeenCalledWith({
+      channels: { room: ["third-new", "first", "second"] },
+    });
     expect(order.availableChannels.value[0].id).toBe(DEFAULT_CHANNEL_ID);
-    expect(channels.map((item) => item.id)).toEqual(["first", DEFAULT_CHANNEL_ID, "second"]);
+    expect(channels.value.map((item) => item.id)).toEqual([
+      "first",
+      DEFAULT_CHANNEL_ID,
+      "second",
+      "third-new",
+    ]);
   });
 
   it("prevents keyboard moves from moving the default channel or crossing its position", () => {
@@ -86,7 +118,8 @@ describe("channel order", () => {
     ]);
   });
 
-  it("restores each room's order while keeping the default channel first", () => {
+  it("isolates each room's channel order in uiOrderStore", async () => {
+    const uiOrder = useUiOrderStore();
     const roomId = ref("room-a");
     const channels = [channel(DEFAULT_CHANNEL_ID), channel("first"), channel("second")];
     const order = scope.run(() =>
@@ -97,6 +130,11 @@ describe("channel order", () => {
     )!;
 
     order.moveChannel("second", -1);
+    await uiOrder.flush();
+    expect(updateUiOrder).toHaveBeenCalledWith({
+      channels: { "room-a": ["second", "first"] },
+    });
+
     roomId.value = "room-b";
     expect(order.availableChannels.value).toEqual(channels);
     roomId.value = "room-a";
