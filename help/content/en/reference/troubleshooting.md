@@ -37,7 +37,7 @@ When something goes wrong, check your local log first at `~/.conflua/logs/conflu
 ## 4. Multi-PC, Mobile & Pairing
 
 ### LAN or Authorization Cards Don’t Show Up in Settings → Connection
-- Desktop shows them automatically. In headless server mode (`conflua serve`), add `CONFLUA_REMOTE_ACCESS__VISIBLE=true` to `~/.conflua/.env` and restart.
+- Desktop shows them automatically. In headless server mode (`make webapi` or `python -m conflua.server`), add `CONFLUA_REMOTE_ACCESS__VISIBLE=true` to `~/.conflua/.env` and restart.
 
 ### Adding a Device Says Offline / Unreachable / Denied
 - Conflua checks reachability before saving and never stores unreachable targets. Make sure Conflua is running on the target PC and its LAN listener (firewall allowing the port) or GATE connection is active, then retry.

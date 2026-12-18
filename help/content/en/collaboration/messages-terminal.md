@@ -9,7 +9,7 @@ Everything you need to assign work, track deliveries, inspect live terminals, an
 - **Quote reply**: Click **Quote Reply** on any message to reference it, or press `Esc` in the composer to cancel the active quote (dismissing any open `@`/`/` autocomplete popup first). **Quoting does not inherit the original recipients**—always confirm who should receive your reply.
 - **Draft indicators & retry on failure**: Unsent text or quotes show a subtle pencil marker on inactive channel and project items; if publishing fails due to a network error, your draft stays intact with an inline **Retry** banner (idempotent resend with no duplicate messages). On supported Android devices, the composer also offers a microphone button for system voice-to-text insertion at the cursor (automatically hidden when unsupported), and mobile Chat, Channels, and Tasks views support **pull-to-refresh** at the top.
 - **Code blocks, long messages, jump-to-latest & deep links**: Fenced code blocks display language labels, light/dark syntax highlighting, and a one-click **Copy** button; very long messages or logs stay expanded by default and can be collapsed individually with **Show less** / **Show more**; scrolling up reveals a **Jump to latest** pill with unread count; hover any message to copy a `/channel/:channelId?seq=N` deep link that scrolls straight to and highlights that message.
-- **Search history & Markdown export**: Click the search icon in the chat header to filter by keyword (clear the box to return to the live feed); open any channel’s `...` menu (including default and archived channels) and choose **Export Markdown** to download the full transcript.
+- **Search history, delete single message & Markdown export**: Click the search icon in the chat header to filter by keyword with highlighted previews and jump straight into surrounding context (clear the box to return to the live feed); in active channels, open a message’s right-hand **Details** `...` menu to **Delete** a single message after confirmation (soft-deletes the Conflua record and pending deliveries without retracting context already inside an agent session; disabled in archived read-only channels, and also available via `conflua message delete`); open any channel’s `...` menu (including default and archived channels) and choose **Export Markdown** to download the full transcript.
 
 ## Sending & Viewing Images
 
@@ -62,22 +62,19 @@ stateDiagram-v2
 
 Clearing a pending item in **Queue** only clears Conflua’s tracking and does not retract input already delivered to an agent.
 
-## Live Terminal & Interrupting Turns
+## Live Activity Stream (Terminal) & Interrupting Turns
 
 To see what commands an agent is running, debug a stall, or check if it replied only in its terminal:
 
-1. Click **Terminal** from the member list or message details to open the live read-only terminal drawer (supports Clear, Fullscreen, Reconnect, and quick Send Message).
+1. Click **Terminal** from the member list or message details to open the read-only live activity drawer. Output from Codex, Antigravity, Grok Build, and Claude Code is structured into turns, thinking blocks, steps, file diffs, plans, localized Conflua MCP tool summaries, and replies—with **Compact / All** filtering, raw-log toggle, Clear, Fullscreen, Reconnect, and quick Send Message.
 2. Click **Interrupt** to stop the current turn immediately. Files already written and messages already published remain intact.
 
 ![Read-only live terminal drawer showing real command output and MCP message publication](../../illustrations/desktop-messages-terminal-en.png)
 
-## Client-Local Auto Read Aloud
+## Message Read Aloud & Client-Local Auto Read Aloud
 
-Desktop, mobile Web, and Android each have an independent **Auto Read Aloud** toggle stored locally on that device:
-
-- **Automatic playback**: Reads new agent replies in the visible channel sentence by sentence after stripping Markdown and code syntax.
-- **Instant stop**: Stops speaking immediately when a human message arrives, when you send a message, or when you switch channels, projects, or devices.
-- **Single-message replay**: When enabled, message bubbles show a speaker icon to replay or stop any individual message.
+- **On-demand single-message playback**: Whenever your environment supports speech synthesis (browser Web Speech or Android native TTS), every message bubble shows a speaker icon regardless of whether **Auto Read Aloud** is turned on. Click to read aloud, click again to interrupt/stop, or click another message to switch immediately.
+- **Auto Read Aloud toggle (per device)**: Desktop, mobile Web, and Android each store their own **Auto Read Aloud** toggle locally. When enabled, new agent replies in the visible channel are read sentence by sentence with Markdown and code syntax stripped, and playback **stops immediately** when a human message arrives, when you send a message, or when you switch channels, projects, or devices.
 
 ## Connection Recovery, Unread Title & Message Alerts
 

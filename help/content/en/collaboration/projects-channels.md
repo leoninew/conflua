@@ -17,14 +17,15 @@ Every Project comes with a non-archivable default channel. Click **Add Channel**
 
 - **Standard Channel**: Shares the Project’s folder while keeping members, messages, and tasks separate—great for planning, reviews, or sub-topics.
 - **Git Worktree Channel** {#git-worktree-isolation}: Check **Create Git worktree** when you want parallel code edits to stay physically isolated.
-  - The Project folder must be a Git repository root; the new worktree starts from current `HEAD` (without uncommitted edits).
+  - The Project folder must be a Git repository root; by default it starts from the main repository’s current branch (`HEAD`, without uncommitted edits), and you can pick or enter any valid local/remote **Base Branch** or ref (unknown refs fail explicitly rather than falling back to `HEAD`).
   - Optionally give it a short name (or leave blank to auto-generate). Conflua creates a sibling folder `<repo>-<slug>` next to the main repo on branch `conflua/<slug>`.
-  - Worktree channels show a branch icon in the sidebar (hover to view the full path). When binding an existing session here, make sure its folder matches the worktree path.
+  - Worktree channels show a branch icon in the sidebar (hover for full path), and the right-hand Channel Details panel displays both **Branch** and **Base branch**. When binding an existing session here, make sure its folder matches the worktree path.
+  - **Safe cleanup on delete**: Deleting a worktree channel runs a read-only preflight check first and leaves **Remove Git worktree directory** unchecked by default. Dirty worktrees (uncommitted or untracked edits) are always blocked from removal; when removing a clean directory, active sessions are closed first, merged or commit-free channel branches default to safe deletion, and unmerged branches are preserved unless you explicitly confirm force-deletion.
 
 To pre-create a matching worktree offline before adding a channel:
 
 ```bash
-conflua worktree create <slug> --repo . --branch conflua/<slug>
+conflua worktree create <slug> --repo . --branch conflua/<slug> --base-branch <ref>
 ```
 
 If creation status shows unconfirmed, click **Check Creation Result** instead of retrying blindly.

@@ -23,16 +23,18 @@ conflua
 │  ├─ list          List projects
 │  ├─ create        Add a project
 │  ├─ update        Update project name or working directory
-│  └─ delete        Delete a project
+│  ├─ delete        Delete a project (--close-session by default; pass --no-close-session to keep sessions)
+│  └─ worktree-context  Inspect the project's main Git repo status and available base branches
 │
 ├─ channel
-│  ├─ list          List channels (--status active|archived|all, offset pagination)
-│  ├─ create        Add a channel (--worktree / --worktree-name)
+│  ├─ list          List channels (--status active|archived|all, --keyword, offset pagination)
+│  ├─ create        Add a channel (--worktree / --worktree-name / --base-branch)
 │  ├─ get           Get a channel
+│  ├─ worktree-preview  Preflight check before removing a worktree directory or branch
 │  ├─ update        Update channel name and description
-│  ├─ archive       Archive a non-default channel
+│  ├─ archive       Archive a non-default channel (--close-session by default; --no-close-session keeps sessions)
 │  ├─ unarchive     Restore an archived channel (optional --name)
-│  ├─ delete        Delete a channel
+│  ├─ delete        Delete a non-default channel (--close-session/--no-close-session, --remove-worktree, --delete-branch, --force-delete-branch)
 │  ├─ snapshot      Read channel snapshot and message page
 │  ├─ metadata      Read channel metadata and counts
 │  ├─ activity      Read channel activity summary and cursor
@@ -41,7 +43,7 @@ conflua
 │  └─ skills        List available skills for the channel (--runtime)
 │
 ├─ worktree                     # Offline sibling Git worktree helper (no server required)
-│  └─ create        Create sibling <repo>-<name> worktree (--repo / --branch)
+│  └─ create        Create sibling <repo>-<name> worktree (--repo / --branch / --base-branch)
 │
 ├─ member
 │  ├─ list          List channel members
@@ -58,6 +60,7 @@ conflua
 │  ├─ delete        Delete a member without closing its session
 │  ├─ interrupt     Interrupt the member's active turn
 │  ├─ resume        Resume a member's bound offline session
+│  ├─ close-session Close an idle member's running session while keeping the member and binding
 │  ├─ model         Inspect available models, current model, and reasoning effort
 │  ├─ model-update  Change model / --reasoning-effort for future turns
 │  ├─ mcp           List MCP servers available to a member's session
@@ -96,7 +99,8 @@ conflua
 │  ├─ get           Fetch a single message (MESSAGE_ID or --message-seq)
 │  ├─ updates       Batch fetch message updates by ID
 │  ├─ publish       Publish to explicit members/groups with optional --skill/--mcp-server
-│  └─ publication   Look up a message by publication ID
+│  ├─ publication   Look up a message by publication ID
+│  └─ delete        Soft-delete one message (MESSAGE_ID or --message-seq; removes Conflua record and pending deliveries only)
 │
 ├─ task
 │  ├─ list          List channel tasks (filter by status, assignee, parent)
@@ -119,6 +123,7 @@ conflua
 │  ├─ upload        Upload a local image
 │  └─ read          Get image read URL
 │
+├─ migrate          Run database schema migrations offline (no server required)
 └─ mcp              Start the stdio MCP server connected to the same Conflua HTTP API
 ```
 
@@ -145,15 +150,21 @@ conflua task update --channel-id "$CHANNEL" --task-seq 1 --status in_progress
 
 Updates only modify provided fields; clear individual fields with `--clear-parent`, `--clear-assignee`, `--clear-description`, `--clear-note`, `--clear-source-message-seq`, or `--clear-dependencies`. Repeating `--depends-on <TASK_ID>` replaces the entire prerequisite list.
 
-### Archived Channels & Offline Worktrees
+### Archived Channels, Worktree Base Branches & Offline Helpers
 
 ```bash
+conflua room worktree-context "$ROOM_ID"
+conflua channel create "$ROOM_ID" --name 'AI MCP' --worktree --worktree-name ai-mcp --base-branch develop
+conflua channel worktree-preview "$CHANNEL_ID"
+conflua channel delete "$CHANNEL_ID" --remove-worktree --delete-branch
 conflua channel list "$ROOM_ID" --status archived
 conflua channel unarchive "$CHANNEL_ID" --name 'Renamed Channel'
-conflua worktree create ai-mcp --repo . --branch conflua/ai-mcp
+conflua message delete --channel-id "$CHANNEL" --message-seq 12
+conflua worktree create ai-mcp --repo . --branch conflua/ai-mcp --base-branch develop
+conflua migrate
 ```
 
-`channel list` returns paginated response bodies with offset pagination (no `X-Conflua-Total-Count` header). `worktree create` works offline and creates `<repo>-<name>` next to the main repository.
+`channel list` returns paginated response bodies with offset pagination (no `X-Conflua-Total-Count` header). Before passing `--remove-worktree` to `channel delete`, run `channel worktree-preview` to inspect dirty-state and merge checks (dirty worktrees are always blocked, and unmerged branches require explicit `--force-delete-branch`). Both `worktree create` and `migrate` run offline without a running Conflua server.
 
 ## Global Options
 

@@ -15,12 +15,13 @@ Click **Add Member**, give it a name (`1–80` characters, no spaces), and pick 
 
 When **exactly one** bound Agent member is selected above the composer, a combined **Model + Reasoning Effort** picker appears below the composer. Changes apply starting from the **next turn** without interrupting an active turn.
 
-## Resuming Offline Members {#resuming-offline-members}
+## Resuming Offline Members & Closing Idle Sessions {#resuming-offline-members}
 
-When a member shows **Offline** or **Unknown**, click **Resume** next to it to reconnect its original session:
+When a member shows **Offline** or **Unknown**, click **Resume** next to it to reconnect its original session (the `...` menu on **All Members** and any group also supports batch-resuming offline members):
 
 - Archived Codex sessions attempt to unarchive first before resuming.
 - If a Codex session was never persisted before a restart, status tooltips explain why—just add a new session or bind another available one.
+- **Close an idle session without removing the member**: To free an idle agent process while keeping the member and its session binding, choose **Close session** from the member’s `...` menu or right-hand details panel (CLI: `conflua member close-session <MEMBER_ID> --channel-id <CH>`, MCP: `member_close_session`). All active channels bound to that session sync to offline and can be resumed anytime; busy members must be interrupted first.
 
 ## Moving a Member Between Same-Directory Channels
 

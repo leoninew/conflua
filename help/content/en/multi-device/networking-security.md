@@ -9,12 +9,21 @@ Every computer running Conflua keeps its own code, chat history, and agents loca
 | **LAN** | `http://<local-IP>:9082` | Fastest direct access on trusted office/home Wi-Fi | Plain HTTP—use only on trusted private networks (Android blocks public plain HTTP automatically) |
 | **GATE** | `https://<gate-domain>/?device=<id>` (default `https://conflua.preflite.cn`) | Commuting, travel, or mobile data | Host PC connects outbound—no router port forwarding needed; Gate only relays traffic and never stores code, chats, or private keys |
 
+### Per-Adapter LAN Listening & Isolation
+
+- **Per-adapter toggle**: Under **Settings → Connection → LAN**, the desktop app lists currently available LAN adapters (physical adapters are shown first by default, while disabled virtual adapters can be expanded on demand). Enabled adapters share a single listening port (default `9082`) and can be enabled or disabled individually.
+- **Per-adapter network isolation**: The backend binds and listens **only** on explicitly enabled adapter IPs, leaving disabled adapters closed instead of exposing every interface via `0.0.0.0`. Multiple adapters can be enabled at the same time (such as Wi-Fi plus Ethernet or a virtual mesh adapter); disabling all adapters stops LAN listening completely.
+- **Persistence & DHCP refresh**: Enabled states persist by adapter name. If DHCP changes an adapter’s IP address, click **Refresh adapters** to automatically re-bind and listen on the new IP.
+
 ## 6-Digit Pairing & Seamless Switching
 
 ![Adding Devices, Pairing & Seamless Switching](../../illustrations/conflua-pairing-flow-en.png)
 
-1. **Request pairing**: Paste the host PC’s LAN or GATE address on another PC, Android app, or mobile browser—or in Android **Connections / Add Device**, tap **Scan QR** (requests camera permission on demand, with manual entry fallback if denied or unavailable) to scan the LAN / GATE QR code shown in the host PC’s **Local connection addresses** dialog. Once confirmed online, click **Request Pairing** to show a 6-digit code.
-   - **QR code security boundary**: QR codes are generated offline on the host PC and **encode only the standard connection URL** (LAN or GATE)—they **never** carry long-lived credentials, private keys, or auto-approval tokens. Android validates scanned payloads with the same URL security policy as manual entry, and first-time devices still require manual approval on the host PC.
+1. **Request pairing**: Paste the host PC’s LAN or GATE address on another PC, Android app, or mobile browser—or in Android **Connections / Add Device**, tap **Scan QR** (requests camera permission on demand, with manual entry fallback if denied or unavailable) to scan a hover-revealed QR code on the desktop app:
+   - **Connection addresses dialog**: Click the link icon beside the local PC in the bottom-left device menu to open the flat **Connection addresses** list. Each enabled LAN address and the GATE address include a hover QR code icon (popping up a fixed-size QR code) and a one-click copy button on the right.
+   - **Settings → Connection**: Hover over the QR code icon (or click the one-click copy button) on the right of any actively listening adapter row in **LAN** or the active gateway row in **GATE**. To copy another saved remote PC’s address, open its `...` menu in **Connections** and choose **Copy address**.
+   - Once confirmed online, click **Request Pairing** to show a 6-digit code.
+   - **QR code security boundary**: QR codes are generated offline locally and **contain only the standard LAN or GATE connection URL**—they **never** carry long-lived credentials, private keys, or auto-approval tokens. Android validates scanned payloads with the same URL security policy as manual entry, and first-time connections still require confirming the 6-digit code on the host PC.
 2. **Approve on the host PC**:
    - A banner appears at the top of the host PC (closing the banner only hides it locally and does not cancel the request).
    - Open **Settings → Connection → Authorization** on the host PC, check the **6-digit code**, **method (`LAN` / `GATE`)**, and **device name**, then click **Approve**.

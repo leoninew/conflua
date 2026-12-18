@@ -9,10 +9,11 @@ Where settings take effect, how in-app updates work, and where Conflua stores yo
 - **Desktop Settings**: Whether you are working locally or controlling a remote PC, **Settings** always configures the **PC in front of you**—never the remote PC, and without disconnecting your remote session.
 - **Mobile Settings**: Tapping the gear icon only edits **phone-local preferences** (theme, language, voice read-aloud, message alerts, Android’s **Keep connection in background** toggle, default pairing label, and updates) and never affects any host PC.
 
-Desktop Settings has three sections:
-1. **General**: Theme (including desktop UI zoom), language, Auto Read Aloud, Message Alerts, Desktop shell close behavior, your display name in channels, PC **Keyboard Shortcuts**, and **About & Updates**.
-2. **Connection**: LAN adapter & port (clear adapter to stop LAN listening), GATE relays, connected remote PCs, and **Authorization**.
-3. **Agents**: Executable path, permission policy, allowed model list, and proxy for Codex, Antigravity, Grok Build, and Claude Code.
+Desktop Settings is organized into four sidebar sections (mobile viewports hide **Keyboard Shortcuts**):
+1. **General**: Theme (including desktop UI zoom), language, Auto Read Aloud, Message Alerts, your display name in channels, Desktop shell close behavior, and **About & Updates**.
+2. **Keyboard Shortcuts** (PC only, placed above **Connection**): Customize, disable, or reset desktop and PC browser shortcuts.
+3. **Connection**: Per-adapter LAN listening (lists available adapters with physical adapters first and disabled virtual adapters expandable on demand; shares one listening port defaulting to `9082` with individual toggles; binds only explicitly enabled adapter IPs for network isolation rather than exposing `0.0.0.0`, supports multiple adapters simultaneously, and stops LAN listening when all are disabled; persists by adapter name, re-binds via **Refresh adapters** after DHCP IP changes, and provides a hover QR code icon plus one-click copy button on each listening adapter row), GATE relays (hover QR code icon and one-click copy button on the active gateway row), Connections (flat list of remote PC connections with **Copy address**, rename, refresh, and remove in the `...` menu), and **Authorization**.
+4. **Agents**: CLI install detection and one-click install, executable path, permission policy, allowed model list, and proxy for Codex, Antigravity, Grok Build, and Claude Code.
 
 ![Desktop Settings sidebar sections alongside About and Update available notice](../../illustrations/desktop-settings-general-en.png)
 
@@ -34,7 +35,7 @@ Desktop and PC browsers include default shortcuts for frequent navigation and wo
 | Open / leave Settings | `Ctrl + ,` | `⌘ + ,` | Toggles between the workspace and Settings |
 | Keyboard shortcuts help | `Ctrl + /` | `⌘ + /` | Opens the live reference dialog (also available in the top-right menu) |
 
-- **Customize or disable**: Open **Settings → General → Keyboard Shortcuts** (or Client Settings in a remote PC browser) to record a new combo (with inline conflict replacement), press `Backspace / Delete` or click **Disable** to unset a binding, reset a single item, or restore all defaults.
+- **Customize or disable**: Open **Settings → Keyboard Shortcuts** (or Client Settings in a remote PC browser) to record a new combo (with inline conflict replacement), press `Backspace / Delete` or click **Disable** to unset a binding, reset a single item, or restore all defaults.
 - **Storage scope**: Custom shortcut bindings are stored locally on the current PC client and never overwrite remote hosts.
 
 ## Message Alerts (Client-Local Preferences)
@@ -50,7 +51,7 @@ Configure incoming reply alerts under **Settings → General → Alerts** (or Cl
 
 - **UI Zoom (85%–130%)**: Adjust scale in **Settings → General → Theme** or press `Ctrl/Cmd + +`, `-`, or `0` to zoom in, zoom out, or reset to `100%` (saved locally on the desktop client).
 - **Window Geometry & Single Instance**: Desktop automatically remembers window size, position, and maximized state (and safely recenters onto the primary display if an external monitor was unplugged). Launching a second desktop instance brings the existing window to the front.
-- **System Tray & Close Behavior**: Keep Conflua in the system tray with an unread dot indicator and tray menu (**Open Conflua** / **Quit Conflua**). Under **Settings → General → Desktop shell**, choose what clicking the close button does: **Ask every time** (default), **Minimize to tray**, or **Exit application**.
+- **System Tray & Close Behavior**: Keep Conflua in the system tray with an unread dot indicator and tray menu (**Open Conflua** / **Quit Conflua**). Configure what clicking the close button does under **Settings → General → Desktop shell**: **Ask every time** (default), **Minimize to tray**, or **Exit application**. When set to **Ask every time**, closing opens the exit confirmation dialog (with an optional close-sessions checkbox if active managed sessions exist, following the saved shell setting without extra minimize/remember toggles).
 
 ## In-App Updates
 

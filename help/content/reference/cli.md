@@ -23,16 +23,18 @@ conflua
 │  ├─ list          列出项目
 │  ├─ create        添加项目
 │  ├─ update        修改项目名称或工作目录
-│  └─ delete        删除项目
+│  ├─ delete        删除项目（默认 --close-session 关闭未绑定的孤儿会话，可加 --no-close-session 保留）
+│  └─ worktree-context  查询项目主目录的 Git 仓库状态与可用基准分支
 │
 ├─ channel
-│  ├─ list          列出频道（支持 --status active|archived|all 与分页参数）
-│  ├─ create        添加频道（支持 --worktree / --worktree-name）
+│  ├─ list          列出频道（支持 --status active|archived|all、--keyword 与分页参数）
+│  ├─ create        添加频道（支持 --worktree / --worktree-name / --base-branch）
 │  ├─ get           读取单个频道
+│  ├─ worktree-preview  预检 Worktree 频道目录与分支的安全清理状态
 │  ├─ update        修改频道名称与描述
-│  ├─ archive       归档非默认频道
+│  ├─ archive       归档非默认频道（默认 --close-session，可加 --no-close-session 保留会话）
 │  ├─ unarchive     恢复已归档频道（可选 --name 避免重名）
-│  ├─ delete        删除频道
+│  ├─ delete        删除非默认频道（支持 --close-session/--no-close-session、--remove-worktree、--delete-branch、--force-delete-branch）
 │  ├─ snapshot      读取频道资源快照与消息页
 │  ├─ metadata      读取频道资源与统计
 │  ├─ activity      读取频道活动摘要与事件游标
@@ -41,7 +43,7 @@ conflua
 │  └─ skills        查询频道可用 Skill 目录（支持 --runtime）
 │
 ├─ worktree                     # 离线按同级目录规范建 Git worktree（不连服务）
-│  └─ create        在主仓库同级目录创建 <repo>-<name>（可选 --repo / --branch）
+│  └─ create        在主仓库同级目录创建 <repo>-<name>（可选 --repo / --branch / --base-branch）
 │
 ├─ member
 │  ├─ list          列出当前频道成员
@@ -58,6 +60,7 @@ conflua
 │  ├─ delete        删除成员（不关闭会话）
 │  ├─ interrupt     打断成员当前运行轮次
 │  ├─ resume        恢复成员已绑定的离线会话
+│  ├─ close-session 关闭空闲成员的运行会话，保留成员与绑定关系（后续可恢复）
 │  ├─ model         读取成员模型目录、当前模型与推理强度
 │  ├─ model-update  修改成员后续轮次使用的模型及 --reasoning-effort
 │  ├─ mcp           查询成员会话可用的 MCP 服务目录
@@ -96,7 +99,8 @@ conflua
 │  ├─ get           查询单条消息（支持 MESSAGE_ID 或 --message-seq）
 │  ├─ updates       按 ID 批量获取消息更新
 │  ├─ publish       发布消息，显式指定成员/分组及可选 --skill/--mcp-server
-│  └─ publication   按发布编号找回消息
+│  ├─ publication   按发布编号找回消息
+│  └─ delete        删除单条消息（支持 MESSAGE_ID 或 --message-seq，仅移除 Conflua 记录与未完成投递）
 │
 ├─ task
 │  ├─ list          查询当前频道任务（支持按状态、负责人、父任务筛选）
@@ -119,6 +123,7 @@ conflua
 │  ├─ upload        上传本地图片
 │  └─ read          获取图片读取 URL
 │
+├─ migrate          执行数据库 schema 迁移（离线，不连接 Conflua 服务）
 └─ mcp              启动 stdio MCP 服务，连接同一 Conflua HTTP 服务
 ```
 
@@ -145,15 +150,21 @@ conflua task update --channel-id "$CHANNEL" --task-seq 1 --status in_progress
 
 更新只改动传入字段；用 `--clear-parent`、`--clear-assignee`、`--clear-description`、`--clear-note`、`--clear-source-message-seq`、`--clear-dependencies` 清空对应项。重复传 `--depends-on <TASK_ID>` 会替换整份前置依赖列表。
 
-### 归档频道与离线 Worktree
+### 归档频道、Worktree 基准分支与离线工具
 
 ```bash
+conflua room worktree-context "$ROOM_ID"
+conflua channel create "$ROOM_ID" --name 'AI MCP' --worktree --worktree-name ai-mcp --base-branch develop
+conflua channel worktree-preview "$CHANNEL_ID"
+conflua channel delete "$CHANNEL_ID" --remove-worktree --delete-branch
 conflua channel list "$ROOM_ID" --status archived
 conflua channel unarchive "$CHANNEL_ID" --name '新频道名'
-conflua worktree create ai-mcp --repo . --branch conflua/ai-mcp
+conflua message delete --channel-id "$CHANNEL" --message-seq 12
+conflua worktree create ai-mcp --repo . --branch conflua/ai-mcp --base-branch develop
+conflua migrate
 ```
 
-`channel list` 采用分页响应体与偏移量分页（不再使用 `X-Conflua-Total-Count` 响应头）。`worktree create` 不依赖运行中的服务，按 `<repo>-<name>` 在主仓库同级目录创建。
+`channel list` 采用分页响应体与偏移量分页（不再使用 `X-Conflua-Total-Count` 响应头）。删除 Worktree 频道并清理目录前请先运行 `channel worktree-preview` 检查脏状态与合并状态（脏工作区会被拒绝，未合并分支仅在显式传 `--force-delete-branch` 时强制删除）。`worktree create` 与 `migrate` 不依赖运行中的服务。
 
 ## 全局参数
 

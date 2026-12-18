@@ -37,7 +37,7 @@
 ## 4. 多台电脑连接、手机端与配对
 
 ### 「设置 → 连接」里看不到「局域网」或「授权管理」
-- 桌面端默认就显示；只有用无界面服务模式（`conflua serve`）启动时默认隐藏，需要在 `~/.conflua/.env` 加上 `CONFLUA_REMOTE_ACCESS__VISIBLE=true` 并重启。
+- 桌面端默认就显示；只有用无界面服务模式（`make webapi` 或 `python -m conflua.server`）启动时默认隐藏，需要在 `~/.conflua/.env` 加上 `CONFLUA_REMOTE_ACCESS__VISIBLE=true` 并重启。
 
 ### 添加设备时提示离线、连不上或被拒绝
 - Conflua 添加前会先测连通，连不上就会留在弹窗报错，不会存进列表。确认目标电脑开着 Conflua，且局域网监听没被防火墙拦住（或网关显示已连接）再重试。

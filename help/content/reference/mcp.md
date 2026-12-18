@@ -4,14 +4,14 @@
 
 ## MCP 工具总览 {#mcp-tools}
 
-Conflua MCP 当前提供以下 7 类工具（共 52 个工具）：
+Conflua MCP 当前提供以下 7 类工具（共 55 个工具）：
 
 | 分类 | 工具列表 | 主要职责与边界 |
 | --- | --- | --- |
-| **项目与频道** | `room_list` / `room_create` / `room_update` / `room_delete`<br>`channel_list` / `channel_get` / `channel_create` / `channel_update` / `channel_archive` / `channel_unarchive` / `channel_delete` / `channel_clear` / `channel_skills` | 管理项目与频道生命周期、创建 Worktree 频道、分页查询/恢复已归档频道、查询频道 Skill 目录 |
-| **成员与分组** | `member_add` / `member_bind` / `member_unbind` / `member_update` / `member_remove`<br>`member_interrupt` / `member_resume` / `member_model` / `member_model_update` / `member_mcp`<br>`member_catalog` / `member_context` / `member_sessions` / `member_tree`<br>`member_group_create` / `member_group_update` / `member_group_delete` | 一步添加成员、跨频道管理成员、同目录原子迁移（`member_update(..., target_channel_id=...)`）、嵌套分组管理、打断/恢复/切模型、查同伴与上下文 |
+| **项目与频道** | `room_list` / `room_create` / `room_update` / `room_delete` / `room_worktree_context`<br>`channel_list` / `channel_get` / `channel_create` / `channel_update` / `channel_archive` / `channel_unarchive` / `channel_delete` / `channel_clear` / `channel_skills` / `channel_worktree_removal_preview` | 管理项目与频道生命周期、查询主仓基准分支、创建 Worktree 频道（支持 `base_branch`）、删除前安全预检与受控清理目录/分支、分页查询/恢复已归档频道、查询频道 Skill 目录 |
+| **成员与分组** | `member_add` / `member_bind` / `member_unbind` / `member_update` / `member_remove`<br>`member_interrupt` / `member_resume` / `member_close_session` / `member_model` / `member_model_update` / `member_mcp`<br>`member_catalog` / `member_context` / `member_sessions` / `member_tree`<br>`member_group_create` / `member_group_update` / `member_group_delete` | 一步添加成员、跨频道管理成员、同目录原子迁移（`member_update(..., target_channel_id=...)`）、嵌套分组管理、打断/恢复/关闭空闲运行会话/切模型、查同伴与上下文 |
 | **会话管理** | `session_create` / `session_get` / `session_bindings` / `session_models` / `session_close` | 查运行时模型与推理强度、创建/查看/关闭无活动绑定的会话 |
-| **消息与图片** | `message_list` / `message_get` / `message_publish` / `message_publication_get`<br>`image_upload` | 查阅历史消息、带唯一 `publication_id` 与显式接收人发布消息、按发布号找回、上传图片 |
+| **消息与图片** | `message_list` / `message_get` / `message_publish` / `message_publication_get`<br>`image_upload` | 查阅历史消息、带唯一 `publication_id` 与显式接收人发布消息、按发布号找回、上传图片（单条消息删除仅限 UI 与 CLI，不向 Agent MCP 暴露） |
 | **频道任务** | `task_list` / `task_get` / `task_create` / `task_update` / `task_delete` | 管理频道内任务树与前置依赖（`task_id` 或 `task_seq` 定位，`T1` 对应 `task_seq=1`） |
 | **投递队列** | `queue_list` / `queue_clear` / `queue_delete` / `codex_queue_list` | 查看或清理待投递记录（`clear_codex=true` 须经用户明确授权） |
 | **全局偏好** | `preferences_get` / `preferences_update` / `preferences_apply_codex_proxy` | 读写显示名称、语言、主题与各运行时配置；经用户确认后重启共享 Codex daemon 应用代理 |
@@ -21,7 +21,8 @@ Conflua MCP 当前提供以下 7 类工具（共 52 个工具）：
 - **跨频道管理 vs 协作边界**：管理与只读查询类工具（`member_add`、`member_tree`、`member_sessions`、成员/分组增改删、`channel_skills`、`member_mcp`、`message_list`、`message_get`）支持跨频道调用，无需先加入目标频道；写操作及依赖调用者成员身份的协作工具（`message_publish`、`member_context`、`member_catalog`、`task_*`）要求调用者已加入目标频道。
 - **发布消息必传接收人**：`message_publish` 必须显式传入 `mentioned_member_ids` 和/或 `mentioned_group_ids`（展开去重排除自己后至少 1 位）；引用消息不自动继承接收人。回复人类成员时需显式提及「用户」。
 - **任务更新语义**：`task_update` 仅修改传入字段；传 `depends_on_task_ids` 替换整份依赖列表，传 `[]` 清空；修改任务状态不会自动发消息通知负责人。
-- **成员迁移边界**：`member_update(..., target_channel_id=CH2)` 仅限同项目、同 `workingPath` 的活跃非归档频道，不关闭原会话，迁出后自动移出原分组，且不能与非空 `group_id` 同传。
+- **成员迁移与会话关闭边界**：`member_update(..., target_channel_id=CH2)` 仅限同项目、同 `workingPath` 的活跃非归档频道，不关闭原会话，迁出后自动移出原分组，且不能与非空 `group_id` 同传。`member_close_session` 仅关闭空闲成员的运行会话并同步所有关联频道为离线，保留成员与绑定（后续可 `member_resume`）；`session_close` 仅关闭没有任何活动绑定的孤儿会话。
+- **Worktree 基准分支与删除清理**：创建 Worktree 频道前可用 `room_worktree_context` 查看主仓当前分支与可选引用，传 `base_branch` 时不存在的引用会直接报错而非回退 `HEAD`；删除并清理目录（`remove_worktree=true`）前须先调 `channel_worktree_removal_preview` 核对脏状态与合并状态——脏工作区一律拦截，未合并分支仅在用户明确二次确认后传 `force_delete_branch=true`。
 
 ## 智能体无关的插件布局（`agent.json`）
 

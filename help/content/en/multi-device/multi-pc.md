@@ -4,24 +4,24 @@ If you work across an office workstation, a home desktop, a MacBook, or a remote
 
 ## 1. Copy the Address on the Target PC
 
-On the computer you want to control remotely, open **Settings → Connection**:
+On the computer you want to control remotely, open **Settings → Connection** (or click the link icon beside the local PC in the bottom-left device menu to open the **Connection addresses** dialog):
 
-- **LAN**: Pick a network adapter and port (default `9082`), then click **Copy Address**. Clear the adapter whenever you want to stop LAN listening.
-- **GATE**: Desktop connects to the default public relay (`https://conflua.preflite.cn`) out of the box (or you can add a self-hosted Gate). Click **Copy Address** to copy the pairing link, or choose **Disable** in the menu to disconnect.
+- **LAN**: Toggle individual network adapters on (physical adapters appear first and disabled virtual adapters can be expanded on demand; all enabled adapters share one port defaulting to `9082`). Each actively listening row provides a hover QR code icon and a one-click copy button on the right. Turn all adapters off to stop LAN listening.
+- **GATE**: Desktop connects to the default public relay (`https://conflua.preflite.cn`) out of the box (or you can add a self-hosted Gate). Use the copy button or hover QR code icon on the active gateway row to share its pairing link, or choose **Disable** in the row’s `...` menu to disconnect.
 
-> Desktop apps display these cards by default. In headless server mode (`conflua serve`), set `CONFLUA_REMOTE_ACCESS__VISIBLE=true` in `.env` and restart.
+> Desktop apps display these cards by default. In headless server mode (`make webapi` or `python -m conflua.server`), set `CONFLUA_REMOTE_ACCESS__VISIBLE=true` in `.env` and restart.
 
 ## 2. Add & Switch from Your Controlling PC
 
 Desktop gives you two convenient entry points:
 
-- **Header Device Switcher**: Click **Add Device** and paste the address; once approved, Conflua **jumps straight** into that remote PC’s workspace.
-- **Settings → Connection → Connections**: Best when adding several machines in a row—after approval, you **stay on Settings** while the list refreshes.
+- **Bottom-Left Device Switcher**: Click **Add Device** and paste the address; once approved, Conflua **jumps straight** into that remote PC’s workspace.
+- **Settings → Connection → Connections**: Best when adding several machines in a row—after approval, you **stay on Settings** while the list refreshes. Each connection row’s `...` menu offers **Copy address**, refresh, rename, and remove.
 
 ### What to Expect When Adding
 
 - **Checked before saving**: If the target PC is offline, unreachable, or rejected, the dialog shows the error inline and **never** saves a broken entry. Cancelling pairing leaves you where you were without kicking you back to local.
-- **One card per PC**: Adding both LAN and GATE addresses for the same computer automatically groups them under one device card with live online status.
+- **Flat, low-noise connection list**: Each LAN or GATE connection appears as a flat item in **Connections** and the bottom-left device menu with a right-side channel badge (`LAN` / `GATE`). Status indicators appear only for checking, offline, unauthorized, or device-changed states rather than cluttering normal online rows.
 - **Pair once, switch freely**: Once two PCs have paired over either LAN or GATE, adding the other channel authenticates automatically using stored device credentials—no second 6-digit code needed ([LAN, GATE & Device Security](./networking-security.md)).
 
 ### Cross-Device Project Shuttle
@@ -29,9 +29,9 @@ Desktop gives you two convenient entry points:
 When multiple PCs have cloned the same Git repository (matched by normalized remote URL regardless of SSH vs. HTTPS):
 
 - Once Conflua detects the same repository on **2 or more devices**, a compact shuttle button appears next to the **top-right search button in the chat panel** (hidden for single-device projects).
-- Open it to view every device holding that project along with live status (multiple checkouts on the same PC show their trailing directory path). Picking a device switches straight to the **same project** on that PC and restores its last active channel—no need to switch devices first and hunt for the project again.
+- Open it to see a flat list of every device holding that project (multiple checkouts on the same PC display their trailing directory path, and only abnormal/offline states show status hints). Picking a device switches straight to the **same project** on that PC and restores its last active channel—no need to switch devices first and hunt for the project again.
 
-![Desktop bottom-left device switcher showing LAN and GATE channels grouped under one remote PC](../../illustrations/desktop-multipc-switcher-en.png)
+![Desktop bottom-left device switcher listing local and remote PC connections](../../illustrations/desktop-multipc-switcher-en.png)
 
 ![Controlling a remote PC workspace with the highlighted remote device pill and Back to local PC menu item](../../illustrations/desktop-multipc-remote-en.png)
 

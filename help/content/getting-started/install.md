@@ -45,4 +45,4 @@ make install   # 安装 CLI 并把插件同步到本机客户端
 make uninstall # 卸载 CLI、插件及本机市场注册
 ```
 
-无界面服务模式（`conflua serve` 或 `make webapi`）默认监听 `http://127.0.0.1:9081`。更多命令行说明见 [CLI 命令总览](../reference/cli.md#desktop-entry)。
+无界面服务模式（`make webapi` 或 `uv run --locked --no-sync python -m conflua.server`）默认监听 `http://127.0.0.1:9081`。更多命令行说明见 [CLI 命令总览](../reference/cli.md#desktop-entry)。
