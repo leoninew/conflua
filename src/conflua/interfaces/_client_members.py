@@ -374,6 +374,14 @@ class _MembersSessionsMixin:
             timeout_profile=HttpTimeoutProfile.RUNTIME,
         )
 
+    def member_close_session(self, member_id: str) -> ApiResult:
+        """Close an idle bound member's running session while keeping the member and binding."""
+        return self.request(
+            "POST",
+            f"{self._member_path(member_id)}/close-session",
+            timeout_profile=HttpTimeoutProfile.RUNTIME,
+        )
+
     def member_model(self, member_id: str) -> ApiResult:
         """Read the bound session's model catalog, current model and reasoning effort options."""
         return self.request(

@@ -44,6 +44,7 @@ const ACTION_ALIASES: Record<string, string> = {
   member_remove: "member_remove",
   member_interrupt: "member_interrupt",
   member_resume: "member_resume",
+  member_close_session: "member_close_session",
   member_bind: "member_bind",
   member_unbind: "member_unbind",
   channel_create: "channel_create",
@@ -363,6 +364,7 @@ export function formatConfluaMcpSummary(summary: ConfluaMcpSummary): FormattedCo
     case "member_remove":
     case "member_interrupt":
     case "member_resume":
+    case "member_close_session":
     case "member_bind":
     case "member_unbind": {
       const memberName = readStringField(fields, "memberName");
@@ -501,6 +503,7 @@ function memberActionKeyPrefix(
     | "member_remove"
     | "member_interrupt"
     | "member_resume"
+    | "member_close_session"
     | "member_bind"
     | "member_unbind",
 ): string {
@@ -515,6 +518,8 @@ function memberActionKeyPrefix(
       return "memberInterrupt";
     case "member_resume":
       return "memberResume";
+    case "member_close_session":
+      return "memberCloseSession";
     case "member_bind":
       return "memberBind";
     case "member_unbind":

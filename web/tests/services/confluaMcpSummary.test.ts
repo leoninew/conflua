@@ -90,6 +90,19 @@ describe("confluaMcpSummary", () => {
 
     expect(
       formatConfluaMcpSummary({
+        tool: "member_close_session",
+        category: "member",
+        actionKey: "member_close_session",
+        fields: { memberName: "前端开发", runtime: "codex" },
+      }),
+    ).toEqual({
+      summaryKey: "terminal.confluaMcp.memberCloseSessionWithName",
+      summaryParams: { memberName: "前端开发" },
+      badgeText: "codex",
+    });
+
+    expect(
+      formatConfluaMcpSummary({
         tool: "channel_archive",
         category: "channel",
         actionKey: "channel_archive",

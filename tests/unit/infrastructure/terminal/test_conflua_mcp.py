@@ -157,6 +157,34 @@ def test_acp_title_and_response_envelope_recognition() -> None:
     assert by_prefix.tool == "member_add"
     assert by_prefix.fields == {"memberName": "后端开发", "runtime": "antigravity"}
 
+    close_session = summarize_conflua_mcp(
+        None,
+        title="MCP Tool member_close_session",
+        output=json.dumps(
+            {
+                "requestId": "req_close",
+                "data": {"id": "m1", "name": "前端", "runtime": "codex"},
+            }
+        ),
+    )
+    assert close_session is not None
+    assert close_session.tool == "member_close_session"
+    assert close_session.category == "member"
+    assert close_session.action_key == "member_close_session"
+    assert close_session.fields == {"memberName": "前端", "runtime": "codex"}
+
+    worktree_ctx = summarize_conflua_mcp(None, title="MCP Tool room_worktree_context")
+    assert worktree_ctx is not None
+    assert worktree_ctx.tool == "room_worktree_context"
+    assert worktree_ctx.category == "room"
+
+    worktree_preview = summarize_conflua_mcp(
+        None, title="MCP Tool channel_worktree_removal_preview"
+    )
+    assert worktree_preview is not None
+    assert worktree_preview.tool == "channel_worktree_removal_preview"
+    assert worktree_preview.category == "channel"
+
     by_envelope = summarize_conflua_mcp(
         "queue_clear",
         output=json.dumps({"requestId": "req_q", "data": {"clearedCount": 4}}),

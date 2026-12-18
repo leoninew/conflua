@@ -183,6 +183,17 @@ def member_resume(client: ConfluaClient, member_id: str) -> ApiResult:
     return client.member_resume(member_id)
 
 
+@member_commands.command(
+    "close-session",
+    help="关闭空闲成员当前运行的会话，保留成员与绑定关系（后续可随时恢复）",
+)
+@click.argument("member_id")
+@channel_id_option
+@click.pass_obj
+def member_close_session(client: ConfluaClient, member_id: str) -> ApiResult:
+    return client.member_close_session(member_id)
+
+
 @member_commands.command("model", help="读取成员会话模型目录、当前模型与推理强度")
 @click.argument("member_id")
 @channel_id_option

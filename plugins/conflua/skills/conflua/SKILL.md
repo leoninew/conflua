@@ -58,12 +58,12 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 | 添加成员 / 独立建会话 | `member_add(channel_id=CH, name=..., session=..., group_id=...)` / `session_create(cwd=..., model=..., runtime=...)` | `session create` + `member create` + `member bind` |
 | 绑定 / 解绑 / 查绑定 | `member_bind` / `member_unbind` / `session_get` / `session_bindings` | `conflua member bind/unbind` / `conflua session get/bindings S` |
 | 改资料 / 分组 / 迁移频道 / 会话名 | `member_update(channel_id=CH, member_id=M, name=..., group_id=..., clear_group=..., target_channel_id=..., session_name=...)` | `conflua member update M --channel-id CH [--name ...] [--group-id ...\|--ungroup] [--target-channel-id CH2]` / `conflua session rename S --name NAME` |
-| 中断 / 恢复 / 换模型 | `member_interrupt` / `member_resume` / `member_model` / `member_model_update` | `conflua member interrupt/resume/model/model-update M --channel-id CH ...` |
+| 中断 / 恢复 / 关会话 / 换模型 | `member_interrupt` / `member_resume` / `member_close_session` / `member_model` / `member_model_update` | `conflua member interrupt/resume/close-session/model/model-update M --channel-id CH ...` |
 | 移除成员 / 关闭孤儿会话 | `member_remove(channel_id=CH, member_id=M, close_session=True\|False)` / `session_close(session_id)` | `conflua member delete M --channel-id CH` / `conflua session close S` |
 | 本机工具（不连服务） | `codex_queue_list(session_id)` | `conflua codex models/session/queue`、`conflua agy models/session`、`conflua worktree create <slug> [--repo PATH] [--base-branch REF]` |
 
 - 成员名去首尾空白后须为 1–80 字符且不含空白字符；改绑先 `member_unbind` 再 `member_bind`（新绑定失败不会恢复旧绑定）；仅 Codex 支持 `session_name` 改名，其余运行时只读。跨频道迁移传 `target_channel_id`（仅限同聊天室同 `workingPath` 活跃非归档频道，不关闭原会话，不能与非空 `group_id` 同传，迁出后自动移出原分组并在目标频道生成新 `memberId`；目标频道存在同名或同会话成员时拒绝）。
-- `member_resume` 恢复原绑定会话（对 `offline` 的托管会话有效，在线/忙碌时直接返回）；`member_interrupt` 仅中断当前轮次；`member_model_update` 仅影响后续轮次。
+- `member_resume` 恢复原绑定会话（对 `offline` 的托管会话有效，在线/忙碌时直接返回）；`member_close_session` 关闭空闲成员当前运行会话并同步所有关联频道为离线，保留成员与绑定关系（忙碌时拒绝，后续可随时 `member_resume`）；`member_interrupt` 仅中断当前轮次；`member_model_update` 仅影响后续轮次。
 - **部分失败与未知结果统一规则**：
   - `member_add_failed` 且 `outcome: partial`：会话已建、成员回滚，改用返回的 `sessionId` 走 `kind="existing"` 补绑，勿重复建会话。
   - `member_update_partial`：成员资料变更或跨频道迁移已保存（见 `error.details.member`），按 `error.details.sessionRenameError` 单独处理改名。
