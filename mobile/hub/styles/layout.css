@@ -227,7 +227,7 @@
   flex-direction: column;
   gap: 12px;
   min-height: 0;
-  padding-bottom: 12px;
+  padding-bottom: 24px;
 }
 
 .connections-footer {
@@ -259,4 +259,27 @@
   min-width: 0;
   min-height: 44px;
   font-size: 14px;
+}
+
+.hub-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(76px + env(safe-area-inset-bottom));
+  z-index: 40;
+  max-width: calc(100vw - 32px);
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: var(--shadow-md);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.hub-toast[data-tone="error"] {
+  border-color: var(--danger-border);
+  color: var(--danger);
 }

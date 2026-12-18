@@ -50,11 +50,33 @@ export function createGlobeIcon(): SVGSVGElement {
   ]);
 }
 
-export function createMonitorCloudIcon(): SVGSVGElement {
+export function createCopyIcon(): SVGSVGElement {
   return createSvg([
-    "M4 5h16v11H4z",
-    "M8 20h8",
-    "M12 16v4",
-    "M9.2 12.5h5.8a1.8 1.8 0 0 0 .2-3.6A2.6 2.6 0 0 0 10.1 8a2 2 0 0 0-.9 4.5z",
+    "M8 8m0 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2z",
+    "M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2",
+  ]);
+}
+
+export function createRefreshIcon(): SVGSVGElement {
+  return createSvg([
+    "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
+    "M3 3v5h5",
+    "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16",
+    "M16 16h5v5",
+  ]);
+}
+
+export function createEditIcon(): SVGSVGElement {
+  return createSvg([
+    "M12 20h9",
+    "M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z",
+  ]);
+}
+
+export function createTrashIcon(): SVGSVGElement {
+  return createSvg([
+    "M3 6h18",
+    "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6",
+    "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2",
   ]);
 }

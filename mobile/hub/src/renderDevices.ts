@@ -1,7 +1,15 @@
 import { connectEndpointAction, refreshEndpointAction } from "./actions.ts";
-import { createGlobeIcon, createLanIcon, createMonitorCloudIcon, createMoreIcon } from "./icons.ts";
+import {
+  createCopyIcon,
+  createEditIcon,
+  createGlobeIcon,
+  createLanIcon,
+  createMoreIcon,
+  createRefreshIcon,
+  createTrashIcon,
+} from "./icons.ts";
 import { openDeleteModal, openRenameModal } from "./renderModals.ts";
-import { formatCompactOrigin } from "./shared.ts";
+import { copyText, formatCompactOrigin, resolveEndpointShareUrl } from "./shared.ts";
 import { byId, state, t } from "./state.ts";
 import type { DeviceEndpoint, EndpointLiveStatus, HubDevice, HubNotice } from "./types.ts";
 
@@ -11,6 +19,33 @@ interface EndpointRowState {
   switching: boolean;
   menuOpen: boolean;
   liveStatus: EndpointLiveStatus | undefined;
+}
+
+interface FlatEndpointItem {
+  device: HubDevice;
+  endpoint: DeviceEndpoint;
+  totalEndpoints: number;
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+function showHubToast(message: string, tone: "info" | "error" = "info"): void {
+  const toast = document.getElementById("hub-toast");
+  if (!toast) return;
+  toast.textContent = message;
+  if (tone === "error") {
+    toast.dataset.tone = "error";
+  } else {
+    delete toast.dataset.tone;
+  }
+  toast.classList.remove("hidden");
+  if (toastTimer !== null) {
+    clearTimeout(toastTimer);
+  }
+  toastTimer = setTimeout(() => {
+    toast.classList.add("hidden");
+    toastTimer = null;
+  }, 1800);
 }
 
 function resolveNoticeDeviceName(notice: HubNotice | null): string {
@@ -75,6 +110,7 @@ export function renderSwitchErrorBanner(): void {
 
 function menuItem(
   label: string,
+  icon: SVGSVGElement,
   action: () => void,
   danger = false,
   disabled = false,
@@ -83,7 +119,10 @@ function menuItem(
   button.type = "button";
   button.className = "row-menu-item" + (danger ? " is-danger" : "");
   button.setAttribute("role", "menuitem");
-  button.textContent = label;
+  button.appendChild(icon);
+  const text = document.createElement("span");
+  text.textContent = label;
+  button.appendChild(text);
   button.disabled = disabled;
   button.addEventListener("click", (event) => {
     event.stopPropagation();
@@ -94,30 +133,37 @@ function menuItem(
   return button;
 }
 
-function createStatusDot(liveStatus: EndpointLiveStatus): HTMLSpanElement {
-  const dot = document.createElement("span");
-  dot.className = "status-dot is-" + liveStatus;
-  const label =
-    liveStatus === "online"
-      ? t("statusOnline")
-      : liveStatus === "offline"
-        ? t("statusOffline")
-        : t("statusChecking");
-  dot.title = label;
-  dot.setAttribute("aria-label", label);
-  return dot;
-}
-
-function appendEndpointStatusDot(
+function appendEndpointLiveStatus(
   parent: HTMLElement,
   switching: boolean,
   liveStatus: EndpointLiveStatus | undefined,
 ): void {
-  if (
-    !switching &&
-    (liveStatus === "online" || liveStatus === "offline" || liveStatus === "checking")
-  ) {
-    parent.appendChild(createStatusDot(liveStatus));
+  if (switching) {
+    const status = document.createElement("span");
+    status.className = "device-status";
+    status.textContent = t("connecting");
+    parent.appendChild(status);
+    return;
+  }
+  if (liveStatus === "checking") {
+    const status = document.createElement("span");
+    status.className = "device-live-status";
+    status.setAttribute("aria-busy", "true");
+    status.setAttribute("aria-label", t("statusChecking"));
+    status.title = t("statusChecking");
+    const spinner = document.createElement("span");
+    spinner.className = "device-spinner";
+    spinner.setAttribute("aria-hidden", "true");
+    status.appendChild(spinner);
+    parent.appendChild(status);
+    return;
+  }
+  if (liveStatus === "offline") {
+    const status = document.createElement("span");
+    status.className = "device-live-status";
+    status.textContent = t("statusOffline");
+    status.title = t("statusOffline");
+    parent.appendChild(status);
   }
 }
 
@@ -146,13 +192,12 @@ function createEndpointSelectButton(
   device: HubDevice,
   endpoint: DeviceEndpoint,
   rowState: EndpointRowState,
-  baseClass: string,
   busyAny: boolean,
 ): HTMLButtonElement {
   const select = document.createElement("button");
   select.type = "button";
   select.className =
-    baseClass + (!rowState.active && rowState.liveStatus === "offline" ? " is-offline" : "");
+    "device-select" + (!rowState.active && rowState.liveStatus === "offline" ? " is-offline" : "");
   select.disabled = busyAny;
   select.title = formatEndpointTitle(endpoint);
   if (rowState.active) select.setAttribute("aria-current", "true");
@@ -164,13 +209,6 @@ function createEndpointSelectButton(
     });
   });
   return select;
-}
-
-function createConnectingStatus(): HTMLSpanElement {
-  const status = document.createElement("span");
-  status.className = "device-status";
-  status.textContent = t("connecting");
-  return status;
 }
 
 function createRowMenu(
@@ -206,8 +244,28 @@ function createRowMenu(
       menu.appendChild(item);
     }
     wrap.appendChild(menu);
+    requestAnimationFrame(() => {
+      if (!menu.isConnected) return;
+      const rect = menu.getBoundingClientRect();
+      const footerEl = document.querySelector(".connections-footer");
+      const bottomLimit = footerEl
+        ? footerEl.getBoundingClientRect().top - 8
+        : window.innerHeight - 76;
+      if (rect.bottom > bottomLimit) {
+        menu.classList.add("is-upward");
+      }
+    });
   }
   return wrap;
+}
+
+function createCopyMenuItem(shareUrl: string): HTMLButtonElement {
+  return menuItem(t("copyAddress"), createCopyIcon(), () => {
+    void copyText(shareUrl).then(
+      () => showHubToast(t("copied")),
+      () => showHubToast(t("copyFailed"), "error"),
+    );
+  });
 }
 
 function createRefreshMenuItem(
@@ -215,7 +273,7 @@ function createRefreshMenuItem(
   endpoint: DeviceEndpoint,
   active: boolean,
 ): HTMLButtonElement {
-  return menuItem(t("refresh"), () => {
+  return menuItem(t("refresh"), createRefreshIcon(), () => {
     refreshEndpointAction(device, endpoint, active, renderDeviceList);
   });
 }
@@ -229,6 +287,7 @@ function createDeleteMenuItem(
   const deleteLabel = targetEndpoint ? t("deleteEndpointTitle") : t("delete");
   const deleteItem = menuItem(
     deleteLabel,
+    createTrashIcon(),
     () => openDeleteModal(device, targetEndpoint, displayOrigin),
     true,
     active,
@@ -237,12 +296,8 @@ function createDeleteMenuItem(
   return deleteItem;
 }
 
-function renderSingleEndpointCard(
-  device: HubDevice,
-  endpoint: DeviceEndpoint,
-  totalEndpoints: number,
-  busyAny: boolean,
-): HTMLDivElement {
+function renderEndpointCard(item: FlatEndpointItem, busyAny: boolean): HTMLDivElement {
+  const { device, endpoint, totalEndpoints } = item;
   const rowState = getEndpointRowState(device, endpoint);
   const { rowKey, active, switching, menuOpen, liveStatus } = rowState;
   const card = document.createElement("div");
@@ -252,7 +307,7 @@ function renderSingleEndpointCard(
 
   const main = document.createElement("div");
   main.className = "device-main";
-  const select = createEndpointSelectButton(device, endpoint, rowState, "device-select", busyAny);
+  const select = createEndpointSelectButton(device, endpoint, rowState, busyAny);
 
   const icon = endpoint.mode === "lan" ? createLanIcon() : createGlobeIcon();
   icon.classList.add("device-icon");
@@ -266,7 +321,6 @@ function renderSingleEndpointCard(
   name.className = "device-name";
   name.textContent = device.label;
   nameRow.appendChild(name);
-  if (switching) nameRow.appendChild(createConnectingStatus());
 
   const compactOrigin = formatCompactOrigin(endpoint.origin);
   meta.appendChild(nameRow);
@@ -281,103 +335,24 @@ function renderSingleEndpointCard(
   main.appendChild(select);
   card.appendChild(main);
 
-  appendEndpointStatusDot(card, switching, liveStatus);
+  appendEndpointLiveStatus(card, switching, liveStatus);
+
+  const shareUrl = resolveEndpointShareUrl(endpoint);
   const removeTargetEndpoint = totalEndpoints > 1 ? endpoint : null;
   card.appendChild(
-    createRowMenu(rowKey, menuOpen, t("moreActions") + device.label, busyAny, () => [
-      createRefreshMenuItem(device, endpoint, active),
-      menuItem(t("rename"), () => openRenameModal(device)),
-      createDeleteMenuItem(device, removeTargetEndpoint, endpoint.origin, active),
-    ]),
+    createRowMenu(rowKey, menuOpen, t("moreActions") + device.label, busyAny, () => {
+      const items: HTMLButtonElement[] = [];
+      if (shareUrl) {
+        items.push(createCopyMenuItem(shareUrl));
+      }
+      items.push(
+        createRefreshMenuItem(device, endpoint, active),
+        menuItem(t("rename"), createEditIcon(), () => openRenameModal(device)),
+        createDeleteMenuItem(device, removeTargetEndpoint, endpoint.origin, active),
+      );
+      return items;
+    }),
   );
-  return card;
-}
-
-function renderDeviceGroupCard(
-  device: HubDevice,
-  endpoints: DeviceEndpoint[],
-  busyAny: boolean,
-): HTMLDivElement {
-  const groupMenuKey = "device:" + device.id;
-  const groupMenuOpen = state.openMenuId === groupMenuKey;
-  const anyEndpointMenuOpen = endpoints.some((ep) => state.openMenuId === device.id + ":" + ep.id);
-  const card = document.createElement("div");
-  card.className =
-    "device-card is-device-group" +
-    (groupMenuOpen || anyEndpointMenuOpen ? " is-menu-open" : "");
-  card.setAttribute("role", "listitem");
-
-  const header = document.createElement("div");
-  header.className = "device-group-header";
-
-  const titleWrap = document.createElement("div");
-  titleWrap.className = "device-group-title";
-  const groupIcon = createMonitorCloudIcon();
-  groupIcon.classList.add("device-icon");
-  const groupName = document.createElement("span");
-  groupName.className = "device-name";
-  groupName.textContent = device.label;
-  titleWrap.appendChild(groupIcon);
-  titleWrap.appendChild(groupName);
-  header.appendChild(titleWrap);
-
-  header.appendChild(
-    createRowMenu(groupMenuKey, groupMenuOpen, t("moreActions") + device.label, busyAny, () => [
-      menuItem(t("rename"), () => openRenameModal(device)),
-    ]),
-  );
-  card.appendChild(header);
-
-  const epList = document.createElement("div");
-  epList.className = "device-endpoints";
-
-  for (const endpoint of endpoints) {
-    const rowState = getEndpointRowState(device, endpoint);
-    const { rowKey, active, switching, menuOpen, liveStatus } = rowState;
-    const compactOrigin = formatCompactOrigin(endpoint.origin);
-
-    const epRow = document.createElement("div");
-    epRow.className =
-      "device-endpoint-row" +
-      (active ? " is-active" : "") +
-      (menuOpen ? " is-menu-open" : "");
-
-    const epSelect = createEndpointSelectButton(
-      device,
-      endpoint,
-      rowState,
-      "device-endpoint-select",
-      busyAny,
-    );
-    const epIcon = endpoint.mode === "lan" ? createLanIcon() : createGlobeIcon();
-    epIcon.classList.add("device-endpoint-icon");
-
-    const epAddr = document.createElement("span");
-    epAddr.className = "device-endpoint-address";
-    epAddr.textContent = compactOrigin;
-
-    epSelect.appendChild(epIcon);
-    epSelect.appendChild(epAddr);
-    if (switching) epSelect.appendChild(createConnectingStatus());
-    epRow.appendChild(epSelect);
-
-    appendEndpointStatusDot(epRow, switching, liveStatus);
-    epRow.appendChild(
-      createRowMenu(
-        rowKey,
-        menuOpen,
-        t("moreActions") + device.label + " " + compactOrigin,
-        busyAny,
-        () => [
-          createRefreshMenuItem(device, endpoint, active),
-          createDeleteMenuItem(device, endpoint, endpoint.origin, active),
-        ],
-      ),
-    );
-    epList.appendChild(epRow);
-  }
-
-  card.appendChild(epList);
   return card;
 }
 
@@ -401,23 +376,13 @@ export function renderDeviceList(): void {
     return;
   }
   const query = (state.searchQuery || "").trim().toLowerCase();
-  const visibleGroups: Array<{
-    device: HubDevice;
-    endpoints: DeviceEndpoint[];
-    totalEndpoints: number;
-  }> = [];
+  const visibleItems: FlatEndpointItem[] = [];
   for (const group of groups) {
-    if (!query) {
-      visibleGroups.push({
-        device: group.device,
-        endpoints: group.endpoints,
-        totalEndpoints: group.endpoints.length,
-      });
-      continue;
-    }
-    const labelMatch = String(group.device.label || "")
-      .toLowerCase()
-      .includes(query);
+    const labelMatch =
+      !query ||
+      String(group.device.label || "")
+        .toLowerCase()
+        .includes(query);
     const matchedEndpoints = labelMatch
       ? group.endpoints
       : group.endpoints.filter((endpoint) => {
@@ -429,15 +394,15 @@ export function renderDeviceList(): void {
             .filter(Boolean)
             .some((part) => String(part).toLowerCase().includes(query));
         });
-    if (matchedEndpoints.length) {
-      visibleGroups.push({
+    for (const endpoint of matchedEndpoints) {
+      visibleItems.push({
         device: group.device,
-        endpoints: matchedEndpoints,
+        endpoint,
         totalEndpoints: group.endpoints.length,
       });
     }
   }
-  if (!visibleGroups.length) {
+  if (!visibleItems.length) {
     const empty = document.createElement("p");
     empty.className = "empty-state";
     empty.setAttribute("role", "status");
@@ -447,11 +412,7 @@ export function renderDeviceList(): void {
   }
 
   const busyAny = state.switchingId !== null;
-  for (const { device, endpoints, totalEndpoints } of visibleGroups) {
-    const card =
-      endpoints.length === 1
-        ? renderSingleEndpointCard(device, endpoints[0], totalEndpoints, busyAny)
-        : renderDeviceGroupCard(device, endpoints, busyAny);
-    container.appendChild(card);
+  for (const item of visibleItems) {
+    container.appendChild(renderEndpointCard(item, busyAny));
   }
 }

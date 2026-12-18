@@ -318,7 +318,7 @@ button:disabled {
   flex-direction: column;
   gap: 12px;
   min-height: 0;
-  padding-bottom: 12px;
+  padding-bottom: 24px;
 }
 .connections-footer {
   position: sticky;
@@ -346,6 +346,27 @@ button:disabled {
   min-width: 0;
   min-height: 44px;
   font-size: 14px;
+}
+.hub-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(76px + env(safe-area-inset-bottom));
+  z-index: 40;
+  max-width: calc(100vw - 32px);
+  padding: 8px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--fg);
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: var(--shadow-md);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.hub-toast[data-tone=error] {
+  border-color: var(--danger-border);
+  color: var(--danger);
 }
 
 /* hub/styles/devices.css */
@@ -383,11 +404,6 @@ button:disabled {
   border-color: var(--primary);
   background: var(--selection-bg);
 }
-.device-card.is-device-group {
-  display: grid;
-  gap: 4px;
-  padding: 8px 8px 8px 10px;
-}
 .device-card.is-menu-open {
   z-index: 15;
 }
@@ -398,15 +414,14 @@ button:disabled {
   align-items: center;
   gap: 10px;
   min-height: 44px;
-  padding: 4px;
+  padding: 2px 4px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   text-align: left;
   transition: opacity 120ms ease;
 }
-.device-select.is-offline,
-.device-endpoint-select.is-offline {
+.device-select.is-offline {
   opacity: 0.62;
 }
 .device-icon {
@@ -415,8 +430,7 @@ button:disabled {
   height: 16px;
   color: var(--muted);
 }
-.device-card.is-active .device-icon,
-.device-endpoint-row.is-active .device-endpoint-icon {
+.device-card.is-active .device-icon {
   color: var(--primary);
 }
 .device-meta {
@@ -466,102 +480,27 @@ button:disabled {
   font-weight: 400;
   white-space: nowrap;
 }
-.device-group-header {
-  display: flex;
+.device-live-status {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 32px;
-  padding-left: 2px;
-}
-.device-group-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.device-endpoints {
-  display: grid;
-  gap: 3px;
-  margin-left: 10px;
-  padding-left: 12px;
-  border-left: 1px solid var(--border);
-}
-.device-endpoint-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 2px 0 2px 6px;
-  border-radius: var(--radius-sm);
-}
-.device-endpoint-row.is-active {
-  background: var(--selection-bg);
-}
-.device-endpoint-row.is-menu-open {
-  z-index: 16;
-}
-.device-endpoint-select {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 40px;
-  padding: 4px 2px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--fg);
-  text-align: left;
-  transition: opacity 120ms ease;
-}
-.device-endpoint-icon {
   flex: none;
-  width: 15px;
-  height: 15px;
-  color: var(--muted);
-}
-.device-endpoint-address {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   font-size: 12px;
   line-height: 1.35;
-  font-weight: 400;
+  color: var(--muted);
+  white-space: nowrap;
 }
-.device-endpoint-row.is-active .device-endpoint-address {
-  color: var(--primary);
-  font-weight: 500;
-}
-.status-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
+.device-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 1.8px solid color-mix(in srgb, var(--muted) 30%, transparent);
+  border-top-color: var(--muted);
   border-radius: 999px;
+  animation: device-spin 700ms linear infinite;
 }
-.status-dot.is-online {
-  background: var(--ok);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 20%, transparent);
-}
-.status-dot.is-offline {
-  border: 1.5px solid color-mix(in srgb, var(--muted) 65%, transparent);
-  background: transparent;
-}
-.status-dot.is-checking {
-  background: color-mix(in srgb, var(--muted) 55%, transparent);
-  animation: status-dot-pulse 1.1s ease-in-out infinite;
-}
-@keyframes status-dot-pulse {
-  0%, 100% {
-    opacity: 0.35;
-  }
-  50% {
-    opacity: 1;
+@keyframes device-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 .device-main {
@@ -622,12 +561,16 @@ button:disabled {
   display: grid;
   gap: 2px;
 }
+.row-menu.is-upward {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
 .row-menu-item {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 36px;
+  min-height: 38px;
   padding: 6px 10px;
   border: 0;
   border-radius: var(--radius-xs);
@@ -637,10 +580,19 @@ button:disabled {
   text-align: left;
   white-space: nowrap;
 }
+.row-menu-item svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
 .row-menu-item:hover:not(:disabled) {
   background: var(--surface);
 }
 .row-menu-item.is-danger {
+  color: var(--danger);
+}
+.row-menu-item.is-danger svg {
   color: var(--danger);
 }
 .row-menu-item.is-danger:hover:not(:disabled) {
@@ -1547,6 +1499,8 @@ button:disabled {
       </div>
     </div>
 
+    <div id="hub-toast" class="hub-toast hidden" role="status" aria-live="polite"></div>
+
     <script>
 "use strict";
 (() => {
@@ -1570,7 +1524,6 @@ button:disabled {
       clearDeviceSearch: "\u6E05\u7A7A\u8BBE\u5907\u641C\u7D22",
       emptyDevices: "\u6682\u65E0\u8BBE\u5907\u3002",
       noMatchingDevices: "\u6CA1\u6709\u5339\u914D\u7684\u8BBE\u5907",
-      statusOnline: "\u5728\u7EBF",
       statusOffline: "\u79BB\u7EBF",
       statusChecking: "\u68C0\u6D4B\u4E2D\u2026",
       offlineRetry: "\u91CD\u65B0\u8FDE\u63A5",
@@ -1583,6 +1536,9 @@ button:disabled {
       lanTag: "\u5C40\u57DF\u7F51",
       connecting: "\u8FDE\u63A5\u4E2D\u2026",
       moreActions: "\u7BA1\u7406\u8BBE\u5907\uFF1A",
+      copyAddress: "\u590D\u5236\u5730\u5740",
+      copied: "\u5DF2\u590D\u5236",
+      copyFailed: "\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u590D\u5236\u5730\u5740\u3002",
       refresh: "\u5237\u65B0",
       rename: "\u91CD\u547D\u540D",
       delete: "\u79FB\u9664\u8BBE\u5907",
@@ -1681,7 +1637,6 @@ button:disabled {
       clearDeviceSearch: "Clear device search",
       emptyDevices: "No devices yet.",
       noMatchingDevices: "No matching devices",
-      statusOnline: "Online",
       statusOffline: "Offline",
       statusChecking: "Checking\u2026",
       offlineRetry: "Reconnect",
@@ -1694,6 +1649,9 @@ button:disabled {
       lanTag: "LAN",
       connecting: "Connecting\u2026",
       moreActions: "Manage device: ",
+      copyAddress: "Copy address",
+      copied: "Copied",
+      copyFailed: "Could not copy address.",
       refresh: "Refresh",
       rename: "Rename",
       delete: "Remove device",
@@ -1998,9 +1956,65 @@ button:disabled {
     return snapshot.status === "available" || snapshot.status === "downloading" || snapshot.status === "verifying" || snapshot.status === "permission_required" || snapshot.status === "ready_to_install" || snapshot.status === "installing";
   }
 
+  // ../web/src/utils/clipboard.ts
+  async function copyText(text) {
+    if (!navigator.clipboard?.writeText) {
+      copyWithTextarea(text);
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      copyWithTextarea(text);
+    }
+  }
+  function copyWithTextarea(text) {
+    const previousFocus = document.activeElement;
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.readOnly = true;
+    textarea.style.cssText = "position:fixed;left:0;top:0;opacity:0;pointer-events:none";
+    (previousFocus?.closest('[role="dialog"],dialog') ?? document.body).appendChild(textarea);
+    try {
+      textarea.focus({ preventScroll: true });
+      textarea.select();
+      textarea.setSelectionRange(0, text.length);
+      if (!document.execCommand?.("copy")) {
+        throw new Error("Clipboard unavailable.");
+      }
+    } finally {
+      textarea.remove();
+      if (previousFocus instanceof HTMLElement) {
+        previousFocus.focus({ preventScroll: true });
+      }
+    }
+  }
+
   // hub/src/shared.ts
   function formatCompactOrigin(raw) {
     return formatCompactPeerAddress(String(raw ?? "").replace(/[?#].*$/, ""));
+  }
+  function resolveEndpointShareUrl(endpoint) {
+    const origin = String(endpoint.origin ?? "").trim().replace(/[?#].*$/, "").replace(/\/+$/, "");
+    if (!/^https?:\/\//i.test(origin)) {
+      return null;
+    }
+    try {
+      const parsed = new URL(origin);
+      if (parsed.username || parsed.password) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+    if (endpoint.mode === "lan") {
+      return origin;
+    }
+    const serverDeviceId = endpoint.serverDeviceId?.trim();
+    if (!serverDeviceId) {
+      return null;
+    }
+    return `${origin}/remote/pair?device=${encodeURIComponent(serverDeviceId)}`;
   }
 
   // hub/src/state.ts
@@ -2329,12 +2343,31 @@ button:disabled {
       "M2 12h20"
     ]);
   }
-  function createMonitorCloudIcon() {
+  function createCopyIcon() {
     return createSvg([
-      "M4 5h16v11H4z",
-      "M8 20h8",
-      "M12 16v4",
-      "M9.2 12.5h5.8a1.8 1.8 0 0 0 .2-3.6A2.6 2.6 0 0 0 10.1 8a2 2 0 0 0-.9 4.5z"
+      "M8 8m0 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2z",
+      "M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"
+    ]);
+  }
+  function createRefreshIcon() {
+    return createSvg([
+      "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
+      "M3 3v5h5",
+      "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16",
+      "M16 16h5v5"
+    ]);
+  }
+  function createEditIcon() {
+    return createSvg([
+      "M12 20h9",
+      "M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"
+    ]);
+  }
+  function createTrashIcon() {
+    return createSvg([
+      "M3 6h18",
+      "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6",
+      "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"
     ]);
   }
 
@@ -2523,6 +2556,25 @@ button:disabled {
   }
 
   // hub/src/renderDevices.ts
+  var toastTimer = null;
+  function showHubToast(message, tone = "info") {
+    const toast = document.getElementById("hub-toast");
+    if (!toast) return;
+    toast.textContent = message;
+    if (tone === "error") {
+      toast.dataset.tone = "error";
+    } else {
+      delete toast.dataset.tone;
+    }
+    toast.classList.remove("hidden");
+    if (toastTimer !== null) {
+      clearTimeout(toastTimer);
+    }
+    toastTimer = setTimeout(() => {
+      toast.classList.add("hidden");
+      toastTimer = null;
+    }, 1800);
+  }
   function resolveNoticeDeviceName(notice) {
     if (!notice) return "";
     if (notice.deviceId) {
@@ -2578,12 +2630,15 @@ button:disabled {
     byId("switch-error-message").textContent = state.switchError.message;
     byId("switch-error-origin").textContent = state.switchError.origin || "";
   }
-  function menuItem(label, action, danger = false, disabled = false) {
+  function menuItem(label, icon, action, danger = false, disabled = false) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "row-menu-item" + (danger ? " is-danger" : "");
     button.setAttribute("role", "menuitem");
-    button.textContent = label;
+    button.appendChild(icon);
+    const text = document.createElement("span");
+    text.textContent = label;
+    button.appendChild(text);
     button.disabled = disabled;
     button.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -2593,17 +2648,33 @@ button:disabled {
     });
     return button;
   }
-  function createStatusDot(liveStatus) {
-    const dot = document.createElement("span");
-    dot.className = "status-dot is-" + liveStatus;
-    const label = liveStatus === "online" ? t("statusOnline") : liveStatus === "offline" ? t("statusOffline") : t("statusChecking");
-    dot.title = label;
-    dot.setAttribute("aria-label", label);
-    return dot;
-  }
-  function appendEndpointStatusDot(parent, switching, liveStatus) {
-    if (!switching && (liveStatus === "online" || liveStatus === "offline" || liveStatus === "checking")) {
-      parent.appendChild(createStatusDot(liveStatus));
+  function appendEndpointLiveStatus(parent, switching, liveStatus) {
+    if (switching) {
+      const status = document.createElement("span");
+      status.className = "device-status";
+      status.textContent = t("connecting");
+      parent.appendChild(status);
+      return;
+    }
+    if (liveStatus === "checking") {
+      const status = document.createElement("span");
+      status.className = "device-live-status";
+      status.setAttribute("aria-busy", "true");
+      status.setAttribute("aria-label", t("statusChecking"));
+      status.title = t("statusChecking");
+      const spinner = document.createElement("span");
+      spinner.className = "device-spinner";
+      spinner.setAttribute("aria-hidden", "true");
+      status.appendChild(spinner);
+      parent.appendChild(status);
+      return;
+    }
+    if (liveStatus === "offline") {
+      const status = document.createElement("span");
+      status.className = "device-live-status";
+      status.textContent = t("statusOffline");
+      status.title = t("statusOffline");
+      parent.appendChild(status);
     }
   }
   function getEndpointRowState(device, endpoint) {
@@ -2621,10 +2692,10 @@ button:disabled {
   function formatEndpointTitle(endpoint) {
     return endpoint.mode === "gate" && endpoint.serverDeviceId ? endpoint.origin + " \xB7 " + endpoint.serverDeviceId : endpoint.origin;
   }
-  function createEndpointSelectButton(device, endpoint, rowState, baseClass, busyAny) {
+  function createEndpointSelectButton(device, endpoint, rowState, busyAny) {
     const select = document.createElement("button");
     select.type = "button";
-    select.className = baseClass + (!rowState.active && rowState.liveStatus === "offline" ? " is-offline" : "");
+    select.className = "device-select" + (!rowState.active && rowState.liveStatus === "offline" ? " is-offline" : "");
     select.disabled = busyAny;
     select.title = formatEndpointTitle(endpoint);
     if (rowState.active) select.setAttribute("aria-current", "true");
@@ -2636,12 +2707,6 @@ button:disabled {
       });
     });
     return select;
-  }
-  function createConnectingStatus() {
-    const status = document.createElement("span");
-    status.className = "device-status";
-    status.textContent = t("connecting");
-    return status;
   }
   function createRowMenu(menuKey, menuOpen, ariaLabel, disabled, buildItems) {
     const wrap = document.createElement("div");
@@ -2669,11 +2734,28 @@ button:disabled {
         menu.appendChild(item);
       }
       wrap.appendChild(menu);
+      requestAnimationFrame(() => {
+        if (!menu.isConnected) return;
+        const rect = menu.getBoundingClientRect();
+        const footerEl = document.querySelector(".connections-footer");
+        const bottomLimit = footerEl ? footerEl.getBoundingClientRect().top - 8 : window.innerHeight - 76;
+        if (rect.bottom > bottomLimit) {
+          menu.classList.add("is-upward");
+        }
+      });
     }
     return wrap;
   }
+  function createCopyMenuItem(shareUrl) {
+    return menuItem(t("copyAddress"), createCopyIcon(), () => {
+      void copyText(shareUrl).then(
+        () => showHubToast(t("copied")),
+        () => showHubToast(t("copyFailed"), "error")
+      );
+    });
+  }
   function createRefreshMenuItem(device, endpoint, active) {
-    return menuItem(t("refresh"), () => {
+    return menuItem(t("refresh"), createRefreshIcon(), () => {
       refreshEndpointAction(device, endpoint, active, renderDeviceList);
     });
   }
@@ -2681,6 +2763,7 @@ button:disabled {
     const deleteLabel = targetEndpoint ? t("deleteEndpointTitle") : t("delete");
     const deleteItem = menuItem(
       deleteLabel,
+      createTrashIcon(),
       () => openDeleteModal(device, targetEndpoint, displayOrigin),
       true,
       active
@@ -2688,7 +2771,8 @@ button:disabled {
     deleteItem.title = active ? t("activeCannotDelete") : deleteLabel;
     return deleteItem;
   }
-  function renderSingleEndpointCard(device, endpoint, totalEndpoints, busyAny) {
+  function renderEndpointCard(item, busyAny) {
+    const { device, endpoint, totalEndpoints } = item;
     const rowState = getEndpointRowState(device, endpoint);
     const { rowKey, active, switching, menuOpen, liveStatus } = rowState;
     const card = document.createElement("div");
@@ -2696,7 +2780,7 @@ button:disabled {
     card.setAttribute("role", "listitem");
     const main = document.createElement("div");
     main.className = "device-main";
-    const select = createEndpointSelectButton(device, endpoint, rowState, "device-select", busyAny);
+    const select = createEndpointSelectButton(device, endpoint, rowState, busyAny);
     const icon = endpoint.mode === "lan" ? createLanIcon() : createGlobeIcon();
     icon.classList.add("device-icon");
     const meta = document.createElement("div");
@@ -2707,7 +2791,6 @@ button:disabled {
     name.className = "device-name";
     name.textContent = device.label;
     nameRow.appendChild(name);
-    if (switching) nameRow.appendChild(createConnectingStatus());
     const compactOrigin = formatCompactOrigin(endpoint.origin);
     meta.appendChild(nameRow);
     if (compactOrigin) {
@@ -2720,82 +2803,23 @@ button:disabled {
     select.appendChild(meta);
     main.appendChild(select);
     card.appendChild(main);
-    appendEndpointStatusDot(card, switching, liveStatus);
+    appendEndpointLiveStatus(card, switching, liveStatus);
+    const shareUrl = resolveEndpointShareUrl(endpoint);
     const removeTargetEndpoint = totalEndpoints > 1 ? endpoint : null;
     card.appendChild(
-      createRowMenu(rowKey, menuOpen, t("moreActions") + device.label, busyAny, () => [
-        createRefreshMenuItem(device, endpoint, active),
-        menuItem(t("rename"), () => openRenameModal(device)),
-        createDeleteMenuItem(device, removeTargetEndpoint, endpoint.origin, active)
-      ])
+      createRowMenu(rowKey, menuOpen, t("moreActions") + device.label, busyAny, () => {
+        const items = [];
+        if (shareUrl) {
+          items.push(createCopyMenuItem(shareUrl));
+        }
+        items.push(
+          createRefreshMenuItem(device, endpoint, active),
+          menuItem(t("rename"), createEditIcon(), () => openRenameModal(device)),
+          createDeleteMenuItem(device, removeTargetEndpoint, endpoint.origin, active)
+        );
+        return items;
+      })
     );
-    return card;
-  }
-  function renderDeviceGroupCard(device, endpoints, busyAny) {
-    const groupMenuKey = "device:" + device.id;
-    const groupMenuOpen = state.openMenuId === groupMenuKey;
-    const anyEndpointMenuOpen = endpoints.some((ep) => state.openMenuId === device.id + ":" + ep.id);
-    const card = document.createElement("div");
-    card.className = "device-card is-device-group" + (groupMenuOpen || anyEndpointMenuOpen ? " is-menu-open" : "");
-    card.setAttribute("role", "listitem");
-    const header = document.createElement("div");
-    header.className = "device-group-header";
-    const titleWrap = document.createElement("div");
-    titleWrap.className = "device-group-title";
-    const groupIcon = createMonitorCloudIcon();
-    groupIcon.classList.add("device-icon");
-    const groupName = document.createElement("span");
-    groupName.className = "device-name";
-    groupName.textContent = device.label;
-    titleWrap.appendChild(groupIcon);
-    titleWrap.appendChild(groupName);
-    header.appendChild(titleWrap);
-    header.appendChild(
-      createRowMenu(groupMenuKey, groupMenuOpen, t("moreActions") + device.label, busyAny, () => [
-        menuItem(t("rename"), () => openRenameModal(device))
-      ])
-    );
-    card.appendChild(header);
-    const epList = document.createElement("div");
-    epList.className = "device-endpoints";
-    for (const endpoint of endpoints) {
-      const rowState = getEndpointRowState(device, endpoint);
-      const { rowKey, active, switching, menuOpen, liveStatus } = rowState;
-      const compactOrigin = formatCompactOrigin(endpoint.origin);
-      const epRow = document.createElement("div");
-      epRow.className = "device-endpoint-row" + (active ? " is-active" : "") + (menuOpen ? " is-menu-open" : "");
-      const epSelect = createEndpointSelectButton(
-        device,
-        endpoint,
-        rowState,
-        "device-endpoint-select",
-        busyAny
-      );
-      const epIcon = endpoint.mode === "lan" ? createLanIcon() : createGlobeIcon();
-      epIcon.classList.add("device-endpoint-icon");
-      const epAddr = document.createElement("span");
-      epAddr.className = "device-endpoint-address";
-      epAddr.textContent = compactOrigin;
-      epSelect.appendChild(epIcon);
-      epSelect.appendChild(epAddr);
-      if (switching) epSelect.appendChild(createConnectingStatus());
-      epRow.appendChild(epSelect);
-      appendEndpointStatusDot(epRow, switching, liveStatus);
-      epRow.appendChild(
-        createRowMenu(
-          rowKey,
-          menuOpen,
-          t("moreActions") + device.label + " " + compactOrigin,
-          busyAny,
-          () => [
-            createRefreshMenuItem(device, endpoint, active),
-            createDeleteMenuItem(device, endpoint, endpoint.origin, active)
-          ]
-        )
-      );
-      epList.appendChild(epRow);
-    }
-    card.appendChild(epList);
     return card;
   }
   function renderDeviceList() {
@@ -2818,31 +2842,23 @@ button:disabled {
       return;
     }
     const query = (state.searchQuery || "").trim().toLowerCase();
-    const visibleGroups = [];
+    const visibleItems = [];
     for (const group of groups) {
-      if (!query) {
-        visibleGroups.push({
-          device: group.device,
-          endpoints: group.endpoints,
-          totalEndpoints: group.endpoints.length
-        });
-        continue;
-      }
-      const labelMatch = String(group.device.label || "").toLowerCase().includes(query);
+      const labelMatch = !query || String(group.device.label || "").toLowerCase().includes(query);
       const matchedEndpoints = labelMatch ? group.endpoints : group.endpoints.filter((endpoint) => {
         const cleanOrigin = (endpoint.origin || "").replace(/[?#].*$/, "").replace(/\/+$/, "");
         const modeText = endpoint.mode === "lan" ? t("lanTag") : t("publicTag");
         return [cleanOrigin, modeText, endpoint.serverDeviceId].filter(Boolean).some((part) => String(part).toLowerCase().includes(query));
       });
-      if (matchedEndpoints.length) {
-        visibleGroups.push({
+      for (const endpoint of matchedEndpoints) {
+        visibleItems.push({
           device: group.device,
-          endpoints: matchedEndpoints,
+          endpoint,
           totalEndpoints: group.endpoints.length
         });
       }
     }
-    if (!visibleGroups.length) {
+    if (!visibleItems.length) {
       const empty = document.createElement("p");
       empty.className = "empty-state";
       empty.setAttribute("role", "status");
@@ -2851,9 +2867,8 @@ button:disabled {
       return;
     }
     const busyAny = state.switchingId !== null;
-    for (const { device, endpoints, totalEndpoints } of visibleGroups) {
-      const card = endpoints.length === 1 ? renderSingleEndpointCard(device, endpoints[0], totalEndpoints, busyAny) : renderDeviceGroupCard(device, endpoints, busyAny);
-      container.appendChild(card);
+    for (const item of visibleItems) {
+      container.appendChild(renderEndpointCard(item, busyAny));
     }
   }
 
