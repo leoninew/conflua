@@ -215,6 +215,9 @@ describe("SettingsPage single-agent focus view", () => {
   });
 
   it("shows the shortcuts nav item and card on PC viewports and hides them on mobile viewports", async () => {
+    remoteAccessAvailable.value = true;
+    peerSwitcherAvailable.value = true;
+
     const pinia = createPinia();
     setActivePinia(pinia);
     const router = createRouter({
@@ -247,13 +250,16 @@ describe("SettingsPage single-agent focus view", () => {
     const autoReadIndex = pcHtml.indexOf('id="settings-auto-read"');
     const alertsIndex = pcHtml.indexOf('id="settings-alerts"');
     const userNameIndex = pcHtml.indexOf('id="settings-user-name"');
-    const shortcutsIndex = pcHtml.indexOf('id="settings-shortcuts"');
     const aboutIndex = pcHtml.indexOf('id="settings-about"');
+    const shortcutsNavIndex = pcHtml.indexOf('href="#settings-shortcuts"');
+    const aboutNavIndex = pcHtml.indexOf('href="#settings-about"');
+    const connectionNavIndex = pcHtml.indexOf('href="#settings-remote-lan"');
     expect(autoReadIndex).toBeGreaterThan(-1);
     expect(alertsIndex).toBeGreaterThan(autoReadIndex);
     expect(userNameIndex).toBeGreaterThan(alertsIndex);
-    expect(shortcutsIndex).toBeGreaterThan(userNameIndex);
-    expect(aboutIndex).toBeGreaterThan(shortcutsIndex);
+    expect(aboutIndex).toBeGreaterThan(userNameIndex);
+    expect(shortcutsNavIndex).toBeGreaterThan(aboutNavIndex);
+    expect(connectionNavIndex).toBeGreaterThan(shortcutsNavIndex);
 
     vi.stubGlobal("window", {
       matchMedia: () => ({
@@ -321,10 +327,10 @@ describe("SettingsPage single-agent focus view", () => {
     const desktopHtml = await renderToString(desktopApp);
     expect(desktopHtml).toContain('href="#settings-desktop-shell"');
     expect(desktopHtml).toContain('id="settings-desktop-shell"');
-    const shortcutsIndex = desktopHtml.indexOf('id="settings-shortcuts"');
+    const userNameIndex = desktopHtml.indexOf('id="settings-user-name"');
     const desktopShellIndex = desktopHtml.indexOf('id="settings-desktop-shell"');
     const aboutIndex = desktopHtml.indexOf('id="settings-about"');
-    expect(desktopShellIndex).toBeGreaterThan(shortcutsIndex);
+    expect(desktopShellIndex).toBeGreaterThan(userNameIndex);
     expect(aboutIndex).toBeGreaterThan(desktopShellIndex);
 
     // Desktop shell on mobile viewport hides desktop shell nav item and card

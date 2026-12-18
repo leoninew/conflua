@@ -1,6 +1,6 @@
 import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 
-export type SettingsGroupId = "general" | "connection" | "agents";
+export type SettingsGroupId = "general" | "shortcuts" | "connection" | "agents";
 
 export interface ResolvedSettingsHash {
   group: SettingsGroupId;
@@ -16,7 +16,6 @@ const GENERAL_MAP: Record<string, { sectionId: string; elementId: string }> = {
   "#settings-auto-read": { sectionId: "auto-read", elementId: "settings-auto-read" },
   "#settings-alerts": { sectionId: "alerts", elementId: "settings-alerts" },
   "#settings-user-name": { sectionId: "user-name", elementId: "settings-user-name" },
-  "#settings-shortcuts": { sectionId: "shortcuts", elementId: "settings-shortcuts" },
   "#settings-desktop-shell": { sectionId: "desktop-shell", elementId: "settings-desktop-shell" },
   "#settings-about": { sectionId: "about", elementId: "settings-about" },
   "#settings-app-update": { sectionId: "about", elementId: "settings-about" },
@@ -86,6 +85,13 @@ export function resolveSettingsHash(
   const general = GENERAL_MAP[hash];
   if (general) {
     return { group: "general", ...general };
+  }
+  if (hash === "#settings-shortcuts") {
+    return {
+      group: "shortcuts",
+      sectionId: "shortcuts",
+      elementId: "settings-shortcuts",
+    };
   }
   const connection = CONNECTION_MAP[hash];
   if (connection) {

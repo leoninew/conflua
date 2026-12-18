@@ -1,7 +1,7 @@
 <template>
   <nav class="settings-index" :aria-label="label">
     <div v-for="group in groups" :key="group.id" class="settings-index-group">
-      <div class="settings-index-group-title">{{ t(group.label) }}</div>
+      <div v-if="!group.hideTitle" class="settings-index-group-title">{{ t(group.label) }}</div>
       <ul class="settings-index-list">
         <li v-for="item in group.items" :key="item.id">
           <a
@@ -40,6 +40,7 @@
   export interface SettingsNavGroup {
     id: SettingsGroupId;
     label: string;
+    hideTitle?: boolean;
     items: SettingsNavItem[];
   }
 

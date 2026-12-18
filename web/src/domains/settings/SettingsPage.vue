@@ -53,12 +53,20 @@
           <AutoReadSettingsCard section-id="settings-auto-read" />
           <AlertSettingsCard section-id="settings-alerts" />
           <UserNameSettingsCard section-id="settings-user-name" local />
-          <ShortcutsSettingsCard v-if="showShortcutsCard" section-id="settings-shortcuts" />
           <DesktopShellSettingsCard
             v-if="showDesktopShellCard"
             section-id="settings-desktop-shell"
           />
           <AboutSettingsCard section-id="settings-about" />
+        </div>
+
+        <div
+          v-if="showShortcutsCard"
+          v-show="activeGroup === 'shortcuts'"
+          id="settings-shortcuts-panel"
+          tabindex="-1"
+        >
+          <ShortcutsSettingsCard section-id="settings-shortcuts" />
         </div>
 
         <div v-show="activeGroup === 'connection'" id="settings-connection" tabindex="-1">
@@ -162,6 +170,7 @@
   const agentsSetupLoadedOnce = ref(false);
   const activeSections = ref<Record<SettingsGroupId, string>>({
     general: "appearance",
+    shortcuts: "shortcuts",
     connection: "remote-lan",
     agents: AGENT_RUNTIMES[0].id,
   });
@@ -212,15 +221,24 @@
         { id: "auto-read", label: "settings.autoReadTitle", icon: "volume" },
         { id: "alerts", label: "alerts.navLabel", icon: "bell" },
         { id: "user-name", label: "settings.userName", icon: "user" },
-        ...(showShortcutsCard.value
-          ? [{ id: "shortcuts", label: "shortcuts.settings.navLabel", icon: "keyboard" as const }]
-          : []),
         ...(showDesktopShellCard.value
           ? [{ id: "desktop-shell", label: "desktopShell.navLabel", icon: "monitor" as const }]
           : []),
         { id: "about", label: "appMenu.about", icon: "info" },
       ],
     },
+    ...(showShortcutsCard.value
+      ? [
+          {
+            id: "shortcuts" as const,
+            label: "shortcuts.settings.navLabel",
+            hideTitle: true,
+            items: [
+              { id: "shortcuts", label: "shortcuts.settings.navLabel", icon: "keyboard" as const },
+            ],
+          },
+        ]
+      : []),
     ...(hasConnectionGroup.value
       ? [
           {
@@ -287,12 +305,15 @@
   });
 
   watch(
-    [hasConnectionGroup, showRemoteHostsCard],
-    ([available]) => {
-      if (!available && activeGroup.value === "connection") {
+    [hasConnectionGroup, showRemoteHostsCard, showShortcutsCard],
+    ([connectionAvailable, , shortcutsAvailable]) => {
+      if (!connectionAvailable && activeGroup.value === "connection") {
         activeGroup.value = "general";
       }
-      if (available && route.hash) {
+      if (!shortcutsAvailable && activeGroup.value === "shortcuts") {
+        activeGroup.value = "general";
+      }
+      if ((connectionAvailable || shortcutsAvailable) && route.hash) {
         void syncHash(route.hash);
       }
     },
@@ -380,7 +401,7 @@
     activeGroup.value = group;
     activeSections.value[group] = id;
     await nextTick();
-    if (group === "agents") {
+    if (group === "agents" || group === "shortcuts") {
       const container = getScrollContainer();
       if (container) {
         container.scrollTop = 0;
@@ -402,7 +423,11 @@
     }
     const container = getScrollContainer();
     updateBackToTopVisibility(container);
-    if (activeGroup.value === "agents" || Date.now() < suppressScrollUntil) {
+    if (
+      activeGroup.value === "agents" ||
+      activeGroup.value === "shortcuts" ||
+      Date.now() < suppressScrollUntil
+    ) {
       return;
     }
     const items = activeGroupItems.value;
@@ -472,6 +497,9 @@
   async function syncHash(hash: string) {
     const resolved = resolveSettingsHash(hash, remoteAccess.available.value);
     if (!resolved) {
+      return;
+    }
+    if (resolved.group === "shortcuts" && !showShortcutsCard.value) {
       return;
     }
     activeGroup.value = resolved.group;
