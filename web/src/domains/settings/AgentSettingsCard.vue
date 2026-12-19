@@ -172,10 +172,10 @@
                 {{ setupItem.detectedDefaultPath }}
               </code>
             </div>
-            <div class="agent-state-actions">
+            <div class="agent-detected-recovery-actions">
               <button
                 type="button"
-                class="agent-settings-action-link"
+                class="remote-text-link agent-detected-recovery-action"
                 :disabled="controlsDisabled || setupLoading"
                 @click="applyDetectedDefaultPath"
               >
@@ -183,7 +183,7 @@
               </button>
               <button
                 type="button"
-                class="agent-settings-action-link is-muted"
+                class="remote-text-link remote-text-link-muted agent-detected-recovery-action"
                 :disabled="controlsDisabled"
                 @click="selectTab('install')"
               >
@@ -1178,53 +1178,6 @@
     font-weight: 400;
   }
 
-  .agent-state-actions {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px 16px;
-  }
-
-  .agent-settings-action-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 2px 0;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: hsl(var(--primary));
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 400;
-    cursor: pointer;
-    transition:
-      color 120ms ease,
-      opacity 120ms ease;
-  }
-
-  .agent-settings-action-link:hover:not(:disabled) {
-    text-decoration: underline;
-  }
-
-  .agent-settings-action-link:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 2px;
-  }
-
-  .agent-settings-action-link:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-
-  .agent-settings-action-link.is-muted {
-    color: hsl(var(--muted-foreground));
-  }
-
-  .agent-settings-action-link.is-muted:hover:not(:disabled) {
-    color: hsl(var(--foreground));
-  }
-
   .agent-settings-inline-link {
     display: inline;
     margin-inline-start: 8px;
@@ -1254,9 +1207,12 @@
   }
 
   .agent-detected-recovery {
-    display: grid;
-    gap: 10px;
-    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    padding: 10px 12px;
     border: 1px solid hsl(var(--border));
     border-radius: var(--radius-sm);
     background: hsl(var(--muted) / 0.35);
@@ -1265,7 +1221,21 @@
   .agent-detected-recovery-info {
     display: grid;
     gap: 4px;
+    flex: 1 1 220px;
     min-width: 0;
+  }
+
+  .agent-detected-recovery-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    flex: none;
+  }
+
+  .agent-detected-recovery-action {
+    flex: none;
+    margin-inline: 0;
   }
 
   .agent-detected-recovery-title {
@@ -1493,9 +1463,6 @@
     .agent-model-option {
       min-height: 44px;
       padding: 8px 10px;
-    }
-    .agent-settings-action-link {
-      min-height: 40px;
     }
     .agent-models-toggle {
       min-height: 38px;

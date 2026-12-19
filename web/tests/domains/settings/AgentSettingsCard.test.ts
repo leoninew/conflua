@@ -200,7 +200,9 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("安装命令");
     expect(html).toContain("https://chatgpt.com/codex/install.ps1");
     expect(html).toContain("允许并安装");
-    expect(html).toContain('class="agent-lifecycle-action-link"');
+    expect(html).toMatch(
+      /agent-lifecycle-cmd-row[\s\S]*https:\/\/chatgpt\.com\/codex\/install\.ps1[\s\S]*remote-text-link agent-lifecycle-cmd-action[\s\S]*允许并安装/,
+    );
     expect(html).not.toContain("primary-button");
     expect(html).toContain("已安装？手动指定路径");
     expect(html).not.toContain("HTTPS_PROXY");
@@ -255,6 +257,7 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("路径无效");
     expect(html).toContain("改用检测到的默认路径");
     expect(html).toContain("C:\\Users\\demo\\.codex\\bin\\codex.exe");
+    expect(html).toContain('class="agent-detected-recovery-actions"');
     expect(html).toContain("CLI 路径");
     expect(html).not.toContain("权限策略");
     expect(html).not.toContain("可用模型");
@@ -315,7 +318,9 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("已通过代理");
     expect(html).toContain("Downloading installer...");
     expect(html).toContain("Installing binary...");
-    expect(html).toContain("取消安装");
+    expect(html).toMatch(
+      /agent-lifecycle-status-header[\s\S]*agent-lifecycle-status-actions[\s\S]*取消安装/,
+    );
     expect(html).not.toContain('role="dialog"');
   });
 
@@ -362,6 +367,10 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("当前版本 v2.1.10");
     expect(html).toContain("更新命令");
     expect(html).toContain("允许并更新");
+    expect(html).toMatch(
+      /agent-lifecycle-cmd-row[\s\S]*remote-text-link agent-lifecycle-cmd-action[\s\S]*允许并更新/,
+    );
+    expect(html).not.toContain('class="agent-lifecycle-actions"');
     expect(html).not.toContain("primary-button");
     expect(html).not.toContain("HTTPS_PROXY");
     expect(html).not.toContain("Windows · powershell");
@@ -383,10 +392,25 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("校验命令");
     expect(html).toContain("codex login status");
     expect(html).toContain("打开终端登录");
+    expect(html).toMatch(
+      /agent-lifecycle-cmd-row[\s\S]*codex login[\s\S]*agent-lifecycle-cmd-actions[\s\S]*打开终端登录[\s\S]*复制[\s\S]*校验命令/,
+    );
+    expect(html).not.toContain('class="agent-lifecycle-actions"');
     expect(html).not.toContain("primary-button");
     expect(html).not.toContain("刷新模型");
     expect(html).not.toContain("允许并安装");
     expect(html).not.toContain("允许并更新");
+  });
+
+  it("inlines install link in login intro when agent is missing", async () => {
+    const html = await renderCard("codex", makeItem("codex", { status: "missing" }), {
+      initialTab: "login",
+      canOpenLoginTerminal: true,
+    });
+
+    expect(html).toMatch(/agent-lifecycle-intro[\s\S]*agent-lifecycle-inline-link[\s\S]*前往安装/);
+    expect(html).not.toContain("打开终端登录");
+    expect(html).not.toContain('class="agent-lifecycle-actions"');
   });
 
   it("renders in-place succeeded result with collapsed logs and navigation to login/config", async () => {
@@ -417,8 +441,10 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("安装完成");
     expect(html).toContain("v0.118.0");
     expect(html).toContain("后台已触发 Conflua 插件同步");
-    expect(html).toContain("前往登录");
-    expect(html).toContain("前往配置");
+    expect(html).toMatch(
+      /agent-lifecycle-status-header[\s\S]*agent-lifecycle-status-actions[\s\S]*前往登录[\s\S]*前往配置/,
+    );
+    expect(html).not.toContain('class="agent-lifecycle-actions"');
     expect(html).toContain("展开日志");
     expect(html).not.toContain("Installed successfully");
     expect(html).not.toContain("codex login");

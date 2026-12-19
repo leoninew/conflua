@@ -19,18 +19,38 @@
           </span>
         </div>
 
-        <button
-          v-if="logs.length > 0"
-          type="button"
-          class="remote-text-link agent-lifecycle-copy-btn"
-          @click="copyLogs"
-        >
-          <Check v-if="copiedLogs" :size="13" :stroke-width="1.8" aria-hidden="true" />
-          <Copy v-else :size="13" :stroke-width="1.7" aria-hidden="true" />
-          <span>
-            {{ copiedLogs ? t("remoteAccess.copied") : t("settings.agentSetup.copyLogs") }}
-          </span>
-        </button>
+        <div v-if="logs.length > 0 || canInstall" class="agent-lifecycle-status-actions">
+          <button
+            v-if="logs.length > 0"
+            type="button"
+            class="remote-text-link agent-lifecycle-copy-btn"
+            @click="copyLogs"
+          >
+            <Check v-if="copiedLogs" :size="13" :stroke-width="1.8" aria-hidden="true" />
+            <Copy v-else :size="13" :stroke-width="1.7" aria-hidden="true" />
+            <span>
+              {{ copiedLogs ? t("remoteAccess.copied") : t("settings.agentSetup.copyLogs") }}
+            </span>
+          </button>
+          <button
+            v-if="canInstall"
+            type="button"
+            class="remote-text-link remote-text-link-danger agent-lifecycle-cmd-action"
+            :disabled="cancellingInstall"
+            @click="emit('cancelInstall')"
+          >
+            <AppSpinner v-if="cancellingInstall" />
+            <span>
+              {{
+                cancellingInstall
+                  ? t("settings.agentSetup.cancellingInstall")
+                  : activeAction === "update"
+                    ? t("settings.agentSetup.cancelUpdateAction")
+                    : t("settings.agentSetup.cancelInstallAction")
+              }}
+            </span>
+          </button>
+        </div>
       </div>
 
       <div class="agent-lifecycle-log-wrap">
@@ -41,53 +61,55 @@
           logsText || t("settings.agentSetup.logsWaiting")
         }}</pre>
       </div>
-
-      <div v-if="canInstall" class="agent-lifecycle-actions">
-        <button
-          type="button"
-          class="agent-lifecycle-action-link is-danger"
-          :disabled="cancellingInstall"
-          @click="emit('cancelInstall')"
-        >
-          <AppSpinner v-if="cancellingInstall" />
-          <span>
-            {{
-              cancellingInstall
-                ? t("settings.agentSetup.cancellingInstall")
-                : activeAction === "update"
-                  ? t("settings.agentSetup.cancelUpdateAction")
-                  : t("settings.agentSetup.cancelInstallAction")
-            }}
-          </span>
-        </button>
-      </div>
     </template>
 
     <!-- Result stage in-place -->
     <template v-else-if="panelStage === 'result' && job">
       <div class="agent-lifecycle-result-summary">
-        <div class="agent-lifecycle-status-badges">
-          <span
-            class="status-badge"
-            :data-tone="
-              job.status === 'succeeded'
-                ? 'success'
-                : job.status === 'failed'
-                  ? 'danger'
-                  : 'warning'
-            "
+        <div class="agent-lifecycle-status-header">
+          <div class="agent-lifecycle-status-badges">
+            <span
+              class="status-badge"
+              :data-tone="
+                job.status === 'succeeded'
+                  ? 'success'
+                  : job.status === 'failed'
+                    ? 'danger'
+                    : 'warning'
+              "
+            >
+              {{ resultStatusLabel }}
+            </span>
+            <span v-if="job.usingProxy" class="status-badge">
+              {{ t("settings.agentSetup.usingProxyTag") }}
+            </span>
+            <span
+              v-if="job.status === 'succeeded' && formattedVersion"
+              class="agent-lifecycle-result-version"
+            >
+              {{ formattedVersion }}
+            </span>
+          </div>
+
+          <div
+            v-if="job.status === 'succeeded' && item.status === 'installed'"
+            class="agent-lifecycle-status-actions"
           >
-            {{ resultStatusLabel }}
-          </span>
-          <span v-if="job.usingProxy" class="status-badge">
-            {{ t("settings.agentSetup.usingProxyTag") }}
-          </span>
-          <span
-            v-if="job.status === 'succeeded' && formattedVersion"
-            class="agent-lifecycle-result-version"
-          >
-            {{ formattedVersion }}
-          </span>
+            <button
+              type="button"
+              class="remote-text-link agent-lifecycle-cmd-action"
+              @click="emit('navigateTab', 'login')"
+            >
+              {{ t("settings.agentSetup.goToLoginAction") }}
+            </button>
+            <button
+              type="button"
+              class="remote-text-link remote-text-link-muted agent-lifecycle-cmd-action"
+              @click="emit('navigateTab', 'config')"
+            >
+              {{ t("settings.agentSetup.goToConfigAction") }}
+            </button>
+          </div>
         </div>
 
         <p class="agent-lifecycle-result-text">
@@ -109,26 +131,6 @@
         >
           {{ t("settings.agentSetup.resolvedPathLabel", { path: item.resolvedPath }) }}
         </p>
-      </div>
-
-      <div
-        v-if="job.status === 'succeeded' && item.status === 'installed'"
-        class="agent-lifecycle-actions"
-      >
-        <button
-          type="button"
-          class="agent-lifecycle-action-link"
-          @click="emit('navigateTab', 'login')"
-        >
-          {{ t("settings.agentSetup.goToLoginAction") }}
-        </button>
-        <button
-          type="button"
-          class="agent-lifecycle-action-link is-muted"
-          @click="emit('navigateTab', 'config')"
-        >
-          {{ t("settings.agentSetup.goToConfigAction") }}
-        </button>
       </div>
 
       <div class="agent-lifecycle-block agent-lifecycle-divider">
@@ -259,29 +261,28 @@
           <span class="agent-lifecycle-field-label">
             {{ t("settings.agentSetup.installCommandLabel") }}
           </span>
-          <pre
-            class="agent-lifecycle-cmd-pre"
-          ><code>{{ item.guide.recommended.command }}</code></pre>
+          <div class="agent-lifecycle-cmd-row">
+            <code class="agent-lifecycle-cmd-code">{{ item.guide.recommended.command }}</code>
+            <button
+              type="button"
+              class="remote-text-link agent-lifecycle-cmd-action"
+              :disabled="controlsDisabled || startingInstall || jobRunning"
+              @click="handleStart('install')"
+            >
+              <AppSpinner v-if="startingInstall" />
+              <span>
+                {{
+                  startingInstall
+                    ? t("settings.agentSetup.startingInstall")
+                    : t("settings.agentSetup.confirmInstall")
+                }}
+              </span>
+            </button>
+          </div>
         </div>
 
-        <div class="agent-lifecycle-actions">
+        <div v-if="item.status === 'missing'" class="agent-lifecycle-actions">
           <button
-            type="button"
-            class="agent-lifecycle-action-link"
-            :disabled="controlsDisabled || startingInstall || jobRunning"
-            @click="handleStart('install')"
-          >
-            <AppSpinner v-if="startingInstall" />
-            <span>
-              {{
-                startingInstall
-                  ? t("settings.agentSetup.startingInstall")
-                  : t("settings.agentSetup.confirmInstall")
-              }}
-            </span>
-          </button>
-          <button
-            v-if="item.status === 'missing'"
             type="button"
             class="agent-lifecycle-text-action"
             @click="emit('navigateTab', 'config')"
@@ -453,27 +454,24 @@
           <span class="agent-lifecycle-field-label">
             {{ t("settings.agentSetup.updateCommandLabel") }}
           </span>
-          <pre
-            class="agent-lifecycle-cmd-pre"
-          ><code>{{ item.guide.recommended.command }}</code></pre>
-        </div>
-
-        <div class="agent-lifecycle-actions">
-          <button
-            type="button"
-            class="agent-lifecycle-action-link"
-            :disabled="controlsDisabled || startingInstall || jobRunning"
-            @click="handleStart('update')"
-          >
-            <AppSpinner v-if="startingInstall" />
-            <span>
-              {{
-                startingInstall
-                  ? t("settings.agentSetup.startingUpdate")
-                  : t("settings.agentSetup.confirmUpdate")
-              }}
-            </span>
-          </button>
+          <div class="agent-lifecycle-cmd-row">
+            <code class="agent-lifecycle-cmd-code">{{ item.guide.recommended.command }}</code>
+            <button
+              type="button"
+              class="remote-text-link agent-lifecycle-cmd-action"
+              :disabled="controlsDisabled || startingInstall || jobRunning"
+              @click="handleStart('update')"
+            >
+              <AppSpinner v-if="startingInstall" />
+              <span>
+                {{
+                  startingInstall
+                    ? t("settings.agentSetup.startingUpdate")
+                    : t("settings.agentSetup.confirmUpdate")
+                }}
+              </span>
+            </button>
+          </div>
         </div>
       </template>
 
@@ -529,7 +527,17 @@
 
     <!-- Tab: Sign in -->
     <template v-else>
-      <p class="agent-lifecycle-intro">{{ loginIntroText }}</p>
+      <p class="agent-lifecycle-intro">
+        <span>{{ loginIntroText }}</span>
+        <button
+          v-if="item.status !== 'installed'"
+          type="button"
+          class="agent-lifecycle-inline-link"
+          @click="emit('navigateTab', 'install')"
+        >
+          {{ t("settings.agentSetup.goToInstallAction") }}
+        </button>
+      </p>
 
       <div class="setup-field">
         <span class="agent-lifecycle-field-label">
@@ -537,27 +545,46 @@
         </span>
         <div class="agent-lifecycle-cmd-row">
           <code class="agent-lifecycle-cmd-code">{{ item.guide.loginCommand }}</code>
-          <button
-            type="button"
-            class="remote-text-link agent-lifecycle-copy-btn"
-            :aria-label="t('settings.agentSetup.copyLoginCommand')"
-            @click="copyCommand(item.guide.loginCommand)"
-          >
-            <Check
-              v-if="copiedValue === item.guide.loginCommand"
-              :size="13"
-              :stroke-width="1.8"
-              aria-hidden="true"
-            />
-            <Copy v-else :size="13" :stroke-width="1.7" aria-hidden="true" />
-            <span>
-              {{
-                copiedValue === item.guide.loginCommand
-                  ? t("remoteAccess.copied")
-                  : t("settings.agentSetup.copy")
-              }}
-            </span>
-          </button>
+          <div class="agent-lifecycle-cmd-actions">
+            <button
+              v-if="item.status === 'installed' && canOpenLoginTerminal"
+              type="button"
+              class="remote-text-link agent-lifecycle-cmd-action"
+              :disabled="controlsDisabled || openingLoginTerminal"
+              @click="emit('openLoginTerminal')"
+            >
+              <AppSpinner v-if="openingLoginTerminal" />
+              <Terminal v-else :size="13" :stroke-width="1.7" aria-hidden="true" />
+              <span>
+                {{
+                  openingLoginTerminal
+                    ? t("settings.agentSetup.openingLoginTerminal")
+                    : t("settings.agentSetup.openLoginTerminal")
+                }}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="remote-text-link agent-lifecycle-copy-btn"
+              :aria-label="t('settings.agentSetup.copyLoginCommand')"
+              @click="copyCommand(item.guide.loginCommand)"
+            >
+              <Check
+                v-if="copiedValue === item.guide.loginCommand"
+                :size="13"
+                :stroke-width="1.8"
+                aria-hidden="true"
+              />
+              <Copy v-else :size="13" :stroke-width="1.7" aria-hidden="true" />
+              <span>
+                {{
+                  copiedValue === item.guide.loginCommand
+                    ? t("remoteAccess.copied")
+                    : t("settings.agentSetup.copy")
+                }}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -589,37 +616,6 @@
             </span>
           </button>
         </div>
-      </div>
-
-      <div
-        v-if="(item.status === 'installed' && canOpenLoginTerminal) || item.status !== 'installed'"
-        class="agent-lifecycle-actions"
-      >
-        <button
-          v-if="item.status === 'installed' && canOpenLoginTerminal"
-          type="button"
-          class="agent-lifecycle-action-link"
-          :disabled="controlsDisabled || openingLoginTerminal"
-          @click="emit('openLoginTerminal')"
-        >
-          <AppSpinner v-if="openingLoginTerminal" />
-          <Terminal v-else :size="14" :stroke-width="1.7" aria-hidden="true" />
-          <span>
-            {{
-              openingLoginTerminal
-                ? t("settings.agentSetup.openingLoginTerminal")
-                : t("settings.agentSetup.openLoginTerminal")
-            }}
-          </span>
-        </button>
-        <button
-          v-else
-          type="button"
-          class="agent-lifecycle-action-link"
-          @click="emit('navigateTab', 'install')"
-        >
-          {{ t("settings.agentSetup.goToInstallAction") }}
-        </button>
       </div>
     </template>
 
@@ -1008,22 +1004,6 @@
     border-radius: var(--radius-xs);
   }
 
-  .agent-lifecycle-cmd-pre {
-    margin: 0;
-    padding: 10px 12px;
-    border: 1px solid hsl(var(--border));
-    border-radius: var(--radius-sm);
-    background: hsl(var(--muted) / 0.45);
-    color: hsl(var(--foreground));
-    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    user-select: all;
-  }
-
   .agent-lifecycle-cmd-list {
     display: grid;
     gap: 8px;
@@ -1032,7 +1012,8 @@
   .agent-lifecycle-cmd-row {
     display: flex;
     align-items: center;
-    gap: 10px;
+    justify-content: space-between;
+    gap: 10px 12px;
     min-width: 0;
     padding: 8px 12px;
     border: 1px solid hsl(var(--border));
@@ -1060,7 +1041,17 @@
     user-select: all;
   }
 
-  .agent-lifecycle-copy-btn {
+  .agent-lifecycle-cmd-actions,
+  .agent-lifecycle-status-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    flex: none;
+  }
+
+  .agent-lifecycle-copy-btn,
+  .agent-lifecycle-cmd-action {
     flex: none;
     margin-inline: 0;
   }
@@ -1070,50 +1061,6 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 10px 16px;
-  }
-
-  .agent-lifecycle-action-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 2px 0;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: hsl(var(--primary));
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 400;
-    cursor: pointer;
-    transition:
-      color 120ms ease,
-      opacity 120ms ease;
-  }
-
-  .agent-lifecycle-action-link:hover:not(:disabled) {
-    text-decoration: underline;
-  }
-
-  .agent-lifecycle-action-link:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 2px;
-  }
-
-  .agent-lifecycle-action-link:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
-  }
-
-  .agent-lifecycle-action-link.is-danger {
-    color: hsl(var(--destructive));
-  }
-
-  .agent-lifecycle-action-link.is-muted {
-    color: hsl(var(--muted-foreground));
-  }
-
-  .agent-lifecycle-action-link.is-muted:hover:not(:disabled) {
-    color: hsl(var(--foreground));
   }
 
   .agent-lifecycle-text-action {
@@ -1281,7 +1228,6 @@
 
   @media (hover: none), (pointer: coarse) {
     .agent-lifecycle-collapse-btn,
-    .agent-lifecycle-action-link,
     .agent-lifecycle-text-action,
     .agent-lifecycle-link {
       min-height: 40px;
