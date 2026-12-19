@@ -1,15 +1,15 @@
 <template>
   <SettingsCard :title="t('shortcuts.settings.title')" :section-id="props.sectionId">
     <template #actions>
-      <AppButton
-        variant="secondary"
-        class="shortcuts-reset-all-btn"
+      <button
+        type="button"
+        class="remote-text-link shortcuts-reset-all-btn"
         :disabled="!hasOverrides"
         @mousedown.prevent
         @click="handleResetAll"
       >
         {{ t("shortcuts.settings.resetAll") }}
-      </AppButton>
+      </button>
     </template>
 
     <div class="shortcuts-settings">
@@ -137,32 +137,32 @@
                   </kbd>
                 </span>
                 <span class="shortcuts-settings-conflict-text">
-                  {{
-                    t("shortcuts.settings.conflictMessage", {
-                      action: conflictActionLabel,
-                    })
-                  }}
+                  <span>
+                    {{
+                      t("shortcuts.settings.conflictMessage", {
+                        action: conflictActionLabel,
+                      })
+                    }}
+                  </span>
+                  <button
+                    type="button"
+                    class="shortcuts-conflict-link"
+                    data-action="replace-conflict"
+                    @mousedown.prevent
+                    @click="confirmConflict"
+                  >
+                    {{ t("shortcuts.settings.replaceAction") }}
+                  </button>
+                  <button
+                    type="button"
+                    class="shortcuts-conflict-link is-muted"
+                    data-action="cancel-conflict"
+                    @mousedown.prevent
+                    @click="cancelConflict"
+                  >
+                    {{ t("shortcuts.settings.cancelAction") }}
+                  </button>
                 </span>
-              </div>
-              <div class="shortcuts-settings-conflict-actions">
-                <AppButton
-                  variant="primary"
-                  class="shortcuts-inline-btn"
-                  data-action="replace-conflict"
-                  @mousedown.prevent
-                  @click="confirmConflict"
-                >
-                  {{ t("shortcuts.settings.replaceAction") }}
-                </AppButton>
-                <AppButton
-                  variant="secondary"
-                  class="shortcuts-inline-btn"
-                  data-action="cancel-conflict"
-                  @mousedown.prevent
-                  @click="cancelConflict"
-                >
-                  {{ t("shortcuts.settings.cancelAction") }}
-                </AppButton>
               </div>
             </div>
 
@@ -188,7 +188,6 @@
   import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
-  import AppButton from "@/components/AppButton.vue";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import {
     PC_SHORTCUTS,
@@ -533,12 +532,6 @@
 </script>
 
 <style scoped>
-  .shortcuts-reset-all-btn {
-    padding: 5px 12px;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-  }
-
   .shortcuts-settings {
     display: grid;
     gap: 16px;
@@ -774,17 +767,34 @@
     line-height: var(--line-height-caption);
   }
 
-  .shortcuts-settings-conflict-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
+  .shortcuts-conflict-link {
+    display: inline;
+    margin-inline-start: 8px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: hsl(var(--primary));
+    font: inherit;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
   }
 
-  .shortcuts-inline-btn {
-    min-height: 28px;
-    padding: 3px 10px;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
+  .shortcuts-conflict-link:hover {
+    text-decoration: underline;
+  }
+
+  .shortcuts-conflict-link:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+  }
+
+  .shortcuts-conflict-link.is-muted {
+    color: hsl(var(--muted-foreground));
+  }
+
+  .shortcuts-conflict-link.is-muted:hover {
+    color: hsl(var(--foreground));
   }
 </style>

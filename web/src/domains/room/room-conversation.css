@@ -734,30 +734,26 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px;
-  border: 1px solid hsl(var(--border) / 0.8);
+  padding: 0;
+  border: 0;
   border-radius: var(--radius-xs);
-  background: hsl(var(--background) / 0.75);
+  background: transparent;
   color: hsl(var(--muted-foreground));
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
   cursor: pointer;
-  transition:
-    color 120ms,
-    background 120ms,
-    border-color 120ms;
+  transition: color 120ms;
 }
 .message-code-copy:hover {
   color: hsl(var(--foreground));
-  background: hsl(var(--background));
+  text-decoration: underline;
 }
 .message-code-copy:focus-visible {
   outline: 2px solid hsl(var(--primary));
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 .message-code-copy[data-copied="true"] {
   color: hsl(var(--success));
-  border-color: hsl(var(--success) / 0.45);
 }
 .message-code-block .code-tok-comment {
   color: #6a737d;

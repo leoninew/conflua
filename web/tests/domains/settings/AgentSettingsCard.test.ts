@@ -200,6 +200,8 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("安装命令");
     expect(html).toContain("https://chatgpt.com/codex/install.ps1");
     expect(html).toContain("允许并安装");
+    expect(html).toContain('class="agent-lifecycle-action-link"');
+    expect(html).not.toContain("primary-button");
     expect(html).toContain("已安装？手动指定路径");
     expect(html).not.toContain("HTTPS_PROXY");
     expect(html).not.toContain('role="dialog"');
@@ -360,6 +362,7 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("当前版本 v2.1.10");
     expect(html).toContain("更新命令");
     expect(html).toContain("允许并更新");
+    expect(html).not.toContain("primary-button");
     expect(html).not.toContain("HTTPS_PROXY");
     expect(html).not.toContain("Windows · powershell");
     expect(html).not.toContain("codex login");
@@ -380,6 +383,7 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("校验命令");
     expect(html).toContain("codex login status");
     expect(html).toContain("打开终端登录");
+    expect(html).not.toContain("primary-button");
     expect(html).not.toContain("刷新模型");
     expect(html).not.toContain("允许并安装");
     expect(html).not.toContain("允许并更新");
@@ -447,6 +451,9 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("（退出码 1）");
     expect(html).toContain("curl: (7) Failed to connect");
     expect(html).toContain("收起日志");
+    expect(html).toContain('class="agent-lifecycle-inline-link"');
     expect(html).toContain("重试");
+    expect(html).not.toContain('class="agent-lifecycle-actions"');
+    expect(html).not.toContain("primary-button");
   });
 });

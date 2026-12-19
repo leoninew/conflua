@@ -50,12 +50,14 @@
               >
                 {{ t("remoteAccess.reject") }}
               </button>
-              <AppButton
-                class="remote-approve-button"
+              <button
+                type="button"
+                class="remote-text-link"
                 :disabled="busy || Date.parse(pair.expiresAt) <= now"
                 @click="run(() => bridge.approve(pair.requestId))"
-                >{{ t("remoteAccess.approve") }}</AppButton
               >
+                {{ t("remoteAccess.approve") }}
+              </button>
             </div>
           </div>
         </li>
@@ -322,12 +324,8 @@
   .actions {
     display: inline-flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
     flex: none;
-  }
-  .remote-approve-button {
-    min-height: 30px;
-    padding: 4px 12px;
   }
   .remote-section .field-error {
     margin: 0;

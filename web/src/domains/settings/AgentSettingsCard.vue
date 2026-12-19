@@ -151,7 +151,16 @@
       <template v-else>
         <div v-if="setupItem?.status === 'invalid_path'" class="agent-state-surface">
           <p class="agent-state-description">
-            {{ t("settings.agentSetup.invalidPathCardHint") }}
+            <span>{{ t("settings.agentSetup.invalidPathCardHint") }}</span>
+            <button
+              v-if="!setupItem.detectedDefaultPath"
+              type="button"
+              class="agent-settings-inline-link"
+              :disabled="controlsDisabled"
+              @click="selectTab('install')"
+            >
+              {{ t("settings.agentSetup.goToInstallAction") }}
+            </button>
           </p>
 
           <div v-if="setupItem.detectedDefaultPath" class="agent-detected-recovery">
@@ -164,31 +173,23 @@
               </code>
             </div>
             <div class="agent-state-actions">
-              <AppButton
-                variant="primary"
+              <button
+                type="button"
+                class="agent-settings-action-link"
                 :disabled="controlsDisabled || setupLoading"
                 @click="applyDetectedDefaultPath"
               >
                 {{ t("settings.agentSetup.useDetectedDefaultPath") }}
-              </AppButton>
-              <AppButton
-                variant="secondary"
+              </button>
+              <button
+                type="button"
+                class="agent-settings-action-link is-muted"
                 :disabled="controlsDisabled"
                 @click="selectTab('install')"
               >
                 {{ t("settings.agentSetup.goToInstallAction") }}
-              </AppButton>
+              </button>
             </div>
-          </div>
-
-          <div v-else class="agent-state-actions">
-            <AppButton
-              variant="secondary"
-              :disabled="controlsDisabled"
-              @click="selectTab('install')"
-            >
-              {{ t("settings.agentSetup.goToInstallAction") }}
-            </AppButton>
           </div>
         </div>
 
@@ -196,7 +197,15 @@
           v-else-if="setupItem?.status === 'missing'"
           class="agent-state-description agent-state-surface"
         >
-          {{ t("settings.agentSetup.missingConfigHint", { name: agentName }) }}
+          <span>{{ t("settings.agentSetup.missingConfigHint", { name: agentName }) }}</span>
+          <button
+            type="button"
+            class="agent-settings-inline-link"
+            :disabled="controlsDisabled"
+            @click="selectTab('install')"
+          >
+            {{ t("settings.agentSetup.goToInstallAction") }}
+          </button>
         </p>
 
         <div class="agent-settings-basics">
@@ -285,12 +294,6 @@
           </div>
         </div>
 
-        <div v-if="setupItem?.status === 'missing'" class="agent-state-actions">
-          <AppButton variant="secondary" :disabled="controlsDisabled" @click="selectTab('install')">
-            {{ t("settings.agentSetup.goToInstallAction") }}
-          </AppButton>
-        </div>
-
         <div v-if="!modelsBlockedBySetup" class="setup-field agent-models-field">
           <div class="agent-models-header">
             <div class="agent-models-title-row">
@@ -298,15 +301,15 @@
                 {{ t("settings.agentModels") }}
               </span>
               <span class="agent-models-summary">{{ modelsSummary }}</span>
-              <AppButton
+              <button
                 v-if="!modelsPending && !modelsError && !loadFailed"
-                variant="plain"
-                class="agent-models-action-btn agent-models-refresh-btn"
+                type="button"
+                class="remote-text-link agent-models-refresh-btn"
                 :disabled="controlsDisabled"
                 @click="loadAllModels(true)"
               >
                 {{ t("setup.refreshModels") }}
-              </AppButton>
+              </button>
             </div>
             <div v-if="showModelSearch" class="agent-models-search">
               <AppInput
@@ -325,12 +328,12 @@
             {{ t("models.loading") }}
           </AppLoading>
 
-          <div v-else-if="modelsError" class="agent-models-error" role="alert">
-            <p class="field-error">{{ translateMessage(modelsError) }}</p>
-            <AppButton variant="plain" class="agent-models-action-btn" @click="loadAllModels(true)">
+          <p v-else-if="modelsError" class="field-error agent-models-error-text" role="alert">
+            <span>{{ translateMessage(modelsError) }}</span>
+            <button type="button" class="agent-settings-inline-link" @click="loadAllModels(true)">
               {{ t("common.retry") }}
-            </AppButton>
-          </div>
+            </button>
+          </p>
 
           <p v-else-if="modelItems.length === 0" class="agent-models-state">
             {{ t("settings.agentModelsEmpty") }}
@@ -1179,7 +1182,75 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 10px 12px;
+    gap: 10px 16px;
+  }
+
+  .agent-settings-action-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: hsl(var(--primary));
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 400;
+    cursor: pointer;
+    transition:
+      color 120ms ease,
+      opacity 120ms ease;
+  }
+
+  .agent-settings-action-link:hover:not(:disabled) {
+    text-decoration: underline;
+  }
+
+  .agent-settings-action-link:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+  }
+
+  .agent-settings-action-link:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .agent-settings-action-link.is-muted {
+    color: hsl(var(--muted-foreground));
+  }
+
+  .agent-settings-action-link.is-muted:hover:not(:disabled) {
+    color: hsl(var(--foreground));
+  }
+
+  .agent-settings-inline-link {
+    display: inline;
+    margin-inline-start: 8px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: hsl(var(--primary));
+    font: inherit;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .agent-settings-inline-link:hover:not(:disabled) {
+    text-decoration: underline;
+  }
+
+  .agent-settings-inline-link:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 2px;
+  }
+
+  .agent-settings-inline-link:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   .agent-detected-recovery {
@@ -1282,21 +1353,6 @@
     margin-inline-start: auto;
   }
 
-  .agent-models-action-btn {
-    padding: 2px 6px;
-    margin-inline: -6px;
-    border-radius: 4px;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
-    color: hsl(var(--primary));
-    text-decoration: none;
-  }
-
-  .agent-models-action-btn:hover:not(:disabled) {
-    background: hsl(var(--primary) / 0.1);
-  }
-
   .agent-models-refresh-btn {
     margin-inline: 0;
   }
@@ -1308,18 +1364,7 @@
     color: hsl(var(--muted-foreground));
   }
 
-  .agent-models-error {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 8px 10px;
-    border: 1px solid hsl(var(--border));
-    border-radius: var(--radius);
-    background: hsl(var(--muted) / 0.35);
-  }
-
-  .agent-models-error .field-error {
+  .agent-models-error-text {
     margin: 0;
   }
 
@@ -1449,10 +1494,8 @@
       min-height: 44px;
       padding: 8px 10px;
     }
-    .agent-models-action-btn {
-      min-height: 38px;
-      padding: 6px 8px;
-      margin-inline: -8px;
+    .agent-settings-action-link {
+      min-height: 40px;
     }
     .agent-models-toggle {
       min-height: 38px;

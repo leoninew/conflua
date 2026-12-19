@@ -168,9 +168,7 @@ describe("ShortcutsSettingsCard", () => {
     expect((defaultHtml.match(/class="shortcuts-settings-item"/g) ?? []).length).toBe(
       PC_SHORTCUTS.length,
     );
-    expect(defaultHtml).toMatch(
-      /class="app-button secondary-button shortcuts-reset-all-btn"[^>]*disabled/,
-    );
+    expect(defaultHtml).toMatch(/class="remote-text-link shortcuts-reset-all-btn"[^>]*disabled/);
 
     setShortcutBinding("switch-project", { code: "KeyP", keyFallback: "p", mod: true });
     clearShortcutBinding("switch-device");
@@ -185,9 +183,7 @@ describe("ShortcutsSettingsCard", () => {
     expect(customHtml).toContain("未设置");
     expect(customHtml).toContain(">Ctrl</kbd>");
     expect(customHtml).toContain(">P</kbd>");
-    expect(customHtml).not.toMatch(
-      /class="app-button secondary-button shortcuts-reset-all-btn"[^>]*disabled/,
-    );
+    expect(customHtml).not.toMatch(/class="remote-text-link shortcuts-reset-all-btn"[^>]*disabled/);
   });
 
   it("records valid combos, ignores modifier-only, reports validation errors, and handles Escape/Backspace/Delete", () => {

@@ -35,6 +35,7 @@
         <span
           class="capability-option-label"
           :class="{ 'member-option-label': option.type === 'member' }"
+          :title="option.type === 'skill' ? `/${option.label}` : undefined"
         >
           <AppIcon v-if="option.type === 'member'" :name="option.icon" class="member-marker" />
           <span v-else aria-hidden="true">/</span>
@@ -50,6 +51,7 @@
         <span
           v-if="option.type === 'skill' && option.description"
           class="capability-option-description"
+          :title="option.description"
         >
           {{ option.description }}
         </span>
@@ -251,21 +253,47 @@
     width: min(100%, 240px);
     min-width: 0;
   }
+  #capability-options {
+    padding-bottom: 4px;
+  }
   .capability-picker-heading {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 12px;
+    padding: 4px 10px;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .capability-picker-heading .icon-button {
+    width: 24px;
+    height: 24px;
+  }
+  .capability-picker-heading .icon-button svg {
+    width: 14px;
+    height: 14px;
   }
   .capability-picker-status {
-    padding: 4px 12px;
+    padding: 4px 10px;
     color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .capability-picker-status:empty {
+    display: none;
   }
   .capability-option {
-    display: block;
+    display: grid;
+    grid-template-columns: minmax(180px, 40%) minmax(0, 1fr);
+    align-items: center;
+    column-gap: 12px;
     width: 100%;
-    padding: 8px 12px;
+    padding: 5px 10px;
     text-align: left;
+  }
+  .member-picker .capability-option {
+    display: block;
+    padding: 6px 10px;
   }
   .capability-option[aria-selected="true"] {
     background: hsl(var(--accent));
@@ -278,12 +306,16 @@
     color: currentColor;
     opacity: 0.78;
   }
-  .capability-option-label,
-  .capability-option-description {
-    display: block;
-  }
   .capability-option-label {
-    overflow-wrap: anywhere;
+    display: flex;
+    min-width: 0;
+    align-items: baseline;
+    font-size: var(--font-size-body);
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+  .capability-option-label:only-child {
+    grid-column: 1 / -1;
   }
   .member-option-label {
     display: flex;
@@ -319,15 +351,37 @@
     flex-shrink: 0;
   }
   .capability-option-description {
+    display: block;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
   }
 
   @container conversation (max-width: 600px) {
     .capability-picker {
       max-height: min(320px, 50dvh);
+    }
+    .capability-picker:not(.member-picker) .capability-option {
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 1px;
+    }
+    .capability-picker:not(.member-picker) .capability-option-label {
+      display: block;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  @media (hover: none), (pointer: coarse) {
+    .capability-option {
+      min-height: 40px;
+      padding: 7px 10px;
     }
   }
 </style>
