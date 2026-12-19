@@ -19,7 +19,14 @@ def test_capability_queries_release_scope_and_pass_exact_room_and_target(
     skills = SkillCatalog(skills=[], errors=[])
     servers = McpCatalog(servers=[])
 
-    def list_skills(workspace_path: str, *, force_reload: bool = False) -> SkillCatalog:
+    def list_skills(
+        workspace_path: str,
+        *,
+        force_reload: bool = False,
+        runtime: str | None = None,
+        runtimes: object = None,
+    ) -> SkillCatalog:
+        del workspace_path, force_reload, runtime, runtimes
         room_scope.read.return_value.__exit__.assert_called_once()
         return skills
 
@@ -32,7 +39,7 @@ def test_capability_queries_release_scope_and_pass_exact_room_and_target(
     service = CapabilityService(room_scope, driver)
     assert service.skills("conflua", force_reload=True) is skills
     assert service.mcp_servers("conflua", "frontend-worker") is servers
-    driver.list_skills.assert_called_once_with("d:/project", force_reload=True)
+    driver.list_skills.assert_called_once_with("d:/project", force_reload=True, runtime="codex")
     driver.list_mcp_servers.assert_called_once_with("frontend-worker-session")
     repositories.members.list_sessions.assert_not_called()
 
@@ -84,7 +91,9 @@ def test_driver_failure_has_a_safe_public_error(room_scope: MagicMock) -> None:
     assert "secret-token" not in str(caught.value)
 
 
-def test_skills_forwards_explicit_runtime_to_driver(room_scope: MagicMock) -> None:
+def test_skills_forwards_explicit_runtime_to_driver(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
     driver = Mock(spec=CapabilityDriver)
     skills = SkillCatalog(skills=[], errors=[])
     driver.list_skills.return_value = skills
@@ -92,3 +101,46 @@ def test_skills_forwards_explicit_runtime_to_driver(room_scope: MagicMock) -> No
     driver.list_skills.assert_called_once_with(
         "d:/project", force_reload=False, runtime="antigravity"
     )
+    repositories.members.list_members.assert_not_called()
+
+
+def test_skills_forwards_explicit_multi_runtimes_deduplicated(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
+    driver = Mock(spec=CapabilityDriver)
+    skills = SkillCatalog(skills=[], errors=[])
+    driver.list_skills.return_value = skills
+    result = CapabilityService(room_scope, driver).skills(
+        "conflua", runtimes=["antigravity", "codex", "antigravity"]
+    )
+    assert result is skills
+    driver.list_skills.assert_called_once_with(
+        "d:/project", force_reload=False, runtimes=("antigravity", "codex")
+    )
+    repositories.members.list_members.assert_not_called()
+
+
+def test_skills_infers_channel_member_runtimes_and_zero_agent_fallback(
+    room_state: RoomState, room_scope: MagicMock, repositories: Mock
+) -> None:
+    driver = Mock(spec=CapabilityDriver)
+    skills = SkillCatalog(skills=[], errors=[])
+    driver.list_skills.return_value = skills
+    repositories.members.session_runtimes.return_value = {
+        "coordinator-session": "antigravity",
+        "frontend-worker-session": "codex",
+        "backend-worker-session": "antigravity",
+        "test-worker-session": "claude",
+    }
+
+    assert CapabilityService(room_scope, driver).skills("conflua") is skills
+    driver.list_skills.assert_called_once_with(
+        "d:/project", force_reload=False, runtimes=("antigravity", "claude", "codex")
+    )
+    repositories.members.list_sessions.assert_not_called()
+
+    # When channel has only human (no active agent members), passes empty runtimes=() fallback
+    driver.list_skills.reset_mock()
+    room_state.members[:] = [member for member in room_state.members if member.kind == "human"]
+    assert CapabilityService(room_scope, driver).skills("conflua") is skills
+    driver.list_skills.assert_called_once_with("d:/project", force_reload=False, runtimes=())

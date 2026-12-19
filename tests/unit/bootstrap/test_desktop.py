@@ -35,7 +35,7 @@ def create_test_app(*, settings: Settings, static_directory: Path) -> FastAPI:
 
 
 @pytest.mark.parametrize("frozen", [False, True])
-def test_desktop_starts_plugin_sync_only_when_frozen(
+def test_desktop_starts_plugin_sync_in_dev_and_frozen_modes(
     frozen: bool, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     (tmp_path / "index.html").touch()
@@ -64,21 +64,17 @@ def test_desktop_starts_plugin_sync_only_when_frozen(
 
     assert not (tmp_path / "runtime.json").exists()
 
-    if frozen:
-        if sys.platform == "darwin":
-            hydrate_env.assert_called_once_with()
-        else:
-            hydrate_env.assert_not_called()
-        start_sync.assert_called_once_with(
-            preferences,
-            tmp_path,
-            tmp_path,
-            host_timeout=45.0,
-            command_timeout=8.0,
-        )
+    if frozen and sys.platform == "darwin":
+        hydrate_env.assert_called_once_with()
     else:
         hydrate_env.assert_not_called()
-        start_sync.assert_not_called()
+    start_sync.assert_called_once_with(
+        preferences,
+        tmp_path.resolve(),
+        tmp_path.resolve(),
+        host_timeout=45.0,
+        command_timeout=8.0,
+    )
 
 
 def test_local_api_server_prebinds_before_building_and_stops(monkeypatch: MonkeyPatch) -> None:
@@ -338,6 +334,7 @@ def test_desktop_creates_hidden_window_and_reveals_once_on_loaded(
     monkeypatch.setattr(desktop, "configure_logging", Mock())
     monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
     monkeypatch.setattr(desktop, "LocalApiServer", api_server)
+    monkeypatch.setattr(desktop, "start_plugin_sync", Mock())
 
     desktop.run_desktop(
         settings=settings, resources=tmp_path, user_root=tmp_path, webview_api=webview_api
@@ -404,6 +401,7 @@ def exit_window(tmp_path: Path, monkeypatch: MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(desktop, "LocalApiServer", server)
     monkeypatch.setattr(desktop, "configure_logging", Mock())
     monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
+    monkeypatch.setattr(desktop, "start_plugin_sync", Mock())
     monkeypatch.setattr(desktop, "_publish_exit_notifications", notifications)
     monkeypatch.setattr(
         desktop, "threading", SimpleNamespace(Lock=Lock, Timer=timer, Thread=worker)
@@ -861,6 +859,7 @@ def _create_tray_exit_fixture(
     monkeypatch.setattr(desktop, "LocalApiServer", server)
     monkeypatch.setattr(desktop, "configure_logging", Mock())
     monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
+    monkeypatch.setattr(desktop, "start_plugin_sync", Mock())
     monkeypatch.setattr(desktop, "_publish_exit_notifications", notifications)
     monkeypatch.setattr(
         desktop, "threading", SimpleNamespace(Lock=Lock, Timer=timer, Thread=worker)
@@ -1061,6 +1060,7 @@ def test_desktop_restores_and_persists_window_geometry(
     monkeypatch.setattr(desktop, "configure_logging", Mock())
     monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
     monkeypatch.setattr(desktop, "LocalApiServer", api_server)
+    monkeypatch.setattr(desktop, "start_plugin_sync", Mock())
 
     desktop.run_desktop(
         settings=settings, resources=tmp_path, user_root=tmp_path, webview_api=webview_api

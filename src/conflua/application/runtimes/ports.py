@@ -87,6 +87,11 @@ class ReconnectCallbackSupport(Protocol):
 
 
 @runtime_checkable
+class LiveSkillSupport(Protocol):
+    def list_live_skills(self, workspace_path: str) -> SkillCatalog: ...
+
+
+@runtime_checkable
 class ExternalQueueSupport(Protocol):
     def enqueue(
         self, thread_id: str, client_message_id: str, request: QueueRequest

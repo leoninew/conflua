@@ -41,7 +41,7 @@
 ```bash
 make deps      # 安装依赖
 make desktop   # 构建前端并启动桌面版
-make install   # 安装 CLI 并把插件同步到本机客户端
+make install   # 安装可编辑 conflua CLI（自带插件由启动时自动同步）
 make uninstall # 卸载 CLI、插件及本机市场注册
 ```
 

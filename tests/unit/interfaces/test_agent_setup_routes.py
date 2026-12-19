@@ -654,7 +654,7 @@ def test_build_app_wires_agent_setup_service_and_closes_on_lifespan_shutdown(
 
 
 @pytest.mark.parametrize("frozen", [False, True])
-def test_desktop_injects_plugin_sync_callback_for_agent_setup_only_when_frozen(
+def test_desktop_injects_plugin_sync_callback_for_agent_setup_in_dev_and_frozen_modes(
     frozen: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -704,17 +704,13 @@ def test_desktop_injects_plugin_sync_callback_for_agent_setup_only_when_frozen(
     captured_app_factories[0](settings=settings, static_directory=tmp_path)
     assert len(captured_callbacks) == 1
     callback = captured_callbacks[0]
-    if frozen:
-        assert callable(callback)
-        assert callback("codex") is True
-        sync_single.assert_called_once_with(
-            "codex",
-            preferences,
-            tmp_path.resolve(),
-            tmp_path.resolve(),
-            host_timeout=45.0,
-            command_timeout=8.0,
-        )
-    else:
-        assert callback is None
-        sync_single.assert_not_called()
+    assert callable(callback)
+    assert callback("codex") is True
+    sync_single.assert_called_once_with(
+        "codex",
+        preferences,
+        tmp_path.resolve(),
+        tmp_path.resolve(),
+        host_timeout=45.0,
+        command_timeout=8.0,
+    )

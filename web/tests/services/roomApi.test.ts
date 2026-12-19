@@ -217,14 +217,40 @@ describe("room API", () => {
     });
   });
 
-  it("requests room skills with an escaped identity and explicit reload", async () => {
+  it("requests room skills with an escaped identity, explicit reload, and repeated runtime query params", async () => {
     const signal = new AbortController().signal;
     await fetchRoomSkills("room/a", true, signal, "channel-default");
-    expect(adapterMock.mock.calls[0][0]).toMatchObject({
+    const withoutRuntime = adapterMock.mock.calls[0][0];
+    expect(withoutRuntime).toMatchObject({
       url: "/api/channel/channel-default/skills",
-      params: { force_reload: true },
       signal,
     });
+    expect(withoutRuntime.params).toBeInstanceOf(URLSearchParams);
+    expect(apiClient.getUri(withoutRuntime)).toBe(
+      "/api/channel/channel-default/skills?force_reload=true",
+    );
+
+    await fetchRoomSkills("room/a", false, signal, "channel-default", []);
+    const emptyRuntimes = adapterMock.mock.calls[1][0];
+    expect(apiClient.getUri(emptyRuntimes)).toBe(
+      "/api/channel/channel-default/skills?force_reload=false",
+    );
+
+    await fetchRoomSkills("room/a", false, signal, "channel-default", ["antigravity"]);
+    const singleRuntime = adapterMock.mock.calls[2][0];
+    expect(apiClient.getUri(singleRuntime)).toBe(
+      "/api/channel/channel-default/skills?force_reload=false&runtime=antigravity",
+    );
+
+    await fetchRoomSkills("room/a", true, signal, "channel-default", [
+      "antigravity",
+      "codex",
+      "antigravity",
+    ]);
+    const multiRuntimes = adapterMock.mock.calls[3][0];
+    expect(apiClient.getUri(multiRuntimes)).toBe(
+      "/api/channel/channel-default/skills?force_reload=true&runtime=antigravity&runtime=codex",
+    );
   });
 
   it("loads a room and sends combined filters and a pagination cursor", async () => {

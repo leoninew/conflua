@@ -422,19 +422,31 @@ class ClaudeRuntimeAdapter:
                 "模型切换结果待确认", code="session_model_update_unknown"
             ) from exc
 
+    def _live_worker_for_workspace(
+        self, config: ClaudeRuntimeConfig, workspace_path: str
+    ) -> ManagedClaudeSession | None:
+        launch_key = _key(config)
+        workspace = normalize_workspace_identity(workspace_path)
+        with self._lock:
+            for key, worker in self._workers.values():
+                if (
+                    worker.client.is_alive
+                    and key == launch_key
+                    and normalize_workspace_identity(worker.cwd) == workspace
+                ):
+                    return worker
+        return None
+
+    def list_live_skills(self, workspace_path: str) -> SkillCatalog:
+        worker = self._live_worker_for_workspace(self._config(), workspace_path)
+        return worker.skills() if worker is not None else SkillCatalog(skills=[])
+
     def list_skills(self, workspace_path: str, *, force_reload: bool = False) -> SkillCatalog:
         config = self._config()
         if not force_reload:
-            launch_key = _key(config)
-            workspace = normalize_workspace_identity(workspace_path)
-            with self._lock:
-                for key, worker in self._workers.values():
-                    if (
-                        worker.client.is_alive
-                        and key == launch_key
-                        and normalize_workspace_identity(worker.cwd) == workspace
-                    ):
-                        return worker.skills()
+            worker = self._live_worker_for_workspace(config, workspace_path)
+            if worker is not None:
+                return worker.skills()
         with self._probe(config, workspace_path) as worker:
             return worker.skills()
 

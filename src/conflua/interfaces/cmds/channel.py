@@ -231,15 +231,22 @@ def channel_clear(client: ConfluaClient) -> ApiResult:
 @click.option(
     "--runtime",
     type=click.Choice(AGENT_RUNTIMES),
-    help="目标智能体运行时（省略时使用默认运行时）",
+    multiple=True,
+    help="目标智能体运行时，可重复指定以查询交集（省略时按频道活跃成员自动推导）",
 )
 @click.pass_obj
 def channel_skills(
     client: ConfluaClient,
     force_reload: bool,
-    runtime: str | None,
+    runtime: tuple[str, ...],
 ) -> ApiResult:
+    unique = list(dict.fromkeys(runtime))
+    if len(unique) > 1:
+        return client.channel_skills(
+            force_reload=force_reload,
+            runtimes=cast(list[AgentRuntime], unique),
+        )
     return client.channel_skills(
         force_reload=force_reload,
-        runtime=cast(AgentRuntime | None, runtime),
+        runtime=cast(AgentRuntime | None, unique[0] if unique else None),
     )

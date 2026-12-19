@@ -1,3 +1,4 @@
+import errno
 import json
 import shutil
 import subprocess
@@ -67,8 +68,9 @@ def test_missing_codex_plugin_registers_and_installs_with_rendered_paths(
     if has_cli:
         cli.parent.mkdir(parents=True)
         cli.touch()
-    monkeypatch.setattr(sys, "platform", "win32")
     resources = resource_root()
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
     claude_config = resources / sync.PLUGIN / ".claude-plugin" / "mcp.json"
     codex_config = resources / sync.PLUGIN / ".codex-plugin" / "mcp.json"
     claude_raw = claude_config.read_bytes()
@@ -84,8 +86,10 @@ def test_missing_codex_plugin_registers_and_installs_with_rendered_paths(
     expected_command = str(cli if has_cli else executable)
     expected_claude = json.loads(claude_raw)
     expected_claude["mcpServers"]["conflua"]["command"] = expected_command
+    expected_claude["mcpServers"]["conflua"]["args"] = ["mcp"]
     expected_codex = json.loads(codex_raw)
     expected_codex["mcpServers"]["conflua"]["command"] = expected_command
+    expected_codex["mcpServers"]["conflua"]["args"] = ["mcp"]
     staged_claude = stage / sync.PLUGIN / ".claude-plugin" / "mcp.json"
     staged_codex = stage / sync.PLUGIN / ".codex-plugin" / "mcp.json"
     assert json.loads(staged_claude.read_bytes()) == expected_claude
@@ -95,6 +99,34 @@ def test_missing_codex_plugin_registers_and_installs_with_rendered_paths(
     assert not (stage / sync.PLUGIN / "mcp_config.json").exists()
     assert not (stage / sync.PLUGIN / ".mcp.json").exists()
     assert not (stage / sync.PLUGIN / "plugin.json").exists()
+
+
+def test_stage_renders_dev_command_and_args_and_separates_stage_hash_from_frozen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resources = resource_root()
+    stage_root = tmp_path / "plugin-stage"
+    executable = tmp_path / ".venv" / "bin" / "python"
+
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    dev_stage = sync._stage(resources, stage_root, executable, __version__)
+    for relative_mcp in (".claude-plugin/mcp.json", ".codex-plugin/mcp.json"):
+        staged = json.loads((dev_stage / sync.PLUGIN / relative_mcp).read_bytes())
+        assert staged["mcpServers"]["conflua"]["command"] == str(executable)
+        assert staged["mcpServers"]["conflua"]["args"] == ["-m", "conflua.cli", "mcp"]
+    codex_staged = json.loads((dev_stage / sync.PLUGIN / ".codex-plugin/mcp.json").read_bytes())
+    assert codex_staged["mcpServers"]["conflua"]["env_vars"] == [
+        "CONFLUA_URL",
+        "CONFLUA_HTTP_TIMEOUT",
+    ]
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    frozen_stage = sync._stage(resources, stage_root, executable, __version__)
+    assert frozen_stage != dev_stage
+    for relative_mcp in (".claude-plugin/mcp.json", ".codex-plugin/mcp.json"):
+        staged = json.loads((frozen_stage / sync.PLUGIN / relative_mcp).read_bytes())
+        assert staged["mcpServers"]["conflua"]["command"] == str(executable)
+        assert staged["mcpServers"]["conflua"]["args"] == ["mcp"]
 
 
 def test_codex_updates_only_owned_marketplace_and_restores_disabled_state_after_failure(
@@ -260,7 +292,7 @@ def test_desktop_attempts_all_four_hosts(tmp_path: Path, monkeypatch: pytest.Mon
     config.claude_config.return_value = ClaudeRuntimeConfig(
         command=("custom-claude",), timeout=5, https_proxy="http://proxy:1234"
     )
-    sync.start_plugin_sync(config, tmp_path, tmp_path)
+    sync.start_plugin_sync(config, resource_root(), tmp_path)
 
     workers = {entry.kwargs["args"][0]: entry.kwargs["args"][1] for entry in thread.call_args_list}
     assert workers.keys() == {"codex", "agy", "claude", "grok"}
@@ -318,17 +350,28 @@ def test_host_failures_are_isolated_and_missing_hosts_skip(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(
-        shutil, "which", lambda command: command if command == "configured-codex" else None
+        shutil,
+        "which",
+        lambda command: command if command in {"configured-codex", "broken-claude"} else None,
     )
-    sync_host = Mock(side_effect=subprocess.TimeoutExpired("codex", 8))
+    sync_host = Mock(
+        side_effect=[
+            subprocess.TimeoutExpired("codex", 8),
+            OSError(errno.ENOEXEC, "Exec format error"),
+        ]
+    )
     monkeypatch.setattr(sync, "_sync_host", sync_host)
 
     sync._sync_safely("codex", lambda: ("configured-codex", ""), tmp_path, tmp_path, tmp_path)
+    sync._sync_safely("claude", lambda: ("broken-claude", ""), tmp_path, tmp_path, tmp_path)
     sync._sync_safely("agy", lambda: ("agy", ""), tmp_path, tmp_path, tmp_path)
 
-    assert sync_host.call_count == 1
-    assert sync_host.call_args.args[0].executable == "configured-codex"
+    assert sync_host.call_count == 2
+    assert sync_host.call_args_list[0].args[0].executable == "configured-codex"
+    assert sync_host.call_args_list[1].args[0].executable == "broken-claude"
     assert "codex Conflua plugin synchronization failed" in caplog.text
+    assert "claude Conflua plugin synchronization failed" in caplog.text
+    assert "Exec format error" in caplog.text
 
 
 @pytest.mark.parametrize("host_name", ["codex", "agy", "claude", "grok"])
@@ -816,6 +859,7 @@ def test_same_version_stale_mcp_path_repairs_grok_and_preserves_disabled_state(
     ]
 
 
+@pytest.mark.parametrize("frozen", [False, True])
 @pytest.mark.parametrize(
     ("host_name", "version", "command_kind"),
     [
@@ -830,13 +874,21 @@ def test_same_version_stale_mcp_path_repairs_grok_and_preserves_disabled_state(
     ],
 )
 def test_same_version_stays_read_only_when_repair_is_not_warranted(
-    tmp_path: Path, host_name: sync.Host, version: str, command_kind: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    frozen: bool,
+    host_name: sync.Host,
+    version: str,
+    command_kind: str,
 ) -> None:
-    executable = tmp_path / "current" / "conflua.exe"
+    resources = resource_root()
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    expected_args = ["mcp"] if frozen else ["-m", "conflua.cli", "mcp"]
+    executable = tmp_path / "current" / ("conflua.exe" if frozen else "python")
     executable.parent.mkdir(parents=True)
     executable.touch()
 
-    existing_other = tmp_path / "other-valid" / "conflua.exe"
+    existing_other = tmp_path / "other-valid" / ("conflua.exe" if frozen else "python")
     existing_other.parent.mkdir(parents=True)
     existing_other.touch()
 
@@ -845,20 +897,22 @@ def test_same_version_stays_read_only_when_repair_is_not_warranted(
         "existing": str(existing_other),
         "missing": str(tmp_path / "deleted" / "conflua.exe"),
     }[command_kind]
+    recorded_args = ["mcp"] if command_kind == "bare" else expected_args
 
     record: dict[str, object] = installed(version)
     if host_name == "claude":
         record.update(
             id=sync.SELECTOR,
             scope="user",
-            mcpServers={"conflua": {"command": command, "args": ["mcp"]}},
+            mcpServers={"conflua": {"command": command, "args": recorded_args}},
         )
     elif host_name == "codex":
         plugin_dir = tmp_path / "codex-plugin"
         mcp_file = plugin_dir / ".codex-plugin" / "mcp.json"
         mcp_file.parent.mkdir(parents=True)
         mcp_file.write_text(
-            json.dumps({"mcpServers": {"conflua": {"command": command}}}), encoding="utf-8"
+            json.dumps({"mcpServers": {"conflua": {"command": command, "args": recorded_args}}}),
+            encoding="utf-8",
         )
         record["source"] = {"source": "local", "path": str(plugin_dir)}
     elif host_name == "grok":
@@ -866,7 +920,8 @@ def test_same_version_stays_read_only_when_repair_is_not_warranted(
         mcp_file = plugin_dir / ".claude-plugin" / "mcp.json"
         mcp_file.parent.mkdir(parents=True)
         mcp_file.write_text(
-            json.dumps({"mcpServers": {"conflua": {"command": command}}}), encoding="utf-8"
+            json.dumps({"mcpServers": {"conflua": {"command": command, "args": recorded_args}}}),
+            encoding="utf-8",
         )
         record["path"] = str(plugin_dir)
 
@@ -875,10 +930,147 @@ def test_same_version_stays_read_only_when_repair_is_not_warranted(
     host.query.return_value = {"installed": [record]} if host_name == "codex" else [record]
     stage_root = tmp_path / "plugin-stage"
 
-    sync._sync_host(host, resource_root(), stage_root, executable)
+    sync._sync_host(host, resources, stage_root, executable)
 
     host.run.assert_not_called()
     assert not stage_root.exists()
+
+
+@pytest.mark.parametrize("host_name", ["claude", "codex", "grok"])
+@pytest.mark.parametrize(
+    ("frozen", "stale_args"),
+    [
+        (False, ["mcp"]),
+        (True, ["-m", "conflua.cli", "mcp"]),
+        (False, None),
+    ],
+)
+def test_same_version_mismatched_mcp_args_triggers_repair(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    host_name: sync.Host,
+    frozen: bool,
+    stale_args: list[str] | None,
+) -> None:
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    executable = tmp_path / "current" / ("conflua.exe" if frozen else "python")
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+
+    server_spec: dict[str, object] = {"command": str(executable)}
+    if stale_args is not None:
+        server_spec["args"] = stale_args
+
+    record: dict[str, object] = installed(__version__)
+    if host_name == "claude":
+        record.update(id=sync.SELECTOR, scope="user", mcpServers={"conflua": server_spec})
+    elif host_name == "codex":
+        plugin_dir = tmp_path / "codex-plugin"
+        mcp_file = plugin_dir / ".codex-plugin" / "mcp.json"
+        mcp_file.parent.mkdir(parents=True)
+        mcp_file.write_text(
+            json.dumps({"mcpServers": {"conflua": server_spec}}),
+            encoding="utf-8",
+        )
+        record["source"] = {"source": "local", "path": str(plugin_dir)}
+    elif host_name == "grok":
+        plugin_dir = tmp_path / "grok-plugin"
+        mcp_file = plugin_dir / ".claude-plugin" / "mcp.json"
+        mcp_file.parent.mkdir(parents=True)
+        mcp_file.write_text(
+            json.dumps({"mcpServers": {"conflua": server_spec}}),
+            encoding="utf-8",
+        )
+        record["path"] = str(plugin_dir)
+
+    assert sync._needs_same_version_mcp_repair(host_name, record, executable) is True
+
+
+def test_claude_same_version_repair_falls_back_to_folder_mcp_when_inline_args_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    executable = tmp_path / "venv" / "bin" / "python"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+
+    folder = tmp_path / "claude-plugin"
+    mcp_file = folder / ".claude-plugin" / "mcp.json"
+    mcp_file.parent.mkdir(parents=True)
+    mcp_file.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "conflua": {
+                        "command": str(executable),
+                        "args": ["-m", "conflua.cli", "mcp"],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert (
+        sync._needs_same_version_mcp_repair(
+            "claude",
+            {
+                "id": sync.SELECTOR,
+                "mcpServers": {"conflua": {"command": str(executable)}},
+                "installPath": str(folder),
+            },
+            executable,
+        )
+        is False
+    )
+
+
+def test_same_version_dev_mode_args_mismatch_repairs_codex_to_module_invocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resources = resource_root()
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    executable = tmp_path / ".venv" / "bin" / "python"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+
+    old_source = tmp_path / "old-stage" / sync.PLUGIN
+    mcp_file = old_source / ".codex-plugin" / "mcp.json"
+    mcp_file.parent.mkdir(parents=True)
+    mcp_file.write_text(
+        json.dumps({"mcpServers": {"conflua": {"command": str(executable), "args": ["mcp"]}}}),
+        encoding="utf-8",
+    )
+
+    host = Mock()
+    host.name = "codex"
+    host.command_timeout = sync.COMMAND_TIMEOUT
+    old_record = {
+        **installed(__version__, enabled=False),
+        "source": {"source": "local", "path": str(old_source)},
+    }
+    host.query.side_effect = [
+        {"installed": [old_record]},
+        {"marketplaces": [{"name": sync.MARKETPLACE, "root": str(tmp_path / "deleted-old-root")}]},
+        {"installed": [installed(__version__, enabled=False)]},
+    ]
+    edit = Mock()
+    monkeypatch.setattr(sync, "_codex_edit", edit)
+    stage_root = tmp_path / "plugin-stage"
+
+    sync._sync_host(host, resources, stage_root, executable)
+
+    (stage,) = stage_root.iterdir()
+    staged_codex = json.loads((stage / sync.PLUGIN / ".codex-plugin" / "mcp.json").read_bytes())
+    assert staged_codex["mcpServers"]["conflua"]["command"] == str(executable)
+    assert staged_codex["mcpServers"]["conflua"]["args"] == ["-m", "conflua.cli", "mcp"]
+    assert edit.call_args_list == [
+        call(host, f"marketplaces.{sync.MARKETPLACE}.source", str(stage)),
+        call(host, f"plugins.{sync.SELECTOR}.enabled", False),
+    ]
+    host.run.assert_called_once_with(
+        "plugin", "add", sync.SELECTOR, "--json", reserve=2 * sync.COMMAND_TIMEOUT
+    )
 
 
 def test_codex_allows_repointing_when_old_stage_directory_was_deleted(
@@ -1082,7 +1274,7 @@ def test_sync_host_plugin_async_spawns_single_host_worker(
         https_proxy="http://127.0.0.1:7897",
     )
 
-    triggered = sync.sync_host_plugin_async("antigravity", config, tmp_path, tmp_path)
+    triggered = sync.sync_host_plugin_async("antigravity", config, resource_root(), tmp_path)
 
     assert triggered is True
     thread.assert_called_once()
@@ -1092,3 +1284,17 @@ def test_sync_host_plugin_async_spawns_single_host_worker(
     assert kwargs["name"] == "conflua-plugin-sync-agy"
     assert kwargs["daemon"] is True
     thread.return_value.start.assert_called_once()
+
+
+def test_plugin_sync_skips_when_bundled_plugin_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    thread = Mock()
+    monkeypatch.setattr(sync, "Thread", thread)
+    config = Mock()
+
+    sync.start_plugin_sync(config, tmp_path, tmp_path)
+    triggered = sync.sync_host_plugin_async("codex", config, tmp_path, tmp_path)
+
+    assert triggered is False
+    thread.assert_not_called()

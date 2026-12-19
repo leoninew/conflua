@@ -210,7 +210,9 @@ def main() -> int:
             logging.error("%s: %s", target.name, error)
             failed = True
     if not found and not failed:
-        logging.error("No installed Conflua plugin found. Run make install for first setup.")
+        logging.error(
+            "No installed Conflua plugin found. Launch Conflua (desktop/webapi) to sync it first."
+        )
     return int(failed or not found)
 
 

@@ -428,8 +428,10 @@
   import MessageDetails from "@/domains/room/MessageDetails.vue";
   import MessageQueue from "@/domains/room/MessageQueue.vue";
   import MessageTimeline from "@/domains/room/MessageTimeline.vue";
+  import { createComposerRouting } from "@/domains/room/composerRecipients";
   import { createMessagePublication } from "@/domains/room/messagePublication";
   import { resolveChannelDisplayWorkingPath } from "@/domains/room/projectDisplay";
+  import { resolveSkillTargetRuntimes } from "@/domains/room/skillTargetRuntimes";
   import RoomComposer from "@/domains/room/RoomComposer.vue";
   import RoomConnectionBanner from "@/domains/room/RoomConnectionBanner.vue";
   import RoomConversationHeader from "@/domains/room/RoomConversationHeader.vue";
@@ -692,9 +694,22 @@
       replyTo.value = undefined;
     }
   });
+  const composerRouting = computed(() =>
+    createComposerRouting(orderedMembers.value, orderedGroups.value),
+  );
+  const skillTargetRuntimes = computed(() => {
+    const draft = composerScope.value ? drafts.value[composerScope.value] : undefined;
+    const recipientIds = draft ? composerRouting.value.resolve(draft).recipientIds : [];
+    return resolveSkillTargetRuntimes(
+      orderedMembers.value,
+      snapshot.value?.sessions ?? [],
+      recipientIds,
+    );
+  });
   const capabilities = useRoomCapabilities(
     () => roomsStore.rooms.find((room) => room.id === currentRoomId.value),
     () => liveChannelId.value,
+    () => skillTargetRuntimes.value,
   );
   watch(
     () =>

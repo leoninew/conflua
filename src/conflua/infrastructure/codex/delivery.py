@@ -155,7 +155,9 @@ def queue_inputs(
         and binding.option.enabled
     ]
     if len(required) != 1:
-        raise QueueRejectedError("Conflua skill unavailable; run make install for Codex")
+        raise QueueRejectedError(
+            "Conflua skill unavailable; restart Conflua to sync the Codex plugin"
+        )
     required_skill = required[0]
     inputs: list[dict[str, Any]] = [
         {"type": "text", "text": request.text},

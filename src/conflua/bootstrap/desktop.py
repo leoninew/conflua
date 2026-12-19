@@ -367,7 +367,7 @@ def run_desktop(
     )
     preferences = create_preferences_service(configured, user_root=state_root)
     active_app_factory: AppFactory = app_factory
-    if _is_frozen() and app_factory is build_app:
+    if app_factory is build_app:
 
         def _on_agent_install_succeeded(runtime: AgentRuntime) -> bool:
             return sync_host_plugin_async(
@@ -379,13 +379,13 @@ def run_desktop(
                 command_timeout=configured.plugin_sync.command_timeout_seconds,
             )
 
-        def _frozen_app_factory(**kwargs: Any) -> FastAPI:
+        def _desktop_app_factory(**kwargs: Any) -> FastAPI:
             return build_app(
                 **kwargs,
                 on_agent_install_succeeded=_on_agent_install_succeeded,
             )
 
-        active_app_factory = _frozen_app_factory
+        active_app_factory = _desktop_app_factory
 
     logger.info("Starting the desktop application")
     started_at, run_id = datetime.now(UTC), uuid4().hex
@@ -493,14 +493,13 @@ def run_desktop(
                 api_server.url,
                 activation_token=activation_token,
             )
-            if _is_frozen():
-                start_plugin_sync(
-                    preferences,
-                    active_resources,
-                    active_user_root,
-                    host_timeout=configured.plugin_sync.host_timeout_seconds,
-                    command_timeout=configured.plugin_sync.command_timeout_seconds,
-                )
+            start_plugin_sync(
+                preferences,
+                active_resources,
+                active_user_root,
+                host_timeout=configured.plugin_sync.host_timeout_seconds,
+                command_timeout=configured.plugin_sync.command_timeout_seconds,
+            )
             _start_webview(webview_api, storage_path=storage_path, resources=active_resources)
         finally:
             if reveal_timer is not None:

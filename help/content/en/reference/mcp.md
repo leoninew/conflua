@@ -36,14 +36,15 @@ Conflua uses a single agent-neutral `agent.json` manifest at the repository root
 
 ## Syncing & Updating the Plugin
 
-- **Automatic Desktop Sync (Recommended)**: Conflua Desktop automatically syncs the plugin on startup to installed Codex, Antigravity, Grok Build, and Claude Code clients, skipping missing ones.
-- **Manual Sync from Source**:
+- **Automatic Startup Sync (Default)**: Whether launched from a packaged Desktop build or from source (`make desktop` / `make webapi`), Conflua automatically syncs the bundled plugin on startup to installed Codex, Antigravity, Grok Build, and Claude Code clients, skipping missing or unavailable ones. Installing a new agent via **Settings → Agents** also triggers plugin sync for that client.
+- **Source Helper Commands**:
 
 ```bash
-make install   # Validate agent.json, install conflua CLI, and sync plugins via scripts/agent.py
+make install   # Install editable conflua CLI onto your PATH
 make skill     # Refresh only skills and files in already-installed plugin packages
+make uninstall # Uninstall CLI, plugins, and local marketplace registrations
 ```
 
-You can also invoke `uv run --locked --no-sync python scripts/agent.py check` to validate manifests or `scripts/agent.py apply` to sync directly. **Start a new or restarted agent session** after syncing to pick up updated MCP tools and skills.
+After editing `agent.json`, run `uv run --locked --no-sync python scripts/agent.py sync` to regenerate per-client manifests or `scripts/agent.py check` to validate them. **Start a new or restarted agent session** after syncing to pick up updated MCP tools and skills.
 
 Source-installed MCP defaults to `http://127.0.0.1:9081` (override with `CONFLUA_URL`), while desktop-bundled CLI/MCP automatically discovers the running desktop instance port when `CONFLUA_URL` is unset.

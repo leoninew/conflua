@@ -4,7 +4,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from conflua.application.dto.capabilities import McpCatalog, SkillCatalog
+from conflua.application.dto.capabilities import McpCatalog, SkillCatalog, SkillOption
 from conflua.application.dto.delivery import (
     DirectReceipt,
     InputPage,
@@ -19,10 +19,14 @@ from conflua.application.dto.session_models import (
     SessionModelOption,
     UpdateSessionModel,
 )
-from conflua.application.errors.members import SessionRenameUnsupportedError
+from conflua.application.errors.members import (
+    SessionRenameUnsupportedError,
+    SessionUnavailableError,
+)
 from conflua.application.runtimes.ports import SubmissionReceipt
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.runtimes.router import RuntimeRouter
+from conflua.infrastructure.runtimes.skills import DiscoveredSkill
 
 
 class _FakeCodexAdapter:
@@ -377,3 +381,351 @@ def test_runtime_router_close_session_on_removal_prefers_fast_path_with_fallback
 
     assert router.close_session_on_removal("codex-1").status == "closed"
     close_codex.assert_called_once_with("codex-1")
+
+
+def _skill(
+    skill_id: str,
+    name: str,
+    *,
+    display_name: str | None = None,
+    description: str | None = None,
+    scope: str = "user",
+    source: str = "plugin",
+    plugin_id: str | None = None,
+    enabled: bool = True,
+) -> SkillOption:
+    return SkillOption(
+        id=skill_id,
+        name=name,
+        display_name=display_name or name,
+        description=description if description is not None else f"{name} desc",
+        scope=scope,  # type: ignore[arg-type]
+        source=source,  # type: ignore[arg-type]
+        plugin_id=plugin_id,
+        enabled=enabled,
+    )
+
+
+class _FakeClaudeAdapter(_FakeAntigravityAdapter):
+    runtime: AgentRuntime = "claude"
+
+    def __init__(self, live_skills: list[SkillOption] | None = None) -> None:
+        super().__init__()
+        self._live_skills = live_skills or []
+
+    def list_live_skills(self, workspace_path: str) -> SkillCatalog:
+        del workspace_path
+        return SkillCatalog(skills=list(self._live_skills))
+
+
+def test_runtime_router_list_skills_never_fails_when_all_agents_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex = _FakeCodexAdapter()
+    agy = _FakeAntigravityAdapter()
+    claude = _FakeClaudeAdapter()
+    monkeypatch.setattr(codex, "list_skills", Mock(side_effect=FileNotFoundError("codex missing")))
+    monkeypatch.setattr(agy, "list_skills", Mock(side_effect=RuntimeError("agy offline")))
+    claude_cold_probe = Mock(side_effect=AssertionError("must not cold-probe Claude"))
+    monkeypatch.setattr(claude, "list_skills", claude_cold_probe)
+
+    repo_skill = _skill("skill-repo", "orbit-build-deploy", scope="repo", source="repo")
+    bundled_skill = _skill("skill-bundled", "conflua:conflua", scope="user", source="plugin")
+    seen_calls: list[Sequence[AgentRuntime] | None] = []
+
+    def fake_local(
+        _ws: str, *, runtimes: Sequence[AgentRuntime] | None = None
+    ) -> list[DiscoveredSkill]:
+        seen_calls.append(runtimes)
+        if not runtimes:
+            return [
+                DiscoveredSkill(option=bundled_skill, mtime=10.0, is_bundled=True),
+                DiscoveredSkill(option=repo_skill, mtime=10.0),
+            ]
+        return [DiscoveredSkill(option=repo_skill, mtime=10.0)]
+
+    router = RuntimeRouter(
+        {"codex": codex, "antigravity": agy, "claude": claude},
+        local_skill_discovery=fake_local,
+    )
+
+    fallback = router.list_skills("/ws")
+    assert [s.id for s in fallback.skills] == ["skill-repo", "skill-bundled"]
+    assert fallback.errors == []
+
+    for rt in ("codex", "antigravity", "claude"):
+        catalog = router.list_skills("/ws", runtime=rt)
+        assert [s.id for s in catalog.skills] == ["skill-repo"]
+        assert catalog.errors == []
+
+    multi = router.list_skills("/ws", runtimes=("antigravity", "codex", "claude"))
+    assert [s.id for s in multi.skills] == ["skill-repo"]
+    assert multi.errors == []
+    claude_cold_probe.assert_not_called()
+    assert seen_calls[0] == ()
+
+
+def test_runtime_router_single_runtime_scoping_ordering_and_claude_no_cold_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex = _FakeCodexAdapter()
+    agy = _FakeAntigravityAdapter()
+    claude = _FakeClaudeAdapter(
+        live_skills=[
+            _skill("skill-claude-live-only", "claude:live-only", source="user"),
+            _skill(
+                "skill-claude-live-dup", "conflua:lead", description="Live stale", source="user"
+            ),
+        ]
+    )
+
+    # Codex RPC returns duplicate repo + user for same name; disk enrichment picks newer one
+    codex_rpc_repo = _skill(
+        "skill-codex-repo-id",
+        "deploy",
+        description="Codex repo old",
+        scope="repo",
+        source="repo",
+    )
+    codex_rpc_user = _skill(
+        "skill-codex-user-id",
+        "deploy",
+        description="Codex user v2",
+        scope="user",
+        source="user",
+    )
+    codex_rpc_repo_other = _skill(
+        "skill-codex-alpha-repo",
+        "alpha-repo",
+        scope="repo",
+        source="repo",
+    )
+    monkeypatch.setattr(
+        codex,
+        "list_skills",
+        Mock(
+            return_value=SkillCatalog(skills=[codex_rpc_user, codex_rpc_repo, codex_rpc_repo_other])
+        ),
+    )
+    monkeypatch.setattr(
+        agy,
+        "list_skills",
+        Mock(return_value=SkillCatalog(skills=[_skill("skill-agy-cmd", "plan", source="user")])),
+    )
+    claude_cold_probe = Mock(side_effect=AssertionError("must not cold-probe Claude"))
+    monkeypatch.setattr(claude, "list_skills", claude_cold_probe)
+
+    def fake_local(
+        _ws: str, *, runtimes: Sequence[AgentRuntime] | None = None
+    ) -> list[DiscoveredSkill]:
+        if runtimes == ("codex",):
+            return [
+                DiscoveredSkill(option=codex_rpc_repo, version_raw="1.0.0", mtime=100.0),
+                DiscoveredSkill(option=codex_rpc_user, version_raw="2.0.0", mtime=50.0),
+                DiscoveredSkill(
+                    option=_skill("skill-codex-unlisted", "unlisted-disk-only"),
+                    version_raw="1.0.0",
+                    mtime=500.0,
+                ),
+            ]
+        if runtimes == ("claude",):
+            return [
+                DiscoveredSkill(
+                    option=_skill(
+                        "skill-claude-disk-lead",
+                        "conflua:lead",
+                        description="Disk fresh",
+                        scope="user",
+                        source="plugin",
+                        plugin_id="conflua@conflua-local",
+                    ),
+                    version_raw="1.0.0",
+                    mtime=200.0,
+                ),
+                DiscoveredSkill(
+                    option=_skill("skill-claude-repo", "zeta-repo", scope="repo", source="repo"),
+                    mtime=100.0,
+                ),
+            ]
+        if runtimes == ("antigravity",):
+            return [
+                DiscoveredSkill(
+                    option=_skill("skill-agy-repo", "repo-task", scope="repo", source="repo"),
+                    mtime=100.0,
+                ),
+                DiscoveredSkill(
+                    option=_skill("skill-agy-only", "agy:only", scope="user", source="plugin"),
+                    mtime=100.0,
+                ),
+            ]
+        return []
+
+    router = RuntimeRouter(
+        {"codex": codex, "antigravity": agy, "claude": claude},
+        local_skill_discovery=fake_local,
+    )
+
+    codex_catalog = router.list_skills("/ws", runtime="codex")
+    # Codex RPC is authoritative (disk-only excluded); deploy deduplicates to v2.0.0; repo first
+    assert [(s.scope, s.name, s.id) for s in codex_catalog.skills] == [
+        ("repo", "alpha-repo", "skill-codex-alpha-repo"),
+        ("user", "deploy", "skill-codex-user-id"),
+    ]
+
+    claude_catalog = router.list_skills("/ws", runtime="claude", force_reload=True)
+    claude_cold_probe.assert_not_called()
+    # Repo first, disk metadata wins over live stale duplicate, live-only preserved
+    assert [(s.scope, s.name, s.description) for s in claude_catalog.skills] == [
+        ("repo", "zeta-repo", "zeta-repo desc"),
+        ("user", "claude:live-only", "claude:live-only desc"),
+        ("user", "conflua:lead", "Disk fresh"),
+    ]
+
+    agy_catalog = router.list_skills("/ws", runtime="antigravity")
+    assert [(s.scope, s.name) for s in agy_catalog.skills] == [
+        ("repo", "repo-task"),
+        ("user", "agy:only"),
+        ("user", "plan"),
+    ]
+
+
+def test_runtime_router_multi_runtime_intersection_preserves_codex_id_and_latest_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex = _FakeCodexAdapter()
+    agy = _FakeAntigravityAdapter()
+    claude = _FakeClaudeAdapter()
+
+    codex_common = _skill(
+        "skill-codex-rpc-commit",
+        "best-practices:dev-commit",
+        display_name="Dev Commit v1",
+        description="Old Codex description",
+        scope="user",
+        source="plugin",
+        plugin_id="best-practices@codex",
+        enabled=True,
+    )
+    codex_repo_shared = _skill(
+        "skill-codex-rpc-repo",
+        "orbit-build-deploy",
+        description="Codex repo desc",
+        scope="repo",
+        source="repo",
+        enabled=True,
+    )
+    codex_disabled = _skill(
+        "skill-codex-rpc-disabled",
+        "disabled-skill",
+        scope="repo",
+        source="repo",
+        enabled=False,
+    )
+    codex_only = _skill("skill-codex-only", "codex:exclusive")
+    monkeypatch.setattr(
+        codex,
+        "list_skills",
+        Mock(
+            return_value=SkillCatalog(
+                skills=[codex_common, codex_repo_shared, codex_disabled, codex_only]
+            )
+        ),
+    )
+    monkeypatch.setattr(agy, "list_skills", Mock(return_value=SkillCatalog(skills=[])))
+    claude_cold_probe = Mock(side_effect=AssertionError("must not cold-probe Claude"))
+    monkeypatch.setattr(claude, "list_skills", claude_cold_probe)
+
+    def fake_local(
+        _ws: str, *, runtimes: Sequence[AgentRuntime] | None = None
+    ) -> list[DiscoveredSkill]:
+        if runtimes == ("codex",):
+            return [
+                DiscoveredSkill(option=codex_common, version_raw="1.0.0", mtime=100.0),
+                DiscoveredSkill(option=codex_repo_shared, version_raw="dev", mtime=100.0),
+            ]
+        if runtimes == ("antigravity",):
+            return [
+                DiscoveredSkill(
+                    option=_skill(
+                        "skill-agy-commit",
+                        "Best-Practices:Dev-Commit",
+                        display_name="Dev Commit v2",
+                        description="Newer AGY v2 description",
+                        scope="user",
+                        source="plugin",
+                        plugin_id="best-practices",
+                    ),
+                    version_raw="2.0.0",
+                    mtime=50.0,
+                ),
+                DiscoveredSkill(
+                    option=_skill(
+                        "skill-agy-repo",
+                        "orbit-build-deploy",
+                        description="Newer AGY repo desc",
+                        scope="repo",
+                        source="repo",
+                    ),
+                    version_raw="abc1234",
+                    mtime=300.0,
+                ),
+                DiscoveredSkill(
+                    option=_skill("skill-agy-disabled-match", "disabled-skill", scope="repo"),
+                    mtime=500.0,
+                ),
+                DiscoveredSkill(option=_skill("skill-agy-only", "agy:exclusive"), mtime=500.0),
+            ]
+        return []
+
+    router = RuntimeRouter(
+        {"codex": codex, "antigravity": agy, "claude": claude},
+        local_skill_discovery=fake_local,
+    )
+
+    forward = router.list_skills("/ws", runtimes=("antigravity", "codex"))
+    reverse = router.list_skills("/ws", runtimes=("codex", "antigravity"))
+    assert forward == reverse
+    assert forward.errors == []
+    # Enabled common skills only; repo first; newer metadata + Codex authoritative IDs
+    assert [(s.scope, s.id, s.display_name, s.description) for s in forward.skills] == [
+        ("repo", "skill-codex-rpc-repo", "orbit-build-deploy", "Newer AGY repo desc"),
+        ("user", "skill-codex-rpc-commit", "Dev Commit v2", "Newer AGY v2 description"),
+    ]
+    claude_cold_probe.assert_not_called()
+
+
+def test_runtime_router_explicit_runtime_falls_back_to_local_and_rejects_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex = _FakeCodexAdapter()
+    agy = _FakeAntigravityAdapter()
+    monkeypatch.setattr(codex, "list_skills", Mock(side_effect=OSError("Exec format error")))
+    monkeypatch.setattr(
+        agy,
+        "list_skills",
+        Mock(return_value=SkillCatalog(skills=[_skill("skill-agy-cmd", "plan", source="user")])),
+    )
+
+    local_calls: list[Sequence[AgentRuntime] | None] = []
+
+    def fake_local(_ws: str, *, runtimes: Sequence[AgentRuntime] | None = None) -> SkillCatalog:
+        local_calls.append(runtimes)
+        return SkillCatalog(skills=[_skill("skill-local", "conflua:lead")])
+
+    router = RuntimeRouter(
+        {"codex": codex, "antigravity": agy},
+        local_skill_discovery=fake_local,
+    )
+
+    codex_catalog = router.list_skills("/ws", runtime="codex")
+    assert [s.name for s in codex_catalog.skills] == ["conflua:lead"]
+    assert codex_catalog.errors == []
+
+    agy_catalog = router.list_skills("/ws", runtime="antigravity")
+    assert [s.name for s in agy_catalog.skills] == ["conflua:lead", "plan"]
+    assert local_calls == [("codex",), ("antigravity",)]
+
+    with pytest.raises(SessionUnavailableError):
+        router.list_skills("/ws", runtime="grok")
+    with pytest.raises(SessionUnavailableError):
+        router.list_skills("/ws", runtimes=("codex", "grok"))

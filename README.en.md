@@ -62,7 +62,7 @@ make check     # Run type, lint, and format checks
 make test      # Run backend and Web unit tests
 ```
 
-Packaging & plugins: `make binary` (desktop ZIP), `make gate-build` (Go Gate), `make android-build` (Android APK), and `make install` (CLI + plugin sync). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening PRs.
+Packaging & CLI: `make binary` (desktop ZIP), `make gate-build` (Go Gate), `make android-build` (Android APK), `make install` (install editable `conflua` CLI; the bundled plugin syncs automatically on desktop and server startup), and `make uninstall` (uninstall CLI, plugins, and marketplace registrations). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening PRs.
 
 ## Docs & License
 

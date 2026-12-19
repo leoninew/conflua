@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from threading import Lock
-from typing import cast
+from typing import Protocol, cast
 
-from conflua.application.dto.capabilities import McpCatalog, SkillCatalog
+from conflua.application.dto.capabilities import McpCatalog, SkillCatalog, SkillOption
 from conflua.application.dto.delivery import (
     InputPage,
     QueueHead,
@@ -25,11 +26,45 @@ from conflua.application.runtimes.ports import (
     ActivityCallbackSupport,
     AgentRuntimeAdapter,
     ExternalQueueSupport,
+    LiveSkillSupport,
     ReconnectCallbackSupport,
     SubmissionReceipt,
     as_external_queue,
 )
 from conflua.domain.rooms.models import AgentRuntime
+from conflua.infrastructure.runtimes.skills import (
+    DiscoveredSkill,
+    deduplicate_discovered_skills,
+    discover_fallback_skills,
+    discover_runtime_skills,
+    is_newer,
+    sort_skill_options,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class LocalSkillDiscovery(Protocol):
+    def __call__(
+        self,
+        workspace_path: str,
+        /,
+        *,
+        runtimes: Sequence[AgentRuntime] | None = None,
+    ) -> Sequence[DiscoveredSkill] | SkillCatalog: ...
+
+
+def _default_local_skill_discovery(
+    workspace_path: str,
+    *,
+    runtimes: Sequence[AgentRuntime] | None = None,
+) -> list[DiscoveredSkill]:
+    if not runtimes:
+        return discover_fallback_skills(workspace_path)
+    discovered: list[DiscoveredSkill] = []
+    for runtime in dict.fromkeys(runtimes):
+        discovered.extend(discover_runtime_skills(workspace_path, runtime))
+    return discovered
 
 
 class RuntimeRouter:
@@ -42,6 +77,7 @@ class RuntimeRouter:
         default_runtime: AgentRuntime = "codex",
         runtime_lookup: Callable[[str], AgentRuntime | None] | None = None,
         batch_runtime_lookup: Callable[[Sequence[str]], dict[str, AgentRuntime]] | None = None,
+        local_skill_discovery: LocalSkillDiscovery = _default_local_skill_discovery,
     ) -> None:
         if not adapters:
             raise ValueError("At least one agent runtime adapter must be registered")
@@ -51,6 +87,7 @@ class RuntimeRouter:
         self._default_runtime: AgentRuntime = default_runtime
         self._runtime_lookup = runtime_lookup
         self._batch_runtime_lookup = batch_runtime_lookup
+        self._local_skill_discovery = local_skill_discovery
         self._cache: dict[str, AgentRuntime] = {}
         self._lock = Lock()
 
@@ -307,14 +344,154 @@ class RuntimeRouter:
 
     # -- CapabilityDriver --------------------------------------------------
 
+    def _safe_local_skills(
+        self,
+        workspace_path: str,
+        *,
+        runtimes: Sequence[AgentRuntime],
+    ) -> list[DiscoveredSkill]:
+        try:
+            discovered = self._local_skill_discovery(workspace_path, runtimes=runtimes)
+        except Exception as exc:
+            logger.warning("Local skill discovery failed for %s: %s", workspace_path, exc)
+            return []
+        if isinstance(discovered, SkillCatalog):
+            return [DiscoveredSkill(option=skill) for skill in discovered.skills]
+        return list(discovered)
+
+    def _discover_runtime_skills(
+        self,
+        workspace_path: str,
+        runtime: AgentRuntime,
+        *,
+        force_reload: bool = False,
+    ) -> tuple[dict[str, DiscoveredSkill], dict[str, str]]:
+        adapter = self.adapter(runtime)
+        if runtime == "codex":
+            try:
+                codex_catalog = adapter.list_skills(workspace_path, force_reload=force_reload)
+            except Exception as exc:
+                logger.warning(
+                    "Skill catalog unavailable for runtime=%s; falling back to local discovery: %s",
+                    runtime,
+                    exc,
+                )
+            else:
+                disk_skills = self._safe_local_skills(workspace_path, runtimes=(runtime,))
+                by_bucket: dict[tuple[bool, str], DiscoveredSkill] = {}
+                for candidate in disk_skills:
+                    bucket_key = (
+                        candidate.option.scope == "repo",
+                        candidate.option.name.casefold(),
+                    )
+                    existing = by_bucket.get(bucket_key)
+                    if existing is None or is_newer(candidate, existing):
+                        by_bucket[bucket_key] = candidate
+                by_name = deduplicate_discovered_skills(disk_skills)
+                enriched: list[DiscoveredSkill] = []
+                for option in codex_catalog.skills:
+                    key = option.name.casefold()
+                    meta = by_bucket.get((option.scope == "repo", key)) or by_name.get(key)
+                    enriched.append(
+                        DiscoveredSkill(
+                            option=option,
+                            version_raw=meta.version_raw if meta is not None else None,
+                            mtime=meta.mtime if meta is not None else None,
+                        )
+                    )
+                deduped = deduplicate_discovered_skills(enriched)
+                authoritative_ids = {
+                    key: item.option.id for key, item in deduped.items() if item.option.enabled
+                }
+                return deduped, authoritative_ids
+            disk_skills = self._safe_local_skills(workspace_path, runtimes=(runtime,))
+            return deduplicate_discovered_skills(disk_skills), {}
+
+        live_skills: list[DiscoveredSkill] = []
+        try:
+            live_catalog = (
+                adapter.list_live_skills(workspace_path)
+                if isinstance(adapter, LiveSkillSupport)
+                else adapter.list_skills(workspace_path, force_reload=force_reload)
+            )
+            live_skills = [DiscoveredSkill(option=skill) for skill in live_catalog.skills]
+        except Exception as exc:
+            logger.warning(
+                "Skill catalog unavailable for runtime=%s; falling back to local discovery: %s",
+                runtime,
+                exc,
+            )
+        disk_skills = self._safe_local_skills(workspace_path, runtimes=(runtime,))
+        return deduplicate_discovered_skills((*live_skills, *disk_skills)), {}
+
     def list_skills(
         self,
         workspace_path: str,
         *,
         force_reload: bool = False,
         runtime: AgentRuntime | None = None,
+        runtimes: Sequence[AgentRuntime] | None = None,
     ) -> SkillCatalog:
-        return self.adapter(runtime).list_skills(workspace_path, force_reload=force_reload)
+        targets: list[AgentRuntime] = []
+        if runtimes is not None:
+            for item in runtimes:
+                if item not in targets:
+                    targets.append(item)
+        if runtime is not None and runtime not in targets:
+            targets.append(runtime)
+
+        for target in targets:
+            self.adapter(target)
+
+        if not targets:
+            fallback = deduplicate_discovered_skills(
+                self._safe_local_skills(workspace_path, runtimes=())
+            )
+            return SkillCatalog(
+                skills=sort_skill_options(item.option for item in fallback.values()),
+                errors=[],
+            )
+
+        if len(targets) == 1:
+            deduped, _ = self._discover_runtime_skills(
+                workspace_path, targets[0], force_reload=force_reload
+            )
+            return SkillCatalog(
+                skills=sort_skill_options(item.option for item in deduped.values()),
+                errors=[],
+            )
+
+        ordered_targets = sorted(targets)
+        per_runtime: dict[AgentRuntime, dict[str, DiscoveredSkill]] = {}
+        codex_authoritative_ids: dict[str, str] = {}
+        for target in ordered_targets:
+            deduped, auth_ids = self._discover_runtime_skills(
+                workspace_path, target, force_reload=force_reload
+            )
+            per_runtime[target] = {
+                key: item for key, item in deduped.items() if item.option.enabled
+            }
+            if target == "codex":
+                codex_authoritative_ids = auth_ids
+
+        common_keys = set.intersection(*(set(items) for items in per_runtime.values()))
+        if not common_keys:
+            return SkillCatalog(skills=[], errors=[])
+
+        intersected: list[SkillOption] = []
+        for key in sorted(common_keys):
+            winner = per_runtime[ordered_targets[0]][key]
+            for target in ordered_targets[1:]:
+                candidate = per_runtime[target][key]
+                if is_newer(candidate, winner):
+                    winner = candidate
+            option = winner.option
+            codex_id = codex_authoritative_ids.get(key)
+            if codex_id is not None and option.id != codex_id:
+                option = option.model_copy(update={"id": codex_id})
+            intersected.append(option)
+
+        return SkillCatalog(skills=sort_skill_options(intersected), errors=[])
 
     def list_mcp_servers(self, thread_id: str) -> McpCatalog:
         return self._adapter_for_session(thread_id).list_mcp_servers(thread_id)

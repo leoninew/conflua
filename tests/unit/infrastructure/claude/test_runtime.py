@@ -266,10 +266,13 @@ def test_delivery_catalogs_control_and_restart(
         lambda sid, ev, data: initialized.set() if ev == "system" else None
     )
     try:
+        assert adapter.list_live_skills(str(tmp_path)).skills == []
+        assert launches == {}
         created = adapter.create_session(str(tmp_path), "group/ds")
         sid = created.id
         assert [option.model for option in adapter.list_models()] == ["group/ds", "group/ds[1m]"]
         assert adapter.list_models()[0].description == "custom"
+        assert adapter.list_live_skills(str(tmp_path)).skills[0].name == "conflua:conflua"
         assert adapter.list_skills(str(tmp_path)).skills[0].name == "conflua:conflua"
         assert [server.name for server in adapter.list_mcp_servers(sid).servers] == ["conflua"]
         assert len(launches[sid]) == 1 and sum(len(items) for items in launches.values()) == 1

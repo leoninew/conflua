@@ -16,10 +16,10 @@ Conflua 调度的是你电脑上已经装好并登录的智能体 CLI。装好�
 
 ## 插件会自动同步
 
-每次打开 Conflua 桌面端，它都会在后台把 Conflua 插件（包含 MCP 工具和 `conflua` / `/lead` / `/specflow` 三个 Skill）自动同步到电脑上已安装的客户端，没装的客户端会自动跳过。
+每次启动 Conflua（包括桌面安装包以及从源码运行的 `make desktop` / `make webapi`），都会在后台把自带 Conflua 插件（包含 MCP 工具和 `conflua` / `/lead` / `/specflow` 三个 Skill）自动同步到电脑上已安装的客户端，没装的客户端会自动跳过。
 
 - 同步完成后，**新启动的智能体会话**就会自动带上这些工具。
-- 如果你是从源码运行，执行 `make install` 可同时装 CLI 并同步插件；只想更新 Skill 文件运行 `make skill`。
+- 从源码开发时，如需在终端直接使用 `conflua` 命令可运行 `make install` 安装可编辑 CLI；只想覆盖刷新已安装插件包中的 Skill 文件可运行 `make skill`。
 
 ## 在设置里调整路径、模型和代理
 

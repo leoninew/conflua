@@ -18,7 +18,7 @@ WEB_FORMAT_SCRIPT := $(if $(filter 1,$(fix)),format:write,format)
 help:
 	@printf "Available targets:\n"
 	@printf "  make deps             Install locked backend and frontend dependencies\n"
-	@printf "  make install          Install CLI and publish the Conflua plugin to available clients\n"
+	@printf "  make install          Install editable Conflua CLI via uv\n"
 	@printf "  make uninstall        Uninstall CLI and remove the Conflua plugin and marketplace registrations\n"
 	@printf "  make skill            Overwrite files in installed Conflua plugin packages\n"
 	@printf "  make check [fix=1]    Check backend and frontend types, lint, and format; fix=1 applies fixes\n"
@@ -44,11 +44,8 @@ deps:
 	cd help && $(PNPM) install --frozen-lockfile
 
 install:
-	uv run --locked --no-sync python scripts/agent.py check
 	uv run --locked --no-sync python scripts/install_cli.py $(if $(filter 1 true yes,$(force)),--force,)
 	conflua --version
-	uv run --locked --no-sync python scripts/agent.py apply
-	@printf "Restart your agent sessions to load the installed MCP and skills.\n"
 
 uninstall:
 	uv run --locked --no-sync python scripts/uninstall.py

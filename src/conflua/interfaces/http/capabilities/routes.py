@@ -15,9 +15,9 @@ def list_skills(
     room_id: IndependentManagementRoomIdDependency,
     service: CapabilityServiceDependency,
     force_reload: Annotated[bool, Query()] = False,
-    runtime: Annotated[AgentRuntime | None, Query()] = None,
+    runtime: Annotated[list[AgentRuntime] | None, Query()] = None,
 ) -> SkillCatalog:
-    return service.skills(room_id, force_reload=force_reload, runtime=runtime)
+    return service.skills(room_id, force_reload=force_reload, runtimes=runtime)
 
 
 @router.get("/member/{member_id}/mcp")

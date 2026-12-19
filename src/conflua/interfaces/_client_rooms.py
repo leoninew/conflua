@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Annotated
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from pydantic import Field
 
@@ -160,17 +160,37 @@ class _RoomsChannelsPreferencesMixin:
         self,
         force_reload: bool = False,
         runtime: AgentRuntime | None = None,
+        runtimes: list[AgentRuntime] | None = None,
     ) -> ApiResult:
-        """List available skills for the target channel and runtime."""
-        params: dict[str, str | int | None] = {}
+        """List available skills for the target channel and runtime(s)."""
+        selected: list[AgentRuntime] = []
+        if runtimes is not None:
+            for item in runtimes:
+                if item not in selected:
+                    selected.append(item)
+        if runtime is not None and runtime not in selected:
+            selected.append(runtime)
+        path = f"{self._channel_path()}/skills"
+        if len(selected) <= 1:
+            params: dict[str, str | int | None] = {}
+            if force_reload:
+                params["force_reload"] = "true"
+            if selected:
+                params["runtime"] = selected[0]
+            return self.request(
+                "GET",
+                path,
+                params=params or None,
+                timeout_profile=HttpTimeoutProfile.RUNTIME,
+            )
+        query_items: list[tuple[str, str]] = []
         if force_reload:
-            params["force_reload"] = "true"
-        if runtime is not None:
-            params["runtime"] = runtime
+            query_items.append(("force_reload", "true"))
+        for item in selected:
+            query_items.append(("runtime", item))
         return self.request(
             "GET",
-            f"{self._channel_path()}/skills",
-            params=params or None,
+            f"{path}?{urlencode(query_items)}",
             timeout_profile=HttpTimeoutProfile.RUNTIME,
         )
 

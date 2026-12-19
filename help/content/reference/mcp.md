@@ -36,14 +36,15 @@ Conflua 采用仓库根目录的 `agent.json` 统一声明插件资产、内置 
 
 ## 同步与更新插件
 
-- **桌面应用自动同步（推荐）**：桌面版启动时自动在后台向本机已安装的 Codex、Antigravity、Grok Build 和 Claude Code 同步插件，跳过未安装的客户端。
-- **源码仓库手动同步**：
+- **启动自动同步（默认）**：无论运行桌面安装包还是从源码启动（`make desktop` / `make webapi`），Conflua 都会在启动时自动向本机已安装的 Codex、Antigravity、Grok Build 和 Claude Code 同步自带插件，跳过未安装或不可用的客户端；在设置页一键安装新智能体后也会自动补同步该端插件。
+- **源码辅助命令**：
 
 ```bash
-make install   # 校验 agent.json、安装 conflua CLI 并通过 scripts/agent.py 分发插件
+make install   # 安装可编辑 conflua CLI 到用户 PATH
 make skill     # 仅刷新已安装插件包中的 Skill 与文件
+make uninstall # 卸载 CLI、插件及本机市场注册
 ```
 
-也可以直接运行 `uv run --locked --no-sync python scripts/agent.py check` 检查声明完整性，或 `scripts/agent.py apply` 执行同步。同步完成后，**新建或重启智能体会话**即可加载最新 MCP 工具与 Skill。
+修改 `agent.json` 后可运行 `uv run --locked --no-sync python scripts/agent.py sync` 派生各端清单，或用 `scripts/agent.py check` 校验声明完整性。同步完成后，**新建或重启智能体会话**即可加载最新 MCP 工具与 Skill。
 
 源码安装模式下 MCP 默认连接 `http://127.0.0.1:9081`，可通过环境变量 `CONFLUA_URL` 覆盖；桌面版 CLI / MCP 未显式配置 `CONFLUA_URL` 时会自动发现正在运行的桌面实例端口。

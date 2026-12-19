@@ -27,7 +27,10 @@ from conflua.infrastructure.agent_setup.locator import resolve_agent_executable
 from conflua.infrastructure.antigravity.dialect import ANTIGRAVITY_CHILD_ENV
 from conflua.infrastructure.claude.protocol import resolve_claude_command
 from conflua.infrastructure.codex.rpc import resolve_codex_command, write_codex_config
-from conflua.infrastructure.runtimes.hosted import resolve_frozen_cli_executable
+from conflua.infrastructure.runtimes.hosted import (
+    resolve_conflua_mcp_command,
+    resolve_frozen_cli_executable,
+)
 from conflua.infrastructure.runtimes.network import child_environment, https_proxy_overrides
 from conflua.resources import (
     AGY_PLUGIN_MANIFEST,
@@ -170,10 +173,32 @@ def _check_marketplace(root: Path) -> None:
     validate_conflua_marketplace(root)
 
 
+def has_bundled_plugin(resources: Path) -> bool:
+    if not (resources / PLUGIN).is_dir():
+        return False
+    try:
+        validate_conflua_marketplace(resources)
+        validate_conflua_marketplace(resources, claude=True)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _resolve_mcp_command(executable: Path) -> tuple[str, list[str]]:
+    resolved_command, resolved_args = resolve_conflua_mcp_command()
+    target = executable.absolute()
+    if target == Path(sys.executable).absolute():
+        return str(Path(resolved_command).absolute()), list(resolved_args)
+    if getattr(sys, "frozen", False):
+        return str(resolve_frozen_cli_executable(target)), list(resolved_args)
+    return str(target), list(resolved_args)
+
+
 def _stage(resources: Path, stage_root: Path, executable: Path, version: str) -> Path:
-    executable = resolve_frozen_cli_executable(executable.absolute())
-    location = sha256(str(executable).encode("utf-8")).hexdigest()[:24]
-    target = stage_root / f"{version}-{location}-v4"
+    mcp_command, mcp_args = _resolve_mcp_command(executable)
+    fingerprint = json.dumps([mcp_command, mcp_args], ensure_ascii=False, separators=(",", ":"))
+    location = sha256(fingerprint.encode("utf-8")).hexdigest()[:24]
+    target = stage_root / f"{version}-{location}-v5"
     stage_root.mkdir(parents=True, exist_ok=True)
     if target.is_dir():
         _check_marketplace(target)
@@ -188,7 +213,8 @@ def _stage(resources: Path, stage_root: Path, executable: Path, version: str) ->
             config_file = plugin / relative_mcp
             config = _object(json.loads(config_file.read_bytes()))
             server = _object(_object(config.get("mcpServers")).get("conflua"))
-            server["command"] = str(executable)
+            server["command"] = mcp_command
+            server["args"] = list(mcp_args)
             config_file.write_text(
                 json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
             )
@@ -391,7 +417,22 @@ def _agy_install(
             host.run("plugin", "enable" if enabled else "disable", "conflua")
 
 
-def _read_mcp_command(config_file: Path) -> str | None:
+def _extract_mcp_spec(server: object) -> tuple[str, list[str] | None] | None:
+    if not isinstance(server, dict):
+        return None
+    command = server.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+    raw_args = server.get("args")
+    args = (
+        list(raw_args)
+        if isinstance(raw_args, list) and all(isinstance(item, str) for item in raw_args)
+        else None
+    )
+    return command, args
+
+
+def _read_mcp_spec(config_file: Path) -> tuple[str, list[str] | None] | None:
     try:
         if not config_file.is_file():
             return None
@@ -403,18 +444,21 @@ def _read_mcp_command(config_file: Path) -> str | None:
     servers = config.get("mcpServers")
     if not isinstance(servers, dict):
         return None
-    server = servers.get("conflua")
-    if not isinstance(server, dict):
-        return None
-    command = server.get("command")
-    return command if isinstance(command, str) and command.strip() else None
+    return _extract_mcp_spec(servers.get("conflua"))
 
 
-def _is_missing_absolute_file(command: str | None) -> bool:
+def _needs_mcp_spec_repair(
+    spec: tuple[str, list[str] | None] | None, expected_args: list[str]
+) -> bool:
+    if spec is None:
+        return False
+    command, args = spec
     candidate = _normalize_reported_path(command)
     if candidate is None or not candidate.is_absolute():
         return False
-    return not candidate.is_file()
+    if not candidate.is_file():
+        return True
+    return args != expected_args
 
 
 def _needs_same_version_mcp_repair(
@@ -422,26 +466,33 @@ def _needs_same_version_mcp_repair(
 ) -> bool:
     if host_name == "agy":
         return False
-    expected_cli = resolve_frozen_cli_executable(executable.absolute())
-    if not expected_cli.is_file():
+    expected_command, expected_args = _resolve_mcp_command(executable)
+    expected_cli = _normalize_reported_path(expected_command)
+    if expected_cli is None or not expected_cli.is_file():
         return False
 
     if host_name == "claude":
+        inline_spec: tuple[str, list[str] | None] | None = None
         servers = installed.get("mcpServers")
         if isinstance(servers, dict):
-            conflua_server = servers.get("conflua")
-            if isinstance(conflua_server, dict):
-                command = conflua_server.get("command")
-                if isinstance(command, str) and command.strip():
-                    return _is_missing_absolute_file(command)
+            inline_spec = _extract_mcp_spec(servers.get("conflua"))
+            if inline_spec is not None:
+                command, args = inline_spec
+                candidate = _normalize_reported_path(command)
+                if candidate is None or not candidate.is_absolute():
+                    return False
+                if not candidate.is_file():
+                    return True
+                if args is not None:
+                    return args != expected_args
         for key in ("readFromFolder", "installPath"):
             folder = _normalize_reported_path(installed.get(key))
             if folder is None or not folder.is_absolute():
                 continue
-            command = _read_mcp_command(folder / CLAUDE_PLUGIN_MCP)
-            if command is not None:
-                return _is_missing_absolute_file(command)
-        return False
+            spec = _read_mcp_spec(folder / CLAUDE_PLUGIN_MCP)
+            if spec is not None:
+                return _needs_mcp_spec_repair(spec, expected_args)
+        return inline_spec is not None
 
     if host_name == "codex":
         source = installed.get("source")
@@ -452,7 +503,7 @@ def _needs_same_version_mcp_repair(
             return False
         if not source_path.is_dir():
             return True
-        return _is_missing_absolute_file(_read_mcp_command(source_path / CODEX_PLUGIN_MCP))
+        return _needs_mcp_spec_repair(_read_mcp_spec(source_path / CODEX_PLUGIN_MCP), expected_args)
 
     if host_name == "grok":
         install_path = _normalize_reported_path(installed.get("path"))
@@ -460,7 +511,9 @@ def _needs_same_version_mcp_repair(
             return False
         if not install_path.is_dir():
             return True
-        return _is_missing_absolute_file(_read_mcp_command(install_path / CLAUDE_PLUGIN_MCP))
+        return _needs_mcp_spec_repair(
+            _read_mcp_spec(install_path / CLAUDE_PLUGIN_MCP), expected_args
+        )
 
     return False
 
@@ -847,6 +900,11 @@ def sync_host_plugin_async(
     host_timeout: float = HOST_TIMEOUT,
     command_timeout: float = COMMAND_TIMEOUT,
 ) -> bool:
+    if not has_bundled_plugin(resources):
+        logger.debug(
+            "Skipping Conflua plugin synchronization; bundled plugin missing in %s", resources
+        )
+        return False
     host_name = _RUNTIME_TO_HOST[runtime]
     executable = Path(sys.executable).absolute()
     Thread(
@@ -867,6 +925,11 @@ def start_plugin_sync(
     host_timeout: float = HOST_TIMEOUT,
     command_timeout: float = COMMAND_TIMEOUT,
 ) -> None:
+    if not has_bundled_plugin(resources):
+        logger.debug(
+            "Skipping Conflua plugin synchronization; bundled plugin missing in %s", resources
+        )
+        return
     executable = Path(sys.executable).absolute()
     hosts: tuple[Host, ...] = ("codex", "agy", "claude", "grok")
     for host_name in hosts:

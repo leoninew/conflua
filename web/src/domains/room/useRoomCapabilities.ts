@@ -2,9 +2,10 @@ import { computed, onScopeDispose, ref, watch } from "vue";
 import type { MessageDescriptor } from "@/i18n";
 import en from "@/i18n/en";
 
+import { normalizeSkillTargetRuntimes } from "@/domains/room/skillTargetRuntimes";
 import { describeApiError } from "@/services/api";
 import { fetchRoomSkills } from "@/services/roomApi";
-import type { Room, SkillCatalog } from "@/services/roomApi";
+import type { AgentRuntime, Room, SkillCatalog } from "@/services/roomApi";
 import { channelCacheKey } from "@/services/cacheKeys";
 
 export type ComposerCatalog = {
@@ -36,9 +37,19 @@ function cached<Result>(
   return entry.promise;
 }
 
+function skillCacheKey(
+  roomId: string,
+  channelId: string,
+  runtimes: readonly AgentRuntime[],
+): string {
+  const base = channelCacheKey(roomId, channelId, "skills");
+  return runtimes.length > 0 ? `${base}:${runtimes.join(",")}` : base;
+}
+
 export function useRoomCapabilities(
   room: () => Room | undefined,
   channelId: () => string | undefined,
+  targetRuntimes: () => readonly AgentRuntime[] = () => [],
 ) {
   const skillCache = new Map<string, Cached<SkillCatalog>>();
   const controllers = new Set<AbortController>();
@@ -48,6 +59,11 @@ export function useRoomCapabilities(
   let skillVersion = 0;
   let active = true;
   let requested = false;
+  let lastChannelContext: string | undefined;
+
+  function normalizedTargetRuntimes(): AgentRuntime[] {
+    return normalizeSkillTargetRuntimes(targetRuntimes());
+  }
 
   function request<Result>(load: (signal: AbortSignal) => Promise<Result>): Promise<Result> {
     const controller = new AbortController();
@@ -58,8 +74,9 @@ export function useRoomCapabilities(
   function validCacheEntry(
     current: Room,
     currentChannel: string,
+    runtimes: readonly AgentRuntime[],
   ): Cached<SkillCatalog> | undefined {
-    const existing = skillCache.get(channelCacheKey(current.id, currentChannel, "skills"));
+    const existing = skillCache.get(skillCacheKey(current.id, currentChannel, runtimes));
     if (existing && existing.context === current.workspacePath && existing.expires > Date.now()) {
       return existing;
     }
@@ -79,6 +96,7 @@ export function useRoomCapabilities(
       skillsLoading.value = false;
       return;
     }
+    const runtimes = normalizedTargetRuntimes();
     const version = ++skillVersion;
     skills.value = { skills: [], errors: [] };
     skillError.value = undefined;
@@ -86,9 +104,10 @@ export function useRoomCapabilities(
     try {
       const result = await cached(
         skillCache,
-        channelCacheKey(current.id, currentChannel, "skills"),
+        skillCacheKey(current.id, currentChannel, runtimes),
         current.workspacePath,
-        () => request((signal) => fetchRoomSkills(current.id, force, signal, currentChannel)),
+        () =>
+          request((signal) => fetchRoomSkills(current.id, force, signal, currentChannel, runtimes)),
         force,
       );
       if (version === skillVersion) {
@@ -105,9 +124,12 @@ export function useRoomCapabilities(
     }
   }
 
-  function syncFromCache(): void {
+  function syncFromCache(sameChannelContext: boolean): void {
+    const shouldReload = sameChannelContext && requested;
     const version = ++skillVersion;
-    requested = false;
+    if (!sameChannelContext) {
+      requested = false;
+    }
     skills.value = { skills: [], errors: [] };
     skillError.value = undefined;
     skillsLoading.value = false;
@@ -117,10 +139,18 @@ export function useRoomCapabilities(
     const current = room();
     const currentChannel = channelId();
     if (!current || !currentChannel) {
+      requested = false;
       return;
     }
-    const existing = validCacheEntry(current, currentChannel);
+    const runtimes = normalizedTargetRuntimes();
+    const existing = validCacheEntry(current, currentChannel, runtimes);
     if (!existing) {
+      if (shouldReload) {
+        requested = true;
+        void loadSkills(false);
+      } else {
+        requested = false;
+      }
       return;
     }
     requested = true;
@@ -144,8 +174,21 @@ export function useRoomCapabilities(
   }
 
   watch(
-    () => JSON.stringify([room()?.id, room()?.workspacePath, channelId()]),
-    () => syncFromCache(),
+    () =>
+      JSON.stringify([
+        room()?.id,
+        room()?.workspacePath,
+        channelId(),
+        normalizedTargetRuntimes().join(","),
+      ]),
+    () => {
+      const current = room();
+      const nextChannelContext = JSON.stringify([current?.id, current?.workspacePath, channelId()]);
+      const sameChannelContext =
+        lastChannelContext !== undefined && nextChannelContext === lastChannelContext;
+      lastChannelContext = nextChannelContext;
+      syncFromCache(sameChannelContext);
+    },
     { immediate: true },
   );
 
@@ -159,7 +202,8 @@ export function useRoomCapabilities(
     if (!current || !currentChannel) {
       return;
     }
-    if (requested && !skillError.value && validCacheEntry(current, currentChannel)) {
+    const runtimes = normalizedTargetRuntimes();
+    if (requested && !skillError.value && validCacheEntry(current, currentChannel, runtimes)) {
       return;
     }
     requested = true;

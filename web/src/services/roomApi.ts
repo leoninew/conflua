@@ -166,10 +166,15 @@ export async function fetchRoomSkills(
   forceReload = false,
   signal: AbortSignal | undefined,
   channelId: string,
+  runtimes?: readonly AgentRuntime[],
 ): Promise<SkillCatalog> {
+  const params = new URLSearchParams({ force_reload: String(forceReload) });
+  for (const runtime of new Set(runtimes ?? [])) {
+    params.append("runtime", runtime);
+  }
   const { data } = await apiClient.get<SkillCatalog>(
     roomResourcePath(roomId, channelId, "/skills"),
-    { params: { force_reload: forceReload }, signal, timeout: HTTP_TIMEOUT_MS.runtime },
+    { params, signal, timeout: HTTP_TIMEOUT_MS.runtime },
   );
   return data;
 }

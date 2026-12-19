@@ -41,7 +41,7 @@ Open your PC’s LAN URL or GATE link in a mobile browser and install it to your
 ```bash
 make deps      # Install dependencies
 make desktop   # Build Web assets and launch desktop app
-make install   # Install CLI and sync the Conflua plugin to local clients
+make install   # Install editable conflua CLI (bundled plugin syncs automatically on launch)
 make uninstall # Uninstall CLI, plugins, and local marketplace registrations
 ```
 

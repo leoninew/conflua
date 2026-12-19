@@ -6,7 +6,7 @@ The Conflua plugin bundles three ready-to-use collaboration skills: `conflua` (c
 
 ## Prerequisites
 
-1. Authenticate the agent CLIs you plan to use and confirm the Conflua plugin is synced (automatic on desktop launch, or run `make install` from source).
+1. Authenticate the agent CLIs you plan to use and confirm the Conflua plugin is synced (automatic on both desktop and source server launch).
 2. Ensure your coordinating member runs on a session started after plugin sync so both MCP tools and skills are loaded.
 
 ## Driving Multi-Agent Delivery with `/lead`
