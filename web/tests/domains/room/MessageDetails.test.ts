@@ -1,11 +1,15 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, type SetupContext } from "vue";
+import { createSSRApp, h, nextTick, type SetupContext } from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
 import type { Channel } from "@/services/channelApi";
+import { resetDesktopShellUxForTest } from "@/services/desktopShellUx";
+import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
 import type { Member, RoomMessage } from "@/services/roomApi";
+import { useToastsStore } from "@/stores/toasts";
+import { desktopPeer } from "../../fixtures/desktopPeer";
 
 type CapturedMenuItem = {
   label: string;
@@ -98,20 +102,26 @@ function makeWorktreeChannel(overrides: Partial<Channel> = {}): Channel {
   };
 }
 
-describe("MessageDetails archived channel menu", () => {
+describe("MessageDetails channel menu", () => {
   beforeEach(() => {
     capturedItems.length = 0;
     setActivePinia(createPinia());
+    resetRemoteContextForTest();
+    resetDesktopShellUxForTest();
   });
 
   afterEach(() => {
+    resetRemoteContextForTest();
+    resetDesktopShellUxForTest();
+    vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
 
-  it("renders Edit before Restore and Delete in archived channel details, respects busy, and emits editChannel", async () => {
+  it("renders Edit, Export Markdown, Restore, and Delete in archived channel details, respects busy, and emits events", async () => {
     const i18n = createAppI18n("en");
     const archivedChannel = makeArchivedChannel();
     const onEditChannel = vi.fn();
+    const onExportChannel = vi.fn();
     const onUnarchiveChannel = vi.fn();
     const onDeleteChannel = vi.fn();
 
@@ -129,6 +139,7 @@ describe("MessageDetails archived channel menu", () => {
               sessions: [],
               busy,
               onEditChannel,
+              onExportChannel,
               onUnarchiveChannel,
               onDeleteChannel,
             });
@@ -143,6 +154,7 @@ describe("MessageDetails archived channel menu", () => {
 
     expect(capturedItems.map((item) => item.label)).toEqual([
       i18n.global.t("common.edit"),
+      i18n.global.t("channel.exportMarkdown"),
       i18n.global.t("channel.restoreAction"),
       i18n.global.t("common.delete"),
     ]);
@@ -151,11 +163,159 @@ describe("MessageDetails archived channel menu", () => {
     capturedItems[0]!.onSelect?.();
     expect(onEditChannel).toHaveBeenCalledOnce();
     expect(onEditChannel).toHaveBeenCalledWith(archivedChannel);
+
+    capturedItems[1]!.onSelect?.();
+    expect(onExportChannel).toHaveBeenCalledOnce();
+    expect(onExportChannel).toHaveBeenCalledWith(archivedChannel);
     expect(onUnarchiveChannel).not.toHaveBeenCalled();
     expect(onDeleteChannel).not.toHaveBeenCalled();
 
     await mountWithBusy(true);
     expect(capturedItems[0]!.disabled).toBe(true);
+    expect(capturedItems[1]!.disabled).toBe(true);
+  });
+
+  it("renders Export Markdown and local desktop workspace open actions across default, custom, and archived channel details", async () => {
+    const i18n = createAppI18n("zh-CN");
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const defaultChannel = makeWorktreeChannel({
+      id: "ch-default",
+      name: "默认",
+      isDefault: true,
+      workspaceKind: "existing",
+      workingPath: "D:/work/conflua",
+    });
+    const customChannel = makeWorktreeChannel({
+      id: "ch-wt",
+      name: "Worktree",
+      workingPath: "D:/work/conflua-wt",
+    });
+    const archivedChannel = makeArchivedChannel({
+      id: "ch-arch",
+      name: "Archived WT",
+      workingPath: "D:/work/conflua-arch",
+    });
+
+    const openExplorerMock = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "ok" })
+      .mockResolvedValueOnce({ status: "missing_path" })
+      .mockResolvedValueOnce({ status: "not_found" });
+    const openTerminalMock = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "ok" })
+      .mockResolvedValueOnce({ status: "unsupported", code: "terminal_unavailable" })
+      .mockResolvedValueOnce({ status: "error" });
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      pywebview: {
+        api: {
+          open_workspace_in_explorer: openExplorerMock,
+          open_workspace_in_terminal: openTerminalMock,
+        },
+      },
+    });
+    resetDesktopShellUxForTest();
+
+    const onExportChannel = vi.fn();
+    const renderForChannel = (channel: Channel) => {
+      capturedItems.length = 0;
+      const app = createSSRApp({
+        render: () =>
+          h(MessageDetails, {
+            readonly: channel.status === "archived",
+            roomId: "room-1",
+            channelId: channel.id,
+            channel,
+            members: [],
+            sessions: [],
+            onExportChannel,
+          }),
+      });
+      app.use(pinia);
+      app.use(i18n);
+      return renderToString(app);
+    };
+
+    const toasts = useToastsStore(pinia);
+    const observedToasts: string[] = [];
+
+    for (const channel of [defaultChannel, customChannel, archivedChannel]) {
+      const html = await renderForChannel(channel);
+      expect(html).toContain("导出 Markdown");
+      expect(html).toContain("在文件管理器中打开");
+      expect(html).toContain("在终端中打开");
+
+      const exportItem = capturedItems.find((item) => item.label === "导出 Markdown");
+      const explorerItem = capturedItems.find((item) => item.label === "在文件管理器中打开");
+      const terminalItem = capturedItems.find((item) => item.label === "在终端中打开");
+      expect(exportItem).toBeDefined();
+      expect(explorerItem).toBeDefined();
+      expect(terminalItem).toBeDefined();
+
+      exportItem!.onSelect?.();
+      for (const trigger of [() => explorerItem!.onSelect?.(), () => terminalItem!.onSelect?.()]) {
+        const lastIdBefore = toasts.items.at(-1)?.id;
+        trigger();
+        await nextTick();
+        await Promise.resolve();
+        const latest = toasts.items.at(-1);
+        if (latest && latest.id !== lastIdBefore) {
+          observedToasts.push(latest.message.key);
+        }
+      }
+    }
+
+    expect(onExportChannel).toHaveBeenCalledTimes(3);
+    expect(onExportChannel).toHaveBeenNthCalledWith(1, defaultChannel);
+    expect(onExportChannel).toHaveBeenNthCalledWith(2, customChannel);
+    expect(onExportChannel).toHaveBeenNthCalledWith(3, archivedChannel);
+    expect(openExplorerMock).toHaveBeenNthCalledWith(1, "room-1", "ch-default");
+    expect(openExplorerMock).toHaveBeenNthCalledWith(2, "room-1", "ch-wt");
+    expect(openExplorerMock).toHaveBeenNthCalledWith(3, "room-1", "ch-arch");
+    expect(openTerminalMock).toHaveBeenNthCalledWith(1, "room-1", "ch-default");
+    expect(openTerminalMock).toHaveBeenNthCalledWith(2, "room-1", "ch-wt");
+    expect(openTerminalMock).toHaveBeenNthCalledWith(3, "room-1", "ch-arch");
+    expect(observedToasts).toEqual([
+      "desktopShell.openPathMissing",
+      "desktopShell.openTerminalUnavailable",
+      "desktopShell.openPathMissing",
+      "desktopShell.openFailed",
+    ]);
+
+    // Controlling a remote peer hides workspace open entries
+    selectDesktopPeer(desktopPeer({ targetId: "peer-remote", status: "authorized" }));
+    const remoteHtml = await renderForChannel(customChannel);
+    expect(remoteHtml).toContain("导出 Markdown");
+    expect(remoteHtml).not.toContain("在文件管理器中打开");
+    expect(remoteHtml).not.toContain("在终端中打开");
+    resetRemoteContextForTest();
+
+    // Mobile viewport hides workspace open entries
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      pywebview: {
+        api: {
+          open_workspace_in_explorer: openExplorerMock,
+          open_workspace_in_terminal: openTerminalMock,
+        },
+      },
+    });
+    resetDesktopShellUxForTest();
+    const mobileHtml = await renderForChannel(customChannel);
+    expect(mobileHtml).toContain("导出 Markdown");
+    expect(mobileHtml).not.toContain("在文件管理器中打开");
+    expect(mobileHtml).not.toContain("在终端中打开");
   });
 });
 

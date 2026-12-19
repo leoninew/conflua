@@ -184,26 +184,6 @@
                   >
                     <template v-if="item.value.kind === 'default'">
                       <DropdownMenuItem
-                        class="room-menu-action"
-                        @select="$emit('export', item.value.channel)"
-                      >
-                        <AppIcon name="download" />{{ t("channel.exportMarkdown") }}
-                      </DropdownMenuItem>
-                      <template v-if="canOpenChannelWorkspace(item.value.channel)">
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          @select="handleOpenChannelExplorer(item.value.channel)"
-                        >
-                          <AppIcon name="folder-open" />{{ t("desktopShell.openInExplorer") }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          @select="handleOpenChannelTerminal(item.value.channel)"
-                        >
-                          <AppIcon name="terminal" />{{ t("desktopShell.openInTerminal") }}
-                        </DropdownMenuItem>
-                      </template>
-                      <DropdownMenuItem
                         class="room-menu-action room-menu-danger"
                         @select="$emit('clear', item.value.channel)"
                       >
@@ -217,26 +197,6 @@
                       >
                         <AppIcon name="edit" />{{ t("common.edit") }}
                       </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        @select="$emit('export', item.value.channel)"
-                      >
-                        <AppIcon name="download" />{{ t("channel.exportMarkdown") }}
-                      </DropdownMenuItem>
-                      <template v-if="canOpenChannelWorkspace(item.value.channel)">
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          @select="handleOpenChannelExplorer(item.value.channel)"
-                        >
-                          <AppIcon name="folder-open" />{{ t("desktopShell.openInExplorer") }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          @select="handleOpenChannelTerminal(item.value.channel)"
-                        >
-                          <AppIcon name="terminal" />{{ t("desktopShell.openInTerminal") }}
-                        </DropdownMenuItem>
-                      </template>
                       <DropdownMenuItem
                         v-if="canArchiveChannel(item.value.channel, channelId)"
                         class="room-menu-action"
@@ -264,26 +224,6 @@
                       >
                         <AppIcon name="edit" />{{ t("common.edit") }}
                       </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        @select="$emit('export', item.value.channel)"
-                      >
-                        <AppIcon name="download" />{{ t("channel.exportMarkdown") }}
-                      </DropdownMenuItem>
-                      <template v-if="canOpenChannelWorkspace(item.value.channel)">
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          @select="handleOpenChannelExplorer(item.value.channel)"
-                        >
-                          <AppIcon name="folder-open" />{{ t("desktopShell.openInExplorer") }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          class="room-menu-action"
-                          @select="handleOpenChannelTerminal(item.value.channel)"
-                        >
-                          <AppIcon name="terminal" />{{ t("desktopShell.openInTerminal") }}
-                        </DropdownMenuItem>
-                      </template>
                       <DropdownMenuItem
                         class="room-menu-action"
                         @select="$emit('unarchive', item.value.channel)"
@@ -325,7 +265,7 @@
     TreeRoot,
     type TreeItemSelectEvent,
   } from "reka-ui";
-  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+  import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -352,12 +292,6 @@
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
   import { ApiClientError, describeApiError } from "@/services/api";
   import type { Channel } from "@/services/channelApi";
-  import {
-    canOpenLocalDesktopWorkspace,
-    openWorkspaceInExplorer,
-    openWorkspaceInTerminal,
-    type DesktopWorkspaceOpenResult,
-  } from "@/services/desktopShellUx";
   import { useChannelsStore } from "@/stores/channels";
   import { hasChannelDraft } from "@/stores/messageDrafts";
   import { useNavigationActivity } from "@/stores/navigationActivity";
@@ -377,7 +311,6 @@
     select: [channelId: string];
     move: [channelId: string, offset: number];
     edit: [channel: Channel];
-    export: [channel: Channel];
     archive: [channel: Channel];
     clear: [channel: Channel];
     unarchive: [channel: Channel];
@@ -390,76 +323,9 @@
   const toasts = useToastsStore();
   const expanded = ref(false);
 
-  const mobileQuery =
-    typeof window !== "undefined" && typeof window.matchMedia === "function"
-      ? window.matchMedia("(max-width: 720px)")
-      : undefined;
-  const mobile = ref(mobileQuery?.matches ?? false);
-
-  function syncViewport(): void {
-    mobile.value = mobileQuery?.matches ?? false;
-  }
-
-  onMounted(() => {
-    syncViewport();
-    mobileQuery?.addEventListener?.("change", syncViewport);
-  });
-
-  onBeforeUnmount(() => {
-    mobileQuery?.removeEventListener?.("change", syncViewport);
-  });
-
   const effectiveRoomId = computed(
     () => props.roomId ?? props.defaultChannel?.roomId ?? props.archivedChannels[0]?.roomId,
   );
-
-  function canOpenChannelWorkspace(channel: Channel): boolean {
-    return (
-      canOpenLocalDesktopWorkspace.value &&
-      !mobile.value &&
-      Boolean(effectiveRoomId.value) &&
-      Boolean(channel.workingPath?.trim())
-    );
-  }
-
-  function reportWorkspaceOpenFailure(result: DesktopWorkspaceOpenResult): void {
-    if (result.status === "ok") {
-      return;
-    }
-    if (result.status === "missing_path" || result.status === "not_found") {
-      toasts.error({ key: "desktopShell.openPathMissing" });
-      return;
-    }
-    if (result.status === "unsupported" && result.code === "terminal_unavailable") {
-      toasts.error({ key: "desktopShell.openTerminalUnavailable" });
-      return;
-    }
-    toasts.error({ key: "desktopShell.openFailed" });
-  }
-
-  async function openChannelWorkspace(
-    channel: Channel,
-    opener: (roomId: string, channelId?: string | null) => Promise<DesktopWorkspaceOpenResult>,
-  ): Promise<void> {
-    const roomId = effectiveRoomId.value;
-    if (!roomId) {
-      return;
-    }
-    try {
-      const result = await opener(roomId, channel.id);
-      reportWorkspaceOpenFailure(result);
-    } catch {
-      toasts.error({ key: "desktopShell.openFailed" });
-    }
-  }
-
-  function handleOpenChannelExplorer(channel: Channel): void {
-    void openChannelWorkspace(channel, openWorkspaceInExplorer);
-  }
-
-  function handleOpenChannelTerminal(channel: Channel): void {
-    void openChannelWorkspace(channel, openWorkspaceInTerminal);
-  }
   const archivedLoaded = computed(() =>
     effectiveRoomId.value ? channelsStore.archivedLoaded(effectiveRoomId.value) : false,
   );

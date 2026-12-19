@@ -31,7 +31,6 @@
           v-model:channels="sortableChannels"
           v-bind="channelBarProps"
           v-on="bindChannelBarEvents(closeNavigation)"
-          @export="interactions.exportChannelMarkdown"
         />
         <MemberPanel
           :key="composerScope"
@@ -102,7 +101,6 @@
             v-model:channels="sortableChannels"
             v-bind="channelBarProps"
             v-on="bindChannelBarEvents()"
-            @export="interactions.exportChannelMarkdown"
           />
         </TabsContent>
         <TabsContent
@@ -350,6 +348,7 @@
         @close="roomPanel.closeDetails"
         @collapse="collapse"
         @edit-channel="mutations.editChannel"
+        @export-channel="interactions.exportChannelMarkdown"
         @archive-channel="mutations.openArchive"
         @clear-channel="mutations.openClear"
         @unarchive-channel="mutations.openRestore"
