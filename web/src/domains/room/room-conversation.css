@@ -554,16 +554,14 @@
   background: hsl(var(--foreground) / 0.07);
   color: hsl(var(--foreground));
 }
-.message-actions .message-speak.is-active,
-.message-actions .message-collapse-action.is-active {
+.message-actions .message-speak.is-active {
   color: hsl(var(--primary));
   background: hsl(var(--primary) / 0.1);
 }
 .message:hover .message-actions,
 .message:focus-within .message-actions,
 .message.is-selected .message-actions,
-.message.is-speaking .message-actions,
-.message.is-collapsed .message-actions {
+.message.is-speaking .message-actions {
   opacity: 1;
   visibility: visible;
 }
@@ -833,7 +831,7 @@
 .message-collapse-toggle {
   position: absolute;
   right: 0;
-  bottom: 4px;
+  bottom: 0;
   z-index: 1;
   display: inline-flex;
   align-items: center;

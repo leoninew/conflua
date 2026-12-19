@@ -369,6 +369,7 @@
         @select-channel="selectDetailChannel"
         @select-member="selectChatMember($event)"
         @delete-member="mutations.openDelete({ kind: 'member', node: $event })"
+        @export-message="interactions.exportMessageMarkdown"
         @delete-message="messageDelete.open"
       >
         <template #queue>

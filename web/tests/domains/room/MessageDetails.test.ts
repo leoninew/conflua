@@ -276,8 +276,9 @@ describe("MessageDetails message action menu", () => {
     vi.clearAllMocks();
   });
 
-  it("renders the ... menu with Delete in active channels, respects busy, and emits deleteMessage", async () => {
+  it("renders Export Markdown and Delete in active channels, respects busy, and emits events", async () => {
     const i18n = createAppI18n("zh-CN");
+    const onExportMessage = vi.fn();
     const onDeleteMessage = vi.fn();
 
     const mountWithBusy = async (busy: boolean) => {
@@ -292,6 +293,7 @@ describe("MessageDetails message action menu", () => {
             members: [sender],
             sessions: [],
             busy,
+            onExportMessage,
             onDeleteMessage,
           }),
       });
@@ -304,18 +306,28 @@ describe("MessageDetails message action menu", () => {
     expect(html).toContain("detail-section-header");
     expect(html).toContain("detail-more-button");
     expect(html).toContain(i18n.global.t("details.manageMessage", { seq: 42 }));
-    expect(capturedItems.map((item) => item.label)).toEqual([i18n.global.t("common.delete")]);
-    expect(capturedItems[0]!.disabled).toBe(false);
+    expect(capturedItems.map((item) => item.label)).toEqual([
+      i18n.global.t("channel.exportMarkdown"),
+      i18n.global.t("common.delete"),
+    ]);
+    expect(capturedItems.every((item) => item.disabled === false)).toBe(true);
 
     capturedItems[0]!.onSelect?.();
+    expect(onExportMessage).toHaveBeenCalledOnce();
+    expect(onExportMessage).toHaveBeenCalledWith(message);
+
+    capturedItems[1]!.onSelect?.();
     expect(onDeleteMessage).toHaveBeenCalledOnce();
     expect(onDeleteMessage).toHaveBeenCalledWith(message);
 
     await mountWithBusy(true);
     expect(capturedItems[0]!.disabled).toBe(true);
+    expect(capturedItems[1]!.disabled).toBe(true);
   });
 
-  it("hides the ... menu in archived readonly channels", async () => {
+  it("keeps Export Markdown and hides Delete in archived readonly channels", async () => {
+    const i18n = createAppI18n("zh-CN");
+    const onExportMessage = vi.fn();
     const app = createSSRApp({
       render: () =>
         h(MessageDetails, {
@@ -325,15 +337,22 @@ describe("MessageDetails message action menu", () => {
           message,
           members: [sender],
           sessions: [],
+          onExportMessage,
         }),
     });
     app.use(createPinia());
-    app.use(createAppI18n("zh-CN"));
+    app.use(i18n);
     const html = await renderToString(app);
 
     expect(html).toContain("#42");
-    expect(html).not.toContain("detail-more-button");
-    expect(capturedItems).toHaveLength(0);
+    expect(html).toContain("detail-more-button");
+    expect(capturedItems.map((item) => item.label)).toEqual([
+      i18n.global.t("channel.exportMarkdown"),
+    ]);
+
+    capturedItems[0]!.onSelect?.();
+    expect(onExportMessage).toHaveBeenCalledOnce();
+    expect(onExportMessage).toHaveBeenCalledWith(message);
   });
 });
 

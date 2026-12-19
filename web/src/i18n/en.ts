@@ -285,7 +285,7 @@ export default {
     copyCode: "Copy",
     codeCopied: "Copied",
     copyCodeAria: "Copy code block",
-    expandMessage: "Show more ({lines} lines)",
+    expandMessage: "Show more",
     collapseMessage: "Show less",
     scrollToBottom: "Jump to latest",
     scrollToBottomNew: "Jump to latest · New",

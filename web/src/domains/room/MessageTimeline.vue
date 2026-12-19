@@ -39,7 +39,6 @@
               remainingCapabilities,
               isCollapsed,
               showCollapseToggle,
-              lineCount,
             },
             index
           ) in rows"
@@ -186,26 +185,6 @@
                           :name="speech.speakingMessageId.value === message.id ? 'stop' : 'volume'"
                         />
                       </button>
-                      <button
-                        v-if="showCollapseToggle"
-                        type="button"
-                        class="message-collapse-action icon-button"
-                        :class="{ 'is-active': isCollapsed }"
-                        :aria-label="
-                          isCollapsed
-                            ? t('timeline.expandMessage', { lines: lineCount })
-                            : t('timeline.collapseMessage')
-                        "
-                        :aria-expanded="!isCollapsed"
-                        :title="
-                          isCollapsed
-                            ? t('timeline.expandMessage', { lines: lineCount })
-                            : t('timeline.collapseMessage')
-                        "
-                        @click.stop="toggleMessageCollapsed(message.id)"
-                      >
-                        <AppIcon :name="isCollapsed ? 'chevrons-up-down' : 'chevrons-down-up'" />
-                      </button>
                     </div>
                   </div>
                 </div>
@@ -231,13 +210,13 @@
                     v-html="renderedContent"
                   ></div>
                   <button
-                    v-if="showCollapseToggle && isCollapsed"
+                    v-if="showCollapseToggle"
                     type="button"
                     class="message-collapse-toggle"
-                    aria-expanded="false"
+                    :aria-expanded="!isCollapsed"
                     @click.stop="toggleMessageCollapsed(message.id)"
                   >
-                    {{ t("timeline.expandMessage", { lines: lineCount }) }}
+                    {{ isCollapsed ? t("timeline.expandMessage") : t("timeline.collapseMessage") }}
                   </button>
                 </div>
               </div>
@@ -289,7 +268,7 @@
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
   import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { constrainMessageClickSelection } from "@/domains/room/messageTextSelection";
-  import { countMessageLines, isMessageCollapsible } from "@/domains/room/messageCollapse";
+  import { isMessageCollapsible } from "@/domains/room/messageCollapse";
   import { isTimelineAtEnd, useTimelineStickyBottom } from "@/domains/room/useTimelineStickyBottom";
   import { useI18n } from "vue-i18n";
 
@@ -504,7 +483,6 @@
         remainingCapabilities: rendered.remainingCapabilities,
         isCollapsed,
         showCollapseToggle,
-        lineCount: showCollapseToggle ? countMessageLines(message.content) : 0,
       };
     }),
   );

@@ -4,9 +4,11 @@ import {
   EXPORT_MAX_PAGES,
   EXPORT_PAGE_LIMIT,
   buildChannelExportFilename,
+  buildMessageExportFilename,
   downloadMarkdownFile,
   fetchAllChannelMessages,
   formatChannelMarkdownExport,
+  formatMessageMarkdownExport,
 } from "@/domains/room/channelExport";
 import type { Member, MessagePage, RoomMessage } from "@/services/roomApi";
 
@@ -145,6 +147,18 @@ describe("channelExport", () => {
     expect(buildChannelExportFilename("Conflua / App", "feat: ux*", fixed)).toBe(
       "Conflua-App-feat-ux-20261217.md",
     );
+    expect(buildMessageExportFilename("Conflua / App", "feat: ux*", 42, fixed)).toBe(
+      "Conflua-App-feat-ux-msg-42-20261217.md",
+    );
+    expect(
+      formatMessageMarkdownExport(
+        makeMessage(1, {
+          content: "# Report\n\nUse [dev-check](skill:dev-check)",
+          capabilities: [{ type: "skill", id: "dev-check", name: "dev-check" }],
+        }),
+      ),
+    ).toBe("# Report\n\nUse $dev-check\n");
+    expect(formatMessageMarkdownExport(makeMessage(2, { content: "" }))).toBe("");
 
     const click = vi.fn();
     const remove = vi.fn();

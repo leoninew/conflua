@@ -492,7 +492,7 @@
         <section v-if="sender" class="message-detail-section">
           <div class="detail-section-header">
             <h3>{{ t("queue.message") }}</h3>
-            <DropdownMenuRoot v-if="!readonly" :modal="false">
+            <DropdownMenuRoot :modal="false">
               <DropdownMenuTrigger as-child>
                 <button
                   type="button"
@@ -514,6 +514,14 @@
                   :collision-padding="12"
                 >
                   <DropdownMenuItem
+                    class="room-menu-action"
+                    :disabled="busy"
+                    @select="$emit('exportMessage', message)"
+                  >
+                    <AppIcon name="download" />{{ t("channel.exportMarkdown") }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    v-if="!readonly"
                     class="room-menu-action room-menu-danger"
                     :disabled="busy"
                     @select="$emit('deleteMessage', message)"
@@ -751,6 +759,7 @@
     selectChannel: [channelId: string];
     selectMember: [memberId: string];
     deleteMember: [member: Member];
+    exportMessage: [message: RoomMessage];
     deleteMessage: [message: RoomMessage];
   }>();
 

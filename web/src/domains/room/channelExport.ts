@@ -137,6 +137,17 @@ export function formatChannelMarkdownExport(options: ChannelMarkdownExportOption
   return `${sections.join("\n\n")}\n`;
 }
 
+/** Format a single message body as a standalone Markdown document. */
+export function formatMessageMarkdownExport(
+  message: Pick<RoomMessage, "content" | "capabilities">,
+): string {
+  const body = messageText(message.content, message.capabilities ?? []);
+  if (!body) {
+    return "";
+  }
+  return body.endsWith("\n") ? body : `${body}\n`;
+}
+
 function sanitizeFilenameSegment(raw: string, fallback: string): string {
   const cleaned = raw
     .trim()
@@ -157,6 +168,21 @@ export function buildChannelExportFilename(
   const safeRoom = sanitizeFilenameSegment(roomName, "room");
   const safeChannel = sanitizeFilenameSegment(channelName, "channel");
   return `${safeRoom}-${safeChannel}-${year}${month}${day}.md`;
+}
+
+/** Build a filesystem-safe `.md` filename for single-message export. */
+export function buildMessageExportFilename(
+  roomName: string,
+  channelName: string,
+  seq: number,
+  date: Date = new Date(),
+): string {
+  const year = String(date.getFullYear());
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  const safeRoom = sanitizeFilenameSegment(roomName, "room");
+  const safeChannel = sanitizeFilenameSegment(channelName, "channel");
+  return `${safeRoom}-${safeChannel}-msg-${seq}-${year}${month}${day}.md`;
 }
 
 /** Trigger a UTF-8 `.md` download in browser/WebView environments and revoke the ObjectURL safely. */

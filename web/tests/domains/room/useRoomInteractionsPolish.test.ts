@@ -424,6 +424,18 @@ describe("useRoomInteractions polish features", () => {
     expect(h.toasts.items.at(-1)?.message.key).toBe("notice.exportFailed");
     expect(h.interactions.exportingChannelId.value).toBeNull();
 
+    // 4. Single-message Markdown export handles empty content, download, and failure
+    h.interactions.exportMessageMarkdown(makeMessage(7, { content: "   " }));
+    expect(h.toasts.items.at(-1)?.message.key).toBe("notice.exportEmpty");
+
+    h.interactions.exportMessageMarkdown(makeMessage(7, { content: "# Summary\n\nDone" }));
+    expect(clickedAnchors.at(-1)?.download).toMatch(/^Conflua-ch-1-msg-7-\d{8}\.md$/);
+    expect(h.toasts.items.at(-1)?.message.key).toBe("notice.exported");
+
+    vi.stubGlobal("document", undefined);
+    h.interactions.exportMessageMarkdown(makeMessage(7, { content: "# Summary" }));
+    expect(h.toasts.items.at(-1)?.message.key).toBe("notice.exportFailed");
+
     h.app.unmount();
   });
 });

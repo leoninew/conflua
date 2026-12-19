@@ -429,26 +429,28 @@ describe("MessageTimeline reading & interactive enhancements", () => {
 
     const codeArticle = extractArticle(html, "msg-code");
     expect(codeArticle).not.toContain("message-collapse-action");
+    expect(codeArticle).not.toContain("message-collapse-actions");
     expect(codeArticle).not.toContain("message-collapse-toggle");
 
     const longArticle = extractArticle(html, "msg-long");
     expect(longArticle).not.toContain("is-collapsed");
     expect(longArticle).toContain("message-content-shell");
-    expect(longArticle).toContain("message-collapse-action icon-button");
-    expect(longArticle).toContain('aria-expanded="true"');
-    expect(longArticle).toContain('title="收起长消息"');
-    expect(longArticle).toContain('data-icon="chevrons-down-up"');
+    expect(longArticle).not.toContain("message-collapse-action");
+    expect(longArticle).not.toContain('data-icon="chevrons-down-up"');
     expect(longArticle).not.toContain("message-collapse-actions");
-    expect(longArticle).not.toContain("message-collapse-toggle");
+    expect(longArticle).toContain('class="message-collapse-toggle"');
+    expect(longArticle).toContain('aria-expanded="true"');
+    expect(longArticle).toContain("收起消息");
+    expect(longArticle).not.toContain("25 行");
     expect(longArticle).not.toContain("is-jump-target");
 
     const targetArticle = extractArticle(html, "msg-target");
     expect(targetArticle).toContain("is-jump-target");
     expect(targetArticle).not.toContain("is-collapsed");
-    expect(targetArticle).toContain("message-collapse-action icon-button");
+    expect(targetArticle).not.toContain("message-collapse-action");
+    expect(targetArticle).toContain('class="message-collapse-toggle"');
     expect(targetArticle).toContain('aria-expanded="true"');
-    expect(targetArticle).toContain('title="收起长消息"');
-    expect(targetArticle).not.toContain("message-collapse-toggle");
+    expect(targetArticle).toContain("收起消息");
 
     expect(html).toContain("timeline-scroll-bottom-btn");
     expect(html).toContain("has-new");
@@ -675,12 +677,10 @@ describe("MessageTimeline reading & interactive enhancements", () => {
         setupState.rows as Array<{
           isCollapsed: boolean;
           showCollapseToggle: boolean;
-          lineCount: number;
         }>
       )[0]!;
     expect(getRow().isCollapsed).toBe(false);
     expect(getRow().showCollapseToggle).toBe(true);
-    expect(getRow().lineCount).toBe(24);
 
     // User collapses the long message manually
     (setupState.toggleMessageCollapsed as (id: string) => void)("msg-long");

@@ -5,9 +5,11 @@ import type RoomComposer from "@/domains/room/RoomComposer.vue";
 import type RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
 import {
   buildChannelExportFilename,
+  buildMessageExportFilename,
   downloadMarkdownFile,
   fetchAllChannelMessages,
   formatChannelMarkdownExport,
+  formatMessageMarkdownExport,
 } from "@/domains/room/channelExport";
 import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
 import { buildMessageDeepLink } from "@/domains/room/messageDeepLink";
@@ -557,6 +559,34 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     }
   }
 
+  function exportMessageMarkdown(message: RoomMessage): void {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (!roomId || !channelId) {
+      return;
+    }
+    const markdown = formatMessageMarkdownExport(message);
+    if (!markdown.trim()) {
+      toasts.info({ key: "notice.exportEmpty" });
+      return;
+    }
+    const roomName =
+      snapshot.value?.room.name ??
+      roomsStore.rooms.find((room) => room.id === roomId)?.name ??
+      roomId;
+    const channelName = channelsStore.channel(roomId, channelId)?.name ?? channelId;
+    const filename = buildMessageExportFilename(roomName, channelName, message.seq);
+    try {
+      if (!downloadMarkdownFile(filename, markdown)) {
+        toasts.error({ key: "notice.exportFailed" });
+        return;
+      }
+      toasts.success({ key: "notice.exported" });
+    } catch {
+      toasts.error({ key: "notice.exportFailed" });
+    }
+  }
+
   return {
     sendFailure,
     exportingChannelId,
@@ -579,5 +609,6 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     dismissSendFailure,
     copyMessageLink,
     exportChannelMarkdown,
+    exportMessageMarkdown,
   };
 }
