@@ -222,47 +222,46 @@ describe("member session resume", () => {
     expect(resumeRoomMember).not.toHaveBeenCalled();
   });
 
-  it("resumes offline members sequentially in order and shows a single summary toast", async () => {
+  it("resumes offline members with bounded concurrency and shows a single summary toast", async () => {
     const first = offlineMember({ id: "m1", name: "甲" });
     const online = offlineMember({ id: "m-online", name: "在线", presence: "available" });
     const second = offlineMember({ id: "m2", name: "乙", presence: "unknown" });
+    const third = offlineMember({ id: "m3", name: "丙" });
+    const fourth = offlineMember({ id: "m4", name: "丁", presence: "unknown" });
 
-    let resolveFirst!: (result: ChangedMember) => void;
-    let resolveSecond!: (result: ChangedMember) => void;
-    vi.mocked(resumeRoomMember)
-      .mockReturnValueOnce(
+    const resolvers = new Map<string, (result: ChangedMember) => void>();
+    vi.mocked(resumeRoomMember).mockImplementation(
+      (_roomId, memberId) =>
         new Promise((resolve) => {
-          resolveFirst = resolve;
+          resolvers.set(memberId, resolve);
         }),
-      )
-      .mockReturnValueOnce(
-        new Promise((resolve) => {
-          resolveSecond = resolve;
-        }),
-      );
+    );
 
     const state = harness();
-    const run = state.resumeMembers([first, online, second, first]);
+    const run = state.resumeMembers([first, online, second, third, fourth, first]);
 
     expect(state.batchResuming.value).toBe(true);
-    expect(resumeRoomMember).toHaveBeenCalledTimes(1);
+    expect(resumeRoomMember).toHaveBeenCalledTimes(3);
     expect(resumeRoomMember).toHaveBeenNthCalledWith(1, "room", "m1", "channel");
-    expect(state.resumingMemberIds.value).toEqual(["m1"]);
+    expect(resumeRoomMember).toHaveBeenNthCalledWith(2, "room", "m2", "channel");
+    expect(resumeRoomMember).toHaveBeenNthCalledWith(3, "room", "m3", "channel");
+    expect(state.resumingMemberIds.value).toEqual(["m1", "m2", "m3"]);
 
     // Overlapping batch trigger in same scope is ignored
-    await state.resumeMembers([second]);
-    expect(resumeRoomMember).toHaveBeenCalledTimes(1);
+    await state.resumeMembers([fourth]);
+    expect(resumeRoomMember).toHaveBeenCalledTimes(3);
 
-    resolveFirst(resumedReceipt(first));
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    // Completing any in-flight member immediately dispatches the next queued member
+    resolvers.get("m2")!(resumedReceipt(second));
+    await vi.waitFor(() => {
+      expect(resumeRoomMember).toHaveBeenCalledTimes(4);
+    });
+    expect(resumeRoomMember).toHaveBeenNthCalledWith(4, "room", "m4", "channel");
+    expect(state.resumingMemberIds.value).toEqual(["m1", "m3", "m4"]);
 
-    expect(resumeRoomMember).toHaveBeenCalledTimes(2);
-    expect(resumeRoomMember).toHaveBeenNthCalledWith(2, "room", "m2", "channel");
-    expect(state.resumingMemberIds.value).toEqual(["m2"]);
-
-    resolveSecond(resumedReceipt(second));
+    resolvers.get("m1")!(resumedReceipt(first));
+    resolvers.get("m3")!(resumedReceipt(third));
+    resolvers.get("m4")!(resumedReceipt(fourth));
     await run;
 
     expect(state.batchResuming.value).toBe(false);
@@ -270,7 +269,7 @@ describe("member session resume", () => {
     expect(state.toasts.items).toHaveLength(1);
     expect(state.toasts.items[0]).toMatchObject({
       tone: "success",
-      message: { key: "notice.membersResumed", params: { count: 2 } },
+      message: { key: "notice.membersResumed", params: { count: 4 } },
     });
   });
 
@@ -292,25 +291,34 @@ describe("member session resume", () => {
     });
   });
 
-  it("stops sequential batch resume when switching channels mid-run", async () => {
-    const first = offlineMember({ id: "m1", name: "甲" });
-    const second = offlineMember({ id: "m2", name: "乙" });
-    let resolveFirst!: (result: ChangedMember) => void;
-    vi.mocked(resumeRoomMember).mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveFirst = resolve;
-      }),
+  it("stops dispatching queued batch resumes when switching channels mid-run", async () => {
+    const members = [
+      offlineMember({ id: "m1", name: "甲" }),
+      offlineMember({ id: "m2", name: "乙" }),
+      offlineMember({ id: "m3", name: "丙" }),
+      offlineMember({ id: "m4", name: "丁" }),
+    ];
+    const resolvers = new Map<string, (result: ChangedMember) => void>();
+    vi.mocked(resumeRoomMember).mockImplementation(
+      (_roomId, memberId) =>
+        new Promise((resolve) => {
+          resolvers.set(memberId, resolve);
+        }),
     );
 
     const state = harness();
-    const run = state.resumeMembers([first, second]);
+    const run = state.resumeMembers(members);
+    expect(resumeRoomMember).toHaveBeenCalledTimes(3);
+
     state.channel.value = "other-channel";
     expect(state.batchResuming.value).toBe(false);
 
-    resolveFirst(resumedReceipt(first));
+    for (const member of members.slice(0, 3)) {
+      resolvers.get(member.id)!(resumedReceipt(member));
+    }
     await run;
 
-    expect(resumeRoomMember).toHaveBeenCalledTimes(1);
+    expect(resumeRoomMember).toHaveBeenCalledTimes(3);
     expect(state.toasts.items).toEqual([]);
   });
 });

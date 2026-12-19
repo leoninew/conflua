@@ -121,48 +121,47 @@ describe("member session close", () => {
     expect(closeRoomMemberSession).not.toHaveBeenCalled();
   });
 
-  it("closes available member sessions sequentially in order and shows a single summary toast", async () => {
+  it("closes available member sessions with bounded concurrency and shows a single summary toast", async () => {
     const first = availableMember({ id: "m1", name: "甲" });
     const busy = availableMember({ id: "m-busy", name: "忙碌", presence: "busy" });
     const offline = availableMember({ id: "m-offline", name: "离线", presence: "offline" });
     const second = availableMember({ id: "m2", name: "乙" });
+    const third = availableMember({ id: "m3", name: "丙" });
+    const fourth = availableMember({ id: "m4", name: "丁" });
 
-    let resolveFirst!: (result: ChangedMember) => void;
-    let resolveSecond!: (result: ChangedMember) => void;
-    vi.mocked(closeRoomMemberSession)
-      .mockReturnValueOnce(
+    const resolvers = new Map<string, (result: ChangedMember) => void>();
+    vi.mocked(closeRoomMemberSession).mockImplementation(
+      (_roomId, memberId) =>
         new Promise((resolve) => {
-          resolveFirst = resolve;
+          resolvers.set(memberId, resolve);
         }),
-      )
-      .mockReturnValueOnce(
-        new Promise((resolve) => {
-          resolveSecond = resolve;
-        }),
-      );
+    );
 
     const state = harness();
-    const run = state.closeMemberSessions([first, busy, offline, second, first]);
+    const run = state.closeMemberSessions([first, busy, offline, second, third, fourth, first]);
 
     expect(state.batchClosingSessions.value).toBe(true);
-    expect(closeRoomMemberSession).toHaveBeenCalledTimes(1);
+    expect(closeRoomMemberSession).toHaveBeenCalledTimes(3);
     expect(closeRoomMemberSession).toHaveBeenNthCalledWith(1, "room", "m1", "channel");
-    expect(state.closingSessionMemberIds.value).toEqual(["m1"]);
+    expect(closeRoomMemberSession).toHaveBeenNthCalledWith(2, "room", "m2", "channel");
+    expect(closeRoomMemberSession).toHaveBeenNthCalledWith(3, "room", "m3", "channel");
+    expect(state.closingSessionMemberIds.value).toEqual(["m1", "m2", "m3"]);
 
     // Overlapping batch trigger in same scope is ignored
-    await state.closeMemberSessions([second]);
-    expect(closeRoomMemberSession).toHaveBeenCalledTimes(1);
+    await state.closeMemberSessions([fourth]);
+    expect(closeRoomMemberSession).toHaveBeenCalledTimes(3);
 
-    resolveFirst(closedReceipt(first));
-    await Promise.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    // Completing any in-flight member immediately dispatches the next queued member
+    resolvers.get("m2")!(closedReceipt(second));
+    await vi.waitFor(() => {
+      expect(closeRoomMemberSession).toHaveBeenCalledTimes(4);
+    });
+    expect(closeRoomMemberSession).toHaveBeenNthCalledWith(4, "room", "m4", "channel");
+    expect(state.closingSessionMemberIds.value).toEqual(["m1", "m3", "m4"]);
 
-    expect(closeRoomMemberSession).toHaveBeenCalledTimes(2);
-    expect(closeRoomMemberSession).toHaveBeenNthCalledWith(2, "room", "m2", "channel");
-    expect(state.closingSessionMemberIds.value).toEqual(["m2"]);
-
-    resolveSecond(closedReceipt(second));
+    resolvers.get("m1")!(closedReceipt(first));
+    resolvers.get("m3")!(closedReceipt(third));
+    resolvers.get("m4")!(closedReceipt(fourth));
     await run;
 
     expect(state.batchClosingSessions.value).toBe(false);
@@ -170,7 +169,7 @@ describe("member session close", () => {
     expect(state.toasts.items).toHaveLength(1);
     expect(state.toasts.items[0]).toMatchObject({
       tone: "success",
-      message: { key: "notice.memberSessionsClosed", params: { count: 2 } },
+      message: { key: "notice.memberSessionsClosed", params: { count: 4 } },
     });
   });
 
@@ -218,25 +217,34 @@ describe("member session close", () => {
     });
   });
 
-  it("stops sequential batch close when switching channels mid-run", async () => {
-    const first = availableMember({ id: "m1", name: "甲" });
-    const second = availableMember({ id: "m2", name: "乙" });
-    let resolveFirst!: (result: ChangedMember) => void;
-    vi.mocked(closeRoomMemberSession).mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveFirst = resolve;
-      }),
+  it("stops dispatching queued batch closes when switching channels mid-run", async () => {
+    const members = [
+      availableMember({ id: "m1", name: "甲" }),
+      availableMember({ id: "m2", name: "乙" }),
+      availableMember({ id: "m3", name: "丙" }),
+      availableMember({ id: "m4", name: "丁" }),
+    ];
+    const resolvers = new Map<string, (result: ChangedMember) => void>();
+    vi.mocked(closeRoomMemberSession).mockImplementation(
+      (_roomId, memberId) =>
+        new Promise((resolve) => {
+          resolvers.set(memberId, resolve);
+        }),
     );
 
     const state = harness();
-    const run = state.closeMemberSessions([first, second]);
+    const run = state.closeMemberSessions(members);
+    expect(closeRoomMemberSession).toHaveBeenCalledTimes(3);
+
     state.channel.value = "other-channel";
     expect(state.batchClosingSessions.value).toBe(false);
 
-    resolveFirst(closedReceipt(first));
+    for (const member of members.slice(0, 3)) {
+      resolvers.get(member.id)!(closedReceipt(member));
+    }
     await run;
 
-    expect(closeRoomMemberSession).toHaveBeenCalledTimes(1);
+    expect(closeRoomMemberSession).toHaveBeenCalledTimes(3);
     expect(state.toasts.items).toEqual([]);
   });
 });

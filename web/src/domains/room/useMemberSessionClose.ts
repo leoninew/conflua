@@ -1,5 +1,9 @@
 import { computed, ref } from "vue";
 
+import {
+  MEMBER_BATCH_CONCURRENCY,
+  runWithConcurrency,
+} from "@/domains/room/memberBatchConcurrency";
 import { describeApiError } from "@/services/api";
 import { closeRoomMemberSession } from "@/services/roomApi";
 import type { ChangedMember, Member } from "@/services/roomApi";
@@ -121,17 +125,25 @@ export function useMemberSessionClose(
     let succeeded = 0;
     let failed = 0;
     try {
-      for (const member of targets) {
-        if (scope() !== currentScope) {
-          return;
-        }
-        const outcome = await closeSingle(member, currentRoom, currentChannel, currentScope, false);
-        if (outcome === "closed") {
-          succeeded += 1;
-        } else if (outcome === "failed") {
-          failed += 1;
-        }
-      }
+      await runWithConcurrency(
+        targets,
+        MEMBER_BATCH_CONCURRENCY,
+        async (member) => {
+          const outcome = await closeSingle(
+            member,
+            currentRoom,
+            currentChannel,
+            currentScope,
+            false,
+          );
+          if (outcome === "closed") {
+            succeeded += 1;
+          } else if (outcome === "failed") {
+            failed += 1;
+          }
+        },
+        () => scope() === currentScope,
+      );
     } finally {
       batchScopes.value.delete(currentScope);
     }
