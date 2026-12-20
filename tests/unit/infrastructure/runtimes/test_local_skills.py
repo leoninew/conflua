@@ -12,6 +12,7 @@ from conflua.infrastructure.runtimes.skills import (
     deduplicate_discovered_skills,
     discover_fallback_skills,
     discover_local_skills,
+    filter_live_skill_aliases,
     is_newer,
     parse_semver,
     sort_skill_options,
@@ -440,3 +441,119 @@ def test_is_newer_version_and_mtime_matrix(
         )
         is expected
     )
+
+
+def test_discover_local_skills_scans_antigravity_builtin_and_skips_disable_slash_command(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    home = tmp_path / "home"
+    builtin_dir = home / ".gemini" / "antigravity-cli" / "builtin" / "skills"
+
+    _write_skill(
+        builtin_dir / "antigravity_guide",
+        (
+            "---\n"
+            "name: antigravity-guide\n"
+            "description: >-\n"
+            "  Guide for Antigravity\n"
+            "  features and plans.\n"
+            "---\n"
+        ),
+        mtime=1000.0,
+    )
+    _write_skill(
+        builtin_dir / "native_swarm",
+        "---\nname: swarm\ndescription: Swarm v1\ndisable-model-invocation: true\n---\n",
+        mtime=1000.0,
+    )
+    _write_skill(
+        builtin_dir / "native_swarm_coordination",
+        "---\nname: swarm\ndescription: Swarm newer\ndisable-model-invocation: true\n---\n",
+        mtime=2000.0,
+    )
+    _write_skill(
+        builtin_dir / "swarm_monitor",
+        (
+            "---\n"
+            "name: swarm_monitor\n"
+            "description: Internal monitor\n"
+            "disable-slash-command: true\n"
+            "---\n"
+        ),
+        mtime=3000.0,
+    )
+    _write_skill(
+        builtin_dir / "broken_disabled",
+        (
+            "---\n"
+            "name: broken-disabled\n"
+            "description: Invalid: yaml: line\n"
+            "disable-slash-command: true\n"
+            "---\n"
+        ),
+        mtime=3000.0,
+    )
+
+    agy_catalog = discover_local_skills(str(workspace), runtimes=("antigravity",), home=home)
+    actual = [(s.scope, s.source, s.name, s.description, s.plugin_id) for s in agy_catalog.skills]
+    assert actual == [
+        (
+            "system",
+            "system",
+            "antigravity-guide",
+            "Guide for Antigravity features and plans.",
+            None,
+        ),
+        ("system", "system", "swarm", "Swarm newer", None),
+    ]
+
+    for other in ("codex", "claude", "grok"):
+        other_catalog = discover_local_skills(str(workspace), runtimes=(other,), home=home)
+        assert other_catalog.skills == []
+
+
+def test_filter_live_skill_aliases_collapses_plugin_bare_names_only() -> None:
+    def _disc(
+        skill_id: str,
+        name: str,
+        *,
+        scope: str = "user",
+        source: str = "plugin",
+        plugin_id: str | None = None,
+        mtime: float | None = 100.0,
+    ) -> DiscoveredSkill:
+        return DiscoveredSkill(
+            option=SkillOption(
+                id=skill_id,
+                name=name,
+                display_name=name,
+                description=name,
+                scope=scope,  # type: ignore[arg-type]
+                source=source,  # type: ignore[arg-type]
+                plugin_id=plugin_id,
+                enabled=True,
+            ),
+            mtime=mtime,
+        )
+
+    disk_skills = [
+        _disc("d-specflow", "conflua:specflow", plugin_id="conflua"),
+        _disc("d-commit", "Best-Practices:Dev-Commit", plugin_id="best-practices"),
+        _disc("d-helper-1", "foo:helper", plugin_id="foo"),
+        _disc("d-helper-2", "bar:helper", plugin_id="bar"),
+        _disc("d-deploy-plugin", "ops:deploy", plugin_id="ops"),
+        _disc("d-deploy-repo", "deploy", scope="repo", source="repo"),
+    ]
+    live_skills = [
+        _disc("l-specflow", "specflow", scope="system", source="system", mtime=None),
+        _disc("l-commit", "dev-commit", scope="system", source="system", mtime=None),
+        _disc("l-helper", "helper", scope="system", source="system", mtime=None),
+        _disc("l-deploy", "deploy", scope="system", source="system", mtime=None),
+        _disc("l-compact", "compact", scope="system", source="system", mtime=None),
+        _disc("l-qualified", "claude:live-only", scope="user", source="user", mtime=None),
+    ]
+
+    filtered = filter_live_skill_aliases(live_skills, disk_skills)
+    assert [item.option.name for item in filtered] == ["deploy", "compact", "claude:live-only"]

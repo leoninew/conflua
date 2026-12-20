@@ -37,6 +37,7 @@ from conflua.infrastructure.runtimes.skills import (
     deduplicate_discovered_skills,
     discover_fallback_skills,
     discover_runtime_skills,
+    filter_live_skill_aliases,
     is_newer,
     sort_skill_options,
 )
@@ -422,7 +423,8 @@ class RuntimeRouter:
                 exc,
             )
         disk_skills = self._safe_local_skills(workspace_path, runtimes=(runtime,))
-        return deduplicate_discovered_skills((*live_skills, *disk_skills)), {}
+        filtered_live = filter_live_skill_aliases(live_skills, disk_skills)
+        return deduplicate_discovered_skills((*filtered_live, *disk_skills)), {}
 
     def list_skills(
         self,

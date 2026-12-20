@@ -112,8 +112,8 @@ def build_skill_catalog(
             name=cmd.name,
             display_name=cmd.name,
             description=cmd.description,
-            scope="user",
-            source="user",
+            scope="system",
+            source="system",
             plugin_id=None,
             enabled=True,
         )

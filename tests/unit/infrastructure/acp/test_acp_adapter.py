@@ -360,13 +360,92 @@ def test_acp_runtime_adapter_lifecycle_activity_callback_and_models(tmp_path: Pa
             },
         )
         skills = adapter.list_skills(str(tmp_path))
-        assert [skill.name for skill in skills.skills] == ["lint"]
+        assert [(skill.name, skill.scope, skill.source) for skill in skills.skills] == [
+            ("lint", "system", "system")
+        ]
         assert adapter.active_worker_session_ids() == [info.id]
         launched[-1].alive = False
         assert adapter.active_worker_session_ids() == []
     finally:
         adapter.close()
     assert not launched[-1].is_alive
+
+
+def test_acp_runtime_adapter_list_skills_filters_by_workspace_path(tmp_path: Path) -> None:
+    ws_a = tmp_path / "workspace-a"
+    ws_b = tmp_path / "workspace-b"
+    ws_other = tmp_path / "workspace-other"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    ws_other.mkdir()
+    launched: list[ScriptedGenericRpc] = []
+    session_ids = iter(
+        [
+            "11111111-1111-1111-1111-111111111111",
+            "11111111-1111-1111-1111-111111111111",
+            "22222222-2222-2222-2222-222222222222",
+            "22222222-2222-2222-2222-222222222222",
+        ]
+    )
+
+    def factory(command: Sequence[str], timeout: float, **kwargs: Any) -> ScriptedGenericRpc:
+        rpc = ScriptedGenericRpc(command, timeout, allocated_id=next(session_ids), **kwargs)
+        launched.append(rpc)
+        return rpc
+
+    adapter = AcpRuntimeAdapter(
+        StubAdapterDialect(),
+        launch_provider=lambda: AcpLaunchConfig(
+            base_command=("demo-cli",),
+            worker_command=("demo-cli",),
+            timeout=5.0,
+        ),
+        conflua_url="http://127.0.0.1:9081",
+        rpc_factory=factory,  # type: ignore[arg-type]
+    )
+    try:
+        info_a = adapter.create_session(str(ws_a), "model-a")
+        rpc_a = launched[-1]
+        info_b = adapter.create_session(str(ws_b), "model-a")
+        rpc_b = launched[-1]
+
+        assert rpc_a.on_notification is not None
+        assert rpc_b.on_notification is not None
+        rpc_a.on_notification(
+            "session/update",
+            {
+                "sessionId": info_a.id,
+                "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{"name": "alpha-cmd", "description": "Alpha command"}],
+                },
+            },
+        )
+        rpc_b.on_notification(
+            "session/update",
+            {
+                "sessionId": info_b.id,
+                "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{"name": "beta-cmd", "description": "Beta command"}],
+                },
+            },
+        )
+
+        catalog_a = adapter.list_skills(str(ws_a))
+        assert [(s.name, s.scope, s.source, s.plugin_id) for s in catalog_a.skills] == [
+            ("alpha-cmd", "system", "system", None)
+        ]
+
+        catalog_b = adapter.list_skills(str(ws_b))
+        assert [(s.name, s.scope, s.source, s.plugin_id) for s in catalog_b.skills] == [
+            ("beta-cmd", "system", "system", None)
+        ]
+
+        assert adapter.list_skills(str(ws_other)).skills == []
+        assert adapter.list_skills("relative/not-absolute").skills == []
+    finally:
+        adapter.close()
 
 
 def test_acp_runtime_adapter_uses_dialect_unavailable_error_code(tmp_path: Path) -> None:

@@ -801,11 +801,21 @@ class AcpRuntimeAdapter:
     # -- AgentRuntimeAdapter: Capabilities & Lifecycle ---------------------
 
     def list_skills(self, workspace_path: str, *, force_reload: bool = False) -> SkillCatalog:
-        del workspace_path, force_reload
+        del force_reload
+        try:
+            expected_workspace = normalize_workspace_identity(workspace_path)
+        except ValueError:
+            return SkillCatalog(skills=[], errors=[])
         commands: tuple[AcpCommandOption, ...] = ()
         with self._lock:
             for worker in self._workers.values():
-                if worker.is_alive and worker.available_commands:
+                if not (worker.is_alive and worker.available_commands):
+                    continue
+                try:
+                    worker_workspace = normalize_workspace_identity(worker.cwd)
+                except ValueError:
+                    continue
+                if worker_workspace == expected_workspace:
                     commands = worker.available_commands
                     break
         return build_skill_catalog(self.runtime, commands)

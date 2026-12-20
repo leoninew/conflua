@@ -729,3 +729,144 @@ def test_runtime_router_explicit_runtime_falls_back_to_local_and_rejects_unknown
         router.list_skills("/ws", runtime="grok")
     with pytest.raises(SessionUnavailableError):
         router.list_skills("/ws", runtimes=("codex", "grok"))
+
+
+def test_runtime_router_antigravity_deduplicates_acp_plugin_bare_aliases_and_keeps_system_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    codex = _FakeCodexAdapter()
+    agy = _FakeAntigravityAdapter()
+
+    codex_rpc_specflow = _skill(
+        "skill-codex-rpc-specflow",
+        "conflua:specflow",
+        description="Codex specflow v1",
+        scope="user",
+        source="plugin",
+        plugin_id="conflua@conflua-local",
+    )
+    codex_rpc_repo = _skill(
+        "skill-codex-rpc-orbit",
+        "orbit-build-deploy",
+        description="Codex repo orbit",
+        scope="repo",
+        source="repo",
+    )
+    monkeypatch.setattr(
+        codex,
+        "list_skills",
+        Mock(return_value=SkillCatalog(skills=[codex_rpc_specflow, codex_rpc_repo])),
+    )
+    monkeypatch.setattr(
+        agy,
+        "list_skills",
+        Mock(
+            return_value=SkillCatalog(
+                skills=[
+                    _skill("skill-acp-specflow", "specflow", scope="system", source="system"),
+                    _skill("skill-acp-conflua", "conflua", scope="system", source="system"),
+                    _skill(
+                        "skill-acp-orbit", "orbit-build-deploy", scope="system", source="system"
+                    ),
+                    _skill("skill-acp-cua", "cua-driver", scope="system", source="system"),
+                    _skill(
+                        "skill-acp-guide", "agy-customizations", scope="system", source="system"
+                    ),
+                    _skill(
+                        "skill-acp-compact",
+                        "compact",
+                        description="Compact conversation",
+                        scope="system",
+                        source="system",
+                    ),
+                ]
+            )
+        ),
+    )
+
+    def fake_local(
+        _ws: str, *, runtimes: Sequence[AgentRuntime] | None = None
+    ) -> list[DiscoveredSkill]:
+        if runtimes == ("antigravity",):
+            return [
+                DiscoveredSkill(
+                    option=_skill(
+                        "skill-disk-orbit",
+                        "orbit-build-deploy",
+                        description="Repo orbit",
+                        scope="repo",
+                        source="repo",
+                    ),
+                    mtime=200.0,
+                ),
+                DiscoveredSkill(
+                    option=_skill(
+                        "skill-disk-cua",
+                        "cua-driver",
+                        description="User cua-driver",
+                        scope="user",
+                        source="user",
+                    ),
+                    mtime=200.0,
+                ),
+                DiscoveredSkill(
+                    option=_skill(
+                        "skill-disk-guide",
+                        "agy-customizations",
+                        description="Builtin guide",
+                        scope="system",
+                        source="system",
+                    ),
+                    mtime=200.0,
+                ),
+                DiscoveredSkill(
+                    option=_skill(
+                        "skill-disk-conflua",
+                        "conflua:conflua",
+                        description="Plugin conflua",
+                        scope="user",
+                        source="plugin",
+                        plugin_id="conflua",
+                    ),
+                    version_raw="0.225.0",
+                    mtime=200.0,
+                ),
+                DiscoveredSkill(
+                    option=_skill(
+                        "skill-disk-specflow",
+                        "conflua:specflow",
+                        description="Plugin specflow v2",
+                        scope="user",
+                        source="plugin",
+                        plugin_id="conflua",
+                    ),
+                    version_raw="0.225.0",
+                    mtime=200.0,
+                ),
+            ]
+        if runtimes == ("codex",):
+            return [
+                DiscoveredSkill(option=codex_rpc_specflow, version_raw="0.220.0", mtime=100.0),
+                DiscoveredSkill(option=codex_rpc_repo, mtime=100.0),
+            ]
+        return []
+
+    router = RuntimeRouter({"codex": codex, "antigravity": agy}, local_skill_discovery=fake_local)
+
+    agy_catalog = router.list_skills("/ws", runtime="antigravity")
+    assert [
+        (s.scope, s.source, s.name, s.plugin_id, s.description) for s in agy_catalog.skills
+    ] == [
+        ("repo", "repo", "orbit-build-deploy", None, "Repo orbit"),
+        ("system", "system", "agy-customizations", None, "Builtin guide"),
+        ("system", "system", "compact", None, "Compact conversation"),
+        ("user", "plugin", "conflua:conflua", "conflua", "Plugin conflua"),
+        ("user", "plugin", "conflua:specflow", "conflua", "Plugin specflow v2"),
+        ("user", "user", "cua-driver", None, "User cua-driver"),
+    ]
+
+    shared = router.list_skills("/ws", runtimes=("antigravity", "codex"))
+    assert [(s.scope, s.id, s.name, s.description) for s in shared.skills] == [
+        ("repo", "skill-codex-rpc-orbit", "orbit-build-deploy", "Repo orbit"),
+        ("user", "skill-codex-rpc-specflow", "conflua:specflow", "Plugin specflow v2"),
+    ]

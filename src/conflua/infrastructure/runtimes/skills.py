@@ -21,6 +21,9 @@ _FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---(?:\s*$|\r?\n)", re.DOTA
 _FALLBACK_NAME_RE = re.compile(r"^name:\s*['\"]?([^'\"\r\n#]+)", re.MULTILINE)
 _FALLBACK_DESC_RE = re.compile(r"^description:\s*['\"]?([^\r\n]+)", re.MULTILINE)
 _FALLBACK_VERSION_RE = re.compile(r"^version:\s*['\"]?([^'\"\r\n#]+)", re.MULTILINE)
+_FALLBACK_DISABLE_SLASH_RE = re.compile(
+    r"^disable-slash-command:\s*true\b", re.MULTILINE | re.IGNORECASE
+)
 _SEMVER_RE = re.compile(
     r"^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
     r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
@@ -106,6 +109,30 @@ def is_newer(candidate: DiscoveredSkill, current: DiscoveredSkill) -> bool:
     return False
 
 
+def filter_live_skill_aliases(
+    live_skills: Sequence[DiscoveredSkill],
+    disk_skills: Sequence[DiscoveredSkill],
+) -> list[DiscoveredSkill]:
+    """Drop bare live skill names that alias a disk plugin skill without a standalone match."""
+    standalone_names = {
+        item.option.name.casefold() for item in disk_skills if ":" not in item.option.name
+    }
+    plugin_bare_names = {
+        item.option.name.split(":", 1)[1].casefold()
+        for item in disk_skills
+        if item.option.source == "plugin" and ":" in item.option.name
+    }
+    filtered: list[DiscoveredSkill] = []
+    for candidate in live_skills:
+        name = candidate.option.name
+        if ":" not in name:
+            bare = name.casefold()
+            if bare not in standalone_names and bare in plugin_bare_names:
+                continue
+        filtered.append(candidate)
+    return filtered
+
+
 def deduplicate_discovered_skills(
     candidates: Iterable[DiscoveredSkill],
 ) -> dict[str, DiscoveredSkill]:
@@ -142,16 +169,16 @@ def _normalize_version_value(raw: object) -> str | None:
     return None
 
 
-def _parse_frontmatter(skill_md: Path) -> tuple[str | None, str, str | None]:
+def _parse_frontmatter(skill_md: Path) -> tuple[str | None, str, str | None, bool]:
     try:
         with skill_md.open("rb") as handle:
             raw = handle.read(_MAX_SKILL_READ_BYTES)
     except OSError:
-        return None, "", None
+        return None, "", None, False
     text = raw.decode("utf-8-sig", errors="replace")
     match = _FRONTMATTER_RE.match(text)
     if match is None:
-        return None, "", None
+        return None, "", None, False
     block = match.group(1)
     try:
         parsed = yaml.safe_load(block)
@@ -163,19 +190,21 @@ def _parse_frontmatter(skill_md: Path) -> tuple[str | None, str, str | None]:
         raw_ver = parsed.get("version")
         if raw_ver is None and isinstance(parsed.get("metadata"), dict):
             raw_ver = parsed["metadata"].get("version")
+        disable_slash = parsed.get("disable-slash-command") is True
         name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
         description = _collapse_whitespace(raw_desc) if isinstance(raw_desc, str) else ""
-        return name, description, _normalize_version_value(raw_ver)
+        return name, description, _normalize_version_value(raw_ver), disable_slash
     name_match = _FALLBACK_NAME_RE.search(block)
     desc_match = _FALLBACK_DESC_RE.search(block)
     ver_match = _FALLBACK_VERSION_RE.search(block)
+    disable_slash = _FALLBACK_DISABLE_SLASH_RE.search(block) is not None
     name = name_match.group(1).strip() if name_match and name_match.group(1).strip() else None
     raw_desc_text = desc_match.group(1).strip().strip("'\"") if desc_match else ""
     description = (
         "" if raw_desc_text in {"|", ">", "|-", ">-"} else _collapse_whitespace(raw_desc_text)
     )
     version = ver_match.group(1).strip() if ver_match and ver_match.group(1).strip() else None
-    return name, description, version
+    return name, description, version, disable_slash
 
 
 def _read_json_dict(path: Path) -> dict[str, Any]:
@@ -266,7 +295,9 @@ def _scan_skills_dir(
                 continue
         except OSError:
             continue
-        fm_name, description, fm_version = _parse_frontmatter(skill_md)
+        fm_name, description, fm_version, disable_slash = _parse_frontmatter(skill_md)
+        if disable_slash:
+            continue
         base_name = fm_name or child.name
         if not base_name:
             continue
@@ -621,6 +652,13 @@ def discover_runtime_skills(
     rt_home = homes[runtime]
     discovered.extend(_scan_skills_dir(rt_home / "skills", scope="user", source="user"))
     if runtime == "antigravity":
+        discovered.extend(
+            _scan_skills_dir(
+                rt_home.parent / "antigravity-cli" / "builtin" / "skills",
+                scope="system",
+                source="system",
+            )
+        )
         discovered.extend(_scan_antigravity_plugins(rt_home))
     elif runtime == "codex":
         discovered.extend(
