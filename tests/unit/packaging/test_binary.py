@@ -121,6 +121,7 @@ def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
         (executables / "conflua.com").touch()
         write_pe(executable, 2)
         write_pe(runtime / "conflua-cli.exe", 3)
+        (runtime / "conflua.pyz").touch()
     if is_macos:
         resources = package / "Contents" / "Resources"
         resources.mkdir()
@@ -183,7 +184,9 @@ def test_validate_package_rejects_unexpected_windows_binaries(
         binary.validate_package(package, "windows", "x64", "0.48.2")
 
 
-@pytest.mark.parametrize("relative", ["conflua.com", "_internal/conflua-cli.exe"])
+@pytest.mark.parametrize(
+    "relative", ["conflua.com", "_internal/conflua-cli.exe", "_internal/conflua.pyz"]
+)
 def test_validate_package_requires_windows_cli_entries(
     binary: ModuleType, tmp_path: Path, relative: str
 ) -> None:
@@ -214,6 +217,33 @@ def test_validate_package_rejects_legacy_mcp(
     (package / "_internal/resources/plugins/conflua" / legacy_name).touch()
     with pytest.raises(ValueError, match=legacy_name.replace(".", r"\.")):
         binary.validate_package(package, "windows", "x64", "0.48.2")
+
+
+@pytest.mark.parametrize(
+    ("system", "artifact"),
+    [
+        ("windows", "mypy"),
+        ("windows", "ast_serialize"),
+        ("windows", "setuptools"),
+        ("windows", "Pygments-2.21.0.dist-info"),
+        ("macos", "mypy"),
+        ("macos", "ast-serialize-0.13.1.dist-info"),
+    ],
+)
+def test_validate_package_rejects_leaked_dev_artifacts(
+    binary: ModuleType,
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    system: str,
+    artifact: str,
+) -> None:
+    package = create_package(tmp_path, system)
+    runtime = package / ("Contents/Frameworks" if system == "macos" else "_internal")
+    (runtime / artifact).mkdir()
+    monkeypatch.setattr(binary.subprocess, "check_output", Mock(return_value="arm64\n"))
+
+    with pytest.raises(ValueError, match="Unexpected dev-only artifacts"):
+        binary.validate_package(package, system, "arm64" if system == "macos" else "x64", "0.48.2")
 
 
 def test_validate_package_rejects_second_macos_executable(
@@ -414,6 +444,8 @@ def test_isolated_package_smokes_each_windows_entry(
     monkeypatch.setattr(binary, "package_target", lambda: ("windows", "x64"))
     monkeypatch.setattr(binary, "project_version", lambda: "0.48.2")
     monkeypatch.setattr(binary, "build_windows_cli_shim", Mock())
+    validate_pyz = Mock()
+    monkeypatch.setattr(binary, "validate_pyz_hygiene", validate_pyz)
     smoke = AsyncMock()
     monkeypatch.setattr(binary, "smoke_mcp", smoke)
     run = Mock(
@@ -422,6 +454,8 @@ def test_isolated_package_smokes_each_windows_entry(
     monkeypatch.setattr(binary.subprocess, "run", run)
 
     binary.main()
+
+    validate_pyz.assert_called_once_with(package, "windows")
 
     assert [entry.args[0] for entry in run.call_args_list] == [
         [str(target), argument]
@@ -477,3 +511,104 @@ def test_start_webview_uses_padded_macos_icon_on_darwin(
     desktop_startup._start_webview(webview_api, storage_path=tmp_path / "web", resources=tmp_path)
     assert webview_api.start.call_args.kwargs["gui"] == "edgechromium"
     assert webview_api.start.call_args.kwargs["icon"] == str(tmp_path / "assets" / "conflua.ico")
+
+
+def test_validate_pyz_hygiene_windows_and_macos(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import PyInstaller.archive.readers as readers  # type: ignore[import-untyped]
+
+    win_pkg = create_package(tmp_path / "win", "windows")
+    mac_pkg = create_package(tmp_path / "mac", "macos")
+
+    embedded_by_name = {
+        "conflua.exe": Mock(toc={}),
+        "conflua-cli.exe": Mock(toc={}),
+        "conflua": Mock(toc={"conflua": (1, 0, 10), "uvicorn": (1, 10, 20)}),
+    }
+
+    def fake_carchive(path: str) -> Mock:
+        archive = Mock()
+        archive.open_embedded_archive.return_value = embedded_by_name[Path(path).name]
+        return archive
+
+    shared_toc: dict[str, tuple[int, int, int]] = {"conflua": (1, 0, 10), "fastapi": (1, 10, 20)}
+    monkeypatch.setattr(readers, "CArchiveReader", fake_carchive)
+    monkeypatch.setattr(readers, "ZlibArchiveReader", lambda path: Mock(toc=shared_toc))
+
+    binary.validate_pyz_hygiene(win_pkg, "windows")
+    binary.validate_pyz_hygiene(mac_pkg, "macos")
+
+    # Reject duplicated bytecode embedded in Windows CLI executable
+    embedded_by_name["conflua-cli.exe"] = Mock(toc={"conflua": (1, 0, 10)})
+    with pytest.raises(ValueError, match="Expected empty embedded PYZ in conflua-cli.exe"):
+        binary.validate_pyz_hygiene(win_pkg, "windows")
+    embedded_by_name["conflua-cli.exe"] = Mock(toc={})
+
+    # Reject dev-only modules in shared Windows PYZ or macOS embedded PYZ
+    shared_toc["pygments.lexers"] = (0, 30, 40)
+    with pytest.raises(ValueError, match="Unexpected dev-only modules in packaged PYZ: pygments"):
+        binary.validate_pyz_hygiene(win_pkg, "windows")
+
+    embedded_by_name["conflua"] = Mock(toc={"conflua": (1, 0, 10), "mypy.nodes": (0, 20, 30)})
+    with pytest.raises(ValueError, match="Unexpected dev-only modules in packaged PYZ: mypy"):
+        binary.validate_pyz_hygiene(mac_pkg, "macos")
+
+
+def test_shared_pyz_runtime_hook_mounts_archive_and_reinstalls_ctypes(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import sys
+    import threading
+
+    hook_path = Path(__file__).resolve().parents[3] / "packaging" / "pyi_rth_shared_pyz.py"
+    spec = spec_from_file_location("conflua_shared_pyz_hook", hook_path)
+    assert spec is not None and spec.loader is not None
+    hook = module_from_spec(spec)
+    spec.loader.exec_module(hook)
+
+    mounted_archive = object()
+    reader_calls: list[tuple[str, int, bool]] = []
+
+    class FakeZlibArchiveReader:
+        def __init__(self, path: str, start_offset: int = 0, check_pymagic: bool = False) -> None:
+            reader_calls.append((path, start_offset, check_pymagic))
+            self.marker = mounted_archive
+
+    class FakeFinder:
+        def __init__(self) -> None:
+            self._pyz_archive: object = None
+
+    fake_archive_mod = ModuleType("pyimod01_archive")
+    fake_archive_mod.ZlibArchiveReader = FakeZlibArchiveReader  # type: ignore[attr-defined]
+
+    fake_importers_mod = ModuleType("pyimod02_importers")
+    fake_importers_mod.pyz_archive = None  # type: ignore[attr-defined]
+    fake_importers_mod._pyz_tree_lock = threading.RLock()  # type: ignore[attr-defined]
+    fake_importers_mod._pyz_tree = {"stale": {}}  # type: ignore[attr-defined]
+    fake_importers_mod.PyiFrozenFinder = FakeFinder  # type: ignore[attr-defined]
+
+    ctypes_install = Mock()
+    fake_ctypes_mod = ModuleType("pyimod03_ctypes")
+    fake_ctypes_mod.install = ctypes_install  # type: ignore[attr-defined]
+
+    meipass = str(tmp_path / "_internal")
+    cached_finder = FakeFinder()
+    other_finder = object()
+    monkeypatch.setitem(sys.modules, "pyimod01_archive", fake_archive_mod)
+    monkeypatch.setitem(sys.modules, "pyimod02_importers", fake_importers_mod)
+    monkeypatch.setitem(sys.modules, "pyimod03_ctypes", fake_ctypes_mod)
+    monkeypatch.setattr(sys, "_MEIPASS", meipass, raising=False)
+    monkeypatch.setitem(sys.path_importer_cache, meipass, cached_finder)
+    monkeypatch.setitem(sys.path_importer_cache, meipass + "/sub", cached_finder)
+    monkeypatch.setitem(sys.path_importer_cache, "/unrelated", other_finder)
+
+    hook.install_shared_pyz()
+
+    assert reader_calls == [(str(Path(meipass) / "conflua.pyz"), 0, True)]
+    assert getattr(fake_importers_mod.pyz_archive, "marker", None) is mounted_archive
+    assert fake_importers_mod._pyz_tree is None
+    assert cached_finder._pyz_archive is fake_importers_mod.pyz_archive
+    assert meipass not in sys.path_importer_cache
+    assert sys.path_importer_cache["/unrelated"] is other_finder
+    ctypes_install.assert_called_once_with()

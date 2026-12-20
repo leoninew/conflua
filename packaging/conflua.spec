@@ -50,28 +50,53 @@ desktop = Analysis(
         "PyQt6",
         "PySide2",
         "PySide6",
+        # Dev-only and build-tool packages present in the locked dev venv that
+        # leak via optional/plugin imports (e.g. pydantic.mypy,
+        # mako.ext.pygmentplugin, httpx2._main, cffi._shimmed_dist_utils,
+        # anyio._backends._asyncio).
+        "mypy",
+        "mypyc",
+        "mypy_extensions",
+        "ast_serialize",
+        "librt",
+        "pytest",
+        "_pytest",
+        "pluggy",
+        "iniconfig",
+        "pygments",
+        "setuptools",
+        "pkg_resources",
+        "_distutils_hack",
+        "packaging",
+        "PyInstaller",
+        "altgraph",
+        "pefile",
+        "ruff",
+        "build",
+        "pyproject_hooks",
     ],
 )
 pyz = PYZ(desktop.pure)
-executable = EXE(
-    pyz,
-    desktop.scripts,
-    [],
-    exclude_binaries=True,
-    name="conflua",
-    console=False,
-    icon=str(app_icon),
-    target_arch=target_arch,
-)
-contents = (executable, desktop.binaries, desktop.datas)
 if is_darwin:
+    executable = EXE(
+        pyz,
+        desktop.scripts,
+        [],
+        exclude_binaries=True,
+        name="conflua",
+        console=False,
+        icon=str(app_icon),
+        target_arch=target_arch,
+    )
     init_text = (root / "src" / "conflua" / "__init__.py").read_text(encoding="utf-8")
     version_match = re.search(r'^__version__\s*=\s*"([^"]+)"', init_text, re.MULTILINE)
     if version_match is None:
         raise SystemExit("Could not read __version__ from src/conflua/__init__.py")
     version = version_match.group(1)
     BUNDLE(
-        *contents,
+        executable,
+        desktop.binaries,
+        desktop.datas,
         name="Conflua.app",
         icon=str(app_icon),
         bundle_identifier="io.github.leoninew.conflua",
@@ -84,9 +109,28 @@ if is_darwin:
         },
     )
 else:
+    # Share a single PYZ archive under _internal/conflua.pyz so the GUI and CLI
+    # Windows executables do not embed duplicate copies of the pure-Python bytecode.
+    empty_pyz = PYZ([])
+    shared_pyz_hook = (
+        "pyi_rth_shared_pyz",
+        str(root / "packaging" / "pyi_rth_shared_pyz.py"),
+        "PYSOURCE",
+    )
+    win_scripts = [shared_pyz_hook, *desktop.scripts]
+    executable = EXE(
+        empty_pyz,
+        win_scripts,
+        [],
+        exclude_binaries=True,
+        name="conflua",
+        console=False,
+        icon=str(app_icon),
+        target_arch=target_arch,
+    )
     cli_executable = EXE(
-        pyz,
-        desktop.scripts,
+        empty_pyz,
+        win_scripts,
         [],
         exclude_binaries=True,
         name="conflua-cli",
@@ -95,4 +139,13 @@ else:
         icon=str(app_icon),
         target_arch=target_arch,
     )
-    COLLECT(*contents, [("conflua-cli.exe", cli_executable.name, "BINARY")], name="conflua")
+    COLLECT(
+        executable,
+        desktop.binaries,
+        desktop.datas,
+        [
+            ("conflua-cli.exe", cli_executable.name, "BINARY"),
+            ("conflua.pyz", pyz.name, "DATA"),
+        ],
+        name="conflua",
+    )

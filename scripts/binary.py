@@ -21,6 +21,24 @@ from conflua.resources import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIM_SOURCE = ROOT / "packaging" / "conflua_com.cs"
+SHARED_PYZ_NAME = "conflua.pyz"
+FORBIDDEN_DEV_PACKAGES = frozenset(
+    {
+        "_distutils_hack",
+        "_pytest",
+        "ast_serialize",
+        "librt",
+        "mypy",
+        "mypy_extensions",
+        "mypyc",
+        "packaging",
+        "pkg_resources",
+        "pygments",
+        "pyinstaller",
+        "pytest",
+        "setuptools",
+    }
+)
 PLUGIN_PATH = CONFLUA_PLUGIN_DIR
 PLUGIN_MANIFESTS = CONFLUA_PLUGIN_MANIFESTS
 
@@ -120,6 +138,21 @@ def validate_package(package: Path, system: str, architecture: str, version: str
     validate_plugin_versions(resources / PLUGIN_PATH, version)
     validate_plugin_marketplace(resources)
 
+    forbidden_entries = sorted(
+        entry.name
+        for entry in runtime.iterdir()
+        if entry.name.lower() in FORBIDDEN_DEV_PACKAGES
+        or (
+            entry.name.lower().endswith(".dist-info")
+            and entry.name.lower().removesuffix(".dist-info").rpartition("-")[0].replace("-", "_")
+            in FORBIDDEN_DEV_PACKAGES
+        )
+    )
+    if forbidden_entries:
+        raise ValueError(
+            f"Unexpected dev-only artifacts in desktop package: {', '.join(forbidden_entries)}"
+        )
+
     executable = executables / f"conflua{suffix}"
     if not executable.is_file():
         raise FileNotFoundError(f"Incomplete desktop package: {executable}")
@@ -132,6 +165,9 @@ def validate_package(package: Path, system: str, architecture: str, version: str
         cli = runtime / "conflua-cli.exe"
         if not cli.is_file():
             raise FileNotFoundError(f"Incomplete desktop package: {cli}")
+        shared_pyz = runtime / SHARED_PYZ_NAME
+        if not shared_pyz.is_file():
+            raise FileNotFoundError(f"Incomplete desktop package: {shared_pyz}")
         for target, expected in ((executable, 2), (cli, 3)):
             actual = read_pe_subsystem(target)
             if actual != expected:
@@ -167,6 +203,39 @@ def validate_package(package: Path, system: str, architecture: str, version: str
             raise FileNotFoundError(f"Missing bundle icon: {icon_file}")
 
     return executable
+
+
+def _forbidden_pyz_packages(module_names: set[str]) -> list[str]:
+    return sorted({name.split(".", 1)[0] for name in module_names} & FORBIDDEN_DEV_PACKAGES)
+
+
+def validate_pyz_hygiene(package: Path, system: str) -> None:
+    from PyInstaller.archive.readers import (  # type: ignore[import-untyped]
+        CArchiveReader,
+        ZlibArchiveReader,
+    )
+
+    if system == "windows":
+        runtime = package / "_internal"
+        for binary_path in (package / "conflua.exe", runtime / "conflua-cli.exe"):
+            embedded_pyz = CArchiveReader(str(binary_path)).open_embedded_archive("PYZ.pyz")
+            if embedded_pyz.toc:
+                raise ValueError(
+                    f"Expected empty embedded PYZ in {binary_path.name}, "
+                    f"found {len(embedded_pyz.toc)} modules"
+                )
+        shared_pyz = ZlibArchiveReader(str(runtime / SHARED_PYZ_NAME))
+        module_names = set(shared_pyz.toc)
+    else:
+        binary_path = package / "Contents" / "MacOS" / "conflua"
+        embedded_pyz = CArchiveReader(str(binary_path)).open_embedded_archive("PYZ.pyz")
+        module_names = set(embedded_pyz.toc)
+
+    if "conflua" not in module_names:
+        raise ValueError("Packaged PYZ archive does not contain the conflua package")
+    leaked = _forbidden_pyz_packages({name.lower() for name in module_names})
+    if leaked:
+        raise ValueError(f"Unexpected dev-only modules in packaged PYZ: {', '.join(leaked)}")
 
 
 def _windows_csc() -> Path:
@@ -356,6 +425,7 @@ def main() -> None:
         ):
             build_windows_cli_shim(package)
     executable = validate_package(package, system, architecture, version)
+    validate_pyz_hygiene(package, system)
     smoke_cli(executable, package.parent)
     if arguments.smoke:
         mcp_executable = (
