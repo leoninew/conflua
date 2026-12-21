@@ -2,6 +2,24 @@
 
 按 Git 提交日期整理。每条聚焦项目能力与行为变化，具体提交以短哈希附后；实现细节、测试与发布流水线不单列。
 
+## 2026-12-21
+
+- 支持 PostgreSQL 多租户 Schema 隔离、TSID 发号节点与本地图片目录显式配置：新增 `database.postgresql_schema`（`CONFLUA_DATABASE__POSTGRESQL_SCHEMA`，默认 `public`，须为小写字母或下划线开头、含小写字母/数字/下划线且不超过 63 位的标识符，禁用 `pg_` 前缀）；启用自动迁移且非 `public` 时自动建 schema（分离账号部署须预先建 schema 并授权），并将写事务锁与后台派发咨询锁按 schema 隔离，防止多实例误配同一 schema 时并发派发或误触发恢复，同时允许不同 schema 并发运行。新增 `database.tsid_node`（`CONFLUA_DATABASE__TSID_NODE`，范围 `0..1023`，默认 `0`），供多实例共享数据库时避免主键冲突。新增 `images.backend`（`CONFLUA_IMAGES__BACKEND`，当前仅 `local`）与 `images.local.directory`（`CONFLUA_IMAGES__LOCAL__DIRECTORY`，留空回退 `<data.directory>/rooms`）及启动期可写性检查。
+- 将内置 `specflow` Skill 重命名为 `flow`、频道顶层「任务」页签更名为「流程」并在启动同步时校验技能内容摘要：移除旧版外部交接与双轨状态模板，对齐 `conflua`、`lead` 与 `flow` 技能及衍生插件清单；启动插件同步将内置插件内容摘要纳入指纹，并在同版本下检测到已安装插件 `skills/` 摘要不一致时自动刷新本机安装；频道顶层「任务」页签与快捷键说明更名为「流程」（`Flow`），内部任务界面、API、CLI 与 MCP 保持不变。
+- 内置 Conflua 插件新增 `check` 与 `commit` 两个工程 Skill：`check` 提供多语言质量门禁运行与工具链参考（覆盖 Python、前端 ESLint 9/10、Go 与 .NET）；`commit` 严格基于最终暂存 diff 分析变更并仅在明确授权后执行暂存与提交。两者与 `conflua`、`lead`、`flow` 互补联动，并纳入桌面包校验与中英双语帮助文档。
+- 统一消息内联 Skill 语法为 `/` 并按目标运行时适配投递格式：编辑器纯文本、规范化消息文本与剪贴板序列化由 `$skill` 改为 `/skill`；投递至 ACP 与 Claude Code 时保留行内 `/skill` 引用且不再在消息头部重复列出已内联技能，投递至 Codex 时仍保留其原生 `$skill` 提及与结构化 `skill` 输入。
+- 统一将成员实时「终端」入口与抽屉文案更名为「活动」：中英文界面的「查看终端 / View terminal」、抽屉状态与错误文案及成员行菜单图标统一改为「查看活动 / View activity」，操作系统「在终端中打开 / Open in terminal」操作保持不变，并同步更新中英文 README、官网与帮助文档。
+- 按子系统重组 `Makefile` 入口与构建脚本：`make desktop` 更名为 `make desktop-dev`、`make binary` 更名为 `make desktop-build`，新增 `make desktop-smoke`（桌面包 CLI/MCP 冒烟）、`make desktop-restart`（本地重建并重启桌面端）与 `make version`（版本预览/应用）；移除已废弃的 `make skill` 与 `scripts/refresh_plugin.py`（自带插件已改为启动自动同步），维护脚本统一命名为 `snake_case`（包括 `scripts/desktop_build.py` 与 `scripts/version_calc.py`）。
+
+对应提交：`0b5d40b`、`4d38e30`、`5e27deb`、`c52910d`、`3cf8f5e`、`27673b8`。
+
+## 2026-12-20
+
+- 修复 ACP 运行时 `/` 技能重复、遗漏与跨工作区串扰：若实时 ACP 命令仅以短名别名重复对应磁盘已安装插件技能（且无同名独立技能），则自动折叠去重；将实时 ACP 内置命令归类为 `system`，补充发现 Antigravity 内置技能（`antigravity-cli/builtin/skills`），并跳过 frontmatter 标记 `disable-slash-command: true` 的技能；实时 ACP 技能发现改为仅匹配当前请求工作区对应的活跃进程。
+- 优化 Windows 桌面包体积并剔除误打入的开发依赖：Windows 桌面包改为让 GUI（`conflua.exe`）与 CLI（`_internal/conflua-cli.exe`）共享单一外部 `_internal/conflua.pyz` 归档（保留既有入口与 PE 子系统），排除 `mypy`、`ast_serialize`、`librt`、`pygments`、`setuptools`、`packaging`、`_pytest` 等开发/构建期包，隔离实测 Windows ZIP 由 `60.87 MiB` 降至 `40.04 MiB`（`-34.2%`，解压目录 `103.60 MiB` → `80.79 MiB`），并新增包布局与 `PYZ` 清洁度校验以防回退。
+
+对应提交：`6321a40`、`b0d3757`。
+
 ## 2026-12-19
 
 - 启动时自动同步内置 Conflua 插件并按目标运行时作用域发现 `/` 技能：开发模式与打包桌面端/服务端启动时均自动同步内置插件（按运行模式写入对应 MCP 启动参数），`make install` 收敛为仅安装可编辑 CLI；`/` 技能发现按当前目标智能体运行时实时筛选（仓库技能优先、多运行时取交集、按版本号或修改时间去重并按运行时隔离缓存），智能体 CLI 缺失或异常时不阻断查询，无智能体成员时回退展示工作区与内置技能（Web、CLI、HTTP 与 MCP 同步更新）。
