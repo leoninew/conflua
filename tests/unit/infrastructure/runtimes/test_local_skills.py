@@ -319,8 +319,8 @@ def test_discover_fallback_skills_reads_workspace_and_bundled_conflua_plugin_rep
         mtime=1000.0,
     )
     _write_skill(
-        bundled / "skills" / "specflow",
-        "---\nname: specflow\ndescription: Bundled specflow\n---\n",
+        bundled / "skills" / "flow",
+        "---\nname: flow\ndescription: Bundled flow\n---\n",
         mtime=1000.0,
     )
     _write_skill(
@@ -328,10 +328,10 @@ def test_discover_fallback_skills_reads_workspace_and_bundled_conflua_plugin_rep
         "---\nname: zeta-local\ndescription: Repo zeta\n---\n",
         mtime=1000.0,
     )
-    # Repo override with newer semver replaces bundled specflow and appears in repo section
+    # Repo override with newer semver replaces bundled flow and appears in repo section
     _write_skill(
-        workspace / ".agents" / "skills" / "specflow-override",
-        "---\nname: conflua:specflow\nversion: 1.1.0\ndescription: Repo specflow\n---\n",
+        workspace / ".agents" / "skills" / "flow-override",
+        "---\nname: conflua:flow\nversion: 1.1.0\ndescription: Repo flow\n---\n",
         mtime=500.0,
     )
 
@@ -341,7 +341,7 @@ def test_discover_fallback_skills_reads_workspace_and_bundled_conflua_plugin_rep
     catalog = discover_local_skills(str(workspace), runtimes=(), bundled_plugin_dir=bundled)
     assert catalog.errors == []
     assert [(s.scope, s.name, s.description) for s in catalog.skills] == [
-        ("repo", "conflua:specflow", "Repo specflow"),
+        ("repo", "conflua:flow", "Repo flow"),
         ("repo", "zeta-local", "Repo zeta"),
         ("user", "conflua:conflua", "Bundled conflua"),
     ]
@@ -539,7 +539,7 @@ def test_filter_live_skill_aliases_collapses_plugin_bare_names_only() -> None:
         )
 
     disk_skills = [
-        _disc("d-specflow", "conflua:specflow", plugin_id="conflua"),
+        _disc("d-flow", "conflua:flow", plugin_id="conflua"),
         _disc("d-commit", "Best-Practices:Dev-Commit", plugin_id="best-practices"),
         _disc("d-helper-1", "foo:helper", plugin_id="foo"),
         _disc("d-helper-2", "bar:helper", plugin_id="bar"),
@@ -547,7 +547,7 @@ def test_filter_live_skill_aliases_collapses_plugin_bare_names_only() -> None:
         _disc("d-deploy-repo", "deploy", scope="repo", source="repo"),
     ]
     live_skills = [
-        _disc("l-specflow", "specflow", scope="system", source="system", mtime=None),
+        _disc("l-flow", "flow", scope="system", source="system", mtime=None),
         _disc("l-commit", "dev-commit", scope="system", source="system", mtime=None),
         _disc("l-helper", "helper", scope="system", source="system", mtime=None),
         _disc("l-deploy", "deploy", scope="system", source="system", mtime=None),

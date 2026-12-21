@@ -86,9 +86,15 @@ describe("translations", () => {
     expect(i18n.global.t("validation.worktreeBaseBranch")).toContain("@{");
     expect(i18n.global.t("settings.autoReadHint")).not.toContain("朗读按钮");
     expect(i18n.global.t("details.deleteMessageTitle", { seq: 7 })).toBe("删除消息 #7");
+    expect(i18n.global.t("tasks.panel")).toBe("流程");
+    expect(i18n.global.t("shortcuts.actions.switchTabTasks")).toBe("切换到流程");
+    expect(i18n.global.t("tasks.create")).toBe("添加任务");
     i18n.global.locale.value = "en";
     expect(i18n.global.t("validation.worktreeBaseBranch")).toContain("@{");
     expect(i18n.global.t("settings.autoReadHint")).not.toContain("speaker action");
     expect(i18n.global.t("details.deleteMessageTitle", { seq: 7 })).toBe("Delete message #7");
+    expect(i18n.global.t("tasks.panel")).toBe("Flow");
+    expect(i18n.global.t("shortcuts.actions.switchTabTasks")).toBe("Switch to Flow");
+    expect(i18n.global.t("tasks.create")).toBe("New task");
   });
 });

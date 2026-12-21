@@ -1298,3 +1298,122 @@ def test_plugin_sync_skips_when_bundled_plugin_is_missing(
 
     assert triggered is False
     thread.assert_not_called()
+
+
+def test_stage_fingerprint_tracks_skill_content_and_ignores_pycache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resources = tmp_path / "resources"
+    shutil.copytree(resource_root() / sync.PLUGIN, resources / sync.PLUGIN)
+    for relative in (sync.MARKETPLACE_FILE, CLAUDE_MARKETPLACE_FILE):
+        dst = resources / relative
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(resource_root() / relative, dst)
+
+    stage_root = tmp_path / "plugin-stage"
+    executable = tmp_path / ".venv" / "bin" / "python"
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+
+    initial_stage = sync._stage(resources, stage_root, executable, __version__)
+
+    pycache = resources / sync.PLUGIN / "skills" / "flow" / "scripts" / "__pycache__"
+    pycache.mkdir(parents=True, exist_ok=True)
+    (pycache / "create_document.cpython-312.pyc").write_bytes(b"bytecode")
+    assert sync._stage(resources, stage_root, executable, __version__) == initial_stage
+    assert not (
+        initial_stage / sync.PLUGIN / "skills" / "flow" / "scripts" / "__pycache__"
+    ).exists()
+
+    flow_skill = resources / sync.PLUGIN / "skills" / "flow" / "SKILL.md"
+    flow_skill.write_text(flow_skill.read_text(encoding="utf-8") + "\n# tweak\n", encoding="utf-8")
+    updated_stage = sync._stage(resources, stage_root, executable, __version__)
+    assert updated_stage != initial_stage
+    assert "# tweak" in (updated_stage / sync.PLUGIN / "skills" / "flow" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+
+@pytest.mark.parametrize("host_name", ["codex", "agy", "claude", "grok"])
+def test_same_version_skill_drift_refreshes_and_matching_skills_stay_read_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host_name: sync.Host
+) -> None:
+    resources = resource_root()
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    executable = tmp_path / ".venv" / "bin" / "python"
+    executable.parent.mkdir(parents=True)
+    executable.touch()
+
+    installed_dir = tmp_path / f"installed-{host_name}"
+    shutil.copytree(resources / sync.PLUGIN, installed_dir)
+    for relative_mcp in (".claude-plugin/mcp.json", ".codex-plugin/mcp.json"):
+        mcp_file = installed_dir / relative_mcp
+        config = json.loads(mcp_file.read_bytes())
+        config["mcpServers"]["conflua"]["command"] = str(executable)
+        config["mcpServers"]["conflua"]["args"] = ["-m", "conflua.cli", "mcp"]
+        mcp_file.write_text(json.dumps(config), encoding="utf-8")
+
+    def build_record(*, source_stage: Path | None = None) -> dict[str, object]:
+        record: dict[str, object] = installed(__version__, enabled=True)
+        if host_name == "claude":
+            record.update(id=sync.SELECTOR, scope="user", installPath=str(installed_dir))
+        elif host_name == "codex":
+            record["source"] = {"source": "local", "path": str(installed_dir)}
+        elif host_name == "grok":
+            record["path"] = str(installed_dir)
+            record["source"] = str(
+                (source_stage / sync.PLUGIN) if source_stage else (tmp_path / "old-stage")
+            )
+        else:
+            record["path"] = str(installed_dir)
+        return record
+
+    # Matching skills at same version must stay read-only
+    readonly_host = Mock()
+    readonly_host.name = host_name
+    matching_record = build_record()
+    readonly_host.query.return_value = (
+        {"installed": [matching_record]} if host_name == "codex" else [matching_record]
+    )
+    readonly_stage_root = tmp_path / f"stage-readonly-{host_name}"
+    sync._sync_host(readonly_host, resources, readonly_stage_root, executable)
+    readonly_host.run.assert_not_called()
+    assert not readonly_stage_root.exists()
+
+    # Simulate stale skill directory (legacy specflow instead of flow)
+    shutil.rmtree(installed_dir / "skills" / "flow")
+    legacy_dir = installed_dir / "skills" / "specflow"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "SKILL.md").write_text("---\nname: specflow\n---\n", encoding="utf-8")
+
+    stage_root = tmp_path / f"stage-refresh-{host_name}"
+    expected_stage = sync._stage(resources, stage_root, executable, __version__)
+    edit = Mock()
+    monkeypatch.setattr(sync, "_codex_edit", edit)
+
+    host = Mock()
+    host.name = host_name
+    host.command_timeout = sync.COMMAND_TIMEOUT
+    stale_record = build_record()
+    refreshed_record = build_record(source_stage=expected_stage)
+    if host_name == "codex":
+        host.query.side_effect = [
+            {"installed": [stale_record]},
+            {"marketplaces": [{"name": sync.MARKETPLACE, "root": str(tmp_path / "old-market")}]},
+            {"installed": [refreshed_record]},
+        ]
+    elif host_name == "claude":
+        host.query.side_effect = [
+            [stale_record],
+            [{"name": sync.MARKETPLACE, "source": "directory", "path": str(resources)}],
+            [refreshed_record],
+        ]
+    elif host_name == "grok":
+        host.query.side_effect = [[stale_record], [refreshed_record]]
+    else:
+        host.query.side_effect = [[stale_record], [refreshed_record], [refreshed_record]]
+
+    sync._sync_host(host, resources, stage_root, executable)
+
+    assert host.run.called
+    assert (expected_stage / sync.PLUGIN / "skills" / "flow" / "SKILL.md").is_file()
+    assert not (expected_stage / sync.PLUGIN / "skills" / "specflow").exists()

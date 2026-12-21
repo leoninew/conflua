@@ -20,8 +20,8 @@ Here are the handful of terms you will see as you use Conflua across computers, 
 | **Member & Group** | Anyone you can `@` mention in a channel. The human member displays as “You” (customizable in Settings); each Agent member binds to a running session. Targeting a group delivers to everyone in it (including subgroups). |
 | **Session** | The underlying agent conversation. One session can join multiple channels sharing the same folder, but only one active member per channel. |
 | **Message & Delivery** | Every message names who should receive it—no channel-wide spam. **Received** only means the agent got your input, **not that the task is done**; wait for its reply in the channel. |
-| **Tasks & DAG** | The **Tasks** tab tracks assignees, subtasks, prerequisites, and elapsed time as either a tree list or a read-only dependency graph (DAG). |
-| **Skills** | Built-in collaboration workflows bundled in the Conflua plugin, such as `/lead` (have one agent coordinate a team) and `/specflow` (plan, execute, verify). Type `/` in the composer to pick one. |
+| **Tasks & DAG** | The **Flow** tab tracks assignees, subtasks, prerequisites, and elapsed time as either a task tree list or a read-only dependency graph (DAG). |
+| **Skills** | Built-in collaboration workflows bundled in the Conflua plugin, such as `/lead` (have one agent coordinate a team) and `/flow` (plan, execute, verify). Type `/` in the composer to pick one. |
 
 ## Two Common Pitfalls to Avoid
 

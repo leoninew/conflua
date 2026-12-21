@@ -60,7 +60,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 | 改资料 / 分组 / 迁移频道 / 会话名 | `member_update(channel_id=CH, member_id=M, name=..., group_id=..., clear_group=..., target_channel_id=..., session_name=...)` | `conflua member update M --channel-id CH [--name ...] [--group-id ...\|--ungroup] [--target-channel-id CH2]` / `conflua session rename S --name NAME` |
 | 中断 / 恢复 / 关会话 / 换模型 | `member_interrupt` / `member_resume` / `member_close_session` / `member_model` / `member_model_update` | `conflua member interrupt/resume/close-session/model/model-update M --channel-id CH ...` |
 | 移除成员 / 关闭孤儿会话 | `member_remove(channel_id=CH, member_id=M, close_session=True\|False)` / `session_close(session_id)` | `conflua member delete M --channel-id CH` / `conflua session close S` |
-| 本机工具（不连服务） | `codex_queue_list(session_id)` | `conflua codex models/session/queue`、`conflua agy models/session`、`conflua worktree create <slug> [--repo PATH] [--base-branch REF]` |
+| 本机工具（不连服务） | `codex_queue_list(session_id)` | `conflua migrate`、`conflua codex models/session/queue`、`conflua agy models/session`、`conflua worktree create <slug> [--repo PATH] [--base-branch REF]` |
 
 - 成员名去首尾空白后须为 1–80 字符且不含空白字符；改绑先 `member_unbind` 再 `member_bind`（新绑定失败不会恢复旧绑定）；仅 Codex 支持 `session_name` 改名，其余运行时只读。跨频道迁移传 `target_channel_id`（仅限同聊天室同 `workingPath` 活跃非归档频道，不关闭原会话，不能与非空 `group_id` 同传，迁出后自动移出原分组并在目标频道生成新 `memberId`；目标频道存在同名或同会话成员时拒绝）。
 - `member_resume` 恢复原绑定会话（对 `offline` 的托管会话有效，在线/忙碌时直接返回）；`member_close_session` 关闭空闲成员当前运行会话并同步所有关联频道为离线，保留成员与绑定关系（忙碌时拒绝，后续可随时 `member_resume`）；`member_interrupt` 仅中断当前轮次；`member_model_update` 仅影响后续轮次。
@@ -76,7 +76,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 | --- | --- | --- |
 | 读写全局偏好 | `preferences_get()` / `preferences_update(language, theme, user_name, <rt>_path, <rt>_permission, <rt>_models, <rt>_https_proxy)` | `conflua preferences get` / `update [--<rt>-path ...] [--<rt>-permission ...] [--<rt>-models IDS] [--<rt>-https-proxy URL]` |
 | 应用 Codex 代理 | `preferences_apply_codex_proxy(confirmed=True)` | `conflua preferences apply-codex-proxy --confirm` |
-| 查技能 / 成员 MCP | `channel_skills(channel_id=CH, force_reload=False, runtime=...)` / `member_mcp(channel_id=CH, member_id=M)` | `conflua channel skills --channel-id CH ...` / `conflua member mcp M --channel-id CH` |
+| 查技能 / 成员 MCP | `channel_skills(channel_id=CH, force_reload=False, runtime=...)`（`runtime` 支持单端或多端列表取交集） / `member_mcp(channel_id=CH, member_id=M)` | `conflua channel skills --channel-id CH [--runtime ...]` / `conflua member mcp M --channel-id CH` |
 | 成员树与分组 | `member_tree` / `member_group_create` / `member_group_update(..., move_to_root=True)` / `member_group_delete(..., close_session=...)` | `conflua member tree` / `member group create/update/delete ...` |
 
 - `<rt>` 为 `codex`/`antigravity`/`grok`/`claude`：`models` 传 `[]`（CLI `""`）恢复全部模型；`https_proxy` 仅接受 `http(s)://host[:port]`，传 `""` 清空并继承服务环境；`user_name` 传 `""` 恢复默认名。Antigravity/Grok/Claude 在下次启动或查模型时生效；Codex 需用户明确授权后调 `preferences_apply_codex_proxy(confirmed=True)` 重启共享 daemon。
@@ -99,8 +99,8 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
   - 仅 `kind=agent` 成员进入投递队列（Codex 走共享 daemon，Antigravity/Grok/Claude 走托管进程，Grok 与 Claude 忙时在 Conflua 等待空闲）。`queued`/`received`/空队列均不证明任务完成；历史投递从 `message_get` 的 `deliveries` 读取。
   - `queue_clear(clear_codex=true)` 仅在用户明确授权时调用，不中断运行中轮次。
   - `member_context` 单条查询与其他筛选互斥，`before_seq` 与 `after_seq` 二选一，limit 1..200。
-- **任务规则**：状态为 `todo`/`in_progress`/`blocked`/`done`/`cancelled`；`T1` 对应 `task_seq=1`；`parent_task_id`（拆解）与 `depends_on_task_ids`（前置依赖，传 `[]` 清空）须各自无环；改状态不会自动发消息通知成员。
+- **任务规则**（界面「流程」页签）：状态为 `todo`/`in_progress`/`blocked`/`done`/`cancelled`；`T1` 对应 `task_seq=1`；`parent_task_id`（拆解）与 `depends_on_task_ids`（前置依赖，传 `[]` 清空）须各自无环；改状态不会自动发消息通知成员。
 
 ## 进行协作
 
-需要正式意图、计划与验证记录时使用 [SpecFlow](../specflow/SKILL.md)；担任任务主责统筹（拉人、拆解、审查与收口）时使用 [Lead](../lead/SKILL.md)。仅在存在交叉修改、接口依赖、阻塞、范围变化或需他人行动/知情时发布消息，汇报带结果、证据与版本，避免无意义的“收到”循环确认。
+需要四阶段正式意图、计划与验证文档时使用 [Flow](../flow/SKILL.md)；担任任务主责统筹（拉人、拆解、审查与收口）时使用 [Lead](../lead/SKILL.md)。仅在存在交叉修改、接口依赖、阻塞、范围变化或需他人行动/知情时发布消息，汇报带结果、证据与版本，避免无意义的“收到”循环确认。

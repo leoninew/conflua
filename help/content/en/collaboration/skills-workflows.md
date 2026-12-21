@@ -1,6 +1,6 @@
-# Orchestrating with `/lead` & `/specflow`
+# Orchestrating with `/lead` & `/flow`
 
-The Conflua plugin bundles three ready-to-use collaboration skills: `conflua` (core channel etiquette), `lead` (multi-role delivery orchestration), and `specflow` (Intent → Plan → Implement → Verify workflow). For medium-to-large tasks, assign a lead member to spin up teammates, decompose tasks, resolve conflicts, and verify results.
+The Conflua plugin bundles three ready-to-use collaboration skills: `conflua` (core channel etiquette), `lead` (multi-role delivery orchestration), and `flow` (Intent → Plan → Implement → Verify engineering workflow). For medium-to-large tasks, assign a lead member to spin up teammates, decompose tasks, resolve conflicts, and verify results.
 
 ![Agent Team Collaboration & Task Flow](../../illustrations/conflua-team-flow-en.png)
 
@@ -31,17 +31,17 @@ Verify real git diffs and tests, update task statuses, and report the final summ
 
 3. The lead member will:
    - Query available models and create or reuse role sessions (opening sibling Worktree channels when parallel file edits need isolation);
-   - Create structured tasks with dependencies in the **Tasks** tab and dispatch each member via `@` mentions;
+   - Create structured tasks with dependencies in the **Flow** tab and dispatch each member via `@` mentions;
    - Monitor progress, unblock interface or merge conflicts, verify actual diffs/tests, and report back once closed.
 
-![Typing / in the channel composer opens the Skill picker for /conflua:lead and /conflua:specflow](../../illustrations/desktop-skills-workflow-en.png)
+![Typing / in the channel composer opens the Skill picker for /conflua:lead and /conflua:flow](../../illustrations/desktop-skills-workflow-en.png)
 
-## Structured Engineering with `/specflow`
+## Structured Engineering with `/flow`
 
 Best when requirements still need clarification or you want durable engineering records (Intent → Plan → Tasks → Verification):
 
-1. Type `/` in the composer, select **`specflow`**, and describe the problem, constraints, and acceptance criteria.
-2. The agent clarifies scope and proposes a structured plan; once confirmed, it breaks work into tasks and drives implementation and verification step by step.
+1. Type `/` in the composer, select **`flow`**, and describe the problem, constraints, and acceptance criteria.
+2. The agent clarifies scope and proposes a structured plan; once confirmed, it breaks work into tasks in the **Flow** tab and drives implementation and verification step by step (paired with `/lead` for multi-role execution).
 
 ## Recommended Team Habits
 

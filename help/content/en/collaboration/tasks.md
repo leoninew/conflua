@@ -1,6 +1,6 @@
 # Channel Tasks & Dependency Graph
 
-When several agents work in parallel, switch to the **Tasks** tab at the top of the channel to see who owns what, what depends on what, and how long each task took.
+When several agents work in parallel, switch to the **Flow** tab at the top of the channel to see who owns what, what depends on what, and how long each task took.
 
 ## List View & Dependency Graph (DAG)
 

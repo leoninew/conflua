@@ -31,7 +31,7 @@ Conflua 采用仓库根目录的 `agent.json` 统一声明插件资产、内置 
 - **内置 3 个 Skill**：
   - `conflua`：频道协作、跨端 Worktree、成员/会话管理与消息路由规则；
   - `lead`：多角色任务主责统筹、拆解派工与基于真实 diff 验收；
-  - `specflow`：按意图、计划、任务、实施与验证组织变更。
+  - `flow`：按意图、计划、任务、实施与验证四阶段规范组织变更。
 - **客户端隔离配置**：`agent.json` 声明 Claude Code 与 Codex 的 MCP 入口（`conflua mcp`），并通过 `overrides` 为 Codex 透传 `CONFLUA_URL` / `CONFLUA_HTTP_TIMEOUT`，同时为 Antigravity 避免重复生成多余的 `mcp_config.json`。
 
 ## 同步与更新插件

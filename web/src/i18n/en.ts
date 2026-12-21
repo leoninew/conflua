@@ -162,7 +162,7 @@ export default {
     revokedCount: "Revoked ({count})",
   },
   tasks: {
-    panel: "Tasks",
+    panel: "Flow",
     viewMode: "Task view",
     viewList: "List",
     viewDag: "DAG",
@@ -1594,7 +1594,7 @@ export default {
       focusComposer: "Focus message input",
       searchMessages: "Search messages",
       switchTabChat: "Switch to Chat",
-      switchTabTasks: "Switch to Tasks",
+      switchTabTasks: "Switch to Flow",
       toggleLeftSidebar: "Toggle left sidebar",
       toggleRightPanel: "Toggle right panel",
       openSettings: "Open / leave settings",

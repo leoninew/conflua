@@ -31,7 +31,7 @@ Conflua uses a single agent-neutral `agent.json` manifest at the repository root
 - **3 Bundled Skills**:
   - `conflua`: Channel collaboration, worktree rules, member/session administration, and publishing etiquette;
   - `lead`: Multi-role team coordination, task decomposition, and diff-backed verification;
-  - `specflow`: Structured Intent → Plan → Tasks → Implementation → Verification workflow.
+  - `flow`: Structured Intent → Plan → Implementation → Verification workflow.
 - **Per-client MCP isolation**: Registers `conflua mcp` for Claude Code and Codex (forwarding `CONFLUA_URL` and `CONFLUA_HTTP_TIMEOUT` via `overrides.codex`) while suppressing duplicate `mcp_config.json` generation for Antigravity (`overrides.agy: null`).
 
 ## Syncing & Updating the Plugin

@@ -157,7 +157,7 @@ export default {
     revokedCount: "已撤销（{count}）",
   },
   tasks: {
-    panel: "任务",
+    panel: "流程",
     viewMode: "任务视图",
     viewList: "列表",
     viewDag: "依赖图",
@@ -1492,7 +1492,7 @@ export default {
       focusComposer: "聚焦消息输入框",
       searchMessages: "搜索聊天消息",
       switchTabChat: "切换到聊天室",
-      switchTabTasks: "切换到任务",
+      switchTabTasks: "切换到流程",
       toggleLeftSidebar: "折叠 / 展开左侧栏",
       toggleRightPanel: "折叠 / 展开右侧详情栏",
       openSettings: "打开 / 返回设置",

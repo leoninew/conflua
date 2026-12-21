@@ -1,4 +1,4 @@
-"""Create one SpecFlow Markdown document from a stage template."""
+"""Create one Conflua Flow Markdown document from a stage template."""
 
 from __future__ import annotations
 

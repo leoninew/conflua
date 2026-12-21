@@ -53,8 +53,8 @@
 
 ## 下一步做什么
 
-- **用任务树与依赖图管理复杂交付**：切换到频道顶部的「任务」页签，见 [频道任务与依赖图（DAG）](../collaboration/tasks.md)。
-- **用 `/lead` 一键统筹研发团队**：见 [使用 `/lead` 与 `/specflow` 统筹团队](../collaboration/skills-workflows.md)。
+- **用任务树与依赖图管理复杂交付**：切换到频道顶部的「流程」页签，见 [频道任务与依赖图（DAG）](../collaboration/tasks.md)。
+- **用 `/lead` 一键统筹研发团队**：见 [使用 `/lead` 与 `/flow` 统筹团队](../collaboration/skills-workflows.md)。
 - **连上另一台 PC 或手机随时跟进**：见 [多 PC 互联与远端控制](../multi-device/multi-pc.md) 与 [手机端（Android App 与 PWA）](../multi-device/mobile.md)。
 
 ## 遇到卡点先看这 4 条

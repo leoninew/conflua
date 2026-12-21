@@ -194,11 +194,40 @@ def _resolve_mcp_command(executable: Path) -> tuple[str, list[str]]:
     return str(target), list(resolved_args)
 
 
+def _tree_digest(root: Path) -> str:
+    hasher = sha256()
+    for current_root, dirnames, filenames in os.walk(root, followlinks=False):
+        current = Path(current_root)
+        dirnames[:] = sorted(
+            dirname
+            for dirname in dirnames
+            if dirname != "__pycache__" and not _is_link_or_junction(current / dirname)
+        )
+        for filename in sorted(filenames):
+            if filename.endswith((".pyc", ".pyo")):
+                continue
+            path = current / filename
+            if _is_link_or_junction(path) or not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            data = path.read_bytes()
+            hasher.update(rel.encode("utf-8"))
+            hasher.update(b"\0")
+            hasher.update(str(len(data)).encode("ascii"))
+            hasher.update(b"\0")
+            hasher.update(data)
+            hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
 def _stage(resources: Path, stage_root: Path, executable: Path, version: str) -> Path:
     mcp_command, mcp_args = _resolve_mcp_command(executable)
-    fingerprint = json.dumps([mcp_command, mcp_args], ensure_ascii=False, separators=(",", ":"))
+    content_digest = _tree_digest(resources / PLUGIN)
+    fingerprint = json.dumps(
+        [mcp_command, mcp_args, content_digest], ensure_ascii=False, separators=(",", ":")
+    )
     location = sha256(fingerprint.encode("utf-8")).hexdigest()[:24]
-    target = stage_root / f"{version}-{location}-v5"
+    target = stage_root / f"{version}-{location}-v6"
     stage_root.mkdir(parents=True, exist_ok=True)
     if target.is_dir():
         _check_marketplace(target)
@@ -208,7 +237,11 @@ def _stage(resources: Path, stage_root: Path, executable: Path, version: str) ->
     with TemporaryDirectory(dir=stage_root) as temporary:
         stage = Path(temporary) / "marketplace"
         plugin = stage / PLUGIN
-        shutil.copytree(resources / PLUGIN, plugin)
+        shutil.copytree(
+            resources / PLUGIN,
+            plugin,
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
+        )
         for relative_mcp in CONFLUA_PLUGIN_MCP_FILES:
             config_file = plugin / relative_mcp
             config = _object(json.loads(config_file.read_bytes()))
@@ -518,6 +551,44 @@ def _needs_same_version_mcp_repair(
     return False
 
 
+def _installed_plugin_dir(host_name: Host, installed: dict[str, Any]) -> Path | None:
+    if host_name in ("agy", "grok"):
+        return _normalize_reported_path(installed.get("path"))
+    if host_name == "codex":
+        source = installed.get("source")
+        if not isinstance(source, dict):
+            return None
+        return _normalize_reported_path(source.get("path"))
+    if host_name == "claude":
+        for key in ("readFromFolder", "installPath"):
+            folder = _normalize_reported_path(installed.get(key))
+            if folder is not None and folder.is_absolute() and folder.is_dir():
+                return folder
+    return None
+
+
+def _needs_same_version_content_repair(
+    host_name: Host, installed: dict[str, Any], resources: Path
+) -> bool:
+    installed_dir = _installed_plugin_dir(host_name, installed)
+    if (
+        installed_dir is None
+        or not installed_dir.is_absolute()
+        or _is_link_or_junction(installed_dir)
+        or not installed_dir.is_dir()
+    ):
+        return False
+    installed_skills = installed_dir / "skills"
+    bundled_skills = resources / PLUGIN / "skills"
+    if (
+        _is_link_or_junction(installed_skills)
+        or not installed_skills.is_dir()
+        or not bundled_skills.is_dir()
+    ):
+        return False
+    return _tree_digest(installed_skills) != _tree_digest(bundled_skills)
+
+
 def _grok_config_path(installed: dict[str, Any], host: HostCli | None = None) -> Path | None:
     install_path = _normalize_reported_path(installed.get("path"))
     if (
@@ -768,14 +839,18 @@ def _sync_host(host: HostCli, resources: Path, stage_root: Path, executable: Pat
             logger.info("%s Conflua plugin version already satisfies %s", host.name, bundled)
             return
         if installed_version == bundled_version:
-            if codex_marketplace_healed or _needs_same_version_mcp_repair(
+            mcp_repair = codex_marketplace_healed or _needs_same_version_mcp_repair(
                 host.name, installed, executable
-            ):
+            )
+            content_repair = _needs_same_version_content_repair(host.name, installed, resources)
+            if mcp_repair or content_repair:
                 same_version_repair = True
+                reason = "a stale MCP path" if mcp_repair else "updated bundled skills"
                 logger.info(
-                    "%s Conflua plugin version %s has a stale MCP path; refreshing",
+                    "%s Conflua plugin version %s has %s; refreshing",
                     host.name,
                     bundled,
+                    reason,
                 )
             else:
                 logger.info("%s Conflua plugin version already satisfies %s", host.name, bundled)

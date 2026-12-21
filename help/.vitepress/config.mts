@@ -23,7 +23,7 @@ const zhSidebar = [
       { text: '成员、分组与会话管理', link: '/collaboration/members-sessions.html' },
       { text: '消息、投递队列、活动与自动朗读', link: '/collaboration/messages-terminal.html' },
       { text: '频道任务与依赖图（DAG）', link: '/collaboration/tasks.html' },
-      { text: '使用 /lead 与 /specflow 统筹团队', link: '/collaboration/skills-workflows.html' },
+      { text: '使用 /lead 与 /flow 统筹团队', link: '/collaboration/skills-workflows.html' },
     ],
   },
   {
@@ -69,7 +69,7 @@ const enSidebar = [
       { text: 'Members, Groups & Sessions', link: '/en/collaboration/members-sessions.html' },
       { text: 'Messages, Queue, Activity & Read Aloud', link: '/en/collaboration/messages-terminal.html' },
       { text: 'Channel Tasks & Dependency Graph', link: '/en/collaboration/tasks.html' },
-      { text: 'Orchestrating with /lead & /specflow', link: '/en/collaboration/skills-workflows.html' },
+      { text: 'Orchestrating with /lead & /flow', link: '/en/collaboration/skills-workflows.html' },
     ],
   },
   {

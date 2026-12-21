@@ -51,8 +51,8 @@ Switch to **Tasks → DAG** at the top of the channel to see each step's owner, 
 
 ## Next Steps
 
-- **Track complex work with subtasks and prerequisites**: Switch to the **Tasks** tab ([Channel Tasks & Dependency Graph](../collaboration/tasks.md)).
-- **Orchestrate multi-role delivery with `/lead`**: [Orchestrating with `/lead` & `/specflow`](../collaboration/skills-workflows.md).
+- **Track complex work with subtasks and prerequisites**: Switch to the **Flow** tab ([Channel Tasks & Dependency Graph](../collaboration/tasks.md)).
+- **Orchestrate multi-role delivery with `/lead`**: [Orchestrating with `/lead` & `/flow`](../collaboration/skills-workflows.md).
 - **Connect another PC or phone**: [Multi-PC Interconnection & Control](../multi-device/multi-pc.md) and [Mobile (Android App & PWA)](../multi-device/mobile.md).
 
 ## Quick Checks If Something Stalls

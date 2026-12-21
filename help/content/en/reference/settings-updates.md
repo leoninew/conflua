@@ -27,9 +27,9 @@ Desktop and PC browsers include default shortcuts for frequent navigation and wo
 | Switch device (global) | `Ctrl + J` | `⌘ + J` | Opens the bottom-left device menu in place with `↑ / ↓`, `Enter` selection |
 | Shuttle project across devices | `Ctrl + Shift + K` | `⌘ + ⇧ + K` | Opens the same-repository shuttle menu when another device is available |
 | Previous / next channel | `Ctrl + [` / `Ctrl + ]` | `⌘ + [` / `⌘ + ]` | Cycles through active channels in the current project |
-| Focus message input | `Ctrl + I` | `⌘ + I` | Switches back from Tasks to Chat before focusing |
+| Focus message input | `Ctrl + I` | `⌘ + I` | Switches back from Flow to Room before focusing |
 | Search messages | `Ctrl + F` | `⌘ + F` | Opens and selects the search input; `Enter` / `Shift + Enter` steps matches when unchanged |
-| Switch Chat / Tasks tab | `Alt + 1` / `Alt + 2` | `⌥ + 1` / `⌥ + 2` | Switches between Chat and Tasks |
+| Switch Room / Flow tab | `Alt + 1` / `Alt + 2` | `⌥ + 1` / `⌥ + 2` | Switches between Room and Flow |
 | Toggle left sidebar | `Ctrl + B` | `⌘ + B` | Collapses or expands the left navigation panel |
 | Toggle right details panel | `Ctrl + \` | `⌘ + \` | Collapses or expands the right panel (or compact drawer) |
 | Open / leave Settings | `Ctrl + ,` | `⌘ + ,` | Toggles between the workspace and Settings |

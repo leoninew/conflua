@@ -46,7 +46,7 @@ Select a coordinating member in a channel, type `/lead`, and describe your goal 
 Use /lead to drive docs/plan/your-task.md with Frontend (codex), Backend (claude), QA (grok), and Reviewer (antigravity). Create channel tasks with prerequisites, start the team, and report each member's status and scope.
 ```
 
-See [Orchestrating with `/lead` & `/specflow`](https://leoninew.github.io/conflua/en/collaboration/skills-workflows.html) for details.
+See [Orchestrating with `/lead` & `/flow`](https://leoninew.github.io/conflua/en/collaboration/skills-workflows.html) for details.
 
 ## Local Development
 
@@ -68,4 +68,4 @@ Packaging & CLI: `make desktop-build` (desktop ZIP), `make desktop-smoke` (deskt
 
 - **Help Site**: [English](https://leoninew.github.io/conflua/en/) · [简体中文](https://leoninew.github.io/conflua/)
 - **Changelog**: [RELEASE.en.md](RELEASE.en.md) · [RELEASE.md](RELEASE.md)
-- **License**: Conflua is licensed under [Apache License 2.0](LICENSE); the bundled SpecFlow skill is under the [MIT License](plugins/conflua/skills/specflow/LICENSE).
+- **License**: [Apache License 2.0](LICENSE).

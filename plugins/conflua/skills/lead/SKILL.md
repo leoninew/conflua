@@ -12,7 +12,7 @@ description: 在 Conflua 频道中担任任务主责统筹角色时使用：以�
 仅由当前任务的主责会话使用本 Skill：
 
 - [Conflua](../conflua/SKILL.md)：频道、成员、会话与消息投递的 MCP/CLI 原语。
-- [SpecFlow](../specflow/SKILL.md)：跨模块、多轮协作或需要留痕规划时的文档契约；轻量或常规开发直接推进，不必强套整套文档。
+- [Flow](../flow/SKILL.md)：四阶段工程规范流（Intent → Plan → Implementation → Verification），跨模块、多轮协作或需要正式留痕时配合使用；轻量或常规开发直接推进，不必强套整套文档。
 - **Lead（本 Skill）**：主责推进节奏、按需拉人、并行协作、实测验收与收尾。
 
 ## 推进方式

@@ -11,7 +11,7 @@
       "name": "conflua",
       "path": "./plugins/conflua",
       "version": "0.225.0",
-      "description": "Coordinate work through Conflua channels, lead multi-role delivery, and use SpecFlow to plan, hand off, and verify changes.",
+      "description": "Coordinate work through Conflua channels, lead multi-role delivery, and use Flow to plan, execute, and verify changes.",
       "author": {
         "name": "Conflua contributors"
       },

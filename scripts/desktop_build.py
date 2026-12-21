@@ -188,7 +188,7 @@ def validate_package(package: Path, system: str, architecture: str, version: str
     executables = package / "Contents" / "MacOS" if is_macos else package
     suffix = "" if is_macos else ".exe"
     icon = "conflua-macos.png" if is_macos else "conflua.ico"
-    specflow = f"resources/{PLUGIN_PATH.as_posix()}/skills/specflow"
+    flow = f"resources/{PLUGIN_PATH.as_posix()}/skills/flow"
     lead = f"resources/{PLUGIN_PATH.as_posix()}/skills/lead"
     for relative in (
         f"resources/assets/{icon}",
@@ -201,15 +201,12 @@ def validate_package(package: Path, system: str, architecture: str, version: str
         f"{lead}/SKILL.md",
         f"{lead}/references/role-staffing.md",
         f"{lead}/references/dispatch-and-acceptance.md",
-        f"{specflow}/SKILL.md",
-        f"{specflow}/LICENSE",
-        f"{specflow}/references/task-coordination.md",
-        f"{specflow}/scripts/create_document.py",
-        f"{specflow}/template/handoff.md",
-        f"{specflow}/template/intent.md",
-        f"{specflow}/template/plan.md",
-        f"{specflow}/template/task.md",
-        f"{specflow}/template/verification.md",
+        f"{flow}/SKILL.md",
+        f"{flow}/scripts/create_document.py",
+        f"{flow}/template/intent.md",
+        f"{flow}/template/plan.md",
+        f"{flow}/template/task.md",
+        f"{flow}/template/verification.md",
         f"resources/{PLUGIN_PATH.as_posix()}/.claude-plugin/mcp.json",
         f"resources/{PLUGIN_PATH.as_posix()}/.codex-plugin/mcp.json",
         "conflua/logging.yaml",

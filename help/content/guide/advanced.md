@@ -4,7 +4,7 @@
 
 ## 使用 `/lead` Skill 统筹协作 {#使用-lead-skill-统筹协作}
 
-已迁移至 [使用 `/lead` 与 `/specflow` 统筹团队](../collaboration/skills-workflows.md)。
+已迁移至 [使用 `/lead` 与 `/flow` 统筹团队](../collaboration/skills-workflows.md)。
 
 ## 频道与 Worktree 隔离
 

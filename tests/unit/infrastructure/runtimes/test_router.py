@@ -737,10 +737,10 @@ def test_runtime_router_antigravity_deduplicates_acp_plugin_bare_aliases_and_kee
     codex = _FakeCodexAdapter()
     agy = _FakeAntigravityAdapter()
 
-    codex_rpc_specflow = _skill(
-        "skill-codex-rpc-specflow",
-        "conflua:specflow",
-        description="Codex specflow v1",
+    codex_rpc_flow = _skill(
+        "skill-codex-rpc-flow",
+        "conflua:flow",
+        description="Codex flow v1",
         scope="user",
         source="plugin",
         plugin_id="conflua@conflua-local",
@@ -755,7 +755,7 @@ def test_runtime_router_antigravity_deduplicates_acp_plugin_bare_aliases_and_kee
     monkeypatch.setattr(
         codex,
         "list_skills",
-        Mock(return_value=SkillCatalog(skills=[codex_rpc_specflow, codex_rpc_repo])),
+        Mock(return_value=SkillCatalog(skills=[codex_rpc_flow, codex_rpc_repo])),
     )
     monkeypatch.setattr(
         agy,
@@ -763,7 +763,7 @@ def test_runtime_router_antigravity_deduplicates_acp_plugin_bare_aliases_and_kee
         Mock(
             return_value=SkillCatalog(
                 skills=[
-                    _skill("skill-acp-specflow", "specflow", scope="system", source="system"),
+                    _skill("skill-acp-flow", "flow", scope="system", source="system"),
                     _skill("skill-acp-conflua", "conflua", scope="system", source="system"),
                     _skill(
                         "skill-acp-orbit", "orbit-build-deploy", scope="system", source="system"
@@ -833,9 +833,9 @@ def test_runtime_router_antigravity_deduplicates_acp_plugin_bare_aliases_and_kee
                 ),
                 DiscoveredSkill(
                     option=_skill(
-                        "skill-disk-specflow",
-                        "conflua:specflow",
-                        description="Plugin specflow v2",
+                        "skill-disk-flow",
+                        "conflua:flow",
+                        description="Plugin flow v2",
                         scope="user",
                         source="plugin",
                         plugin_id="conflua",
@@ -846,7 +846,7 @@ def test_runtime_router_antigravity_deduplicates_acp_plugin_bare_aliases_and_kee
             ]
         if runtimes == ("codex",):
             return [
-                DiscoveredSkill(option=codex_rpc_specflow, version_raw="0.220.0", mtime=100.0),
+                DiscoveredSkill(option=codex_rpc_flow, version_raw="0.220.0", mtime=100.0),
                 DiscoveredSkill(option=codex_rpc_repo, mtime=100.0),
             ]
         return []
@@ -861,12 +861,12 @@ def test_runtime_router_antigravity_deduplicates_acp_plugin_bare_aliases_and_kee
         ("system", "system", "agy-customizations", None, "Builtin guide"),
         ("system", "system", "compact", None, "Compact conversation"),
         ("user", "plugin", "conflua:conflua", "conflua", "Plugin conflua"),
-        ("user", "plugin", "conflua:specflow", "conflua", "Plugin specflow v2"),
+        ("user", "plugin", "conflua:flow", "conflua", "Plugin flow v2"),
         ("user", "user", "cua-driver", None, "User cua-driver"),
     ]
 
     shared = router.list_skills("/ws", runtimes=("antigravity", "codex"))
     assert [(s.scope, s.id, s.name, s.description) for s in shared.skills] == [
         ("repo", "skill-codex-rpc-orbit", "orbit-build-deploy", "Repo orbit"),
-        ("user", "skill-codex-rpc-specflow", "conflua:specflow", "Plugin specflow v2"),
+        ("user", "skill-codex-rpc-flow", "conflua:flow", "Plugin flow v2"),
     ]
