@@ -486,3 +486,41 @@ def test_claude_close_session_on_removal_skips_disk_scan_when_offline(
         assert created.id not in adapter.active_worker_session_ids()
     finally:
         adapter.close()
+
+
+def test_claude_prompt_blocks_render_slash_inline_and_avoid_duplicate_headers(
+    tmp_path: Path,
+) -> None:
+    from conflua.domain.rooms.models import McpServerReference, SkillReference
+    from conflua.infrastructure.claude.session import prompt_blocks
+
+    inline_only = QueueRequest(
+        text="暂存并提交，/conflua:commit\n\nchannelId:ch1",
+        workspace_path=str(tmp_path),
+        capabilities=(SkillReference(id="s-inline", name="conflua:commit"),),
+        body_template="暂存并提交，[conflua:commit](skill:s-inline)",
+        metadata_line="channelId:ch1",
+        inline_skill_ids=frozenset({"s-inline"}),
+    )
+    assert prompt_blocks(inline_only) == [
+        {"type": "text", "text": "暂存并提交，/conflua:commit\n\nchannelId:ch1"}
+    ]
+
+    mixed = QueueRequest(
+        text="检查 /conflua:check\n\nchannelId:ch1",
+        workspace_path=str(tmp_path),
+        capabilities=(
+            SkillReference(id="s-inline", name="conflua:check"),
+            SkillReference(id="s-extra", name="conflua:lead"),
+            McpServerReference(id="m1", name="github"),
+        ),
+        body_template="检查 [conflua:check](skill:s-inline)",
+        metadata_line="channelId:ch1",
+        inline_skill_ids=frozenset({"s-inline"}),
+    )
+    assert prompt_blocks(mixed) == [
+        {
+            "type": "text",
+            "text": "/conflua:lead MCP: github\n\n检查 /conflua:check\n\nchannelId:ch1",
+        }
+    ]

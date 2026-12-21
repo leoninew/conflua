@@ -154,7 +154,7 @@ export function messageText(
   );
   return replaceSkills(content, (reference) => {
     const skill = skills.get(reference.id);
-    return skill ? `$${skill.name}` : content.slice(reference.start, reference.end);
+    return skill ? `/${skill.name}` : content.slice(reference.start, reference.end);
   });
 }
 

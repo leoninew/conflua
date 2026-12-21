@@ -107,13 +107,13 @@ describe("inline skill format", () => {
         end: content.indexOf(marker) + marker.length,
       },
     ]);
-    expect(messageText(content, [check])).toBe("新增内容🙂\n在这里 $dev-check 检查");
+    expect(messageText(content, [check])).toBe("新增内容🙂\n在这里 /dev-check 检查");
   });
 
   it("escapes names while keeping identity independent of the editable label", () => {
     const marker = formatSkillReference({ ...check, name: "a[b]\\c" });
     expect(inlineSkills(marker).map((reference) => reference.id)).toEqual([check.id]);
-    expect(messageText(marker, [check])).toBe("$dev-check");
+    expect(messageText(marker, [check])).toBe("/dev-check");
   });
 
   it("deduplicates referenced skills while preserving code literals and MCP servers", () => {

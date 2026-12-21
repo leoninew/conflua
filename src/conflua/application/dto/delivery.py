@@ -1,5 +1,7 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 
+from conflua.domain.rooms.inline_skills import message_text
 from conflua.domain.rooms.models import (
     CapabilityReference,
     Delivery,
@@ -20,6 +22,27 @@ class QueueRequest:
     workspace_path: str
     capabilities: tuple[CapabilityReference, ...] = ()
     images: tuple[DeliveryImage, ...] = ()
+    body_template: str | None = None
+    metadata_line: str | None = None
+    inline_skill_ids: frozenset[str] = frozenset()
+
+    def render_text(
+        self,
+        *,
+        skill_prefix: str = "/",
+        skill_names: Mapping[str, str] | None = None,
+    ) -> str:
+        if self.body_template is None:
+            return self.text
+        content = message_text(
+            self.body_template,
+            self.capabilities,
+            skill_prefix=skill_prefix,
+            skill_names=skill_names,
+        )
+        if self.metadata_line:
+            return f"{content}\n\n{self.metadata_line}" if content else self.metadata_line
+        return content
 
 
 @dataclass(frozen=True)

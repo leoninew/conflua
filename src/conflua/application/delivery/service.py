@@ -39,7 +39,7 @@ from conflua.domain.rooms.delivery import (
     steer_accepted,
     submission_failed,
 )
-from conflua.domain.rooms.inline_skills import message_text
+from conflua.domain.rooms.inline_skills import inline_skills, message_text
 from conflua.domain.rooms.models import Channel, Member, Room, SubmissionFailure
 from conflua.domain.rooms.names import DEFAULT_NAME_MAX_LENGTH, format_member_reference
 
@@ -253,9 +253,8 @@ class DeliveryService(DeliveryCoordinator):
         text_output = ImageMessageText(
             self.images.for_channel(work.channel_id) if self.images else None, work.channel_id
         )
-        content = text_output.text(
-            work.room_id, message_text(work.message.content, work.message.capabilities)
-        )
+        body_template = text_output.text(work.room_id, work.message.content)
+        content = message_text(body_template, work.message.capabilities)
         images = text_output.delivery_images(work.room_id, work.message.content)
         metadata_line = (
             f"channelId:{work.channel_id} messageSeq:{work.message.seq} "
@@ -264,7 +263,23 @@ class DeliveryService(DeliveryCoordinator):
         if work.reply_to_message_seq is not None:
             metadata_line += f" referMessageSeq:{work.reply_to_message_seq}"
         text = f"{content}\n\n{metadata_line}" if content else metadata_line
-        return QueueRequest(text, work.working_path, work.message.capabilities, images)
+        capability_skill_ids = {
+            reference.id for reference in work.message.capabilities if reference.type == "skill"
+        }
+        inline_skill_ids = frozenset(
+            reference.id
+            for reference in inline_skills(body_template)
+            if reference.id in capability_skill_ids
+        )
+        return QueueRequest(
+            text,
+            work.working_path,
+            work.message.capabilities,
+            images,
+            body_template=body_template,
+            metadata_line=metadata_line,
+            inline_skill_ids=inline_skill_ids,
+        )
 
     def _submit(self, work: ClaimedDelivery, request: QueueRequest) -> DeliveryOutcome:
         delivery = work.delivery

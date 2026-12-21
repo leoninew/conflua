@@ -159,15 +159,8 @@ def queue_inputs(
             "Conflua skill unavailable; restart Conflua to sync the Codex plugin"
         )
     required_skill = required[0]
-    inputs: list[dict[str, Any]] = [
-        {"type": "text", "text": request.text},
-        {
-            "type": "skill",
-            "name": required_skill.native_name,
-            "path": required_skill.native_path,
-        },
-    ]
     seen = {("skill", required_skill.option.id)}
+    skill_names: dict[str, str] = {required_skill.option.id: required_skill.native_name}
     skills = {binding.option.id: binding for binding in discovery.bindings}
     mcp_references = {ref.name: ref for ref in request.capabilities if ref.type == "mcp_server"}
     servers = {
@@ -177,6 +170,7 @@ def queue_inputs(
             rpc, thread_id, frozenset({reference.id}), server_name=name
         ).servers
     }
+    capability_inputs: list[dict[str, Any]] = []
     for reference in request.capabilities:
         key = (reference.type, reference.id)
         if key in seen:
@@ -186,15 +180,27 @@ def queue_inputs(
             binding = skills.get(reference.id)
             if binding is None or not binding.option.enabled:
                 raise QueueRejectedError("Selected skill is unavailable")
-            inputs.append(
+            skill_names[reference.id] = binding.native_name
+            capability_inputs.append(
                 {"type": "skill", "name": binding.native_name, "path": binding.native_path}
             )
         else:
             server = servers.get(reference.id)
             if server is None or not server.available:
                 raise QueueRejectedError("Selected MCP server is unavailable in this session")
-            inputs.append({"type": "mention", "name": server.name, "path": f"mcp://{server.name}"})
-    return inputs
+            capability_inputs.append(
+                {"type": "mention", "name": server.name, "path": f"mcp://{server.name}"}
+            )
+    text = request.render_text(skill_prefix="$", skill_names=skill_names)
+    return [
+        {"type": "text", "text": text},
+        {
+            "type": "skill",
+            "name": required_skill.native_name,
+            "path": required_skill.native_path,
+        },
+        *capability_inputs,
+    ]
 
 
 def enqueue_inputs(

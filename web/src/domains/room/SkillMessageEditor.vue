@@ -159,7 +159,7 @@
     parseHTML: () => [],
   }).configure({
     deleteTriggerWithBackspace: true,
-    renderText: ({ node }) => `$${node.attrs.label as string}`,
+    renderText: ({ node }) => `/${node.attrs.label as string}`,
     renderHTML: ({ node }) => [
       "span",
       {

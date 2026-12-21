@@ -13,7 +13,7 @@ type ClipboardPart =
 export const messageClipboardType = "application/x-conflua-message+json";
 
 function readable(part: ClipboardPart): string {
-  return typeof part === "string" ? part : `${part.type === "skill" ? "$" : "@"}${part.name}`;
+  return typeof part === "string" ? part : `${part.type === "skill" ? "/" : "@"}${part.name}`;
 }
 
 export function writeMessageClipboard(fragment: Fragment) {
@@ -77,7 +77,7 @@ export function readMessageClipboard(
           return;
         }
         const skill = availableSkills.get(part.id);
-        content += skill ? part.marker : `$${part.name}`;
+        content += skill ? part.marker : `/${part.name}`;
         if (skill) {
           resolved.set(skill.id, skill);
         }

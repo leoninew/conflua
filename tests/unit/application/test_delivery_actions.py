@@ -247,15 +247,29 @@ def test_submission_converts_inline_references_without_changing_saved_content(
     delivery_scope: MagicMock,
     queue_driver: Mock,
 ) -> None:
-    content = "请用 [Example](skill:skill-example) 检查"
-    references = (SkillReference(id="skill-example", name="dev-check"),)
+    content = "请用 [Example](skill:skill-example) 检查 /api/v1 与 `[Example](skill:skill-example)`"
+    references = (
+        SkillReference(id="skill-example", name="dev-check"),
+        SkillReference(id="skill-extra", name="extra-skill"),
+    )
     work = replace(
         work,
         message=work.message.model_copy(update={"content": content, "capabilities": references}),
     )
     DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery")).submit(work)
     request = queue_driver.submit.call_args.args[2]
-    assert request.text.startswith("请用 $dev-check 检查\n\nchannelId:")
+    assert request.text.startswith(
+        "请用 /dev-check 检查 /api/v1 与 `[Example](skill:skill-example)`\n\nchannelId:"
+    )
+    assert request.inline_skill_ids == frozenset({"skill-example"})
+    assert request.render_text(skill_prefix="$").startswith(
+        "请用 $dev-check 检查 /api/v1 与 `[Example](skill:skill-example)`\n\nchannelId:"
+    )
+    assert request.render_text(
+        skill_prefix="$", skill_names={"skill-example": "native:check"}
+    ).startswith(
+        "请用 $native:check 检查 /api/v1 与 `[Example](skill:skill-example)`\n\nchannelId:"
+    )
     assert request.capabilities == references
     assert work.message.content == content
 

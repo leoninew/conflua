@@ -138,7 +138,7 @@ describe("channelExport", () => {
     expect(md).toContain("50-page limit");
     expect(md.indexOf("## #1")).toBeLessThan(md.indexOf("## #2"));
     expect(md).toContain("## #1 · 用户 (@前端开发-1) · 2026-12-17T08:00:01Z");
-    expect(md).toContain("请按 $dev-check 检查");
+    expect(md).toContain("请按 /dev-check 检查");
     expect(md).toContain("> Reply to #1 (用户)");
   });
 
@@ -157,7 +157,7 @@ describe("channelExport", () => {
           capabilities: [{ type: "skill", id: "dev-check", name: "dev-check" }],
         }),
       ),
-    ).toBe("# Report\n\nUse $dev-check\n");
+    ).toBe("# Report\n\nUse /dev-check\n");
     expect(formatMessageMarkdownExport(makeMessage(2, { content: "" }))).toBe("");
 
     const click = vi.fn();

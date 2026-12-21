@@ -740,3 +740,46 @@ def test_acp_list_models_singleflights_concurrent_cold_requests() -> None:
         assert dialect.cli_calls == 1
     finally:
         adapter.close()
+
+
+def test_acp_build_prompt_blocks_renders_slash_inline_and_deduplicates_skill_header(
+    tmp_path: Path,
+) -> None:
+    from conflua.domain.rooms.models import McpServerReference, SkillReference
+    from conflua.infrastructure.acp._helpers import build_prompt_blocks
+
+    inline_only = QueueRequest(
+        text="暂存并提交，/conflua:commit\n\nchannelId:ch1",
+        workspace_path=str(tmp_path),
+        capabilities=(SkillReference(id="s-inline", name="conflua:commit"),),
+        body_template="暂存并提交，[conflua:commit](skill:s-inline)",
+        metadata_line="channelId:ch1",
+        inline_skill_ids=frozenset({"s-inline"}),
+    )
+    assert build_prompt_blocks(inline_only) == [
+        {"type": "text", "text": "暂存并提交，/conflua:commit\n\nchannelId:ch1"}
+    ]
+    assert build_prompt_blocks(inline_only, prompt_prefix="SYSTEM") == [
+        {"type": "text", "text": "SYSTEM\n\n暂存并提交，/conflua:commit\n\nchannelId:ch1"}
+    ]
+
+    mixed = QueueRequest(
+        text="检查 /conflua:check\n\nchannelId:ch1",
+        workspace_path=str(tmp_path),
+        capabilities=(
+            SkillReference(id="s-inline", name="conflua:check"),
+            SkillReference(id="s-extra", name="conflua:lead"),
+            McpServerReference(id="m1", name="github"),
+        ),
+        body_template="检查 [conflua:check](skill:s-inline)",
+        metadata_line="channelId:ch1",
+        inline_skill_ids=frozenset({"s-inline"}),
+    )
+    assert build_prompt_blocks(mixed) == [
+        {
+            "type": "text",
+            "text": (
+                "技能参考：/conflua:lead\nMCP 参考：github\n\n检查 /conflua:check\n\nchannelId:ch1"
+            ),
+        }
+    ]

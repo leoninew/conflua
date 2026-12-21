@@ -63,11 +63,16 @@ def _models(initialized: Frame) -> list[SessionModelOption]:
 
 def prompt_blocks(request: QueueRequest) -> list[Frame]:
     references = [
-        f"/{cap.name}" if cap.type == "skill" else f"MCP: {cap.name}"
+        f"/{cap.name}"
         for cap in request.capabilities
+        if cap.type == "skill" and cap.id not in request.inline_skill_ids
     ]
+    references.extend(
+        f"MCP: {cap.name}" for cap in request.capabilities if cap.type == "mcp_server"
+    )
+    text = request.render_text(skill_prefix="/")
     blocks: list[Frame] = [
-        {"type": "text", "text": "\n\n".join(filter(None, (" ".join(references), request.text)))}
+        {"type": "text", "text": "\n\n".join(filter(None, (" ".join(references), text)))}
     ]
     for image in request.images:
         blocks.append(

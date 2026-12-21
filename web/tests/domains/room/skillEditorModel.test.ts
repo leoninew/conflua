@@ -81,7 +81,7 @@ describe("Message editor clipboard identity", () => {
   it("copies readable external text and internally restores exact markers and repeated identities", () => {
     const content = `前 ${marker}\n${marker} 后`;
     const copied = copy(content, [check]);
-    expect(copied.text).toBe(`前 $${check.name}\n$${check.name} 后`);
+    expect(copied.text).toBe(`前 /${check.name}\n/${check.name} 后`);
     expect(readMessageClipboard(copied.data, [check], [])).toEqual({
       content,
       skills: [check],
@@ -98,7 +98,7 @@ describe("Message editor clipboard identity", () => {
       memberMentions: [],
     });
     expect(readMessageClipboard(copied.data, [{ ...check, id: "another-id" }], [])).toEqual({
-      content: `$${check.name}`,
+      content: `/${check.name}`,
       skills: [],
       memberMentions: [],
     });
@@ -107,7 +107,7 @@ describe("Message editor clipboard identity", () => {
   it("downgrades an unavailable copied tag to readable text and preserves available tags", () => {
     const copied = copy(`${marker} ${formatSkillReference(fix)}`, [check, fix]);
     expect(readMessageClipboard(copied.data, [fix], [])).toEqual({
-      content: `$${check.name} ${formatSkillReference(fix)}`,
+      content: `/${check.name} ${formatSkillReference(fix)}`,
       skills: [fix],
       memberMentions: [],
     });
@@ -135,7 +135,7 @@ describe("Message editor clipboard identity", () => {
     const copied = writeMessageClipboard(doc.content);
     const current = { ...member, name: "New name" };
     const paste = readMessageClipboard(copied.data, [], [current])!;
-    const text = `$${check.name}\n@Worker `;
+    const text = `/${check.name}\n@Worker `;
     expect(paste.content).toBe(`${text}@New name`);
     const fragment = messageSlice(
       schema,

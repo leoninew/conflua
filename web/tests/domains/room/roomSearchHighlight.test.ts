@@ -40,7 +40,7 @@ describe("roomSearchHighlight", () => {
       [{ type: "skill", id: "dev-check", name: "dev-check" }],
       "[图片]",
     );
-    expect(preview).toBe("Run $dev-check and inspect docs [shot]");
+    expect(preview).toBe("Run /dev-check and inspect docs [shot]");
   });
 
   it("highlights markdown text and code safely without breaking URLs, images, skills, or escaping HTML", () => {

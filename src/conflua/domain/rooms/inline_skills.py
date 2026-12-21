@@ -1,5 +1,5 @@
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from conflua.domain.rooms.markdown import inline_matches
 from conflua.domain.rooms.models import InlineSkill
@@ -29,16 +29,24 @@ def without_inline_skills(content: str) -> str:
     return "".join(parts)
 
 
-def message_text(content: str, capabilities: Sequence[CapabilityReference]) -> str:
+def message_text(
+    content: str,
+    capabilities: Sequence[CapabilityReference],
+    *,
+    skill_prefix: str = "/",
+    skill_names: Mapping[str, str] | None = None,
+) -> str:
     skills = {reference.id: reference for reference in capabilities if reference.type == "skill"}
     start = 0
     parts: list[str] = []
     for reference in inline_skills(content):
         parts.append(content[start : reference.start])
         skill = skills.get(reference.id)
-        parts.append(
-            f"${skill.name}" if skill is not None else content[reference.start : reference.end]
-        )
+        if skill is not None:
+            name = skill_names.get(reference.id, skill.name) if skill_names else skill.name
+            parts.append(f"{skill_prefix}{name}")
+        else:
+            parts.append(content[reference.start : reference.end])
         start = reference.end
     parts.append(content[start:])
     return "".join(parts)

@@ -78,13 +78,18 @@ def to_session_model_options(models: Sequence[AcpModelOption]) -> list[SessionMo
 
 def build_prompt_blocks(request: QueueRequest, *, prompt_prefix: str = "") -> list[dict[str, Any]]:
     prefix_lines: list[str] = []
-    skill_names = [cap.name for cap in request.capabilities if cap.type == "skill"]
+    skill_names = [
+        cap.name
+        for cap in request.capabilities
+        if cap.type == "skill" and cap.id not in request.inline_skill_ids
+    ]
     if skill_names:
         prefix_lines.append("技能参考：" + " ".join(f"/{name}" for name in skill_names))
     mcp_names = [cap.name for cap in request.capabilities if cap.type == "mcp_server"]
     if mcp_names:
         prefix_lines.append("MCP 参考：" + ", ".join(mcp_names))
-    body = "\n".join(prefix_lines) + "\n\n" + request.text if prefix_lines else request.text
+    text = request.render_text(skill_prefix="/")
+    body = "\n".join(prefix_lines) + "\n\n" + text if prefix_lines else text
     if prompt_prefix:
         body = f"{prompt_prefix}\n\n{body}"
     blocks: list[dict[str, Any]] = [{"type": "text", "text": body}]

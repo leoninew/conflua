@@ -164,6 +164,54 @@ def test_native_inputs_resolve_current_bindings_and_include_required_skill_once(
     }
 
 
+def test_codex_renders_inline_skills_with_dollar_and_verified_native_names(
+    wire: QueueWire,
+) -> None:
+    bindings = decode_skills(wire.skills, "D:/project").bindings
+    example_id = bindings[0].option.id
+    required_id = bindings[1].option.id
+    body_template = (
+        f"运行 [Untrusted](skill:{example_id}) 和 [Conflua](skill:{required_id}) "
+        f"保留 /api/v1 与 `[Untrusted](skill:{example_id})`"
+    )
+    metadata = "channelId:ch1 messageSeq:9 sender:用户（u1） recipient:开发（m1）"
+    request = QueueRequest(
+        text=(
+            f"运行 /Untrusted display snapshot 和 /Conflua selected by user "
+            f"保留 /api/v1 与 `[Untrusted](skill:{example_id})`\n\n{metadata}"
+        ),
+        workspace_path="d:/PROJECT",
+        capabilities=(
+            SkillReference(id=example_id, name="Untrusted display snapshot"),
+            SkillReference(id=required_id, name="Conflua selected by user"),
+        ),
+        body_template=body_template,
+        metadata_line=metadata,
+        inline_skill_ids=frozenset({example_id, required_id}),
+    )
+
+    assert runtime().enqueue("original", "client", request).id == "queued"
+    assert wire.calls[-1][1]["input"] == [
+        {
+            "type": "text",
+            "text": (
+                f"运行 $example 和 $conflua:conflua 保留 /api/v1 与 "
+                f"`[Untrusted](skill:{example_id})`\n\n{metadata}"
+            ),
+        },
+        {
+            "type": "skill",
+            "name": "conflua:conflua",
+            "path": "C:/plugins/conflua/SKILL.md",
+        },
+        {
+            "type": "skill",
+            "name": "example",
+            "path": "D:/project/.agents/skills/example/SKILL.md",
+        },
+    ]
+
+
 @pytest.mark.parametrize(
     "failure",
     [
