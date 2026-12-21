@@ -1,6 +1,6 @@
-# Messages, Queue, Terminal & Read Aloud
+# Messages, Queue, Activity & Read Aloud
 
-Everything you need to assign work, track deliveries, inspect live terminals, and listen to replies in a channel.
+Everything you need to assign work, track deliveries, inspect live activity, and listen to replies in a channel.
 
 ## Sending, Quoting & Searching {#messages}
 
@@ -56,20 +56,20 @@ stateDiagram-v2
 | --- | --- |
 | **Sending** | Conflua is handing the message off to the agent session. |
 | **Receiving** | Waiting in queue while the agent finishes an earlier turn. |
-| **Received** | Input reached the session. **Does not mean the task is finished**—wait for the agent’s channel reply or check its terminal. |
+| **Received** | Input reached the session. **Does not mean the task is finished**—wait for the agent’s channel reply or open **View activity**. |
 | **Failed** | Open **Details** to read the error, fix the root cause, then resend if needed. |
-| **Unconfirmed** | Receipt timed out; inspect the terminal and latest messages before resending. |
+| **Unconfirmed** | Receipt timed out; inspect live activity and latest messages before resending. |
 
 Clearing a pending item in **Queue** only clears Conflua’s tracking and does not retract input already delivered to an agent.
 
-## Live Activity Stream (Terminal) & Interrupting Turns
+## Live Activity & Interrupting Turns
 
-To see what commands an agent is running, debug a stall, or check if it replied only in its terminal:
+To see what commands an agent is running, debug a stall, or check if it replied only in its session output:
 
-1. Click **Terminal** from the member list or message details to open the read-only live activity drawer. Output from Codex, Antigravity, Grok Build, and Claude Code is structured into turns, thinking blocks, steps, file diffs, plans, localized Conflua MCP tool summaries, and replies—with **Compact / All** filtering, raw-log toggle, Clear, Fullscreen, Reconnect, and quick Send Message.
+1. Click **View activity** from the member menu (or click **View** on the **Activity** row in member details) to open the read-only live activity drawer. Output from Codex, Antigravity, Grok Build, and Claude Code is structured into turns, thinking blocks, steps, file diffs, plans, localized Conflua MCP tool summaries, and replies—with **Compact / All** filtering, raw-log toggle, Clear, Fullscreen, Reconnect, and quick Send Message.
 2. Click **Interrupt** to stop the current turn immediately. Files already written and messages already published remain intact.
 
-![Read-only live terminal drawer showing real command output and MCP message publication](../../illustrations/desktop-messages-terminal-en.png)
+![Read-only live activity drawer showing real command output and MCP message publication](../../illustrations/desktop-messages-terminal-en.png)
 
 ## Message Read Aloud & Client-Local Auto Read Aloud
 

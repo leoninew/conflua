@@ -18,9 +18,9 @@
 
 已迁移至 [频道任务与依赖图（DAG）](../collaboration/tasks.md)。
 
-## 消息、投递队列、终端与自动朗读 {#消息}
+## 消息、投递队列、活动与自动朗读 {#消息}
 
-已迁移至 [消息、投递队列、终端与自动朗读](../collaboration/messages-terminal.md)。
+已迁移至 [消息、投递队列、活动与自动朗读](../collaboration/messages-terminal.md)。
 
 ## 设置、代理与更新
 

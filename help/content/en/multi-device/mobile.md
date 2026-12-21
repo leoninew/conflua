@@ -1,6 +1,6 @@
 # Mobile (Android App & PWA)
 
-When you step away from your desk, use the **Android App** or a **mobile browser (PWA)** to check team progress, inspect live terminals, listen to replies aloud, or assign the next task.
+When you step away from your desk, use the **Android App** or a **mobile browser (PWA)** to check team progress, inspect live activity, listen to replies aloud, or assign the next task.
 
 ## Native Android App (Recommended)
 
@@ -9,7 +9,7 @@ The Android app is built specifically for multi-PC workflows and mobile networks
 - **Opens straight into your device list**: Connection management and mobile settings live natively inside the app, so launching with no devices or offline PCs opens immediately with zero waiting.
 - **Flat LAN / GATE connection list**: Each LAN or GATE address you add appears as its own flat device card with a left-side channel icon (`LAN` / `GATE`), a compact address subtitle, and a `...` menu with **Copy address**, refresh, rename, and remove. Status hints appear only while checking, connecting, or offline, and active chat sessions never abruptly reload mid-conversation.
 - **Pair once, switch seamlessly**: After a single 6-digit pairing on either channel, moving between office Wi-Fi (LAN) and mobile data (GATE) verifies your device automatically without asking for approval again.
-- **Mobile-first touches**: Hardware/gesture Back closes modals, terminals, and drawers step by step; built-in system voice read-aloud; one-tap GitHub Releases APK updates.
+- **Mobile-first touches**: Hardware/gesture Back closes modals, activity views, and drawers step by step; built-in system voice read-aloud; one-tap GitHub Releases APK updates.
 - **Native background notifications & optional keep-alive (no cloud push)**: When alerts are enabled, new matching replies arriving while the app is in the background appear in the Android notification shade—tapping a notification opens that host PC’s channel and message directly (Android 13+ requests runtime notification permission on demand, and declining never blocks other features). Android settings also offer an opt-in **Keep connection in background** toggle (off by default): turning it on runs a low-priority ongoing notification that you can stop anytime from Settings or the notification’s **Stop** action. No third-party cloud push is ever used, keeping your self-hosted setup private.
 
 ![Android native app: local Connections Hub, Client Settings, and Mobile Workspace](../../illustrations/mobile-android-en.png)

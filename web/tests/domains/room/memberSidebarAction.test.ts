@@ -49,7 +49,8 @@ describe("member sidebar actions", () => {
       };
       expect(canOpenMemberTerminal(codexMember)).toBe(true);
       expect(canOpenMemberTerminal(antigravityMember)).toBe(true);
-      expect(buildMemberRowActions(codexMember).some((item) => item.key === "terminal")).toBe(true);
+      const codexActions = buildMemberRowActions(codexMember);
+      expect(codexActions.find((item) => item.key === "terminal")?.icon).toBe("activity");
     }
     const offlineCodex: Member = { ...members[0], activitySource: "codex", presence: "offline" };
     const offlineAntigravity: Member = {

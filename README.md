@@ -5,7 +5,7 @@
 [![Desktop](https://github.com/leoninew/conflua/actions/workflows/build-desktop.yml/badge.svg)](https://github.com/leoninew/conflua/actions/workflows/build-desktop.yml)
 [![Android](https://github.com/leoninew/conflua/actions/workflows/build-android.yml/badge.svg)](https://github.com/leoninew/conflua/actions/workflows/build-android.yml)
 
-Conflua 把跑在单台或多台电脑上的 **Codex、Antigravity、Grok Build 和 Claude Code** 拉进同一个工作台协作。每台电脑管好自己的代码和会话；你可以在 Windows / macOS 桌面端、Android App 或手机浏览器里随时切换多台开发机，分任务、看终端、接管进度。
+Conflua 把跑在单台或多台电脑上的 **Codex、Antigravity、Grok Build 和 Claude Code** 拉进同一个工作台协作。每台电脑管好自己的代码和会话；你可以在 Windows / macOS 桌面端、Android App 或手机浏览器里随时切换多台开发机，分任务、看活动、接管进度。
 
 <table>
   <tr>

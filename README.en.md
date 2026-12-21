@@ -5,7 +5,7 @@
 [![Desktop](https://github.com/leoninew/conflua/actions/workflows/build-desktop.yml/badge.svg)](https://github.com/leoninew/conflua/actions/workflows/build-desktop.yml)
 [![Android](https://github.com/leoninew/conflua/actions/workflows/build-android.yml/badge.svg)](https://github.com/leoninew/conflua/actions/workflows/build-android.yml)
 
-Conflua brings **Codex, Antigravity, Grok Build, and Claude Code** running on one or more computers into a shared workspace. Each PC keeps its own repositories and sessions locally, while you switch across machines from Windows, macOS, Android, or a mobile browser to assign work, watch live terminals, and steer progress.
+Conflua brings **Codex, Antigravity, Grok Build, and Claude Code** running on one or more computers into a shared workspace. Each PC keeps its own repositories and sessions locally, while you switch across machines from Windows, macOS, Android, or a mobile browser to assign work, watch live activity, and steer progress.
 
 <table>
   <tr>

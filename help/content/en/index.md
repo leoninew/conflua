@@ -2,7 +2,7 @@
 
 Conflua brings **Codex, Antigravity, Grok Build, and Claude Code** running on one or more computers into a single workspace.
 
-Each PC keeps its own repositories, tools, and agent sessions locally. You organize work into Projects and Channels, split tasks and watch live terminals like leading an engineering team, and switch across machines from another desktop, an Android phone, or a mobile browser whenever you need.
+Each PC keeps its own repositories, tools, and agent sessions locally. You organize work into Projects and Channels, split tasks and watch live activity like leading an engineering team, and switch across machines from another desktop, an Android phone, or a mobile browser whenever you need.
 
 ## Why Use Conflua
 

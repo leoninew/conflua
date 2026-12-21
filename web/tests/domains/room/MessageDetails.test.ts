@@ -599,3 +599,60 @@ describe("MessageDetails folder menu", () => {
     expect(onCloseMemberSessions).toHaveBeenCalledWith([members[1]]);
   });
 });
+
+describe("MessageDetails member activity terminology", () => {
+  beforeEach(() => {
+    capturedItems.length = 0;
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    { locale: "zh-CN" as const, rowLabel: "活动", menuLabel: "查看活动" },
+    { locale: "en" as const, rowLabel: "Activity", menuLabel: "View activity" },
+  ])(
+    "uses activity terminology in member details and menu for $locale",
+    async ({ locale, rowLabel, menuLabel }) => {
+      capturedItems.length = 0;
+      const member: Member = {
+        id: "m-agent",
+        sessionId: "s-agent",
+        kind: "agent",
+        groupId: null,
+        name: "开发",
+        initials: "开",
+        presence: "available",
+        activity: "空闲",
+        activitySource: "codex",
+        observedAt: "2026-12-21T06:00:00Z",
+        deletedAt: null,
+      };
+      const onOpenTerminal = vi.fn();
+      const app = createSSRApp({
+        render: () =>
+          h(MessageDetails, {
+            readonly: false,
+            roomId: "room-1",
+            channelId: "ch-1",
+            member,
+            members: [member],
+            sessions: [],
+            onOpenTerminal,
+          }),
+      });
+      app.use(createPinia());
+      app.use(createAppI18n(locale));
+      const html = await renderToString(app);
+
+      expect(html).toContain(`<dt>${rowLabel}</dt>`);
+      const activityItem = capturedItems.find((item) => item.label === menuLabel);
+      expect(activityItem).toBeDefined();
+      activityItem?.onSelect?.();
+      expect(onOpenTerminal).toHaveBeenCalledOnce();
+      expect(onOpenTerminal).toHaveBeenCalledWith(member);
+    },
+  );
+});

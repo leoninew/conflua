@@ -47,4 +47,4 @@ Best when requirements still need clarification or you want durable engineering 
 
 - **Anchor messages to short task IDs**: Reference `T1`, `T2`, etc. in channel updates while keeping task statuses current.
 - **Use Worktrees for heavy parallel edits**: Give two members separate [Git Worktree channels](./projects-channels.md#git-worktree-isolation) when touching overlapping files; share a channel for read-only reviews or cleanly separated modules.
-- **Check Details & Terminal when stalled**: Inspect delivery status first, then open the member’s live terminal to see whether it is waiting on a command, hit a CLI error, or forgot to call `message_publish`.
+- **Check Details & Activity when stalled**: Inspect delivery status first, then click **View activity** on the member to see whether it is waiting on a command, hit a CLI error, or forgot to call `message_publish`.

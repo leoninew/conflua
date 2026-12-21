@@ -17,7 +17,7 @@ export type MemberRowActionKey =
 
 export type MemberRowActionDescriptor = {
   key: MemberRowActionKey;
-  icon: "terminal" | "stop" | "edit" | "refresh" | "power" | "trash";
+  icon: "activity" | "stop" | "edit" | "refresh" | "power" | "trash";
   buttonClass: string;
   tone?: "primary" | "destructive";
   labelKey: string;
@@ -103,7 +103,7 @@ export function buildMemberRowActions(
   if (canOpenMemberTerminal(member)) {
     actions.push({
       key: "terminal",
-      icon: "terminal",
+      icon: "activity",
       buttonClass: "sidebar-member-terminal-button",
       labelKey: "terminal.open",
       ariaLabelKey: "terminal.openMember",

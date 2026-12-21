@@ -588,7 +588,7 @@
 
   type MemberRowAction = {
     key: MemberRowActionKey;
-    icon: "terminal" | "stop" | "edit" | "refresh" | "power" | "trash";
+    icon: "activity" | "stop" | "edit" | "refresh" | "power" | "trash";
     buttonClass: string;
     tone?: "primary" | "destructive";
     label: string;

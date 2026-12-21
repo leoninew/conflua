@@ -46,7 +46,7 @@ Switch to **Tasks → DAG** at the top of the channel to see each step's owner, 
 ## 5. Observe & Verify
 
 - **Team creation**: Watch `Analyst` and `Reviewer` appear live in the member tree with online presence.
-- **Delivery & live terminal**: Click **Details** on any message to inspect delivery state, or click **Terminal** on a member to view its live read-only output.
+- **Delivery & live activity**: Click **Details** on any message to inspect delivery state, or click **View activity** on a member (or **View** on the **Activity** row in member details) to inspect its live read-only activity.
 - **Completion**: Once `Architect` publishes its final summary back to you in the channel timeline, the collaboration cycle is complete.
 
 ## Next Steps
@@ -59,5 +59,5 @@ Switch to **Tasks → DAG** at the top of the channel to see each step's owner, 
 
 - **Cannot create session or model list is empty**: Verify the CLI is signed in and reachable under **Settings → Agents**, then refresh the model list.
 - **Member shows Offline**: Click **Resume** next to the member; for Codex, ensure the shared daemon is running in the same directory.
-- **No reply in the channel**: Open message **Details** to check delivery state, then open the member’s **Terminal**; if it answered only in the terminal, remind it to publish via Conflua.
+- **No reply in the channel**: Open message **Details** to check delivery state, then click **View activity** on that member; if it answered only in its session output, remind it to publish via Conflua.
 - Full diagnostics: [Troubleshooting](../reference/troubleshooting.md).

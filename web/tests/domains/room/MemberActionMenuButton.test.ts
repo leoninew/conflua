@@ -133,7 +133,7 @@ describe("MemberActionMenuButton", () => {
     expect(html).not.toContain(" disabled");
     expect(capturedItems.map((item) => item.label)).toEqual([
       "Send message",
-      "View terminal",
+      "View activity",
       "Edit",
       "Close session",
       "Delete",
@@ -174,7 +174,7 @@ describe("MemberActionMenuButton", () => {
     await renderToString(busyApp);
     expect(capturedItems.map((item) => item.label)).toEqual([
       "Send message",
-      "View terminal",
+      "View activity",
       "Interrupt",
     ]);
     capturedItems[2]?.onSelect?.();
@@ -254,12 +254,12 @@ describe("MemberActionMenuButton", () => {
     // 5 items for available sender + 3 items for busy recipient
     expect(capturedItems.map((item) => item.label)).toEqual([
       "Send message",
-      "View terminal",
+      "View activity",
       "Edit",
       "Close session",
       "Delete",
       "Send message",
-      "View terminal",
+      "View activity",
       "Interrupt",
     ]);
 

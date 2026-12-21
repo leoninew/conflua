@@ -27,7 +27,7 @@ When something goes wrong, check your local log first at `~/.conflua/logs/conflu
 
 ### Sent a Message and Got No Reply
 1. Open message **Details** to check delivery status.
-2. **Received only means input reached the session, not that the task finished.** Open the member’s **Terminal** to see if it is still running, stuck on an error, or answered only in the terminal—if so, remind it to publish the answer back to the channel.
+2. **Received only means input reached the session, not that the task finished.** Click **View activity** on the member to see if it is still running, stuck on an error, or answered only in its session output—if so, remind it to publish the answer back to the channel.
 
 ### Auto Read Aloud Is Silent
 - Confirm **Auto Read Aloud** is turned on **on this device** (it is stored per client).
