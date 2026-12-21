@@ -28,10 +28,12 @@ Conflua MCP 当前提供以下 7 类工具（共 55 个工具）：
 
 Conflua 采用仓库根目录的 `agent.json` 统一声明插件资产、内置 Skill 与各客户端隔离的 MCP 配置：
 
-- **内置 3 个 Skill**：
+- **内置 5 个 Skill**：
   - `conflua`：频道协作、跨端 Worktree、成员/会话管理与消息路由规则；
   - `lead`：多角色任务主责统筹、拆解派工与基于真实 diff 验收；
-  - `flow`：按意图、计划、任务、实施与验证四阶段规范组织变更。
+  - `flow`：按意图、计划、任务、实施与验证四阶段规范组织变更；
+  - `check`：多语言项目质量门禁（format、lint、typecheck、static analysis、test）的运行与工具链排障；
+  - `commit`：严格基于最终暂存 diff 生成规范提交说明，并按用户明确授权安全暂存与提交。
 - **客户端隔离配置**：`agent.json` 声明 Claude Code 与 Codex 的 MCP 入口（`conflua mcp`），并通过 `overrides` 为 Codex 透传 `CONFLUA_URL` / `CONFLUA_HTTP_TIMEOUT`，同时为 Antigravity 避免重复生成多余的 `mcp_config.json`。
 
 ## 同步与更新插件

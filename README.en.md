@@ -46,7 +46,7 @@ Select a coordinating member in a channel, type `/lead`, and describe your goal 
 Use /lead to drive docs/plan/your-task.md with Frontend (codex), Backend (claude), QA (grok), and Reviewer (antigravity). Create channel tasks with prerequisites, start the team, and report each member's status and scope.
 ```
 
-See [Orchestrating with `/lead` & `/flow`](https://leoninew.github.io/conflua/en/collaboration/skills-workflows.html) for details.
+See [Orchestrating with `/lead` & `/flow`](https://leoninew.github.io/conflua/en/collaboration/skills-workflows.html) for details (the plugin also bundles `/check` for quality gates and `/commit` for staged-diff commits).
 
 ## Local Development
 

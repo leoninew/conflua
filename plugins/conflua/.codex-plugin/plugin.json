@@ -1,7 +1,7 @@
 {
   "name": "conflua",
   "version": "0.225.0",
-  "description": "Coordinate work through Conflua channels, lead multi-role delivery, and use Flow to plan, execute, and verify changes.",
+  "description": "Coordinate work through Conflua channels, lead multi-role delivery, and use Flow, Check, and Commit to plan, verify, and ship changes.",
   "author": {
     "name": "Conflua contributors"
   },

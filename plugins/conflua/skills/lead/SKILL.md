@@ -13,6 +13,8 @@ description: 在 Conflua 频道中担任任务主责统筹角色时使用：以�
 
 - [Conflua](../conflua/SKILL.md)：频道、成员、会话与消息投递的 MCP/CLI 原语。
 - [Flow](../flow/SKILL.md)：四阶段工程规范流（Intent → Plan → Implementation → Verification），跨模块、多轮协作或需要正式留痕时配合使用；轻量或常规开发直接推进，不必强套整套文档。
+- [Check](../check/SKILL.md)：多语言质量门禁（format、lint、typecheck、static analysis、test）的运行与排障，合流验收时配合使用。
+- [Commit](../commit/SKILL.md)：按用户授权基于最终暂存 diff 生成规范提交说明并安全提交。
 - **Lead（本 Skill）**：主责推进节奏、按需拉人、并行协作、实测验收与收尾。
 
 ## 推进方式
@@ -55,8 +57,8 @@ description: 在 Conflua 频道中担任任务主责统筹角色时使用：以�
 
 ### 5. 实测验收，轻快收尾
 
-- 合流后独立运行项目关键检查（类型、lint、format、测试、`git diff --check`），按真实结果汇报；本机无法覆盖的外部环境如实注明即可。
-- 涉及提交、推送或清理临时会话/worktree 时，先确认不影响在用工作，按用户确认执行（不擅自 `git commit`/`push`、不静默覆盖未提交改动或删除活跃频道占用的 worktree）。
+- 合流后按 [Check](../check/SKILL.md) 独立运行项目关键检查（类型、lint、format、测试、`git diff --check`），按真实结果汇报；本机无法覆盖的外部环境如实注明即可。
+- 涉及提交、推送或清理临时会话/worktree 时，先确认不影响在用工作，按用户确认执行（获授权提交时遵循 [Commit](../commit/SKILL.md)，不擅自 `git commit`/`push`、不静默覆盖未提交改动或删除活跃频道占用的 worktree）。
 
 ## 守住这三条底线即可
 

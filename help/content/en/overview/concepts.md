@@ -21,7 +21,7 @@ Here are the handful of terms you will see as you use Conflua across computers, 
 | **Session** | The underlying agent conversation. One session can join multiple channels sharing the same folder, but only one active member per channel. |
 | **Message & Delivery** | Every message names who should receive it—no channel-wide spam. **Received** only means the agent got your input, **not that the task is done**; wait for its reply in the channel. |
 | **Tasks & DAG** | The **Flow** tab tracks assignees, subtasks, prerequisites, and elapsed time as either a task tree list or a read-only dependency graph (DAG). |
-| **Skills** | Built-in collaboration workflows bundled in the Conflua plugin, such as `/lead` (have one agent coordinate a team) and `/flow` (plan, execute, verify). Type `/` in the composer to pick one. |
+| **Skills** | Built-in collaboration and engineering workflows bundled in the Conflua plugin, such as `/lead` (have one agent coordinate a team), `/flow` (plan, execute, verify), `/check` (run quality gates), and `/commit` (stage and commit safely). Type `/` in the composer to pick one. |
 
 ## Two Common Pitfalls to Avoid
 

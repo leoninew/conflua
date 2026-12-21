@@ -28,10 +28,12 @@ Conflua MCP exposes 55 tools across 7 domains:
 
 Conflua uses a single agent-neutral `agent.json` manifest at the repository root to declare the plugin, bundled skills, and per-client isolated MCP configurations:
 
-- **3 Bundled Skills**:
+- **5 Bundled Skills**:
   - `conflua`: Channel collaboration, worktree rules, member/session administration, and publishing etiquette;
   - `lead`: Multi-role team coordination, task decomposition, and diff-backed verification;
-  - `flow`: Structured Intent → Plan → Implementation → Verification workflow.
+  - `flow`: Structured Intent → Plan → Implementation → Verification workflow;
+  - `check`: Multi-language quality gates (format, lint, typecheck, static analysis, tests) and toolchain troubleshooting;
+  - `commit`: Conventional commit messages strictly from final staged diffs, with explicit authorization for staging and committing.
 - **Per-client MCP isolation**: Registers `conflua mcp` for Claude Code and Codex (forwarding `CONFLUA_URL` and `CONFLUA_HTTP_TIMEOUT` via `overrides.codex`) while suppressing duplicate `mcp_config.json` generation for Antigravity (`overrides.agy: null`).
 
 ## Syncing & Updating the Plugin

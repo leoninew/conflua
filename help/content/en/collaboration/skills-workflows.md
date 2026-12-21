@@ -1,6 +1,6 @@
 # Orchestrating with `/lead` & `/flow`
 
-The Conflua plugin bundles three ready-to-use collaboration skills: `conflua` (core channel etiquette), `lead` (multi-role delivery orchestration), and `flow` (Intent → Plan → Implement → Verify engineering workflow). For medium-to-large tasks, assign a lead member to spin up teammates, decompose tasks, resolve conflicts, and verify results.
+The Conflua plugin bundles five ready-to-use collaboration and engineering skills: `conflua` (core channel etiquette), `lead` (multi-role delivery orchestration), `flow` (Intent → Plan → Implement → Verify engineering workflow), `check` (multi-language quality gates), and `commit` (staged-diff conventional commits). For medium-to-large tasks, assign a lead member with `/lead` or `/flow` to spin up teammates, decompose tasks, and resolve conflicts, then close out with `/check` and `/commit`.
 
 ![Agent Team Collaboration & Task Flow](../../illustrations/conflua-team-flow-en.png)
 
@@ -42,6 +42,11 @@ Best when requirements still need clarification or you want durable engineering 
 
 1. Type `/` in the composer, select **`flow`**, and describe the problem, constraints, and acceptance criteria.
 2. The agent clarifies scope and proposes a structured plan; once confirmed, it breaks work into tasks in the **Flow** tab and drives implementation and verification step by step (paired with `/lead` for multi-role execution).
+
+## Quality Gates & Safe Commits with `/check` & `/commit`
+
+- **`/check` (Quality Gates & Toolchain Checks)**: Follows the repository’s own entrypoints (`Makefile`, `Taskfile`, `package.json`, CI) in read-only mode by default to run format, lint, typecheck, static analysis, and tests, reporting every executed command truthfully. Includes stack references for Python (`uv` / Ruff / Mypy), Web/Frontend (ESLint 9/10 / Prettier / Vue), Go (`golangci-lint v2`), and .NET.
+- **`/commit` (Staged-Diff Commits)**: Generates Conventional Commit messages strictly from the final staged diff (`git diff --cached -w`), and runs `git add` / `git commit` only under explicit user authorization without ever pushing or mutating unapproved scope.
 
 ## Recommended Team Habits
 

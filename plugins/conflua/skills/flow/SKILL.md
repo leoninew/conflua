@@ -11,6 +11,8 @@ description: 按 Intent → Plan → Implementation → Verification 四阶段�
 
 - [Conflua](../conflua/SKILL.md)：频道、成员、会话、消息与任务的 MCP/CLI 原语。
 - [Lead](../lead/SKILL.md)：多角色拉人、频道派发、现场解冲突与真实 diff 验收。
+- [Check](../check/SKILL.md)：多语言质量门禁运行与排障，用于 Implementation 与 Verification 阶段核验。
+- [Commit](../commit/SKILL.md)：获用户明确授权后，基于最终暂存 diff 生成规范 commit message 并提交。
 - **Flow（本 Skill）**：四阶段变更文档契约与验收闭环；单人可直接执行，多成员协作时配合 Lead 一起使用。
 
 ## 仓库记录与生成脚本
@@ -42,8 +44,8 @@ python "<skill目录>/scripts/create_document.py" verification 20261221-report-e
 
 1. **Intent（意图）**：厘清背景、目标、范围边界、可核对的验收标准（`A01`…）以及是否需要拆分。先解决会改变范围或验收口径的未决问题。
 2. **Plan（计划）**：写清技术决策、文件范围、实施步骤、依赖顺序、检查入口与风险回退；拆分时在总计划列明子任务文档、直接前置依赖、可写文件边界与集成责任（无自依赖、无环）。总计划获 `Accepted` 时同步接受其覆盖的子任务方案。
-3. **Implementation（实施）**：核对已接受方案、当前工作区与代码基线后按范围实施；按项目质量门禁检查改动，在对应任务文档或总计划记录实际 diff 范围、检查命令与结果、未运行项及风险。发现范围、接口或依赖变化时及时同步主责或用户，避免带错推进。
-4. **Verification（验证）**：对照意图与计划逐条核对真实 diff、子任务集成与验收证据（`A01`…），修正范围内偏差并复验；在验证文档如实记录命令结果、剩余风险与待决策项。Git 提交或发布仅按用户明确授权执行。
+3. **Implementation（实施）**：核对已接受方案、当前工作区与代码基线后按范围实施；按 [Check](../check/SKILL.md) 与项目质量门禁检查改动，在对应任务文档或总计划记录实际 diff 范围、检查命令与结果、未运行项及风险。发现范围、接口或依赖变化时及时同步主责或用户，避免带错推进。
+4. **Verification（验证）**：对照意图与计划逐条核对真实 diff、子任务集成与验收证据（`A01`…），修正范围内偏差并复验；在验证文档如实记录命令结果、剩余风险与待决策项。Git 提交或发布仅按用户明确授权执行（提交时配合 [Commit](../commit/SKILL.md)）。
 
 ## 与 Conflua 频道任务协作
 

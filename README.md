@@ -46,7 +46,7 @@ Conflua 采用「本地主机托管 + 多端按需接入」架构：
 请使用 /lead skill 统筹推进 docs/plan/your-task.md。配置以下成员：前端（codex）、后端（claude）、测试（grok）、审查（antigravity）。建好频道任务和前置依赖，启动后汇报各成员状态和分工。
 ```
 
-详细用法见 [使用 `/lead` 与 `/flow` 统筹团队](https://leoninew.github.io/conflua/collaboration/skills-workflows.html)。
+详细用法见 [使用 `/lead` 与 `/flow` 统筹团队](https://leoninew.github.io/conflua/collaboration/skills-workflows.html)（插件另内置 `/check` 质量门禁与 `/commit` 规范提交）。
 
 ## 本地开发
 

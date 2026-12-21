@@ -1,6 +1,6 @@
 # 使用 `/lead` 与 `/flow` 统筹团队
 
-Conflua 插件随附三个开箱即用的协作 Skill：`conflua`（基础协作规范）、`lead`（多智能体主责统筹）与 `flow`（意图 → 计划 → 实施 → 验证工程规范流）。对于中大型开发或研究任务，推荐由一位主责成员加载 `/lead` 或 `/flow` 来拉人、拆任务、解冲突并验收收口。
+Conflua 插件随附五个开箱即用的协作与工程 Skill：`conflua`（基础协作规范）、`lead`（多智能体主责统筹）、`flow`（意图 → 计划 → 实施 → 验证工程规范流）、`check`（多语言质量门禁运行与治理）与 `commit`（基于最终暂存 diff 的规范提交）。对于中大型开发或研究任务，推荐由一位主责成员加载 `/lead` 或 `/flow` 来拉人、拆任务、解冲突，并在收尾阶段配合 `/check` 与 `/commit` 完成验收与提交。
 
 ![Agent Team 频道协作与任务流转](../illustrations/conflua-team-flow-zh.png)
 
@@ -43,6 +43,11 @@ Conflua 插件随附三个开箱即用的协作 Skill：`conflua`（基础协作
 
 1. 在输入框输入 `/` 选择 **`flow`** Skill，描述要解决的问题、约束和验收重点。
 2. 智能体会先帮助你梳理变更意图与边界、形成可执行计划；获得你确认后，再在频道「流程」页签拆分为任务，并可配合 `/lead` 组织多成员分步实施与逐项验证。
+
+## 使用 `/check` 与 `/commit` 做质量门禁与规范提交
+
+- **`/check`（质量门禁与工具链治理）**：优先沿用项目既有入口（`Makefile` / `Taskfile` / `package.json` / CI 配置），默认只读执行 format、lint、typecheck、静态分析与测试，并如实汇报每条实际执行的命令与退出状态；内置 Python（`uv` / Ruff / Mypy）、前端（ESLint 9/10 / Prettier / Vue）、Go（`golangci-lint v2`）与 .NET 的工具链排障参考。
+- **`/commit`（暂存与规范提交）**：严格基于最终暂存区 diff（`git diff --cached -w`）分析变更并生成 Conventional Commits 说明；仅在用户明确授权时执行 `git add` 与 `git commit`，绝不擅自推送或修改未授权范围。
 
 ## 协作习惯建议
 

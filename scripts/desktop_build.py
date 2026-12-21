@@ -188,6 +188,8 @@ def validate_package(package: Path, system: str, architecture: str, version: str
     executables = package / "Contents" / "MacOS" if is_macos else package
     suffix = "" if is_macos else ".exe"
     icon = "conflua-macos.png" if is_macos else "conflua.ico"
+    check = f"resources/{PLUGIN_PATH.as_posix()}/skills/check"
+    commit = f"resources/{PLUGIN_PATH.as_posix()}/skills/commit"
     flow = f"resources/{PLUGIN_PATH.as_posix()}/skills/flow"
     lead = f"resources/{PLUGIN_PATH.as_posix()}/skills/lead"
     for relative in (
@@ -198,6 +200,17 @@ def validate_package(package: Path, system: str, architecture: str, version: str
         "resources/alembic.ini",
         "resources/migrations/sqlite/env.py",
         f"resources/{PLUGIN_PATH.as_posix()}/skills/conflua/SKILL.md",
+        f"{check}/SKILL.md",
+        f"{check}/references/stack-dotnet.md",
+        f"{check}/references/stack-go.md",
+        f"{check}/references/stack-python.md",
+        f"{check}/references/stack-frontend.md",
+        f"{check}/assets/frontend/eslint9-import.config.template.js",
+        f"{check}/assets/frontend/eslint9-import-alias-fallback.config.template.js",
+        f"{check}/assets/frontend/eslint10-import-x.config.template.js",
+        f"{check}/assets/frontend/import-positive.probe.ts",
+        f"{check}/assets/frontend/import-negative.probe.ts",
+        f"{commit}/SKILL.md",
         f"{lead}/SKILL.md",
         f"{lead}/references/role-staffing.md",
         f"{lead}/references/dispatch-and-acceptance.md",

@@ -61,7 +61,7 @@ git diff
 
 ## 5. 独立验实与提交收尾
 
-- 合流后统一运行项目质量门禁（类型、lint、format、测试）与 `git diff --check`，用真实输出说话；受限于本机环境没法实测的外部依赖如实说明即可。
+- 合流后按 [Check](../../check/SKILL.md) 统一运行项目质量门禁（类型、lint、format、测试）与 `git diff --check`，用真实输出说话；受限于本机环境没法实测的外部依赖如实说明即可。
 - **提交与清理**：
-  - 获用户确认后再 `git add` / `git commit`；若混有几块明显独立的功能，按主题拆成清晰批次提交，方便回溯。提交授权不等于推送，push 前再确认一眼。
+  - 获用户确认后再按 [Commit](../../commit/SKILL.md) 执行 `git add` / `git commit`；若混有几块明显独立的功能，按主题拆成清晰批次提交，方便回溯。提交授权不等于推送，push 前再确认一眼。
   - 删除 worktree 或分支前先核对 `git worktree list` 与 `channel_list`，确认没被活跃频道绑定且无未保存改动；若还在被其他频道使用，先停下来告知用户。

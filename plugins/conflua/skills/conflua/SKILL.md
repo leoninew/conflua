@@ -103,4 +103,4 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 
 ## 进行协作
 
-需要四阶段正式意图、计划与验证文档时使用 [Flow](../flow/SKILL.md)；担任任务主责统筹（拉人、拆解、审查与收口）时使用 [Lead](../lead/SKILL.md)。仅在存在交叉修改、接口依赖、阻塞、范围变化或需他人行动/知情时发布消息，汇报带结果、证据与版本，避免无意义的“收到”循环确认。
+需要四阶段正式意图、计划与验证文档时使用 [Flow](../flow/SKILL.md)；担任任务主责统筹（拉人、拆解、审查与收口）时使用 [Lead](../lead/SKILL.md)；运行或治理多语言质量门禁时使用 [Check](../check/SKILL.md)；按用户授权基于最终暂存 diff 生成提交说明并提交时使用 [Commit](../commit/SKILL.md)。仅在存在交叉修改、接口依赖、阻塞、范围变化或需他人行动/知情时发布消息，汇报带结果、证据与版本，避免无意义的“收到”循环确认。
