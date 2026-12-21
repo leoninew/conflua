@@ -124,7 +124,7 @@ jobs:
 
       - name: Check version consistency
         run: |
-          version="$(uv run --locked --no-sync python scripts/binary.py --check-version)"
+          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
           if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then
             printf 'Release tag %s does not match project version v%s\n' "$RELEASE_TAG" "$version" >&2
             exit 1
@@ -138,17 +138,17 @@ jobs:
 
       - name: Build and package native binaries
         id: binary
-        run: make binary
+        run: make desktop-build
 
       - name: Smoke-test packaged CLI and stdio MCP
-        run: uv run --locked --no-sync python scripts/binary.py --smoke
+        run: make desktop-smoke
 
       - name: Verify artifact platform
         env:
           ARTIFACT_NAME: ${{ steps.binary.outputs.artifact_name }}
           EXPECTED_SUFFIX: ${{ matrix.platform }}-${{ matrix.architecture }}
         run: |
-          version="$(uv run --locked --no-sync python scripts/binary.py --check-version)"
+          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
           test "$ARTIFACT_NAME" = "conflua-$version-$EXPECTED_SUFFIX"
 
       - name: Upload desktop ZIP

@@ -9,7 +9,7 @@ import pytest
 
 @pytest.fixture
 def version_calc() -> ModuleType:
-    script = Path(__file__).resolve().parents[3] / "scripts" / "version-calc.py"
+    script = Path(__file__).resolve().parents[3] / "scripts" / "version_calc.py"
     spec = spec_from_file_location("conflua_version_calc", script)
     assert spec is not None and spec.loader is not None
     module = module_from_spec(spec)

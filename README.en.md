@@ -53,16 +53,16 @@ See [Orchestrating with `/lead` & `/specflow`](https://leoninew.github.io/conflu
 Requires Python 3.12+ (uv), Node.js (see `.node-version`, pnpm pinned per workspace), and GNU Make / Bash. Optional: Go 1.24+ for `gate/`, JDK 21 + Android SDK 37 for `mobile/` (see [`mobile/README.md`](mobile/README.md)).
 
 ```bash
-make deps      # Install locked backend, Web, and help-site dependencies
-make web       # Start Vite dev server (http://localhost:9080)
-make webapi    # Start FastAPI server (http://127.0.0.1:9081, SQLite default)
-make desktop   # Build Web assets and launch the desktop app
-make doc       # Preview the bilingual help site (http://127.0.0.1:9083/conflua/)
-make check     # Run type, lint, and format checks
-make test      # Run backend and Web unit tests
+make deps         # Install locked backend, Web, and help-site dependencies
+make web          # Start Vite dev server (http://localhost:9080)
+make webapi       # Start FastAPI server (http://127.0.0.1:9081, SQLite default)
+make desktop-dev  # Build Web assets and launch the desktop app from source
+make doc          # Preview the bilingual help site (http://127.0.0.1:9083/conflua/)
+make check        # Run type, lint, and format checks
+make test         # Run backend and Web unit tests
 ```
 
-Packaging & CLI: `make binary` (desktop ZIP), `make gate-build` (Go Gate), `make android-build` (Android APK), `make install` (install editable `conflua` CLI; the bundled plugin syncs automatically on desktop and server startup), and `make uninstall` (uninstall CLI, plugins, and marketplace registrations). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening PRs.
+Packaging & CLI: `make desktop-build` (desktop ZIP), `make desktop-smoke` (desktop CLI/MCP smoke check), `make desktop-restart` (local rebuild and restart), `make gate-build` (Go Gate), `make android-build` (Android APK), `make install` (install editable `conflua` CLI; the bundled plugin syncs automatically on desktop and server startup), and `make uninstall` (uninstall CLI, plugins, and marketplace registrations). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening PRs.
 
 ## Docs & License
 

@@ -39,10 +39,10 @@
 ## 从源码启动
 
 ```bash
-make deps      # 安装依赖
-make desktop   # 构建前端并启动桌面版
-make install   # 安装可编辑 conflua CLI（自带插件由启动时自动同步）
-make uninstall # 卸载 CLI、插件及本机市场注册
+make deps         # 安装依赖
+make desktop-dev  # 构建前端并启动开发态桌面版
+make install      # 安装可编辑 conflua CLI（自带插件由启动时自动同步）
+make uninstall    # 卸载 CLI、插件及本机市场注册
 ```
 
 无界面服务模式（`make webapi` 或 `uv run --locked --no-sync python -m conflua.server`）默认监听 `http://127.0.0.1:9081`。更多命令行说明见 [CLI 命令总览](../reference/cli.md#desktop-entry)。

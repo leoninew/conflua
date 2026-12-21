@@ -16,10 +16,10 @@ package_windows:
     - uv --version
     - make --version
     - bash --noprofile --norc -e -o pipefail -c 'make deps'
-    - uv run --locked --no-sync python scripts/binary.py --check-version
+    - uv run --locked --no-sync python scripts/desktop_build.py --check-version
     - bash --noprofile --norc -e -o pipefail -c 'make check'
     - bash --noprofile --norc -e -o pipefail -c 'make test'
-    - bash --noprofile --norc -e -o pipefail -c 'make binary'
+    - bash --noprofile --norc -e -o pipefail -c 'make desktop-build'
     - |
       $archivePath = "dist/conflua-$($env:CI_COMMIT_TAG.Substring(1))-windows-x64.zip"
       if (!(Test-Path -LiteralPath $archivePath -PathType Leaf) -or (Get-Item -LiteralPath $archivePath).Length -eq 0) {

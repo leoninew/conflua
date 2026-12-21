@@ -18,9 +18,9 @@ packaged applications.
 
 Usage:
 
-    uv run --locked --no-sync python scripts/version-calc.py
-    uv run --locked --no-sync python scripts/version-calc.py --no-dry-run
-    uv run --locked --no-sync python scripts/version-calc.py --version 0.106.0 --no-dry-run
+    uv run --locked --no-sync python scripts/version_calc.py
+    uv run --locked --no-sync python scripts/version_calc.py --no-dry-run
+    uv run --locked --no-sync python scripts/version_calc.py --version 0.106.0 --no-dry-run
 """
 
 from __future__ import annotations

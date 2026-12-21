@@ -15,8 +15,8 @@ from pytest import MonkeyPatch
 
 @pytest.fixture(scope="module")
 def binary() -> ModuleType:
-    script = Path(__file__).resolve().parents[3] / "scripts" / "binary.py"
-    spec = spec_from_file_location("conflua_binary", script)
+    script = Path(__file__).resolve().parents[3] / "scripts" / "desktop_build.py"
+    spec = spec_from_file_location("conflua_desktop_build", script)
     assert spec is not None and spec.loader is not None
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -439,7 +439,7 @@ def test_isolated_package_smokes_each_windows_entry(
     monkeypatch.setattr(
         binary.sys,
         "argv",
-        ["binary.py", "--smoke", "--package", str(package.relative_to(tmp_path))],
+        ["desktop_build.py", "--smoke", "--package", str(package.relative_to(tmp_path))],
     )
     monkeypatch.setattr(binary, "package_target", lambda: ("windows", "x64"))
     monkeypatch.setattr(binary, "project_version", lambda: "0.48.2")
@@ -612,3 +612,70 @@ def test_shared_pyz_runtime_hook_mounts_archive_and_reinstalls_ctypes(
     assert meipass not in sys.path_importer_cache
     assert sys.path_importer_cache["/unrelated"] is other_finder
     ctypes_install.assert_called_once_with()
+
+
+def test_resolve_web_build_command_prefers_pnpm_then_corepack(binary: ModuleType) -> None:
+    env = {"PATH": "/fake"}
+    assert binary.resolve_web_build_command(
+        env, which=lambda name, path=None: f"/bin/{name}" if name == "pnpm" else None
+    ) == ["/bin/pnpm", "--dir", "web", "build"]
+
+    assert binary.resolve_web_build_command(
+        env, which=lambda name, path=None: f"/bin/{name}" if name == "corepack" else None
+    ) == ["/bin/corepack", "pnpm", "--dir", "web", "build"]
+
+    with pytest.raises(FileNotFoundError, match="pnpm"):
+        binary.resolve_web_build_command(env, which=lambda name, path=None: None)
+
+
+def test_build_desktop_package_runs_web_before_hook_and_pyinstaller(
+    binary: ModuleType, tmp_path: Path
+) -> None:
+    events: list[object] = []
+
+    def fake_run_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
+        events.append((cwd, list(command)))
+
+    binary.build_desktop_package(
+        repo_root=tmp_path,
+        env={"PATH": "/tools"},
+        run_step=fake_run_step,
+        before_pyinstaller=lambda: events.append("before_pyinstaller"),
+        which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm"} else None,
+    )
+
+    assert events == [
+        (tmp_path, ["/tools/pnpm", "--dir", "web", "build"]),
+        "before_pyinstaller",
+        (
+            tmp_path,
+            [
+                "/tools/uv",
+                "run",
+                "--locked",
+                "--no-sync",
+                "pyinstaller",
+                "--noconfirm",
+                "--clean",
+                "--distpath",
+                "dist",
+                "--workpath",
+                "build/pyinstaller",
+                "packaging/conflua.spec",
+            ],
+        ),
+    ]
+
+    events.clear()
+    binary.build_desktop_package(
+        repo_root=tmp_path,
+        skip_web_build=True,
+        env={"PATH": "/tools"},
+        run_step=fake_run_step,
+        which=lambda name, path=None: f"/tools/{name}" if name == "uv" else None,
+    )
+    assert len(events) == 1
+    assert events[0] == (
+        tmp_path,
+        binary.pyinstaller_build_command("/tools/uv"),
+    )

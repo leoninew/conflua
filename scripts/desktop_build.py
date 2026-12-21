@@ -1,3 +1,5 @@
+"""Build, validate, smoke-test, and archive native desktop Conflua packages."""
+
 from __future__ import annotations
 
 import argparse
@@ -8,6 +10,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -21,6 +24,7 @@ from conflua.resources import (
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIM_SOURCE = ROOT / "packaging" / "conflua_com.cs"
+PYINSTALLER_SPEC = Path("packaging") / "conflua.spec"
 SHARED_PYZ_NAME = "conflua.pyz"
 FORBIDDEN_DEV_PACKAGES = frozenset(
     {
@@ -41,6 +45,8 @@ FORBIDDEN_DEV_PACKAGES = frozenset(
 )
 PLUGIN_PATH = CONFLUA_PLUGIN_DIR
 PLUGIN_MANIFESTS = CONFLUA_PLUGIN_MANIFESTS
+
+StepRunner = Callable[[str, Sequence[str], Path, dict[str, str]], None]
 
 
 def project_version() -> str:
@@ -72,6 +78,88 @@ def package_target() -> tuple[str, str]:
     if sys.platform == "darwin" and machine in {"x86_64", "arm64"}:
         return "macos", "amd64" if machine == "x86_64" else "arm64"
     raise ValueError(f"Unsupported desktop build platform: {sys.platform}/{machine}")
+
+
+def resolve_web_build_command(
+    env: Mapping[str, str] | None = None,
+    *,
+    which: Callable[..., str | None] = shutil.which,
+) -> list[str]:
+    search_path = (os.environ if env is None else env).get("PATH")
+    pnpm = which("pnpm", path=search_path)
+    if pnpm:
+        return [pnpm, "--dir", "web", "build"]
+    corepack = which("corepack", path=search_path)
+    if corepack:
+        return [corepack, "pnpm", "--dir", "web", "build"]
+    raise FileNotFoundError("Could not locate `pnpm` or `corepack` on PATH for web build")
+
+
+def resolve_uv_executable(
+    env: Mapping[str, str] | None = None,
+    *,
+    which: Callable[..., str | None] = shutil.which,
+) -> str:
+    search_path = (os.environ if env is None else env).get("PATH")
+    uv = which("uv", path=search_path)
+    if not uv:
+        raise FileNotFoundError("Could not locate `uv` on PATH")
+    return uv
+
+
+def pyinstaller_build_command(
+    uv_executable: str,
+    *,
+    distpath: Path | str = "dist",
+    workpath: Path | str = "build/pyinstaller",
+) -> list[str]:
+    return [
+        uv_executable,
+        "run",
+        "--locked",
+        "--no-sync",
+        "pyinstaller",
+        "--noconfirm",
+        "--clean",
+        "--distpath",
+        str(distpath),
+        "--workpath",
+        str(workpath),
+        PYINSTALLER_SPEC.as_posix(),
+    ]
+
+
+def _default_run_step(
+    label: str,
+    command: Sequence[str],
+    cwd: Path,
+    env: dict[str, str],
+) -> None:
+    print(label, flush=True)
+    subprocess.run(list(command), cwd=cwd, env=env, check=True)
+
+
+def build_desktop_package(
+    repo_root: Path = ROOT,
+    *,
+    skip_web_build: bool = False,
+    env: Mapping[str, str] | None = None,
+    run_step: StepRunner = _default_run_step,
+    before_pyinstaller: Callable[[], None] | None = None,
+    distpath: Path | str = "dist",
+    workpath: Path | str = "build/pyinstaller",
+    which: Callable[..., str | None] = shutil.which,
+) -> None:
+    """Build the frontend (unless skipped) and package the desktop app via PyInstaller."""
+    process_env = dict(os.environ if env is None else env)
+    uv = resolve_uv_executable(process_env, which=which)
+    if not skip_web_build:
+        web_cmd = resolve_web_build_command(process_env, which=which)
+        run_step("Building web frontend...", web_cmd, repo_root, process_env)
+    if before_pyinstaller is not None:
+        before_pyinstaller()
+    pyi_cmd = pyinstaller_build_command(uv, distpath=distpath, workpath=workpath)
+    run_step("Packaging desktop binary with PyInstaller...", pyi_cmd, repo_root, process_env)
 
 
 def read_pe_subsystem(path: Path) -> int:
@@ -397,20 +485,45 @@ def archive_package(package: Path, archive: Path, system: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Validate and package native desktop binaries")
+    parser = argparse.ArgumentParser(
+        description="Build, validate, smoke-test, and archive native desktop binaries"
+    )
     parser.add_argument("--package", type=Path, help="Path to the desktop package to validate")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--check-version", action="store_true")
-    mode.add_argument(
-        "--smoke", action="store_true", help="Smoke-test the built CLI and stdio MCP server"
+    parser.add_argument(
+        "--check-version",
+        action="store_true",
+        help="Validate version consistency and print the project version",
+    )
+    parser.add_argument(
+        "--build",
+        action="store_true",
+        help="Build the frontend and run PyInstaller before validating/archiving",
+    )
+    parser.add_argument(
+        "--skip-web-build",
+        action="store_true",
+        help="Skip frontend build when used together with --build",
+    )
+    parser.add_argument(
+        "--smoke",
+        action="store_true",
+        help="Smoke-test the built CLI and stdio MCP server without creating a ZIP",
     )
     arguments = parser.parse_args()
+    if arguments.check_version and (arguments.build or arguments.smoke or arguments.skip_web_build):
+        parser.error("--check-version cannot be combined with --build, --skip-web-build or --smoke")
+    if arguments.skip_web_build and not arguments.build:
+        parser.error("--skip-web-build requires --build")
+
     version = project_version()
     if arguments.check_version:
         print(version)
         return
 
     system, architecture = package_target()
+    if arguments.build:
+        build_desktop_package(repo_root=ROOT, skip_web_build=arguments.skip_web_build)
+
     package = (
         arguments.package.resolve()
         if arguments.package is not None

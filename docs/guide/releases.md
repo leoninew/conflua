@@ -4,26 +4,26 @@
 
 - [ ] 核对本版本是否改变安装、应用菜单或 Agent 首次回复流程；如有变化，同步更新使用指南、截图及适用版本，并核对 README 与菜单的帮助入口。
 
-在目标平台运行 `make binary`：Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 Python。构建生成完整桌面应用和版本化 ZIP，保留 Windows 原有制品名，并新增 `conflua-<version>-macos-amd64.zip` 与 `conflua-<version>-macos-arm64.zip`。包内容与运行要求见 [Windows 指南](windows-desktop.md)和 [macOS 指南](macos-desktop.md)。
+在目标平台运行 `make desktop-build`：Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 Python。构建生成完整桌面应用和版本化 ZIP，保留 Windows 原有制品名，并新增 `conflua-<version>-macos-amd64.zip` 与 `conflua-<version>-macos-arm64.zip`。包内容与运行要求见 [Windows 指南](windows-desktop.md)和 [macOS 指南](macos-desktop.md)。
 
 macOS 制品为包含 GUI 与 CLI 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。当前只使用 ad-hoc 签名，不包含 Developer ID 签名、公证或 DMG 安装器。
 
 ## 版本计算与更新
 
-使用本项目的 `scripts/version-calc.py`，默认定位脚本所属仓库。先预览，确认后应用：
+使用本项目的 `scripts/version_calc.py`（或 `make version`），默认定位脚本所属仓库。先预览，确认后应用：
 
 ```bash
-uv run --locked --no-sync python scripts/version-calc.py
-uv run --locked --no-sync python scripts/version-calc.py --no-dry-run
+make version
+make version apply=1
 # 如需手动指定版本号：
-uv run --locked --no-sync python scripts/version-calc.py --version 0.106.0 --no-dry-run
+make version apply=1 ver=0.106.0
 ```
 
 版本从执行时 `HEAD` 可达的全部提交计算，按从旧到新的顺序处理：主版本固定为 `0`，提交标题以 `feat` 开头时次版本加一、修订号归零，其他提交使修订号加一。计算不依赖已有 tag，也不计入未提交修改；默认只输出结果。
 
 `src/conflua/__init__.py` 中的 `__version__` 是 Python 侧唯一版本真源，`pyproject.toml` 通过 Hatchling 动态读取该值，`uv.lock` 也不再固化项目版本号。应用命令统一更新 `src/conflua/__init__.py`、三份插件清单（`plugins/conflua/plugin.json`、`plugins/conflua/.codex-plugin/plugin.json`、`plugins/conflua/.claude-plugin/plugin.json`），以及 `mobile/android/app/build.gradle` 中的默认 `androidVersionName` 与 `androidVersionCode`（按 `max(1, major*1_000_000 + minor*1_000 + patch)` 计算，要求 `minor < 1000`、`patch < 1000` 且不超过 int32 上限，同时保留 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE` 环境变量覆盖）；任一文件写入失败时自动回滚全部变更；脚本不提交或创建 tag，也不更新已安装环境。
 
-“关于”通过 `/api/app` 读取当前服务代码的 `__version__`，CLI `--version` 也直接读取同一真源。源码运行、wheel 安装和 WebView EXE 使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`make binary` 会校验运行版本与三份插件清单、发布 tag 一致，ZIP 文件名沿用该版本。
+“关于”通过 `/api/app` 读取当前服务代码的 `__version__`，CLI `--version` 也直接读取同一真源。源码运行、wheel 安装和 WebView EXE 使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`make desktop-build` 会校验运行版本与三份插件清单、发布 tag 一致，ZIP 文件名沿用该版本。
 
 ## GitHub Release 与持续构建
 
@@ -44,7 +44,7 @@ gh release edit vX.Y.Z --notes-file release-notes.md --draft=false
 
 [Build desktop](../../.github/workflows/build-desktop.yml) 支持三类触发：
 
-- `develop` 分支 `push`：在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）runner 上检出当前提交，依次执行 `make deps`、版本一致性校验、`make check`、`make test`、`make binary`、`scripts/binary.py --smoke`（CLI 与 stdio MCP 冒烟检查）及平台产物核验，但不上传 Actions Artifacts、也不创建 GitHub Release（同一分支并发推送自动取消旧运行）。
+- `develop` 分支 `push`：在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）runner 上检出当前提交，依次执行 `make deps`、版本一致性校验、`make check`、`make test`、`make desktop-build`、`make desktop-smoke`（CLI 与 stdio MCP 冒烟检查）及平台产物核验，但不上传 Actions Artifacts、也不创建 GitHub Release（同一分支并发推送自动取消旧运行）。
 - `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全部三平台构建与验证后，将三个已验证 ZIP 上传为 Actions Artifacts，并由同一上传 job 生成对应的 `.sha256` 校验文件（`conflua-<version>-windows-x64.zip.sha256`、`conflua-<version>-macos-amd64.zip.sha256`、`conflua-<version>-macos-arm64.zip.sha256`），与 ZIP 一并挂到对应 GitHub Release（首次创建为 **Draft**，已存在则覆盖同名资产，不自动公开）。
 
 tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。
@@ -84,7 +84,7 @@ git push gitlab v0.23.1
 
 pipeline 依次执行：
 
-1. `package_windows` 检查版本，执行现有依赖安装、静态检查、单元测试和 `make binary`，将完整 ZIP 上传至 Generic Package Registry。
+1. `package_windows` 检查版本，执行现有依赖安装、静态检查、单元测试和 `make desktop-build`，将完整 ZIP 上传至 Generic Package Registry。
 2. `create_release` 在上传成功后创建该 tag 的 GitLab Release，添加 **Windows x64 desktop package** 下载链接。
 
 ## 下载与保留

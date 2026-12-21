@@ -36,12 +36,11 @@ Conflua uses a single agent-neutral `agent.json` manifest at the repository root
 
 ## Syncing & Updating the Plugin
 
-- **Automatic Startup Sync (Default)**: Whether launched from a packaged Desktop build or from source (`make desktop` / `make webapi`), Conflua automatically syncs the bundled plugin on startup to installed Codex, Antigravity, Grok Build, and Claude Code clients, skipping missing or unavailable ones. Installing a new agent via **Settings → Agents** also triggers plugin sync for that client.
+- **Automatic Startup Sync (Default)**: Whether launched from a packaged Desktop build or from source (`make desktop-dev` / `make webapi`), Conflua automatically syncs the bundled plugin on startup to installed Codex, Antigravity, Grok Build, and Claude Code clients, skipping missing or unavailable ones. Installing a new agent via **Settings → Agents** also triggers plugin sync for that client.
 - **Source Helper Commands**:
 
 ```bash
 make install   # Install editable conflua CLI onto your PATH
-make skill     # Refresh only skills and files in already-installed plugin packages
 make uninstall # Uninstall CLI, plugins, and local marketplace registrations
 ```
 

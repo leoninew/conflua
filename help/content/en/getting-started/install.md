@@ -39,10 +39,10 @@ Open your PC’s LAN URL or GATE link in a mobile browser and install it to your
 ## Running from Source
 
 ```bash
-make deps      # Install dependencies
-make desktop   # Build Web assets and launch desktop app
-make install   # Install editable conflua CLI (bundled plugin syncs automatically on launch)
-make uninstall # Uninstall CLI, plugins, and local marketplace registrations
+make deps         # Install dependencies
+make desktop-dev  # Build Web assets and launch desktop app from source
+make install      # Install editable conflua CLI (bundled plugin syncs automatically on launch)
+make uninstall    # Uninstall CLI, plugins, and local marketplace registrations
 ```
 
 Headless server mode (`make webapi` or `uv run --locked --no-sync python -m conflua.server`) listens on `http://127.0.0.1:9081` by default. See [CLI Reference](../reference/cli.md#desktop-entry).

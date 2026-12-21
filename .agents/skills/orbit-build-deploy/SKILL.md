@@ -10,7 +10,7 @@ description: 通过 Pomelo Orbit MCP 运行 Conflua 镜像构建流水线、部�
 ## 适用范围与前提
 
 - **适用**：从远端分支（默认 `develop`）触发 Orbit CI 流水线、核对产出的容器镜像制品与自动派生版本、按明确授权部署目标服务并验证运行态。
-- **不适用**：本地桌面包（`make binary`）、Android APK（`make android-build`）、GitLab/GitHub Release、首次创建 Orbit 服务/路由，或修改数据库初始化凭据。
+- **不适用**：本地桌面包（`make desktop-build`）、Android APK（`make android-build`）、GitLab/GitHub Release、首次创建 Orbit 服务/路由，或修改数据库初始化凭据。
 - **前置条件**：
   1. 待构建改动已提交并推送到远端目标分支（Orbit 流水线拉取远端仓库，不读取本地未推送改动）。
   2. 当前会话已挂载 `pomelo-orbit-mcp`（提供 `orbit_*` 工具）。若尚未接入，在客户端按本地 `pomelo-orbit` 仓库（通常与 `conflua` 仓库同级，如 `../pomelo-orbit`）中的 `.codex/config.toml` 配置 MCP：`command = "go"`、`args = ["run", "./cmd/server", "mcp"]`、`POMELO_ORBIT_APP__ENV = "development"`，并通过进程环境或本地忽略的 dotenv 文件提供 `POMELO_ORBIT_MCP__ACCESS_TOKEN`（禁止将 PAT 写入提交文件）。
