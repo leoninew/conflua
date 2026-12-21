@@ -25,11 +25,28 @@ from conflua.infrastructure.persistence.orm.transaction import (
     POSTGRESQL_WRITE_LOCK,
     POSTGRESQL_WRITE_LOCK_SQL,
     configure_transaction,
+    postgresql_dispatch_lock_key,
+    postgresql_write_lock_key,
 )
 from conflua.infrastructure.persistence.orm.types import ISODateTime
 from conflua.infrastructure.persistence.schema.models import insertion_order
 
 POSTGRESQL_ENV = Path(__file__).parents[3] / "migrations" / "postgresql" / "env.py"
+POSTGRESQL_BASELINE_SQL = (
+    Path(__file__).parents[3]
+    / "migrations"
+    / "postgresql"
+    / "sql"
+    / "0001_baseline"
+    / "01_schema.up.sql"
+)
+POSTGRESQL_0004_MIGRATION = (
+    Path(__file__).parents[3]
+    / "migrations"
+    / "postgresql"
+    / "versions"
+    / "0004_channel_base_branch.py"
+)
 
 
 class _DriverError(Exception):
@@ -276,11 +293,15 @@ def test_postgresql_env_locks_before_checking_and_migrating(
     assert [name for name, *_ in order.mock_calls] == [
         "connection.exec_driver_sql",
         "connection.execute",
+        "connection.exec_driver_sql",
         "check",
         "run_migrations",
     ]
     assert order.mock_calls[0] == call.connection.exec_driver_sql(POSTGRESQL_LOCK_TIMEOUT_SQL)
-    assert order.mock_calls[2] == call.check(connection, for_migration=True)
+    assert order.mock_calls[2] == call.connection.exec_driver_sql(
+        'SET LOCAL search_path TO "public"'
+    )
+    assert order.mock_calls[3] == call.check(connection, schema="public", for_migration=True)
 
 
 def test_postgresql_env_forwards_custom_lock_timeout(
@@ -299,7 +320,10 @@ def test_postgresql_env_forwards_custom_lock_timeout(
     runpy.run_path(str(POSTGRESQL_ENV))
 
     assert order.mock_calls[0] == call.connection.exec_driver_sql("SET LOCAL lock_timeout = '15s'")
-    assert order.mock_calls[2] == call.check(connection, for_migration=True)
+    assert order.mock_calls[2] == call.connection.exec_driver_sql(
+        'SET LOCAL search_path TO "public"'
+    )
+    assert order.mock_calls[3] == call.check(connection, schema="public", for_migration=True)
 
 
 def test_run_postgresql_migrations_sets_lock_timeout_attribute(
@@ -313,12 +337,14 @@ def test_run_postgresql_migrations_sets_lock_timeout_attribute(
         connection,
         revision="postgresql_task_timing_20261203",
         lock_timeout_seconds=12,
+        schema="tenant_a",
     )
 
     config, revision = upgrade.call_args.args
     assert revision == "postgresql_task_timing_20261203"
     assert config.attributes["connection"] is connection
     assert config.attributes["postgresql_lock_timeout_seconds"] == 12
+    assert config.attributes["postgresql_schema"] == "tenant_a"
 
 
 def test_postgresql_env_offline_renders_lock_without_connection(
@@ -331,9 +357,140 @@ def test_postgresql_env_offline_renders_lock_without_connection(
 
     kwargs = context.configure.call_args.kwargs
     assert kwargs["dialect_name"] == "postgresql"
+    assert kwargs["version_table_schema"] == "public"
     assert "url" not in kwargs and "connection" not in kwargs
     assert context.execute.call_args_list == [
         call(POSTGRESQL_LOCK_TIMEOUT_SQL),
         call(POSTGRESQL_WRITE_LOCK_SQL),
+        call('SET LOCAL search_path TO "public"'),
     ]
     context.run_migrations.assert_called_once_with()
+
+
+def test_postgresql_schema_validation_engine_options_and_lock_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert orm_dialect.validate_postgresql_schema("  tenant_1  ") == "tenant_1"
+    assert orm_dialect.validate_postgresql_schema("a" * 63) == "a" * 63
+    for invalid in ("", "   ", "Public", "tenant-1", "1tenant", "pg_catalog", "pg_foo", "a" * 64):
+        with pytest.raises(ValueError, match="postgresql_schema"):
+            orm_dialect.validate_postgresql_schema(invalid)
+
+    create_engine_mock = Mock(return_value=_probe_engine((16, 0)))
+    monkeypatch.setattr(orm_dialect, "create_engine", create_engine_mock)
+    orm_dialect.create_postgresql_engine(
+        make_url("postgresql+psycopg://role@host/db"),
+        schema="tenant_alpha",
+    )
+    assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
+        "-c search_path=tenant_alpha"
+    )
+
+    with pytest.raises(ValueError, match="postgresql_schema"):
+        orm_dialect.create_postgresql_engine(
+            make_url("postgresql+psycopg://role@host/db"),
+            schema="pg_catalog",
+        )
+
+    assert postgresql_write_lock_key("public") == POSTGRESQL_WRITE_LOCK
+    key_a = postgresql_write_lock_key("tenant_a")
+    key_b = postgresql_write_lock_key("tenant_b")
+    dispatch_a = postgresql_dispatch_lock_key("tenant_a")
+    dispatch_b = postgresql_dispatch_lock_key("tenant_b")
+    for key in (key_a, key_b, dispatch_a, dispatch_b):
+        assert -(2**63) <= key <= 2**63 - 1
+    assert key_a != key_b
+    assert dispatch_a != dispatch_b
+    assert key_a != dispatch_a
+    assert postgresql_dispatch_lock_key("public") != POSTGRESQL_WRITE_LOCK
+
+    write_session = MagicMock()
+    write_conn = write_session.connection.return_value
+    configure_transaction(write_session, "postgresql", write=True, postgresql_schema="tenant_a")
+    assert write_conn.execute.call_args.args[1] == {"lock_key": key_a}
+
+
+def test_postgresql_env_supports_custom_schema_online_and_offline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected_key = postgresql_write_lock_key("tenant_a")
+    order = Mock()
+    connection = order.connection
+    context = _alembic_context(
+        offline=False,
+        attributes={"connection": connection, "postgresql_schema": "tenant_a"},
+    )
+    context.run_migrations = order.run_migrations
+    monkeypatch.setattr(alembic, "context", context)
+    monkeypatch.setattr(migrations, "check_database_revision", order.check)
+
+    runpy.run_path(str(POSTGRESQL_ENV))
+
+    assert context.configure.call_args.kwargs["version_table_schema"] == "tenant_a"
+    assert [name for name, *_ in order.mock_calls] == [
+        "connection.exec_driver_sql",
+        "connection.execute",
+        "connection.exec_driver_sql",
+        "connection.exec_driver_sql",
+        "check",
+        "run_migrations",
+    ]
+    assert order.mock_calls[0] == call.connection.exec_driver_sql(POSTGRESQL_LOCK_TIMEOUT_SQL)
+    assert order.mock_calls[1].args[1] == {"lock_key": expected_key}
+    assert order.mock_calls[2] == call.connection.exec_driver_sql(
+        'CREATE SCHEMA IF NOT EXISTS "tenant_a"'
+    )
+    assert order.mock_calls[3] == call.connection.exec_driver_sql(
+        'SET LOCAL search_path TO "tenant_a"'
+    )
+    assert order.mock_calls[4] == call.check(connection, schema="tenant_a", for_migration=True)
+
+    offline_context = _alembic_context(
+        offline=True,
+        attributes={"postgresql_schema": "tenant_a"},
+    )
+    monkeypatch.setattr(alembic, "context", offline_context)
+
+    runpy.run_path(str(POSTGRESQL_ENV))
+
+    assert offline_context.configure.call_args.kwargs["version_table_schema"] == "tenant_a"
+    assert offline_context.execute.call_args_list == [
+        call(POSTGRESQL_LOCK_TIMEOUT_SQL),
+        call(f"SELECT pg_advisory_xact_lock({expected_key})"),
+        call('CREATE SCHEMA IF NOT EXISTS "tenant_a"'),
+        call('SET LOCAL search_path TO "tenant_a"'),
+    ]
+    offline_context.run_migrations.assert_called_once_with()
+
+    invalid_context = _alembic_context(offline=True, attributes={"postgresql_schema": ""})
+    monkeypatch.setattr(alembic, "context", invalid_context)
+    with pytest.raises(ValueError, match="postgresql_schema"):
+        runpy.run_path(str(POSTGRESQL_ENV))
+
+
+def test_postgresql_baseline_and_0004_migration_avoid_hardcoded_public_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    baseline_sql = POSTGRESQL_BASELINE_SQL.read_text(encoding="utf-8")
+    assert "SET LOCAL search_path TO public;" not in baseline_sql
+
+    namespace = runpy.run_path(str(POSTGRESQL_0004_MIGRATION))
+    upgrade = namespace["upgrade"]
+    op_mock = Mock()
+    execute_sql = Mock()
+    monkeypatch.setitem(upgrade.__globals__, "op", op_mock)
+    monkeypatch.setitem(upgrade.__globals__, "execute_sql_file", execute_sql)
+
+    op_mock.get_context.return_value.opts = {"version_table_schema": "tenant_b"}
+    upgrade()
+    op_mock.execute.assert_called_once_with(
+        'ALTER TABLE "tenant_b".alembic_version ALTER COLUMN version_num TYPE varchar(255)'
+    )
+    execute_sql.assert_called_once()
+
+    op_mock.reset_mock()
+    op_mock.get_context.return_value.opts = {}
+    upgrade()
+    op_mock.execute.assert_called_once_with(
+        'ALTER TABLE "public".alembic_version ALTER COLUMN version_num TYPE varchar(255)'
+    )

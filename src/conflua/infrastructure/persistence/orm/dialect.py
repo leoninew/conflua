@@ -1,4 +1,5 @@
 import logging
+import re
 from pathlib import Path
 from typing import Protocol
 
@@ -12,6 +13,19 @@ logger = logging.getLogger(__name__)
 _DEFAULT_CONNECT_TIMEOUT = 5
 _POOL_RECYCLE_SECONDS = 1800
 _DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 30000
+POSTGRESQL_SCHEMA = "public"
+_POSTGRESQL_SCHEMA_PATTERN = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+
+
+def validate_postgresql_schema(schema: str) -> str:
+    if not isinstance(schema, str):
+        raise ValueError("postgresql_schema must be a string")
+    normalized = schema.strip()
+    if not _POSTGRESQL_SCHEMA_PATTERN.fullmatch(normalized):
+        raise ValueError("postgresql_schema must match ^[a-z_][a-z0-9_]{0,62}$")
+    if normalized.startswith("pg_"):
+        raise ValueError("postgresql_schema cannot use reserved 'pg_' prefix")
+    return normalized
 
 
 class _Cursor(Protocol):
@@ -81,7 +95,9 @@ def create_postgresql_engine(
     *,
     connect_timeout: int = _DEFAULT_CONNECT_TIMEOUT,
     pool_recycle_seconds: int = _POOL_RECYCLE_SECONDS,
+    schema: str = POSTGRESQL_SCHEMA,
 ) -> Engine:
+    validated_schema = validate_postgresql_schema(schema)
     private_options = {"password", "sslpassword", "sslkey", "oauth_client_secret", "options"}
     connect_args: dict[str, str | int] = {}
     for key in sorted(private_options):
@@ -92,7 +108,7 @@ def create_postgresql_engine(
             raise ValueError(f"database.url must specify {key} at most once")
         connect_args[key] = value
     options = str(connect_args.get("options", ""))
-    connect_args["options"] = f"{options} -c search_path=public".strip()
+    connect_args["options"] = f"{options} -c search_path={validated_schema}".strip()
     if "connect_timeout" not in url.query:
         connect_args["connect_timeout"] = connect_timeout
     try:

@@ -5,12 +5,16 @@ from unittest.mock import Mock
 import pytest
 import uvicorn
 from fastapi import FastAPI
+from tsidpy import TSID
 
 from conflua import server
+from conflua.application.delivery.service import DeliveryService
 from conflua.bootstrap import plugin_sync
 from conflua.bootstrap import reload as development_reload
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.http import build_app
+from conflua.domain.identifiers import configure_tsid_node, current_tsid_node, new_tsid
+from conflua.infrastructure.images.files import FileImageStore
 from conflua.infrastructure.persistence.dependencies import create_database
 
 
@@ -170,3 +174,74 @@ def test_development_startup_resolves_active_profile(monkeypatch: pytest.MonkeyP
         ".env.qa",
     ]
     reload_factory.return_value.run.assert_called_once_with()
+
+
+def test_build_app_configures_tsid_node_and_wires_custom_image_directory(tmp_path: Path) -> None:
+    base = load_settings()
+    custom_images = tmp_path / "custom-images"
+    settings = base.model_copy(
+        update={
+            "database": base.database.model_copy(update={"tsid_node": 42}),
+            "data": base.data.model_copy(update={"directory": tmp_path / "data"}),
+            "images": base.images.model_copy(
+                update={"local": base.images.local.model_copy(update={"directory": custom_images})}
+            ),
+            "static": base.static.model_copy(update={"directory": tmp_path / "static"}),
+            "remote_access": base.remote_access.model_copy(update={"enabled": False}),
+        }
+    )
+    (tmp_path / "static").mkdir(parents=True, exist_ok=True)
+    db = create_database(tmp_path / "test.db")
+    try:
+        app = build_app(
+            settings=settings,
+            database=db,
+            session_driver=Mock(),
+            queue_driver=Mock(),
+            capability_driver=Mock(),
+            preferences_service=Mock(),
+        )
+        assert current_tsid_node() == 42
+        assert ((TSID.from_string(new_tsid()).number >> 12) & 0x3FF) == 42
+        assert custom_images.is_dir()
+        http_images = app.state.http_dependencies.image_store
+        assert isinstance(http_images, FileImageStore)
+        assert http_images.root == custom_images.resolve()
+        coordinator = app.state.delivery_runner.coordinator
+        assert isinstance(coordinator, DeliveryService)
+        assert isinstance(coordinator.images, FileImageStore)
+        assert coordinator.images.root == custom_images.resolve()
+    finally:
+        configure_tsid_node(0)
+        db.close()
+
+
+def test_build_app_fails_fast_when_custom_image_directory_is_not_writable(tmp_path: Path) -> None:
+    base = load_settings()
+    blocked_path = tmp_path / "not-a-directory"
+    blocked_path.touch()
+    settings = base.model_copy(
+        update={
+            "data": base.data.model_copy(update={"directory": tmp_path / "data"}),
+            "images": base.images.model_copy(
+                update={"local": base.images.local.model_copy(update={"directory": blocked_path})}
+            ),
+            "static": base.static.model_copy(update={"directory": tmp_path / "static"}),
+            "remote_access": base.remote_access.model_copy(update={"enabled": False}),
+        }
+    )
+    (tmp_path / "static").mkdir(parents=True, exist_ok=True)
+    db = create_database(tmp_path / "test.db")
+    try:
+        with pytest.raises(RuntimeError, match="Local image directory is not writable"):
+            build_app(
+                settings=settings,
+                database=db,
+                session_driver=Mock(),
+                queue_driver=Mock(),
+                capability_driver=Mock(),
+                preferences_service=Mock(),
+            )
+    finally:
+        configure_tsid_node(0)
+        db.close()

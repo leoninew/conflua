@@ -193,3 +193,43 @@ def test_cli_migrate_resolves_frozen_and_dev_profile_paths(
         assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [
             (MIGRATION_HEAD,)
         ]
+
+
+def test_cli_migrate_rejects_invalid_postgresql_schema_and_forwards_custom_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    resources = tmp_path / "resources"
+    _copy_migration_resources(resources)
+    user_root = tmp_path / "user"
+    user_root.mkdir()
+    monkeypatch.setattr("conflua.bootstrap.paths.resource_root", Mock(return_value=resources))
+    monkeypatch.setattr("conflua.bootstrap.paths.user_data_root", Mock(return_value=user_root))
+    monkeypatch.delenv("CONFLUA_PROFILE", raising=False)
+    monkeypatch.setenv(
+        "CONFLUA_DATABASE__URL",
+        "postgresql+psycopg://role:secret_pw@localhost:5432/conflua",
+    )
+    monkeypatch.setenv("CONFLUA_DATABASE__POSTGRESQL_SCHEMA", "pg_catalog")
+
+    assert cli_main(["migrate", "-o", "json"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    payload = json.loads(captured.err)
+    assert payload["error"]["code"] == "migration_config_invalid"
+    assert "database.postgresql_schema" in payload["error"]["message"]
+    assert "secret_pw" not in captured.err
+
+    monkeypatch.setenv("CONFLUA_DATABASE__POSTGRESQL_SCHEMA", "tenant_alpha")
+    load_settings.cache_clear()
+    migrate_mock = Mock(return_value=storage.DatabaseMigrationResult(backend="postgresql"))
+    monkeypatch.setattr(storage, "migrate_database", migrate_mock)
+
+    assert cli_main(["migrate", "-o", "json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert json.loads(captured.out) == {
+        "requestId": None,
+        "data": {"backend": "postgresql", "status": "migrated"},
+    }
+    migrate_mock.assert_called_once()
+    assert migrate_mock.call_args.args[0].postgresql_schema == "tenant_alpha"

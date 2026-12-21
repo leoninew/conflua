@@ -5,7 +5,11 @@ from pathlib import Path
 from sqlalchemy.engine import URL, Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-from conflua.infrastructure.persistence.orm.dialect import create_sqlite_engine
+from conflua.infrastructure.persistence.orm.dialect import (
+    POSTGRESQL_SCHEMA,
+    create_sqlite_engine,
+    validate_postgresql_schema,
+)
 from conflua.infrastructure.persistence.orm.transaction import (
     SQLAlchemyTransaction,
     configure_transaction,
@@ -24,9 +28,11 @@ class Database:
         schema_check: Callable[[Connection], None] | None = None,
         sqlite_busy_timeout_ms: int = 30000,
         postgresql_lock_timeout_seconds: int = 30,
+        postgresql_schema: str = POSTGRESQL_SCHEMA,
     ) -> None:
         self.path = path.expanduser().resolve() if path is not None else None
         self._postgresql_lock_timeout_seconds = postgresql_lock_timeout_seconds
+        self.postgresql_schema = validate_postgresql_schema(postgresql_schema)
         if engine is None:
             if self.path is not None:
                 if not self.path.is_file():
@@ -55,15 +61,13 @@ class Database:
         session = self._sessions()
         try:
             session.begin()
-            if self._postgresql_lock_timeout_seconds == 30:
-                configure_transaction(session, self.engine.dialect.name, write=write)
-            else:
-                configure_transaction(
-                    session,
-                    self.engine.dialect.name,
-                    write=write,
-                    postgresql_lock_timeout_seconds=self._postgresql_lock_timeout_seconds,
-                )
+            configure_transaction(
+                session,
+                self.engine.dialect.name,
+                write=write,
+                postgresql_lock_timeout_seconds=self._postgresql_lock_timeout_seconds,
+                postgresql_schema=self.postgresql_schema,
+            )
         except BaseException:
             session.close()
             raise

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from conflua.domain.rooms.names import DEFAULT_SESSION_NAME_MAX_LENGTH
 
@@ -80,6 +81,12 @@ class RemoteAccessConfig:
 
 
 @dataclass(frozen=True)
+class ImageStorageConfig:
+    backend: Literal["local"] = "local"
+    local_directory: Path | None = None
+
+
+@dataclass(frozen=True)
 class LoggingConfig:
     body_limit: int = 4096
     request_begin: str = "Request begin request_id=%s method=%s path=%s"
@@ -102,3 +109,4 @@ class AppConfig:
     agents: AgentRuntimeSettingsConfig = AgentRuntimeSettingsConfig()
     remote_access: RemoteAccessConfig = RemoteAccessConfig()
     logging: LoggingConfig = LoggingConfig()
+    images: ImageStorageConfig = ImageStorageConfig()

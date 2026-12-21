@@ -25,9 +25,14 @@ database:
   pool_recycle_seconds: 1800
   sqlite_busy_timeout_ms: 30000
   postgresql_lock_timeout_seconds: 30
+  postgresql_schema: public
+  tsid_node: 0
 
 data:
   directory: ./data
+
+images:
+  backend: local
 
 # Session and resource limits
 session:

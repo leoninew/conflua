@@ -1,5 +1,3 @@
-SET LOCAL search_path TO public;
-
 CREATE TABLE rooms (
     id TEXT PRIMARY KEY,
     workspace_path TEXT NOT NULL,

@@ -4,9 +4,9 @@ from shutil import copyfile
 import pytest
 from pytest import MonkeyPatch
 
-from conflua.application.config import DispatchConfig
+from conflua.application.config import DispatchConfig, ImageStorageConfig
 from conflua.bootstrap.config import load_settings
-from conflua.bootstrap.settings import DatabaseSettings, DispatchSettings
+from conflua.bootstrap.settings import DatabaseSettings, DispatchSettings, ImagesSettings
 
 CONFIG_FILE = Path(__file__).parents[3] / "config" / "conflua.yaml"
 
@@ -281,3 +281,104 @@ def test_load_settings_ignores_android_build_variables_in_profile_dotenv(
     settings = load_settings(tmp_path, default_config=CONFIG_FILE, profile="dev")
 
     assert settings.profile == "dev"
+
+
+def test_database_postgresql_schema_defaults_and_normalizes(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CONFLUA_DATABASE__POSTGRESQL_SCHEMA", raising=False)
+    assert DatabaseSettings().postgresql_schema == "public"
+    assert load_settings(tmp_path, default_config=CONFIG_FILE).database.postgresql_schema == (
+        "public"
+    )
+
+    monkeypatch.setenv("CONFLUA_DATABASE__POSTGRESQL_SCHEMA", "  tenant_1  ")
+    load_settings.cache_clear()
+    assert load_settings(tmp_path, default_config=CONFIG_FILE).database.postgresql_schema == (
+        "tenant_1"
+    )
+
+    max_len_schema = "a" * 63
+    assert DatabaseSettings(postgresql_schema=max_len_schema).postgresql_schema == max_len_schema
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        "",
+        "   ",
+        "Public",
+        "tenant-1",
+        "1tenant",
+        "pg_catalog",
+        "pg_toast",
+        "pg_temp_1",
+        "pg_foo",
+        "a" * 64,
+        "a; DROP TABLE x",
+    ],
+)
+def test_database_postgresql_schema_rejects_invalid_and_reserved_names(
+    tmp_path: Path, monkeypatch: MonkeyPatch, schema: str
+) -> None:
+    monkeypatch.setenv("CONFLUA_DATABASE__POSTGRESQL_SCHEMA", schema)
+    with pytest.raises(ValueError, match="database.postgresql_schema"):
+        load_settings(tmp_path, default_config=CONFIG_FILE)
+
+
+def test_database_tsid_node_defaults_and_environment_override(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CONFLUA_DATABASE__TSID_NODE", raising=False)
+    assert DatabaseSettings().tsid_node == 0
+    assert load_settings(tmp_path, default_config=CONFIG_FILE).database.tsid_node == 0
+
+    for raw, expected in [("0", 0), ("12", 12), ("1023", 1023)]:
+        monkeypatch.setenv("CONFLUA_DATABASE__TSID_NODE", raw)
+        load_settings.cache_clear()
+        assert load_settings(tmp_path, default_config=CONFIG_FILE).database.tsid_node == expected
+
+
+@pytest.mark.parametrize("raw_node", ["-1", "1024", "invalid"])
+def test_database_tsid_node_rejects_out_of_range_values(
+    tmp_path: Path, monkeypatch: MonkeyPatch, raw_node: str
+) -> None:
+    monkeypatch.setenv("CONFLUA_DATABASE__TSID_NODE", raw_node)
+    with pytest.raises(ValueError, match="database.tsid_node"):
+        load_settings(tmp_path, default_config=CONFIG_FILE)
+
+
+def test_images_settings_defaults_blank_normalization_and_app_config_mapping(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CONFLUA_IMAGES__BACKEND", raising=False)
+    monkeypatch.delenv("CONFLUA_IMAGES__LOCAL__DIRECTORY", raising=False)
+    assert ImagesSettings().backend == "local"
+    assert ImagesSettings().local.directory is None
+    assert ImageStorageConfig().backend == "local"
+    assert ImageStorageConfig().local_directory is None
+
+    default_settings = load_settings(tmp_path, default_config=CONFIG_FILE)
+    assert default_settings.images.backend == "local"
+    assert default_settings.images.local.directory is None
+    assert default_settings.limits.image_max_bytes == 10 * 1024 * 1024
+    assert default_settings.to_app_config().images == ImageStorageConfig(
+        backend="local", local_directory=None
+    )
+
+    for blank in ["", "   "]:
+        monkeypatch.setenv("CONFLUA_IMAGES__LOCAL__DIRECTORY", blank)
+        load_settings.cache_clear()
+        assert load_settings(tmp_path, default_config=CONFIG_FILE).images.local.directory is None
+
+    custom_dir = tmp_path / "custom-images"
+    monkeypatch.setenv("CONFLUA_IMAGES__LOCAL__DIRECTORY", str(custom_dir))
+    load_settings.cache_clear()
+    assert load_settings(tmp_path, default_config=CONFIG_FILE).to_app_config().images == (
+        ImageStorageConfig(backend="local", local_directory=custom_dir)
+    )
+
+    monkeypatch.setenv("CONFLUA_IMAGES__BACKEND", "s3")
+    load_settings.cache_clear()
+    with pytest.raises(ValueError, match="images.backend"):
+        load_settings(tmp_path, default_config=CONFIG_FILE)

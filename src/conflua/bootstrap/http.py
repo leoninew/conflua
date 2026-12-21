@@ -27,7 +27,11 @@ from conflua.bootstrap.dependencies import (
     create_http_dependencies,
     create_terminal_service,
 )
-from conflua.bootstrap.paths import LocalStoragePaths, user_data_root
+from conflua.bootstrap.paths import (
+    LocalStoragePaths,
+    ensure_writable_directory,
+    user_data_root,
+)
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.remote_access import (
     DesktopRemoteAccessRuntime,
@@ -37,6 +41,7 @@ from conflua.bootstrap.remote_access import (
 from conflua.bootstrap.settings import Settings
 from conflua.bootstrap.storage import open_database
 from conflua.bootstrap.ui_order import create_ui_order_service
+from conflua.domain.identifiers import configure_tsid_node
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.antigravity.dependencies import create_antigravity_adapter
 from conflua.infrastructure.claude.dependencies import create_claude_adapter
@@ -48,6 +53,7 @@ from conflua.infrastructure.dispatch.dependencies import (
 )
 from conflua.infrastructure.dispatch.presence import MemberPresenceRunner
 from conflua.infrastructure.grok.dependencies import create_grok_adapter
+from conflua.infrastructure.images.dependencies import resolve_local_image_directory
 from conflua.infrastructure.persistence.dependencies import (
     Database,
     create_operation_guard,
@@ -95,6 +101,7 @@ def create_app(
     remote_user_root: Path | None = None,
 ) -> FastAPI:
     configured = settings if settings is not None else load_settings()
+    configure_tsid_node(configured.database.tsid_node)
     owned = database is None
     active_database = database if database is not None else open_database(configured.database)
     try:
@@ -342,6 +349,9 @@ def _configure_app(
 
     paths = LocalStoragePaths.resolve(configured.data.directory)
     paths.prepare()
+    image_directory = resolve_local_image_directory(paths.rooms, app_config.images)
+    if image_directory != paths.rooms:
+        ensure_writable_directory(image_directory, label="Local image directory")
     guard = create_operation_guard(paths.locks)
     presence_runner = create_presence_runner(
         database, sessions, logger, guard=guard, dispatch=app_config.dispatch
@@ -359,6 +369,7 @@ def _configure_app(
         dispatch_target=paths.dispatch_target,
         name_max_length=configured.session.name_max_length,
         image_max_bytes=app_config.limits.image_max_bytes,
+        image_config=app_config.images,
         dispatch=app_config.dispatch,
     )
 

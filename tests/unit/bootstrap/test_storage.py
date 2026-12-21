@@ -224,12 +224,14 @@ def test_open_database_postgresql_auto_migrate_runs_migrations_before_revision_c
             settings.sqlalchemy_url(),
             connect_timeout=5,
             pool_recycle_seconds=1800,
+            schema="public",
         ),
-        call.run_migrations(connection, lock_timeout_seconds=12),
+        call.run_migrations(connection, lock_timeout_seconds=12, schema="public"),
         call.database(
             engine=engine,
             schema_check=check_database_revision,
             postgresql_lock_timeout_seconds=12,
+            postgresql_schema="public",
         ),
     ]
     engine.dispose.assert_not_called()
@@ -258,7 +260,7 @@ def test_open_database_postgresql_auto_migrate_disposes_engine_on_failure(
     with pytest.raises(RuntimeError, match="pg migration boom"):
         storage.open_database(settings)
 
-    run_pg.assert_called_once_with(connection, lock_timeout_seconds=30)
+    run_pg.assert_called_once_with(connection, lock_timeout_seconds=30, schema="public")
     engine.dispose.assert_called_once_with()
     database_cls.assert_not_called()
 
@@ -287,11 +289,13 @@ def test_open_database_postgresql_auto_migrate_false_checks_revision_only(
         settings.sqlalchemy_url(),
         connect_timeout=5,
         pool_recycle_seconds=1800,
+        schema="public",
     )
     database_cls.assert_called_once_with(
         engine=engine,
         schema_check=check_database_revision,
         postgresql_lock_timeout_seconds=30,
+        postgresql_schema="public",
     )
 
 
@@ -329,9 +333,54 @@ def test_migrate_database_dispatches_sqlite_and_postgresql(
     ):
         storage.migrate_database(settings)
 
-    run_pg.assert_called_once_with(connection, lock_timeout_seconds=18)
+    run_pg.assert_called_once_with(connection, lock_timeout_seconds=18, schema="public")
     engine.dispose.assert_called_once_with()
     assert "secret_pw" not in caplog.text
+
+
+def test_open_and_migrate_database_postgresql_forwards_custom_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connection = MagicMock()
+    engine = MagicMock()
+    engine.connect.return_value.__enter__.return_value = connection
+    create_engine_mock = Mock(return_value=engine)
+    run_pg = Mock()
+    database_cls = Mock()
+    check_mock = Mock()
+    monkeypatch.setattr(persistence_dependencies, "create_postgresql_engine", create_engine_mock)
+    monkeypatch.setattr(persistence_dependencies, "run_postgresql_migrations", run_pg)
+    monkeypatch.setattr(persistence_dependencies, "Database", database_cls)
+    monkeypatch.setattr(persistence_dependencies, "check_database_revision", check_mock)
+
+    settings = DatabaseSettings(
+        url=SecretStr("postgresql+psycopg://role:secret@localhost:5432/conflua"),
+        postgresql_schema="tenant_c",
+    )
+    storage.open_database(settings)
+
+    create_engine_mock.assert_called_once_with(
+        settings.sqlalchemy_url(),
+        connect_timeout=5,
+        pool_recycle_seconds=1800,
+        schema="tenant_c",
+    )
+    run_pg.assert_called_once_with(connection, lock_timeout_seconds=30, schema="tenant_c")
+    db_kwargs = database_cls.call_args.kwargs
+    assert db_kwargs["postgresql_schema"] == "tenant_c"
+    db_kwargs["schema_check"](connection)
+    check_mock.assert_called_once_with(connection, schema="tenant_c")
+
+    create_engine_mock.reset_mock()
+    run_pg.reset_mock()
+    storage.migrate_database(settings)
+    create_engine_mock.assert_called_once_with(
+        settings.sqlalchemy_url(),
+        connect_timeout=5,
+        pool_recycle_seconds=1800,
+        schema="tenant_c",
+    )
+    run_pg.assert_called_once_with(connection, lock_timeout_seconds=30, schema="tenant_c")
 
 
 def test_migrate_module_main_reuses_shared_kernel(monkeypatch: pytest.MonkeyPatch) -> None:

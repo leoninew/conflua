@@ -81,4 +81,18 @@
 CONFLUA_DATABASE__URL=postgresql+psycopg://conflua@localhost/conflua
 ```
 
+多台设备共享同一个 PostgreSQL 库时，可为每台设备配置独立 Schema 与 TSID 节点，实现一库多租户隔离（默认分别为 `public` 与 `0`）：
+
+```bash
+CONFLUA_DATABASE__POSTGRESQL_SCHEMA=device_a
+CONFLUA_DATABASE__TSID_NODE=1
+```
+
+如需单独指定本地图片存储目录（留空则回退到 `<data.directory>/rooms`）：
+
+```bash
+CONFLUA_IMAGES__BACKEND=local
+CONFLUA_IMAGES__LOCAL__DIRECTORY=./data/rooms
+```
+
 注意：换用 PostgreSQL 不会自动搬迁原来的 SQLite 数据，详细迁移步骤见仓库 `migrations/README.md`。

@@ -1,14 +1,18 @@
 import logging
 from collections.abc import Callable
 from concurrent.futures import Future
+from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from conflua.application.delivery.service import DeliveryService
 from conflua.application.dto.delivery import ActivationWork, ClaimedDelivery, DeliveryOutcome
 from conflua.infrastructure.dispatch.delivery import DeliveryRunner
-from conflua.infrastructure.dispatch.lock import SubmitterLock
+from conflua.infrastructure.dispatch.dependencies import create_delivery_runner
+from conflua.infrastructure.dispatch.lock import PostgresDispatchLock, SubmitterLock
+from conflua.infrastructure.persistence.orm.transaction import postgresql_dispatch_lock_key
 
 
 @pytest.mark.parametrize("concurrency", [1, 4])
@@ -312,3 +316,110 @@ def test_session_stays_owned_until_activation_or_original_result_save_finishes(
         stage == "save-retry"
     )
     assert all(future.done() for _, _, future in tasks)
+
+
+class _FakeDriverError(Exception):
+    sqlstate = "57P01"
+
+
+def test_postgres_dispatch_lock_acquires_autocommit_and_releases_idempotently() -> None:
+    raw_connection = MagicMock()
+    autocommit_connection = raw_connection.execution_options.return_value
+    autocommit_connection.execute.return_value.scalar.return_value = True
+    engine = MagicMock()
+    engine.connect.return_value = raw_connection
+    expected_key = postgresql_dispatch_lock_key("tenant_a")
+
+    lock = PostgresDispatchLock(engine, "tenant_a", logger=logging.getLogger("tests.pg_lock"))
+    assert lock.acquire() is True
+    assert lock.acquire() is True
+
+    engine.connect.assert_called_once_with()
+    raw_connection.execution_options.assert_called_once_with(isolation_level="AUTOCOMMIT")
+    acquire_call = autocommit_connection.execute.call_args
+    assert "pg_try_advisory_lock" in str(acquire_call.args[0])
+    assert acquire_call.args[1] == {"lock_key": expected_key}
+    autocommit_connection.close.assert_not_called()
+
+    lock.release()
+    lock.release()
+    release_call = autocommit_connection.execute.call_args_list[1]
+    assert "pg_advisory_unlock" in str(release_call.args[0])
+    assert release_call.args[1] == {"lock_key": expected_key}
+    autocommit_connection.close.assert_called_once_with()
+
+
+def test_postgres_dispatch_lock_closes_connection_when_busy_or_errored(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    logger = logging.getLogger("tests.pg_lock_errors")
+    busy_raw = MagicMock()
+    busy_conn = busy_raw.execution_options.return_value
+    busy_conn.execute.return_value.scalar.return_value = False
+    busy_engine = MagicMock()
+    busy_engine.connect.return_value = busy_raw
+    busy_lock = PostgresDispatchLock(busy_engine, "tenant_b", logger=logger)
+
+    assert busy_lock.acquire() is False
+    busy_conn.close.assert_called_once_with()
+
+    err_raw = MagicMock()
+    err_conn = err_raw.execution_options.return_value
+    err_conn.execute.side_effect = OperationalError(
+        "SELECT pg_try_advisory_lock", {}, _FakeDriverError("secret_dsn=postgres://u:p@h/db")
+    )
+    err_engine = MagicMock()
+    err_engine.connect.return_value = err_raw
+    err_lock = PostgresDispatchLock(err_engine, "tenant_b", logger=logger)
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        assert err_lock.acquire() is False
+    err_conn.close.assert_called_once_with()
+    assert "secret_dsn" not in caplog.text
+    assert "error=OperationalError sqlstate=57P01" in caplog.text
+
+    release_raw = MagicMock()
+    release_conn = release_raw.execution_options.return_value
+    release_conn.execute.side_effect = [
+        Mock(scalar=Mock(return_value=True)),
+        OperationalError("SELECT pg_advisory_unlock", {}, _FakeDriverError("secret_pw")),
+    ]
+    release_engine = MagicMock()
+    release_engine.connect.return_value = release_raw
+    release_lock = PostgresDispatchLock(release_engine, "tenant_b", logger=logger)
+    assert release_lock.acquire() is True
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        release_lock.release()
+    release_conn.close.assert_called_once_with()
+    assert "secret_pw" not in caplog.text
+
+
+def test_create_delivery_runner_selects_lock_by_database_dialect(tmp_path: Path) -> None:
+    pg_database = Mock()
+    pg_database.engine.dialect.name = "postgresql"
+    pg_database.postgresql_schema = "tenant_x"
+    pg_runner = create_delivery_runner(
+        pg_database,
+        Mock(),
+        logging.getLogger("tests.runner_pg"),
+        1,
+        lambda _: None,
+        rooms_directory=tmp_path / "rooms",
+        dispatch_target=tmp_path / "conflua",
+    )
+    assert isinstance(pg_runner.lock, PostgresDispatchLock)
+    assert pg_runner.lock.schema == "tenant_x"
+    assert pg_runner.lock.lock_key == postgresql_dispatch_lock_key("tenant_x")
+
+    sqlite_database = Mock()
+    sqlite_database.engine.dialect.name = "sqlite"
+    sqlite_runner = create_delivery_runner(
+        sqlite_database,
+        Mock(),
+        logging.getLogger("tests.runner_sqlite"),
+        1,
+        lambda _: None,
+        rooms_directory=tmp_path / "rooms",
+        dispatch_target=tmp_path / "conflua",
+    )
+    assert isinstance(sqlite_runner.lock, SubmitterLock)

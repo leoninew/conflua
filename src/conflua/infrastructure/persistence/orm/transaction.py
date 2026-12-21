@@ -1,18 +1,45 @@
 from collections.abc import Callable
+from hashlib import blake2b
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
+
+from conflua.infrastructure.persistence.orm.dialect import (
+    POSTGRESQL_SCHEMA,
+    validate_postgresql_schema,
+)
 
 POSTGRESQL_WRITE_LOCK = int.from_bytes(b"conflua\0", byteorder="big")
 POSTGRESQL_LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '30s'"
 POSTGRESQL_WRITE_LOCK_SQL = f"SELECT pg_advisory_xact_lock({POSTGRESQL_WRITE_LOCK})"
 
 
+def _signed_int64_lock_key(namespace: str, schema: str) -> int:
+    digest = blake2b(f"conflua:{namespace}:{schema}".encode(), digest_size=8).digest()
+    return int.from_bytes(digest, byteorder="big", signed=True)
+
+
+def postgresql_write_lock_key(schema: str = POSTGRESQL_SCHEMA) -> int:
+    validated = validate_postgresql_schema(schema)
+    if validated == POSTGRESQL_SCHEMA:
+        return POSTGRESQL_WRITE_LOCK
+    return _signed_int64_lock_key("write", validated)
+
+
+def postgresql_dispatch_lock_key(schema: str = POSTGRESQL_SCHEMA) -> int:
+    validated = validate_postgresql_schema(schema)
+    return _signed_int64_lock_key("dispatch", validated)
+
+
 def acquire_postgresql_write_lock(
-    connection: Connection, *, lock_timeout_seconds: int = 30
+    connection: Connection,
+    *,
+    lock_timeout_seconds: int = 30,
+    schema: str = POSTGRESQL_SCHEMA,
 ) -> None:
     """Serialize PostgreSQL writers for the current transaction with a bounded lock wait."""
+    lock_key = postgresql_write_lock_key(schema)
     timeout_sql = (
         POSTGRESQL_LOCK_TIMEOUT_SQL
         if lock_timeout_seconds == 30
@@ -21,12 +48,17 @@ def acquire_postgresql_write_lock(
     connection.exec_driver_sql(timeout_sql)
     connection.execute(
         text("SELECT pg_advisory_xact_lock(:lock_key)"),
-        {"lock_key": POSTGRESQL_WRITE_LOCK},
+        {"lock_key": lock_key},
     )
 
 
 def configure_transaction(
-    session: Session, dialect: str, *, write: bool, postgresql_lock_timeout_seconds: int = 30
+    session: Session,
+    dialect: str,
+    *,
+    write: bool,
+    postgresql_lock_timeout_seconds: int = 30,
+    postgresql_schema: str = POSTGRESQL_SCHEMA,
 ) -> None:
     if dialect == "postgresql":
         connection = session.connection(
@@ -37,7 +69,9 @@ def configure_transaction(
         )
         if write:
             acquire_postgresql_write_lock(
-                connection, lock_timeout_seconds=postgresql_lock_timeout_seconds
+                connection,
+                lock_timeout_seconds=postgresql_lock_timeout_seconds,
+                schema=postgresql_schema,
             )
         return
 

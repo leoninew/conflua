@@ -5,14 +5,14 @@ from time import monotonic
 
 from conflua.application.delivery.ports import DeliveryCoordinator
 from conflua.application.dto.delivery import DeliveryOutcome
-from conflua.infrastructure.dispatch.lock import SubmitterLock
+from conflua.infrastructure.dispatch.lock import DispatchLock
 
 
 class DeliveryRunner:
     def __init__(
         self,
         coordinator: DeliveryCoordinator,
-        lock: SubmitterLock,
+        lock: DispatchLock,
         logger: logging.Logger,
         concurrency: int,
     ) -> None:

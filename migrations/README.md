@@ -31,12 +31,13 @@ conflua migrate
 
 ## PostgreSQL 服务端
 
-单个 Conflua 服务进程使用一个专用 PostgreSQL 库的 `public` schema。要求 PostgreSQL 16 及以上版本，已在 PostgreSQL 16.14 和 18.6 验证。桌面版默认使用 SQLite，也可通过 `~/.conflua/.env` 配置 PostgreSQL DSN。首次部署使用空库，`public` 的空库检查会忽略扩展所属对象，例如 `pg_stat_statements` 扩展创建的视图。切换配置会连接新的数据集，已有 SQLite 数据的搬迁需要单独安排。服务会在输入校验时拦截消息正文、实体名称、描述及检索词中的 `NUL`（`\x00`）字节并返回 HTTP `422`。数据库写入锁等待超时时返回 HTTP `503`，错误码为 `database_busy`。
+要求 PostgreSQL 16 及以上版本，已在 PostgreSQL 16.14 和 18.6 验证。默认使用 `public` schema；多设备共享同一个 PostgreSQL 库时，采用**一设备一 Schema**（schema-per-tenant）隔离模式：每台设备配置独立 `CONFLUA_DATABASE__POSTGRESQL_SCHEMA`（仅允许小写字母、数字和下划线，匹配 `^[a-z_][a-z0-9_]{0,62}$` 且不能以 `pg_` 开头）以及互不重复的 `CONFLUA_DATABASE__TSID_NODE`（`0..1023`），即可安全复用同一数据库实例。桌面版默认使用 SQLite，也可通过 `~/.conflua/.env` 配置 PostgreSQL DSN。空库检查会忽略扩展所属对象，例如 `pg_stat_statements` 扩展创建的视图。切换配置会连接新的数据集，已有 SQLite 数据的搬迁需要单独安排。服务会在输入校验时拦截消息正文、实体名称、描述及检索词中的 `NUL`（`\x00`）字节并返回 HTTP `422`。数据库写入锁等待超时时返回 HTTP `503`，错误码为 `database_busy`。
 
-1. 创建专用库。迁移账号需要连接数据库、在 `public` 中创建并管理表、约束、索引及序列。运行账号需要连接数据库、使用 `public`、读取 `alembic_version`、读写业务表并使用序列。迁移和运行可以使用不同账号；若采用分离账号，请在运行环境设置 `CONFLUA_DATABASE__AUTO_MIGRATE=false`。
-2. 通过部署环境的机密配置传入 `CONFLUA_DATABASE__URL`，使用带驱动前缀和数据库名的完整 SQLAlchemy URL（`postgresql+psycopg://user:password@host:5432/dbname`），按部署需要设置 `sslmode`。默认使用 PostgreSQL 直连。经过 PgBouncer 等连接池时，确认池能够接收并应用连接启动参数 `options`，其中包含 `-c search_path=public`。PgBouncer 事务模式下若无法保留这一设置，请使用直连。设置 `CONFLUA_DATA__DIRECTORY` 为服务进程可写的持久目录，默认使用当前工作目录的 `data/`。
-3. 默认情况下（`database.auto_migrate=true`），直接运行 `uv run --locked --extra postgres python -m conflua.server` 或启动桌面端即会自动升级并复核 revision。若关闭自动迁移，先使用迁移账号运行 `uv run --locked --extra postgres python -m conflua.migrate`（或 `conflua migrate`，可重复执行），再启动服务。遇到未知 revision 时，核对目标库、服务版本和备份，再决定升级或恢复。
-4. `Dockerfile` 和 `Dockerfile.cn` 的镜像都带驱动和迁移资源。账号分离或需独立发布步骤时，可先设置 `CONFLUA_DATABASE__AUTO_MIGRATE=false` 并用相同的网络、环境变量和卷执行镜像命令 `python -m conflua.migrate`，再以默认命令启动服务。将本地数据持久卷挂至 `/app/data` 并允许容器用户 UID `10001` 写入。房间工作区和 Agent CLI、登录凭据及运行时连接仍需在服务进程内可用。
+1. 创建专用库。默认 `database.auto_migrate=true` 且目标不是 `public` 时，迁移事务会按需执行 `CREATE SCHEMA IF NOT EXISTS "<schema>"`；若运行与迁移账号分离，请提前由迁移账号或 DBA 建好目标 schema 并授权（运行环境设置 `CONFLUA_DATABASE__AUTO_MIGRATE=false`）。迁移账号需要连接数据库、在目标 schema 中创建并管理表、约束、索引及序列（需要自动建 schema 时还需具备库的 `CREATE` 权限）。运行账号需要连接数据库、使用目标 schema、读取 `alembic_version`、读写业务表并使用序列。
+2. 通过部署环境的机密配置传入 `CONFLUA_DATABASE__URL`，使用带驱动前缀和数据库名的完整 SQLAlchemy URL（`postgresql+psycopg://user:password@host:5432/dbname`），按部署需要设置 `sslmode`。同时按需设置 `CONFLUA_DATABASE__POSTGRESQL_SCHEMA`（默认 `public`）和 `CONFLUA_DATABASE__TSID_NODE`（默认 `0`）。默认使用 PostgreSQL 直连。经过 PgBouncer 等连接池时，确认池能够接收并应用连接启动参数 `options`，其中包含 `-c search_path=<schema>`。PgBouncer 事务模式下若无法保留这一设置，请使用直连。设置 `CONFLUA_DATA__DIRECTORY` 为服务进程可写的持久目录，默认使用当前工作目录的 `data/`；如需单独指定本地图片目录，可设置 `CONFLUA_IMAGES__BACKEND=local` 与 `CONFLUA_IMAGES__LOCAL__DIRECTORY`（留空回退 `<data.directory>/rooms`）。
+3. **租户级咨询锁防护**：PostgreSQL 写事务锁与后台派发锁均按 `schema` 隔离（`"public"` 写锁沿用既有固定 key，其余 schema 与派发锁基于 `blake2b` 派生 signed int64 key）。`DeliveryRunner` 通过独立 `AUTOCOMMIT` 连接持有 session 级派发咨询锁，可防止两台实例误配同一 schema 时并发派发或误触发恢复，同时允许不同 schema 并发运行。
+4. 默认情况下（`database.auto_migrate=true`），直接运行 `uv run --locked --extra postgres python -m conflua.server` 或启动桌面端即会自动升级并复核 revision。若关闭自动迁移，先使用迁移账号运行 `uv run --locked --extra postgres python -m conflua.migrate`（或 `conflua migrate`，可重复执行），再启动服务。遇到未知 revision 时，核对目标库、服务版本和备份，再决定升级或恢复。
+5. `Dockerfile` 和 `Dockerfile.cn` 的镜像都带驱动和迁移资源。账号分离或需独立发布步骤时，可先设置 `CONFLUA_DATABASE__AUTO_MIGRATE=false` 并用相同的网络、环境变量和卷执行镜像命令 `python -m conflua.migrate`，再以默认命令启动服务。将本地数据持久卷挂至 `/app/data` 并允许容器用户 UID `10001` 写入。房间工作区和 Agent CLI、登录凭据及运行时连接仍需在服务进程内可用。
 
 ### 配套备份与恢复
 

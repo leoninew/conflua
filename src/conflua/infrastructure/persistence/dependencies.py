@@ -1,9 +1,11 @@
 import logging
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import cast
 
 from sqlalchemy import create_engine
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import URL, Connection
 
 from conflua.application.persistence import Repositories
 from conflua.application.transactions import OperationGuard, RepositoryScope
@@ -15,8 +17,10 @@ from conflua.infrastructure.persistence.migrations import (
 )
 from conflua.infrastructure.persistence.orm.database import Database as Database
 from conflua.infrastructure.persistence.orm.dialect import (
+    POSTGRESQL_SCHEMA,
     create_postgresql_engine,
     create_sqlite_engine,
+    validate_postgresql_schema,
 )
 from conflua.infrastructure.persistence.orm.scope import SQLAlchemyScope
 from conflua.infrastructure.persistence.orm.transaction import SQLAlchemyTransaction
@@ -60,12 +64,19 @@ def create_database(
     )
 
 
+def _postgresql_schema_check(schema: str) -> Callable[[Connection], None]:
+    if schema == POSTGRESQL_SCHEMA:
+        return check_database_revision
+    return partial(check_database_revision, schema=schema)
+
+
 def open_database_from_url(
     url: URL,
     *,
     auto_migrate: bool = True,
     sqlite_busy_timeout_ms: int = 30000,
     postgresql_lock_timeout_seconds: int = 30,
+    postgresql_schema: str = POSTGRESQL_SCHEMA,
     connect_timeout: int = 10,
     pool_recycle_seconds: int = 1800,
 ) -> Database:
@@ -98,11 +109,17 @@ def open_database_from_url(
             postgresql_lock_timeout_seconds=postgresql_lock_timeout_seconds,
         )
 
+    schema = (
+        validate_postgresql_schema(postgresql_schema)
+        if backend == "postgresql"
+        else POSTGRESQL_SCHEMA
+    )
     engine = (
         create_postgresql_engine(
             url,
             connect_timeout=connect_timeout,
             pool_recycle_seconds=pool_recycle_seconds,
+            schema=schema,
         )
         if backend == "postgresql"
         else create_engine(url, hide_parameters=True)
@@ -114,6 +131,7 @@ def open_database_from_url(
                 run_postgresql_migrations(
                     connection,
                     lock_timeout_seconds=postgresql_lock_timeout_seconds,
+                    schema=schema,
                 )
             logger.info("Database migration completed backend=%s", backend)
         except BaseException:
@@ -121,8 +139,9 @@ def open_database_from_url(
             raise
     return Database(
         engine=engine,
-        schema_check=check_database_revision,
+        schema_check=_postgresql_schema_check(schema),
         postgresql_lock_timeout_seconds=postgresql_lock_timeout_seconds,
+        postgresql_schema=schema,
     )
 
 
@@ -131,6 +150,7 @@ def migrate_database_from_url(
     *,
     sqlite_busy_timeout_ms: int = 30000,
     postgresql_lock_timeout_seconds: int = 30,
+    postgresql_schema: str = POSTGRESQL_SCHEMA,
     connect_timeout: int = 10,
     pool_recycle_seconds: int = 1800,
 ) -> None:
@@ -149,11 +169,17 @@ def migrate_database_from_url(
             engine.dispose()
         return
 
+    schema = (
+        validate_postgresql_schema(postgresql_schema)
+        if backend == "postgresql"
+        else POSTGRESQL_SCHEMA
+    )
     engine = (
         create_postgresql_engine(
             url,
             connect_timeout=connect_timeout,
             pool_recycle_seconds=pool_recycle_seconds,
+            schema=schema,
         )
         if backend == "postgresql"
         else create_engine(url, hide_parameters=True)
@@ -163,6 +189,7 @@ def migrate_database_from_url(
             run_postgresql_migrations(
                 connection,
                 lock_timeout_seconds=postgresql_lock_timeout_seconds,
+                schema=schema,
             )
     finally:
         engine.dispose()

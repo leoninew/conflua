@@ -108,6 +108,7 @@ def create_http_dependencies(
     repository_resolver = create_git_repository_resolver()
     image_store = create_image_store(
         paths.rooms,
+        config=config.images if config is not None else None,
         max_bytes=config.limits.image_max_bytes if config is not None else None,
     )
 

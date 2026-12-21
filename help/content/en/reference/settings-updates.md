@@ -81,4 +81,18 @@ Desktop builds include the PostgreSQL driver and migrations. Add your connection
 CONFLUA_DATABASE__URL=postgresql+psycopg://conflua@localhost/conflua
 ```
 
+When multiple devices share one PostgreSQL database, assign each device its own schema and TSID node (`0..1023`) for schema-per-tenant isolation (defaults are `public` and `0`):
+
+```bash
+CONFLUA_DATABASE__POSTGRESQL_SCHEMA=device_a
+CONFLUA_DATABASE__TSID_NODE=1
+```
+
+To customize the local image storage directory (leave unset to fall back to `<data.directory>/rooms`):
+
+```bash
+CONFLUA_IMAGES__BACKEND=local
+CONFLUA_IMAGES__LOCAL__DIRECTORY=./data/rooms
+```
+
 Switching to PostgreSQL does not automatically move existing SQLite data—see `migrations/README.md` in the repo.

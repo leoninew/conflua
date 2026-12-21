@@ -7,6 +7,7 @@ import pytest
 from pytest import MonkeyPatch
 
 from conflua.bootstrap import paths
+from conflua.bootstrap.config import load_settings
 from conflua.infrastructure.dispatch.lock import SubmitterLock
 from conflua.infrastructure.persistence.guards import FileOperationGuard
 
@@ -159,3 +160,48 @@ def test_storage_layout_resolves_relative_directory_and_rejects_unwritable(
     layout.rooms.touch()
     with pytest.raises(RuntimeError, match="not writable"):
         layout.prepare()
+
+
+def test_app_settings_resolves_images_local_directory_and_preserves_none(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    resources = tmp_path / "resources"
+    config = resources / "config" / "conflua.yaml"
+    config.parent.mkdir(parents=True)
+    copyfile(APP_CONFIG, config)
+    user_root = tmp_path / "user"
+    user_root.mkdir()
+    monkeypatch.delenv("CONFLUA_PROFILE", raising=False)
+    monkeypatch.delenv("CONFLUA_IMAGES__LOCAL__DIRECTORY", raising=False)
+
+    default_settings = paths.load_app_settings(user_root=user_root, resources=resources)
+    assert default_settings.images.backend == "local"
+    assert default_settings.images.local.directory is None
+
+    (user_root / ".env").write_text(
+        "CONFLUA_IMAGES__LOCAL__DIRECTORY=./uploads/images\n",
+        encoding="utf-8",
+    )
+    load_settings.cache_clear()
+    app_settings = paths.load_app_settings(user_root=user_root, resources=resources)
+    assert app_settings.images.local.directory == (user_root / "uploads/images").resolve()
+
+    (resources / ".env.dev").write_text(
+        "CONFLUA_IMAGES__LOCAL__DIRECTORY=./dev-images\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CONFLUA_PROFILE", "dev")
+    load_settings.cache_clear()
+    dev_settings = paths.load_app_settings(user_root=user_root, resources=resources)
+    assert dev_settings.images.local.directory == (resources / "dev-images").resolve()
+
+    monkeypatch.setenv("CONFLUA_IMAGES__LOCAL__DIRECTORY", "   ")
+    load_settings.cache_clear()
+    blank_settings = paths.load_app_settings(user_root=user_root, resources=resources)
+    assert blank_settings.images.local.directory is None
+
+    abs_dir = (tmp_path / "abs-images").resolve()
+    monkeypatch.setenv("CONFLUA_IMAGES__LOCAL__DIRECTORY", str(abs_dir))
+    load_settings.cache_clear()
+    abs_settings = paths.load_app_settings(user_root=user_root, resources=resources)
+    assert abs_settings.images.local.directory == abs_dir

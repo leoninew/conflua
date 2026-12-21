@@ -8,6 +8,12 @@ from alembic.config import Config
 from sqlalchemy import Text, column, select, table, text
 from sqlalchemy.engine import URL, Connection
 
+from conflua.infrastructure.persistence.orm.dialect import (
+    POSTGRESQL_SCHEMA as POSTGRESQL_SCHEMA,
+)
+from conflua.infrastructure.persistence.orm.dialect import (
+    validate_postgresql_schema,
+)
 from conflua.resources import resource_root
 
 MIGRATION_HEAD = "sqlite_channel_base_branch_20261215"
@@ -22,7 +28,6 @@ _POSTGRESQL_UPGRADE_REVISIONS = {
     "postgresql_tasks_20261202",
     "postgresql_task_timing_20261203",
 }
-POSTGRESQL_SCHEMA = "public"
 
 # Relations owned by extensions (for example pg_stat_statements on managed services)
 # are not application objects and must not make an empty database look populated.
@@ -44,11 +49,16 @@ _POSTGRESQL_SCHEMA_OBJECTS = text(
 )
 
 
-def check_database_revision(connection: Connection, *, for_migration: bool = False) -> None:
-    schema = None
+def check_database_revision(
+    connection: Connection,
+    *,
+    schema: str = POSTGRESQL_SCHEMA,
+    for_migration: bool = False,
+) -> None:
+    target_schema: str | None = None
     if connection.dialect.name == "postgresql":
-        schema = POSTGRESQL_SCHEMA
-        objects = set(connection.scalars(_POSTGRESQL_SCHEMA_OBJECTS, {"schema": schema}))
+        target_schema = validate_postgresql_schema(schema)
+        objects = set(connection.scalars(_POSTGRESQL_SCHEMA_OBJECTS, {"schema": target_schema}))
         head = POSTGRESQL_MIGRATION_HEAD
         upgrade_revisions = _POSTGRESQL_UPGRADE_REVISIONS
     else:
@@ -66,7 +76,7 @@ def check_database_revision(connection: Connection, *, for_migration: bool = Fal
             "Room database is not migrated; run `conflua migrate` or `python -m conflua.migrate`"
         )
     if "alembic_version" in objects:
-        version = table("alembic_version", column("version_num", Text), schema=schema)
+        version = table("alembic_version", column("version_num", Text), schema=target_schema)
         revisions = list(connection.scalars(select(version.c.version_num)))
     else:
         revisions = []
@@ -139,8 +149,11 @@ def run_postgresql_migrations(
     resources: Path | None = None,
     revision: str = "head",
     lock_timeout_seconds: int = 30,
+    schema: str = POSTGRESQL_SCHEMA,
 ) -> None:
+    validated_schema = validate_postgresql_schema(schema)
     config = _configuration("postgresql", resources=resources)
     config.attributes["connection"] = connection
     config.attributes["postgresql_lock_timeout_seconds"] = lock_timeout_seconds
+    config.attributes["postgresql_schema"] = validated_schema
     command.upgrade(config, revision)

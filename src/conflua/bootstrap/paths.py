@@ -20,6 +20,15 @@ def resolve_path(path: Path, *, root: Path) -> Path:
     return (expanded if expanded.is_absolute() else root / expanded).resolve()
 
 
+def ensure_writable_directory(path: Path, *, label: str = "Local data directory") -> None:
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        with TemporaryFile(dir=path):
+            pass
+    except OSError as exc:
+        raise RuntimeError(f"{label} is not writable: {path}") from exc
+
+
 @dataclass(frozen=True)
 class LocalStoragePaths:
     directory: Path
@@ -41,12 +50,7 @@ class LocalStoragePaths:
 
     def prepare(self) -> None:
         for path in (self.directory, self.rooms, self.worktrees, self.locks):
-            try:
-                path.mkdir(parents=True, exist_ok=True)
-                with TemporaryFile(dir=path):
-                    pass
-            except OSError as exc:
-                raise RuntimeError(f"Local data directory is not writable: {path}") from exc
+            ensure_writable_directory(path)
 
 
 def _resolve_database_url(database: DatabaseSettings, *, root: Path) -> DatabaseSettings:
@@ -81,6 +85,11 @@ def load_app_settings(*, user_root: Path | None = None, resources: Path | None =
             override_file=active_user_root / ".env",
         )
         path_root = active_user_root
+    images_local_directory = (
+        resolve_path(settings.images.local.directory, root=path_root)
+        if settings.images.local.directory is not None
+        else None
+    )
     return settings.model_copy(
         update={
             "static": settings.static.model_copy(
@@ -89,6 +98,13 @@ def load_app_settings(*, user_root: Path | None = None, resources: Path | None =
             "database": _resolve_database_url(settings.database, root=path_root),
             "data": settings.data.model_copy(
                 update={"directory": resolve_path(settings.data.directory, root=path_root)}
+            ),
+            "images": settings.images.model_copy(
+                update={
+                    "local": settings.images.local.model_copy(
+                        update={"directory": images_local_directory}
+                    )
+                }
             ),
         }
     )

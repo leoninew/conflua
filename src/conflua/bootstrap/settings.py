@@ -1,5 +1,6 @@
+import re
 from pathlib import Path
-from typing import Self
+from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from sqlalchemy.engine import URL, make_url
@@ -11,6 +12,7 @@ from conflua.application.config import (
     DesktopConfig,
     DispatchConfig,
     GitConfig,
+    ImageStorageConfig,
     LimitsConfig,
     LoggingConfig,
     PluginSyncConfig,
@@ -64,6 +66,9 @@ class StaticSettings(BaseModel):
     directory: Path
 
 
+_POSTGRESQL_SCHEMA_PATTERN = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+
+
 class DatabaseSettings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
     url: SecretStr = Field(
@@ -74,6 +79,20 @@ class DatabaseSettings(BaseModel):
     pool_recycle_seconds: int = Field(default=1800, ge=60, le=86400)
     sqlite_busy_timeout_ms: int = Field(default=30000, ge=1000, le=300000)
     postgresql_lock_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    postgresql_schema: str = "public"
+    tsid_node: int = Field(default=0, ge=0, le=1023)
+
+    @field_validator("postgresql_schema", mode="before")
+    @classmethod
+    def validate_postgresql_schema(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        normalized = value.strip()
+        if not _POSTGRESQL_SCHEMA_PATTERN.fullmatch(normalized):
+            raise ValueError("database.postgresql_schema must match ^[a-z_][a-z0-9_]{0,62}$")
+        if normalized.startswith("pg_"):
+            raise ValueError("database.postgresql_schema cannot use reserved 'pg_' prefix")
+        return normalized
 
     def sqlalchemy_url(self) -> URL:
         try:
@@ -97,6 +116,24 @@ class DataSettings(BaseModel):
         if isinstance(value, str) and not value.strip():
             raise ValueError("data.directory cannot be blank")
         return value
+
+
+class ImagesLocalSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    directory: Path | None = None
+
+    @field_validator("directory", mode="before")
+    @classmethod
+    def validate_directory(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
+class ImagesSettings(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    backend: Literal["local"] = "local"
+    local: ImagesLocalSettings = Field(default_factory=ImagesLocalSettings)
 
 
 class CodexSettings(BaseModel):
@@ -269,6 +306,7 @@ class Settings(BaseModel):
     static: StaticSettings
     database: DatabaseSettings
     data: DataSettings = Field(default_factory=DataSettings)
+    images: ImagesSettings = Field(default_factory=ImagesSettings)
     codex: CodexSettings = Field(default_factory=CodexSettings)
     antigravity: AntigravitySettings = Field(default_factory=AntigravitySettings)
     grok: GrokSettings = Field(default_factory=GrokSettings)
@@ -347,5 +385,9 @@ class Settings(BaseModel):
                 request_end=self.logging.request.end,
                 request_failed=self.logging.request.failed,
                 response_body=self.logging.response.body,
+            ),
+            images=ImageStorageConfig(
+                backend=self.images.backend,
+                local_directory=self.images.local.directory,
             ),
         )

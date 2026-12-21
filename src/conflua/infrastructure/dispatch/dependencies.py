@@ -3,7 +3,7 @@ from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 
-from conflua.application.config import DispatchConfig
+from conflua.application.config import DispatchConfig, ImageStorageConfig
 from conflua.application.delivery.ports import DeliveryDriver
 from conflua.application.delivery.service import DeliveryService
 from conflua.application.members.service import MemberService
@@ -11,7 +11,7 @@ from conflua.application.members.sessions import SessionDriver
 from conflua.application.transactions import OperationGuard
 from conflua.domain.rooms.names import DEFAULT_NAME_MAX_LENGTH
 from conflua.infrastructure.dispatch.delivery import DeliveryRunner
-from conflua.infrastructure.dispatch.lock import SubmitterLock
+from conflua.infrastructure.dispatch.lock import DispatchLock, PostgresDispatchLock, SubmitterLock
 from conflua.infrastructure.dispatch.presence import MemberPresenceRunner
 from conflua.infrastructure.images.dependencies import create_image_store
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
@@ -29,10 +29,11 @@ def create_delivery_runner(
     dispatch_target: Path,
     name_max_length: int = DEFAULT_NAME_MAX_LENGTH,
     image_max_bytes: int | None = None,
+    image_config: ImageStorageConfig | None = None,
     dispatch: DispatchConfig | None = None,
 ) -> DeliveryRunner:
     active_dispatch = dispatch or DispatchConfig()
-    images = create_image_store(rooms_directory, max_bytes=image_max_bytes)
+    images = create_image_store(rooms_directory, config=image_config, max_bytes=image_max_bytes)
     service = DeliveryService(
         create_repository_scope(database),
         driver,
@@ -43,9 +44,14 @@ def create_delivery_runner(
         retry_base_seconds=active_dispatch.retry_base_seconds,
         retry_max_seconds=active_dispatch.retry_max_seconds,
     )
+    lock: DispatchLock = (
+        PostgresDispatchLock(database.engine, database.postgresql_schema, logger=logger)
+        if database.engine.dialect.name == "postgresql"
+        else SubmitterLock(dispatch_target)
+    )
     return DeliveryRunner(
         service,
-        SubmitterLock(dispatch_target),
+        lock,
         logger,
         concurrency,
     )
