@@ -630,11 +630,11 @@ def test_resolve_web_build_command_prefers_pnpm_then_corepack(binary: ModuleType
     env = {"PATH": "/fake"}
     assert binary.resolve_web_build_command(
         env, which=lambda name, path=None: f"/bin/{name}" if name == "pnpm" else None
-    ) == ["/bin/pnpm", "--dir", "web", "build"]
+    ) == ["/bin/pnpm", "build"]
 
     assert binary.resolve_web_build_command(
         env, which=lambda name, path=None: f"/bin/{name}" if name == "corepack" else None
-    ) == ["/bin/corepack", "pnpm", "--dir", "web", "build"]
+    ) == ["/bin/corepack", "pnpm", "build"]
 
     with pytest.raises(FileNotFoundError, match="pnpm"):
         binary.resolve_web_build_command(env, which=lambda name, path=None: None)
@@ -657,7 +657,7 @@ def test_build_desktop_package_runs_web_before_hook_and_pyinstaller(
     )
 
     assert events == [
-        (tmp_path, ["/tools/pnpm", "--dir", "web", "build"]),
+        (tmp_path / "web", ["/tools/pnpm", "build"]),
         "before_pyinstaller",
         (
             tmp_path,

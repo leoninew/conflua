@@ -88,10 +88,10 @@ def resolve_web_build_command(
     search_path = (os.environ if env is None else env).get("PATH")
     pnpm = which("pnpm", path=search_path)
     if pnpm:
-        return [pnpm, "--dir", "web", "build"]
+        return [pnpm, "build"]
     corepack = which("corepack", path=search_path)
     if corepack:
-        return [corepack, "pnpm", "--dir", "web", "build"]
+        return [corepack, "pnpm", "build"]
     raise FileNotFoundError("Could not locate `pnpm` or `corepack` on PATH for web build")
 
 
@@ -155,7 +155,7 @@ def build_desktop_package(
     uv = resolve_uv_executable(process_env, which=which)
     if not skip_web_build:
         web_cmd = resolve_web_build_command(process_env, which=which)
-        run_step("Building web frontend...", web_cmd, repo_root, process_env)
+        run_step("Building web frontend...", web_cmd, repo_root / "web", process_env)
     if before_pyinstaller is not None:
         before_pyinstaller()
     pyi_cmd = pyinstaller_build_command(uv, distpath=distpath, workpath=workpath)

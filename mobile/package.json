@@ -3,14 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.34.9",
   "engines": {
     "node": ">=24.0.0"
   },
   "scripts": {
     "build:hub": "node scripts/build-hub.mjs",
     "typecheck:hub": "tsc -p hub/tsconfig.json --noEmit",
-    "cap:sync": "pnpm run build:hub && cap sync android",
-    "cap:copy": "pnpm run build:hub && cap copy android",
+    "cap:sync": "node scripts/build-hub.mjs && cap sync android",
+    "cap:copy": "node scripts/build-hub.mjs && cap copy android",
     "cap:doctor": "cap doctor android"
   },
   "dependencies": {

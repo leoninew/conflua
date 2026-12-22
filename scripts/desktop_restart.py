@@ -541,7 +541,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--skip-web-build",
         action="store_true",
-        help="Skip `pnpm --dir web build` and reuse existing `web/dist`",
+        help="Skip building `web/dist` and reuse existing frontend build output",
     )
     parser.add_argument(
         "--no-restart",
