@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backend;
+mod capabilities;
 mod close_flow;
 mod commands;
 mod geometry;
@@ -383,6 +384,11 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let state = state_for_setup;
+
+            let dynamic_capability =
+                capabilities::build_dynamic_capability(&nav_policy.origin_string())
+                    .map_err(std::io::Error::other)?;
+            app.add_capability(dynamic_capability)?;
 
             let quit_state = state.clone();
             let tray_state = tray::build_tray(

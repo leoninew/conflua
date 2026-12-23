@@ -1,13 +1,9 @@
+import { parseAppUpdateSnapshot, type AppUpdateSnapshot } from "@/services/appUpdateTypes";
+import { callAndroidBridge, getAndroidShell } from "@/services/capacitorBridgeCore";
 import {
-  APP_UPDATE_STATE_EVENT,
-  parseAppUpdateSnapshot,
-  type AppUpdateSnapshot,
-} from "@/services/appUpdateTypes";
-import {
-  callAndroidBridge,
-  getAndroidShell,
-  subscribeAndroidWindowEvent,
-} from "@/services/capacitorBridgeCore";
+  subscribeShellAppUpdateEvent,
+  type ShellAppUpdateBridge,
+} from "@/services/shell/appUpdateBridge";
 
 export function canAndroidAppUpdate(): boolean {
   const shell = getAndroidShell();
@@ -66,12 +62,16 @@ export function installAndroidAppUpdate(): AppUpdateSnapshot | null {
 export function subscribeAndroidAppUpdateState(
   listener: (snapshot: AppUpdateSnapshot) => void,
 ): () => void {
-  return subscribeAndroidWindowEvent(
-    APP_UPDATE_STATE_EVENT,
-    (detail) => {
-      const parsed = parseAppUpdateSnapshot(detail);
-      return parsed && parsed.platform === "android" ? parsed : null;
-    },
-    listener,
-  );
+  return subscribeShellAppUpdateEvent("android", listener);
 }
+
+export const androidAppUpdateBridge: ShellAppUpdateBridge = {
+  platform: "android",
+  isAvailable: canAndroidAppUpdate,
+  getState: getAndroidAppUpdateState,
+  checkForUpdate: checkAndroidAppUpdate,
+  downloadUpdate: downloadAndroidAppUpdate,
+  cancelDownload: cancelAndroidAppUpdateDownload,
+  installUpdate: installAndroidAppUpdate,
+  subscribeState: subscribeAndroidAppUpdateState,
+};

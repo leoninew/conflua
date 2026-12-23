@@ -1,23 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "Minimal desktop capabilities for the local Conflua UI served on loopback HTTP.",
+  "description": "Static baseline capability; runtime binds exact loopback origin and minimal IPC permissions via CapabilityBuilder.",
   "windows": ["main"],
-  "remote": {
-    "urls": [
-      "http://127.0.0.1:*/**",
-      "http://localhost:*/**"
-    ]
-  },
-  "permissions": [
-    "core:default",
-    "dialog:allow-open",
-    "dialog:allow-message",
-    "dialog:allow-confirm",
-    "allow-exit-app",
-    "allow-cancel-exit",
-    "allow-shell-set-unread",
-    "allow-shell-sync-language",
-    "allow-shell-info"
-  ]
+  "local": false,
+  "permissions": []
 }

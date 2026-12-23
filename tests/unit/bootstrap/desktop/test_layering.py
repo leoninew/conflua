@@ -4,7 +4,7 @@ import ast
 from pathlib import Path
 
 HOST_ROOT = (
-    Path(__file__).resolve().parents[3] / "src" / "conflua" / "bootstrap" / "desktop" / "host"
+    Path(__file__).resolve().parents[4] / "src" / "conflua" / "bootstrap" / "desktop" / "host"
 )
 FORBIDDEN_PREFIXES: tuple[str, ...] = (
     "webview",

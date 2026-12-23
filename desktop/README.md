@@ -19,9 +19,10 @@ desktop/
   src/
     main.rs                 # 启动、Tauri 窗口、事件连线、退出编排
     backend.rs              # /local/desktop/* HTTP 客户端（携带 X-Conflua-Desktop-Token）
+    capabilities.rs         # 运行时按 ready.url 精确端口构造动态 Capability（无通配端口与 core:default）
     close_flow.rs           # 关闭与退出决策状态机
     commands.rs             # Tauri IPC 命令（exit_app / cancel_exit / shell_set_unread / shell_sync_language / shell_info）
-    geometry.rs             # 窗口几何 300ms 去抖与 flush
+    geometry/               # 窗口几何子模块（mod.rs / bounds.rs / debouncer.rs）
     job_object.rs           # Windows Job Object（KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK，C06）
     messages.rs             # 本地化文案与 63 字符托盘提示截断
     native_dialog.rs        # 原生错误框 / 退出确认兜底（Windows MessageBoxW）
@@ -37,7 +38,7 @@ desktop/
 - 初始化脚本仅在 `ready.url` 同源下注入 `window.__confluaDesktopShell = { kind: "tauri", apiVersion: 1, token }`（冻结且不可覆写）。
 - IPC 命令清单：`exit_app`、`cancel_exit`、`shell_set_unread(hasUnread, count)`、`shell_sync_language(locale)`、`shell_info`。
 - 有活跃会话或处于询问模式关闭时调用 `window.__confluaRequestDesktopExit({ activeSessionCount })`；页面未就绪或返回非 `true` 时退回原生确认框。
-- `capabilities/main.json` 仅放行 `http://127.0.0.1:*/**` 与 `http://localhost:*/**`，权限为 `core:default`、`dialog:allow-open`、`dialog:allow-message`、`dialog:allow-confirm` 及 `build.rs` 通过 `AppManifest::commands` 自动生成的 5 条应用命令权限（`allow-exit-app`、`allow-cancel-exit`、`allow-shell-set-unread`、`allow-shell-sync-language`、`allow-shell-info`）。
+- 权限最小化：静态 `capabilities/main.json` 不再声明通配端口或 `core:default`（`local: false`、`permissions: []`）；外壳在 `ready` 握手并校验 `ready.url` 后，经 `Manager::add_capability` + `CapabilityBuilder` 仅向本次实际绑定的精确 loopback origin（`http://127.0.0.1:<port>/**`）授予 `dialog:allow-open`、`dialog:allow-message`、`dialog:allow-confirm` 及 `build.rs` 通过 `AppManifest::commands` 自动生成的 5 条应用命令权限（`allow-exit-app`、`allow-cancel-exit`、`allow-shell-set-unread`、`allow-shell-sync-language`、`allow-shell-info`），不授予任何 `core:*` 权限。
 
 ## 开发与验证
 

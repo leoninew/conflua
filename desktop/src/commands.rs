@@ -59,16 +59,12 @@ pub fn shell_info(state: State<'_, AppState>) -> ShellInfo {
 
 #[cfg(test)]
 mod tests {
+    use crate::capabilities::build_dynamic_capability_spec;
+
     #[test]
-    fn main_capability_grants_all_app_commands_and_restricts_remote_urls_to_loopback() {
-        let raw = include_str!("../capabilities/main.json");
-        let parsed: serde_json::Value = serde_json::from_str(raw).expect("valid capability json");
-        let perms: Vec<&str> = parsed["permissions"]
-            .as_array()
-            .expect("permissions array")
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect();
+    fn dynamic_capability_grants_all_app_commands_for_exact_loopback_origin() {
+        let spec =
+            build_dynamic_capability_spec("http://127.0.0.1:41234").expect("valid loopback origin");
         for required in [
             "allow-exit-app",
             "allow-cancel-exit",
@@ -80,17 +76,10 @@ mod tests {
             "dialog:allow-confirm",
         ] {
             assert!(
-                perms.contains(&required),
-                "capabilities/main.json missing permission {required}"
+                spec.permissions.contains(&required),
+                "dynamic capability missing permission {required}"
             );
         }
-
-        let urls: Vec<&str> = parsed["remote"]["urls"]
-            .as_array()
-            .expect("remote.urls array")
-            .iter()
-            .filter_map(|v| v.as_str())
-            .collect();
-        assert_eq!(urls, vec!["http://127.0.0.1:*/**", "http://localhost:*/**"]);
+        assert_eq!(spec.remote_url_pattern, "http://127.0.0.1:41234/**");
     }
 }

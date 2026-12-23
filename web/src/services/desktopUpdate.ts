@@ -1,9 +1,9 @@
-import {
-  APP_UPDATE_STATE_EVENT,
-  parseAppUpdateSnapshot,
-  type AppUpdateSnapshot,
-} from "@/services/appUpdateTypes";
+import { parseAppUpdateSnapshot, type AppUpdateSnapshot } from "@/services/appUpdateTypes";
 import { isDesktopShell } from "@/services/remoteContext";
+import {
+  subscribeShellAppUpdateEvent,
+  type ShellAppUpdateBridge,
+} from "@/services/shell/appUpdateBridge";
 import { getDesktopShellBridge, type DesktopShellBridge } from "@/services/shell/desktopBridge";
 
 export type PyWebViewUpdateApi = Pick<
@@ -113,18 +113,17 @@ export async function openDesktopAppUpdateDownload(): Promise<boolean> {
 export function subscribeDesktopAppUpdateState(
   listener: (snapshot: AppUpdateSnapshot) => void,
 ): () => void {
-  if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
-    return () => {};
-  }
-  const handler = (event: Event) => {
-    const customEvent = event as CustomEvent<unknown>;
-    const parsed = parseAppUpdateSnapshot(customEvent.detail);
-    if (parsed && parsed.platform === "desktop") {
-      listener(parsed);
-    }
-  };
-  window.addEventListener(APP_UPDATE_STATE_EVENT, handler);
-  return () => {
-    window.removeEventListener(APP_UPDATE_STATE_EVENT, handler);
-  };
+  return subscribeShellAppUpdateEvent("desktop", listener);
 }
+
+export const desktopAppUpdateBridge: ShellAppUpdateBridge = {
+  platform: "desktop",
+  isAvailable: canDesktopAppUpdate,
+  getState: getDesktopAppUpdateState,
+  checkForUpdate: checkDesktopAppUpdate,
+  downloadUpdate: downloadDesktopAppUpdate,
+  cancelDownload: cancelDesktopAppUpdateDownload,
+  installUpdate: installDesktopAppUpdate,
+  openDownload: openDesktopAppUpdateDownload,
+  subscribeState: subscribeDesktopAppUpdateState,
+};

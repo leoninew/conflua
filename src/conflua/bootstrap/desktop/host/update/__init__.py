@@ -24,6 +24,7 @@ from conflua.bootstrap.desktop.host.update.manager import (
     UPDATE_EVENT_NAME,
     DesktopUpdateManager,
     UpdateStatus,
+    _classify_download_error,
 )
 from conflua.bootstrap.desktop.host.update.release import (
     GITHUB_API_LATEST_URL,
@@ -44,6 +45,7 @@ from conflua.bootstrap.desktop.host.update.release import (
     parse_sha256_text,
     select_desktop_release_from_list,
 )
+from conflua.bootstrap.desktop.host.update.state import DesktopUpdateState
 from conflua.bootstrap.desktop.host.update.transport import (
     DOWNLOAD_TIMEOUT_SECONDS,
     MAX_JSON_RESPONSE_BYTES,
@@ -68,6 +70,7 @@ __all__ = [
     "DOWNLOAD_TIMEOUT_SECONDS",
     "DesktopPlatformTarget",
     "DesktopUpdateManager",
+    "DesktopUpdateState",
     "GITHUB_API_LATEST_URL",
     "GITHUB_API_RELEASES_URL",
     "GITHUB_REPO",
@@ -84,6 +87,7 @@ __all__ = [
     "UrlOpener",
     "_TrustedGitHubRedirectHandler",
     "_build_ssl_context",
+    "_classify_download_error",
     "_default_url_opener",
     "_is_directory_writable",
     "_is_timeout_error",
