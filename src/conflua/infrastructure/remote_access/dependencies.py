@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from conflua.application.config import RemoteAccessConfig
+from conflua.application.dto.remote_access import LanListenerStatus
 from conflua.application.remote_access.peer_service import RemotePeerService
 from conflua.application.remote_access.service import RemoteAccessService
 from conflua.infrastructure.preferences.store import FilePreferencesStore
@@ -31,6 +32,12 @@ from conflua.infrastructure.remote_access.lan_network import (
 )
 from conflua.infrastructure.remote_access.lan_network import (
     active_lan_interfaces as active_lan_interfaces,
+)
+from conflua.infrastructure.remote_access.lan_watcher import (
+    DEFAULT_LAN_WATCH_INTERVAL_SECONDS as DEFAULT_LAN_WATCH_INTERVAL_SECONDS,
+)
+from conflua.infrastructure.remote_access.lan_watcher import (
+    LanInterfaceWatcher as LanInterfaceWatcher,
 )
 from conflua.infrastructure.remote_access.peer_client import RemotePeerClient as RemotePeerClient
 from conflua.infrastructure.remote_access.peer_proxy import RemotePeerProxy as RemotePeerProxy
@@ -62,10 +69,12 @@ from conflua.infrastructure.remote_access.tunnel_pool import (
 __all__ = [
     "ASGIApp",
     "ConnectFn",
+    "DEFAULT_LAN_WATCH_INTERVAL_SECONDS",
     "DeviceIdentity",
     "DeviceIdentityStore",
     "LanAccessListener",
     "LanInterface",
+    "LanInterfaceWatcher",
     "LanPairingBroker",
     "RemoteAccessDatabase",
     "RemoteAccessTunnelClient",
@@ -79,6 +88,7 @@ __all__ = [
     "active_lan_interfaces",
     "create_device_identity_store",
     "create_lan_access_runtime",
+    "create_lan_interface_watcher",
     "create_peer_store",
     "create_remote_access_database",
     "create_remote_access_service",
@@ -144,6 +154,23 @@ def create_lan_access_runtime(
     lan_listener = LanAccessListener(lan_gate, interfaces_fn=interfaces_fn)
     service.attach_lan_listener(lan_listener)
     return lan_listener, lan_broker
+
+
+def create_lan_interface_watcher(
+    *,
+    is_enabled_fn: Callable[[], bool],
+    reconcile_fn: Callable[[Sequence[LanInterface]], LanListenerStatus],
+    get_status_fn: Callable[[], LanListenerStatus] | None = None,
+    interfaces_fn: Callable[[], list[LanInterface]] = active_lan_interfaces,
+    interval_seconds: float = DEFAULT_LAN_WATCH_INTERVAL_SECONDS,
+) -> LanInterfaceWatcher:
+    return LanInterfaceWatcher(
+        is_enabled_fn=is_enabled_fn,
+        reconcile_fn=reconcile_fn,
+        get_status_fn=get_status_fn,
+        interfaces_fn=interfaces_fn,
+        interval_seconds=interval_seconds,
+    )
 
 
 def create_remote_access_tunnel(

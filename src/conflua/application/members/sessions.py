@@ -46,6 +46,7 @@ from conflua.application.members.presence import (
 )
 from conflua.application.persistence import (
     Repositories,
+    attach_metadata_repository_key,
     build_metadata,
     record_session_change,
     resolve_active_channel,
@@ -539,15 +540,7 @@ class MemberSessionService:
                     refreshed = active_member(
                         repos.members.list_members(resolved_room_id, resolved_channel_id), member_id
                     )
-                    return ChangedMember(
-                        **refreshed.model_dump(),
-                        metadata=build_metadata(
-                            repos,
-                            resolved_room_id,
-                            resolved_channel_id,
-                            repository_resolver=self._repository_resolver,
-                        ),
-                    )
+                    metadata = build_metadata(repos, resolved_room_id, resolved_channel_id)
             except MemberResumeConflictError:
                 raise
             except Exception as exc:
@@ -562,6 +555,10 @@ class MemberSessionService:
                     member_id=member_id,
                     runtime=info.runtime,
                 ) from exc
+            return ChangedMember(
+                **refreshed.model_dump(),
+                metadata=attach_metadata_repository_key(metadata, self._repository_resolver),
+            )
 
     def close_member_session(self, room_id: str, member_id: str) -> ChangedMember:
         with self.scope.read() as repos:
@@ -607,15 +604,11 @@ class MemberSessionService:
                         )
                 members = repos.members.list_members(resolved_room_id, resolved_channel_id)
                 refreshed = next((item for item in members if item.id == member_id), member)
-                return ChangedMember(
-                    **refreshed.model_dump(),
-                    metadata=build_metadata(
-                        repos,
-                        resolved_room_id,
-                        resolved_channel_id,
-                        repository_resolver=self._repository_resolver,
-                    ),
-                )
+                metadata = build_metadata(repos, resolved_room_id, resolved_channel_id)
+            return ChangedMember(
+                **refreshed.model_dump(),
+                metadata=attach_metadata_repository_key(metadata, self._repository_resolver),
+            )
 
     def _model_target(
         self, room_id: str, member_id: str, *, active_only: bool = False

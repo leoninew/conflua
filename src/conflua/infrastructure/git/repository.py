@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 import subprocess
@@ -13,8 +14,13 @@ from conflua.domain.rooms.errors import RoomInputError
 from conflua.domain.rooms.repository import normalize_repository_url
 from conflua.domain.rooms.rules import normalize_workspace_identity
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_GIT_CONFIG_TIMEOUT_SECONDS = 2.0
+DEFAULT_FS_PROBE_TIMEOUT_SECONDS = 0.5
 DEFAULT_NEGATIVE_CACHE_TTL_SECONDS = 10.0
+DEFAULT_BLOCKED_COOLDOWN_SECONDS = 30.0
+DEFAULT_MAX_CONCURRENT_PROBES = 4
 DEFAULT_MAX_CACHE_ENTRIES = 1024
 
 _SECTION_PATTERN = re.compile(
@@ -28,6 +34,16 @@ class _CacheEntry:
     repository_key: str | None
     cached_at: float
     is_negative: bool
+
+
+class _InflightProbe:
+    __slots__ = ("completed", "done", "result", "timed_out")
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.result: str | None = None
+        self.completed = False
+        self.timed_out = False
 
 
 def _unescape_git_string(raw: str) -> str:
@@ -224,41 +240,42 @@ class GitRepositoryResolver:
         self,
         *,
         timeout_seconds: float = DEFAULT_GIT_CONFIG_TIMEOUT_SECONDS,
+        fs_timeout_seconds: float | None = None,
         negative_ttl_seconds: float = DEFAULT_NEGATIVE_CACHE_TTL_SECONDS,
+        blocked_cooldown_seconds: float = DEFAULT_BLOCKED_COOLDOWN_SECONDS,
+        max_workers: int = DEFAULT_MAX_CONCURRENT_PROBES,
         max_entries: int = DEFAULT_MAX_CACHE_ENTRIES,
         monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self._timeout_seconds = min(max(0.1, timeout_seconds), DEFAULT_GIT_CONFIG_TIMEOUT_SECONDS)
+        if fs_timeout_seconds is None:
+            self._fs_timeout_seconds = min(DEFAULT_FS_PROBE_TIMEOUT_SECONDS, self._timeout_seconds)
+        else:
+            self._fs_timeout_seconds = max(0.01, fs_timeout_seconds)
         self._negative_ttl_seconds = max(0.0, negative_ttl_seconds)
+        self._blocked_cooldown_seconds = max(0.0, blocked_cooldown_seconds)
+        self._max_workers = max(1, max_workers)
         self._max_entries = max(1, max_entries)
         self._monotonic = monotonic_fn
         self._lock = threading.Lock()
         self._cache: dict[str, _CacheEntry] = {}
+        self._inflight: dict[str, _InflightProbe] = {}
+        self._blocked_until: dict[str, float] = {}
+        self._logged_blocked: set[str] = set()
+        self._active_probes = 0
+        self._generation = 0
 
     def clear(self) -> None:
         with self._lock:
+            self._generation += 1
             self._cache.clear()
+            self._blocked_until.clear()
+            self._logged_blocked.clear()
 
-    def _get_cached(self, cache_key: str) -> tuple[bool, str | None]:
+    def _store_cached(self, cache_key: str, entry: _CacheEntry, *, generation: int) -> None:
         with self._lock:
-            entry = self._cache.get(cache_key)
-        if entry is None:
-            return False, None
-        if entry.is_negative:
-            if (self._monotonic() - entry.cached_at) < self._negative_ttl_seconds:
-                return True, entry.repository_key
-            return False, None
-        for file_path, expected_mtime_ns, expected_size in entry.tracked_files:
-            try:
-                stat = os.stat(file_path)
-            except OSError:
-                return False, None
-            if stat.st_mtime_ns != expected_mtime_ns or stat.st_size != expected_size:
-                return False, None
-        return True, entry.repository_key
-
-    def _store_cached(self, cache_key: str, entry: _CacheEntry) -> None:
-        with self._lock:
+            if generation != self._generation:
+                return
             if cache_key not in self._cache and len(self._cache) >= self._max_entries:
                 oldest_key = next(iter(self._cache))
                 self._cache.pop(oldest_key, None)
@@ -291,13 +308,27 @@ class GitRepositoryResolver:
                 remotes.setdefault(remote_name, []).append(value.strip())
         return _select_repository_key(remotes)
 
-    def resolve(self, workspace_path: str) -> str | None:
-        if not workspace_path or not workspace_path.strip():
-            return None
-        cache_key = _workspace_cache_key(workspace_path)
-        hit, cached_value = self._get_cached(cache_key)
-        if hit:
-            return cached_value
+    def _probe_workspace(
+        self,
+        cache_key: str,
+        workspace_path: str,
+        cached_entry: _CacheEntry | None,
+        *,
+        generation: int,
+    ) -> str | None:
+        if cached_entry is not None and not cached_entry.is_negative:
+            unchanged = True
+            for file_path, expected_mtime_ns, expected_size in cached_entry.tracked_files:
+                try:
+                    stat = os.stat(file_path)
+                except OSError:
+                    unchanged = False
+                    break
+                if stat.st_mtime_ns != expected_mtime_ns or stat.st_size != expected_size:
+                    unchanged = False
+                    break
+            if unchanged:
+                return cached_entry.repository_key
 
         now = self._monotonic()
         workspace = Path(workspace_path)
@@ -311,15 +342,16 @@ class GitRepositoryResolver:
                     cached_at=now,
                     is_negative=True,
                 ),
+                generation=generation,
             )
             return None
 
         tracked_paths, config_paths = _resolve_git_config_files(dot_git)
         tracked_stats: list[tuple[str, int, int]] = []
         for tracked_path in tracked_paths:
-            stat = _stat_file(tracked_path)
-            if stat is not None:
-                tracked_stats.append(stat)
+            file_stat = _stat_file(tracked_path)
+            if file_stat is not None:
+                tracked_stats.append(file_stat)
 
         remotes: dict[str, list[str]] = {}
         has_includes = False
@@ -351,5 +383,136 @@ class GitRepositoryResolver:
             cached_at=now,
             is_negative=not tracked_stats,
         )
-        self._store_cached(cache_key, entry)
+        self._store_cached(cache_key, entry, generation=generation)
         return repository_key
+
+    def _run_probe(
+        self,
+        cache_key: str,
+        workspace_path: str,
+        cached_entry: _CacheEntry | None,
+        stale_value: str | None,
+        generation: int,
+        probe: _InflightProbe,
+    ) -> None:
+        resolved = stale_value
+        succeeded = False
+        try:
+            resolved = self._probe_workspace(
+                cache_key,
+                workspace_path,
+                cached_entry,
+                generation=generation,
+            )
+            succeeded = True
+        except Exception:
+            logger.warning(
+                "Git repository probe failed unexpectedly; returning degraded value (workspace=%s)",
+                workspace_path,
+                exc_info=True,
+            )
+        finally:
+            with self._lock:
+                probe.result = resolved
+                probe.completed = True
+                if succeeded:
+                    self._blocked_until.pop(cache_key, None)
+                    self._logged_blocked.discard(cache_key)
+                if self._inflight.get(cache_key) is probe:
+                    self._inflight.pop(cache_key, None)
+                self._active_probes = max(0, self._active_probes - 1)
+                probe.done.set()
+
+    def resolve(self, workspace_path: str) -> str | None:
+        if not workspace_path or not workspace_path.strip():
+            return None
+        cache_key = _workspace_cache_key(workspace_path)
+        worker: threading.Thread | None = None
+        should_log_saturated = False
+
+        with self._lock:
+            entry = self._cache.get(cache_key)
+            stale_value = (
+                entry.repository_key if entry is not None and not entry.is_negative else None
+            )
+            now = self._monotonic()
+            if (
+                entry is not None
+                and entry.is_negative
+                and (now - entry.cached_at) < self._negative_ttl_seconds
+            ):
+                return entry.repository_key
+
+            blocked_until = self._blocked_until.get(cache_key)
+            if blocked_until is not None and now < blocked_until:
+                return stale_value
+
+            existing_probe = self._inflight.get(cache_key)
+            if existing_probe is not None:
+                if existing_probe.timed_out:
+                    self._blocked_until[cache_key] = now + self._blocked_cooldown_seconds
+                    return stale_value
+                probe = existing_probe
+            elif self._active_probes >= self._max_workers:
+                if cache_key not in self._logged_blocked:
+                    self._logged_blocked.add(cache_key)
+                    should_log_saturated = True
+                probe = None
+            else:
+                probe = _InflightProbe()
+                generation = self._generation
+                self._inflight[cache_key] = probe
+                self._active_probes += 1
+                worker = threading.Thread(
+                    target=self._run_probe,
+                    args=(cache_key, workspace_path, entry, stale_value, generation, probe),
+                    name="conflua-git-probe",
+                    daemon=True,
+                )
+
+        if probe is None:
+            if should_log_saturated:
+                logger.warning(
+                    "Git repository probe skipped because background probe pool is saturated "
+                    "(max_workers=%d, workspace=%s)",
+                    self._max_workers,
+                    workspace_path,
+                )
+            return stale_value
+
+        if worker is not None:
+            try:
+                worker.start()
+            except RuntimeError:
+                with self._lock:
+                    if self._inflight.get(cache_key) is probe:
+                        self._inflight.pop(cache_key, None)
+                    self._active_probes = max(0, self._active_probes - 1)
+                    probe.result = stale_value
+                    probe.completed = True
+                    probe.done.set()
+                logger.warning(
+                    "Failed to start Git repository probe thread (workspace=%s)",
+                    workspace_path,
+                    exc_info=True,
+                )
+                return stale_value
+
+        if probe.done.wait(timeout=self._fs_timeout_seconds):
+            return probe.result
+
+        should_log_timeout = False
+        with self._lock:
+            probe.timed_out = True
+            self._blocked_until[cache_key] = self._monotonic() + self._blocked_cooldown_seconds
+            if cache_key not in self._logged_blocked:
+                self._logged_blocked.add(cache_key)
+                should_log_timeout = True
+        if should_log_timeout:
+            logger.warning(
+                "Git repository probe timed out after %.2fs; returning degraded value "
+                "(workspace=%s). Check slow storage or macOS folder permissions.",
+                self._fs_timeout_seconds,
+                workspace_path,
+            )
+        return stale_value

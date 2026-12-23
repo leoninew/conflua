@@ -9,6 +9,7 @@ from conflua.application.dto.rooms import (
 )
 from conflua.application.persistence import (
     Repositories,
+    attach_metadata_repository_key,
     attach_repository_key,
     build_activity,
     build_metadata,
@@ -117,12 +118,8 @@ class RoomReader(RoomQueries):
 
     def metadata(self, room_id: str) -> RoomMetadata:
         with self.scope.read() as repos:
-            return build_metadata(
-                repos,
-                room_id,
-                self.channel_id,
-                repository_resolver=self._repository_resolver,
-            )
+            metadata = build_metadata(repos, room_id, self.channel_id)
+        return attach_metadata_repository_key(metadata, self._repository_resolver)
 
     def activity(self, room_id: str) -> RoomActivity:
         with self.scope.read() as repos:
@@ -150,12 +147,7 @@ class RoomReader(RoomQueries):
     ) -> RoomSnapshot:
         _validate_cursor_args(before_seq, after_seq, around_seq)
         with self.scope.read() as repos:
-            metadata = build_metadata(
-                repos,
-                room_id,
-                self.channel_id,
-                repository_resolver=self._repository_resolver,
-            )
+            metadata = build_metadata(repos, room_id, self.channel_id)
             page = self._page_in_scope(
                 repos,
                 room_id,
@@ -166,7 +158,8 @@ class RoomReader(RoomQueries):
                 around_seq=around_seq,
                 limit=limit,
             )
-            return RoomSnapshot(**metadata.model_dump(), **page.model_dump())
+        metadata = attach_metadata_repository_key(metadata, self._repository_resolver)
+        return RoomSnapshot(**metadata.model_dump(), **page.model_dump())
 
     def _page_in_scope(
         self,

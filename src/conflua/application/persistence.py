@@ -188,15 +188,22 @@ def attach_repository_key(
     return room.model_copy(update={"repository_key": repository_key})
 
 
+def attach_metadata_repository_key(
+    metadata: RoomMetadata, repository_resolver: RepositoryKeyResolver | None = None
+) -> RoomMetadata:
+    room = attach_repository_key(metadata.room, repository_resolver)
+    if room is metadata.room:
+        return metadata
+    return metadata.model_copy(update={"room": room})
+
+
 def build_metadata(
     repos: Repositories,
     room_id: str,
     channel_id: str | None = None,
-    *,
-    repository_resolver: RepositoryKeyResolver | None = None,
 ) -> RoomMetadata:
     state = load_room_state(repos, room_id, channel_id)
-    room = attach_repository_key(state.room, repository_resolver)
+    room = state.room
     activity = build_activity(repos, room_id, state.channel_id)
     groups = [
         MemberGroupNode.model_validate(group)

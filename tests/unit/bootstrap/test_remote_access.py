@@ -1009,3 +1009,57 @@ def test_desktop_bridge_multi_gateway_snapshot_toggle_and_restart_persistence(
         ]
     finally:
         restarted.close()
+
+
+def test_desktop_remote_access_runtime_watcher_reconciles_ip_drift_and_refreshes_bridge_cache(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    current_interfaces = [
+        LanInterface("192.168.10.20", "en0", False),
+        LanInterface("10.10.0.9", "utun0", True),
+    ]
+    monkeypatch.setattr(
+        "conflua.bootstrap.remote_access.active_lan_interfaces",
+        lambda: list(current_interfaces),
+    )
+    settings = load_settings()
+    runtime = create_desktop_remote_access(
+        app=FastAPI(),
+        loop=None,
+        user_root=tmp_path,
+        settings=settings,
+    )
+    stub_listener = _StubLanListener(interfaces_fn=lambda: list(current_interfaces))
+    runtime.service.attach_lan_listener(stub_listener)
+    runtime.lan_listener = stub_listener  # type: ignore[assignment]
+    try:
+        runtime.bridge.remote_access_save_lan_config(
+            {"enabled": True, "port": _free_port(), "interfaces": ["en0", "utun0"]}
+        )
+        assert stub_listener.status().listening_hosts == ("192.168.10.20", "10.10.0.9")
+
+        # Simulate virtual interface IP drift without manual UI refresh
+        current_interfaces = [
+            LanInterface("192.168.10.20", "en0", False),
+            LanInterface("10.10.0.23", "utun0", True),
+        ]
+        assert runtime.lan_watcher is not None
+        status = runtime.lan_watcher.poll_once()
+        assert status is not None
+        assert status.listening_hosts == ("192.168.10.20", "10.10.0.23")
+
+        # Bridge cached interfaces should immediately reflect the new IP
+        state = runtime.bridge.remote_access_get_state()
+        hosts = {item["host"] for item in state["lan"]["addresses"]}
+        assert "10.10.0.23" in hosts
+        assert "10.10.0.9" not in hosts
+
+        # Start and close lifecycle stops watcher cleanly
+        runtime.lan_watcher.start()
+        assert runtime.lan_watcher._thread is not None
+        assert runtime.lan_watcher._thread.is_alive()
+    finally:
+        runtime.close()
+
+    assert runtime.lan_watcher is not None
+    assert runtime.lan_watcher._thread is None

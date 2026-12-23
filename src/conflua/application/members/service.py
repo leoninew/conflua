@@ -50,6 +50,7 @@ from conflua.application.members.sessions import (
 )
 from conflua.application.persistence import (
     Repositories,
+    attach_metadata_repository_key,
     build_metadata,
     load_room_state,
     resolve_active_channel,
@@ -225,14 +226,12 @@ class MemberService:
                 changed = ChangedMember(
                     **member.model_dump(),
                     channel_id=source_channel_id,
-                    metadata=build_metadata(
-                        repos,
-                        room_id,
-                        source_channel_id,
-                        repository_resolver=self._repository_resolver,
-                    ),
+                    metadata=build_metadata(repos, room_id, source_channel_id),
                 )
                 session_id = member.session_id
+        changed.metadata = attach_metadata_repository_key(
+            changed.metadata, self._repository_resolver
+        )
         if session_name is None:
             return changed
         try:
@@ -244,12 +243,10 @@ class MemberService:
                 raise MemberUpdatePartialError(changed, exc) from exc
             raise
         with self.scope.read() as repos:
-            changed.metadata = build_metadata(
-                repos,
-                room_id,
-                source_channel_id,
-                repository_resolver=self._repository_resolver,
-            )
+            refreshed_metadata = build_metadata(repos, room_id, source_channel_id)
+        changed.metadata = attach_metadata_repository_key(
+            refreshed_metadata, self._repository_resolver
+        )
         return changed
 
     def _migrate_member(
@@ -315,12 +312,7 @@ class MemberService:
         changed = ChangedMember(
             **migrated.model_dump(),
             channel_id=target_state.channel_id,
-            metadata=build_metadata(
-                repos,
-                room_id,
-                source_state.channel_id,
-                repository_resolver=self._repository_resolver,
-            ),
+            metadata=build_metadata(repos, room_id, source_state.channel_id),
         )
         return changed, migrated.session_id
 
@@ -340,15 +332,11 @@ class MemberService:
                     "成员绑定的会话已变化，请刷新后重试", code="session_binding_changed"
                 )
             save_room_state(repos, state, original)
-            return ChangedMember(
-                **member.model_dump(),
-                metadata=build_metadata(
-                    repos,
-                    room_id,
-                    state.channel_id,
-                    repository_resolver=self._repository_resolver,
-                ),
-            )
+            metadata = build_metadata(repos, room_id, state.channel_id)
+        return ChangedMember(
+            **member.model_dump(),
+            metadata=attach_metadata_repository_key(metadata, self._repository_resolver),
+        )
 
     def remove_member(
         self, room_id: str, member_id: str, request: RemoveMemberRequest
@@ -503,15 +491,11 @@ class MemberService:
             if info is not None:
                 self._bind_session_info(state, member.id, info, observed_at=now)
             save_room_state(repos, state, original)
-            return ChangedMember(
-                **member.model_dump(),
-                metadata=build_metadata(
-                    repos,
-                    room_id,
-                    state.channel_id,
-                    repository_resolver=self._repository_resolver,
-                ),
-            )
+            metadata = build_metadata(repos, room_id, state.channel_id)
+        return ChangedMember(
+            **member.model_dump(),
+            metadata=attach_metadata_repository_key(metadata, self._repository_resolver),
+        )
 
     def bind(self, room_id: str, member_id: str, request: BindMember) -> ChangedMember:
         session_id = canonical_session_id(request.session_id)
@@ -533,15 +517,11 @@ class MemberService:
             original = deepcopy(state)
             target = self._bind_session_info(state, member_id, info, observed_at=datetime.now(UTC))
             save_room_state(repos, state, original)
-            return ChangedMember(
-                **target.model_dump(),
-                metadata=build_metadata(
-                    repos,
-                    room_id,
-                    state.channel_id,
-                    repository_resolver=self._repository_resolver,
-                ),
-            )
+            metadata = build_metadata(repos, room_id, state.channel_id)
+        return ChangedMember(
+            **target.model_dump(),
+            metadata=attach_metadata_repository_key(metadata, self._repository_resolver),
+        )
 
     def _binding_info(self, session_id: str, *, runtime: AgentRuntime | None = None) -> SessionInfo:
         info = read_session_metadata(lambda: self.driver.inspect(session_id, runtime=runtime))
@@ -565,15 +545,11 @@ class MemberService:
             original = deepcopy(state)
             target = unbind_member_session(state, member_id, at=datetime.now(UTC))
             save_room_state(repos, state, original)
-            return ChangedMember(
-                **target.model_dump(),
-                metadata=build_metadata(
-                    repos,
-                    room_id,
-                    state.channel_id,
-                    repository_resolver=self._repository_resolver,
-                ),
-            )
+            metadata = build_metadata(repos, room_id, state.channel_id)
+        return ChangedMember(
+            **target.model_dump(),
+            metadata=attach_metadata_repository_key(metadata, self._repository_resolver),
+        )
 
     def close_session(self, session_id: str) -> ClosedSession:
         return self._sessions.close_session(session_id)

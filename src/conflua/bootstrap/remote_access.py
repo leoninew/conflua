@@ -4,7 +4,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator, Callable, MutableMapping
+from collections.abc import AsyncIterator, Callable, MutableMapping, Sequence
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,6 +15,7 @@ from fastapi import APIRouter, FastAPI
 from conflua.application.dto.remote_access import (
     AddGatewayRequest,
     DeviceGrant,
+    LanListenerStatus,
     PendingPairing,
     RemoteAccessSnapshot,
     SaveLanConfigRequest,
@@ -44,6 +45,7 @@ from conflua.infrastructure.remote_access.dependencies import (
     DeviceIdentityStore,
     LanAccessListener,
     LanInterface,
+    LanInterfaceWatcher,
     LanPairingBroker,
     RemoteAccessDatabase,
     RemoteAccessTunnelClient,
@@ -52,6 +54,7 @@ from conflua.infrastructure.remote_access.dependencies import (
     active_lan_interfaces,
     create_device_identity_store,
     create_lan_access_runtime,
+    create_lan_interface_watcher,
     create_peer_store,
     create_remote_access_database,
     create_remote_access_service,
@@ -364,6 +367,11 @@ class DesktopRemoteAccessBridge:
             with suppress(Exception):
                 window.evaluate_js(_REMOTE_ACCESS_UPDATED_SCRIPT)
 
+    def update_cached_interfaces(self, interfaces: Sequence[LanInterface]) -> None:
+        with self._interfaces_lock:
+            self._cached_interfaces = list(interfaces)
+            self._cached_interfaces_at = self._monotonic_fn()
+
     def _get_lan_interfaces(self, *, refresh: bool = False) -> list[LanInterface]:
         with self._interfaces_lock:
             now = self._monotonic_fn()
@@ -536,6 +544,7 @@ class DesktopRemoteAccessRuntime:
         bridge: DesktopRemoteAccessBridge,
         lan_listener: LanAccessListener,
         lan_broker: LanPairingBroker,
+        lan_watcher: LanInterfaceWatcher | None = None,
     ) -> None:
         self.store = store
         self.service = service
@@ -543,6 +552,7 @@ class DesktopRemoteAccessRuntime:
         self.bridge = bridge
         self.lan_listener = lan_listener
         self.lan_broker = lan_broker
+        self.lan_watcher = lan_watcher
         self._closed = False
         self._lock = threading.Lock()
 
@@ -551,9 +561,13 @@ class DesktopRemoteAccessRuntime:
 
     def start(self) -> None:
         self.service.start()
+        if self.lan_watcher is not None:
+            self.lan_watcher.start()
 
     async def close_async(self) -> None:
         self.bridge.close()
+        if self.lan_watcher is not None:
+            await asyncio.to_thread(self.lan_watcher.close)
         await asyncio.to_thread(self.lan_listener.close)
         self.lan_broker.clear()
         if self.tunnel is not None:
@@ -565,6 +579,8 @@ class DesktopRemoteAccessRuntime:
                 return
             self._closed = True
         self.bridge.close()
+        if self.lan_watcher is not None:
+            self.lan_watcher.close()
         self.lan_listener.close()
         self.lan_broker.clear()
         if self.tunnel is not None:
@@ -626,6 +642,17 @@ def create_desktop_remote_access(
         lan_listener, lan_broker = create_lan_access_runtime(
             app if app is not None else _noop_asgi_app,
             service,
+            interfaces_fn=lambda: active_lan_interfaces(),
+        )
+
+        def _reconcile_lan(interfaces: Sequence[LanInterface]) -> LanListenerStatus:
+            bridge.update_cached_interfaces(interfaces)
+            return service.reconcile_lan_listener(interfaces).lan_status
+
+        lan_watcher = create_lan_interface_watcher(
+            is_enabled_fn=lambda: service.get_config().lan_enabled,
+            reconcile_fn=_reconcile_lan,
+            get_status_fn=lan_listener.status,
             interfaces_fn=lambda: active_lan_interfaces(),
         )
         service.set_on_state_changed(bridge.notify_ui)
@@ -697,4 +724,5 @@ def create_desktop_remote_access(
         bridge=bridge,
         lan_listener=lan_listener,
         lan_broker=lan_broker,
+        lan_watcher=lan_watcher,
     )

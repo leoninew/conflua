@@ -14,6 +14,7 @@ from conflua.application.members.service import MemberService
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import (
     Repositories,
+    attach_metadata_repository_key,
     attach_repository_key,
     build_metadata,
     load_room_state,
@@ -163,16 +164,12 @@ class RoomService:
             )
             repos.deliveries.soft_delete_by_channel(room_id, state.channel_id, now)
             repos.events.append(room_id, state.channel_id, "clear", room_id)
-            return ClearedRoom(
-                removed_messages=removed_messages,
-                removed_members=removed_members,
-                metadata=build_metadata(
-                    repos,
-                    room_id,
-                    state.channel_id,
-                    repository_resolver=self._repository_resolver,
-                ),
-            )
+            metadata = build_metadata(repos, room_id, state.channel_id)
+        return ClearedRoom(
+            removed_messages=removed_messages,
+            removed_members=removed_members,
+            metadata=attach_metadata_repository_key(metadata, self._repository_resolver),
+        )
 
     def update_room(self, room_id: str, request: UpdateRoom) -> Room:
         with self.guard.room(room_id), self.scope.write() as repos:
