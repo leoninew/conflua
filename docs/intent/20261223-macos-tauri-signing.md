@@ -1,44 +1,41 @@
 # Intent / 意图：macos-tauri-signing
 
-最后修改时间: 2026-12-23 11:17:16
+最后修改时间: 2026-12-23 16:30:00
 
 ## Review status / 审查状态
 
-Accepted
+Draft
 
 ## Background and goals / 背景与目标
 
 - **现状**：
   - `build-desktop.yml` 在 `macos-15-intel` 与 `macos-15` 上构建 PyWebView 版 `Conflua.app`（amd64 / arm64），以 ZIP 发布；签名与公证状态尚未确认。
   - `desktop_update` 的 macOS 原地升级依赖 `.app` 位置，并已识别 App Translocation（`macos_app_translocation`）这一未签名 / 隔离场景下的限制。
-  - [tauri-desktop-shell](20261223-tauri-desktop-shell.md) 首期只交付 Windows（D06），macOS 继续使用 PyWebView 版本。
-- **问题**：Tauri 版本在 macOS 上需要把 Python sidecar 作为外部二进制嵌入 `.app`，sidecar 与主程序都必须签名并启用 Hardened Runtime，经公证后才能避免 Gatekeeper 拦截；未签名应用还会触发 App Translocation，影响应用内更新。
-- **目标**：交付 macOS 版 Tauri 桌面端（amd64 / arm64），完成 Developer ID 签名、公证与 stapling，并补齐 macOS 平台上的功能对等。
+  - 无外部依赖的 macOS Tauri 未签名打包与功能对等工作已独立拆分为前置意图 [macos-tauri-shell](20261223-macos-tauri-shell.md)。
+- **问题**：Tauri 版本在 macOS 上将 Python sidecar 嵌入 `.app` 后，主程序与 sidecar（含动态库）都必须以 Developer ID 签名并启用 Hardened Runtime，经公证与 stapling 后才能避免 Gatekeeper 拦截和 App Translocation，从而对外正式发布并保障应用内更新可用。
+- **目标**：在 `macos-tauri-shell` 交付未签名 `.app` 与功能对等的基础上，完成 macOS 版 Tauri 桌面端（amd64 / arm64）的 Developer ID 签名、公证、stapling 与签名态升级验收，并接入正式 Release 发布。
 
 ## Scope / 范围
 
 - **纳入范围**：
-  1. macOS Tauri 打包：`.app` 内嵌 sidecar、图标与 `Info.plist`，CI 产出 amd64 与 arm64 制品。
-  2. 签名与公证：Developer ID Application 证书签名主程序与 sidecar（含其动态库），Hardened Runtime 与最小 entitlements（本机回环服务所需网络权限等），`notarytool` 公证与 `stapler` 装订。
-  3. CI Secrets：证书、密码、Apple ID / App Store Connect API Key 的存放与使用流程文档。
-  4. macOS 功能对等：菜单栏托盘、单实例唤起、关闭行为、`Cmd` 快捷键与缩放、sidecar 继承 shell 环境（现有 `hydrate_macos_shell_environment` 语义）。
-  5. 与更新机制衔接：签名后的 `.app` 在应用内升级后签名仍然有效（`desktop_update` 阶段或 Tauri updater 阶段，以届时进度为准）。
+  1. 签名与公证：Developer ID Application 证书签名主程序与 sidecar（含其动态库），Hardened Runtime 与最小 entitlements（本机回环服务所需网络权限等），`notarytool` 公证与 `stapler` 装订，并接入正式 Release 资产上传。
+  2. CI Secrets：证书、密码、Apple ID / App Store Connect API Key 的存放、到期提醒与轮换文档。
+  3. 与更新机制衔接：签名后的 `.app` 在应用内升级后签名与公证状态仍然有效（`desktop_update` 阶段或 Tauri updater 阶段，以届时进度为准）。
 - **不纳入范围**：
+  - macOS 未签名 `.app` 打包与功能对等（已在前置意图 [macos-tauri-shell](20261223-macos-tauri-shell.md) 交付）。
   - Mac App Store 上架、沙盒化与 iOS。
-  - Windows 代码签名（如需另立意图）。
+  - Windows 代码签名（另见 [windows-code-signing](20261223-windows-code-signing.md)）。
 
 ## Acceptance criteria / 验收标准
 
-- A01：CI 产出 macOS amd64 与 arm64 的 Tauri 制品，sidecar 正确嵌入且可启动。
-- A02：`codesign --verify --deep --strict` 与 `spctl --assess` 对主程序与 sidecar 均通过。
-- A03：制品完成公证与 stapling，从浏览器下载后首次启动不被 Gatekeeper 拦截、不发生 App Translocation。
-- A04：macOS 上 Tauri 版本覆盖 `tauri-desktop-shell` A01 所列能力，菜单栏托盘可用。
-- A05：应用内升级后签名与公证状态保持有效，升级路径经实测记录。
-- A06：签名凭据仅存于 CI Secrets，相关发布文档同步更新；质量门禁通过。
+- A01：`codesign --verify --deep --strict` 与 `spctl --assess` 对主程序与 sidecar 均通过。
+- A02：制品完成公证与 stapling，从浏览器下载后首次启动不被 Gatekeeper 拦截、不发生 App Translocation。
+- A03：应用内升级后签名与公证状态保持有效，升级路径经实测记录。
+- A04：签名凭据仅存于 CI Secrets，相关发布与用户安装文档同步更新；质量门禁通过。
 
 ## Workload and decomposition / 工作量与拆分
 
-- 依赖 `tauri-desktop-shell` 在 Windows 上交付后启动，并与 [tauri-updater-migration](20261223-tauri-updater-migration.md) 的 macOS 部分协调顺序。Plan 阶段按“打包与功能对等”“签名公证与 CI”两部分评估是否拆分。
+- 依赖 [macos-tauri-shell](20261223-macos-tauri-shell.md) 完成与 G01（Apple Developer Program 账号、Developer ID 证书及 App Store Connect API Key）就绪后启动，拆分为“签名公证与 CI”（T02）与“签名制品与升级验收”（T03）。
 
 ## Questions and decisions / 未决问题与决定
 

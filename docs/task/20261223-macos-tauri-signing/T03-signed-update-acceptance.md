@@ -1,6 +1,6 @@
 # Task / 子任务 T03：signed-update-acceptance
 
-最后修改时间: 2026-12-23 11:17:16
+最后修改时间: 2026-12-23 16:30:00
 
 ## Review status / 审查状态
 
@@ -8,10 +8,10 @@ Draft
 
 ## Scope and plan / 范围与方案
 
-- 总意图与总计划：[意图](../../intent/20261223-macos-tauri-signing.md)、[计划](../../plan/20261223-macos-tauri-signing.md)（修订 1，D05）；频道任务不适用。
-- 交付目标与验收：从浏览器下载的签名制品首次启动不被 Gatekeeper 拦截、不发生 App Translocation；应用内升级后签名与公证状态保持有效；文档与验证记录完备（A03、A05、A06）。
+- 总意图与总计划：[意图](../../intent/20261223-macos-tauri-signing.md)、[计划](../../plan/20261223-macos-tauri-signing.md)（修订 2，D05）；频道任务不适用。
+- 交付目标与验收：从浏览器下载的签名制品首次启动不被 Gatekeeper 拦截、不发生 App Translocation；应用内升级后签名与公证状态保持有效；文档与验证记录完备（A02、A03、A04）。
 - 可写范围与前置依赖：
-  - 可写：`help/`（macOS 安装说明）、`docs/guide/macos-desktop.md`、`docs/verification/20261223-macos-tauri-signing.md`；缺陷退回 T01 / T02，本任务不直接改实现。
+  - 可写：`help/`（macOS 安装说明）、`docs/guide/macos-desktop.md`、`docs/verification/20261223-macos-tauri-signing.md`；缺陷退回 `macos-tauri-shell` / T02，本任务不直接改实现。
   - 前置：T02。
 - 实施步骤与检查入口：
   1. 首启验收：浏览器下载 ZIP → 解压 → 移动到 `/Applications` → 首次启动，记录 Gatekeeper 行为；检查 `desktop_update` 的安装能力检测不再返回 `macos_app_translocation`。
