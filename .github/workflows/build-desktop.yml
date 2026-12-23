@@ -4,9 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to build and publish
-        required: true
+        description: Optional existing version tag (vX.Y.Z) to build and publish to GitHub Release
+        required: false
         type: string
+  pull_request:
+    branches:
+      - develop
   push:
     branches:
       - develop
@@ -20,8 +23,8 @@ env:
   RELEASE_TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
 
 concurrency:
-  group: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && format('desktop-release-{0}', inputs.tag || github.ref_name) || format('desktop-ci-{0}', github.ref_name) }}
-  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) }}
+  group: ${{ (inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')) && format('desktop-release-{0}', inputs.tag || github.ref_name) || format('desktop-ci-{0}', github.head_ref || github.ref_name) }}
+  cancel-in-progress: ${{ !(inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')) }}
 
 jobs:
   build:
@@ -270,7 +273,7 @@ jobs:
 
   release:
     name: Upload desktop ZIPs to Draft Release
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
     needs: [build, build-windows-tauri]
     runs-on: ubuntu-latest
     timeout-minutes: 10
