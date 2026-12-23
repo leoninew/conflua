@@ -56,3 +56,41 @@ pub fn shell_info(state: State<'_, AppState>) -> ShellInfo {
         tray_available,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn main_capability_grants_all_app_commands_and_restricts_remote_urls_to_loopback() {
+        let raw = include_str!("../capabilities/main.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw).expect("valid capability json");
+        let perms: Vec<&str> = parsed["permissions"]
+            .as_array()
+            .expect("permissions array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for required in [
+            "allow-exit-app",
+            "allow-cancel-exit",
+            "allow-shell-set-unread",
+            "allow-shell-sync-language",
+            "allow-shell-info",
+            "dialog:allow-open",
+            "dialog:allow-message",
+            "dialog:allow-confirm",
+        ] {
+            assert!(
+                perms.contains(&required),
+                "capabilities/main.json missing permission {required}"
+            );
+        }
+
+        let urls: Vec<&str> = parsed["remote"]["urls"]
+            .as_array()
+            .expect("remote.urls array")
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(urls, vec!["http://127.0.0.1:*/**", "http://localhost:*/**"]);
+    }
+}

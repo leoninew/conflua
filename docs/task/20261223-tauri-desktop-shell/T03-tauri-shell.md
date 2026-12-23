@@ -68,5 +68,8 @@ Accepted
     2. **P2（`main.rs` + `geometry.rs`）**：`WindowEvent::Resized` 仅在 `!minimized` 时调用 `record_maximized(maximized)`，`GeometryDebouncer::record_maximized` 入口增加 `if self.minimized { return false; }` 防御，修复最小化触发 `Resized(0, 0)` 误清 `minimized` 并覆盖 `maximized` 的问题；新增单测 `minimizing_maximized_window_preserves_maximized_and_stays_clean`。
     3. **A01 对等拍板（`close_flow.rs`，计划 C08）**：恢复 `must_ask_on_window_close = !from_tray_quit && tray_available && CloseBehavior::Ask`，主窗口关闭且 `Ask` + 托盘可用时即使 0 活跃会话仍弹页面确认框（`AskPage { active_session_count: 0 }`），托盘退出/`Exit`/无托盘 0 活跃会话直退；同步更新单测 `ask_behavior_prompts_on_window_close_with_tray_and_direct_exits_otherwise`。
     4. 复跑 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test`（**28 passed; 0 failed**）、`cargo build` 全绿。
+  - **T06 打包实测 P0 修复（2026-12-23 14:08 主责就地修复）**：
+    - `desktop/build.rs` 改为 `tauri_build::try_build(Attributes::new().app_manifest(AppManifest::new().commands(&["exit_app", "cancel_exit", "shell_set_unread", "shell_sync_language", "shell_info"])))`；`desktop/capabilities/main.json` 增补 `"allow-exit-app"`、`"allow-cancel-exit"`、`"allow-shell-set-unread"`、`"allow-shell-sync-language"`、`"allow-shell-info"`，解决 Tauri 2 远程 loopback URL 下 5 个应用级自定义 IPC 命令被 ACL 拦截的 P0 缺陷。
+    - `desktop/src/commands.rs` 新增守护单测 `main_capability_grants_all_app_commands_and_restricts_remote_urls_to_loopback`，复跑 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked`（**29 passed; 0 failed**）、`cargo build` 全部通过。
 - 风险与阻塞：
   - 无当前阻塞；正式打包（T05）后由外壳直接拉起 `conflua-cli.exe`（不再经 `uv run` 包装），Job Object 将直接约束并即时回收 `conflua-cli.exe`，同时 `SILENT_BREAKAWAY_OK` 保证 `desktop_update` 更新脚本等孙进程不被误杀，需在 T05/T06 实测一次原地升级。
