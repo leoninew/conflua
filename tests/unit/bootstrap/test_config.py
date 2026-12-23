@@ -283,6 +283,32 @@ def test_load_settings_ignores_android_build_variables_in_profile_dotenv(
     assert settings.profile == "dev"
 
 
+def test_load_settings_ignores_macos_signing_variables_in_profile_dotenv(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    env_file = tmp_path / ".env.prod"
+    env_file.write_text(
+        "\n".join(
+            [
+                "CONFLUA_MACOS_SIGNING_P12_PATH=data/conflua-macos-codesign.p12",
+                "CONFLUA_MACOS_SIGNING_P12_PASSWORD=secret",
+                "CONFLUA_MACOS_CODESIGN_IDENTITY=Conflua Local Codesign",
+                "CONFLUA_MACOS_REQUIRE_SIGNED=1",
+                "CONFLUA_MACOS_HARDENED_RUNTIME=0",
+                "CONFLUA_MACOS_ENTITLEMENTS_FILE=packaging/macos/entitlements.plist",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("CONFLUA_MACOS_CODESIGN_IDENTITY", "override-identity")
+    load_settings.cache_clear()
+
+    settings = load_settings(tmp_path, default_config=CONFIG_FILE, profile="prod")
+
+    assert settings.profile == "prod"
+
+
 def test_database_postgresql_schema_defaults_and_normalizes(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:

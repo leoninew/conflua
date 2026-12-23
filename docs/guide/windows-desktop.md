@@ -14,7 +14,7 @@ Windows x64 同时提供 **PyWebView** 与 **Tauri 2** 两种并行发行版，�
 | 目录布局 | `conflua.exe`、`conflua.com`、`_internal/`（含 `_internal/conflua-cli.exe`、`_internal/conflua.pyz`） | `conflua.exe`（Rust 外壳）、`conflua-cli.exe`（Python sidecar/CLI）、`_internal/` |
 | 命令行 / MCP 入口 | `conflua.exe`（经 `conflua.com` 转发） | `conflua-cli.exe` |
 | 外壳与桥接方式 | Python 进程内 PyWebView `js_api` + WinForms 托盘 | Rust Tauri 2 外壳 + `/local/desktop/*` HTTP/SSE + Tauri IPC |
-| 应用内更新 | 仅匹配 `windows-x64.zip` | 安装版使用 Tauri Updater + minisign 签名（sidecar 启动 `--updater-mode tauri` 防止双源）；便携版通过桥接升级优先匹配 `-tauri-setup.exe`（缺失时回退 `-tauri.zip`） |
+| 应用内更新 | 同版优先匹配 `windows-x64.zip`；若目标纯 Tauri Release 不含 PyWebView 资产，自动跨壳优先匹配 `windows-x64-tauri-setup.exe`（缺失时回退 `windows-x64-tauri.zip`） | 安装版使用 Tauri Updater + minisign 签名（sidecar 启动 `--updater-mode tauri` 防止双源）；便携版通过桥接升级优先匹配 `-tauri-setup.exe`（缺失时回退 `-tauri.zip`） |
 
 ## 源码结构
 
@@ -43,7 +43,7 @@ Windows x64 同时提供 **PyWebView** 与 **Tauri 2** 两种并行发行版，�
 - **每次运行随机令牌**：sidecar 启动时生成随机 `desktopToken`，仅通过 stdout `ready` 事件交给外壳，**不写入 `runtime.json`，不落盘，不打印日志**。
 - **同源冻结注入**：Tauri 初始化脚本仅在 `window.location.origin === ready.url` 时向页面注入不可覆写的 `Object.freeze({ kind: "tauri", apiVersion: 1, token })`（挂于 `window.__confluaDesktopShell`）。
 - **后端 `/local/desktop/*` 守卫**：仅在桌面宿主模式挂载（普通 `conflua serve` 不暴露），全部路由（含 `GET /local/desktop/events` SSE）均校验 loopback 客户端、全部 `Origin` 头为 loopback、拒绝 `conflua_remote`（`lan_gate` 同步拦截 `/local/*`）以及常量时间比对请求头 `X-Conflua-Desktop-Token`；SSE 明确拒绝查询参数携带令牌，前端使用 `fetch` + `ReadableStream` 携带请求头订阅。
-- **最小化导航与 IPC 权限**：`on_navigation` 仅放行 `ready.url` 精确同源，其他 `http/https` 链接交由系统浏览器打开；`capabilities/main.json` 的 `remote.urls` 仅放行 `http://127.0.0.1:*/**` 与 `http://localhost:*/**`，仅授权 `core:default`、`dialog:allow-{open,message,confirm}` 及 `build.rs` `AppManifest` 声明的 5 个外壳命令（`exit_app`、`cancel_exit`、`shell_set_unread`、`shell_sync_language`、`shell_info`）。
+- **最小化导航与 IPC 权限**：`on_navigation`（及新窗拦截 `on_new_window`）仅放行 `ready.url` 精确同源，其他 `http/https` 链接交由系统浏览器打开，非 `http/https` 协议一律拒绝；静态 `capabilities/main.json` 保持 `local: false` 且 `permissions` 为空（不含通配端口 `:*` 或 `remote.urls`），运行期由 `CapabilityBuilder` 动态注册 `main-dynamic-loopback` 仅绑定 sidecar 实际监听的精确 loopback origin（`http://<host>:<port>/**`），不授予宽泛 `core:default`（仅保留 `core:resources:allow-close` 供 updater 资源释放），按最小集授予 `dialog:allow-{open,message,confirm}`、`updater:allow-{check,download,install,download-and-install}`、`process:allow-restart` 与 `build.rs` `AppManifest` 声明的 6 个应用命令（`exit_app`、`cancel_exit`、`shell_set_unread`、`shell_sync_language`、`shell_info`、`prepare_update_install`）。
 
 ## 本地开发、构建与排障
 

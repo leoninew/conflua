@@ -540,3 +540,25 @@ def test_click_gitee_subcommand_propagates_nonzero_exit_code(
 def test_client_sanitizes_token(release_mod: ModuleType) -> None:
     client = release_mod.GiteeClient("org/repo", "super-secret-token")
     assert client.sanitize("failed with super-secret-token here") == "failed with *** here"
+
+
+def test_version_bump_files_and_expected_assets_include_tauri(release_mod: ModuleType) -> None:
+    assert "desktop/tauri.conf.json" in release_mod.VERSION_BUMP_FILES
+    assert "desktop/Cargo.toml" in release_mod.VERSION_BUMP_FILES
+    assert "desktop/Cargo.lock" in release_mod.VERSION_BUMP_FILES
+    assert release_mod.expected_release_asset_names("v0.229.0") == (
+        "conflua-0.229.0-windows-x64.zip",
+        "conflua-0.229.0-windows-x64.zip.sha256",
+        "conflua-0.229.0-windows-x64-tauri.zip",
+        "conflua-0.229.0-windows-x64-tauri.zip.sha256",
+        "conflua-0.229.0-macos-amd64.zip",
+        "conflua-0.229.0-macos-amd64.zip.sha256",
+        "conflua-0.229.0-macos-amd64-tauri.zip",
+        "conflua-0.229.0-macos-amd64-tauri.zip.sha256",
+        "conflua-0.229.0-macos-arm64.zip",
+        "conflua-0.229.0-macos-arm64.zip.sha256",
+        "conflua-0.229.0-macos-arm64-tauri.zip",
+        "conflua-0.229.0-macos-arm64-tauri.zip.sha256",
+        "conflua-0.229.0-android.apk",
+        "conflua-0.229.0-android.apk.sha256",
+    )

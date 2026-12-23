@@ -50,19 +50,20 @@ Conflua 采用「本地主机托管 + 多端按需接入」架构：
 
 ## 本地开发
 
-需要 Python 3.12+（uv）、Node.js（见 `.node-version`，pnpm 由各目录固定）以及 GNU Make / Bash。构建公网网关另需 Go 1.24+，构建 Android 另需 JDK 21 与 Android SDK 37（见 [`mobile/README.md`](mobile/README.md)）。
+需要 Python 3.12+（uv）、Node.js（见 `.node-version`，pnpm 由各目录固定）、Rust 1.90+（含 `rustfmt` / `clippy`，用于 `desktop/` Tauri 2 外壳及 `make check` / `make test`）以及 GNU Make / Bash。构建公网网关另需 Go 1.24+，构建 Android 另需 JDK 21 与 Android SDK 37（见 [`mobile/README.md`](mobile/README.md)）。
 
 ```bash
-make deps         # 安装后端、Web 与帮助站依赖
-make web          # 启动前端开发服务 (http://localhost:9080)
-make webapi       # 启动后端服务 (http://127.0.0.1:9081，默认 SQLite)
-make desktop-dev  # 构建前端并启动开发态桌面应用
-make doc          # 预览中英帮助文档 (http://127.0.0.1:9083/conflua/)
-make check        # 类型、lint 与格式检查
-make test         # 运行前后端单元测试
+make deps               # 安装后端、Web 与帮助站依赖
+make web                # 启动前端开发服务 (http://localhost:9080)
+make webapi             # 启动后端服务 (http://127.0.0.1:9081，默认 SQLite)
+make desktop-dev        # 构建前端并启动开发态桌面应用（PyWebView）
+make desktop-tauri-dev  # 构建前端并启动开发态桌面应用（Tauri 2）
+make doc                # 预览中英帮助文档 (http://127.0.0.1:9083/conflua/)
+make check              # Python / Web / Rust 类型、lint 与格式检查
+make test               # 运行后端、Web 与 Rust 单元测试
 ```
 
-打包与分发：`make desktop-build`（当前平台桌面包）、`make desktop-smoke`（桌面包 CLI/MCP 冒烟）、`make desktop-restart`（本地重建并重启桌面端）、`make gate-build`（Go Gate 网关）、`make android-build`（Android APK）、`make install`（安装全局可编辑 `conflua` CLI；自带插件在 `make desktop-dev` / `make webapi` 与桌面版启动时自动同步）、`make uninstall`（卸载 CLI、插件及市场注册）。提交规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+打包与分发：`make desktop-build`（PyWebView 桌面包）、`make desktop-tauri-build`（Windows / macOS Tauri 2 ZIP + SHA-256）、`make desktop-smoke` / `make desktop-tauri-smoke`（打包冒烟）、`make desktop-restart` / `make desktop-restart edition=tauri`（本地重建并重启桌面端）、`make gate-build`（Go Gate 网关）、`make android-build`（Android APK）、`make install`（安装全局可编辑 `conflua` CLI；自带插件在 `make desktop-dev` / `make webapi` 与桌面版启动时自动同步）、`make uninstall`（卸载 CLI、插件及市场注册）。macOS 固定自签证书配置见 [`docs/guide/macos-signing-release.md`](docs/guide/macos-signing-release.md)，提交规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 文档与许可证
 

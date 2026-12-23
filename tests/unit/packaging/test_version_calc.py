@@ -42,6 +42,32 @@ def version_files(tmp_path: Path) -> dict[Path, bytes]:
             b"(System.getenv('CONFLUA_ANDROID_VERSION_CODE') ?: '48002').toInteger()\n"
             b"android {}\n"
         ),
+        tmp_path / "desktop/tauri.conf.json": (
+            b'{\n  "productName": "Conflua",\n  "version": "0.48.2",\n'
+            b'  "identifier": "io.github.leoninew.conflua"\n}\n'
+        ),
+        tmp_path / "desktop/Cargo.toml": (
+            b"[package]\n"
+            b'name = "conflua-desktop"\n'
+            b'version = "0.48.2"\n'
+            b'edition = "2021"\n\n'
+            b"[dependencies]\n"
+            b'serde = { version = "1", features = ["derive"] }\n'
+            b'url = "2"\n'
+        ),
+        tmp_path / "desktop/Cargo.lock": (
+            b"version = 4\n\n"
+            b"[[package]]\n"
+            b'name = "adler2"\n'
+            b'version = "2.0.1"\n\n'
+            b"[[package]]\n"
+            b'name = "conflua-desktop"\n'
+            b'version = "0.48.2"\n'
+            b'dependencies = [\n "serde",\n]\n\n'
+            b"[[package]]\n"
+            b'name = "serde"\n'
+            b'version = "1.0.219"\n'
+        ),
         tmp_path / "uv.lock": b'"original lock"\n',
     }
     for path, content in files.items():
@@ -99,6 +125,18 @@ def test_apply_updates_package_plugin_and_android_versions_without_touching_pypr
             assert actual == expected
             assert b"System.getenv('CONFLUA_ANDROID_VERSION_NAME')" in actual
             assert b"System.getenv('CONFLUA_ANDROID_VERSION_CODE')" in actual
+        elif path.name == "Cargo.toml":
+            expected = original.replace(b'version = "0.48.2"', b'version = "0.48.3"')
+            assert path.read_bytes() == expected
+            assert b'serde = { version = "1", features = ["derive"] }' in path.read_bytes()
+        elif path.name == "Cargo.lock":
+            expected = original.replace(
+                b'name = "conflua-desktop"\nversion = "0.48.2"',
+                b'name = "conflua-desktop"\nversion = "0.48.3"',
+            )
+            assert path.read_bytes() == expected
+            assert b'name = "adler2"\nversion = "2.0.1"' in path.read_bytes()
+            assert b'name = "serde"\nversion = "1.0.219"' in path.read_bytes()
         else:
             assert path.read_bytes() == original
 
@@ -146,7 +184,45 @@ def test_apply_version_is_idempotent_and_reports_unchanged(
     assert (
         "unchanged mobile/android/app/build.gradle -> versionName = '0.48.3', versionCode = 48003"
     ) in second_out
+    assert "unchanged desktop/tauri.conf.json -> version = '0.48.3'" in second_out
+    assert "unchanged desktop/Cargo.toml -> version = '0.48.3'" in second_out
+    assert "unchanged desktop/Cargo.lock -> version = '0.48.3'" in second_out
     assert {path: path.read_bytes() for path in version_files} == snapshot
+
+
+def test_prepare_desktop_version_updates_reject_missing_or_malformed_files(
+    version_calc: ModuleType,
+    tmp_path: Path,
+    version_files: dict[Path, bytes],
+) -> None:
+    tauri_conf = tmp_path / "desktop/tauri.conf.json"
+    tauri_conf.unlink()
+    with pytest.raises(RuntimeError, match="no Tauri config file"):
+        version_calc.apply_version(tmp_path, "0.48.3")
+    tauri_conf.write_bytes(b'{"productName": "Conflua"}\n')
+    with pytest.raises(ValueError, match="static version"):
+        version_calc.apply_version(tmp_path, "0.48.3")
+    tauri_conf.write_bytes(version_files[tauri_conf])
+
+    cargo_toml = tmp_path / "desktop/Cargo.toml"
+    cargo_toml.write_bytes(b'[dependencies]\nserde = "1"\n')
+    with pytest.raises(RuntimeError, match=r"\[package\] section"):
+        version_calc.apply_version(tmp_path, "0.48.3")
+    cargo_toml.write_bytes(b'[package]\nname = "conflua-desktop"\n[dependencies]\n')
+    with pytest.raises(RuntimeError, match=r"\[package\] version"):
+        version_calc.apply_version(tmp_path, "0.48.3")
+    cargo_toml.write_bytes(version_files[cargo_toml])
+
+    cargo_lock = tmp_path / "desktop/Cargo.lock"
+    cargo_lock.write_bytes(b'[[package]]\nname = "other"\nversion = "1.0.0"\n')
+    with pytest.raises(RuntimeError, match="conflua-desktop"):
+        version_calc.apply_version(tmp_path, "0.48.3")
+    duplicate = version_files[cargo_lock] + (
+        b'\n[[package]]\nname = "conflua-desktop"\nversion = "0.48.2"\n'
+    )
+    cargo_lock.write_bytes(duplicate)
+    with pytest.raises(RuntimeError, match="expected one"):
+        version_calc.apply_version(tmp_path, "0.48.3")
 
 
 def test_prepare_android_version_update_rejects_missing_or_malformed_gradle(
@@ -175,7 +251,7 @@ def test_prepare_android_version_update_rejects_missing_or_malformed_gradle(
         version_calc.apply_version(tmp_path, "0.48.3")
 
 
-@pytest.mark.parametrize("fail_on_call", [2, 5])
+@pytest.mark.parametrize("fail_on_call", [2, 5, 9])
 def test_failed_write_restores_all_versions(
     version_calc: ModuleType,
     tmp_path: Path,

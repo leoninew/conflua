@@ -25,6 +25,20 @@ def test_package_paths_for_supported_platforms(restart_script: ModuleType, tmp_p
     assert mac_dir == tmp_path / "dist" / "Conflua.app"
     assert mac_exe == tmp_path / "dist" / "Conflua.app" / "Contents" / "MacOS" / "conflua"
 
+    tauri_win_dir, tauri_win_exe = restart_script.package_paths(
+        tmp_path, platform_name="win32", edition="tauri"
+    )
+    assert tauri_win_dir == tmp_path / "dist" / "tauri" / "conflua"
+    assert tauri_win_exe == tmp_path / "dist" / "tauri" / "conflua" / "conflua.exe"
+
+    tauri_mac_dir, tauri_mac_exe = restart_script.package_paths(
+        tmp_path, platform_name="darwin", edition="tauri"
+    )
+    assert tauri_mac_dir == tmp_path / "dist" / "tauri" / "Conflua.app"
+    assert tauri_mac_exe == (
+        tmp_path / "dist" / "tauri" / "Conflua.app" / "Contents" / "MacOS" / "conflua"
+    )
+
     with pytest.raises(RuntimeError, match="Unsupported desktop rebuild platform"):
         restart_script.package_paths(tmp_path, platform_name="linux")
 
@@ -86,6 +100,27 @@ def test_is_locking_process_matches_package_tree_and_webview2(
         exe=r"C:\Program Files (x86)\Microsoft\EdgeWebView\msedgewebview2.exe",
         cmdline=("msedgewebview2.exe", "--webview-exe-name=other.exe"),
         package_dir=package_dir,
+        platform_name="win32",
+        current_pid=100,
+    )
+
+    tauri_mac_dir = tmp_path / "dist" / "tauri" / "Conflua.app"
+    assert restart_script.is_locking_process(
+        pid=205,
+        name="conflua-cli",
+        exe=str(tauri_mac_dir / "Contents" / "Resources" / "backend" / "conflua-cli"),
+        cmdline=(),
+        package_dir=tauri_mac_dir,
+        platform_name="darwin",
+        current_pid=100,
+    )
+    tauri_win_dir = tmp_path / "dist" / "tauri" / "conflua"
+    assert restart_script.is_locking_process(
+        pid=206,
+        name="conflua-cli.exe",
+        exe=str(tauri_win_dir / "conflua-cli.exe"),
+        cmdline=(),
+        package_dir=tauri_win_dir,
         platform_name="win32",
         current_pid=100,
     )
@@ -171,10 +206,17 @@ def test_launch_detached_worker_uses_wmi_on_windows(
     cmd = captured["command"]
     assert isinstance(cmd, list)
     assert "--detach" not in cmd
+    assert "--edition" in cmd
+    assert cmd[cmd.index("--edition") + 1] == "pywebview"
     assert "--delay" in cmd
     assert str(restart_script.DEFAULT_DETACH_DELAY_SECONDS) in cmd
     assert "--fast" in cmd
     assert "--skip-web-build" in cmd
+
+    tauri_args = restart_script.parse_args(
+        ["--edition", "tauri", "--detach", "--log-file", str(log_path)]
+    )
+    assert restart_script._build_worker_args(tauri_args, log_path)[2:4] == ["--edition", "tauri"]
 
 
 def test_rebuild_and_restart_delegates_to_desktop_build(
@@ -197,6 +239,8 @@ def test_rebuild_and_restart_delegates_to_desktop_build(
         env: Mapping[str, str],
         run_step: Callable[[str, Sequence[str], Path, dict[str, str]], None],
         before_pyinstaller: Callable[[], None] | None = None,
+        system: str | None = None,
+        macos_signing: object = None,
     ) -> None:
         build_calls.append({"repo_root": repo_root, "skip_web_build": skip_web_build})
         if before_pyinstaller is not None:
@@ -237,3 +281,90 @@ def test_rebuild_and_restart_delegates_to_desktop_build(
         ]
     ]
     assert log_path.is_file()
+
+
+def test_rebuild_and_restart_tauri_macos_forwards_signing_env_without_secret_leak(
+    restart_script: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    log_path = tmp_path / "rebuild-tauri.log"
+    cert = tmp_path / "data" / "conflua-macos-codesign.p12"
+    cert.parent.mkdir(parents=True)
+    cert.write_bytes(b"p12-bytes")
+    (tmp_path / ".env.prod").write_text(
+        "\n".join(
+            [
+                "CONFLUA_MACOS_SIGNING_P12_PASSWORD=top-secret-password",
+                "CONFLUA_MACOS_REQUIRE_SIGNED=1",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    args = restart_script.parse_args(
+        ["--edition", "tauri", "--fast", "--no-restart", "--log-file", str(log_path)]
+    )
+
+    monkeypatch.setattr(restart_script, "build_toolchain_env", lambda: {"PATH": "/tools"})
+    monkeypatch.setattr(restart_script, "resolve_uv_executable", lambda env: "/tools/uv")
+    stop_mock = Mock()
+    monkeypatch.setattr(restart_script, "stop_locking_processes", stop_mock)
+
+    captured: dict[str, object] = {}
+
+    def fake_build_tauri_package(
+        *,
+        repo_root: Path,
+        skip_web_build: bool,
+        env: Mapping[str, str],
+        run_step: Callable[[str, Sequence[str], Path, dict[str, str]], None],
+        system: str | None = None,
+        macos_signing: object = None,
+    ) -> Path:
+        captured["env"] = dict(env)
+        captured["system"] = system
+        captured["signing"] = macos_signing
+        return repo_root / "dist" / "tauri" / "Conflua.app"
+
+    monkeypatch.setattr(restart_script, "build_tauri_package", fake_build_tauri_package)
+    recorded_finalize: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_run_checked(
+        label: str,
+        command: Sequence[str],
+        *,
+        cwd: Path,
+        env: dict[str, str],
+        logger: object,
+    ) -> None:
+        recorded_finalize.append((list(command), dict(env)))
+
+    monkeypatch.setattr(restart_script, "run_checked", fake_run_checked)
+    monkeypatch.setattr(restart_script, "launch_desktop_app", Mock())
+
+    rc = restart_script.rebuild_and_restart(args, repo_root=tmp_path, platform_name="darwin")
+
+    assert rc == 0
+    assert captured["system"] == "macos"
+    build_env = captured["env"]
+    assert isinstance(build_env, dict)
+    assert build_env["CONFLUA_MACOS_SIGNING_P12_PASSWORD"] == "top-secret-password"
+    assert build_env["CONFLUA_MACOS_REQUIRE_SIGNED"] == "1"
+    signing = captured["signing"]
+    assert isinstance(signing, restart_script.MacosSigningConfig)
+    assert signing.mode == "p12"
+    assert signing.p12_path == cert.resolve()
+    assert recorded_finalize[0][0] == [
+        "/tools/uv",
+        "run",
+        "--locked",
+        "--no-sync",
+        "python",
+        "scripts/desktop_build.py",
+        "--edition",
+        "tauri",
+        "--smoke",
+    ]
+    assert recorded_finalize[0][1]["CONFLUA_MACOS_REQUIRE_SIGNED"] == "1"
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "macOS signing mode: p12" in log_text
+    assert "top-secret-password" not in log_text

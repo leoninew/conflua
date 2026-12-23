@@ -9,8 +9,10 @@ Rules (x is fixed at 0):
 ``--no-dry-run`` updates the single Python version source in
 ``src/conflua/__init__.py`` (which ``pyproject.toml`` reads dynamically via
 Hatchling, so neither ``pyproject.toml`` nor ``uv.lock`` needs to change),
-the Conflua plugin manifests, and the default ``androidVersionName`` /
-``androidVersionCode`` values in ``mobile/android/app/build.gradle``.
+the Conflua plugin manifests, the default ``androidVersionName`` /
+``androidVersionCode`` values in ``mobile/android/app/build.gradle``, and the
+Tauri/Rust desktop manifests (``desktop/tauri.conf.json``,
+``desktop/Cargo.toml``, and ``desktop/Cargo.lock``).
 The target defaults to this script's repository, independently of the current
 working directory.
 The About dialog and CLI ``--version`` use this runtime version in source and
@@ -52,6 +54,14 @@ ANDROID_VERSION_CODE_RE = re.compile(
     rb"^(\s*def\s+androidVersionCode\s*=\s*\(\s*System\.getenv\(\s*'CONFLUA_ANDROID_VERSION_CODE'\s*\)\s*\?:\s*')([0-9]+)('\s*\)\.toInteger\(\))",
     re.MULTILINE,
 )
+TAURI_CONFIG_FILE = "desktop/tauri.conf.json"
+TAURI_CARGO_TOML = "desktop/Cargo.toml"
+TAURI_CARGO_LOCK = "desktop/Cargo.lock"
+TAURI_PACKAGE_NAME = "conflua-desktop"
+TOML_SECTION_HEADER_RE = re.compile(rb"^[ \t]*\[", re.MULTILINE)
+TOML_PACKAGE_HEADER_RE = re.compile(rb"^[ \t]*\[package\][ \t]*(?:#.*)?\r?$", re.MULTILINE)
+CARGO_LOCK_PACKAGE_HEADER_RE = re.compile(rb"^[ \t]*\[\[package\]\][ \t]*\r?$", re.MULTILINE)
+TOML_VERSION_RE = re.compile(rb'^([ \t]*version[ \t]*=[ \t]*")([^"]+)("[ \t]*\r?)$', re.MULTILINE)
 COMMIT_FIELD_COUNT = 3
 
 
@@ -246,6 +256,97 @@ def prepare_android_version_update(
     return previous_name, previous_code, target_code, original, updated
 
 
+def _section_span(data: bytes, header_match: re.Match[bytes]) -> tuple[int, int]:
+    body_start = header_match.end()
+    next_header = TOML_SECTION_HEADER_RE.search(data, body_start)
+    body_end = next_header.start() if next_header is not None else len(data)
+    return body_start, body_end
+
+
+def prepare_tauri_config_version_update(
+    path: Path, repository: Path, version: str
+) -> tuple[str, bytes, bytes]:
+    relative_path = path.relative_to(repository).as_posix()
+    if not path.is_file():
+        raise RuntimeError(f"target repository has no Tauri config file: {relative_path}")
+    original = path.read_bytes()
+    manifest = json.loads(original)
+    if not isinstance(manifest, dict):
+        raise ValueError(f"invalid Tauri config: {relative_path}")
+    previous = manifest.get("version")
+    if not isinstance(previous, str) or not previous:
+        raise ValueError(f"expected a static version in {relative_path}")
+    if previous == version:
+        return previous, original, original
+    manifest["version"] = version
+    updated = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return previous, original, updated
+
+
+def prepare_cargo_toml_version_update(
+    path: Path, repository: Path, version: str
+) -> tuple[str, bytes, bytes]:
+    relative_path = path.relative_to(repository).as_posix()
+    if not path.is_file():
+        raise RuntimeError(f"target repository has no Cargo manifest: {relative_path}")
+    original = path.read_bytes()
+    headers = list(TOML_PACKAGE_HEADER_RE.finditer(original))
+    if len(headers) != 1:
+        raise RuntimeError(f"expected one [package] section in {relative_path}")
+    body_start, body_end = _section_span(original, headers[0])
+    section = original[body_start:body_end]
+    matches = list(TOML_VERSION_RE.finditer(section))
+    if len(matches) != 1:
+        raise RuntimeError(f"expected one [package] version in {relative_path}")
+    match = matches[0]
+    previous = match.group(2).decode("utf-8")
+    if previous == version:
+        return previous, original, original
+    start = body_start + match.start(2)
+    end = body_start + match.end(2)
+    updated = original[:start] + version.encode("utf-8") + original[end:]
+    return previous, original, updated
+
+
+def prepare_cargo_lock_version_update(
+    path: Path,
+    repository: Path,
+    version: str,
+    *,
+    package_name: str = TAURI_PACKAGE_NAME,
+) -> tuple[str, bytes, bytes]:
+    relative_path = path.relative_to(repository).as_posix()
+    if not path.is_file():
+        raise RuntimeError(f"target repository has no Cargo lockfile: {relative_path}")
+    original = path.read_bytes()
+    name_re = re.compile(
+        rf'^[ \t]*name[ \t]*=[ \t]*"{re.escape(package_name)}"[ \t]*\r?$'.encode(),
+        re.MULTILINE,
+    )
+    target_spans: list[tuple[int, int]] = []
+    for header in CARGO_LOCK_PACKAGE_HEADER_RE.finditer(original):
+        body_start, body_end = _section_span(original, header)
+        if name_re.search(original[body_start:body_end]) is not None:
+            target_spans.append((body_start, body_end))
+    if len(target_spans) != 1:
+        raise RuntimeError(
+            f"expected one [[package]] entry for {package_name!r} in {relative_path}"
+        )
+    body_start, body_end = target_spans[0]
+    section = original[body_start:body_end]
+    matches = list(TOML_VERSION_RE.finditer(section))
+    if len(matches) != 1:
+        raise RuntimeError(f"expected one version field for {package_name!r} in {relative_path}")
+    match = matches[0]
+    previous = match.group(2).decode("utf-8")
+    if previous == version:
+        return previous, original, original
+    start = body_start + match.start(2)
+    end = body_start + match.end(2)
+    updated = original[:start] + version.encode("utf-8") + original[end:]
+    return previous, original, updated
+
+
 def restore_version_files(version_files: dict[Path, bytes]) -> None:
     """Restore version metadata after an unsuccessful write."""
     for path, content in version_files.items():
@@ -253,7 +354,7 @@ def restore_version_files(version_files: dict[Path, bytes]) -> None:
 
 
 def apply_version(repository: Path, version: str) -> None:
-    """Update the Python version source, plugin manifests, and Android Gradle defaults."""
+    """Update Python, plugin, Android Gradle, and Tauri/Rust version metadata atomically."""
     package_updates = {
         path: prepare_package_version_update(path, repository, version)
         for path in package_version_files(repository)
@@ -273,8 +374,18 @@ def apply_version(repository: Path, version: str) -> None:
     previous_android_name, previous_android_code, target_android_code, android_orig, android_new = (
         android_update
     )
+    tauri_config_path = repository / TAURI_CONFIG_FILE
+    cargo_toml_path = repository / TAURI_CARGO_TOML
+    cargo_lock_path = repository / TAURI_CARGO_LOCK
+    desktop_updates = {
+        tauri_config_path: prepare_tauri_config_version_update(
+            tauri_config_path, repository, version
+        ),
+        cargo_toml_path: prepare_cargo_toml_version_update(cargo_toml_path, repository, version),
+        cargo_lock_path: prepare_cargo_lock_version_update(cargo_lock_path, repository, version),
+    }
 
-    version_updates = package_updates | agent_updates | plugin_updates
+    version_updates = package_updates | agent_updates | plugin_updates | desktop_updates
     all_writes: dict[Path, tuple[bytes, bytes]] = {
         path: (original, updated) for path, (_, original, updated) in version_updates.items()
     }

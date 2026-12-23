@@ -5,8 +5,8 @@ Subcommands:
   * ``github draft``: Derive/apply the next version via ``scripts/version_calc.py``,
     create the ``chore(release): bump version to vX.Y.Z`` commit (and annotated
     ``vX.Y.Z`` tag by default), and print push commands without pushing.
-  * ``github release``: Verify a GitHub Draft Release (all 8 platform assets and
-    notes length) and publish it (``--draft=false``).
+  * ``github release``: Verify a GitHub Draft Release (all expected platform
+    assets and notes length) and publish it (``--draft=false``).
   * ``gitee``: Sync published GitHub Releases to Gitee (binaries on the latest
     release only). Safe to run repeatedly to overwrite Gitee with GitHub's
     latest titles, notes, tags, and assets.
@@ -74,6 +74,9 @@ VERSION_BUMP_FILES: tuple[str, ...] = (
     "plugins/conflua/.codex-plugin/plugin.json",
     "plugins/conflua/.claude-plugin/plugin.json",
     "mobile/android/app/build.gradle",
+    "desktop/tauri.conf.json",
+    "desktop/Cargo.toml",
+    "desktop/Cargo.lock",
 )
 OPTIONAL_RELEASE_NOTE_FILES: tuple[str, ...] = (
     "RELEASE.md",
@@ -210,8 +213,11 @@ def expected_release_asset_names(version: str) -> tuple[str, ...]:
     clean = version.removeprefix("v")
     bases = (
         f"conflua-{clean}-windows-x64.zip",
+        f"conflua-{clean}-windows-x64-tauri.zip",
         f"conflua-{clean}-macos-amd64.zip",
+        f"conflua-{clean}-macos-amd64-tauri.zip",
         f"conflua-{clean}-macos-arm64.zip",
+        f"conflua-{clean}-macos-arm64-tauri.zip",
         f"conflua-{clean}-android.apk",
     )
     names: list[str] = []
@@ -1254,7 +1260,7 @@ def github_draft_command(
     "--skip-asset-check",
     is_flag=True,
     default=False,
-    help="Publish even if some of the 8 expected platform/checksum assets are missing.",
+    help="Publish even if some expected platform/checksum assets are missing.",
 )
 @click.option("--gh-repo", default=None, help="GitHub owner/repo (default: git remote).")
 @click.option(

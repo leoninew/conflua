@@ -57,7 +57,7 @@
 
 桌面端和 Android App 都会在启动后静默检查 [GitHub Releases](https://github.com/leoninew/conflua/releases) 的最新正式版（会自动跳过草稿和预发布版本），有新版时在菜单和「关于」里提示，也可以随时手动点「检查更新」：
 
-- **桌面端**：一键下载更新并自动做完整性/签名校验，下载完按提示重启即可完成升级（失败时保持旧版本可用或自动回滚）。Windows x64 的 PyWebView（`windows-x64.zip`）与 Tauri 2 版本各自沿用同版本轨道升级，不会互相误装，并共享 `~/.conflua/` 本地数据目录。Windows Tauri 2 提供按用户安装的 NSIS 安装包（免管理员权限，启用签名更新清单 `latest.json`）；从早期便携 ZIP 版（`windows-x64-tauri.zip`）升级时会自动桥接下载并校验 NSIS 安装包完成迁移，你的 `~/.conflua/` 数据与配置保持不变，旧便携目录会原样保留供你在确认新安装版正常后手动删除。
+- **桌面端**：一键下载更新并自动做完整性/签名校验，下载完按提示重启即可完成升级（失败时保持旧版本可用或自动回滚）。过渡版并行提供 PyWebView 与带 `-tauri` 后缀的双平台 Tauri 2 制品，并共享 `~/.conflua/` 核心数据：PyWebView 版同版本优先匹配旧轨道资产，遇到不含 PyWebView 资产的纯 Tauri Release 时会自动跨外壳原地升级到对应平台 Tauri 2 版（后续纯 Tauri 版本继续保留 `-tauri` 资产名，使 `v0.228.0` 老用户也可完成两跳升级）。切换至 Tauri 2 后：Windows 同目录 `conflua.com` 会变为 `conflua-cli.exe`（托管 MCP 启动自动重同步，手工 CLI 脚本需调整）；macOS 上 `~/.conflua/` 完整保留，但 WKWebView 独立 `localStorage` 内的界面缩放、消息提醒开关和未发草稿会重置；Windows Tauri 2 安装版采用按用户安装的 NSIS 安装包（免管理员权限，启用签名更新清单 `latest.json`），从便携 ZIP（`windows-x64-tauri.zip`）升级时会自动桥接下载并校验 NSIS 安装包，旧便携目录原样保留供你确认正常后手动删除。
 - **Android**：下载新版签名 APK 并校验后拉起系统安装器覆盖升级；如果你手机上同时装了开发者调试版（`Conflua Debug`），正式版更新不会覆盖它。
 
 ## 配置、日志和数据在哪里

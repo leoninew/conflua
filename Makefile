@@ -6,6 +6,7 @@ PNPM ?= $(if $(filter Windows_NT,$(OS)),corepack.cmd,corepack) pnpm
 export PNPM
 
 fix ?= 0
+edition ?= pywebview
 profile ?= dev
 variant ?= $(if $(filter prod,$(profile)),release,debug)
 serial ?=
@@ -21,6 +22,7 @@ ANDROID_GRADLE_FLAGS ?=
 
 RUFF_CHECK_ARGS := $(if $(filter 1,$(fix)),--fix,)
 RUFF_FORMAT_ARGS := $(if $(filter 1,$(fix)),.,--check .)
+CARGO_FMT_ARGS := $(if $(filter 1,$(fix)),,--check)
 WEB_LINT_SCRIPT := $(if $(filter 1,$(fix)),lint:fix,lint)
 WEB_FORMAT_SCRIPT := $(if $(filter 1,$(fix)),format:write,format)
 MAINTAINED_SCRIPTS := scripts/android_run.py scripts/desktop_build.py scripts/desktop_restart.py scripts/install_cli.py scripts/uninstall.py scripts/version_calc.py
@@ -38,8 +40,8 @@ GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mi
 help:
 	@printf "Setup & Quality:\n"
 	@printf "  make deps                  Install locked backend, Web, and help-site dependencies\n"
-	@printf "  make check [fix=1]         Run Python/script/Web type, lint, and format checks; fix=1 applies fixes\n"
-	@printf "  make test                  Run backend and Web unit tests\n"
+	@printf "  make check [fix=1]         Run Python/script/Web/Rust type, lint, and format checks; fix=1 applies fixes\n"
+	@printf "  make test                  Run backend, Web, and Rust unit tests\n"
 	@printf "\nLocal Dev:\n"
 	@printf "  make web [profile=dev]     Start the Vite development server on port 9080\n"
 	@printf "  make webapi [profile=dev]  Start the FastAPI development server on port 9081\n"
@@ -52,10 +54,10 @@ help:
 	@printf "  make desktop-dev [profile=dev] Build frontend and launch the desktop WebView app from source\n"
 	@printf "  make desktop-build         Build, validate, and archive a native Windows x64 or macOS desktop ZIP\n"
 	@printf "  make desktop-smoke         Validate an existing desktop package and run CLI + stdio MCP smoke checks\n"
-	@printf "  make desktop-restart [detach=1 fast=1 skip_web=1 delay=N] Stop dist processes, rebuild, and relaunch\n"
+	@printf "  make desktop-restart [edition=pywebview|tauri detach=1 fast=1 skip_web=1 delay=N] Stop dist processes, rebuild, and relaunch\n"
 	@printf "\nDesktop (Tauri):\n"
 	@printf "  make desktop-tauri-dev [profile=dev] Build frontend and launch the Tauri desktop shell with source sidecar\n"
-	@printf "  make desktop-tauri-build   Build, validate, and archive the Windows x64 Tauri ZIP + SHA-256\n"
+	@printf "  make desktop-tauri-build   Build, validate, and archive a native Windows x64 or macOS Tauri ZIP + SHA-256\n"
 	@printf "  make desktop-tauri-bundle [unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
 	@printf "  make desktop-tauri-smoke   Validate an existing Tauri package and run CLI + MCP + sidecar smoke checks\n"
 	@printf "\nGate & Portal:\n"
@@ -89,10 +91,12 @@ check:
 	cd web && $(PNPM) run typecheck
 	cd web && $(PNPM) run $(WEB_LINT_SCRIPT)
 	cd web && $(PNPM) run $(WEB_FORMAT_SCRIPT)
+	cd desktop && cargo fmt $(CARGO_FMT_ARGS) && cargo clippy --all-targets -- -D warnings
 
 test:
 	$(UV_RUN) pytest tests/unit scripts/test_agent.py
 	cd web && $(PNPM) run test
+	cd desktop && cargo test --locked
 
 # ---------------------------------------------------------------------------
 # Local Dev
@@ -140,6 +144,7 @@ desktop-smoke:
 
 desktop-restart:
 	$(UV_RUN) python scripts/desktop_restart.py \
+		--edition $(edition) \
 		$(if $(filter 1 true yes,$(detach)),--detach,) \
 		$(if $(filter 1 true yes,$(fast)),--fast,) \
 		$(if $(filter 1 true yes,$(skip_web)),--skip-web-build,) \

@@ -3,6 +3,8 @@ import json
 import plistlib
 import shutil
 import struct
+import subprocess
+import sys
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType
@@ -19,6 +21,7 @@ def binary() -> ModuleType:
     spec = spec_from_file_location("conflua_desktop_build", script)
     assert spec is not None and spec.loader is not None
     module = module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -166,11 +169,14 @@ def test_validate_package(
     package = create_package(tmp_path, system)
     inspect_arch = Mock(return_value=f"{machine}\n")
     monkeypatch.setattr(binary.subprocess, "check_output", inspect_arch)
+    verify_sig = Mock()
+    monkeypatch.setattr(binary, "verify_macos_code_signature", verify_sig)
 
     executable = binary.validate_package(package, system, architecture, "0.48.2")
 
     assert executable.name == ("conflua" if system == "macos" else "conflua.exe")
     assert inspect_arch.call_count == (1 if system == "macos" else 0)
+    assert verify_sig.call_count == (1 if system == "macos" else 0)
 
 
 @pytest.mark.parametrize("extra", ["conflua-gui.exe", "extra.com"])
@@ -656,6 +662,46 @@ def test_resolve_web_build_command_prefers_pnpm_then_corepack(binary: ModuleType
         binary.resolve_web_build_command(env, which=lambda name, path=None: None)
 
 
+def _write_tauri_version_files(root: Path, version: str) -> None:
+    desktop = root / "desktop"
+    desktop.mkdir(parents=True, exist_ok=True)
+    (desktop / "tauri.conf.json").write_text(
+        json.dumps({"productName": "Conflua", "version": version}), encoding="utf-8"
+    )
+    (desktop / "Cargo.toml").write_text(
+        f'[package]\nname = "conflua-desktop"\nversion = "{version}"\n\n'
+        '[dependencies]\nurl = "2"\n',
+        encoding="utf-8",
+    )
+
+
+def test_project_version_checks_tauri_config_and_cargo_toml(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    create_plugin_manifests(tmp_path / "plugins/conflua", "0.48.2")
+    _write_tauri_version_files(tmp_path, "0.48.2")
+    monkeypatch.setattr(binary, "ROOT", tmp_path)
+    monkeypatch.setattr(binary, "__version__", "0.48.2")
+    monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
+    monkeypatch.delenv("GITHUB_REF_TYPE", raising=False)
+    assert binary.project_version() == "0.48.2"
+
+    (tmp_path / "desktop/tauri.conf.json").write_text(
+        json.dumps({"version": "0.48.1"}), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Tauri config version '0.48.1'"):
+        binary.project_version()
+
+    (tmp_path / "desktop/tauri.conf.json").write_text(
+        json.dumps({"version": "0.48.2"}), encoding="utf-8"
+    )
+    (tmp_path / "desktop/Cargo.toml").write_text(
+        '[package]\nname = "conflua-desktop"\nversion = "0.48.1"\n', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Tauri Cargo.toml version '0.48.1'"):
+        binary.project_version()
+
+
 def test_build_desktop_package_runs_web_before_hook_and_pyinstaller(
     binary: ModuleType, tmp_path: Path
 ) -> None:
@@ -670,6 +716,7 @@ def test_build_desktop_package_runs_web_before_hook_and_pyinstaller(
         run_step=fake_run_step,
         before_pyinstaller=lambda: events.append("before_pyinstaller"),
         which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm"} else None,
+        system="windows",
     )
 
     assert events == [
@@ -701,6 +748,7 @@ def test_build_desktop_package_runs_web_before_hook_and_pyinstaller(
         env={"PATH": "/tools"},
         run_step=fake_run_step,
         which=lambda name, path=None: f"/tools/{name}" if name == "uv" else None,
+        system="windows",
     )
     assert len(events) == 1
     assert events[0] == (
@@ -1093,6 +1141,13 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
             shell_out.write_bytes(b"macho-rust-shell")
             shell_out.chmod(0o755)
 
+    sign_calls: list[Path] = []
+
+    def fake_sign(app: Path, **_kw: object) -> object:
+        sign_calls.append(app)
+        return _kw["signing_config"]
+
+    monkeypatch.setattr(binary, "sign_macos_app_bundle", fake_sign)
     app_bundle = binary.build_tauri_package(
         repo_root=tmp_path,
         env={"PATH": "/tools"},
@@ -1102,6 +1157,7 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
         version=version,
     )
     assert app_bundle == tmp_path / "dist" / "tauri" / "Conflua.app"
+    assert sign_calls == [app_bundle]
     shell_exe = app_bundle / "Contents" / "MacOS" / "conflua"
     cli_exe = app_bundle / "Contents" / "Resources" / "backend" / "conflua-cli"
     icns_file = app_bundle / "Contents" / "Resources" / "conflua-macos.icns"
@@ -1131,8 +1187,11 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
         return "arm64\n"
 
     monkeypatch.setattr(binary.subprocess, "check_output", fake_check_output)
+    verify_sig = Mock()
+    monkeypatch.setattr(binary, "verify_macos_code_signature", verify_sig)
     executable = binary.validate_package(app_bundle, "macos", "arm64", version, edition="tauri")
     assert executable == shell_exe
+    assert verify_sig.call_count == 1
     assert lipo_calls == [
         ["/usr/bin/lipo", "-archs", str(shell_exe)],
         ["/usr/bin/lipo", "-archs", str(cli_exe)],
@@ -1179,6 +1238,11 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
     monkeypatch.setattr(binary, "ROOT", tmp_path)
     monkeypatch.setattr(binary, "package_target", lambda: ("macos", "arm64"))
     monkeypatch.setattr(binary, "project_version", lambda: version)
+    monkeypatch.setattr(
+        binary,
+        "resolve_macos_signing_config",
+        lambda *_a, **_kw: binary.MacosSigningConfig(mode="adhoc"),
+    )
     smoke_mcp_mock = AsyncMock()
     smoke_sidecar_mock = Mock()
     monkeypatch.setattr(binary, "smoke_mcp", smoke_mcp_mock)
@@ -1193,3 +1257,398 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
     ]
     smoke_mcp_mock.assert_awaited_once_with(cli_exe, app_bundle.parent)
     smoke_sidecar_mock.assert_called_once_with(cli_exe, app_bundle.parent)
+
+
+def _ok_completed(stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr=stderr)
+
+
+def test_resolve_macos_signing_config_resolution_and_precedence(
+    binary: ModuleType, tmp_path: Path
+) -> None:
+    home_dir = tmp_path / "home"
+    entitlements = tmp_path / "packaging" / "macos" / "entitlements.plist"
+    entitlements.parent.mkdir(parents=True)
+    entitlements.write_text("<plist/>", encoding="utf-8")
+
+    # No certificate and not strict -> canonical ad-hoc
+    adhoc = binary.resolve_macos_signing_config(tmp_path, env={}, home_dir=home_dir)
+    assert adhoc.mode == "adhoc"
+    assert adhoc.identifier == "io.github.leoninew.conflua"
+    assert adhoc.hardened_runtime is False
+
+    # Strict mode with no cert or identity -> fail fast
+    with pytest.raises(RuntimeError, match="CONFLUA_MACOS_REQUIRE_SIGNED"):
+        binary.resolve_macos_signing_config(
+            tmp_path, env={"CONFLUA_MACOS_REQUIRE_SIGNED": "1"}, home_dir=home_dir
+        )
+
+    # Fallback to ~/.conflua/data/conflua-macos-codesign.p12
+    user_p12 = home_dir / ".conflua" / "data" / "conflua-macos-codesign.p12"
+    user_p12.parent.mkdir(parents=True)
+    user_p12.write_bytes(b"user-p12")
+    (tmp_path / ".env.prod").write_text(
+        "\n".join(
+            [
+                "CONFLUA_MACOS_SIGNING_P12_PASSWORD=dotenv-pw",
+                "CONFLUA_MACOS_CODESIGN_IDENTITY=dotenv-id",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    user_cfg = binary.resolve_macos_signing_config(tmp_path, env={}, home_dir=home_dir)
+    assert user_cfg.mode == "p12"
+    assert user_cfg.p12_path == user_p12.resolve()
+    assert user_cfg.p12_password == "dotenv-pw"
+    assert user_cfg.identity == "dotenv-id"
+    assert user_cfg.hardened_runtime is False
+    assert "dotenv-pw" not in repr(user_cfg)
+    assert "dotenv-pw" not in binary.describe_macos_signing_config(user_cfg)
+
+    # Repo data/ takes precedence over ~/.conflua/data/ and terminal env overrides .env.prod
+    repo_p12 = tmp_path / "data" / "conflua-macos-codesign.p12"
+    repo_p12.parent.mkdir(parents=True)
+    repo_p12.write_bytes(b"repo-p12")
+    repo_cfg = binary.resolve_macos_signing_config(
+        tmp_path,
+        env={"CONFLUA_MACOS_SIGNING_P12_PASSWORD": "env-pw"},
+        home_dir=home_dir,
+    )
+    assert repo_cfg.p12_path == repo_p12.resolve()
+    assert repo_cfg.p12_password == "env-pw"
+
+    # Explicit missing path fails fast even when default cert exists
+    with pytest.raises(FileNotFoundError, match="missing.p12"):
+        binary.resolve_macos_signing_config(
+            tmp_path,
+            env={
+                "CONFLUA_MACOS_SIGNING_P12_PATH": "data/missing.p12",
+                "CONFLUA_MACOS_SIGNING_P12_PASSWORD": "pw",
+            },
+            home_dir=home_dir,
+        )
+
+    # Missing password for resolved .p12 fails fast
+    (tmp_path / ".env.prod").unlink()
+    with pytest.raises(ValueError, match="CONFLUA_MACOS_SIGNING_P12_PASSWORD"):
+        binary.resolve_macos_signing_config(tmp_path, env={}, home_dir=home_dir)
+
+    # Keychain mode with Developer ID auto-enables hardened runtime and default entitlements
+    repo_p12.unlink()
+    user_p12.unlink()
+    dev_id = binary.resolve_macos_signing_config(
+        tmp_path,
+        env={"CONFLUA_MACOS_CODESIGN_IDENTITY": "Developer ID Application: Example (TEAM123)"},
+        home_dir=home_dir,
+    )
+    assert dev_id.mode == "keychain"
+    assert dev_id.hardened_runtime is True
+    assert dev_id.entitlements_file == entitlements
+
+
+def test_parse_and_select_codesigning_identities_without_dash_v(binary: ModuleType) -> None:
+    sample = "\n".join(
+        [
+            "Policy: Code Signing",
+            "  Matching identities",
+            '  1) 0123456789abcdef0123456789abcdef01234567 "Conflua Self-Signed" '
+            "(CSSMERR_TP_NOT_TRUSTED)",
+            '  2) FEDCBA9876543210FEDCBA9876543210FEDCBA98 "Developer ID Application: Example (T)"',
+            "     2 identities found",
+            "",
+            "  Valid identities only",
+            '  1) FEDCBA9876543210FEDCBA9876543210FEDCBA98 "Developer ID Application: Example (T)"',
+            "     1 valid identities found",
+        ]
+    )
+    parsed = binary.parse_codesigning_identities(sample)
+    assert parsed == [
+        ("0123456789ABCDEF0123456789ABCDEF01234567", "Conflua Self-Signed"),
+        ("FEDCBA9876543210FEDCBA9876543210FEDCBA98", "Developer ID Application: Example (T)"),
+    ]
+    assert binary.select_codesigning_identity(
+        parsed, "0123456789abcdef0123456789abcdef01234567"
+    ) == ("0123456789ABCDEF0123456789ABCDEF01234567", "Conflua Self-Signed")
+    assert binary.select_codesigning_identity(parsed, "Developer ID Application:") == (
+        "FEDCBA9876543210FEDCBA9876543210FEDCBA98",
+        "Developer ID Application: Example (T)",
+    )
+    with pytest.raises(RuntimeError, match="Expected exactly 1"):
+        binary.select_codesigning_identity(parsed, None)
+    with pytest.raises(RuntimeError, match="not found"):
+        binary.select_codesigning_identity(parsed, "Missing Cert")
+
+
+def test_temporary_keychain_cleans_up_and_redacts_secrets_on_failure(
+    binary: ModuleType, tmp_path: Path
+) -> None:
+    p12 = tmp_path / "cert.p12"
+    p12.write_bytes(b"p12")
+    commands: list[list[str]] = []
+
+    def fail_import(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        commands.append(list(cmd))
+        if cmd[1] == "import":
+            return subprocess.CompletedProcess(
+                args=cmd, returncode=1, stdout="", stderr="bad pass super-secret-p12-pw"
+            )
+        return _ok_completed()
+
+    with (
+        pytest.raises(RuntimeError, match="import-p12") as exc_info,
+        binary.temporary_macos_keychain(p12, "super-secret-p12-pw", runner=fail_import),
+    ):
+        pass
+
+    assert "super-secret-p12-pw" not in str(exc_info.value)
+    assert commands[-1][0:2] == ["/usr/bin/security", "delete-keychain"]
+    assert not Path(commands[-1][2]).exists()
+
+
+def test_temporary_keychain_registers_and_restores_user_search_list(
+    binary: ModuleType, tmp_path: Path
+) -> None:
+    parsed = binary.parse_macos_keychain_list(
+        '    "/Users/example/Library/Keychains/login.keychain-db"\n'
+        '    "/Users/example/Library/Keychains/My Extra.keychain-db"\n'
+        '    "/Users/example/Library/Keychains/login.keychain-db"\n'
+        "    \n"
+    )
+    assert parsed == [
+        "/Users/example/Library/Keychains/login.keychain-db",
+        "/Users/example/Library/Keychains/My Extra.keychain-db",
+    ]
+
+    p12 = tmp_path / "cert.p12"
+    p12.write_bytes(b"p12")
+    sha1 = "0123456789ABCDEF0123456789ABCDEF01234567"
+    commands: list[list[str]] = []
+
+    def fake_security(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        commands.append(list(cmd))
+        if cmd == ["/usr/bin/security", "list-keychains", "-d", "user"]:
+            return _ok_completed(
+                '    "/Users/example/Library/Keychains/login.keychain-db"\n'
+                '    "/Users/example/Library/Keychains/custom.keychain-db"\n'
+            )
+        if cmd[:2] == ["/usr/bin/security", "find-identity"]:
+            return _ok_completed(f'  1) {sha1} "Conflua Code Signing" (CSSMERR_TP_NOT_TRUSTED)\n')
+        return _ok_completed()
+
+    with (
+        pytest.raises(RuntimeError, match="boom"),
+        binary.temporary_macos_keychain(p12, "secret", runner=fake_security) as (
+            kc_path,
+            resolved_sha1,
+            resolved_label,
+        ),
+    ):
+        assert kc_path == kc_path.resolve()
+        assert resolved_sha1 == sha1
+        assert resolved_label == "Conflua Code Signing"
+        raise RuntimeError("boom")
+
+    set_cmds = [
+        c for c in commands if c[:5] == ["/usr/bin/security", "list-keychains", "-d", "user", "-s"]
+    ]
+    assert len(set_cmds) == 2
+    assert set_cmds[0][5:] == [
+        str(kc_path),
+        "/Users/example/Library/Keychains/login.keychain-db",
+        "/Users/example/Library/Keychains/custom.keychain-db",
+    ]
+    assert set_cmds[1][5:] == [
+        "/Users/example/Library/Keychains/login.keychain-db",
+        "/Users/example/Library/Keychains/custom.keychain-db",
+    ]
+    # Search list must be restored before deleting the ephemeral keychain
+    assert commands[-2] == set_cmds[1]
+    assert commands[-1] == ["/usr/bin/security", "delete-keychain", str(kc_path)]
+
+
+def test_sign_macos_app_bundle_inside_out_p12_dev_id_and_adhoc(
+    binary: ModuleType, tmp_path: Path
+) -> None:
+    entitlements = tmp_path / "packaging" / "macos" / "entitlements.plist"
+    entitlements.parent.mkdir(parents=True)
+    entitlements.write_text("<plist/>", encoding="utf-8")
+
+    app = tmp_path / "dist" / "tauri" / "Conflua.app"
+    main_exe = app / "Contents" / "MacOS" / "conflua"
+    sidecar = app / "Contents" / "Resources" / "backend" / "conflua-cli"
+    nested_fw = app / "Contents" / "Resources" / "backend" / "_internal" / "Foo.framework"
+    nested_bin = nested_fw / "Versions" / "A" / "Foo"
+    dylib = app / "Contents" / "Resources" / "backend" / "_internal" / "libfoo.dylib"
+    data_txt = app / "Contents" / "Resources" / "backend" / "_internal" / "note.txt"
+    for path, content in (
+        (main_exe, b"\xcf\xfa\xed\xfe" + b"\x00" * 16),
+        (sidecar, b"\xcf\xfa\xed\xfe" + b"\x00" * 16),
+        (nested_bin, b"\xcf\xfa\xed\xfe" + b"\x00" * 16),
+        (dylib, b"\xce\xfa\xed\xfe" + b"\x00" * 16),
+        (data_txt, b"plain text"),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    symlink_lib = dylib.parent / "libfoo-link.dylib"
+    symlink_lib.symlink_to(dylib.name)
+
+    p12 = tmp_path / "data" / "conflua-macos-codesign.p12"
+    p12.parent.mkdir(parents=True)
+    p12.write_bytes(b"p12")
+    sha1 = "0123456789ABCDEF0123456789ABCDEF01234567"
+
+    # Self-signed .p12: find-identity omits -v, uses --timestamp=none, no hardened runtime
+    recorded: list[list[str]] = []
+
+    def fake_self_signed(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        recorded.append(list(cmd))
+        if cmd[:2] == ["/usr/bin/security", "find-identity"]:
+            return _ok_completed(f'  1) {sha1} "Conflua Local Codesign" (CSSMERR_TP_NOT_TRUSTED)\n')
+        return _ok_completed()
+
+    self_cfg = binary.MacosSigningConfig(mode="p12", p12_path=p12, p12_password="pw")
+    effective_self = binary.sign_macos_app_bundle(
+        app, signing_config=self_cfg, edition="tauri", repo_root=tmp_path, runner=fake_self_signed
+    )
+    assert effective_self.hardened_runtime is False
+    assert effective_self.identity == sha1
+    find_cmd = next(c for c in recorded if c[:2] == ["/usr/bin/security", "find-identity"])
+    assert "-v" not in find_cmd
+    codesign_cmds = [c for c in recorded if c[0] == "/usr/bin/codesign"]
+    signed_targets = [Path(c[-1]) for c in codesign_cmds]
+    assert signed_targets == [nested_bin, dylib, nested_fw, sidecar, main_exe, app]
+    assert all("--timestamp=none" in c and "--options" not in c for c in codesign_cmds)
+    assert all("--keychain" in c for c in codesign_cmds)
+    assert "--identifier" in codesign_cmds[-1]
+    assert "io.github.leoninew.conflua" in codesign_cmds[-1]
+    assert recorded[-1][:2] == ["/usr/bin/security", "delete-keychain"]
+
+    # Developer ID inside .p12 auto-enables hardened runtime, timestamp, and entitlements
+    recorded.clear()
+
+    def fake_dev_id(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        recorded.append(list(cmd))
+        if cmd[:2] == ["/usr/bin/security", "find-identity"]:
+            return _ok_completed(f'  1) {sha1} "Developer ID Application: Acme (TEAM)"\n')
+        return _ok_completed()
+
+    effective_dev = binary.sign_macos_app_bundle(
+        app, signing_config=self_cfg, edition="tauri", repo_root=tmp_path, runner=fake_dev_id
+    )
+    assert effective_dev.hardened_runtime is True
+    assert effective_dev.entitlements_file == entitlements
+    dev_codesign = [c for c in recorded if c[0] == "/usr/bin/codesign"]
+    assert all("--options" in c and "runtime" in c and "--timestamp" in c for c in dev_codesign)
+    assert "--entitlements" not in dev_codesign[0]  # nested_bin
+    assert "--entitlements" in dev_codesign[-3]  # sidecar
+    assert "--entitlements" in dev_codesign[-2]  # main_exe
+    assert "--entitlements" in dev_codesign[-1]  # app bundle
+
+    # Canonical ad-hoc signs inside-out with --identifier on outer bundle
+    recorded.clear()
+    adhoc_cfg = binary.MacosSigningConfig(mode="adhoc")
+
+    def fake_adhoc(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        recorded.append(list(cmd))
+        return _ok_completed()
+
+    binary.sign_macos_app_bundle(
+        app,
+        signing_config=adhoc_cfg,
+        edition="tauri",
+        repo_root=tmp_path,
+        runner=fake_adhoc,
+    )
+    assert [Path(c[-1]) for c in recorded] == [nested_bin, dylib, nested_fw, sidecar, main_exe, app]
+    assert recorded[-1] == [
+        "/usr/bin/codesign",
+        "--force",
+        "--sign",
+        "-",
+        "--identifier",
+        "io.github.leoninew.conflua",
+        str(app),
+    ]
+
+
+def test_verify_macos_code_signature_enforces_strict_and_certificate_dr(
+    binary: ModuleType, tmp_path: Path
+) -> None:
+    app = tmp_path / "Conflua.app"
+    signed_cfg = binary.MacosSigningConfig(
+        mode="p12", p12_path=tmp_path / "c.p12", p12_password="p"
+    )
+
+    # Passes for certificate-anchored DR
+    def ok_signed(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        if "--verify" in cmd:
+            return _ok_completed()
+        return _ok_completed(
+            stdout=(
+                'designated => identifier "io.github.leoninew.conflua" '
+                'and certificate leaf = H"0123456789abcdef"\n'
+            ),
+            stderr="Identifier=io.github.leoninew.conflua\nSignature size=2048\n",
+        )
+
+    binary.verify_macos_code_signature(app, signing_config=signed_cfg, runner=ok_signed)
+
+    # Ad-hoc allowed when signing_config mode is adhoc
+    called: list[list[str]] = []
+
+    def record_verify(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        called.append(list(cmd))
+        return _ok_completed()
+
+    binary.verify_macos_code_signature(
+        app,
+        signing_config=binary.MacosSigningConfig(mode="adhoc"),
+        runner=record_verify,
+    )
+    assert called == [
+        ["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app)]
+    ]
+
+    # Rejects broken signature
+    with pytest.raises(ValueError, match="verification failed"):
+        binary.verify_macos_code_signature(
+            app,
+            signing_config=binary.MacosSigningConfig(mode="adhoc"),
+            runner=lambda cmd, **_kw: subprocess.CompletedProcess(
+                args=cmd, returncode=1, stdout="", stderr="invalid signature"
+            ),
+        )
+
+    # Rejects Signature=adhoc or cdhash-only DR in fixed-certificate mode
+    for bad_stdout, bad_stderr, match in (
+        (
+            'designated => identifier "io.github.leoninew.conflua" and cdhash H"deadbeef"\n',
+            "Signature=adhoc\n",
+            "Signature=adhoc",
+        ),
+        (
+            'designated => identifier "other.bundle.id" and certificate leaf = H"01"\n',
+            "Signature size=2048\n",
+            'identifier "io.github.leoninew.conflua"',
+        ),
+        (
+            'designated => identifier "io.github.leoninew.conflua" and cdhash H"deadbeef"\n',
+            "Signature size=2048\n",
+            "certificate",
+        ),
+    ):
+
+        def bad_runner(
+            cmd: list[str],
+            *_a: object,
+            _out: str = bad_stdout,
+            _err: str = bad_stderr,
+            **_kw: object,
+        ) -> subprocess.CompletedProcess[str]:
+            if "--verify" in cmd:
+                return _ok_completed()
+            return _ok_completed(stdout=_out, stderr=_err)
+
+        with pytest.raises(ValueError, match=match):
+            binary.verify_macos_code_signature(app, signing_config=signed_cfg, runner=bad_runner)

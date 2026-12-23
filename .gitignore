@@ -51,6 +51,8 @@ mobile/android/local.properties
 mobile/android/keystore.properties
 *.keystore
 *.jks
+*.p12
+*.pfx
 
 # Desktop / Tauri build and generated artifacts
 desktop/target/

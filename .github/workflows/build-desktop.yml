@@ -84,6 +84,17 @@ jobs:
           enable-cache: true
           cache-suffix: ${{ matrix.platform == 'macos' && matrix.architecture == 'amd64' && 'macos-amd64-openssl-static' || format('{0}-{1}', matrix.platform, matrix.architecture) }}
 
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+          key: ${{ matrix.platform }}-${{ matrix.architecture }}-pywebview
+
       - name: Configure static OpenSSL for macOS amd64 builds
         if: matrix.platform == 'macos' && matrix.architecture == 'amd64'
         run: |
@@ -139,12 +150,55 @@ jobs:
       - name: Run unit tests
         run: make test
 
+      - name: Check macOS code-signing secrets
+        id: macos_signing
+        if: matrix.platform == 'macos'
+        env:
+          CERT_P12_B64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$CERT_P12_B64" && -n "$CERT_PASSWORD" ]]; then
+            printf 'has_signing=true\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'has_signing=false\n' >> "$GITHUB_OUTPUT"
+            {
+              printf '## macOS signing fallback (%s-%s)\n\n' "${{ matrix.platform }}" "${{ matrix.architecture }}"
+              printf 'Falling back to canonical `ad-hoc` signing (`io.github.leoninew.conflua`) because `MACOS_SIGNING_CERT_P12_BASE64` and/or `MACOS_SIGNING_CERT_PASSWORD` secrets are not configured.\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Decode macOS signing certificate
+        if: matrix.platform == 'macos' && steps.macos_signing.outputs.has_signing == 'true'
+        env:
+          CERT_P12_B64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
+        run: |
+          set -euo pipefail
+          p12_path="$RUNNER_TEMP/conflua-macos-codesign.p12"
+          printf '%s' "$CERT_P12_B64" | tr -d '\r\n ' | base64 --decode > "$p12_path"
+          chmod 600 "$p12_path"
+          test -s "$p12_path"
+          {
+            printf 'CONFLUA_MACOS_SIGNING_P12_PATH=%s\n' "$p12_path"
+            printf 'CONFLUA_MACOS_REQUIRE_SIGNED=1\n'
+          } >> "$GITHUB_ENV"
+
       - name: Build and package native binaries
         id: binary
+        env:
+          CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
+          CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
         run: make desktop-build
 
       - name: Smoke-test packaged CLI and stdio MCP
+        env:
+          CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
+          CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
         run: make desktop-smoke
+
+      - name: Clean up decoded macOS signing certificate
+        if: always() && matrix.platform == 'macos'
+        run: rm -f "$RUNNER_TEMP/conflua-macos-codesign.p12"
 
       - name: Verify artifact platform
         env:
@@ -314,6 +368,7 @@ jobs:
           from importlib.util import module_from_spec, spec_from_file_location
           spec = spec_from_file_location("desktop_build", "scripts/desktop_build.py")
           mod = module_from_spec(spec)
+          sys.modules[spec.name] = mod
           spec.loader.exec_module(mod)
           mod.validate_updater_manifest(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")))
           ' "$LATEST_JSON_PATH"
@@ -445,12 +500,54 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test --locked
 
+      - name: Check macOS code-signing secrets
+        id: macos_signing
+        env:
+          CERT_P12_B64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$CERT_P12_B64" && -n "$CERT_PASSWORD" ]]; then
+            printf 'has_signing=true\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'has_signing=false\n' >> "$GITHUB_OUTPUT"
+            {
+              printf '## macOS Tauri signing fallback (macos-%s-tauri)\n\n' "${{ matrix.architecture }}"
+              printf 'Falling back to canonical `ad-hoc` signing (`io.github.leoninew.conflua`) because `MACOS_SIGNING_CERT_P12_BASE64` and/or `MACOS_SIGNING_CERT_PASSWORD` secrets are not configured.\n'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Decode macOS signing certificate
+        if: steps.macos_signing.outputs.has_signing == 'true'
+        env:
+          CERT_P12_B64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
+        run: |
+          set -euo pipefail
+          p12_path="$RUNNER_TEMP/conflua-macos-codesign.p12"
+          printf '%s' "$CERT_P12_B64" | tr -d '\r\n ' | base64 --decode > "$p12_path"
+          chmod 600 "$p12_path"
+          test -s "$p12_path"
+          {
+            printf 'CONFLUA_MACOS_SIGNING_P12_PATH=%s\n' "$p12_path"
+            printf 'CONFLUA_MACOS_REQUIRE_SIGNED=1\n'
+          } >> "$GITHUB_ENV"
+
       - name: Build and package macOS Tauri desktop ZIP
         id: tauri_binary
+        env:
+          CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
+          CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
         run: make desktop-tauri-build
 
       - name: Smoke-test packaged macOS Tauri CLI, MCP, and sidecar
+        env:
+          CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
+          CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
         run: make desktop-tauri-smoke
+
+      - name: Clean up decoded macOS signing certificate
+        if: always()
+        run: rm -f "$RUNNER_TEMP/conflua-macos-codesign.p12"
 
       - name: Verify macOS Tauri artifact name and checksum
         env:
@@ -464,7 +561,19 @@ jobs:
           test -s "$ARCHIVE_PATH"
           test -s "$SHA256_PATH"
 
-      - name: Upload macOS Tauri unsigned workflow artifact
+      - name: Upload macOS Tauri release artifact
+        if: env.RELEASE_TAG != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tauri_binary.outputs.artifact_name }}
+          path: |
+            ${{ steps.tauri_binary.outputs.archive }}
+            ${{ steps.tauri_binary.outputs.sha256 }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload macOS Tauri workflow artifact
+        if: env.RELEASE_TAG == ''
         uses: actions/upload-artifact@v4
         with:
           name: macos-tauri-${{ steps.tauri_binary.outputs.artifact_name }}
@@ -477,7 +586,7 @@ jobs:
   release:
     name: Upload desktop ZIPs to Draft Release
     if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
-    needs: [build, build-windows-tauri]
+    needs: [build, build-windows-tauri, build-macos-tauri]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -501,7 +610,9 @@ jobs:
             "dist/conflua-$version-windows-x64.zip"
             "dist/conflua-$version-windows-x64-tauri.zip"
             "dist/conflua-$version-macos-amd64.zip"
+            "dist/conflua-$version-macos-amd64-tauri.zip"
             "dist/conflua-$version-macos-arm64.zip"
+            "dist/conflua-$version-macos-arm64-tauri.zip"
           )
           release_files=()
           for archive in "${archives[@]}"; do

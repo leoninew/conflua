@@ -6,7 +6,7 @@
 
 在目标平台运行 `make desktop-build`：Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 Python。构建生成完整桌面应用和版本化 ZIP，保留 Windows 原有制品名，并新增 `conflua-<version>-macos-amd64.zip` 与 `conflua-<version>-macos-arm64.zip`。包内容与运行要求见 [Windows 指南](windows-desktop.md)和 [macOS 指南](macos-desktop.md)。
 
-macOS 制品为包含 GUI 与 CLI 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。当前只使用 ad-hoc 签名，不包含 Developer ID 签名、公证或 DMG 安装器。
+macOS 制品为包含 GUI 与 CLI 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。构建脚本支持通过 `.env.prod` 或 GitHub Secrets 注入固定 `.p12` 代码签名证书（含临时钥匙串与 Designated Requirement 强校验），未配置时自动回退规范 `ad-hoc` 签名（见 [macOS 签名与发布指南](./macos-signing-release.md)）；当前尚未接入 Apple Developer ID 公证与 DMG 安装器。
 
 ## 版本计算与更新
 
@@ -21,9 +21,9 @@ make version apply=1 ver=0.106.0
 
 版本从执行时 `HEAD` 可达的全部提交计算，按从旧到新的顺序处理：主版本固定为 `0`，提交标题以 `feat` 开头时次版本加一、修订号归零，其他提交使修订号加一。计算不依赖已有 tag，也不计入未提交修改；默认只输出结果。
 
-`src/conflua/__init__.py` 中的 `__version__` 是 Python 侧唯一版本真源，`pyproject.toml` 通过 Hatchling 动态读取该值，`uv.lock` 也不再固化项目版本号。应用命令统一更新 `src/conflua/__init__.py`、三份插件清单（`plugins/conflua/plugin.json`、`plugins/conflua/.codex-plugin/plugin.json`、`plugins/conflua/.claude-plugin/plugin.json`），以及 `mobile/android/app/build.gradle` 中的默认 `androidVersionName` 与 `androidVersionCode`（按 `max(1, major*1_000_000 + minor*1_000 + patch)` 计算，要求 `minor < 1000`、`patch < 1000` 且不超过 int32 上限，同时保留 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE` 环境变量覆盖）；任一文件写入失败时自动回滚全部变更；脚本不提交或创建 tag，也不更新已安装环境。
+`src/conflua/__init__.py` 中的 `__version__` 是 Python 侧唯一版本真源，`pyproject.toml` 通过 Hatchling 动态读取该值，`uv.lock` 也不再固化项目版本号。应用命令原子更新 `src/conflua/__init__.py`、`agent.json`、三份插件清单（`plugins/conflua/.antigravity-plugin/plugin.json`、`plugins/conflua/.codex-plugin/plugin.json`、`plugins/conflua/.claude-plugin/plugin.json`）、`mobile/android/app/build.gradle` 中的默认 `androidVersionName` 与 `androidVersionCode`（按 `max(1, major*1_000_000 + minor*1_000 + patch)` 计算，要求 `minor < 1000`、`patch < 1000` 且不超过 int32 上限，同时保留 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE` 环境变量覆盖），以及 Tauri/Rust 桌面清单（`desktop/tauri.conf.json`、`desktop/Cargo.toml` 的 `[package]` 段与 `desktop/Cargo.lock` 的 `conflua-desktop` 包段）；任一文件写入失败时自动回滚全部变更；脚本不提交或创建 tag，也不更新已安装环境。
 
-“关于”通过 `/api/app` 读取当前服务代码的 `__version__`，CLI `--version` 也直接读取同一真源。源码运行、wheel 安装和 WebView EXE 使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`make desktop-build` 会校验运行版本与三份插件清单、发布 tag 一致，ZIP 文件名沿用该版本。
+“关于”通过 `/api/app` 读取当前服务代码的 `__version__`，CLI `--version` 也直接读取同一真源。源码运行、wheel 安装和桌面版使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`scripts/desktop_build.py --check-version` 与打包流程会校验运行版本、三份插件清单、`desktop/tauri.conf.json`、`desktop/Cargo.toml` 以及发布 tag 一致，ZIP 文件名沿用该版本。
 
 ## GitHub Release 与持续构建
 
@@ -34,20 +34,26 @@ make version apply=1 ver=0.106.0
 - 先完成的构建 job 会为对应 tag 创建 **Draft** 状态的 GitHub Release 并上传该端产物与 `.sha256` 校验文件；
 - 后完成的构建 job（或后续重跑）检测到同 tag Release 已存在后，仅通过 `--clobber` 追加或覆盖资产，不改变发布状态；
 - 桌面端与 Android 应用内更新检查会自动忽略 `draft: true` 的草稿版本，因此任一端构建失败都不会产生面向用户的半成品 Release；
-- 确认桌面端与 Android 资产（Windows PyWebView / Tauri ZIP、Windows Tauri NSIS 安装包及 `.sig` / `latest.json`、macOS amd64/arm64、Android APK 及各自 `.sha256`）齐备后，补齐中英双语说明（控制在 2000 字符内以免应用内更新截断）并手动发布：
+- 确认桌面端与 Android 资产（Windows PyWebView / Tauri ZIP、macOS amd64/arm64 PyWebView 与 Tauri ZIP、Android APK 及各自 `.sha256`；若配置 Windows updater 私钥则另含 NSIS 安装包及 `.sig` / `latest.json`）齐备后（`scripts/release.py github release` 自动校验全部 14 项基础资产），补齐中英双语说明（控制在 2000 字符内以免应用内更新截断）并手动发布：
 
 ```bash
 gh release edit vX.Y.Z --notes-file release-notes.md --draft=false
 ```
 
+> **两跳切纯 Tauri 命名约定**：过渡版并行发布 PyWebView 与带 `-tauri` 后缀的双平台 Tauri 资产；后续纯 Tauri 版本停止发布 PyWebView，并**继续保留 `-tauri` 资产名**，以便存量 `v0.228.0` 及过渡版 PyWebView 用户自动经 `/releases?per_page=10` 完成两跳原地升级。
+
 ### 桌面端（Windows / macOS）
 
-[Build desktop](../../.github/workflows/build-desktop.yml) 支持三类触发：
+[Build desktop](../../.github/workflows/build-desktop.yml) 包含 `build`（PyWebView 3 平台，已安装 Rust 工具链以支撑 `make check` / `make test`）、`build-windows-tauri`、`build-macos-tauri`（`amd64` / `arm64`）与 `release`（`needs: [build, build-windows-tauri, build-macos-tauri]`），支持三类触发：
 
-- `develop` 分支 `push`：在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）runner 上检出当前提交，依次执行 `make deps`、版本一致性校验、`make check`、`make test`、`make desktop-build`、`make desktop-smoke`（CLI 与 stdio MCP 冒烟检查）及平台产物核验，但不上传 Actions Artifacts、也不创建 GitHub Release（同一分支并发推送自动取消旧运行）。
-- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全部三平台构建与验证后，将已验证 ZIP 与签名更新产物上传为 Actions Artifacts，并由同一上传 job 汇总挂到对应 GitHub Release（首次创建为 **Draft**，已存在则覆盖同名资产，不自动公开）。当仓库尚未录入 `TAURI_SIGNING_PRIVATE_KEY` Secret 时，Windows Tauri job 会明确打印跳过提示，不影响 PR/分支 CI 与便携 ZIP 资产上传。
+- `develop` 分支 `push` 与 PR：完成全部平台版本一致性校验、`make check`、`make test`、打包与冒烟检查（`build-macos-tauri` 上传 `macos-tauri-*` workflow artifact 供抽查，不创建 GitHub Release；同一分支并发推送自动取消旧运行）。
+- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全部构建与验证后，将 PyWebView 3 平台 ZIP、Windows Tauri ZIP、macOS `amd64`/`arm64` Tauri ZIP（及可选签名 NSIS 更新产物）上传为 Actions Artifacts，并由 `release` job 汇总上传至对应 GitHub Release（首次创建为 **Draft**，已存在则通过 `--clobber` 覆盖同名资产，不自动公开）。当仓库尚未录入 `TAURI_SIGNING_PRIVATE_KEY` Secret 时，Windows Tauri job 会打印跳过提示，不影响便携 ZIP 上传；当未配置 `MACOS_SIGNING_CERT_P12_BASE64` / `MACOS_SIGNING_CERT_PASSWORD` 时，macOS job 会在 Job Summary 记录并回退规范 `ad-hoc` 签名。
 
 tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。
+
+### macOS 固定代码签名（自签 `.p12` / 规范 `ad-hoc`）
+
+macOS 的 PyWebView 与 Tauri 2 构建共用一套临时钥匙串 `.p12` 签名链（未配置且非严格模式时回退规范 `ad-hoc`），本地配置、10 年期自签证书生成、GitHub Secrets（`MACOS_SIGNING_CERT_P12_BASE64`、`MACOS_SIGNING_CERT_PASSWORD`、`MACOS_CODESIGN_IDENTITY`）、自用 Mac 导入 `.cer` 信任与未来切换 Apple Developer ID 的步骤见 [macOS 签名与发布指南](./macos-signing-release.md)。
 
 ### Windows Tauri NSIS 签名更新包与 `latest.json`
 

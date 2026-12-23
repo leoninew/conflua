@@ -50,19 +50,20 @@ See [Orchestrating with `/lead` & `/flow`](https://leoninew.github.io/conflua/en
 
 ## Local Development
 
-Requires Python 3.12+ (uv), Node.js (see `.node-version`, pnpm pinned per workspace), and GNU Make / Bash. Optional: Go 1.24+ for `gate/`, JDK 21 + Android SDK 37 for `mobile/` (see [`mobile/README.md`](mobile/README.md)).
+Requires Python 3.12+ (uv), Node.js (see `.node-version`, pnpm pinned per workspace), Rust 1.90+ (with `rustfmt` and `clippy`, for the `desktop/` Tauri 2 shell and `make check` / `make test`), and GNU Make / Bash. Optional: Go 1.24+ for `gate/`, JDK 21 + Android SDK 37 for `mobile/` (see [`mobile/README.md`](mobile/README.md)).
 
 ```bash
-make deps         # Install locked backend, Web, and help-site dependencies
-make web          # Start Vite dev server (http://localhost:9080)
-make webapi       # Start FastAPI server (http://127.0.0.1:9081, SQLite default)
-make desktop-dev  # Build Web assets and launch the desktop app from source
-make doc          # Preview the bilingual help site (http://127.0.0.1:9083/conflua/)
-make check        # Run type, lint, and format checks
-make test         # Run backend and Web unit tests
+make deps               # Install locked backend, Web, and help-site dependencies
+make web                # Start Vite dev server (http://localhost:9080)
+make webapi             # Start FastAPI server (http://127.0.0.1:9081, SQLite default)
+make desktop-dev        # Build Web assets and launch desktop app from source (PyWebView)
+make desktop-tauri-dev  # Build Web assets and launch desktop app from source (Tauri 2)
+make doc                # Preview the bilingual help site (http://127.0.0.1:9083/conflua/)
+make check              # Run Python, Web, and Rust type, lint, and format checks
+make test               # Run backend, Web, and Rust unit tests
 ```
 
-Packaging & CLI: `make desktop-build` (desktop ZIP), `make desktop-smoke` (desktop CLI/MCP smoke check), `make desktop-restart` (local rebuild and restart), `make gate-build` (Go Gate), `make android-build` (Android APK), `make install` (install editable `conflua` CLI; the bundled plugin syncs automatically on desktop and server startup), and `make uninstall` (uninstall CLI, plugins, and marketplace registrations). See [CONTRIBUTING.md](CONTRIBUTING.md) before opening PRs.
+Packaging & CLI: `make desktop-build` (PyWebView ZIP), `make desktop-tauri-build` (Windows / macOS Tauri 2 ZIP + SHA-256), `make desktop-smoke` / `make desktop-tauri-smoke` (package smoke checks), `make desktop-restart` / `make desktop-restart edition=tauri` (local rebuild and restart), `make gate-build` (Go Gate), `make android-build` (Android APK), `make install` (install editable `conflua` CLI; the bundled plugin syncs automatically on desktop and server startup), and `make uninstall` (uninstall CLI, plugins, and marketplace registrations). See [`docs/guide/macos-signing-release.md`](docs/guide/macos-signing-release.md) for macOS code-signing setup and [CONTRIBUTING.md](CONTRIBUTING.md) before opening PRs.
 
 ## Docs & License
 

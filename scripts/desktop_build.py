@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
 import platform
 import plistlib
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -18,11 +20,14 @@ import tempfile
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 from zipfile import ZIP_DEFLATED, ZipFile
+
+from dotenv import dotenv_values
 
 from conflua import __version__
 from conflua.resources import (
@@ -36,6 +41,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SHIM_SOURCE = ROOT / "packaging" / "pywebview" / "conflua_com.cs"
 PYINSTALLER_SPEC = Path("packaging") / "pywebview" / "conflua.spec"
 TAURI_PYINSTALLER_SPEC = Path("packaging") / "tauri" / "backend.spec"
+TAURI_CONFIG_FILE = Path("desktop") / "tauri.conf.json"
 TAURI_CARGO_MANIFEST = Path("desktop") / "Cargo.toml"
 TAURI_GITHUB_REPO = "leoninew/conflua"
 TAURI_SIGNING_KEY_ENV = "TAURI_SIGNING_PRIVATE_KEY"
@@ -43,6 +49,44 @@ TAURI_SIGNING_KEY_PATH_ENV = "TAURI_SIGNING_PRIVATE_KEY_PATH"
 TAURI_SIGNING_PASSWORD_ENV = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
 TAURI_UPDATER_PUBKEY_ENV = "TAURI_UPDATER_PUBKEY"
 WINDOWS_CODE_SIGN_COMMAND_ENV = "CONFLUA_WIN_SIGN_COMMAND"
+MACOS_BUNDLE_IDENTIFIER = "io.github.leoninew.conflua"
+MACOS_DEFAULT_P12_NAME = "conflua-macos-codesign.p12"
+MACOS_DEFAULT_ENTITLEMENTS = Path("packaging") / "macos" / "entitlements.plist"
+MACOS_SIGNING_P12_PATH_ENV = "CONFLUA_MACOS_SIGNING_P12_PATH"
+MACOS_SIGNING_P12_PASSWORD_ENV = "CONFLUA_MACOS_SIGNING_P12_PASSWORD"
+MACOS_CODESIGN_IDENTITY_ENV = "CONFLUA_MACOS_CODESIGN_IDENTITY"
+MACOS_REQUIRE_SIGNED_ENV = "CONFLUA_MACOS_REQUIRE_SIGNED"
+MACOS_HARDENED_RUNTIME_ENV = "CONFLUA_MACOS_HARDENED_RUNTIME"
+MACOS_ENTITLEMENTS_FILE_ENV = "CONFLUA_MACOS_ENTITLEMENTS_FILE"
+MACOS_SIGNING_ENV_KEYS = frozenset(
+    {
+        MACOS_SIGNING_P12_PATH_ENV,
+        MACOS_SIGNING_P12_PASSWORD_ENV,
+        MACOS_CODESIGN_IDENTITY_ENV,
+        MACOS_REQUIRE_SIGNED_ENV,
+        MACOS_HARDENED_RUNTIME_ENV,
+        MACOS_ENTITLEMENTS_FILE_ENV,
+    }
+)
+MACOS_SIGNING_MODE = Literal["p12", "keychain", "adhoc"]
+_TOML_SECTION_HEADER_RE = re.compile(r"^[ \t]*\[", re.MULTILINE)
+_TOML_PACKAGE_HEADER_RE = re.compile(r"^[ \t]*\[package\][ \t]*(?:#.*)?$", re.MULTILINE)
+_TOML_VERSION_RE = re.compile(r'^[ \t]*version[ \t]*=[ \t]*"([^"]+)"[ \t]*$', re.MULTILINE)
+_FIND_IDENTITY_LINE_RE = re.compile(
+    r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"(?:\s+\([^)]*\))?\s*$'
+)
+_SHA1_RE = re.compile(r"^[0-9A-Fa-f]{40}$")
+_MACHO_MAGICS = frozenset(
+    {
+        b"\xfe\xed\xfa\xce",
+        b"\xce\xfa\xed\xfe",
+        b"\xfe\xed\xfa\xcf",
+        b"\xcf\xfa\xed\xfe",
+    }
+)
+_MACHO_FAT_MAGIC = b"\xca\xfe\xba\xbe"
+_MACOS_NESTED_BUNDLE_SUFFIXES = (".framework", ".app", ".bundle", ".xpc")
+_MACOS_ENTITLEMENT_BUNDLE_SUFFIXES = (".app", ".xpc")
 _SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 SHARED_PYZ_NAME = "conflua.pyz"
 DesktopEdition = Literal["pywebview", "tauri"]
@@ -84,11 +128,49 @@ PLUGIN_MANIFESTS = CONFLUA_PLUGIN_MANIFESTS
 StepRunner = Callable[[str, Sequence[str], Path, dict[str, str]], None]
 
 
+def _read_cargo_package_version(cargo_toml: Path) -> str:
+    content = cargo_toml.read_text(encoding="utf-8")
+    headers = list(_TOML_PACKAGE_HEADER_RE.finditer(content))
+    if len(headers) != 1:
+        raise ValueError(f"Expected one [package] section in {cargo_toml}")
+    body_start = headers[0].end()
+    next_header = _TOML_SECTION_HEADER_RE.search(content, body_start)
+    body_end = next_header.start() if next_header is not None else len(content)
+    matches = list(_TOML_VERSION_RE.finditer(content[body_start:body_end]))
+    if len(matches) != 1:
+        raise ValueError(f"Expected one [package] version in {cargo_toml}")
+    return matches[0].group(1)
+
+
+def validate_tauri_versions(repo_root: Path, version: str) -> None:
+    tauri_conf = repo_root / TAURI_CONFIG_FILE
+    if not tauri_conf.is_file():
+        raise FileNotFoundError(f"Tauri config not found: {tauri_conf}")
+    conf_data = json.loads(tauri_conf.read_text(encoding="utf-8"))
+    if not isinstance(conf_data, dict):
+        raise ValueError(f"Invalid Tauri config JSON object: {tauri_conf}")
+    conf_version = conf_data.get("version")
+    if conf_version != version:
+        raise ValueError(
+            f"Tauri config version {conf_version!r} does not match project version {version!r}"
+        )
+
+    cargo_toml = repo_root / TAURI_CARGO_MANIFEST
+    if not cargo_toml.is_file():
+        raise FileNotFoundError(f"Tauri Cargo manifest not found: {cargo_toml}")
+    cargo_version = _read_cargo_package_version(cargo_toml)
+    if cargo_version != version:
+        raise ValueError(
+            f"Tauri Cargo.toml version {cargo_version!r} does not match project version {version!r}"
+        )
+
+
 def project_version() -> str:
     version = __version__
     if not version:
         raise ValueError("Runtime version in src/conflua/__init__.py must be non-empty")
     validate_plugin_versions(ROOT / PLUGIN_PATH, version)
+    validate_tauri_versions(ROOT, version)
     tag = os.environ.get("CI_COMMIT_TAG")
     if tag is None and os.environ.get("GITHUB_REF_TYPE") == "tag":
         tag = os.environ.get("GITHUB_REF_NAME")
@@ -204,6 +286,718 @@ def _default_run_step(
     subprocess.run(list(command), cwd=cwd, env=env, check=True)
 
 
+@dataclass(frozen=True)
+class MacosSigningConfig:
+    mode: MACOS_SIGNING_MODE
+    p12_path: Path | None = None
+    p12_password: str | None = field(default=None, repr=False)
+    identity: str | None = None
+    require_signed: bool = False
+    hardened_runtime: bool = False
+    explicit_hardened_runtime: bool | None = None
+    entitlements_file: Path | None = None
+    identifier: str = MACOS_BUNDLE_IDENTIFIER
+
+
+def _parse_bool_env(raw: str | None, *, name: str) -> bool | None:
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if not normalized:
+        return None
+    if normalized in {"1", "true", "yes"}:
+        return True
+    if normalized in {"0", "false", "no"}:
+        return False
+    raise ValueError(f"Invalid boolean value for {name}: {raw!r} (expected 1/0/true/false/yes/no)")
+
+
+def _redact_secrets(text: str, *secrets_to_hide: str | None) -> str:
+    sanitized = text
+    for secret in secrets_to_hide:
+        if secret:
+            sanitized = sanitized.replace(secret, "***")
+    return sanitized
+
+
+def build_macos_signing_env(
+    repo_root: Path = ROOT,
+    *,
+    profile: str = "prod",
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Merge CONFLUA_MACOS_* signing variables from .env.<profile> under base_env."""
+    env = dict(os.environ if base_env is None else base_env)
+    env_file = repo_root / f".env.{profile}"
+    if env_file.is_file():
+        loaded = dotenv_values(env_file, encoding="utf-8", interpolate=False)
+        for key, value in loaded.items():
+            if key in MACOS_SIGNING_ENV_KEYS and value is not None and not env.get(key):
+                env[key] = value
+    return env
+
+
+def resolve_macos_p12_file(
+    raw_path: str,
+    repo_root: Path,
+    *,
+    home_dir: Path | None = None,
+) -> Path | None:
+    """Resolve a macOS .p12 certificate prioritizing repo data/ before ~/.conflua/data/."""
+    home = Path.home() if home_dir is None else home_dir
+    cleaned = raw_path.strip()
+    if cleaned:
+        candidate = Path(cleaned).expanduser()
+        if candidate.is_absolute():
+            return candidate.resolve() if candidate.is_file() else None
+        repo_candidate = (repo_root / candidate).resolve()
+        if repo_candidate.is_file():
+            return repo_candidate
+        user_candidate = home / ".conflua" / "data" / candidate.name
+        if user_candidate.is_file():
+            return user_candidate.resolve()
+        return None
+
+    repo_default = repo_root / "data" / MACOS_DEFAULT_P12_NAME
+    if repo_default.is_file():
+        return repo_default.resolve()
+    user_default = home / ".conflua" / "data" / MACOS_DEFAULT_P12_NAME
+    if user_default.is_file():
+        return user_default.resolve()
+    return None
+
+
+def resolve_macos_signing_config(
+    repo_root: Path = ROOT,
+    *,
+    env: Mapping[str, str] | None = None,
+    profile: str = "prod",
+    home_dir: Path | None = None,
+) -> MacosSigningConfig:
+    """Resolve macOS code-signing mode and parameters without exposing passwords."""
+    merged = build_macos_signing_env(repo_root, profile=profile, base_env=env)
+    require_signed = bool(
+        _parse_bool_env(merged.get(MACOS_REQUIRE_SIGNED_ENV), name=MACOS_REQUIRE_SIGNED_ENV)
+    )
+    explicit_hr = _parse_bool_env(
+        merged.get(MACOS_HARDENED_RUNTIME_ENV), name=MACOS_HARDENED_RUNTIME_ENV
+    )
+    raw_p12 = (merged.get(MACOS_SIGNING_P12_PATH_ENV) or "").strip()
+    p12_password = merged.get(MACOS_SIGNING_P12_PASSWORD_ENV)
+    identity = (merged.get(MACOS_CODESIGN_IDENTITY_ENV) or "").strip() or None
+
+    raw_entitlements = (merged.get(MACOS_ENTITLEMENTS_FILE_ENV) or "").strip()
+    entitlements_file: Path | None = None
+    if raw_entitlements:
+        candidate = Path(raw_entitlements).expanduser()
+        entitlements_file = (
+            candidate.resolve() if candidate.is_absolute() else (repo_root / candidate).resolve()
+        )
+        if not entitlements_file.is_file():
+            raise FileNotFoundError(
+                f"Configured macOS entitlements plist not found: {entitlements_file}"
+            )
+
+    p12_path = resolve_macos_p12_file(raw_p12, repo_root, home_dir=home_dir)
+    if raw_p12 and p12_path is None:
+        raise FileNotFoundError(f"Configured macOS signing certificate not found: {raw_p12}")
+
+    mode: MACOS_SIGNING_MODE
+    if p12_path is not None:
+        if not p12_password:
+            raise ValueError(
+                f"{MACOS_SIGNING_P12_PASSWORD_ENV} is required when using "
+                f"macOS signing certificate {p12_path}"
+            )
+        mode = "p12"
+    elif identity is not None:
+        mode = "keychain"
+    else:
+        if require_signed:
+            raise RuntimeError(
+                f"{MACOS_REQUIRE_SIGNED_ENV} is enabled, but neither a macOS .p12 certificate "
+                f"(data/{MACOS_DEFAULT_P12_NAME}, ~/.conflua/data/{MACOS_DEFAULT_P12_NAME}, or "
+                f"{MACOS_SIGNING_P12_PATH_ENV}) nor {MACOS_CODESIGN_IDENTITY_ENV} is configured."
+            )
+        return MacosSigningConfig(
+            mode="adhoc",
+            require_signed=False,
+            hardened_runtime=False,
+            explicit_hardened_runtime=explicit_hr,
+            identifier=MACOS_BUNDLE_IDENTIFIER,
+        )
+
+    if explicit_hr is not None:
+        hardened_runtime = explicit_hr
+    else:
+        hardened_runtime = bool(identity and identity.startswith("Developer ID Application:"))
+
+    if hardened_runtime and entitlements_file is None:
+        default_ent = repo_root / MACOS_DEFAULT_ENTITLEMENTS
+        if not default_ent.is_file():
+            raise FileNotFoundError(
+                f"macOS entitlements plist not found for hardened runtime: {default_ent}"
+            )
+        entitlements_file = default_ent
+
+    return MacosSigningConfig(
+        mode=mode,
+        p12_path=p12_path,
+        p12_password=p12_password if mode == "p12" else None,
+        identity=identity,
+        require_signed=require_signed,
+        hardened_runtime=hardened_runtime,
+        explicit_hardened_runtime=explicit_hr,
+        entitlements_file=entitlements_file,
+        identifier=MACOS_BUNDLE_IDENTIFIER,
+    )
+
+
+def describe_macos_signing_config(config: MacosSigningConfig) -> str:
+    """Return a log-safe summary of the resolved macOS signing configuration."""
+    if config.mode == "adhoc":
+        return f"adhoc (identifier={config.identifier})"
+    identity_label = config.identity or "auto"
+    hr_label = (
+        str(config.hardened_runtime).lower()
+        if config.explicit_hardened_runtime is not None or config.mode == "keychain"
+        else f"auto(current={str(config.hardened_runtime).lower()})"
+    )
+    if config.mode == "p12":
+        return (
+            f"p12 (path={config.p12_path}, identity={identity_label}, "
+            f"hardened_runtime={hr_label}, require_signed={str(config.require_signed).lower()})"
+        )
+    return (
+        f"keychain (identity={identity_label}, "
+        f"hardened_runtime={hr_label}, require_signed={str(config.require_signed).lower()})"
+    )
+
+
+def parse_codesigning_identities(output: str) -> list[tuple[str, str]]:
+    """Parse ``security find-identity -p codesigning`` output without ``-v``."""
+    identities: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for line in output.splitlines():
+        if line.strip() == "Valid identities only":
+            break
+        match = _FIND_IDENTITY_LINE_RE.match(line)
+        if match is None:
+            continue
+        sha1 = match.group(1).upper()
+        label = match.group(2)
+        if sha1 in seen:
+            continue
+        seen.add(sha1)
+        identities.append((sha1, label))
+    return identities
+
+
+def select_codesigning_identity(
+    identities: Sequence[tuple[str, str]],
+    requested_identity: str | None = None,
+) -> tuple[str, str]:
+    """Select one ``(sha1, label)`` identity from parsed keychain entries."""
+    if not identities:
+        raise RuntimeError("No code-signing identities found in macOS signing keychain")
+    if requested_identity is None or not requested_identity.strip():
+        if len(identities) != 1:
+            raise RuntimeError(
+                f"Expected exactly 1 code-signing identity in macOS .p12, found {len(identities)}; "
+                f"set {MACOS_CODESIGN_IDENTITY_ENV}"
+            )
+        return identities[0]
+
+    req = requested_identity.strip()
+    if _SHA1_RE.fullmatch(req):
+        target_sha1 = req.upper()
+        matches = [item for item in identities if item[0].upper() == target_sha1]
+    else:
+        matches = [item for item in identities if item[1] == req]
+        if not matches:
+            matches = [item for item in identities if req in item[1]]
+
+    if len(matches) == 1:
+        return matches[0]
+    available = ", ".join(f"{sha1} ({label})" for sha1, label in identities)
+    if not matches:
+        raise RuntimeError(
+            f"Requested macOS signing identity {req!r} not found in keychain; "
+            f"available: {available}"
+        )
+    raise RuntimeError(
+        f"Requested macOS signing identity {req!r} is ambiguous; matches: "
+        + ", ".join(f"{sha1} ({label})" for sha1, label in matches)
+    )
+
+
+def parse_macos_keychain_list(output: str) -> list[str]:
+    """Parse ``security list-keychains -d user`` output into deduplicated paths."""
+    keychains: list[str] = []
+    seen: set[str] = set()
+    for raw_line in output.splitlines():
+        entry = raw_line.strip()
+        if not entry:
+            continue
+        if len(entry) >= 2 and entry[0] == '"' and entry[-1] == '"':
+            entry = entry[1:-1]
+        if entry and entry not in seen:
+            seen.add(entry)
+            keychains.append(entry)
+    return keychains
+
+
+@contextlib.contextmanager
+def temporary_macos_keychain(
+    p12_path: Path,
+    p12_password: str,
+    *,
+    requested_identity: str | None = None,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> Iterator[tuple[Path, str, str]]:
+    """Import a .p12 into an ephemeral keychain, yield (path, sha1, label), and always delete it."""
+    keychain_password = secrets.token_urlsafe(32)
+    with tempfile.TemporaryDirectory(prefix="conflua-codesign-") as tmp_dir:
+        keychain_path = Path(tmp_dir).resolve() / "conflua-signing.keychain-db"
+        created = False
+        original_keychains: list[str] = []
+        search_list_updated = False
+
+        def _run_security(args: Sequence[str], *, step: str) -> subprocess.CompletedProcess[str]:
+            result = runner(
+                ["/usr/bin/security", *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+            if result.returncode != 0:
+                detail = _redact_secrets(
+                    (result.stderr or result.stdout or "").strip(),
+                    p12_password,
+                    keychain_password,
+                )
+                raise RuntimeError(
+                    f"macOS security step '{step}' failed (exit {result.returncode})"
+                    + (f": {detail}" if detail else "")
+                )
+            return result
+
+        try:
+            _run_security(
+                ["create-keychain", "-p", keychain_password, str(keychain_path)],
+                step="create-keychain",
+            )
+            created = True
+            _run_security(
+                ["set-keychain-settings", "-lut", "21600", str(keychain_path)],
+                step="set-keychain-settings",
+            )
+            _run_security(
+                ["unlock-keychain", "-p", keychain_password, str(keychain_path)],
+                step="unlock-keychain",
+            )
+            _run_security(
+                [
+                    "import",
+                    str(p12_path),
+                    "-k",
+                    str(keychain_path),
+                    "-P",
+                    p12_password,
+                    "-T",
+                    "/usr/bin/codesign",
+                    "-T",
+                    "/usr/bin/security",
+                ],
+                step="import-p12",
+            )
+            _run_security(
+                [
+                    "set-key-partition-list",
+                    "-S",
+                    "apple-tool:,apple:,codesign:",
+                    "-s",
+                    "-k",
+                    keychain_password,
+                    str(keychain_path),
+                ],
+                step="set-key-partition-list",
+            )
+            # `codesign --keychain <path>` requires the keychain to also be in the
+            # user domain search list (see `man codesign`).
+            listed_keychains = _run_security(
+                ["list-keychains", "-d", "user"],
+                step="list-keychains",
+            )
+            original_keychains = parse_macos_keychain_list(listed_keychains.stdout or "")
+            search_keychains = [
+                str(keychain_path),
+                *[item for item in original_keychains if item != str(keychain_path)],
+            ]
+            _run_security(
+                ["list-keychains", "-d", "user", "-s", *search_keychains],
+                step="set-keychain-search-list",
+            )
+            search_list_updated = True
+            # Intentionally omit -v so untrusted self-signed certs are not dropped.
+            listed = _run_security(
+                ["find-identity", "-p", "codesigning", str(keychain_path)],
+                step="find-identity",
+            )
+            identities = parse_codesigning_identities(listed.stdout or "")
+            sha1, label = select_codesigning_identity(identities, requested_identity)
+            yield keychain_path, sha1, label
+        finally:
+            if search_list_updated:
+                with contextlib.suppress(OSError):
+                    runner(
+                        [
+                            "/usr/bin/security",
+                            "list-keychains",
+                            "-d",
+                            "user",
+                            "-s",
+                            *original_keychains,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        check=False,
+                    )
+            if created:
+                with contextlib.suppress(OSError):
+                    runner(
+                        ["/usr/bin/security", "delete-keychain", str(keychain_path)],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        check=False,
+                    )
+
+
+def _is_macho_file(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(8)
+    except OSError:
+        return False
+    if len(header) < 4:
+        return False
+    magic = header[:4]
+    if magic in _MACHO_MAGICS:
+        return True
+    if magic == _MACHO_FAT_MAGIC and len(header) == 8:
+        nfat_arch = int.from_bytes(header[4:8], "big")
+        return 1 <= nfat_arch <= 20
+    return False
+
+
+def discover_macos_signing_targets(
+    app_bundle: Path,
+    *,
+    edition: DesktopEdition = "pywebview",
+) -> tuple[list[Path], list[Path], Path | None, Path]:
+    """Return inside-out signing targets: (macho_files, nested_bundles, sidecar_cli, main_exe)."""
+    main_exe = app_bundle / "Contents" / "MacOS" / "conflua"
+    sidecar_cli = (
+        app_bundle / "Contents" / "Resources" / "backend" / "conflua-cli"
+        if edition == "tauri"
+        else None
+    )
+    excluded_files = {main_exe}
+    if sidecar_cli is not None:
+        excluded_files.add(sidecar_cli)
+
+    scan_roots: list[Path] = []
+    if edition == "tauri":
+        scan_roots.append(app_bundle / "Contents" / "Resources" / "backend" / "_internal")
+    scan_roots.append(app_bundle / "Contents" / "Frameworks")
+
+    macho_files: list[Path] = []
+    nested_bundles: list[Path] = []
+    seen_files: set[Path] = set()
+    seen_bundles: set[Path] = set()
+
+    for scan_root in scan_roots:
+        if not scan_root.is_dir():
+            continue
+        for current_root, dirnames, filenames in os.walk(scan_root, followlinks=False):
+            current = Path(current_root)
+            for dirname in dirnames:
+                dir_path = current / dirname
+                if dir_path.is_symlink():
+                    continue
+                if (
+                    dir_path.name.lower().endswith(_MACOS_NESTED_BUNDLE_SUFFIXES)
+                    and dir_path not in seen_bundles
+                ):
+                    seen_bundles.add(dir_path)
+                    nested_bundles.append(dir_path)
+            for filename in filenames:
+                file_path = current / filename
+                if file_path.is_symlink() or file_path in excluded_files:
+                    continue
+                if file_path not in seen_files and _is_macho_file(file_path):
+                    seen_files.add(file_path)
+                    macho_files.append(file_path)
+
+    macho_files.sort(key=lambda item: (-len(item.parts), str(item)))
+    nested_bundles.sort(key=lambda item: (-len(item.parts), str(item)))
+    return macho_files, nested_bundles, sidecar_cli, main_exe
+
+
+def build_codesign_command(
+    target: Path,
+    *,
+    signing_mode: MACOS_SIGNING_MODE,
+    sign_target: str,
+    keychain_path: Path | None = None,
+    hardened_runtime: bool = False,
+    entitlements_file: Path | None = None,
+    identifier: str | None = None,
+) -> list[str]:
+    """Build one ``/usr/bin/codesign`` command for an inside-out bundle signing step."""
+    command = ["/usr/bin/codesign", "--force", "--sign", sign_target]
+    if signing_mode == "adhoc":
+        if identifier:
+            command.extend(["--identifier", identifier])
+        command.append(str(target))
+        return command
+
+    if keychain_path is not None:
+        command.extend(["--keychain", str(keychain_path)])
+    if hardened_runtime:
+        command.extend(["--options", "runtime", "--timestamp"])
+        if entitlements_file is not None:
+            command.extend(["--entitlements", str(entitlements_file)])
+    else:
+        command.append("--timestamp=none")
+    if identifier:
+        command.extend(["--identifier", identifier])
+    command.append(str(target))
+    return command
+
+
+def _sign_macos_targets(
+    app_bundle: Path,
+    *,
+    edition: DesktopEdition,
+    signing_mode: MACOS_SIGNING_MODE,
+    sign_target: str,
+    keychain_path: Path | None,
+    hardened_runtime: bool,
+    entitlements_file: Path | None,
+    identifier: str,
+    secrets_to_hide: Sequence[str | None],
+    runner: Callable[..., subprocess.CompletedProcess[str]],
+) -> None:
+    macho_files, nested_bundles, sidecar_cli, main_exe = discover_macos_signing_targets(
+        app_bundle, edition=edition
+    )
+    steps: list[tuple[Path, Path | None, str | None]] = []
+    for macho_file in macho_files:
+        steps.append((macho_file, None, None))
+    for nested_bundle in nested_bundles:
+        nested_ent = (
+            entitlements_file
+            if nested_bundle.name.lower().endswith(_MACOS_ENTITLEMENT_BUNDLE_SUFFIXES)
+            else None
+        )
+        steps.append((nested_bundle, nested_ent, None))
+    if sidecar_cli is not None and sidecar_cli.is_file():
+        steps.append((sidecar_cli, entitlements_file, None))
+    if not main_exe.is_file():
+        raise FileNotFoundError(f"macOS app executable not found for signing: {main_exe}")
+    steps.append((main_exe, entitlements_file, None))
+    steps.append((app_bundle, entitlements_file, identifier))
+
+    for target, target_entitlements, target_identifier in steps:
+        cmd = build_codesign_command(
+            target,
+            signing_mode=signing_mode,
+            sign_target=sign_target,
+            keychain_path=keychain_path,
+            hardened_runtime=hardened_runtime,
+            entitlements_file=target_entitlements,
+            identifier=target_identifier,
+        )
+        result = runner(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if result.returncode != 0:
+            detail = _redact_secrets(
+                (result.stderr or result.stdout or "").strip(),
+                *secrets_to_hide,
+            )
+            raise RuntimeError(
+                f"macOS codesign failed for {target} (exit {result.returncode})"
+                + (f": {detail}" if detail else "")
+            )
+
+
+def sign_macos_app_bundle(
+    app_bundle: Path,
+    *,
+    signing_config: MacosSigningConfig,
+    edition: DesktopEdition = "pywebview",
+    repo_root: Path = ROOT,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> MacosSigningConfig:
+    """Sign macOS ``Conflua.app`` inside-out via .p12, keychain identity, or canonical ad-hoc."""
+    if not app_bundle.is_dir():
+        raise FileNotFoundError(f"macOS app bundle not found for signing: {app_bundle}")
+
+    print(f"macOS signing mode: {describe_macos_signing_config(signing_config)}", flush=True)
+    if signing_config.mode == "adhoc":
+        _sign_macos_targets(
+            app_bundle,
+            edition=edition,
+            signing_mode="adhoc",
+            sign_target="-",
+            keychain_path=None,
+            hardened_runtime=False,
+            entitlements_file=None,
+            identifier=signing_config.identifier,
+            secrets_to_hide=(),
+            runner=runner,
+        )
+        return signing_config
+
+    if signing_config.mode == "keychain":
+        assert signing_config.identity is not None
+        _sign_macos_targets(
+            app_bundle,
+            edition=edition,
+            signing_mode="keychain",
+            sign_target=signing_config.identity,
+            keychain_path=None,
+            hardened_runtime=signing_config.hardened_runtime,
+            entitlements_file=signing_config.entitlements_file,
+            identifier=signing_config.identifier,
+            secrets_to_hide=(),
+            runner=runner,
+        )
+        return signing_config
+
+    assert signing_config.p12_path is not None
+    assert signing_config.p12_password is not None
+    with temporary_macos_keychain(
+        signing_config.p12_path,
+        signing_config.p12_password,
+        requested_identity=signing_config.identity,
+        runner=runner,
+    ) as (keychain_path, sha1, label):
+        effective_hardened_runtime = (
+            signing_config.hardened_runtime
+            if signing_config.explicit_hardened_runtime is not None
+            else label.startswith("Developer ID Application:")
+        )
+        effective_entitlements = signing_config.entitlements_file
+        if effective_hardened_runtime and effective_entitlements is None:
+            default_ent = repo_root / MACOS_DEFAULT_ENTITLEMENTS
+            if not default_ent.is_file():
+                raise FileNotFoundError(
+                    f"macOS entitlements plist not found for hardened runtime: {default_ent}"
+                )
+            effective_entitlements = default_ent
+        print(
+            f"Signing {app_bundle.name} with identity {sha1} ({label}), "
+            f"hardened_runtime={str(effective_hardened_runtime).lower()}",
+            flush=True,
+        )
+        _sign_macos_targets(
+            app_bundle,
+            edition=edition,
+            signing_mode="p12",
+            sign_target=sha1,
+            keychain_path=keychain_path,
+            hardened_runtime=effective_hardened_runtime,
+            entitlements_file=effective_entitlements,
+            identifier=signing_config.identifier,
+            secrets_to_hide=(signing_config.p12_password,),
+            runner=runner,
+        )
+        return MacosSigningConfig(
+            mode="p12",
+            p12_path=signing_config.p12_path,
+            p12_password=signing_config.p12_password,
+            identity=sha1,
+            require_signed=signing_config.require_signed,
+            hardened_runtime=effective_hardened_runtime,
+            explicit_hardened_runtime=signing_config.explicit_hardened_runtime,
+            entitlements_file=effective_entitlements,
+            identifier=signing_config.identifier,
+        )
+
+
+def verify_macos_code_signature(
+    app_bundle: Path,
+    *,
+    signing_config: MacosSigningConfig | None = None,
+    expected_identifier: str = MACOS_BUNDLE_IDENTIFIER,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+) -> None:
+    """Verify macOS bundle signature integrity and certificate-anchored DR when signed."""
+    verify_result = runner(
+        ["/usr/bin/codesign", "--verify", "--deep", "--strict", "--verbose=2", str(app_bundle)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if verify_result.returncode != 0:
+        detail = (verify_result.stderr or verify_result.stdout or "").strip()
+        raise ValueError(
+            f"macOS code signature verification failed for {app_bundle}"
+            + (f": {detail}" if detail else "")
+        )
+
+    if signing_config is None or signing_config.mode == "adhoc":
+        return
+
+    inspect_result = runner(
+        ["/usr/bin/codesign", "-dv", "--requirements", "-", str(app_bundle)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    combined = "\n".join(part for part in (inspect_result.stdout, inspect_result.stderr) if part)
+    if inspect_result.returncode != 0:
+        raise ValueError(
+            f"macOS designated requirement check failed for {app_bundle}: {combined.strip()}"
+        )
+    if re.search(r"^Signature=adhoc\b", combined, re.MULTILINE | re.IGNORECASE):
+        raise ValueError(
+            f"Expected certificate-anchored macOS signature for {app_bundle}, got Signature=adhoc"
+        )
+    dr_match = re.search(r"designated\s*=>\s*(.+)", combined)
+    if dr_match is None:
+        raise ValueError(f"Missing designated requirement in codesign output for {app_bundle}")
+    dr_clause = dr_match.group(1).strip()
+    expected_id_clause = f'identifier "{expected_identifier}"'
+    if expected_id_clause not in dr_clause:
+        raise ValueError(
+            f"macOS designated requirement must anchor {expected_id_clause}, got: {dr_clause}"
+        )
+    if re.search(r"\bcertificate\b", dr_clause) is None:
+        raise ValueError(
+            f"macOS designated requirement must anchor a certificate (got non-certificate DR): "
+            f"{dr_clause}"
+        )
+
+
 def build_desktop_package(
     repo_root: Path = ROOT,
     *,
@@ -214,8 +1008,13 @@ def build_desktop_package(
     distpath: Path | str = "dist",
     workpath: Path | str = "build/pyinstaller",
     which: Callable[..., str | None] = shutil.which,
+    system: str | None = None,
+    macos_signing: MacosSigningConfig | None = None,
+    sign_macos: bool = True,
+    signing_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> None:
     """Build the frontend (unless skipped) and package the desktop app via PyInstaller."""
+    target_system = system or ("macos" if sys.platform == "darwin" else "windows")
     process_env = dict(os.environ if env is None else env)
     uv = resolve_uv_executable(process_env, which=which)
     if not skip_web_build:
@@ -225,6 +1024,20 @@ def build_desktop_package(
         before_pyinstaller()
     pyi_cmd = pyinstaller_build_command(uv, distpath=distpath, workpath=workpath)
     run_step("Packaging desktop binary with PyInstaller...", pyi_cmd, repo_root, process_env)
+    if target_system == "macos" and sign_macos:
+        dist_root = Path(distpath)
+        resolved_dist = dist_root if dist_root.is_absolute() else repo_root / dist_root
+        app_bundle = resolved_dist / "Conflua.app"
+        effective_signing = macos_signing or resolve_macos_signing_config(
+            repo_root, env=process_env
+        )
+        sign_macos_app_bundle(
+            app_bundle,
+            signing_config=effective_signing,
+            edition="pywebview",
+            repo_root=repo_root,
+            runner=signing_runner,
+        )
 
 
 _MACOS_ICONSET_SIZES: tuple[tuple[int, str], ...] = (
@@ -353,6 +1166,9 @@ def build_tauri_package(
     system: str | None = None,
     version: str | None = None,
     icon_generator: Callable[[Path, Path], None] = generate_macos_icns,
+    macos_signing: MacosSigningConfig | None = None,
+    sign_macos: bool = True,
+    signing_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> Path:
     """Build web frontend, PyInstaller backend sidecar, and Rust Tauri shell."""
     target_system = system or ("macos" if sys.platform == "darwin" else "windows")
@@ -387,6 +1203,17 @@ def build_tauri_package(
                 version=version or __version__,
                 icon_generator=icon_generator,
             )
+            if sign_macos:
+                effective_signing = macos_signing or resolve_macos_signing_config(
+                    repo_root, env=process_env
+                )
+                sign_macos_app_bundle(
+                    app_bundle,
+                    signing_config=effective_signing,
+                    edition="tauri",
+                    repo_root=repo_root,
+                    runner=signing_runner,
+                )
         return app_bundle
 
     if copy_shell_binary:
@@ -747,6 +1574,7 @@ def validate_package(
     version: str,
     *,
     edition: DesktopEdition = "pywebview",
+    signing_config: MacosSigningConfig | None = None,
 ) -> Path:
     is_macos = system == "macos"
     is_tauri = edition == "tauri"
@@ -898,6 +1726,7 @@ def validate_package(
         icon_file = package / "Contents" / "Resources" / info["CFBundleIconFile"]
         if not icon_file.is_file():
             raise FileNotFoundError(f"Missing bundle icon: {icon_file}")
+        verify_macos_code_signature(package, signing_config=signing_config)
 
     return executable
 
@@ -1363,16 +2192,34 @@ def main() -> None:
             print(path)
         return
 
+    macos_signing: MacosSigningConfig | None = None
+    if system == "macos":
+        try:
+            macos_signing = resolve_macos_signing_config(ROOT)
+        except (RuntimeError, ValueError, FileNotFoundError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+
     if arguments.build:
-        if edition == "tauri":
-            build_tauri_package(
-                repo_root=ROOT,
-                skip_web_build=arguments.skip_web_build,
-                system=system,
-                version=version,
-            )
-        else:
-            build_desktop_package(repo_root=ROOT, skip_web_build=arguments.skip_web_build)
+        try:
+            if edition == "tauri":
+                build_tauri_package(
+                    repo_root=ROOT,
+                    skip_web_build=arguments.skip_web_build,
+                    system=system,
+                    version=version,
+                    macos_signing=macos_signing,
+                )
+            else:
+                build_desktop_package(
+                    repo_root=ROOT,
+                    skip_web_build=arguments.skip_web_build,
+                    system=system,
+                    macos_signing=macos_signing,
+                )
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
 
     if arguments.package is not None:
         package = arguments.package.resolve()
@@ -1390,11 +2237,20 @@ def main() -> None:
         ):
             build_windows_cli_shim(package)
     if edition == "pywebview":
-        executable = validate_package(package, system, architecture, version)
+        executable = validate_package(
+            package, system, architecture, version, signing_config=macos_signing
+        )
         validate_pyz_hygiene(package, system)
         smoke_cli(executable, package.parent)
     else:
-        executable = validate_package(package, system, architecture, version, edition=edition)
+        executable = validate_package(
+            package,
+            system,
+            architecture,
+            version,
+            edition=edition,
+            signing_config=macos_signing,
+        )
         validate_pyz_hygiene(package, system, edition=edition)
         smoke_cli(executable, package.parent, edition=edition)
     if arguments.smoke:
