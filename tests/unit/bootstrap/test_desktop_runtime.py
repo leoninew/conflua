@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from pytest import MonkeyPatch
 
-from conflua.bootstrap.desktop_runtime import (
+from conflua.bootstrap.desktop.host.runtime import (
     ACTIVATION_TOKEN_HEADER,
     DesktopInstanceAlreadyRunningError,
     DesktopInstanceLock,
@@ -56,7 +56,7 @@ def test_read_runtime_endpoint_rejects_invalid_or_dead_entries(
     tmp_path: Path, monkeypatch: MonkeyPatch, payload: str
 ) -> None:
     monkeypatch.setattr(
-        "conflua.bootstrap.desktop_runtime.is_process_alive",
+        "conflua.bootstrap.desktop.host.runtime.is_process_alive",
         lambda pid: pid == os.getpid(),
     )
     (tmp_path / "runtime.json").write_text(payload, encoding="utf-8")
@@ -67,7 +67,9 @@ def test_read_runtime_endpoint_rejects_invalid_or_dead_entries(
 def test_clear_runtime_endpoint_only_removes_owned_pid(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("conflua.bootstrap.desktop_runtime.is_process_alive", lambda _pid: True)
+    monkeypatch.setattr(
+        "conflua.bootstrap.desktop.host.runtime.is_process_alive", lambda _pid: True
+    )
     write_runtime_endpoint(tmp_path, "http://127.0.0.1:9083", pid=1234)
 
     clear_runtime_endpoint(tmp_path, pid=5678)

@@ -14,19 +14,19 @@ from pathlib import Path
 from typing import Any, Literal
 
 from conflua import __version__
-from conflua.bootstrap.desktop_update.archive import (
+from conflua.bootstrap.desktop.host.update.archive import (
     ArchiveVerificationError,
     compute_file_sha256,
     extract_desktop_archive,
     validate_desktop_archive,
 )
-from conflua.bootstrap.desktop_update.installer import (
+from conflua.bootstrap.desktop.host.update.installer import (
     InstallCapability,
     _open_file_location,
     detect_install_capability,
     launch_external_updater,
 )
-from conflua.bootstrap.desktop_update.release import (
+from conflua.bootstrap.desktop.host.update.release import (
     DesktopPlatformTarget,
     ReleaseAssetCandidate,
     detect_desktop_target,
@@ -34,7 +34,7 @@ from conflua.bootstrap.desktop_update.release import (
     is_trusted_github_url,
     parse_semver,
 )
-from conflua.bootstrap.desktop_update.transport import (
+from conflua.bootstrap.desktop.host.update.transport import (
     UrlOpener,
     _default_url_opener,
     _is_timeout_error,

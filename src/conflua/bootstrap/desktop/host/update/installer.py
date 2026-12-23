@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from conflua.bootstrap.desktop_update.release import DesktopPlatformTarget
+from conflua.bootstrap.desktop.host.update.release import DesktopPlatformTarget
 
 _PYINSTALLER_ENV_KEYS = frozenset(
     {

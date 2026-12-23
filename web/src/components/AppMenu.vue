@@ -174,6 +174,7 @@
     useOptionalShortcutsHelp,
   } from "@/services/keyboardShortcuts";
   import { activePeer, isDesktopShell, useRemoteContext } from "@/services/remoteContext";
+  import { onDesktopShellReady } from "@/services/shell/desktopBridge";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useToastsStore } from "@/stores/toasts";
   import { nextThemePreference } from "@/theme";
@@ -253,8 +254,10 @@
     }
   }
 
+  let unsubscribeDesktopShellReady: (() => void) | undefined;
+
   onMounted(() => {
-    window.addEventListener("pywebviewready", syncDesktopShell);
+    unsubscribeDesktopShellReady = onDesktopShellReady(syncDesktopShell);
     syncDesktopShell();
     void loadAppVersion();
   });
@@ -351,7 +354,8 @@
 
   onBeforeUnmount(() => {
     cancelClose();
-    window.removeEventListener("pywebviewready", syncDesktopShell);
+    unsubscribeDesktopShellReady?.();
+    unsubscribeDesktopShellReady = undefined;
   });
 
   function returnToLocal(): void {

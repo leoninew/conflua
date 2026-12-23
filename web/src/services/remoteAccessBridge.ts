@@ -7,6 +7,11 @@ import {
   useRemoteContext,
   type AccessMode,
 } from "@/services/remoteContext";
+import {
+  getDesktopShellBridge,
+  onDesktopShellReady,
+  type DesktopShellBridge,
+} from "@/services/shell/desktopBridge";
 
 export type RemoteConnectionStatus =
   "disabled" | "disconnected" | "connecting" | "connected" | "auth_error" | "error";
@@ -115,24 +120,6 @@ export interface RemoteAccessConfigInput {
 }
 
 declare global {
-  interface PyWebViewApi {
-    remote_access_get_state?: () => Promise<unknown> | unknown;
-    remote_access_refresh_state?: () => Promise<unknown> | unknown;
-    remote_access_save_config?: (payload: RemoteAccessConfigInput) => Promise<unknown> | unknown;
-    remote_access_set_enabled?: (enabled: boolean) => Promise<unknown> | unknown;
-    remote_access_add_gateway?: (payload: AddRemoteGatewayInput) => Promise<unknown> | unknown;
-    remote_access_update_gateway?: (
-      payload: UpdateRemoteGatewayInput & { gatewayId: string },
-    ) => Promise<unknown> | unknown;
-    remote_access_select_gateway?: (gatewayId: string) => Promise<unknown> | unknown;
-    remote_access_delete_gateway?: (gatewayId: string) => Promise<unknown> | unknown;
-    remote_access_save_lan_config?: (payload: LanConfigInput) => Promise<unknown> | unknown;
-    remote_access_set_lan_enabled?: (enabled: boolean) => Promise<unknown> | unknown;
-    remote_access_approve_pairing?: (requestId: string) => Promise<unknown> | unknown;
-    remote_access_reject_pairing?: (requestId: string) => Promise<unknown> | unknown;
-    remote_access_revoke_grant?: (grantId: string) => Promise<unknown> | unknown;
-  }
-
   interface Window {
     __confluaRemoteAccessUpdated?: () => void;
   }
@@ -321,7 +308,7 @@ function parseAccessMode(value: unknown) {
 }
 
 function api() {
-  return typeof window === "undefined" ? undefined : window.pywebview?.api;
+  return getDesktopShellBridge();
 }
 
 function stopHttpPolling(): void {
@@ -506,7 +493,7 @@ export function initRemoteAccessBridge(): void {
     return;
   }
   initialized = true;
-  window.addEventListener("pywebviewready", () => void refreshRemoteAccess());
+  onDesktopShellReady(() => void refreshRemoteAccess());
   const previous = window.__confluaRemoteAccessUpdated;
   window.__confluaRemoteAccessUpdated = () => {
     previous?.();
@@ -523,7 +510,7 @@ export function initRemoteAccessBridge(): void {
   );
 }
 
-async function invokeNative(method: keyof PyWebViewApi, argument: unknown): Promise<unknown> {
+async function invokeNative(method: keyof DesktopShellBridge, argument: unknown): Promise<unknown> {
   const bridge = api();
   const fn = bridge?.[method];
   if (typeof api()?.remote_access_get_state !== "function" || typeof fn !== "function") {
@@ -533,7 +520,7 @@ async function invokeNative(method: keyof PyWebViewApi, argument: unknown): Prom
 }
 
 async function invoke(
-  method: keyof PyWebViewApi,
+  method: keyof DesktopShellBridge,
   argument: unknown,
   httpSpec: { path: string; method: "PUT" | "POST" | "PATCH" | "DELETE"; body?: unknown },
 ): Promise<void> {

@@ -4,32 +4,23 @@ import {
   type AppUpdateSnapshot,
 } from "@/services/appUpdateTypes";
 import { isDesktopShell } from "@/services/remoteContext";
+import { getDesktopShellBridge, type DesktopShellBridge } from "@/services/shell/desktopBridge";
 
-export interface PyWebViewUpdateApi {
-  app_update_get_state?: () => Promise<unknown> | unknown;
-  app_update_check?: (manual?: boolean) => Promise<unknown> | unknown;
-  app_update_download?: () => Promise<unknown> | unknown;
-  app_update_cancel?: () => Promise<unknown> | unknown;
-  app_update_install?: () => Promise<unknown> | unknown;
-  app_update_open_download?: () => Promise<unknown> | unknown;
-}
-
-declare global {
-  interface PyWebViewApi {
-    app_update_get_state?: () => Promise<unknown> | unknown;
-    app_update_check?: (manual?: boolean) => Promise<unknown> | unknown;
-    app_update_download?: () => Promise<unknown> | unknown;
-    app_update_cancel?: () => Promise<unknown> | unknown;
-    app_update_install?: () => Promise<unknown> | unknown;
-    app_update_open_download?: () => Promise<unknown> | unknown;
-  }
-}
+export type PyWebViewUpdateApi = Pick<
+  DesktopShellBridge,
+  | "app_update_get_state"
+  | "app_update_check"
+  | "app_update_download"
+  | "app_update_cancel"
+  | "app_update_install"
+  | "app_update_open_download"
+>;
 
 function desktopUpdateApi(): PyWebViewUpdateApi | undefined {
   if (typeof window === "undefined" || !isDesktopShell()) {
     return undefined;
   }
-  return window.pywebview?.api;
+  return getDesktopShellBridge();
 }
 
 export function canDesktopAppUpdate(): boolean {

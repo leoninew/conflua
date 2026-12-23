@@ -2,75 +2,60 @@ from __future__ import annotations
 
 import logging
 import secrets
-import socket
 import sys
 import threading
-import time
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import uvicorn
 from fastapi import FastAPI
 
-from conflua.application.desktop.queries import (
-    DesktopActiveSessionReader,
-    DesktopExitNotificationReader,
-)
-from conflua.application.desktop.service import (
-    DesktopExitNotificationService,
-    DesktopExitSessionService,
-)
 from conflua.application.dto.preferences import ResolvedLanguage
-from conflua.application.messages.service import MessageService
-from conflua.application.rooms.queries import RoomReader
-from conflua.bootstrap.desktop_bridge import (
-    DesktopPathBridge,
-    DesktopWindowBridge,
-    _enable_windows_context_menu,
-    _exit_confirmation_script,
-    _mount_desktop_window,
+from conflua.bootstrap.desktop.host.exit_flow import (
+    _active_exit_session_ids,
+    _desktop_exit_session_service,
+    _publish_exit_notifications,
     _serialize_exit_failures,
-    activate_desktop_window,
-    resolve_initial_directory,
 )
-from conflua.bootstrap.desktop_messages import native_message
-from conflua.bootstrap.desktop_runtime import (
+from conflua.bootstrap.desktop.host.messages import native_message
+from conflua.bootstrap.desktop.host.runtime import (
     DesktopInstanceAlreadyRunningError,
     DesktopInstanceLock,
     clear_runtime_endpoint,
     request_existing_instance_activation,
     write_runtime_endpoint,
 )
-from conflua.bootstrap.desktop_server import (
-    PORT_FALLBACK_SPAN,
-    STARTUP_TIMEOUT_SECONDS,
+from conflua.bootstrap.desktop.host.server import (
     AppFactory,
     DesktopAppServices,
     LocalApiServer,
-    PortBindError,
-    _bind_local_listener,
     _create_remote_runtime,
-    _is_port_in_use,
     mount_desktop_activation_route,
 )
-from conflua.bootstrap.desktop_shell_actions import DesktopWorkspaceActionService
-from conflua.bootstrap.desktop_startup import (
-    _configured_language,
+from conflua.bootstrap.desktop.host.shell_actions import DesktopWorkspaceActionService
+from conflua.bootstrap.desktop.host.startup import (
     _desktop_language,
     _format_startup_notice,
     _initial_background_color,
     _is_frozen,
+    _startup_language,
+)
+from conflua.bootstrap.desktop.host.tray import DesktopTrayController
+from conflua.bootstrap.desktop.host.update import DesktopUpdateManager
+from conflua.bootstrap.desktop.host.window_state import DesktopWindowStateStore
+from conflua.bootstrap.desktop.pywebview.launch import (
     _prepare_desktop_launch,
     _show_startup_error,
     _start_webview,
-    _startup_language,
 )
-from conflua.bootstrap.desktop_tray import DesktopTrayController, create_desktop_tray
-from conflua.bootstrap.desktop_update import DesktopUpdateManager
-from conflua.bootstrap.desktop_window_state import DesktopWindowStateStore
+from conflua.bootstrap.desktop.pywebview.tray import create_desktop_tray
+from conflua.bootstrap.desktop.pywebview.window import (
+    _exit_confirmation_script,
+    _mount_desktop_window,
+    activate_desktop_window,
+)
 from conflua.bootstrap.http import build_app
 from conflua.bootstrap.logging import configure_logging
 from conflua.bootstrap.paths import resource_root, user_data_root
@@ -79,10 +64,8 @@ from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.settings import Settings
 from conflua.bootstrap.shell_env import hydrate_macos_shell_environment
 from conflua.domain.rooms.models import AgentRuntime
-from conflua.infrastructure.persistence.dependencies import Database, create_repository_scope
 
 logger = logging.getLogger("conflua.desktop")
-EXIT_NOTIFICATION_SUBMISSION_TIMEOUT_SECONDS = 5
 EXIT_BRIDGE_REPLY_GRACE_SECONDS = 0.1
 WINDOW_REVEAL_TIMEOUT_SECONDS = 3.0
 
@@ -302,46 +285,6 @@ class DesktopExitBridge:
                 self._exit_dialog_open = False
 
 
-def _active_exit_session_ids(app: FastAPI | None) -> list[str]:
-    services = DesktopAppServices.from_app(app)
-    bound_ids = (
-        DesktopActiveSessionReader(create_repository_scope(services.database)).active_session_ids()
-        if services.database is not None
-        else []
-    )
-    managed_ids = (
-        services.runtime_router.active_managed_session_ids() if services.runtime_router else []
-    )
-    return list(dict.fromkeys([*bound_ids, *managed_ids]))
-
-
-def _desktop_exit_session_service(app: FastAPI | None) -> DesktopExitSessionService:
-    services = DesktopAppServices.from_app(app)
-    dependencies = services.http_dependencies
-    if (
-        services.database is None
-        or dependencies is None
-        or dependencies.guard is None
-        or dependencies.session_driver is None
-    ):
-        raise RuntimeError("Desktop exit session service is unavailable")
-    scope = create_repository_scope(services.database)
-    managed_ids = (
-        services.runtime_router.active_managed_session_ids
-        if services.runtime_router is not None
-        else None
-    )
-    return DesktopExitSessionService(
-        DesktopActiveSessionReader(scope),
-        scope,
-        dependencies.guard,
-        dependencies.session_driver,
-        logger,
-        managed_ids,
-        observation_checkpoint=timedelta(seconds=services.observation_checkpoint_seconds),
-    )
-
-
 def run_desktop(
     *,
     on_confirmed_close: Callable[[], None] | None = None,
@@ -512,51 +455,6 @@ def run_desktop(
     logger.info("Desktop window closed")
 
 
-def _publish_exit_notifications(
-    database: Database,
-    started_at: datetime,
-    run_id: str,
-    content: str,
-    stop_requested: Callable[[], bool] | None = None,
-    *,
-    timeout_seconds: float = EXIT_NOTIFICATION_SUBMISSION_TIMEOUT_SECONDS,
-) -> None:
-    scope = create_repository_scope(database)
-    service = DesktopExitNotificationService(
-        DesktopExitNotificationReader(scope), MessageService(scope), logger
-    )
-    remaining = list(service.publish(started_at=started_at, run_id=run_id, content=content))
-    queries = RoomReader(scope)
-    deadline = time.monotonic() + timeout_seconds
-    while remaining:
-        for item in remaining[:]:
-            try:
-                saved = queries.for_channel(item.channel_id).message(item.room_id, item.message.id)
-            except Exception:
-                logger.exception(
-                    "Unable to observe desktop exit notification room=%s message=%s",
-                    item.room_id,
-                    item.message.id,
-                )
-                remaining.remove(item)
-                continue
-            if all(delivery.status != "pending" for delivery in saved.deliveries):
-                remaining.remove(item)
-        if not remaining:
-            return
-        if (stop_requested is not None and stop_requested()) or time.monotonic() >= deadline:
-            logger.warning(
-                "Discarding unclaimed desktop exit notifications: %s",
-                [(item.room_id, item.message.id) for item in remaining],
-            )
-            try:
-                service.discard_pending(remaining)
-            except Exception:
-                logger.exception("Unable to discard unclaimed desktop exit notifications")
-            return
-        time.sleep(0.05)
-
-
 def main() -> None:
     active_user_root = user_data_root()
     try:
@@ -579,34 +477,3 @@ def main() -> None:
             is_info=is_info,
         )
         raise SystemExit(1) from None
-
-
-__all__ = [
-    "AppFactory",
-    "DesktopAppServices",
-    "DesktopExitBridge",
-    "DesktopPathBridge",
-    "DesktopWindowBridge",
-    "EXIT_BRIDGE_REPLY_GRACE_SECONDS",
-    "EXIT_NOTIFICATION_SUBMISSION_TIMEOUT_SECONDS",
-    "LocalApiServer",
-    "PORT_FALLBACK_SPAN",
-    "PortBindError",
-    "STARTUP_TIMEOUT_SECONDS",
-    "WINDOW_REVEAL_TIMEOUT_SECONDS",
-    "_bind_local_listener",
-    "_configured_language",
-    "_desktop_language",
-    "_enable_windows_context_menu",
-    "_format_startup_notice",
-    "_initial_background_color",
-    "_is_frozen",
-    "_is_port_in_use",
-    "_show_startup_error",
-    "_startup_language",
-    "main",
-    "resolve_initial_directory",
-    "run_desktop",
-    "socket",
-    "uvicorn",
-]

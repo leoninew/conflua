@@ -46,7 +46,7 @@ help:
 	@printf "\nLocal CLI:\n"
 	@printf "  make install [force=1]     Install editable Conflua CLI via uv\n"
 	@printf "  make uninstall             Uninstall CLI and remove Conflua plugin and marketplace registrations\n"
-	@printf "\nDesktop:\n"
+	@printf "\nDesktop (PyWebView):\n"
 	@printf "  make desktop-dev [profile=dev] Build frontend and launch the desktop WebView app from source\n"
 	@printf "  make desktop-build         Build, validate, and archive a native Windows x64 or macOS desktop ZIP\n"
 	@printf "  make desktop-smoke         Validate an existing desktop package and run CLI + stdio MCP smoke checks\n"

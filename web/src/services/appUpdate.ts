@@ -25,6 +25,7 @@ import {
   openDesktopAppUpdateDownload,
   subscribeDesktopAppUpdateState,
 } from "@/services/desktopUpdate";
+import { onDesktopShellReady } from "@/services/shell/desktopBridge";
 
 export type {
   AppUpdatePlatform,
@@ -38,7 +39,7 @@ const snapshot = ref<AppUpdateSnapshot | null>(null);
 const supportedPlatform = ref<AppUpdatePlatform | null>(null);
 let initialized = false;
 let unsubscribeEvent: (() => void) | null = null;
-let readyListener: (() => void) | null = null;
+let unsubscribeReady: (() => void) | null = null;
 let startupTimer: ReturnType<typeof setTimeout> | null = null;
 
 function detectPlatform(): AppUpdatePlatform | null {
@@ -143,10 +144,10 @@ export function initAppUpdate(options?: { checkOnStartup?: boolean; delayMs?: nu
 
   if (
     typeof window !== "undefined" &&
-    !readyListener &&
+    !unsubscribeReady &&
     typeof window.addEventListener === "function"
   ) {
-    readyListener = () => {
+    unsubscribeReady = onDesktopShellReady(() => {
       const detected = detectPlatform();
       if (detected && supportedPlatform.value !== detected) {
         supportedPlatform.value = detected;
@@ -157,8 +158,7 @@ export function initAppUpdate(options?: { checkOnStartup?: boolean; delayMs?: nu
           }
         });
       }
-    };
-    window.addEventListener("pywebviewready", readyListener);
+    });
   }
 
   if (!platform) {
@@ -221,14 +221,8 @@ export function resetAppUpdateForTest(): void {
   }
   unsubscribeEvent?.();
   unsubscribeEvent = null;
-  if (
-    readyListener &&
-    typeof window !== "undefined" &&
-    typeof window.removeEventListener === "function"
-  ) {
-    window.removeEventListener("pywebviewready", readyListener);
-  }
-  readyListener = null;
+  unsubscribeReady?.();
+  unsubscribeReady = null;
   initialized = false;
   supportedPlatform.value = null;
   snapshot.value = null;

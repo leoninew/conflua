@@ -75,7 +75,7 @@ def _resolve_base_url(base_url: str | None) -> str:
     if base_url is not None:
         return base_url
     if getattr(sys, "frozen", False):
-        from conflua.bootstrap.desktop_runtime import read_runtime_endpoint
+        from conflua.bootstrap.desktop.host.runtime import read_runtime_endpoint
 
         discovered = read_runtime_endpoint((Path.home() / ".conflua").resolve())
         if discovered is not None:

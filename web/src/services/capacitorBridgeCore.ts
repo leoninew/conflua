@@ -14,7 +14,7 @@ import type {
   AndroidShellInfo,
 } from "@/services/capacitorShellInfo";
 import type { LanguagePreference, ThemePreference } from "@/services/preferencesApi";
-import { isDesktopShell } from "@/services/remoteContext";
+import { shellKind } from "@/services/shell/shellKind";
 
 export interface AndroidShellBridge {
   getShellInfo?: () => string | AndroidShellInfo | null | undefined;
@@ -92,7 +92,7 @@ export function bumpAndroidShellRevision(): void {
 }
 
 export function getAndroidShell(): AndroidShellBridge | undefined {
-  if (typeof window === "undefined" || isDesktopShell()) {
+  if (typeof window === "undefined" || shellKind() !== "android") {
     return undefined;
   }
   return window.__confluaAndroidShell;

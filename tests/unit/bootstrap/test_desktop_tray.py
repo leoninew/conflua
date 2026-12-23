@@ -8,14 +8,16 @@ from PIL import Image
 from pytest import MonkeyPatch
 
 from conflua.application.dto.preferences import ResolvedLanguage
-from conflua.bootstrap.desktop_tray import (
+from conflua.bootstrap.desktop.host.tray import (
     TRAY_TOOLTIP_MAX_LENGTH,
     NullTrayController,
+    format_tray_tooltip,
+    render_tray_icon_bytes,
+)
+from conflua.bootstrap.desktop.pywebview.tray import (
     WinFormsTrayController,
     _WinFormsBindings,
     create_desktop_tray,
-    format_tray_tooltip,
-    render_tray_icon_bytes,
 )
 
 
@@ -245,7 +247,7 @@ def test_create_desktop_tray_degrades_to_null_when_unavailable(
 
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(
-        "conflua.bootstrap.desktop_tray._load_winforms_bindings",
+        "conflua.bootstrap.desktop.pywebview.tray._load_winforms_bindings",
         Mock(side_effect=RuntimeError("no gui")),
     )
     fallback = create_desktop_tray(

@@ -84,27 +84,6 @@ def _coerce_close_behavior(value: Any) -> CloseBehavior:
     return "ask"
 
 
-def extract_screen_rects(webview_api: Any) -> list[ScreenRect]:
-    """Extract valid screen rectangles from a PyWebView module or API object."""
-    if webview_api is None:
-        return []
-    raw_screens = getattr(webview_api, "screens", None)
-    if not isinstance(raw_screens, (list, tuple)):
-        return []
-    rects: list[ScreenRect] = []
-    for screen in raw_screens:
-        x = _coerce_int(getattr(screen, "x", None))
-        y = _coerce_int(getattr(screen, "y", None))
-        width = _coerce_int(getattr(screen, "width", None))
-        height = _coerce_int(getattr(screen, "height", None))
-        if x is None or y is None or width is None or height is None:
-            continue
-        if width <= 0 or height <= 0:
-            continue
-        rects.append(ScreenRect(x=x, y=y, width=width, height=height))
-    return rects
-
-
 def _clamp_dimension(value: int, *, minimum: int, maximum: int | None) -> int:
     if maximum is not None and maximum > 0:
         effective_min = min(minimum, maximum)

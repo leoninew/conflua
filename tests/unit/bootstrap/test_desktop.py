@@ -17,16 +17,21 @@ from fastapi.testclient import TestClient
 from pytest import MonkeyPatch
 
 from conflua.application.dto.desktop import DesktopExitSessionFailure, PublishedExitNotification
-from conflua.bootstrap import desktop
 from conflua.bootstrap.config import load_settings
-from conflua.bootstrap.desktop import LocalApiServer
-from conflua.bootstrap.desktop_bridge import activate_desktop_window
-from conflua.bootstrap.desktop_runtime import (
+from conflua.bootstrap.desktop.host import dialog_paths, exit_flow, startup
+from conflua.bootstrap.desktop.host.runtime import (
     ACTIVATION_TOKEN_HEADER,
     DesktopInstanceAlreadyRunningError,
 )
-from conflua.bootstrap.desktop_server import mount_desktop_activation_route
-from conflua.bootstrap.desktop_window_state import DesktopWindowState, DesktopWindowStateStore
+from conflua.bootstrap.desktop.host.server import LocalApiServer, mount_desktop_activation_route
+from conflua.bootstrap.desktop.host.window_state import DesktopWindowState, DesktopWindowStateStore
+from conflua.bootstrap.desktop.pywebview import app as desktop
+from conflua.bootstrap.desktop.pywebview import launch
+from conflua.bootstrap.desktop.pywebview.bridge import DesktopPathBridge, DesktopWindowBridge
+from conflua.bootstrap.desktop.pywebview.window import (
+    _enable_windows_context_menu,
+    activate_desktop_window,
+)
 from conflua.bootstrap.settings import Settings
 
 
@@ -82,9 +87,13 @@ def test_local_api_server_prebinds_before_building_and_stops(monkeypatch: Monkey
     listener.getsockname.return_value = ("127.0.0.1", 19080)
     uvicorn_server = Mock(started=True)
     thread = Mock()
-    monkeypatch.setattr("conflua.bootstrap.desktop.socket.socket", lambda *_: listener)
-    monkeypatch.setattr("conflua.bootstrap.desktop.uvicorn.Server", lambda _: uvicorn_server)
-    monkeypatch.setattr("conflua.bootstrap.desktop.threading.Thread", lambda **_: thread)
+    monkeypatch.setattr("conflua.bootstrap.desktop.host.server.socket.socket", lambda *_: listener)
+    monkeypatch.setattr(
+        "conflua.bootstrap.desktop.host.server.uvicorn.Server", lambda _: uvicorn_server
+    )
+    monkeypatch.setattr(
+        "conflua.bootstrap.desktop.host.server.threading.Thread", lambda **_: thread
+    )
     settings = load_settings()
 
     def app_factory(**kwargs: object) -> FastAPI:
@@ -109,7 +118,7 @@ def test_local_api_server_prebinds_before_building_and_stops(monkeypatch: Monkey
 def test_local_api_server_reports_port_conflict(monkeypatch: MonkeyPatch) -> None:
     listener = Mock()
     listener.bind.side_effect = OSError("address in use")
-    monkeypatch.setattr("conflua.bootstrap.desktop.socket.socket", lambda *_: listener)
+    monkeypatch.setattr("conflua.bootstrap.desktop.host.server.socket.socket", lambda *_: listener)
     settings = load_settings().model_copy(
         update={"server": load_settings().server.model_copy(update={"port": 0})}
     )
@@ -128,7 +137,7 @@ def test_local_api_server_releases_listener_when_app_creation_fails(
 ) -> None:
     listener = Mock()
     listener.getsockname.return_value = ("127.0.0.1", 19080)
-    monkeypatch.setattr("conflua.bootstrap.desktop.socket.socket", lambda *_: listener)
+    monkeypatch.setattr("conflua.bootstrap.desktop.host.server.socket.socket", lambda *_: listener)
     settings = load_settings().model_copy(
         update={"server": load_settings().server.model_copy(update={"port": 0})}
     )
@@ -162,20 +171,20 @@ def test_exit_notifications_bound_wait_without_waiting_for_receipts(
         ]
     sleep = Mock()
     logger = Mock()
-    monkeypatch.setattr(desktop, "DesktopExitNotificationService", lambda *_: notifications)
-    monkeypatch.setattr(desktop, "DesktopExitNotificationReader", lambda _: Mock())
-    monkeypatch.setattr(desktop, "MessageService", lambda _: Mock())
-    monkeypatch.setattr(desktop, "RoomReader", lambda _: queries)
-    monkeypatch.setattr(desktop, "create_repository_scope", lambda _: Mock())
-    monkeypatch.setattr("conflua.bootstrap.desktop.time.sleep", sleep)
+    monkeypatch.setattr(exit_flow, "DesktopExitNotificationService", lambda *_: notifications)
+    monkeypatch.setattr(exit_flow, "DesktopExitNotificationReader", lambda _: Mock())
+    monkeypatch.setattr(exit_flow, "MessageService", lambda _: Mock())
+    monkeypatch.setattr(exit_flow, "RoomReader", lambda _: queries)
+    monkeypatch.setattr(exit_flow, "create_repository_scope", lambda _: Mock())
+    monkeypatch.setattr("conflua.bootstrap.desktop.host.exit_flow.time.sleep", sleep)
     monkeypatch.setattr(
-        "conflua.bootstrap.desktop.time.monotonic",
+        "conflua.bootstrap.desktop.host.exit_flow.time.monotonic",
         Mock(side_effect=[0, 6 if scenario == "unclaimed" else 0.1]),
     )
-    monkeypatch.setattr(desktop, "logger", logger)
+    monkeypatch.setattr(exit_flow, "logger", logger)
     started_at = datetime(2026, 11, 12, tzinfo=UTC)
 
-    desktop._publish_exit_notifications(
+    exit_flow._publish_exit_notifications(
         Mock(),
         started_at,
         "run-one",
@@ -213,7 +222,7 @@ def test_desktop_language_falls_back_to_config(monkeypatch: MonkeyPatch) -> None
     )
     preferences = Mock()
     preferences.get.side_effect = OSError("unreadable")
-    assert desktop._desktop_language(preferences, settings) == "zh-CN"
+    assert startup._desktop_language(preferences, settings) == "zh-CN"
 
 
 def test_local_api_server_falls_back_when_preferred_port_is_in_use_and_passes_actual_port(
@@ -226,9 +235,15 @@ def test_local_api_server_falls_back_when_preferred_port_is_in_use_and_passes_ac
     listeners = iter([first_listener, second_listener])
     uvicorn_server = Mock(started=True)
     thread = Mock()
-    monkeypatch.setattr("conflua.bootstrap.desktop.socket.socket", lambda *_: next(listeners))
-    monkeypatch.setattr("conflua.bootstrap.desktop.uvicorn.Server", lambda _: uvicorn_server)
-    monkeypatch.setattr("conflua.bootstrap.desktop.threading.Thread", lambda **_: thread)
+    monkeypatch.setattr(
+        "conflua.bootstrap.desktop.host.server.socket.socket", lambda *_: next(listeners)
+    )
+    monkeypatch.setattr(
+        "conflua.bootstrap.desktop.host.server.uvicorn.Server", lambda _: uvicorn_server
+    )
+    monkeypatch.setattr(
+        "conflua.bootstrap.desktop.host.server.threading.Thread", lambda **_: thread
+    )
     seen_ports: list[int] = []
 
     def app_factory(*, settings: Settings, static_directory: Path, **_kwargs: object) -> FastAPI:
@@ -262,7 +277,7 @@ def test_show_startup_error_displays_dialog_when_frozen_even_with_stderr(
         raising=False,
     )
 
-    desktop._show_startup_error("boom", "zh-CN", active_user_root=tmp_path)
+    launch._show_startup_error("boom", "zh-CN", active_user_root=tmp_path)
 
     if frozen:
         message_box.assert_called_once()
@@ -362,7 +377,7 @@ def test_windows_webview_enables_context_menu_without_devtools(initialized: bool
         gui=SimpleNamespace(renderer="edgechromium"), native=SimpleNamespace(webview=control)
     )
 
-    desktop._enable_windows_context_menu(window)
+    _enable_windows_context_menu(window)
 
     if not initialized:
         initialized_event.__iadd__.assert_called_once()
@@ -433,16 +448,18 @@ def test_resolve_initial_directory_paths(tmp_path: Path, monkeypatch: MonkeyPatc
     which = Mock(return_value=str(executable))
     monkeypatch.setattr(shutil, "which", which)
 
-    assert desktop.resolve_initial_directory(f' "{tmp_path}" ') == str(tmp_path)
-    assert desktop.resolve_initial_directory(f"'{executable}'") == str(tmp_path)
-    assert desktop.resolve_initial_directory(str(tmp_path / "missing" / "subdir")) == str(tmp_path)
-    assert desktop.resolve_initial_directory("cli", resolve_command=True) == str(tmp_path)
+    assert dialog_paths.resolve_initial_directory(f' "{tmp_path}" ') == str(tmp_path)
+    assert dialog_paths.resolve_initial_directory(f"'{executable}'") == str(tmp_path)
+    assert dialog_paths.resolve_initial_directory(str(tmp_path / "missing" / "subdir")) == str(
+        tmp_path
+    )
+    assert dialog_paths.resolve_initial_directory("cli", resolve_command=True) == str(tmp_path)
     which.assert_called_once_with("cli")
 
 
 @pytest.mark.parametrize("raw_path", ["", "  ''  ", "\x00invalid"])
 def test_resolve_initial_directory_falls_back_to_home(raw_path: str) -> None:
-    assert desktop.resolve_initial_directory(raw_path) == str(Path.home())
+    assert dialog_paths.resolve_initial_directory(raw_path) == str(Path.home())
 
 
 def test_resolve_initial_directory_does_not_resolve_paths_as_commands(
@@ -450,7 +467,7 @@ def test_resolve_initial_directory_does_not_resolve_paths_as_commands(
 ) -> None:
     which = Mock()
     monkeypatch.setattr(shutil, "which", which)
-    assert desktop.resolve_initial_directory(
+    assert dialog_paths.resolve_initial_directory(
         str(tmp_path / "missing"), resolve_command=True
     ) == str(tmp_path)
     which.assert_not_called()
@@ -458,7 +475,7 @@ def test_resolve_initial_directory_does_not_resolve_paths_as_commands(
 
 def test_resolve_initial_directory_unreachable_path(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "is_dir", lambda _path: False)
-    assert desktop.resolve_initial_directory("Z:/missing/file") == str(Path.home())
+    assert dialog_paths.resolve_initial_directory("Z:/missing/file") == str(Path.home())
 
 
 def test_resolve_initial_directory_continues_after_inaccessible_path(
@@ -473,7 +490,7 @@ def test_resolve_initial_directory_continues_after_inaccessible_path(
         return original(path)
 
     monkeypatch.setattr(Path, "is_dir", is_dir)
-    assert desktop.resolve_initial_directory(str(inaccessible)) == str(tmp_path)
+    assert dialog_paths.resolve_initial_directory(str(inaccessible)) == str(tmp_path)
 
 
 @pytest.mark.parametrize("method", ["pick_directory", "pick_file"])
@@ -523,7 +540,7 @@ def test_desktop_path_picker_fallback_constants_and_non_windows_filter(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
-    bridge = desktop.DesktopPathBridge(SimpleNamespace())
+    bridge = DesktopPathBridge(SimpleNamespace())
     bridge._window = Mock()
     bridge._window.create_file_dialog.return_value = (str(tmp_path),)
 
@@ -538,9 +555,7 @@ def test_desktop_path_picker_fallback_constants_and_non_windows_filter(
 
 
 def test_desktop_path_picker_uses_enums_and_propagates_errors(tmp_path: Path) -> None:
-    bridge = desktop.DesktopPathBridge(
-        SimpleNamespace(FileDialog=SimpleNamespace(FOLDER=99, OPEN=98))
-    )
+    bridge = DesktopPathBridge(SimpleNamespace(FileDialog=SimpleNamespace(FOLDER=99, OPEN=98)))
     with pytest.raises(RuntimeError, match="window is not ready"):
         bridge.pick_directory()
     bridge._window = Mock()
@@ -1085,7 +1100,7 @@ def test_desktop_window_bridge_delegates_workspace_actions() -> None:
     actions = Mock()
     actions.open_in_explorer.return_value = {"status": "ok"}
     actions.open_in_terminal.return_value = {"status": "ok"}
-    bridge = desktop.DesktopWindowBridge(
+    bridge = DesktopWindowBridge(
         Mock(),
         Mock(),
         workspace_actions=actions,
@@ -1096,6 +1111,6 @@ def test_desktop_window_bridge_delegates_workspace_actions() -> None:
     assert bridge.open_workspace_in_terminal("room-1", "ch-2") == {"status": "ok"}
     actions.open_in_terminal.assert_called_once_with("room-1", "ch-2")
 
-    unavailable_bridge = desktop.DesktopWindowBridge(Mock(), Mock())
+    unavailable_bridge = DesktopWindowBridge(Mock(), Mock())
     with pytest.raises(RuntimeError, match="workspace actions are unavailable"):
         unavailable_bridge.open_workspace_in_explorer("room-1")

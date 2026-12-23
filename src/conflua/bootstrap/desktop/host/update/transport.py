@@ -14,11 +14,11 @@ from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any
 
-from conflua.bootstrap.desktop_update.archive import (
+from conflua.bootstrap.desktop.host.update.archive import (
     DOWNLOAD_CHUNK_BYTES,
     ArchiveVerificationError,
 )
-from conflua.bootstrap.desktop_update.release import (
+from conflua.bootstrap.desktop.host.update.release import (
     GITHUB_API_LATEST_URL,
     GITHUB_API_RELEASES_URL,
     DesktopPlatformTarget,

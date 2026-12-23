@@ -33,8 +33,8 @@ from conflua.application.errors.agent_setup import (
     LoginTerminalUnavailableError,
 )
 from conflua.application.preferences.service import PreferencesService
-from conflua.bootstrap import desktop
 from conflua.bootstrap.config import load_settings
+from conflua.bootstrap.desktop.pywebview import app as desktop
 from conflua.bootstrap.http import build_app
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.agent_setup.catalog import build_install_guide

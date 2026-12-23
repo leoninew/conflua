@@ -32,7 +32,7 @@ def test_desktop_entrypoint_routes_arguments(
     cli_main = Mock(return_value=2)
     attach = Mock()
     monkeypatch.setitem(
-        sys.modules, "conflua.bootstrap.desktop", SimpleNamespace(main=desktop_main)
+        sys.modules, "conflua.bootstrap.desktop.pywebview.app", SimpleNamespace(main=desktop_main)
     )
     monkeypatch.setitem(sys.modules, "conflua.interfaces.cli", SimpleNamespace(main=cli_main))
     monkeypatch.setitem(

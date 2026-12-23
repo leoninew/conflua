@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import type { MessageDescriptor } from "@/i18n";
 import { describeApiError, isSessionCloseFailure } from "@/services/api";
 import type { SessionCloseFailure } from "@/services/api";
+import { getDesktopShellBridge, type DesktopShellBridge } from "@/services/shell/desktopBridge";
 
 export const DEFAULT_EXIT_FORCE_TIMEOUT_MS = 3000;
 
@@ -19,24 +20,14 @@ export type DesktopExitDialogOptions = {
   forceTimeoutMs?: number;
 };
 
-export type PyWebViewExitApi = {
-  confirm_exit?: (closeSessions: boolean) => Promise<unknown> | unknown;
-  force_exit?: () => Promise<unknown> | unknown;
-  cancel_exit?: () => Promise<unknown> | unknown;
-};
+export type PyWebViewExitApi = Pick<
+  DesktopShellBridge,
+  "confirm_exit" | "force_exit" | "cancel_exit"
+>;
 
 declare global {
-  interface PyWebViewApi {
-    confirm_exit?: (closeSessions: boolean) => Promise<unknown> | unknown;
-    force_exit?: () => Promise<unknown> | unknown;
-    cancel_exit?: () => Promise<unknown> | unknown;
-  }
-
   interface Window {
     __confluaRequestDesktopExit?: (payload: DesktopExitRequest) => boolean;
-    pywebview?: {
-      api?: PyWebViewApi;
-    };
   }
 }
 
@@ -65,7 +56,7 @@ function parseDesktopExitResult(value: unknown): DesktopExitResult {
 }
 
 function getPyWebViewApi(): PyWebViewExitApi | undefined {
-  return typeof window !== "undefined" ? window.pywebview?.api : undefined;
+  return getDesktopShellBridge();
 }
 
 export function registerDesktopExitHandler(

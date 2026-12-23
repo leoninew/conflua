@@ -508,11 +508,11 @@ def test_start_webview_uses_padded_macos_icon_on_darwin(
 ) -> None:
     import sys
 
-    from conflua.bootstrap import desktop_startup
+    from conflua.bootstrap.desktop.pywebview import launch as desktop_launch
 
     webview_api = Mock()
     monkeypatch.setattr(sys, "platform", "darwin")
-    desktop_startup._start_webview(webview_api, storage_path=tmp_path / "web", resources=tmp_path)
+    desktop_launch._start_webview(webview_api, storage_path=tmp_path / "web", resources=tmp_path)
     assert webview_api.start.call_args.kwargs["gui"] == "cocoa"
     assert webview_api.start.call_args.kwargs["icon"] == str(
         tmp_path / "assets" / "conflua-macos.png"
@@ -520,7 +520,7 @@ def test_start_webview_uses_padded_macos_icon_on_darwin(
 
     webview_api.reset_mock()
     monkeypatch.setattr(sys, "platform", "win32")
-    desktop_startup._start_webview(webview_api, storage_path=tmp_path / "web", resources=tmp_path)
+    desktop_launch._start_webview(webview_api, storage_path=tmp_path / "web", resources=tmp_path)
     assert webview_api.start.call_args.kwargs["gui"] == "edgechromium"
     assert webview_api.start.call_args.kwargs["icon"] == str(tmp_path / "assets" / "conflua.ico")
 
@@ -573,7 +573,9 @@ def test_shared_pyz_runtime_hook_mounts_archive_and_reinstalls_ctypes(
     import sys
     import threading
 
-    hook_path = Path(__file__).resolve().parents[3] / "packaging" / "pyi_rth_shared_pyz.py"
+    hook_path = (
+        Path(__file__).resolve().parents[3] / "packaging" / "pywebview" / "pyi_rth_shared_pyz.py"
+    )
     spec = spec_from_file_location("conflua_shared_pyz_hook", hook_path)
     assert spec is not None and spec.loader is not None
     hook = module_from_spec(spec)
@@ -673,7 +675,7 @@ def test_build_desktop_package_runs_web_before_hook_and_pyinstaller(
                 "dist",
                 "--workpath",
                 "build/pyinstaller",
-                "packaging/conflua.spec",
+                "packaging/pywebview/conflua.spec",
             ],
         ),
     ]

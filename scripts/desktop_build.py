@@ -23,8 +23,8 @@ from conflua.resources import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-SHIM_SOURCE = ROOT / "packaging" / "conflua_com.cs"
-PYINSTALLER_SPEC = Path("packaging") / "conflua.spec"
+SHIM_SOURCE = ROOT / "packaging" / "pywebview" / "conflua_com.cs"
+PYINSTALLER_SPEC = Path("packaging") / "pywebview" / "conflua.spec"
 SHARED_PYZ_NAME = "conflua.pyz"
 FORBIDDEN_DEV_PACKAGES = frozenset(
     {

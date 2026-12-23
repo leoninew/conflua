@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
-from conflua.bootstrap.desktop_update.release import DesktopPlatformTarget
+from conflua.bootstrap.desktop.host.update.release import DesktopPlatformTarget
 
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 

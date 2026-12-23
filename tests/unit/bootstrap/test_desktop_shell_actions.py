@@ -7,7 +7,7 @@ from unittest.mock import Mock
 from fastapi import FastAPI
 from pytest import MonkeyPatch
 
-from conflua.bootstrap.desktop_shell_actions import DesktopWorkspaceActionService
+from conflua.bootstrap.desktop.host.shell_actions import DesktopWorkspaceActionService
 from conflua.domain.rooms.models import Channel, Room
 from conflua.infrastructure.persistence.dependencies import (
     Database,
@@ -148,7 +148,7 @@ def test_open_in_terminal_uses_cwd_and_shell_false_without_command_injection(
         monkeypatch.setattr(subprocess, "Popen", popen)
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setattr(
-            "conflua.bootstrap.desktop_shell_actions.shutil.which",
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which",
             lambda name: "C:\\Windows\\wt.exe" if name == "wt.exe" else None,
         )
 
@@ -160,7 +160,7 @@ def test_open_in_terminal_uses_cwd_and_shell_false_without_command_injection(
 
         popen.reset_mock()
         monkeypatch.setattr(
-            "conflua.bootstrap.desktop_shell_actions.shutil.which",
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which",
             lambda name: "C:\\Windows\\powershell.exe" if name == "powershell.exe" else None,
         )
         service.open_in_terminal("room-1")
@@ -171,7 +171,7 @@ def test_open_in_terminal_uses_cwd_and_shell_false_without_command_injection(
         popen.reset_mock()
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr(
-            "conflua.bootstrap.desktop_shell_actions.shutil.which",
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which",
             lambda name: "/usr/bin/xterm" if name == "xterm" else None,
         )
         assert service.open_in_terminal("room-1") == {"status": "ok"}
@@ -180,7 +180,7 @@ def test_open_in_terminal_uses_cwd_and_shell_false_without_command_injection(
         assert popen.call_args.kwargs["shell"] is False
 
         monkeypatch.setattr(
-            "conflua.bootstrap.desktop_shell_actions.shutil.which", lambda _name: None
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which", lambda _name: None
         )
         assert service.open_in_terminal("room-1") == {
             "status": "unsupported",

@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from conflua.application.persistence import resolve_channel
-from conflua.bootstrap.desktop_server import DesktopAppServices
+from conflua.bootstrap.desktop.host.server import DesktopAppServices
 from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
 

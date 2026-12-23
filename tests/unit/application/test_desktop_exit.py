@@ -17,7 +17,7 @@ from conflua.application.errors.members import SessionCloseRejectedError, Sessio
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.messages.service import MessageService
 from conflua.application.transactions import OperationGuard, RepositoryScope
-from conflua.bootstrap.desktop_messages import native_message
+from conflua.bootstrap.desktop.host.messages import native_message
 
 
 def test_close_active_sessions_collects_driver_failures_and_continues() -> None:

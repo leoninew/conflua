@@ -133,6 +133,7 @@
   import { isAndroidShell } from "@/services/capacitorShell";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { isDesktopShell } from "@/services/remoteContext";
+  import { onDesktopShellReady } from "@/services/shell/desktopBridge";
   import type { AgentRuntime } from "@/services/roomApi";
   import { AGENT_RUNTIMES, isAgentRuntime } from "@/services/runtimeRegistry";
   import { useAgentSetupStore } from "@/stores/agentSetup";
@@ -467,6 +468,8 @@
     });
   }
 
+  let unsubscribeDesktopShellReady: (() => void) | undefined;
+
   onMounted(() => {
     if (typeof window === "undefined") {
       return;
@@ -474,7 +477,7 @@
     syncMobileViewport();
     updateDesktopShell();
     mobileQuery?.addEventListener?.("change", syncMobileViewport);
-    window.addEventListener("pywebviewready", updateDesktopShell);
+    unsubscribeDesktopShellReady = onDesktopShellReady(updateDesktopShell);
     scrollTarget = findScrollContainer(pageRoot.value) ?? window;
     scrollTarget.addEventListener("scroll", onScroll, { passive: true });
     updateBackToTopVisibility();
@@ -485,9 +488,8 @@
 
   onBeforeUnmount(() => {
     mobileQuery?.removeEventListener?.("change", syncMobileViewport);
-    if (typeof window !== "undefined") {
-      window.removeEventListener("pywebviewready", updateDesktopShell);
-    }
+    unsubscribeDesktopShellReady?.();
+    unsubscribeDesktopShellReady = undefined;
     scrollTarget?.removeEventListener("scroll", onScroll);
     if (scrollFrame) {
       cancelAnimationFrame(scrollFrame);

@@ -15,8 +15,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from conflua.bootstrap.desktop import DesktopExitBridge, DesktopPathBridge, DesktopWindowBridge
-from conflua.bootstrap.desktop_update import (
+from conflua.bootstrap.desktop.host.update import (
     ArchiveVerificationError,
     DesktopPlatformTarget,
     DesktopUpdateManager,
@@ -33,6 +32,8 @@ from conflua.bootstrap.desktop_update import (
     select_desktop_release_from_list,
     validate_desktop_archive,
 )
+from conflua.bootstrap.desktop.pywebview.app import DesktopExitBridge
+from conflua.bootstrap.desktop.pywebview.bridge import DesktopPathBridge, DesktopWindowBridge
 
 
 class _FakeHttpResponse:
@@ -459,7 +460,7 @@ def test_launch_external_updater_windows_uses_safe_flags_and_sanitized_env(
 ) -> None:
     import subprocess
 
-    import conflua.bootstrap.desktop_update.installer as installer_mod
+    import conflua.bootstrap.desktop.host.update.installer as installer_mod
 
     recorded: dict[str, Any] = {}
 
@@ -539,7 +540,7 @@ def test_desktop_window_bridge_forwards_update_calls(tmp_path: Path) -> None:
 def test_desktop_update_early_return_branches_do_not_deadlock_and_emit_outside_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import conflua.bootstrap.desktop_update.manager as update_manager_mod
+    import conflua.bootstrap.desktop.host.update.manager as update_manager_mod
 
     emitted: list[dict[str, Any]] = []
 
@@ -822,7 +823,7 @@ def test_desktop_update_incomplete_archive_maps_to_verification_failed(tmp_path:
 def test_desktop_update_install_aborts_if_closed_during_extraction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import conflua.bootstrap.desktop_update.manager as update_manager_mod
+    import conflua.bootstrap.desktop.host.update.manager as update_manager_mod
 
     install_dir = tmp_path / "install" / "conflua"
     (install_dir / "_internal").mkdir(parents=True)
@@ -864,7 +865,7 @@ def test_desktop_update_install_aborts_if_closed_during_extraction(
     manager.download_update()
     _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
 
-    from conflua.bootstrap.desktop_update.archive import (
+    from conflua.bootstrap.desktop.host.update.archive import (
         extract_desktop_archive as real_extract,
     )
 
@@ -887,7 +888,7 @@ def test_desktop_update_install_aborts_if_closed_during_extraction(
 def test_desktop_update_transport_caches_shared_opener_and_ssl_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import conflua.bootstrap.desktop_update.transport as transport_mod
+    import conflua.bootstrap.desktop.host.update.transport as transport_mod
 
     monkeypatch.setattr(transport_mod, "_shared_ssl_context", None)
     monkeypatch.setattr(transport_mod, "_shared_url_opener", None)

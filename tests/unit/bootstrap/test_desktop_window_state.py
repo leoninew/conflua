@@ -6,15 +6,15 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from conflua.bootstrap.desktop_window_state import (
+from conflua.bootstrap.desktop.host.window_state import (
     WINDOW_STATE_FILENAME,
     DesktopWindowState,
     DesktopWindowStateStore,
     RestoredWindowGeometry,
     ScreenRect,
-    extract_screen_rects,
     resolve_restored_window_geometry,
 )
+from conflua.bootstrap.desktop.pywebview.window import extract_screen_rects
 
 
 def test_extract_screen_rects_ignores_invalid_or_non_list_inputs() -> None:

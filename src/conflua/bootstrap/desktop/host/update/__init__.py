@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from conflua.bootstrap.desktop_update.archive import (
+from conflua.bootstrap.desktop.host.update.archive import (
     DOWNLOAD_CHUNK_BYTES,
     ArchiveVerificationError,
     compute_file_sha256,
     extract_desktop_archive,
     validate_desktop_archive,
 )
-from conflua.bootstrap.desktop_update.installer import (
+from conflua.bootstrap.desktop.host.update.installer import (
     InstallCapability,
     _is_directory_writable,
     _open_file_location,
@@ -18,14 +18,14 @@ from conflua.bootstrap.desktop_update.installer import (
     detect_install_capability,
     launch_external_updater,
 )
-from conflua.bootstrap.desktop_update.manager import (
+from conflua.bootstrap.desktop.host.update.manager import (
     CHECK_COOLDOWN_SECONDS,
     PROGRESS_EMIT_INTERVAL_SECONDS,
     UPDATE_EVENT_NAME,
     DesktopUpdateManager,
     UpdateStatus,
 )
-from conflua.bootstrap.desktop_update.release import (
+from conflua.bootstrap.desktop.host.update.release import (
     GITHUB_API_LATEST_URL,
     GITHUB_API_RELEASES_URL,
     GITHUB_REPO,
@@ -42,7 +42,7 @@ from conflua.bootstrap.desktop_update.release import (
     parse_sha256_text,
     select_desktop_release_from_list,
 )
-from conflua.bootstrap.desktop_update.transport import (
+from conflua.bootstrap.desktop.host.update.transport import (
     DOWNLOAD_TIMEOUT_SECONDS,
     MAX_JSON_RESPONSE_BYTES,
     MAX_SHA256_RESPONSE_BYTES,

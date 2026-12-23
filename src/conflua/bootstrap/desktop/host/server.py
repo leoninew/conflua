@@ -20,7 +20,7 @@ from starlette.datastructures import State
 
 from conflua.application.config import AppConfig
 from conflua.application.preferences.service import PreferencesService
-from conflua.bootstrap.desktop_runtime import ACTIVATION_TOKEN_HEADER
+from conflua.bootstrap.desktop.host.runtime import ACTIVATION_TOKEN_HEADER
 from conflua.bootstrap.http import build_app
 from conflua.bootstrap.paths import user_data_root
 from conflua.bootstrap.remote_access import (
