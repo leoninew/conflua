@@ -1,6 +1,6 @@
 use crate::messages::{Locale, NativeMessages};
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const OSASCRIPT_BIN: &str = "/usr/bin/osascript";
 
 #[cfg(any(target_os = "macos", test))]

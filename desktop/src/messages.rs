@@ -246,6 +246,7 @@ pub fn format_tray_tooltip(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacosMenuLabels {
     pub about: String,
@@ -269,6 +270,7 @@ pub struct MacosMenuLabels {
     pub help: String,
 }
 
+#[cfg(any(target_os = "macos", test))]
 impl MacosMenuLabels {
     pub fn for_locale(locale: Locale, app_name: &str) -> Self {
         match locale {

@@ -2002,7 +2002,6 @@ def test_pywebview_cross_edition_macos_zip_upgrade_and_anti_mix(
 ) -> None:
     import sys
 
-    import conflua.bootstrap.desktop.host.update.archive as archive_mod
     import conflua.bootstrap.desktop.host.update.manager as update_manager_mod
 
     user_root = tmp_path / "user"
@@ -2043,7 +2042,10 @@ def test_pywebview_cross_edition_macos_zip_upgrade_and_anti_mix(
                 zf.extractall(cmd[4])
             return Mock(returncode=0)
 
-        monkeypatch.setattr(archive_mod.subprocess, "run", fake_ditto)
+        monkeypatch.setattr(
+            "conflua.bootstrap.desktop.host.update.archive.subprocess.run",
+            fake_ditto,
+        )
 
     launched: list[dict[str, Any]] = []
     exit_called = threading.Event()

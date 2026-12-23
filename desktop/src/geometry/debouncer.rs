@@ -363,11 +363,17 @@ mod tests {
         let captured: Arc<Mutex<Vec<GeometrySnapshot>>> = Arc::new(Mutex::new(Vec::new()));
         let captured_ref = Arc::clone(&captured);
         let tracker = GeometryTracker::new(false, Duration::from_millis(40), move |snap| {
-            captured_ref.lock().unwrap().push(snap);
+            captured_ref
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .push(snap);
         });
         tracker.record_resize(1280, 760);
         tracker.record_move(80, 90);
-        thread::sleep(Duration::from_millis(120));
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        while captured.lock().unwrap().is_empty() && Instant::now() < wait_deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(captured.lock().unwrap().len(), 1);
 
         tracker.record_move(200, 210);
