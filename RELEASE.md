@@ -2,6 +2,21 @@
 
 按 Git 提交日期整理。每条聚焦项目能力与行为变化，具体提交以短哈希附后；实现细节、测试与发布流水线不单列。
 
+## 2026-12-23
+
+- 新增 Windows x64 与 macOS（`amd64` / `arm64`）Tauri 2 桌面外壳：将外壳无关的桌面宿主层从 PyWebView 解耦，引入独立 `conflua-cli` 无窗口 sidecar、`/local/desktop/*` 本地 HTTP/SSE 桥接与精确 loopback origin 动态能力授权；Rust Tauri 2 外壳补齐系统托盘、窗口几何记忆、单实例激活、活跃会话退出确认、macOS 原生弹窗与顶部菜单中英文实时同步、`Cmd+Q` 退出与 Dock 图标尺寸，以及外链拉起系统默认浏览器与更新下载页链接回退；与 PyWebView 版共用 `~/.conflua/` 数据目录与单实例锁。
+- 支持双平台两跳 PyWebView → Tauri 过渡升级与 Tauri 更新链路：本过渡版同时发布 PyWebView 与 Tauri 2 资产；PyWebView 应用内更新器在目标 Release 不再包含 PyWebView 资产时自动单向跨壳匹配对应平台 Tauri 资产（Windows 优先 `-tauri-setup.exe` 并补齐静默安装后自动拉起兜底，缺失时回退 `-tauri.zip`；macOS 匹配 `-tauri.zip` 并整包替换 `Conflua.app`），升级后完整保留 `~/.conflua/` 核心数据（macOS 跨 WebView 切换会重置浏览器 `localStorage` 轻量前端态，Windows 命令行/MCP 入口改为 `conflua-cli.exe`）；Windows Tauri 同步支持 NSIS 安装包与 Tauri 原生更新器。
+- 接入 macOS 固定 `.p12` 临时钥匙串代码签名与双端发版同步：PyWebView 与 Tauri 2 共用基于临时钥匙串的由内而外签名与严格 Designated Requirement 校验（按 `data/` → `~/.conflua/data/` 解析 `.p12`，缺证且非严格模式回退规范 `ad-hoc`，自用 Mac 导入公钥 `.cer` 信任后覆盖更新可延续 TCC 隐私授权）；同步 `desktop/tauri.conf.json`、`desktop/Cargo.toml` 与 `desktop/Cargo.lock` 版本更新、14 项核心 Release 资产校验与 `make desktop-restart edition=tauri`，并更新中英双语桌面、签名与帮助文档。
+- 修复运行时 Git 探测环境隔离与局域网端点漂移处理。
+
+对应提交：`945fe47`、`272dfff`、`a6c3f2b`、`f478de8`、`be367ef`、`ead4d31`、`40a7a4d`、`ee3f6c8`、`7798ec8`、`b0d392e`、`2e7bdc0`、`6078288`、`dfc811e`、`592ad93`、`27c9851`。
+
+## 2026-12-22
+
+- 新增统一发版管理脚本并对齐 `corepack pnpm` 构建入口：新增 `scripts/release.py` 封装 GitHub 刷版本建 tag（`github draft`）、资产核验转正（`github release`）与 Gitee 同步流程；统一桌面与移动端脚本的 `corepack pnpm` 调用。
+
+对应提交：`0d3f571`、`1baca12`。
+
 ## 2026-12-21
 
 - 支持 PostgreSQL 多租户 Schema 隔离、TSID 发号节点与本地图片目录显式配置：新增 `database.postgresql_schema`（`CONFLUA_DATABASE__POSTGRESQL_SCHEMA`，默认 `public`，须为小写字母或下划线开头、含小写字母/数字/下划线且不超过 63 位的标识符，禁用 `pg_` 前缀）；启用自动迁移且非 `public` 时自动建 schema（分离账号部署须预先建 schema 并授权），并将写事务锁与后台派发咨询锁按 schema 隔离，防止多实例误配同一 schema 时并发派发或误触发恢复，同时允许不同 schema 并发运行。新增 `database.tsid_node`（`CONFLUA_DATABASE__TSID_NODE`，范围 `0..1023`，默认 `0`），供多实例共享数据库时避免主键冲突。新增 `images.backend`（`CONFLUA_IMAGES__BACKEND`，当前仅 `local`）与 `images.local.directory`（`CONFLUA_IMAGES__LOCAL__DIRECTORY`，留空回退 `<data.directory>/rooms`）及启动期可写性检查。

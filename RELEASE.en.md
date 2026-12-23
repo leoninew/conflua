@@ -2,6 +2,21 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-23
+
+- Added Tauri 2 desktop shells for Windows x64 and macOS (`amd64` / `arm64`): separated the shell-agnostic desktop host from PyWebView with a headless `conflua-cli` sidecar, `/local/desktop/*` HTTP/SSE bridging, and dynamic exact-loopback-origin capability grants; implemented system tray, debounced window geometry persistence, single-instance activation, active-session exit confirmation, macOS native `osascript` alerts and live localized app menus, macOS `Cmd+Q` exit and HIG Dock icon sizing, external HTTP(S) link routing to the system browser, and Tauri update download URL fallbacks while sharing `~/.conflua/` data and single-instance locking with PyWebView.
+- Enabled two-hop PyWebView → Tauri cross-edition upgrades and Tauri updater support: this transition release ships both PyWebView and Tauri 2 desktop packages; the PyWebView updater now falls back one-way to matching Tauri assets when a future pure-Tauri release drops PyWebView zips (Windows prefers `-tauri-setup.exe` with post-install relaunch fallback before `-tauri.zip`; macOS replaces `Conflua.app` from `-tauri.zip`), preserving `~/.conflua/` data (lightweight browser `localStorage` resets across macOS WebView engines, and Windows CLI/MCP moves to `conflua-cli.exe`); Windows Tauri also supports NSIS installers and Tauri native updates.
+- Added macOS `.p12` ephemeral-keychain signing and Tauri release synchronization: both PyWebView and Tauri 2 bundles share inside-out code signing and strict Designated Requirement verification via temporary keychains (`data/` → `~/.conflua/data/` lookup with canonical `ad-hoc` fallback, preserving TCC permissions across updates once the public `.cer` is trusted on personal Macs); synced `desktop/{tauri.conf.json,Cargo.toml,Cargo.lock}` version bumps, 14-asset release verification, `make desktop-restart edition=tauri`, and bilingual desktop/signing/help guides.
+- Isolated runtime Git probe environments and fixed LAN endpoint drift handling.
+
+Commits: `945fe47`, `272dfff`, `a6c3f2b`, `f478de8`, `be367ef`, `ead4d31`, `40a7a4d`, `ee3f6c8`, `7798ec8`, `b0d392e`, `2e7bdc0`, `6078288`, `dfc811e`, `592ad93`, `27c9851`.
+
+## 2026-12-22
+
+- Added release management CLI and aligned `corepack pnpm` invocations: introduced `scripts/release.py` (`github draft`, `github release`, and `gitee` sync) and standardized desktop/mobile build scripts on `corepack pnpm`.
+
+Commits: `0d3f571`, `1baca12`.
+
 ## 2026-12-21
 
 - Added PostgreSQL schema-per-tenant isolation, configurable TSID node IDs, and explicit local image storage settings: added `database.postgresql_schema` (`CONFLUA_DATABASE__POSTGRESQL_SCHEMA`, default `public`, lowercase identifier up to 63 chars starting with a letter or underscore and excluding the `pg_` prefix); non-`public` schemas are auto-created when auto-migration is enabled (split-role deployments must pre-create and grant the schema), and both write-transaction and background dispatch advisory locks are isolated per schema to prevent accidental concurrent dispatch on the same schema while allowing distinct schemas to run concurrently. Added `database.tsid_node` (`CONFLUA_DATABASE__TSID_NODE`, range `0..1023`, default `0`) to prevent primary-key collisions across instances sharing a database. Added `images.backend` (`CONFLUA_IMAGES__BACKEND`, currently `local` only) and `images.local.directory` (`CONFLUA_IMAGES__LOCAL__DIRECTORY`, falling back to `<data.directory>/rooms` when blank) with startup writability checks.
