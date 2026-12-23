@@ -20,6 +20,7 @@
     "createUpdaterArtifacts": true,
     "icon": [
       "icons/conflua.ico",
+      "icons/conflua-macos.icns",
       "icons/conflua.png"
     ],
     "macOS": {

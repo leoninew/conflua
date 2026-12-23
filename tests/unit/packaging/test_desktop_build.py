@@ -502,6 +502,20 @@ def test_macos_app_icon_has_hig_margins_and_encodes_as_icns() -> None:
         image.save(icns_buffer, format="ICNS")
         assert icns_buffer.getvalue()[:4] == b"icns"
 
+    # Tauri config must reference the HIG-padded macOS .icns and declare custom-protocol
+    # so release builds disable cfg(dev) and dev builds do not fall back to unpadded conflua.png
+    tauri_conf = json.loads((root / "desktop" / "tauri.conf.json").read_text(encoding="utf-8"))
+    assert "icons/conflua-macos.icns" in tauri_conf["bundle"]["icon"]
+    desktop_icns = root / "desktop" / "icons" / "conflua-macos.icns"
+    assert desktop_icns.is_file() and desktop_icns.read_bytes()[:4] == b"icns"
+    with Image.open(desktop_icns) as icns_image:
+        icns_alpha = icns_image.convert("RGBA").getchannel("A")
+        w, h = icns_image.size
+        assert icns_alpha.getpixel((0, h // 2)) == 0
+        assert icns_alpha.getpixel((w // 2, h // 2)) == 255
+    cargo_toml = (root / "desktop" / "Cargo.toml").read_text(encoding="utf-8")
+    assert 'custom-protocol = ["tauri/custom-protocol"]' in cargo_toml
+
 
 def test_start_webview_uses_padded_macos_icon_on_darwin(
     tmp_path: Path, monkeypatch: MonkeyPatch
@@ -753,6 +767,8 @@ def test_build_tauri_package_runs_web_pyinstaller_cargo_and_copies_shell(
                 "/tools/cargo",
                 "build",
                 "--release",
+                "--features",
+                "custom-protocol",
                 "--manifest-path",
                 "desktop/Cargo.toml",
                 "--locked",

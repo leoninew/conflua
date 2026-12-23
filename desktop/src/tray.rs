@@ -21,6 +21,7 @@ pub struct TrayState {
     tray_icon: Option<TrayIcon<Wry>>,
     open_item: Option<MenuItem<Wry>>,
     quit_item: Option<MenuItem<Wry>>,
+    app_quit_item: Option<MenuItem<Wry>>,
 }
 
 impl TrayState {
@@ -36,7 +37,13 @@ impl TrayState {
             tray_icon: None,
             open_item: None,
             quit_item: None,
+            app_quit_item: None,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_app_quit_item(&mut self, item: MenuItem<Wry>) {
+        self.app_quit_item = Some(item);
     }
 
     pub fn is_available(&self) -> bool {
@@ -68,6 +75,9 @@ impl TrayState {
         }
         if let Some(ref quit_item) = self.quit_item {
             let _ = quit_item.set_text(&msgs.tray_quit);
+        }
+        if let Some(ref app_quit_item) = self.app_quit_item {
+            let _ = app_quit_item.set_text(&msgs.tray_quit);
         }
         self.apply_icon_and_tooltip();
     }
@@ -189,6 +199,7 @@ pub fn build_tray(
             tray_icon: Some(tray_icon),
             open_item: Some(open_item),
             quit_item: Some(quit_item),
+            app_quit_item: None,
         },
         Err(err) => {
             eprintln!("warning: tray unavailable, falling back to ask/exit close behavior: {err}");

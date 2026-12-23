@@ -11,6 +11,9 @@ rust-version = "1.90"
 name = "conflua"
 path = "src/main.rs"
 
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "~2.7.6", features = [] }
 

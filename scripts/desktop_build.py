@@ -186,6 +186,8 @@ def cargo_build_command(
         cargo_executable,
         "build",
         "--release",
+        "--features",
+        "custom-protocol",
         "--manifest-path",
         Path(manifest_path).as_posix(),
         "--locked",

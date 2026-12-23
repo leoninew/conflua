@@ -16,7 +16,7 @@ mod updater;
 mod window_ops;
 
 use backend::BackendClient;
-use close_flow::{CloseDecision, CloseInput, CloseState};
+use close_flow::{should_intercept_exit_request, CloseDecision, CloseInput, CloseState};
 use geometry::{
     resolve_restored_geometry, GeometryTracker, ScreenRect, StoredGeometryInput, GEOMETRY_DEBOUNCE,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
@@ -67,6 +67,113 @@ fn startup_timeout() -> Duration {
         .filter(|v| v.is_finite() && *v > 0.0)
         .unwrap_or(DEFAULT_STARTUP_TIMEOUT_SECONDS);
     Duration::from_secs_f64(seconds)
+}
+
+#[cfg(target_os = "macos")]
+const MENU_ID_APP_QUIT: &str = "app_quit";
+
+#[cfg(target_os = "macos")]
+fn install_macos_app_menu(
+    app: &tauri::App,
+    quit_label: &str,
+) -> tauri::Result<tauri::menu::MenuItem<tauri::Wry>> {
+    use tauri::menu::{
+        AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID,
+        WINDOW_SUBMENU_ID,
+    };
+
+    let app_handle = app.handle();
+    let pkg_info = app_handle.package_info();
+    let config = app_handle.config();
+    let about_metadata = AboutMetadata {
+        name: Some(pkg_info.name.clone()),
+        version: Some(pkg_info.version.to_string()),
+        copyright: config.bundle.copyright.clone(),
+        authors: config.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+
+    let quit_item = MenuItem::with_id(
+        app_handle,
+        MENU_ID_APP_QUIT,
+        quit_label,
+        true,
+        Some("CmdOrCtrl+Q"),
+    )?;
+
+    let app_submenu = Submenu::with_items(
+        app_handle,
+        pkg_info.name.clone(),
+        true,
+        &[
+            &PredefinedMenuItem::about(app_handle, None, Some(about_metadata))?,
+            &PredefinedMenuItem::separator(app_handle)?,
+            &PredefinedMenuItem::services(app_handle, None)?,
+            &PredefinedMenuItem::separator(app_handle)?,
+            &PredefinedMenuItem::hide(app_handle, None)?,
+            &PredefinedMenuItem::hide_others(app_handle, None)?,
+            &PredefinedMenuItem::separator(app_handle)?,
+            &quit_item,
+        ],
+    )?;
+
+    let file_submenu = Submenu::with_items(
+        app_handle,
+        "File",
+        true,
+        &[&PredefinedMenuItem::close_window(app_handle, None)?],
+    )?;
+
+    let edit_submenu = Submenu::with_items(
+        app_handle,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app_handle, None)?,
+            &PredefinedMenuItem::redo(app_handle, None)?,
+            &PredefinedMenuItem::separator(app_handle)?,
+            &PredefinedMenuItem::cut(app_handle, None)?,
+            &PredefinedMenuItem::copy(app_handle, None)?,
+            &PredefinedMenuItem::paste(app_handle, None)?,
+            &PredefinedMenuItem::select_all(app_handle, None)?,
+        ],
+    )?;
+
+    let view_submenu = Submenu::with_items(
+        app_handle,
+        "View",
+        true,
+        &[&PredefinedMenuItem::fullscreen(app_handle, None)?],
+    )?;
+
+    let window_submenu = Submenu::with_id_and_items(
+        app_handle,
+        WINDOW_SUBMENU_ID,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app_handle, None)?,
+            &PredefinedMenuItem::maximize(app_handle, None)?,
+            &PredefinedMenuItem::separator(app_handle)?,
+            &PredefinedMenuItem::close_window(app_handle, None)?,
+        ],
+    )?;
+
+    let help_submenu = Submenu::with_id_and_items(app_handle, HELP_SUBMENU_ID, "Help", true, &[])?;
+
+    let menu = Menu::with_items(
+        app_handle,
+        &[
+            &app_submenu,
+            &file_submenu,
+            &edit_submenu,
+            &view_submenu,
+            &window_submenu,
+            &help_submenu,
+        ],
+    )?;
+    app.set_menu(menu)?;
+    Ok(quit_item)
 }
 
 fn format_error_dialog_text(locale: Locale, message: &str, log_path: Option<&str>) -> String {
@@ -446,6 +553,36 @@ fn main() {
             );
             *state.tray.lock().unwrap_or_else(|p| p.into_inner()) = tray_state;
 
+            #[cfg(target_os = "macos")]
+            {
+                let quit_label = state
+                    .tray
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .messages()
+                    .tray_quit;
+                match install_macos_app_menu(app, &quit_label) {
+                    Ok(quit_item) => {
+                        state
+                            .tray
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .set_app_quit_item(quit_item);
+                        let menu_quit_state = state.clone();
+                        app.on_menu_event(move |app_handle, event| {
+                            if event.id().as_ref() == MENU_ID_APP_QUIT {
+                                let h = app_handle.clone();
+                                let s = menu_quit_state.clone();
+                                thread::spawn(move || handle_close_request(h, s, true));
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        eprintln!("warning: failed to install macOS app menu: {err}");
+                    }
+                }
+            }
+
             let win_cfg = state.ready.window.as_ref();
             let min_w = win_cfg
                 .and_then(|w| w.min_width)
@@ -596,10 +733,30 @@ fn main() {
 
     match app {
         Ok(app) => {
-            app.run(move |app_handle, event| {
-                let _ = &app_handle;
-                if let RunEvent::Exit = event {
-                    state_for_run.geometry.stop_and_flush();
+            app.run(move |app_handle, event| match event {
+                RunEvent::ExitRequested { api, code, .. } => {
+                    let close_confirmed = state_for_run
+                        .close_state
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .close_confirmed;
+                    if should_intercept_exit_request(
+                        code,
+                        state_for_run.exit_requested.load(Ordering::SeqCst),
+                        state_for_run.shutdown_started.load(Ordering::SeqCst),
+                        close_confirmed,
+                    ) {
+                        api.prevent_exit();
+                        let h = app_handle.clone();
+                        let s = state_for_run.clone();
+                        thread::spawn(move || handle_close_request(h, s, true));
+                    }
+                }
+                RunEvent::Exit => {
+                    if !state_for_run.shutdown_started.swap(true, Ordering::SeqCst) {
+                        state_for_run.geometry.stop_and_flush();
+                        let _ = state_for_run.backend.post_shutdown(false);
+                    }
                     let mut guard = state_for_run
                         .sidecar
                         .lock()
@@ -609,14 +766,10 @@ fn main() {
                     }
                 }
                 #[cfg(target_os = "macos")]
-                if let RunEvent::Reopen {
-                    has_visible_windows,
-                    ..
-                } = event
-                {
-                    let _ = has_visible_windows;
+                RunEvent::Reopen { .. } => {
                     activate_main_window(app_handle);
                 }
+                _ => {}
             });
         }
         Err(err) => {

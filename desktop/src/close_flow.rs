@@ -26,6 +26,22 @@ pub enum CloseDecision {
     AskNative,
 }
 
+/// Decide whether a `RunEvent::ExitRequested` event (such as macOS `Cmd+Q`,
+/// application menu Quit, or Dock Quit) should be intercepted and routed through
+/// `handle_close_request(..., true)` instead of terminating immediately.
+///
+/// Explicit programmatic exits (`code.is_some()`, e.g. `app.exit(0)` from
+/// `perform_exit`), already-confirmed exits, or in-flight update shutdowns are
+/// allowed through untouched.
+pub fn should_intercept_exit_request(
+    code: Option<i32>,
+    exit_requested: bool,
+    shutdown_started: bool,
+    close_confirmed: bool,
+) -> bool {
+    code.is_none() && !exit_requested && !shutdown_started && !close_confirmed
+}
+
 impl CloseState {
     /// Evaluate what the shell should do for a window close or tray quit request.
     /// Does not mutate state; callers transition explicitly after executing the decision.
@@ -272,5 +288,15 @@ mod tests {
             }),
             CloseDecision::AllowClose
         );
+    }
+
+    #[test]
+    fn intercepts_external_exit_request_only_when_not_already_confirmed_or_exiting() {
+        assert!(should_intercept_exit_request(None, false, false, false));
+        assert!(!should_intercept_exit_request(Some(0), false, false, false));
+        assert!(!should_intercept_exit_request(Some(1), false, false, false));
+        assert!(!should_intercept_exit_request(None, true, false, false));
+        assert!(!should_intercept_exit_request(None, false, true, false));
+        assert!(!should_intercept_exit_request(None, false, false, true));
     }
 }
