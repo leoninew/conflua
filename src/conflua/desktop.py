@@ -53,7 +53,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         traceback.print_exc(file=sys.stderr)
                 return 1
 
-    from conflua.bootstrap.desktop import main as desktop_main
+    from conflua.bootstrap.desktop.pywebview.app import main as desktop_main
 
     desktop_main()
     return 0

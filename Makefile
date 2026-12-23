@@ -13,6 +13,7 @@ force ?=
 detach ?=
 fast ?=
 skip_web ?=
+unsigned ?=
 delay ?=
 apply ?=
 ver ?=
@@ -29,6 +30,7 @@ GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mi
 
 .PHONY: help deps check test web webapi migrate doc install uninstall \
 	desktop-dev desktop-build desktop-smoke desktop-restart \
+	desktop-tauri-dev desktop-tauri-build desktop-tauri-bundle desktop-tauri-smoke \
 	gate-test gate-build portal-build \
 	android-deps android-sync android-test android-build android-install \
 	version
@@ -46,11 +48,16 @@ help:
 	@printf "\nLocal CLI:\n"
 	@printf "  make install [force=1]     Install editable Conflua CLI via uv\n"
 	@printf "  make uninstall             Uninstall CLI and remove Conflua plugin and marketplace registrations\n"
-	@printf "\nDesktop:\n"
+	@printf "\nDesktop (PyWebView):\n"
 	@printf "  make desktop-dev [profile=dev] Build frontend and launch the desktop WebView app from source\n"
 	@printf "  make desktop-build         Build, validate, and archive a native Windows x64 or macOS desktop ZIP\n"
 	@printf "  make desktop-smoke         Validate an existing desktop package and run CLI + stdio MCP smoke checks\n"
 	@printf "  make desktop-restart [detach=1 fast=1 skip_web=1 delay=N] Stop dist processes, rebuild, and relaunch\n"
+	@printf "\nDesktop (Tauri):\n"
+	@printf "  make desktop-tauri-dev [profile=dev] Build frontend and launch the Tauri desktop shell with source sidecar\n"
+	@printf "  make desktop-tauri-build   Build, validate, and archive the Windows x64 Tauri ZIP + SHA-256\n"
+	@printf "  make desktop-tauri-bundle [unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
+	@printf "  make desktop-tauri-smoke   Validate an existing Tauri package and run CLI + MCP + sidecar smoke checks\n"
 	@printf "\nGate & Portal:\n"
 	@printf "  make gate-test             Run Go race tests and go vet for the public Gate proxy\n"
 	@printf "  make gate-build            Build the standalone Gate binary into build/\n"
@@ -91,7 +98,7 @@ test:
 # Local Dev
 # ---------------------------------------------------------------------------
 
-desktop-dev migrate webapi: export CONFLUA_PROFILE = $(profile)
+desktop-dev desktop-tauri-dev migrate webapi: export CONFLUA_PROFILE = $(profile)
 
 web:
 	cd web && $(PNPM) exec vite --mode "$(profile)"
@@ -137,6 +144,19 @@ desktop-restart:
 		$(if $(filter 1 true yes,$(fast)),--fast,) \
 		$(if $(filter 1 true yes,$(skip_web)),--skip-web-build,) \
 		$(if $(delay),--delay $(delay),)
+
+desktop-tauri-dev:
+	cd web && $(PNPM) build
+	CONFLUA_DESKTOP_HOST_CMD="$(UV) run --locked --no-sync conflua desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
+
+desktop-tauri-build:
+	$(UV_RUN) python scripts/desktop_build.py --edition tauri --build
+
+desktop-tauri-bundle:
+	$(UV_RUN) python scripts/desktop_build.py --edition tauri --bundle $(if $(filter 1 true yes,$(unsigned)),--unsigned-bundle,)
+
+desktop-tauri-smoke:
+	$(UV_RUN) python scripts/desktop_build.py --edition tauri --smoke
 
 # ---------------------------------------------------------------------------
 # Gate & Portal

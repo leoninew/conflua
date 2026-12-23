@@ -1,4 +1,4 @@
-import { isDesktopShell } from "@/services/remoteContext";
+import { shellKind } from "@/services/shell/shellKind";
 
 type CapacitorWindow = Window & {
   Capacitor?: {
@@ -20,7 +20,7 @@ export function isCapacitorNative(): boolean {
 export async function registerServiceWorker(): Promise<void> {
   if (
     typeof window === "undefined" ||
-    isDesktopShell() ||
+    shellKind() === "desktop" ||
     isCapacitorNative() ||
     !window.isSecureContext ||
     !("serviceWorker" in navigator)

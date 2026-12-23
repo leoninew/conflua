@@ -43,6 +43,7 @@ export {
   type AndroidSpeechStateDetail,
 } from "@/services/capacitorShellSpeech";
 export {
+  androidAppUpdateBridge,
   canAndroidAppUpdate,
   cancelAndroidAppUpdateDownload,
   checkAndroidAppUpdate,

@@ -2,6 +2,11 @@ import { computed, ref } from "vue";
 
 import { subscribeUnreadSummary } from "@/services/messageAlerts";
 import { activePeer, isDesktopShell } from "@/services/remoteContext";
+import {
+  getDesktopShellBridge,
+  onDesktopShellReady,
+  type DesktopShellBridge,
+} from "@/services/shell/desktopBridge";
 
 export type DesktopCloseBehavior = "ask" | "minimize_to_tray" | "exit";
 
@@ -16,26 +21,6 @@ export type DesktopWorkspaceOpenResult = {
   code?: string;
 };
 
-declare global {
-  interface PyWebViewApi {
-    confirm_exit?: (closeSessions: boolean) => Promise<unknown> | unknown;
-    desktop_shell_get_state?: () => Promise<unknown> | unknown;
-    desktop_shell_set_close_behavior?: (behavior: string) => Promise<unknown> | unknown;
-    desktop_shell_set_unread_state?: (
-      hasUnread: boolean,
-      unreadChannelCount?: number,
-    ) => Promise<unknown> | unknown;
-    open_workspace_in_explorer?: (
-      roomId: string,
-      channelId?: string | null,
-    ) => Promise<unknown> | unknown;
-    open_workspace_in_terminal?: (
-      roomId: string,
-      channelId?: string | null,
-    ) => Promise<unknown> | unknown;
-  }
-}
-
 const VALID_CLOSE_BEHAVIORS: ReadonlySet<DesktopCloseBehavior> = new Set([
   "ask",
   "minimize_to_tray",
@@ -43,30 +28,29 @@ const VALID_CLOSE_BEHAVIORS: ReadonlySet<DesktopCloseBehavior> = new Set([
 ]);
 
 const bridgeRevision = ref(0);
-let pywebviewReadyWindow: Window | undefined;
+let readyWindow: Window | undefined;
+let unsubscribeReady: (() => void) | undefined;
 
-function onPyWebViewReady(): void {
+function onDesktopReady(): void {
   bridgeRevision.value += 1;
 }
 
-function ensurePyWebViewReadyListener(): void {
+function ensureDesktopShellReadyListener(): void {
   if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
     return;
   }
-  if (pywebviewReadyWindow === window) {
+  if (readyWindow === window) {
     return;
   }
-  if (pywebviewReadyWindow && typeof pywebviewReadyWindow.removeEventListener === "function") {
-    pywebviewReadyWindow.removeEventListener("pywebviewready", onPyWebViewReady);
-  }
-  pywebviewReadyWindow = window;
-  pywebviewReadyWindow.addEventListener("pywebviewready", onPyWebViewReady);
+  unsubscribeReady?.();
+  readyWindow = window;
+  unsubscribeReady = onDesktopShellReady(onDesktopReady);
 }
 
-ensurePyWebViewReadyListener();
+ensureDesktopShellReadyListener();
 
-function getPyWebViewApi(): PyWebViewApi | undefined {
-  return typeof window !== "undefined" ? window.pywebview?.api : undefined;
+function getDesktopApi(): DesktopShellBridge | undefined {
+  return getDesktopShellBridge();
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -113,24 +97,24 @@ function parseWorkspaceOpenResult(value: unknown): DesktopWorkspaceOpenResult {
 
 /** True only inside the local PC desktop shell (never when controlling a remote peer or on browser/Android). */
 export const canOpenLocalDesktopWorkspace = computed(() => {
-  ensurePyWebViewReadyListener();
+  ensureDesktopShellReadyListener();
   void bridgeRevision.value;
   return isDesktopShell() && !activePeer.value;
 });
 
-/** Reads desktop tray capability and configured close behavior from the PyWebView bridge. */
+/** Reads desktop tray capability and configured close behavior from the desktop shell bridge. */
 export async function fetchDesktopShellState(): Promise<DesktopShellState | null> {
   if (!isDesktopShell()) {
     return null;
   }
-  const api = getPyWebViewApi();
+  const api = getDesktopApi();
   if (typeof api?.desktop_shell_get_state !== "function") {
     return null;
   }
   return parseDesktopShellState(await api.desktop_shell_get_state());
 }
 
-/** Updates and persists the desktop window close behavior via the PyWebView bridge. */
+/** Updates and persists the desktop window close behavior via the desktop shell bridge. */
 export async function saveDesktopCloseBehavior(
   behavior: DesktopCloseBehavior,
 ): Promise<DesktopShellState | null> {
@@ -140,7 +124,7 @@ export async function saveDesktopCloseBehavior(
   if (!isDesktopShell()) {
     return null;
   }
-  const api = getPyWebViewApi();
+  const api = getDesktopApi();
   if (typeof api?.desktop_shell_set_close_behavior !== "function") {
     return null;
   }
@@ -155,7 +139,7 @@ export async function syncDesktopUnreadState(
   if (!isDesktopShell()) {
     return false;
   }
-  const api = getPyWebViewApi();
+  const api = getDesktopApi();
   if (typeof api?.desktop_shell_set_unread_state !== "function") {
     return false;
   }
@@ -179,7 +163,7 @@ export async function openWorkspaceInExplorer(
   if (!canOpenLocalDesktopWorkspace.value) {
     return { status: "unsupported" };
   }
-  const api = getPyWebViewApi();
+  const api = getDesktopApi();
   if (typeof api?.open_workspace_in_explorer !== "function") {
     return { status: "unsupported" };
   }
@@ -194,7 +178,7 @@ export async function openWorkspaceInTerminal(
   if (!canOpenLocalDesktopWorkspace.value) {
     return { status: "unsupported" };
   }
-  const api = getPyWebViewApi();
+  const api = getDesktopApi();
   if (typeof api?.open_workspace_in_terminal !== "function") {
     return { status: "unsupported" };
   }
@@ -233,10 +217,9 @@ export function initDesktopShellUnreadBridge(): () => void {
 
 /** Resets bridge readiness cache and listeners for unit tests. */
 export function resetDesktopShellUxForTest(): void {
-  if (pywebviewReadyWindow && typeof pywebviewReadyWindow.removeEventListener === "function") {
-    pywebviewReadyWindow.removeEventListener("pywebviewready", onPyWebViewReady);
-  }
-  pywebviewReadyWindow = undefined;
+  unsubscribeReady?.();
+  unsubscribeReady = undefined;
+  readyWindow = undefined;
   bridgeRevision.value += 1;
-  ensurePyWebViewReadyListener();
+  ensureDesktopShellReadyListener();
 }

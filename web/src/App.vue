@@ -239,6 +239,7 @@
     useRemoteContext,
   } from "@/services/remoteContext";
   import type { RemotePeerTargetView } from "@/services/remotePeersApi";
+  import { onDesktopShellReady } from "@/services/shell/desktopBridge";
   import { initUiZoom } from "@/services/uiZoom";
   import { useChannelsStore } from "@/stores/channels";
   import { useNavigationActivity } from "@/stores/navigationActivity";
@@ -621,13 +622,14 @@
   }
 
   let stopUiZoom: (() => void) | undefined;
+  let stopDesktopShellReady: (() => void) | undefined;
   let stopDesktopShellUnreadBridge: (() => void) | undefined;
   let stopAndroidAlertBridge: (() => void) | undefined;
   let stopAndroidNavigationHandler: (() => void) | undefined;
 
   onMounted(() => {
     mobileQuery.addEventListener("change", syncMobileViewport);
-    window.addEventListener("pywebviewready", updateDesktopShell);
+    stopDesktopShellReady = onDesktopShellReady(updateDesktopShell);
     updateDesktopShell();
     stopUiZoom = initUiZoom();
     stopDesktopShellUnreadBridge = initDesktopShellUnreadBridge();
@@ -668,7 +670,8 @@
   });
   onScopeDispose(() => {
     mobileQuery.removeEventListener("change", syncMobileViewport);
-    window.removeEventListener("pywebviewready", updateDesktopShell);
+    stopDesktopShellReady?.();
+    stopDesktopShellReady = undefined;
     stopAndroidPreferencesListener?.();
     stopAndroidPreferencesListener = undefined;
     if (mobileWebSplashTimer !== undefined) {

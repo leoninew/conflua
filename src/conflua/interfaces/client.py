@@ -95,7 +95,7 @@ def _desktop_exited_message(method: str, path: str) -> str:
 
 
 def _default_desktop_exited() -> bool:
-    from conflua.bootstrap.desktop_runtime import is_desktop_exited
+    from conflua.bootstrap.desktop.host.runtime import is_desktop_exited
     from conflua.bootstrap.paths import user_data_root
 
     return is_desktop_exited(user_data_root())

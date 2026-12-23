@@ -4,9 +4,12 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to build and publish
-        required: true
+        description: Optional existing version tag (vX.Y.Z) to build and publish to GitHub Release
+        required: false
         type: string
+  pull_request:
+    branches:
+      - develop
   push:
     branches:
       - develop
@@ -20,8 +23,8 @@ env:
   RELEASE_TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name || '') }}
 
 concurrency:
-  group: ${{ (github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) && format('desktop-release-{0}', inputs.tag || github.ref_name) || format('desktop-ci-{0}', github.ref_name) }}
-  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')) }}
+  group: ${{ (inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')) && format('desktop-release-{0}', inputs.tag || github.ref_name) || format('desktop-ci-{0}', github.head_ref || github.ref_name) }}
+  cancel-in-progress: ${{ !(inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')) }}
 
 jobs:
   build:
@@ -160,10 +163,321 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  build-windows-tauri:
+    name: Build windows-x64-tauri
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || '' }}
+          fetch-depth: 0
+
+      - name: Verify checked out release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf 'Invalid release tag: %s\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"
+          test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$(git rev-parse HEAD)"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          architecture: x64
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-suffix: windows-x64-tauri
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Set up GNU Make
+        shell: pwsh
+        run: choco install make --yes --no-progress
+
+      - name: Set up Corepack and pnpm
+        working-directory: web
+        run: |
+          test -x "$(command -v corepack)" || npm install --global corepack
+          corepack enable
+          corepack prepare pnpm@10.34.9 --activate
+          corepack pnpm --version
+
+      - name: Install locked dependencies
+        run: make deps
+
+      - name: Check version consistency
+        run: |
+          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then
+            printf 'Release tag %s does not match project version v%s\n' "$RELEASE_TAG" "$version" >&2
+            exit 1
+          fi
+
+      - name: Check Tauri Rust shell
+        working-directory: desktop
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Build and package Windows Tauri desktop ZIP
+        id: tauri_binary
+        run: make desktop-tauri-build
+
+      - name: Smoke-test packaged Tauri CLI, MCP, and sidecar
+        run: make desktop-tauri-smoke
+
+      - name: Verify Tauri artifact name and checksum
+        env:
+          ARTIFACT_NAME: ${{ steps.tauri_binary.outputs.artifact_name }}
+          ARCHIVE_PATH: ${{ steps.tauri_binary.outputs.archive }}
+          SHA256_PATH: ${{ steps.tauri_binary.outputs.sha256 }}
+        run: |
+          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
+          test "$ARTIFACT_NAME" = "conflua-$version-windows-x64-tauri"
+          test -s "$ARCHIVE_PATH"
+          test -s "$SHA256_PATH"
+
+      - name: Upload Windows Tauri ZIP
+        if: env.RELEASE_TAG != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tauri_binary.outputs.artifact_name }}
+          path: ${{ steps.tauri_binary.outputs.archive }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Check Tauri updater signing secrets
+        id: tauri_signing
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            printf 'has_signing=true\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'has_signing=false\n' >> "$GITHUB_OUTPUT"
+            printf 'Skipping signed Windows Tauri NSIS bundle: TAURI_SIGNING_PRIVATE_KEY secret is not configured.\n'
+          fi
+
+      - name: Build signed Windows Tauri NSIS bundle and latest.json
+        id: tauri_bundle
+        if: steps.tauri_signing.outputs.has_signing == 'true'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          CONFLUA_WIN_SIGN_COMMAND: ${{ secrets.CONFLUA_WIN_SIGN_COMMAND }}
+        run: |
+          set -euo pipefail
+          uv run --locked --no-sync python scripts/desktop_build.py --edition tauri --bundle --skip-web-build
+
+      - name: Verify signed Windows Tauri NSIS bundle and latest.json
+        if: steps.tauri_signing.outputs.has_signing == 'true'
+        env:
+          INSTALLER_PATH: ${{ steps.tauri_bundle.outputs.installer }}
+          INSTALLER_SHA256_PATH: ${{ steps.tauri_bundle.outputs.installer_sha256 }}
+          INSTALLER_SIG_PATH: ${{ steps.tauri_bundle.outputs.installer_sig }}
+          LATEST_JSON_PATH: ${{ steps.tauri_bundle.outputs.latest_json }}
+        run: |
+          set -euo pipefail
+          test -s "$INSTALLER_PATH"
+          test -s "$INSTALLER_SHA256_PATH"
+          test -s "$INSTALLER_SIG_PATH"
+          test -s "$LATEST_JSON_PATH"
+          uv run --locked --no-sync python -c '
+          import json, pathlib, sys
+          from importlib.util import module_from_spec, spec_from_file_location
+          spec = spec_from_file_location("desktop_build", "scripts/desktop_build.py")
+          mod = module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          mod.validate_updater_manifest(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")))
+          ' "$LATEST_JSON_PATH"
+
+      - name: Upload signed Windows Tauri NSIS bundle artifacts
+        if: env.RELEASE_TAG != '' && steps.tauri_signing.outputs.has_signing == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: conflua-windows-x64-tauri-updater
+          path: |
+            ${{ steps.tauri_bundle.outputs.installer }}
+            ${{ steps.tauri_bundle.outputs.installer_sha256 }}
+            ${{ steps.tauri_bundle.outputs.installer_sig }}
+            ${{ steps.tauri_bundle.outputs.latest_json }}
+            ${{ steps.tauri_bundle.outputs.latest_json_sha256 }}
+          if-no-files-found: error
+          compression-level: 0
+
+  build-macos-tauri:
+    name: Build macos-${{ matrix.architecture }}-tauri
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            architecture: amd64
+            python_architecture: x64
+          - runner: macos-15
+            architecture: arm64
+            python_architecture: arm64
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || '' }}
+          fetch-depth: 0
+
+      - name: Verify checked out release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf 'Invalid release tag: %s\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"
+          test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$(git rev-parse HEAD)"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          architecture: ${{ matrix.python_architecture }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-suffix: ${{ matrix.architecture == 'amd64' && 'macos-amd64-tauri-openssl-static' || 'macos-arm64-tauri' }}
+
+      - name: Configure static OpenSSL for macOS amd64 builds
+        if: matrix.architecture == 'amd64'
+        run: |
+          openssl_dir="$(brew --prefix openssl@3)"
+          if [[ ! -f "$openssl_dir/lib/libssl.a" || ! -f "$openssl_dir/lib/libcrypto.a" ]]; then
+            brew install openssl@3
+            openssl_dir="$(brew --prefix openssl@3)"
+          fi
+          test -f "$openssl_dir/lib/libssl.a"
+          test -f "$openssl_dir/lib/libcrypto.a"
+          {
+            printf 'OPENSSL_DIR=%s\n' "$openssl_dir"
+            printf 'OPENSSL_STATIC=1\n'
+          } >> "$GITHUB_ENV"
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+          key: macos-${{ matrix.architecture }}-tauri
+
+      - name: Set up Corepack and pnpm
+        working-directory: web
+        run: |
+          test -x "$(command -v corepack)" || npm install --global corepack
+          corepack enable
+          corepack prepare pnpm@10.34.9 --activate
+          corepack pnpm --version
+
+      - name: Install locked dependencies
+        run: make deps
+
+      - name: Verify static OpenSSL linkage on macOS amd64
+        if: matrix.architecture == 'amd64'
+        run: |
+          rust_ext="$(uv run --locked --no-sync python -c 'import cryptography.hazmat.bindings._rust as mod; print(mod.__file__)')"
+          otool -L "$rust_ext"
+          if otool -L "$rust_ext" | grep -Eq 'lib(ssl|crypto)'; then
+            printf 'Expected statically linked OpenSSL in %s\n' "$rust_ext" >&2
+            exit 1
+          fi
+
+      - name: Check version consistency
+        run: |
+          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then
+            printf 'Release tag %s does not match project version v%s\n' "$RELEASE_TAG" "$version" >&2
+            exit 1
+          fi
+
+      - name: Check Tauri Rust shell
+        working-directory: desktop
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Build and package macOS Tauri desktop ZIP
+        id: tauri_binary
+        run: make desktop-tauri-build
+
+      - name: Smoke-test packaged macOS Tauri CLI, MCP, and sidecar
+        run: make desktop-tauri-smoke
+
+      - name: Verify macOS Tauri artifact name and checksum
+        env:
+          ARTIFACT_NAME: ${{ steps.tauri_binary.outputs.artifact_name }}
+          ARCHIVE_PATH: ${{ steps.tauri_binary.outputs.archive }}
+          SHA256_PATH: ${{ steps.tauri_binary.outputs.sha256 }}
+          EXPECTED_ARCH: ${{ matrix.architecture }}
+        run: |
+          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
+          test "$ARTIFACT_NAME" = "conflua-$version-macos-$EXPECTED_ARCH-tauri"
+          test -s "$ARCHIVE_PATH"
+          test -s "$SHA256_PATH"
+
+      - name: Upload macOS Tauri unsigned workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-tauri-${{ steps.tauri_binary.outputs.artifact_name }}
+          path: |
+            ${{ steps.tauri_binary.outputs.archive }}
+            ${{ steps.tauri_binary.outputs.sha256 }}
+          if-no-files-found: error
+          compression-level: 0
+
   release:
     name: Upload desktop ZIPs to Draft Release
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
+    needs: [build, build-windows-tauri]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -185,6 +499,7 @@ jobs:
           version="${RELEASE_TAG#v}"
           archives=(
             "dist/conflua-$version-windows-x64.zip"
+            "dist/conflua-$version-windows-x64-tauri.zip"
             "dist/conflua-$version-macos-amd64.zip"
             "dist/conflua-$version-macos-arm64.zip"
           )
@@ -196,6 +511,20 @@ jobs:
             test -s "$sha_file"
             release_files+=("$archive" "$sha_file")
           done
+          nsis_installer="dist/conflua-$version-windows-x64-tauri-setup.exe"
+          if [[ -s "$nsis_installer" ]]; then
+            for extra in \
+              "$nsis_installer" \
+              "${nsis_installer}.sha256" \
+              "${nsis_installer}.sig" \
+              "dist/latest.json" \
+              "dist/latest.json.sha256"; do
+              test -s "$extra"
+              release_files+=("$extra")
+            done
+          else
+            printf 'Notice: signed Windows Tauri NSIS installer and latest.json were not produced; uploading ZIP assets only.\n'
+          fi
           release_url=""
           state_label="Draft"
           if existing_meta="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft --jq '"\(.url)\t\(.isDraft)"' 2>/dev/null)"; then

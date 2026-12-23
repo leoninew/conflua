@@ -32,6 +32,11 @@ from conflua.application.remote_access.service import (
     generate_device_secret,
     generate_server_device_id,
 )
+from conflua.bootstrap.desktop.host.events import (
+    REMOTE_ACCESS_UPDATED_EVENT_NAME,
+    DesktopUiEventSink,
+    wrap_window_event_sink,
+)
 from conflua.bootstrap.paths import user_data_root
 from conflua.bootstrap.preferences import resolve_preferences_path
 from conflua.bootstrap.settings import Settings
@@ -154,11 +159,6 @@ def mount_remote_peers(app: FastAPI, user_root: Path) -> None:
     app.include_router(router)
     app.exception_handler(PeerError)(peer_error)
     app.add_middleware(LocalPeerGuard)
-
-
-_REMOTE_ACCESS_UPDATED_SCRIPT = (
-    "window.__confluaRemoteAccessUpdated && window.__confluaRemoteAccessUpdated()"
-)
 
 
 def _format_dt(value: datetime | None) -> str | None:
@@ -320,7 +320,7 @@ class DesktopRemoteAccessBridge:
         monotonic_fn: Callable[[], float] = time.monotonic,
     ) -> None:
         self._service = service
-        self._window: Any = None
+        self._event_sink: DesktopUiEventSink | None = None
         self._notify_lock = threading.Lock()
         self._notify_pending = False
         self._notify_running = False
@@ -331,19 +331,22 @@ class DesktopRemoteAccessBridge:
         self._cached_interfaces: list[LanInterface] | None = None
         self._cached_interfaces_at = 0.0
 
-    def attach_window(self, window: Any) -> None:
+    def attach_event_sink(self, sink: DesktopUiEventSink | None) -> None:
         with self._notify_lock:
-            self._window = window
+            self._event_sink = sink
+
+    def attach_window(self, window: Any) -> None:
+        self.attach_event_sink(wrap_window_event_sink(window))
 
     def close(self) -> None:
         with self._notify_lock:
             self._closed = True
             self._notify_pending = False
-            self._window = None
+            self._event_sink = None
 
     def notify_ui(self) -> None:
         with self._notify_lock:
-            if self._closed or self._window is None:
+            if self._closed or self._event_sink is None:
                 return
             self._notify_pending = True
             if self._notify_running:
@@ -359,13 +362,13 @@ class DesktopRemoteAccessBridge:
     def _drain_notifications(self) -> None:
         while True:
             with self._notify_lock:
-                if self._closed or self._window is None or not self._notify_pending:
+                if self._closed or self._event_sink is None or not self._notify_pending:
                     self._notify_running = False
                     return
                 self._notify_pending = False
-                window = self._window
+                sink = self._event_sink
             with suppress(Exception):
-                window.evaluate_js(_REMOTE_ACCESS_UPDATED_SCRIPT)
+                sink.publish(REMOTE_ACCESS_UPDATED_EVENT_NAME, {})
 
     def update_cached_interfaces(self, interfaces: Sequence[LanInterface]) -> None:
         with self._interfaces_lock:
@@ -555,6 +558,9 @@ class DesktopRemoteAccessRuntime:
         self.lan_watcher = lan_watcher
         self._closed = False
         self._lock = threading.Lock()
+
+    def attach_event_sink(self, sink: DesktopUiEventSink | None) -> None:
+        self.bridge.attach_event_sink(sink)
 
     def attach_window(self, window: Any) -> None:
         self.bridge.attach_window(window)

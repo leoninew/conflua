@@ -6,25 +6,14 @@ import {
   type AppUpdatePlatform,
   type AppUpdateSnapshot,
 } from "@/services/appUpdateTypes";
+import { androidAppUpdateBridge } from "@/services/capacitorShell";
+import { desktopAppUpdateBridge } from "@/services/desktopUpdate";
 import {
-  canAndroidAppUpdate,
-  cancelAndroidAppUpdateDownload,
-  checkAndroidAppUpdate,
-  downloadAndroidAppUpdate,
-  getAndroidAppUpdateState,
-  installAndroidAppUpdate,
-  subscribeAndroidAppUpdateState,
-} from "@/services/capacitorShell";
-import {
-  canDesktopAppUpdate,
-  cancelDesktopAppUpdateDownload,
-  checkDesktopAppUpdate,
-  downloadDesktopAppUpdate,
-  getDesktopAppUpdateState,
-  installDesktopAppUpdate,
-  openDesktopAppUpdateDownload,
-  subscribeDesktopAppUpdateState,
-} from "@/services/desktopUpdate";
+  resolveShellAppUpdateBridge,
+  type MaybePromise,
+  type ShellAppUpdateBridge,
+} from "@/services/shell/appUpdateBridge";
+import { onDesktopShellReady } from "@/services/shell/desktopBridge";
 
 export type {
   AppUpdatePlatform,
@@ -33,22 +22,20 @@ export type {
 } from "@/services/appUpdateTypes";
 
 const STARTUP_CHECK_DELAY_MS = 2500;
+const UPDATE_BRIDGES: readonly ShellAppUpdateBridge[] = [
+  androidAppUpdateBridge,
+  desktopAppUpdateBridge,
+];
 
 const snapshot = ref<AppUpdateSnapshot | null>(null);
 const supportedPlatform = ref<AppUpdatePlatform | null>(null);
 let initialized = false;
 let unsubscribeEvent: (() => void) | null = null;
-let readyListener: (() => void) | null = null;
+let unsubscribeReady: (() => void) | null = null;
 let startupTimer: ReturnType<typeof setTimeout> | null = null;
 
-function detectPlatform(): AppUpdatePlatform | null {
-  if (canAndroidAppUpdate()) {
-    return "android";
-  }
-  if (canDesktopAppUpdate()) {
-    return "desktop";
-  }
-  return null;
+function detectBridge(): ShellAppUpdateBridge | null {
+  return resolveShellAppUpdateBridge(UPDATE_BRIDGES);
 }
 
 function applySnapshot(next: AppUpdateSnapshot | null): void {
@@ -57,99 +44,97 @@ function applySnapshot(next: AppUpdateSnapshot | null): void {
   }
 }
 
-function bindPlatformEvents(platform: AppUpdatePlatform): void {
+function isPromiseLike<T>(value: MaybePromise<T>): value is Promise<T> {
+  return Boolean(value) && typeof (value as Promise<T>).then === "function";
+}
+
+function applyAndResolveSnapshot(
+  result: MaybePromise<AppUpdateSnapshot | null>,
+): Promise<AppUpdateSnapshot | null> {
+  if (isPromiseLike(result)) {
+    return result.then((resolved) => {
+      applySnapshot(resolved);
+      return resolved;
+    });
+  }
+  applySnapshot(result);
+  return Promise.resolve(result);
+}
+
+function bindPlatformEvents(bridge: ShellAppUpdateBridge): void {
   unsubscribeEvent?.();
-  unsubscribeEvent =
-    platform === "android"
-      ? subscribeAndroidAppUpdateState(applySnapshot)
-      : subscribeDesktopAppUpdateState(applySnapshot);
+  unsubscribeEvent = bridge.subscribeState(applySnapshot);
 }
 
-export async function refreshAppUpdateState(): Promise<AppUpdateSnapshot | null> {
-  const platform = detectPlatform();
-  supportedPlatform.value = platform;
-  if (!platform) {
-    return null;
+export function refreshAppUpdateState(): Promise<AppUpdateSnapshot | null> {
+  const bridge = detectBridge();
+  supportedPlatform.value = bridge?.platform ?? null;
+  if (!bridge) {
+    return Promise.resolve(null);
   }
-  bindPlatformEvents(platform);
-  const current =
-    platform === "android" ? getAndroidAppUpdateState() : await getDesktopAppUpdateState();
-  applySnapshot(current);
-  return current;
+  bindPlatformEvents(bridge);
+  return applyAndResolveSnapshot(bridge.getState());
 }
 
-export async function checkForAppUpdate(manual = true): Promise<AppUpdateSnapshot | null> {
-  const platform = detectPlatform();
-  supportedPlatform.value = platform;
-  if (!platform) {
-    return null;
+export function checkForAppUpdate(manual = true): Promise<AppUpdateSnapshot | null> {
+  const bridge = detectBridge();
+  supportedPlatform.value = bridge?.platform ?? null;
+  if (!bridge) {
+    return Promise.resolve(null);
   }
-  bindPlatformEvents(platform);
-  const result =
-    platform === "android" ? checkAndroidAppUpdate(manual) : await checkDesktopAppUpdate(manual);
-  applySnapshot(result);
-  return result;
+  bindPlatformEvents(bridge);
+  return applyAndResolveSnapshot(bridge.checkForUpdate(manual));
 }
 
-export async function downloadAppUpdate(): Promise<AppUpdateSnapshot | null> {
-  const platform = detectPlatform();
-  supportedPlatform.value = platform;
-  if (!platform) {
-    return null;
+export function downloadAppUpdate(): Promise<AppUpdateSnapshot | null> {
+  const bridge = detectBridge();
+  supportedPlatform.value = bridge?.platform ?? null;
+  if (!bridge) {
+    return Promise.resolve(null);
   }
-  bindPlatformEvents(platform);
-  const result =
-    platform === "android" ? downloadAndroidAppUpdate() : await downloadDesktopAppUpdate();
-  applySnapshot(result);
-  return result;
+  bindPlatformEvents(bridge);
+  return applyAndResolveSnapshot(bridge.downloadUpdate());
 }
 
-export async function cancelAppUpdateDownload(): Promise<AppUpdateSnapshot | null> {
-  const platform = detectPlatform();
-  supportedPlatform.value = platform;
-  if (!platform) {
-    return null;
+export function cancelAppUpdateDownload(): Promise<AppUpdateSnapshot | null> {
+  const bridge = detectBridge();
+  supportedPlatform.value = bridge?.platform ?? null;
+  if (!bridge) {
+    return Promise.resolve(null);
   }
-  const result =
-    platform === "android"
-      ? cancelAndroidAppUpdateDownload()
-      : await cancelDesktopAppUpdateDownload();
-  applySnapshot(result);
-  return result;
+  return applyAndResolveSnapshot(bridge.cancelDownload());
 }
 
-export async function installAppUpdate(): Promise<AppUpdateSnapshot | null> {
-  const platform = detectPlatform();
-  supportedPlatform.value = platform;
-  if (!platform) {
-    return null;
+export function installAppUpdate(): Promise<AppUpdateSnapshot | null> {
+  const bridge = detectBridge();
+  supportedPlatform.value = bridge?.platform ?? null;
+  if (!bridge) {
+    return Promise.resolve(null);
   }
-  const result =
-    platform === "android" ? installAndroidAppUpdate() : await installDesktopAppUpdate();
-  applySnapshot(result);
-  return result;
+  return applyAndResolveSnapshot(bridge.installUpdate());
 }
 
 export async function openAppUpdateDownload(): Promise<boolean> {
-  if (detectPlatform() !== "desktop") {
+  const bridge = detectBridge();
+  if (!bridge?.openDownload) {
     return false;
   }
-  return openDesktopAppUpdateDownload();
+  return Boolean(await bridge.openDownload());
 }
 
 export function initAppUpdate(options?: { checkOnStartup?: boolean; delayMs?: number }): void {
-  const platform = detectPlatform();
-  supportedPlatform.value = platform;
+  const bridge = detectBridge();
+  supportedPlatform.value = bridge?.platform ?? null;
 
   if (
     typeof window !== "undefined" &&
-    !readyListener &&
+    !unsubscribeReady &&
     typeof window.addEventListener === "function"
   ) {
-    readyListener = () => {
-      const detected = detectPlatform();
-      if (detected && supportedPlatform.value !== detected) {
-        supportedPlatform.value = detected;
+    unsubscribeReady = onDesktopShellReady(() => {
+      const detected = detectBridge();
+      if (detected && supportedPlatform.value !== detected.platform) {
+        supportedPlatform.value = detected.platform;
         bindPlatformEvents(detected);
         void refreshAppUpdateState().then(() => {
           if (options?.checkOnStartup !== false) {
@@ -157,14 +142,13 @@ export function initAppUpdate(options?: { checkOnStartup?: boolean; delayMs?: nu
           }
         });
       }
-    };
-    window.addEventListener("pywebviewready", readyListener);
+    });
   }
 
-  if (!platform) {
+  if (!bridge) {
     return;
   }
-  bindPlatformEvents(platform);
+  bindPlatformEvents(bridge);
   if (initialized) {
     return;
   }
@@ -186,9 +170,9 @@ export function initAppUpdate(options?: { checkOnStartup?: boolean; delayMs?: nu
 }
 
 export function useAppUpdate() {
-  const available = computed(() => supportedPlatform.value !== null || detectPlatform() !== null);
+  const available = computed(() => supportedPlatform.value !== null || detectBridge() !== null);
   const hasUpdate = computed(() => hasActionableUpdate(snapshot.value));
-  const platform = computed(() => supportedPlatform.value ?? detectPlatform());
+  const platform = computed(() => supportedPlatform.value ?? detectBridge()?.platform ?? null);
   const releaseUrl = computed(() => {
     const current = snapshot.value;
     if (current?.releaseUrl) {
@@ -221,14 +205,8 @@ export function resetAppUpdateForTest(): void {
   }
   unsubscribeEvent?.();
   unsubscribeEvent = null;
-  if (
-    readyListener &&
-    typeof window !== "undefined" &&
-    typeof window.removeEventListener === "function"
-  ) {
-    window.removeEventListener("pywebviewready", readyListener);
-  }
-  readyListener = null;
+  unsubscribeReady?.();
+  unsubscribeReady = null;
   initialized = false;
   supportedPlatform.value = null;
   snapshot.value = null;

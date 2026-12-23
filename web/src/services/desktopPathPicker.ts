@@ -7,6 +7,11 @@ import {
   isRemoteMode,
   onRemoteInstanceChange,
 } from "@/services/remoteContext";
+import {
+  getDesktopShellBridge,
+  onDesktopShellReady,
+  type DesktopShellBridge,
+} from "@/services/shell/desktopBridge";
 
 export type DesktopPathPickStatus = "selected" | "cancelled";
 
@@ -15,23 +20,7 @@ export type DesktopPathPickResult = {
   path: string | null;
 };
 
-export type PyWebViewPathApi = {
-  pick_directory?: (initialPath?: string) => Promise<unknown> | unknown;
-  pick_file?: (initialPath?: string) => Promise<unknown> | unknown;
-};
-
-declare global {
-  interface PyWebViewApi {
-    pick_directory?: (initialPath?: string) => Promise<unknown> | unknown;
-    pick_file?: (initialPath?: string) => Promise<unknown> | unknown;
-  }
-
-  interface Window {
-    pywebview?: {
-      api?: PyWebViewApi;
-    };
-  }
-}
+export type PyWebViewPathApi = Pick<DesktopShellBridge, "pick_directory" | "pick_file">;
 
 export type DesktopPathPickerCapabilities = {
   canPickDirectory: Readonly<Ref<boolean>>;
@@ -56,9 +45,9 @@ function getPyWebViewPathApi(scope: "target" | "local" = "target"): PyWebViewPat
     return undefined;
   }
   if (scope === "local") {
-    return !isRemoteMode() ? window.pywebview?.api : undefined;
+    return !isRemoteMode() ? getDesktopShellBridge() : undefined;
   }
-  return isLocalTarget() ? window.pywebview?.api : undefined;
+  return isLocalTarget() ? getDesktopShellBridge() : undefined;
 }
 
 function parseDesktopPathPickResult(value: unknown): DesktopPathPickResult {
@@ -148,17 +137,7 @@ export function useDesktopPathPickerCapabilities(options?: {
     canPickFile.value = isDesktopFilePickerAvailable(options);
   }
 
-  const target =
-    typeof window !== "undefined" &&
-    typeof window.addEventListener === "function" &&
-    typeof window.removeEventListener === "function"
-      ? window
-      : undefined;
-
-  if (target) {
-    target.addEventListener("pywebviewready", refresh);
-  }
-
+  const unsubscribeReady = onDesktopShellReady(refresh);
   const unsubscribe = onRemoteInstanceChange(refresh);
   function stop(): void {
     if (stopped) {
@@ -166,7 +145,7 @@ export function useDesktopPathPickerCapabilities(options?: {
     }
     stopped = true;
     unsubscribe();
-    target?.removeEventListener("pywebviewready", refresh);
+    unsubscribeReady();
   }
 
   if (getCurrentInstance()) {

@@ -8,6 +8,7 @@ import { remoteCacheKey } from "@/services/cacheKeys";
 import { removeDeviceCacheStorage } from "@/services/cacheStorage";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import type { RemotePeerTargetView } from "@/services/remotePeersApi";
+import { shellKind } from "@/services/shell/shellKind";
 
 export const DEVICE_HEADER = "X-Conflua-Device";
 export const DEVICE_QUERY_PARAM = "device";
@@ -75,7 +76,7 @@ export function normalizeServerDeviceId(value: unknown): string | undefined {
 }
 
 export function isDesktopShell(): boolean {
-  return typeof window !== "undefined" && Boolean(window.pywebview);
+  return shellKind() === "desktop";
 }
 
 export function isLocalTarget(): boolean {

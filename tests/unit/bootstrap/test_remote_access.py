@@ -16,8 +16,8 @@ from conflua.application.dto.remote_access import (
     RemoteInstanceConfig,
 )
 from conflua.bootstrap.config import load_settings
-from conflua.bootstrap.desktop import (
-    DesktopExitBridge,
+from conflua.bootstrap.desktop.pywebview.app import DesktopExitBridge
+from conflua.bootstrap.desktop.pywebview.bridge import (
     DesktopPathBridge,
     DesktopWindowBridge,
 )

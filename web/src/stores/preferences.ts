@@ -42,6 +42,7 @@ import {
   isLocalTarget,
 } from "@/services/remoteContext";
 import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
+import { syncDesktopShellLanguage } from "@/services/shell/desktopBridge";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import { useRuntimeModelsStore } from "@/stores/runtimeModels";
 import { useSessionModelsStore } from "@/stores/sessionModels";
@@ -192,6 +193,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
       resolvedLanguage.value = preferences.resolvedLanguage;
       theme.value = preferences.theme;
       writeCachedAppearance(preferences.theme, preferences.resolvedLanguage, true);
+      void syncDesktopShellLanguage(preferences.resolvedLanguage);
     } else if (usesClientLocalAppearance()) {
       const local = readClientAppearance();
       language.value = local.language;
@@ -203,6 +205,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
       resolvedLanguage.value = preferences.resolvedLanguage;
       theme.value = preferences.theme;
       writeCachedAppearance(preferences.theme, preferences.resolvedLanguage);
+      void syncDesktopShellLanguage(preferences.resolvedLanguage);
     }
     if (appearanceOnly) {
       return;

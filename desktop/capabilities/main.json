@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Static baseline capability; runtime binds exact loopback origin and minimal IPC permissions via CapabilityBuilder.",
+  "windows": ["main"],
+  "local": false,
+  "permissions": []
+}
