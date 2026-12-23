@@ -1,6 +1,6 @@
 # Verification / 验证：tauri-desktop-shell
 
-最后修改时间: 2026-12-23 14:35:00
+最后修改时间: 2026-12-23 15:02:00
 
 ## Review status / 审查状态
 
@@ -28,7 +28,7 @@ Draft
 | A05 | 通过 | 1. **打包版实时安全探测**：向运行中的打包版 Tauri 后端 `http://127.0.0.1:19285` 发起请求：缺令牌 `GET /local/desktop/shell` → `403`；恶意 `Origin: https://evil.example` → `403`；SSE 查询参数带令牌 `GET /local/desktop/events?token=fake` → `403`；携带 `X-Conflua-Remote: 1` → `403`。<br>2. **后端单测与守卫**：`tests/unit/bootstrap/test_desktop_api.py`（44 passed，含多 `Origin` 头、非 loopback 客户端、`conflua_remote`、SSE query token、常量时间校验与 PyWebView 模式不挂载 `/local/desktop/*`）及 `test_lan_gate.py`（`/local/*` 拦截）全通过。<br>3. **外壳能力与导航最小化**：`desktop/capabilities/main.json` 的 `remote.urls` 仅放行 `http://127.0.0.1:*/**` 与 `http://localhost:*/**`，`permissions` 仅含 `core:default`、`dialog:allow-{open,message,confirm}` 与 `AppManifest` 5 个命令权限（由 `commands::tests::main_capability_grants_all_app_commands_and_restricts_remote_urls_to_loopback` 锁定）；`navigation.rs` 仅放行 `ready.url` exact origin。<br>4. **零令牌泄露**：静态 `rg` 核对 `desktop/src/` 与实测 `conflua.log` 检索 `desktopToken`/`desktop_token`/`X-Conflua-Desktop-Token` 均为 `0` 命中，且 `runtime.json` 不含 `desktopToken`。 |
 | A06 | 通过 | 1. 打包版与源码版均从本机 FastAPI `/static/` 加载同一份 `web/dist`（`vite build --mode prod`，3,299 modules；`@tauri-apps/api/core` 与 `@tauri-apps/plugin-dialog` 拆分为 `0.10 kB` / `0.20 kB` 独立动态 chunk）；`desktop/tauri.conf.json` `frontendDist` 为 `[]`，未将前端打入 Rust 外壳。<br>2. `shellKind()` 在 Tauri 下识别 `window.__confluaDesktopShell = { kind: "tauri", apiVersion: 1, token }` 为 `"desktop"`，实测设置页正确展示桌面壳与更新区块。 |
 | A07 | 通过 | 1. **正常退出**：`exit` 模式 `WM_CLOSE` 与 `ask` 模式点击 `Exit` 均返回退出码 `0`、`runtime.json` 自动清理、`--parent-pid` 核验 `0` 残留 `conflua-cli.exe`。<br>2. **外壳强制结束（Job Object 即时回收）**：对打包版 `dist/tauri/conflua/conflua.exe`（PID `20868`，直属子进程 `conflua-cli.exe` PID `35016`）执行 `Stop-Process -Id 20868 -Force`，`conflua-cli.exe` 在 **76ms** 内被 Windows Job Object（`KILL_ON_JOB_CLOSE`）即时回收。<br>3. **C06 `SILENT_BREAKAWAY_OK` 不误杀孙进程**：打包版点击「Open in terminal」拉起终端（PID `51008`/`36796`）后强杀外壳，`conflua-cli.exe` 立即退出（`C06_SIDECAR_ALIVE=False`）而终端进程保持存活（`SURVIVED=True`），与 PyWebView 子进程语义一致。<br>4. **启动失败可读提示与更新退出**：异常配置启动弹出标题 `Conflua` 原生错误框并以退出码 `1` 退出；`main.rs:203-208` 与 `sidecar.py` 的 `set_exit_trigger` 保障更新触发退出链路闭合。 |
-| A08 | 待补验（本地 Windows Tauri 构建与 CLI/MCP/sidecar 三项冒烟、PyWebView 回归冒烟已通过；GitHub Actions `build-windows-tauri` 与原有三平台远端 CI 待推送验证） | 1. `uv run --locked --no-sync python scripts/desktop_build.py --edition tauri --build` 产出 `dist/conflua-0.228.0-windows-x64-tauri.zip`（`45,486,294` 字节）与 `.sha256`；`dist/tauri/conflua/` 扁平目录仅含 `conflua.exe`、`conflua-cli.exe`、`_internal/`，PYZ 洁净度核验零 `webview`/`clr`/`pythonnet`/dev 泄漏。<br>2. `scripts/desktop_build.py --edition tauri --smoke` 通过（`Packaged Tauri CLI, stdio MCP, and sidecar handshake smoke checks passed`），且实测打包版 `conflua-cli.exe room create` 正常创建隔离项目。<br>3. `scripts/desktop_build.py --smoke`（PyWebView）通过；`.github/workflows/build-desktop.yml` 保留三平台 PyWebView `build` job 不变，新增 `build-windows-tauri` job 并将 Tauri ZIP 与 `.sha256` 加入 `release` job Draft 资产列表（待推送分支/tag 在 GitHub Actions runner 实跑验证）。 |
+| A08 | 通过 | 1. 本地构建与冒烟：`uv run --locked --no-sync python scripts/desktop_build.py --edition tauri --build` 产出 `dist/conflua-0.228.0-windows-x64-tauri.zip`（`45,486,294` 字节）与 `.sha256`；`dist/tauri/conflua/` 扁平目录仅含 `conflua.exe`、`conflua-cli.exe`、`_internal/`，PYZ 洁净度核验零 `webview`/`clr`/`pythonnet`/dev 泄漏。<br>2. 本地冒烟：`scripts/desktop_build.py --edition tauri --smoke` 与 `scripts/desktop_build.py --smoke`（PyWebView）均通过，且实测打包版 `conflua-cli.exe room create` 正常创建隔离项目。<br>3. **GitHub Actions 远端 CI 实跑全绿**：2026-12-23 推送 `conflua/tauri`（commit `0cbe6a87`，Draft PR `#2`）触发 `Build desktop`（Run `51267203351`）：`Build windows-x64-tauri`（Rust `fmt/clippy/test` + `make desktop-tauri-build` + `make desktop-tauri-smoke` + 制品名与 SHA-256 校验）、`Build windows-x64`、`Build macos-amd64`、`Build macos-arm64` 四个构建任务全部 **`success`**，`Upload desktop ZIPs to Draft Release` 在非 tag 分支按预期 `skipped`；同次 `Help Pages`（Run `51267203303`）亦 **`success`**。 |
 | A09 | 通过 | 1. **全量门禁全绿**：Python（`ruff check .`、`ruff format --check .` 1,284 files、`mypy` src 524 / migrations 10 / scripts 9、`pytest tests/unit scripts/test_agent.py` **1,659 passed**）、Web（`eslint`、`prettier`、`vue-tsc`、`vitest` **181 files / 1,171 passed**、`vite build`）、Rust（`cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test --locked` **29 passed**）。<br>2. **文档同步更新**：更新 `help/content/{,en/}getting-started/install.md`、`help/content/{,en/}reference/cli.md`、`help/content/{,en/}reference/settings-updates.md`、`docs/guide/windows-desktop.md` 与 `desktop/README.md`，补齐 Tauri 2 并行下载、CLI 差异、sidecar 握手协议、安全令牌模型、能力权限与排障说明。 |
 
 ## Check results / 检查结果
@@ -47,17 +47,16 @@ Draft
 | `git diff 945fe47c --stat -- mobile/` | 通过（空输出，`mobile/` 零改动） |
 | Android 真机 Release APK 回归（A04） | 未运行（本机无 Android 真机/模拟器，待人工按回归矩阵补验） |
 | Windows 系统托盘视觉/右键菜单、WebView2 瞬态右键菜单、物理拔屏与真实活跃会话退出弹窗 | 未自动化（UIA/Win32 自动化受限于任务栏托盘区与瞬态菜单焦点策略，核心状态机与 IPC 均已通过单测+实测，待人工抽检） |
-| GitHub Actions `Build desktop` 工作流远端运行（Windows Tauri + 三平台 PyWebView） | 未运行（本地验收阶段不推送分支，待推送/打 tag 后由 CI 验证） |
+| GitHub Actions `Build desktop` 工作流远端运行（Windows Tauri + 三平台 PyWebView）与 `Help Pages` | **通过**（2026-12-23，commit `0cbe6a87`，Draft PR `#2`：`Build desktop` Run `51267203351` 中 `Build windows-x64-tauri`、`Build windows-x64`、`Build macos-amd64`、`Build macos-arm64` 4/4 `success`，`release` 按预期 `skipped`；`Help Pages` Run `51267203303` `success`） |
 
 ## Risks and conclusion / 风险与结论
 
-- **验收结论**：**A02、A03、A05、A06、A07、A09 全部通过；A01、A04、A08 标记为「待补验」**（本地 Windows x64 可自动化、静态与打包实测项均已通过，待人工抽检与 GitHub Actions 远端 CI 跑通后转正式 `Accepted`）。
+- **验收结论**：**A02、A03、A05、A06、A07、A08、A09 全部通过；A01、A04 标记为「待补验」**（本地 Windows x64 可自动化/打包实测项与 GitHub Actions 四平台 CI 均已通过，待人工桌面抽检与 Android 真机回归补齐后转正式 `Accepted`）。
   - 三轮独立验收共捕获并闭环修复 6 处真实缺陷（第一阶段 2 个 P1 + 1 处加固、第二阶段 1 个 P1 + 1 个 P2 + 1 处 A01 退出对等调整、第三阶段 1 个 P0 远程 URL ACL 拦截），每处均已补充回归单元测试并在重建打包版上复验通过。
 - **并行期加固观察项（不阻塞预览版发布，纳入下一阶段收敛）**：
   1. **能力权限进一步收窄**：`desktop/capabilities/main.json` 当前通过 `remote.urls` 放行 `http://127.0.0.1:*/**` 与 `http://localhost:*/**` 并使用 `core:default`，建议后续在运行时按实际绑定端口动态授权 capability 并收窄 `core:default` 至实际使用的最小权限集。
   2. **超长文件拆解**：`desktop/src/geometry.rs`（745 行）与 `src/conflua/bootstrap/desktop/host/update/manager.py`（743 行）超过单文件规模建议，后续按职责拆分为更内聚的子模块。
   3. **跨端适配与测试目录治理**：评估将桌面端与 Android 重叠能力（如应用更新）收敛为共享 `ShellBridge` 接口（承接前置计划 O02），以及桌面单测目录是否按 `host/` / `pywebview/` 镜像重组（承接前置计划 O04）。
-- **剩余待人工/远端环境补验项**：
+- **剩余待人工补验项**：
   1. Android 真机使用已发布 Release APK 连接 Windows Tauri 桌面端，按 LAN / Gate 双通道走完 A04 回归矩阵；
-  2. Windows 桌面人工快速抽检：系统托盘图标/未读红点/右键菜单、WebView2 默认右键菜单、物理拔掉外接屏、以及存在真实运行中智能体会话时的退出确认勾选「关闭会话后退出」；
-  3. 推送分支或打 `v*` tag 后观察 GitHub Actions `Build desktop` 的 `build-windows-tauri` 与原有三平台 `build`、`release` job 全绿。
+  2. Windows 桌面人工快速抽检：系统托盘图标/未读红点/右键菜单、WebView2 默认右键菜单、物理拔掉外接屏、以及存在真实运行中智能体会话时的退出确认勾选「关闭会话后退出」。

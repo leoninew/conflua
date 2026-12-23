@@ -1,6 +1,6 @@
 # Verification / 验证：desktop-shell-source-layout
 
-最后修改时间: 2026-12-23 13:38:00
+最后修改时间: 2026-12-23 15:02:00
 
 ## Review status / 审查状态
 
@@ -44,7 +44,7 @@ Accepted
 | `make desktop-smoke`（Windows x64） | 通过（`Packaged CLI and stdio MCP smoke checks passed`） |
 | 打包制品结构、`_internal/conflua.pyz` 模块清单、隔离 CLI/migrate 与 `validate_desktop_archive` 核验 | 通过（顶层仅 `conflua.exe`/`conflua.com`/`_internal/`；PYZ 含全部 23 个新 desktop 模块且零旧模块；`conflua.com --version` 输出 `0.228.0`；`conflua-cli.exe migrate -o json` 成功；更新器归档校验无异常） |
 | Windows GUI 隔离冒烟（`cua-driver` MCP + 隔离 `USERPROFILE` 驱动 `dist/conflua/conflua.exe`，2026-12-23 13:07–13:18 补验） | **大部分通过**：启动与截图无白屏、窗口几何保存与重启恢复 `(153,100,1094x727)`、重复启动从隐藏到托盘态和最小化态唤起置前（二次进程退出码 `0`、`POST /local/desktop/activate 200`）、三种关闭行为（`ask` 弹前端 `Exit Conflua` 对话框及取消、`minimize_to_tray` 隐藏保活、`exit` 干净退出且清理 `runtime.json`）、原生文件选择框（含可执行文件过滤器）与原生目录选择框选中回填、在资源管理器与终端打开已登记目录、远程访问设置页（LAN/GATE/刷新网卡）、检查更新（`Checking for updates…` → `You are up to date`）及界面缩放（`100%→105%→100%`）全部实测通过；**两项受限未验**：系统托盘区视觉/Tooltip/右键菜单与 WebView2 默认右键菜单瞬态弹窗（`cua-driver` 不枚举 `Shell_TrayWnd`，前台右键后焦点回退会收起瞬态菜单）；**另发现基线既有缺陷**：写入越界坐标 `(5000,5000)` 后重启未回退（根因为 `pywebview/window.py:42` `isinstance(webview.screens, (list, tuple))` 对 `proxy_tools.Proxy` 返回 `False`，基线 `1baca124` 原已存在，非本轮回归）。测试临时目录已清理，用户真实 `~/.conflua` 未受影响。 |
-| macOS `arm64`/`amd64` 打包与真机冒烟 | 未运行（当前主机为 Windows x64；待推送分支触发 GitHub Actions `Build desktop` 工作流在 `macos-15` / `macos-15-intel` runner 上验证） |
+| macOS `arm64`/`amd64` 打包与 CI 冒烟 | **CI 构建与冒烟通过**（2026-12-23，GitHub Actions `Build desktop` Run `51267203351`、`conflua/tauri` commit `0cbe6a87`：`Build macos-amd64` 与 `Build macos-arm64` 的 `make check`、`make test`、`make desktop-build` 与 `make desktop-smoke` 全部 `success`；macOS 真机 GUI 抽检仍待人工） |
 
 ## Risks and conclusion / 风险与结论
 
@@ -55,4 +55,4 @@ Accepted
   - **2026-12-23 13:18 GUI 补验发现基线既有缺陷（非本轮引入）**：`src/conflua/bootstrap/desktop/pywebview/window.py:42` 中 `extract_screen_rects()` 检查 `isinstance(raw_screens, (list, tuple))`，而 PyWebView 6.2.1 实际返回的 `webview.screens` 类型为 `proxy_tools.Proxy`（包装列表），导致 `extract_screen_rects(webview)` 在真实运行时返回 `[]`，进而 `resolve_restored_window_geometry()` 跳过多屏可见性校验、放行越界坐标 `(5000, 5000)`。核对基线 `1baca124:src/conflua/bootstrap/desktop_window_state.py` 确认原逻辑完全一致，非本轮重构引入；建议后续修复并提醒 Tauri 外壳实现不要复用此坑。
 - **剩余未覆盖项**：
   - Windows 系统托盘图标视觉/Tooltip/右键菜单与 WebView2 默认右键菜单人工抽检（其余 Windows GUI 冒烟项已于 2026-12-23 13:18 补验通过）；
-  - macOS `amd64` / `arm64` 构建与 `make desktop-smoke`（推送后由 GitHub Actions `Build desktop` 验证）。
+  - macOS 真机 GUI 抽检（`amd64` / `arm64` CI 构建与 `make desktop-smoke` 已于 2026-12-23 经 GitHub Actions Run `51267203351` 全部验证通过）。
