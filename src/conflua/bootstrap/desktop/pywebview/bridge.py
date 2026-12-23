@@ -4,6 +4,7 @@ import logging
 import sys
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from conflua.bootstrap.desktop.host.desktop_api import DesktopShellService
 from conflua.bootstrap.desktop.host.dialog_paths import resolve_initial_directory
 from conflua.bootstrap.desktop.host.shell_actions import DesktopWorkspaceActionService
 from conflua.bootstrap.desktop.host.tray import DesktopTrayController
@@ -74,6 +75,8 @@ class DesktopWindowBridge:
         workspace_actions: DesktopWorkspaceActionService | None = None,
         window_state_store: DesktopWindowStateStore | None = None,
         tray_controller: DesktopTrayController | None = None,
+        *,
+        shell_service: DesktopShellService | None = None,
     ) -> None:
         self._exit_bridge = exit_bridge
         self._path_bridge = path_bridge
@@ -82,31 +85,21 @@ class DesktopWindowBridge:
         self._workspace_actions = workspace_actions
         self._window_state_store = window_state_store
         self._tray_controller = tray_controller
+        self._shell_service = shell_service or DesktopShellService(
+            window_state_store=window_state_store,
+            tray_controller=tray_controller,
+            update_manager=update_manager,
+            workspace_actions=workspace_actions,
+        )
 
     def confirm_exit(self, close_sessions: bool = False) -> dict[str, Any]:
         return self._exit_bridge.confirm_exit(close_sessions)
 
     def desktop_shell_get_state(self) -> dict[str, Any]:
-        close_behavior = (
-            self._window_state_store.load().close_behavior
-            if self._window_state_store is not None
-            else "ask"
-        )
-        return {
-            "trayAvailable": self._tray_available(),
-            "closeBehavior": close_behavior,
-            "platform": sys.platform,
-        }
+        return self._shell_service.get_shell_state()
 
     def desktop_shell_set_close_behavior(self, behavior: str) -> dict[str, Any]:
-        if self._window_state_store is None:
-            raise RuntimeError("Desktop window state store is unavailable")
-        updated = self._window_state_store.set_close_behavior(behavior)
-        return {
-            "trayAvailable": self._tray_available(),
-            "closeBehavior": updated.close_behavior,
-            "platform": sys.platform,
-        }
+        return self._shell_service.set_close_behavior(behavior)
 
     def desktop_shell_set_unread_state(
         self, has_unread: bool, unread_channel_count: int = 0
@@ -188,39 +181,29 @@ class DesktopWindowBridge:
         return self._remote_bridge
 
     def app_update_get_state(self) -> dict[str, Any]:
-        return self._require_update_manager().get_state()
+        return self._shell_service.update_state()
 
     def app_update_check(self, manual: bool = True) -> dict[str, Any]:
-        return self._require_update_manager().check_for_update(bool(manual))
+        return self._shell_service.update_check(manual)
 
     def app_update_download(self) -> dict[str, Any]:
-        return self._require_update_manager().download_update()
+        return self._shell_service.update_download()
 
     def app_update_cancel(self) -> dict[str, Any]:
-        return self._require_update_manager().cancel_download()
+        return self._shell_service.update_cancel()
 
     def app_update_install(self) -> dict[str, Any]:
-        return self._require_update_manager().install_update()
+        return self._shell_service.update_install()
 
     def app_update_open_download(self) -> dict[str, Any]:
-        return self._require_update_manager().open_download_location()
-
-    def _require_update_manager(self) -> DesktopUpdateManager:
-        if self._update_manager is None:
-            raise RuntimeError("Desktop update manager is unavailable")
-        return self._update_manager
+        return self._shell_service.update_open_download()
 
     def open_workspace_in_explorer(
         self, room_id: str, channel_id: str | None = None
     ) -> dict[str, Any]:
-        return self._require_workspace_actions().open_in_explorer(room_id, channel_id)
+        return self._shell_service.open_workspace_in_explorer(room_id, channel_id)
 
     def open_workspace_in_terminal(
         self, room_id: str, channel_id: str | None = None
     ) -> dict[str, Any]:
-        return self._require_workspace_actions().open_in_terminal(room_id, channel_id)
-
-    def _require_workspace_actions(self) -> DesktopWorkspaceActionService:
-        if self._workspace_actions is None:
-            raise RuntimeError("Desktop workspace actions are unavailable")
-        return self._workspace_actions
+        return self._shell_service.open_workspace_in_terminal(room_id, channel_id)

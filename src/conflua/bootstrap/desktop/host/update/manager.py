@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import os
 import shutil
@@ -14,6 +13,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from conflua import __version__
+from conflua.bootstrap.desktop.host.events import (
+    APP_UPDATE_EVENT_NAME,
+    DesktopUiEventSink,
+    wrap_window_event_sink,
+)
 from conflua.bootstrap.desktop.host.update.archive import (
     ArchiveVerificationError,
     compute_file_sha256,
@@ -45,7 +49,7 @@ from conflua.bootstrap.desktop.host.update.transport import (
 
 logger = logging.getLogger("conflua.desktop.update")
 
-UPDATE_EVENT_NAME = "conflua-app-update-state"
+UPDATE_EVENT_NAME = APP_UPDATE_EVENT_NAME
 CHECK_COOLDOWN_SECONDS = 6 * 3600
 PROGRESS_EMIT_INTERVAL_SECONDS = 0.25
 
@@ -90,7 +94,7 @@ class DesktopUpdateManager:
         self._on_trigger_exit = on_trigger_exit
 
         self._lock = threading.Lock()
-        self._window: Any = None
+        self._event_sink: DesktopUiEventSink | None = None
         self._closed = False
         self._cancel_event = threading.Event()
         self._candidate: ReleaseAssetCandidate | None = None
@@ -105,9 +109,12 @@ class DesktopUpdateManager:
         self._checked_at: int | None = None
         self._generation = 0
 
-    def attach_window(self, window: Any) -> None:
+    def attach_event_sink(self, sink: DesktopUiEventSink | None) -> None:
         with self._lock:
-            self._window = window
+            self._event_sink = sink
+
+    def attach_window(self, window: Any) -> None:
+        self.attach_event_sink(wrap_window_event_sink(window))
 
     def set_exit_trigger(self, callback: Callable[[], Any] | None) -> None:
         with self._lock:
@@ -116,7 +123,7 @@ class DesktopUpdateManager:
     def close(self) -> None:
         with self._lock:
             self._closed = True
-            self._window = None
+            self._event_sink = None
             self._cancel_event.set()
 
     def cleanup_stale_downloads(self) -> None:
@@ -691,15 +698,12 @@ class DesktopUpdateManager:
 
     def _emit_snapshot_async(self, snapshot: dict[str, Any]) -> None:
         with self._lock:
-            window = self._window
+            sink = self._event_sink
             closed = self._closed
-        if closed or window is None:
+        if closed or sink is None:
             return
-        payload = json.dumps(snapshot, ensure_ascii=False)
-        event_name = json.dumps(UPDATE_EVENT_NAME)
-        script = f"window.dispatchEvent(new CustomEvent({event_name}, {{detail: {payload}}}))"
         try:
-            window.evaluate_js(script)
+            sink.publish(UPDATE_EVENT_NAME, snapshot)
         except Exception:
             logger.debug("Unable to push desktop update state to window", exc_info=True)
 

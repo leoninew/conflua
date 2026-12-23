@@ -23,6 +23,7 @@ from conflua.bootstrap.desktop.host.window_state import (
     resolve_restored_window_geometry,
 )
 from conflua.bootstrap.desktop.pywebview.bridge import DesktopPathBridge, DesktopWindowBridge
+from conflua.bootstrap.desktop.pywebview.events import PyWebViewEventSink
 from conflua.bootstrap.remote_access import DesktopRemoteAccessRuntime
 
 if TYPE_CHECKING:
@@ -270,8 +271,9 @@ def _attach_window_lifecycle(
 ) -> Any:
     exit_bridge._window = window
     path_bridge._window = window
-    update_manager.attach_window(window)
-    remote_runtime.attach_window(window)
+    event_sink = PyWebViewEventSink(window)
+    update_manager.attach_event_sink(event_sink)
+    remote_runtime.attach_event_sink(event_sink)
     remote_runtime.start()
     if tray_controller is not None:
         tray_controller.start(window)

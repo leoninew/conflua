@@ -1,10 +1,10 @@
 # Plan / 计划：tauri-desktop-shell
 
-最后修改时间: 2026-12-23 11:17:16
+最后修改时间: 2026-12-23 13:05:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Intent basis / 意图依据
 
@@ -55,6 +55,17 @@ Draft
 - **D09（更新沿用 `desktop_update`）**：宿主接收 `shell_edition`（`pywebview` / `tauri`），资产名在 Tauri 版追加 `-tauri` 后缀；Windows 更新脚本额外等待外壳进程退出（握手时由外壳提供 PID）后再替换目录。
 - **D10（回退策略）**：PyWebView 版本全程并行发布且行为不变（A02）；Tauri 版本出现阻断问题时只需从 Release 中撤下 `-tauri` 资产，不影响 PyWebView 用户。
 
+### 修订 2 契约补充（2026-12-23 13:05，实施前由主责确定）
+
+- **C01（契约先行并行）**：T03 与 T04 不等待 T02 / T01 交付，以本计划 D02、T01 路由表与 T03 命令清单为契约先行开发，上游交付后联调校正；契约需要变更时先由主责更新本计划再同步各方。
+- **C02（开发环境）**：本机 Rust 1.90（MSVC）可用，未安装 `tauri-cli`；T03 / T05 以 `cargo build` / `cargo build --release` 为必需路径，`cargo tauri` 仅作可选；新增 Rust 依赖以 crates.io 当前 Tauri 2 稳定版为准并提交 `Cargo.lock`。
+- **C03（取消退出命令）**：外壳命令清单增加 `cancel_exit`，用于页面关闭退出确认框后清除外壳的“退出确认进行中”标记；完整命令清单为 `exit_app`、`cancel_exit`、`shell_set_unread`、`shell_sync_language`、`shell_info`。
+- **C04（SSE 鉴权）**：`GET /local/desktop/events` 与其他 `/local/desktop/*` 一样只接受请求头 `X-Conflua-Desktop-Token`，不接受查询参数令牌；前端以 `fetch` 流式读取 SSE。
+- **C05（页面令牌来源）**：前端只从外壳注入的 `window.__confluaDesktopShell.token` 读取令牌，`/local/desktop/*` 一律使用同源相对路径。
+- **C06（Job Object 只约束 sidecar 本身，2026-12-23 13:20 补充）**：Job Object 同时设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 与 `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`，只有外壳直接拉起的 sidecar 进程归入 Job；sidecar 再拉起的进程（“在终端打开”的终端窗口、`desktop_update` 更新脚本、智能体子进程等）自动脱离 Job，与 PyWebView 版的子进程生命周期一致，外壳退出不会误杀它们。开发模式下 `uv run` 包装导致的真实 Python 进程脱离 Job，由 sidecar 的 `--parent-pid` 看门狗兜底。
+- **C07（Tauri 版本对齐，2026-12-23 13:20 补充）**：本机 Rust 为 1.90，Rust 侧锁定兼容 1.90 的 Tauri 2 版本（`tauri ~2.12`、`tauri-plugin-dialog ~2.8`），`desktop/Cargo.toml` 声明 `rust-version = "1.90"`；前端 `@tauri-apps/api` 与 `@tauri-apps/plugin-dialog` 的 minor 版本与 Rust 侧对齐，避免 JS 与 Rust 插件命令或权限不一致；CI 使用与 `rust-version` 一致或更高的工具链并以 `Cargo.lock` 锁定依赖。
+- **C08（退出语义对齐 PyWebView，2026-12-23 13:20 补充）**：外壳关闭 / 托盘退出时无活跃会话直接退出且不发下线通知；有活跃会话时显示窗口并请求页面确认，确认框已打开时重复触发只置前窗口。页面 `confirm_exit(true)` 只关闭会话（失败返回 `partial`），`confirm_exit(false)` 先下线通知再退出，`force_exit` 直接退出；外壳发起的 `POST /local/desktop/shutdown` 一律 `notifyOffline: false`。
+
 ## Implementation steps / 实施步骤
 
 1. 前置计划 `desktop-shell-source-layout` 验收完成。
@@ -66,18 +77,18 @@ Draft
 
 ## Tasks and dependencies / 任务拆解与依赖
 
-- 方案修订与授权依据：修订 1；工作目录 `D:/SourceCodes/mywork/conflua-tauri`（分支 `conflua/tauri`）；用户于 2026-12-23 11:14 在 Antigravity 会话 `dfb664d8-a90a-4edf-a7f1-ecdafba297bd` 要求“采纳处理意见，每个意图文档的任务项都要拆分出来”。未使用 Conflua 频道。
+- 方案修订与授权依据：修订 2；工作目录 `D:/SourceCodes/mywork/conflua-tauri`（分支 `conflua/tauri`，基线 `945fe47c`）；用户于 2026-12-23 11:14 在 Antigravity 会话 `dfb664d8-a90a-4edf-a7f1-ecdafba297bd` 要求拆分任务；2026-12-23 12:59 在 Conflua 频道 `1223 tauri`（`0SM4EVTSR0A3Z`）按主责建议接受本计划并要求继续推进、提高实现完成度。主责“产品”统筹，“后端开发”负责 T01 → T02 → T05，“外壳开发”负责 T03，“前端开发”负责 T04，“验收”负责阶段验收与 T06；父频道任务 T6。
 
 | ID | 频道任务 | 任务文档 | 直接前置依赖 | 预期交付与验收归属 |
 | --- | --- | --- | --- | --- |
-| T01 | 不适用 | [T01-local-desktop-api](../task/20261223-tauri-desktop-shell/T01-local-desktop-api.md) | 前置计划全部任务 | `/local/desktop/*`、令牌校验、事件端口与 SSE、PyWebView 委托；A05 |
-| T02 | 不适用 | [T02-desktop-host-sidecar](../task/20261223-tauri-desktop-shell/T02-desktop-host-sidecar.md) | T01 | `desktop-host` 子命令、握手协议、看门狗、优雅关闭；A07 |
-| T03 | 不适用 | [T03-tauri-shell](../task/20261223-tauri-desktop-shell/T03-tauri-shell.md) | T02 | `desktop/` Rust 外壳；A01、A02、A06、A07 |
-| T04 | 不适用 | [T04-web-tauri-adapter](../task/20261223-tauri-desktop-shell/T04-web-tauri-adapter.md) | T01、T03 | `tauriAdapter` 与事件桥；A01、A06 |
-| T05 | 不适用 | [T05-windows-packaging-and-update](../task/20261223-tauri-desktop-shell/T05-windows-packaging-and-update.md) | T02、T03 | 后端 spec、制品组装、`desktop_update` 版本区分、Makefile 与 CI；A03、A08 |
-| T06 | 不适用 | [T06-windows-integration-acceptance](../task/20261223-tauri-desktop-shell/T06-windows-integration-acceptance.md) | T04、T05 | 集成验收、Android 回归、文档与验证记录；A01–A09 |
+| T01 | T7（后端开发） | [T01-local-desktop-api](../task/20261223-tauri-desktop-shell/T01-local-desktop-api.md) | 前置计划全部任务 | `/local/desktop/*`、令牌校验、事件端口与 SSE、PyWebView 委托；A05 |
+| T02 | T8（后端开发） | [T02-desktop-host-sidecar](../task/20261223-tauri-desktop-shell/T02-desktop-host-sidecar.md) | T01 | `desktop-host` 子命令、握手协议、看门狗、优雅关闭；A07 |
+| T03 | T9（外壳开发） | [T03-tauri-shell](../task/20261223-tauri-desktop-shell/T03-tauri-shell.md) | T02 | `desktop/` Rust 外壳；A01、A02、A06、A07 |
+| T04 | T10（前端开发） | [T04-web-tauri-adapter](../task/20261223-tauri-desktop-shell/T04-web-tauri-adapter.md) | T01、T03 | `tauriAdapter` 与事件桥；A01、A06 |
+| T05 | T11（后端开发） | [T05-windows-packaging-and-update](../task/20261223-tauri-desktop-shell/T05-windows-packaging-and-update.md) | T02、T03 | 后端 spec、制品组装、`desktop_update` 版本区分、Makefile 与 CI；A03、A08 |
+| T06 | T12（验收） | [T06-windows-integration-acceptance](../task/20261223-tauri-desktop-shell/T06-windows-integration-acceptance.md) | T04、T05 | 集成验收、Android 回归、文档与验证记录；A01–A09 |
 
-- 集成顺序与责任：T01 → T02 → T03 为主链；T04 的可写范围限于 `web/`，与 T03（`desktop/`）无交集，可并行开发；T05 修改 `packaging/`、`scripts/`、`Makefile`、`.github/workflows/` 与 `host/update/`，在 T02、T03 合入后进行；T06 由主责执行并负责验证文档。
+- 集成顺序与责任：T01 → T02 → T03 为主链（修订 2 按 C01 让 T03、T04 契约先行并行开发）；T04 的可写范围限于 `web/`，与 T03（`desktop/`）无交集，可并行开发；T05 修改 `packaging/`、`scripts/`、`Makefile`、`.github/workflows/` 与 `host/update/`，在 T02、T03 合入后进行；T06 由主责执行并负责验证文档。
 
 ## Checks and review / 检查与审查记录
 

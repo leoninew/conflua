@@ -1,14 +1,10 @@
 from __future__ import annotations
 
 import logging
-import secrets
-import sys
 import threading
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 from fastapi import FastAPI
 
@@ -19,27 +15,28 @@ from conflua.bootstrap.desktop.host.exit_flow import (
     _publish_exit_notifications,
     _serialize_exit_failures,
 )
+from conflua.bootstrap.desktop.host.lifecycle import (
+    notify_desktop_offline,
+    prepare_desktop_host,
+    register_runtime_host,
+)
 from conflua.bootstrap.desktop.host.messages import native_message
 from conflua.bootstrap.desktop.host.runtime import (
     DesktopInstanceAlreadyRunningError,
     DesktopInstanceLock,
     clear_runtime_endpoint,
     request_existing_instance_activation,
-    write_runtime_endpoint,
 )
 from conflua.bootstrap.desktop.host.server import (
     AppFactory,
-    DesktopAppServices,
     LocalApiServer,
     _create_remote_runtime,
-    mount_desktop_activation_route,
 )
 from conflua.bootstrap.desktop.host.shell_actions import DesktopWorkspaceActionService
 from conflua.bootstrap.desktop.host.startup import (
     _desktop_language,
     _format_startup_notice,
     _initial_background_color,
-    _is_frozen,
     _startup_language,
 )
 from conflua.bootstrap.desktop.host.tray import DesktopTrayController
@@ -58,12 +55,11 @@ from conflua.bootstrap.desktop.pywebview.window import (
 )
 from conflua.bootstrap.http import build_app
 from conflua.bootstrap.logging import configure_logging
-from conflua.bootstrap.paths import resource_root, user_data_root
+from conflua.bootstrap.paths import user_data_root
 from conflua.bootstrap.plugin_sync import start_plugin_sync, sync_host_plugin_async
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.settings import Settings
 from conflua.bootstrap.shell_env import hydrate_macos_shell_environment
-from conflua.domain.rooms.models import AgentRuntime
 
 logger = logging.getLogger("conflua.desktop")
 EXIT_BRIDGE_REPLY_GRACE_SECONDS = 0.1
@@ -295,45 +291,36 @@ def run_desktop(
     app_factory: AppFactory = build_app,
     tray_controller: DesktopTrayController | None = None,
 ) -> None:
-    active_user_root = (user_root or user_data_root()).resolve()
-    active_resources = (resources or resource_root()).resolve()
     raw_webview_api = webview_api
-    configure_logging(active_user_root)
-    if sys.platform == "darwin" and _is_frozen():
-        hydrate_macos_shell_environment()
-    configured, static_directory, storage_path, state_root, webview_api = _prepare_desktop_launch(
+    context = prepare_desktop_host(
+        settings=settings,
+        resources=resources,
+        user_root=user_root,
+        app_factory=app_factory,
+        configure_logging_fn=configure_logging,
+        hydrate_env_fn=hydrate_macos_shell_environment,
+        preferences_factory=create_preferences_service,
+        default_app_factory=build_app,
+        sync_host_plugin_fn=sync_host_plugin_async,
+    )
+    active_user_root = context.active_user_root
+    active_resources = context.active_resources
+    configured = context.configured
+    static_directory = context.static_directory
+    storage_path = context.storage_path
+    state_root = context.state_root
+    preferences = context.preferences
+    active_app_factory = context.active_app_factory
+    _, _, _, _, webview_api = _prepare_desktop_launch(
         active_user_root=active_user_root,
         active_resources=active_resources,
         user_root=user_root,
-        settings=settings,
+        settings=configured,
         webview_api=webview_api,
     )
-    preferences = create_preferences_service(configured, user_root=state_root)
-    active_app_factory: AppFactory = app_factory
-    if app_factory is build_app:
-
-        def _on_agent_install_succeeded(runtime: AgentRuntime) -> bool:
-            return sync_host_plugin_async(
-                runtime,
-                preferences,
-                active_resources,
-                active_user_root,
-                host_timeout=configured.plugin_sync.host_timeout_seconds,
-                command_timeout=configured.plugin_sync.command_timeout_seconds,
-            )
-
-        def _desktop_app_factory(**kwargs: Any) -> FastAPI:
-            return build_app(
-                **kwargs,
-                on_agent_install_succeeded=_on_agent_install_succeeded,
-            )
-
-        active_app_factory = _desktop_app_factory
 
     logger.info("Starting the desktop application")
-    started_at, run_id = datetime.now(UTC), uuid4().hex
-    activation_token = secrets.token_hex(24)
-    window_state_store = DesktopWindowStateStore(active_user_root)
+    window_state_store = context.window_state_store
     with (
         DesktopInstanceLock(active_user_root),
         LocalApiServer(
@@ -371,20 +358,15 @@ def run_desktop(
             )
 
             def notify_offline(language: ResolvedLanguage) -> None:
-                database = DesktopAppServices.from_app(app).database
-                if database is None:
-                    return
-                try:
-                    _publish_exit_notifications(
-                        database,
-                        started_at,
-                        run_id,
-                        native_message(language, "offline"),
-                        exit_bridge._is_close_confirmed if exit_bridge is not None else None,
-                        timeout_seconds=configured.desktop.exit_notification_timeout_seconds,
-                    )
-                except Exception:
-                    logger.exception("Unable to finish desktop exit notifications")
+                notify_desktop_offline(
+                    app,
+                    context,
+                    language,
+                    stop_requested=exit_bridge._is_close_confirmed
+                    if exit_bridge is not None
+                    else None,
+                    publish_fn=_publish_exit_notifications,
+                )
 
             def handle_confirmed_close() -> None:
                 flush_window_geometry()
@@ -425,23 +407,12 @@ def run_desktop(
                 tray_controller=active_tray,
                 on_window_mounted=on_window_mounted,
             )
-            if isinstance(app, FastAPI):
-                mount_desktop_activation_route(
-                    app,
-                    activation_token=activation_token,
-                    on_activate=lambda: activate_desktop_window(mounted_window, logger),
-                )
-            write_runtime_endpoint(
-                active_user_root,
+            register_runtime_host(
+                app,
+                context,
                 api_server.url,
-                activation_token=activation_token,
-            )
-            start_plugin_sync(
-                preferences,
-                active_resources,
-                active_user_root,
-                host_timeout=configured.plugin_sync.host_timeout_seconds,
-                command_timeout=configured.plugin_sync.command_timeout_seconds,
+                on_activate=lambda: activate_desktop_window(mounted_window, logger),
+                plugin_sync_fn=start_plugin_sync,
             )
             _start_webview(webview_api, storage_path=storage_path, resources=active_resources)
         finally:

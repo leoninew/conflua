@@ -1,14 +1,14 @@
 # Task / 子任务 T01：local-desktop-api
 
-最后修改时间: 2026-12-23 11:17:16
+最后修改时间: 2026-12-23 13:05:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Scope and plan / 范围与方案
 
-- 总意图与总计划：[意图](../../intent/20261223-tauri-desktop-shell.md)、[计划](../../plan/20261223-tauri-desktop-shell.md)（修订 1，D03 / D04）；频道任务不适用。
+- 总意图与总计划：[意图](../../intent/20261223-tauri-desktop-shell.md)、[计划](../../plan/20261223-tauri-desktop-shell.md)（修订 2，D03 / D04）；频道任务不适用。
 - 交付目标与验收：
   - 桌面宿主模式下挂载 `/local/desktop/*` 路由，供 Tauri 前端适配器调用；PyWebView `js_api` 改为委托同一服务函数，对外行为不变（A01 对等基础、A05）。
   - 新增 `DesktopUiEventSink` 端口与 SSE 事件流，替代后端对 `evaluate_js` 的直接依赖（承接前置计划 O01）。
@@ -43,7 +43,20 @@ Draft
 
 ## Delivery and evidence / 交付与验证证据
 
-- 工作区与基线：`D:/SourceCodes/mywork/conflua-tauri`，分支 `conflua/tauri`，基线为前置计划验收后的提交（待记录）。
-- 实际变更与偏差：待实施。
-- 检查结果：待实施。
-- 风险与阻塞：待实施。
+- 工作区与基线：`D:/SourceCodes/mywork/conflua-tauri`，分支 `conflua/tauri`，基线 `945fe47c`（未提交，未动 `web/`、`desktop/`、`packaging/`、`mobile/`）。
+- 实际变更与偏差：
+  - 新增 `src/conflua/bootstrap/desktop/host/security.py`：`DESKTOP_TOKEN_HEADER = "X-Conflua-Desktop-Token"`、`generate_desktop_token()`（`secrets.token_urlsafe(32)`）、`verify_desktop_api_request()` / `build_desktop_api_guard()`，校验非 `conflua_remote`、loopback 客户端、loopback `Origin`（含 GET/SSE 全方法）与常量时间令牌比对；令牌不写日志、不落盘。
+  - 新增 `src/conflua/bootstrap/desktop/host/events.py`：`DesktopUiEventSink`、`NullDesktopEventSink`、`SseDesktopEventBus`（有界队列 drop-oldest、15s `: ping` 心跳、`close()` 推送终止哨兵）、`format_desktop_sse_frame()` 及向后兼容的 `wrap_window_event_sink()`（纯鸭子类型 `evaluate_js`，零外壳依赖）。
+  - 新增 `src/conflua/bootstrap/desktop/host/desktop_api.py`：`DesktopShellService` 与 `create_local_desktop_router` / `mount_local_desktop_routes`，实现全部 18 个 `/local/desktop/*` 路由（含 `GET /local/desktop/events` 仅接受请求头令牌，符合 C04；`GET /local/desktop/tray/icon?unread=0|1` 以 `Literal["0", "1"]` 校验字符串查询参数）。
+  - 新增 `src/conflua/bootstrap/desktop/pywebview/events.py`：`format_pywebview_event_script()` 与 `PyWebViewEventSink`，逐字复用原有远程访问与更新事件脚本。
+  - `src/conflua/bootstrap/desktop/host/messages.py`：新增 `shell_messages(language)`。
+  - `src/conflua/bootstrap/desktop/host/update/manager.py`、`src/conflua/bootstrap/remote_access.py`：改为通过 `DesktopUiEventSink` 发布事件，新增 `attach_event_sink()`，保留 `attach_window()` 兼容现有测试调用方；`pywebview/window.py` 改为显式挂载 `PyWebViewEventSink(window)`。
+  - `src/conflua/bootstrap/desktop/pywebview/bridge.py`：`DesktopWindowBridge` 的外壳状态、关闭行为、更新与工作区动作改为委托 `DesktopShellService`。
+  - 偏差说明：`src/conflua/interfaces/http/local_remote_access.py` 在基线 `945fe47c` 已支持 `GET /state?refresh=true` 且已有单测覆盖，未再重复修改；`desktop/scripts/mock_sidecar.py`（并行外壳开发文件）存在 7 处 `ruff` E501 行宽提示，未越界修改。
+- 检查结果：
+  - `uv run --locked --no-sync ruff format --check src tests`：通过（524 files already formatted）。
+  - `uv run --locked --no-sync ruff check src tests`：通过（All checks passed!）。
+  - `uv run --locked --no-sync mypy src tests`：通过（Success: no issues found in 521 source files）。
+  - `uv run --locked --no-sync mypy migrations scripts/*.py`：通过（Success: no issues found in 16 source files）。
+  - `uv run --locked --no-sync pytest tests/unit scripts/test_agent.py`：通过（1644 passed in 102.28s；含新增 `tests/unit/bootstrap/test_desktop_api.py` 43 项，覆盖全部 18 个路由成功路径、4 类拒绝路径、SSE 拒收查询参数令牌、`lan_gate` 拦截 `403 local_only`、SSE 流格式与关闭、503 依赖缺失、PyWebView 脚本逐字比对、`DesktopWindowBridge` 委托）。
+- 风险与阻塞：无代码阻塞。全仓 `make check` 会被并行中的 `desktop/scripts/mock_sidecar.py` E501 影响，待外壳开发修正后在验收复跑；PyWebView 源码冒烟待与 T02 集成后一并执行。

@@ -45,5 +45,23 @@ _MESSAGES: dict[ResolvedLanguage, dict[str, str]] = {
 }
 
 
+_SHELL_MESSAGE_KEYS: tuple[str, ...] = (
+    "exitTitle",
+    "exitBody",
+    "trayOpen",
+    "trayQuit",
+    "trayTooltip",
+    "trayTooltipUnread",
+    "trayTooltipUnreadCount",
+    "offline",
+)
+
+
 def native_message(language: ResolvedLanguage, key: str) -> str:
     return _MESSAGES[language][key]
+
+
+def shell_messages(language: ResolvedLanguage) -> dict[str, str]:
+    """Return localized tray, exit, and offline strings for desktop shell adapters."""
+    table = _MESSAGES[language]
+    return {key: table[key] for key in _SHELL_MESSAGE_KEYS}
