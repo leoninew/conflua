@@ -1,26 +1,71 @@
-# Conflua Desktop (Tauri 2 — 预留目录)
+# Conflua Desktop (Tauri 2)
 
-本目录与 `mobile/`、`web/`、`gate/` 并列，预留给 **Tauri 2 桌面外壳** 工程。
+本目录存放 **Tauri 2 桌面外壳**（Windows x64 优先），与 `mobile/`、`web/`、`gate/` 并列。
 
 - 归属意图：`docs/intent/20261223-tauri-desktop-shell.md`
-- 计划目录结构（由下游意图落地，本轮不创建空目录或脚手架）：
+- 计划与任务：`docs/plan/20261223-tauri-desktop-shell.md`、`docs/task/20261223-tauri-desktop-shell/T03-tauri-shell.md`
+
+## 目录结构
 
 ```text
 desktop/
   Cargo.toml
+  Cargo.lock
+  build.rs
   tauri.conf.json
-  capabilities/
+  capabilities/main.json
+  icons/                    # 从仓库根目录 assets/ 复制，不修改 assets/
+  scripts/mock_sidecar.py   # D02 + T01 模拟 sidecar（供并行开发与冒烟测试）
   src/
-  icons/
+    main.rs                 # 启动、Tauri 窗口、事件连线、退出编排
+    backend.rs              # /local/desktop/* HTTP 客户端（携带 X-Conflua-Desktop-Token）
+    close_flow.rs           # 关闭与退出决策状态机
+    commands.rs             # Tauri IPC 命令（exit_app / cancel_exit / shell_set_unread / shell_sync_language / shell_info）
+    geometry.rs             # 窗口几何 300ms 去抖与 flush
+    job_object.rs           # Windows Job Object（KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK，C06）
+    messages.rs             # 本地化文案与 63 字符托盘提示截断
+    native_dialog.rs        # 原生错误框 / 退出确认兜底（Windows MessageBoxW）
+    navigation.rs           # ready.url 同源导航白名单
+    protocol.rs             # D02 JSON Lines 解析与初始化/退出脚本构造
+    sidecar.rs              # sidecar 命令解析、CREATE_NO_WINDOW 启动、stdout/stderr 线程、优雅停止
+    tray.rs                 # 系统托盘、未读图标/提示与语言切换
+    window_ops.rs           # 背景色解析、隐藏启动显现、Win32 置前激活
 ```
 
-## 与现有 PyWebView 桌面端的关系
+## 前端契约
 
-- 现有桌面宿主与 PyWebView 适配器位于 `src/conflua/bootstrap/desktop/{host,pywebview}/`。
-- 前端外壳抽象位于 `web/src/services/shell/`。
-- PyWebView 打包配置位于 `packaging/pywebview/`；`packaging/tauri/` 预留给下游意图创建。
+- 初始化脚本仅在 `ready.url` 同源下注入 `window.__confluaDesktopShell = { kind: "tauri", apiVersion: 1, token }`（冻结且不可覆写）。
+- IPC 命令清单：`exit_app`、`cancel_exit`、`shell_set_unread(hasUnread, count)`、`shell_sync_language(locale)`、`shell_info`。
+- 有活跃会话或处于询问模式关闭时调用 `window.__confluaRequestDesktopExit({ activeSessionCount })`；页面未就绪或返回非 `true` 时退回原生确认框。
+- `capabilities/main.json` 仅放行 `http://127.0.0.1:*/**` 与 `http://localhost:*/**`，权限为 `core:default`、`dialog:allow-open`、`dialog:allow-message`、`dialog:allow-confirm`。
 
-## Makefile 命名约定
+## 开发与验证
 
-- 现有目标（代表 PyWebView 版本，保持不变）：`desktop-dev`、`desktop-build`、`desktop-smoke`、`desktop-restart`。
-- 预留目标（由 `tauri-desktop-shell` 新增，当前尚未添加）：`desktop-tauri-dev`、`desktop-tauri-build`、`desktop-tauri-smoke`。
+依赖以本机 Rust 1.90.0（MSVC）兼容的 Tauri 2 稳定版锁定（`Cargo.lock` 已提交）：`tauri ~2.12.7`、`tauri-build ~2.7.6`、`tauri-plugin-dialog ~2.8.4`、`tauri-plugin-opener ~2.7.3`、`tauri-plugin-single-instance ~2.5.5`。
+
+```powershell
+# 质量检查与构建（无需 tauri-cli）
+cd desktop
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+cargo build
+
+# 模拟 sidecar Python 检查
+cd ..
+uv run --locked --no-sync ruff check desktop/scripts
+uv run --locked --no-sync ruff format --check desktop/scripts
+
+# 使用真实源码宿主启动（建议在隔离 USERPROFILE 下测试）
+$env:CONFLUA_DESKTOP_HOST_CMD = "uv run --locked --no-sync conflua desktop-host"
+./desktop/target/debug/conflua.exe
+
+# 使用模拟 sidecar 启动冒烟
+$env:CONFLUA_DESKTOP_HOST_CMD = "python desktop/scripts/mock_sidecar.py --mode ready"
+./desktop/target/debug/conflua.exe
+```
+
+可选环境变量（外壳拉起 sidecar 时会自动从子进程环境剥离，避免触发后端 Dynaconf `extra="forbid"` 校验失败）：
+
+- `CONFLUA_DESKTOP_HOST_CMD`：开发 / 联调模式覆盖 sidecar 启动命令（默认同目录 `conflua-cli.exe desktop-host --shell tauri --parent-pid <pid>`）。
+- `CONFLUA_DESKTOP_STARTUP_TIMEOUT_SECONDS`：等待 sidecar `ready` 事件超时秒数（默认 `15.0`）。

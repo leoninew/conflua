@@ -1,0 +1,38 @@
+[package]
+name = "conflua-desktop"
+version = "0.228.0"
+description = "Conflua desktop shell built with Tauri 2"
+authors = ["Conflua"]
+license = "Apache-2.0"
+edition = "2021"
+rust-version = "1.90"
+
+[[bin]]
+name = "conflua"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "~2.7.6", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "~2.12.7", features = ["tray-icon", "image-png"] }
+tauri-plugin-dialog = "~2.8.4"
+tauri-plugin-opener = "~2.7.3"
+tauri-plugin-single-instance = "~2.5.5"
+ureq = { version = "3", default-features = false }
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+strip = "symbols"
+lto = "thin"

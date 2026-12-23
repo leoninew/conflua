@@ -3,10 +3,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getAndroidShell } from "@/services/capacitorBridgeCore";
 import { isDesktopShell } from "@/services/remoteContext";
 import { getDesktopShellBridge, onDesktopShellReady } from "@/services/shell/desktopBridge";
-import { shellKind } from "@/services/shell/shellKind";
+import { resetDesktopEventsForTest } from "@/services/shell/desktopEvents";
+import {
+  getTauriDesktopToken,
+  hasTauriInternals,
+  isTauriShell,
+  shellKind,
+} from "@/services/shell/shellKind";
+import { getTauriDesktopBridge } from "@/services/shell/tauriAdapter";
 
 describe("shellKind and desktopBridge", () => {
   afterEach(() => {
+    resetDesktopEventsForTest();
     vi.unstubAllGlobals();
   });
 
@@ -14,6 +22,9 @@ describe("shellKind and desktopBridge", () => {
     vi.stubGlobal("window", undefined);
     expect(shellKind()).toBe("browser");
     expect(isDesktopShell()).toBe(false);
+    expect(isTauriShell()).toBe(false);
+    expect(hasTauriInternals()).toBe(false);
+    expect(getTauriDesktopToken()).toBeUndefined();
     expect(getDesktopShellBridge()).toBeUndefined();
 
     const win: Record<string, unknown> = {};
@@ -21,20 +32,26 @@ describe("shellKind and desktopBridge", () => {
     expect(shellKind()).toBe("browser");
     expect(isDesktopShell()).toBe(false);
 
-    // Explicit desktop marker (reserved for Tauri)
-    win.__confluaDesktopShell = { kind: "tauri", apiVersion: 1 };
+    // Explicit desktop marker (Tauri)
+    win.__confluaDesktopShell = { kind: "tauri", apiVersion: 1, token: " tok-123 " };
     expect(shellKind()).toBe("desktop");
     expect(isDesktopShell()).toBe(true);
+    expect(isTauriShell()).toBe(true);
+    expect(getTauriDesktopToken()).toBe("tok-123");
+    expect(getDesktopShellBridge()).toBe(getTauriDesktopBridge());
 
     // Clearing marker returns to browser immediately (no module-level cache)
     delete win.__confluaDesktopShell;
     expect(shellKind()).toBe("browser");
+    expect(isTauriShell()).toBe(false);
+    expect(getTauriDesktopToken()).toBeUndefined();
 
-    // PyWebView marker
+    // PyWebView marker keeps PyWebView bridge selection
     const api = { confirm_exit: vi.fn() };
     win.pywebview = { api };
     expect(shellKind()).toBe("desktop");
     expect(isDesktopShell()).toBe(true);
+    expect(isTauriShell()).toBe(false);
     expect(getDesktopShellBridge()).toBe(api);
 
     // Android only must never be classified as desktop
@@ -42,6 +59,7 @@ describe("shellKind and desktopBridge", () => {
     win.__confluaAndroidShell = { getShellInfo: () => "{}" };
     expect(shellKind()).toBe("android");
     expect(isDesktopShell()).toBe(false);
+    expect(isTauriShell()).toBe(false);
     expect(getAndroidShell()).toBe(win.__confluaAndroidShell);
   });
 
@@ -56,15 +74,34 @@ describe("shellKind and desktopBridge", () => {
     expect(getAndroidShell()).toBeUndefined();
 
     vi.stubGlobal("window", {
-      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1, token: "abc" },
       __confluaAndroidShell: androidShell,
     });
     expect(shellKind()).toBe("desktop");
     expect(isDesktopShell()).toBe(true);
+    expect(isTauriShell()).toBe(true);
     expect(getAndroidShell()).toBeUndefined();
   });
 
-  it("subscribes via onDesktopShellReady and stops invoking listener after unsubscribe", () => {
+  it("fires onDesktopShellReady in a microtask for Tauri and respects unsubscribe", async () => {
+    vi.stubGlobal("window", {
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
+    });
+
+    const immediateListener = vi.fn();
+    onDesktopShellReady(immediateListener);
+    expect(immediateListener).not.toHaveBeenCalled();
+    await Promise.resolve();
+    expect(immediateListener).toHaveBeenCalledTimes(1);
+
+    const cancelledListener = vi.fn();
+    const unsubscribe = onDesktopShellReady(cancelledListener);
+    unsubscribe();
+    await Promise.resolve();
+    expect(cancelledListener).not.toHaveBeenCalled();
+  });
+
+  it("subscribes via onDesktopShellReady for PyWebView and stops invoking after unsubscribe", () => {
     const listeners = new Map<string, Set<() => void>>();
     const win = {
       addEventListener: vi.fn((type: string, fn: () => void) => {

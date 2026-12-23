@@ -64,7 +64,7 @@ Accepted
 - **C05（页面令牌来源）**：前端只从外壳注入的 `window.__confluaDesktopShell.token` 读取令牌，`/local/desktop/*` 一律使用同源相对路径。
 - **C06（Job Object 只约束 sidecar 本身，2026-12-23 13:20 补充）**：Job Object 同时设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 与 `JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`，只有外壳直接拉起的 sidecar 进程归入 Job；sidecar 再拉起的进程（“在终端打开”的终端窗口、`desktop_update` 更新脚本、智能体子进程等）自动脱离 Job，与 PyWebView 版的子进程生命周期一致，外壳退出不会误杀它们。开发模式下 `uv run` 包装导致的真实 Python 进程脱离 Job，由 sidecar 的 `--parent-pid` 看门狗兜底。
 - **C07（Tauri 版本对齐，2026-12-23 13:20 补充）**：本机 Rust 为 1.90，Rust 侧锁定兼容 1.90 的 Tauri 2 版本（`tauri ~2.12`、`tauri-plugin-dialog ~2.8`），`desktop/Cargo.toml` 声明 `rust-version = "1.90"`；前端 `@tauri-apps/api` 与 `@tauri-apps/plugin-dialog` 的 minor 版本与 Rust 侧对齐，避免 JS 与 Rust 插件命令或权限不一致；CI 使用与 `rust-version` 一致或更高的工具链并以 `Cargo.lock` 锁定依赖。
-- **C08（退出语义对齐 PyWebView，2026-12-23 13:20 补充）**：外壳关闭 / 托盘退出时无活跃会话直接退出且不发下线通知；有活跃会话时显示窗口并请求页面确认，确认框已打开时重复触发只置前窗口。页面 `confirm_exit(true)` 只关闭会话（失败返回 `partial`），`confirm_exit(false)` 先下线通知再退出，`force_exit` 直接退出；外壳发起的 `POST /local/desktop/shutdown` 一律 `notifyOffline: false`。
+- **C08（退出语义对齐 PyWebView，2026-12-23 13:20 补充，13:55 细化 A01 对等）**：主窗口关闭时，若 `tray_available && close_behavior == "minimize_to_tray"` 直接最小化到托盘；若 `tray_available && close_behavior == "ask"` 即使 0 活跃会话仍弹页面确认框（与 PyWebView `app.py:242-255` 一致，区分「每次询问」与「直接退出」）；其余场景（托盘点退出、`close_behavior == "exit"` 或无托盘）无活跃会话直接退出且不发下线通知，有活跃会话时置前并弹确认框；确认框已打开时重复触发只置前窗口。页面 `confirm_exit(true)` 只关闭会话（失败返回 `partial`），`confirm_exit(false)` 先下线通知再退出，`force_exit` 直接退出；外壳发起的 `POST /local/desktop/shutdown` 一律 `notifyOffline: false`。
 
 ## Implementation steps / 实施步骤
 

@@ -1,4 +1,7 @@
+import { ensureDesktopEventsStarted } from "@/services/shell/desktopEvents";
 import { getPyWebViewApi, onPyWebViewReady } from "@/services/shell/pywebviewAdapter";
+import { isTauriShell } from "@/services/shell/shellKind";
+import { getTauriDesktopBridge, syncTauriShellLanguage } from "@/services/shell/tauriAdapter";
 
 export interface DesktopLanConfigInput {
   enabled?: boolean;
@@ -84,10 +87,34 @@ export interface DesktopShellBridge {
 
 /** Returns the active desktop shell bridge implementation, if injected. */
 export function getDesktopShellBridge(): DesktopShellBridge | undefined {
+  if (isTauriShell()) {
+    ensureDesktopEventsStarted();
+    return getTauriDesktopBridge();
+  }
   return getPyWebViewApi();
 }
 
 /** Subscribes to desktop shell readiness events and returns an unsubscribe callback. */
 export function onDesktopShellReady(listener: () => void): () => void {
+  if (isTauriShell()) {
+    ensureDesktopEventsStarted();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) {
+        listener();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }
   return onPyWebViewReady(listener);
+}
+
+/** Synchronizes the resolved UI locale with the active native desktop shell (Tauri only). */
+export function syncDesktopShellLanguage(locale: string): Promise<boolean> {
+  if (!isTauriShell()) {
+    return Promise.resolve(false);
+  }
+  return syncTauriShellLanguage(locale);
 }

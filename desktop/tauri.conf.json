@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Conflua",
+  "version": "0.228.0",
+  "identifier": "io.github.leoninew.conflua",
+  "build": {
+    "frontendDist": []
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [],
+    "security": {
+      "csp": null,
+      "capabilities": ["main"]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "targets": [],
+    "icon": [
+      "icons/conflua.ico",
+      "icons/conflua.png"
+    ]
+  }
+}
