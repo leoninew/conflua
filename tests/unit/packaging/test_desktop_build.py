@@ -721,6 +721,7 @@ def test_build_tauri_package_runs_web_pyinstaller_cargo_and_copies_shell(
 
     package_dir = binary.build_tauri_package(
         repo_root=tmp_path,
+        system="windows",
         env={"PATH": "/tools"},
         run_step=fake_run_step,
         which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm", "cargo"} else None,
