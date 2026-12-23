@@ -1,6 +1,6 @@
 # Verification / 验证：tauri-transition-and-macos-signing
 
-最后修改时间: 2026-12-23 23:23:00
+最后修改时间: 2026-12-24 01:33:00
 
 ## Review status / 审查状态
 
@@ -27,6 +27,7 @@ Accepted
 | A04 | 通过（GUI 实操作待人工抽检） | 静态审查与单测确认：`desktop/src/native_dialog.rs` 通过参数化 `/usr/bin/osascript`（`on run argv` + `--`，无字符串拼接）实现 macOS 错误框与确认框，且通过 `/usr/bin/osacompile -o /dev/null` 编译测试；`desktop/src/messages.rs`、`tray.rs`、`main.rs` 实现 `Locale::detect_system()` 与 macOS 顶部菜单中英本地化同步；`desktop/src/navigation.rs` 与 `main.rs` 接入 `.on_new_window(...)` 仅放行外部 `http/https` 交由系统浏览器并拦截同源与非 `http/https` 协议；`web/src/services/shell/tauriUpdater.ts` `openTauriUpdateDownload()` 具备 `releaseTag` 与 `/releases` 兜底；Rust 45 项与 Web `tauriUpdater.test.ts` 6 项单测全绿。 |
 | A05 | 通过 | 全仓 `make check`（Python `mypy`/`ruff` + Web `typecheck`/`lint`/`format` + Rust `cargo fmt --check`/`cargo clippy --all-targets -- -D warnings`）、`make test`（Python 1697 passed / 2 skipped 零警告、Web 183 files / 1181 passed、Rust 45 passed）、二轮受影响检查（`ruff check`/`ruff format --check`/`mypy` 与 `pytest tests/unit/packaging/test_desktop_build.py` 86 passed）、`git diff --check`、`plutil -lint packaging/macos/entitlements.plist` 全绿；`make -n desktop-restart edition=tauri`（含 `detach=1 fast=1 skip_web=1 delay=3`）展开正确且 `scripts/desktop_restart.py` 透传并脱敏打印 `CONFLUA_MACOS_*`。 |
 | A06 | 通过（复验关闭 2 项 P2） | `docs/guide/macos-signing-release.md` 内容完整且 OpenSSL `-legacy` 导出命令实测可用；`.gitignore` 已屏蔽 `*.p12` / `*.pfx`；全仓工作树零 `.p12`/`.pfx`/私钥/密码泄露，10 份指南/帮助/README 相对链接零断链；首轮检出的 `T01`–`T04` 4 处本机绝对路径已全部替换为 `conflua-tauri` worktree（全仓文档与代码扫描零个人路径泄露（仅单测含虚构 `example` 钥匙串占位路径）），`docs/guide/windows-desktop.md:17` 已对齐 `macos-desktop.md:17` 补齐 PyWebView→Tauri 跨壳升级描述。 |
+| A07 | 通过（远端 CI 与正式发布闭环） | ① 规范提交并推送 `github/conflua/tauri`（`60782880`、`dfc811ef`、`592ad93c`），首轮 PR #3 CI 检出的 Windows `clippy`/`mypy` 与 Intel macOS 定时单测抖动均以 `27c98511` 修复并通过全部 6 平台（`Build desktop` Run `51372616020`、`Help Pages` Run `51372616074`，macOS 四路均通过 Secrets `.p12` 强制签名与冒烟）；② 快进合回 `develop`（PR #3 `MERGED`），更新 `RELEASE.md`/`RELEASE.en.md` 并经 `scripts/release.py github draft --no-dry-run` 刷新 9 份版本清单至 `v0.237.1`（`db301889`）推 GitHub；③ `v0.237.1` 正式流水线全绿（`Build Android` Run `51382718019`、`Build desktop` Run `51382718042`、`Help Pages` Run `51382717617`）；④ 14/14 资产齐备且双语 Notes 为 1755 字符，经 `scripts/release.py github release --no-dry-run` 转正上线：`https://github.com/leoninew/conflua/releases/tag/v0.237.1`（`/releases/latest` 已验证 `draft: false`）。 |
 
 ## Defects closure / 缺陷修复与复验闭环
 

@@ -1,6 +1,6 @@
 # Task / 子任务 T06：ci-release-publish
 
-最后修改时间: 2026-12-23 23:05:00
+最后修改时间: 2026-12-24 01:33:00
 
 ## Review status / 审查状态
 
@@ -38,7 +38,21 @@ Accepted
 
 ## Delivery and evidence / 交付与验证证据
 
-- 工作区与基线：待 `T05` 验收完成后启动
-- 实际变更与偏差：待实施
-- 检查结果：待实施
-- 风险与阻塞：依赖 `T05` 验收通过及本机具备访问 GitHub Actions / Releases 的 `gh` 或有效凭据。
+- 工作区与基线：`conflua-tauri` worktree（分支 `conflua/tauri`）与主仓 `develop` 分支，基线 `2e7bdc0d`。
+- 实际变更与偏差：
+  - 按 `/commit` 规范拆分提交至 `conflua/tauri`：`60782880`（跨壳更新）、`dfc811ef`（macOS 原生弹窗/菜单与外链路由）、`592ad93c`（macOS `.p12` 签名链、版本同步与 CI/文档）；推送至 `github/conflua/tauri` 并创建 Draft PR #3（`https://github.com/leoninew/conflua/pull/3`）。
+  - 首轮 PR CI（Run `51368378281`）检出 3 项跨平台问题，已修复提交 `27c98511`（`desktop/src/{native_dialog,messages,geometry/debouncer}.rs` 与 `tests/unit/bootstrap/desktop/host/test_update.py`）并推送重跑；二轮 PR CI（`Help Pages` Run `51372616074` + `Build desktop` Run `51372616020`）全部 6 平台通过，且已核验 macOS 四路均通过 GitHub Secrets `.p12`（`Conflua Code Signing`）强制签名、严格校验与临时证书清理。
+  - 将 `conflua/tauri`（`27c98511`）快进合入 `develop`（PR #3 自动标记为 `MERGED`）；更新 `RELEASE.md` 与 `RELEASE.en.md`（2026-12-22 与 2026-12-23 条目）；运行 `scripts/release.py github draft --no-dry-run` 自动同步全部 9 份版本清单（含 `desktop/{tauri.conf.json,Cargo.toml,Cargo.lock}`）至 `0.237.1`（`android_version_code: 237001`），创建提交 `db301889` 与 annotated tag `v0.237.1`，仅推送至 `github`（按用户指示跳过 `gitee`）。
+  - 跟踪 `v0.237.1` 正式发版流水线全部成功并上传 Draft Release：`Build Android` Run `51382718019`、`Build desktop` Run `51382718042`、`Help Pages` Run `51382717617`。
+  - 核验 `v0.237.1` Draft Release 全部 14/14 核心资产齐备且双语 Release Notes 为 1755 字符（<= 2000 上限），执行 `scripts/release.py github release --tag v0.237.1 --title "Conflua v0.237.1" --notes-file ... --no-dry-run` 完成转正发布。
+- 检查结果：
+  - 本地复检：`uv run --locked --no-sync mypy --platform win32 src tests`（534 files 通过）、`ruff check/format`、`pytest tests/unit/bootstrap/desktop/host/test_update.py`（28 passed）、`cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked`（45 passed）。
+  - 远端 PR #3 CI：
+    - `Help Pages`：https://github.com/leoninew/conflua/actions/runs/51372616074 （`success`）
+    - `Build desktop`：https://github.com/leoninew/conflua/actions/runs/51372616020 （6/6 `success`）
+  - 远端 `v0.237.1` 正式构建与发布：
+    - `Build Android`：https://github.com/leoninew/conflua/actions/runs/51382718019 （`success`）
+    - `Build desktop`：https://github.com/leoninew/conflua/actions/runs/51382718042 （6/6 + Draft Release 上传 `success`）
+    - `Help Pages`：https://github.com/leoninew/conflua/actions/runs/51382717617 （`success`）
+    - 已发布 GitHub Release（`draft: false`，`/releases/latest` 14/14 资产在线）：https://github.com/leoninew/conflua/releases/tag/v0.237.1
+- 风险与阻塞：无阻塞；GitHub `macos-15` ARM64 托管机在本时段偶发 15 分钟排队超时，通过 `--failed` 重跑顺利获取机器并完成构建。
