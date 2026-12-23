@@ -181,7 +181,6 @@ class DesktopUpdateManager:
             cached_path,
             cached_candidate,
             cached_target,
-            shell_edition=self._shell_edition,
             expected_sha256=expected_sha256,
         )
         with self._lock:
@@ -273,7 +272,6 @@ class DesktopUpdateManager:
                     candidate=candidate,
                     downloaded_sha256=downloaded_sha256,
                     target=target,
-                    shell_edition=self._shell_edition,
                     install_root=capability.install_root,
                     extract_fn=extract_desktop_archive,
                     launch_fn=self._launch_external_updater,
@@ -374,7 +372,6 @@ class DesktopUpdateManager:
                 updates_root=self._updates_root,
                 candidate=candidate,
                 target=target,
-                shell_edition=self._shell_edition,
                 url_opener=self._url_opener,
                 current_version=self._current_version,
                 cancel_check=lambda: cancel_event.is_set() or self._closed,

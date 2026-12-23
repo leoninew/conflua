@@ -61,6 +61,7 @@ class ReleaseAssetCandidate:
     expected_sha256: str | None
     sha256_url: str | None
     asset_kind: AssetKind = "zip"
+    target_shell_edition: ShellEdition = "pywebview"
 
 
 def parse_semver(raw: str | None) -> tuple[int, int, int] | None:
@@ -164,18 +165,27 @@ def extract_desktop_release_candidate(
         if isinstance(item, dict) and isinstance(item.get("name"), str):
             assets_by_name[item["name"]] = item
 
-    candidate_specs: list[tuple[str, AssetKind]] = []
-    if shell_edition == "tauri" and target.system == "windows":
-        candidate_specs.append((expected_desktop_nsis_asset_name(version, target), "nsis"))
+    candidate_specs: list[tuple[str, AssetKind, ShellEdition]] = []
+    if shell_edition == "pywebview":
+        candidate_specs.append(
+            (
+                expected_desktop_asset_name(version, target, shell_edition="pywebview"),
+                "zip",
+                "pywebview",
+            )
+        )
+    if target.system == "windows":
+        candidate_specs.append((expected_desktop_nsis_asset_name(version, target), "nsis", "tauri"))
     candidate_specs.append(
-        (expected_desktop_asset_name(version, target, shell_edition=shell_edition), "zip")
+        (expected_desktop_asset_name(version, target, shell_edition="tauri"), "zip", "tauri")
     )
 
     matched_asset: dict[str, Any] | None = None
     matched_name: str | None = None
     matched_kind: AssetKind = "zip"
+    matched_target_edition: ShellEdition = shell_edition
     sha_url: str | None = None
-    for expected_name, kind in candidate_specs:
+    for expected_name, kind, target_edition in candidate_specs:
         candidate_asset = assets_by_name.get(expected_name)
         if candidate_asset is None:
             continue
@@ -185,6 +195,7 @@ def extract_desktop_release_candidate(
         matched_asset = candidate_asset
         matched_name = expected_name
         matched_kind = kind
+        matched_target_edition = target_edition
         sha_item = assets_by_name.get(f"{expected_name}.sha256")
         if sha_item is not None:
             candidate_sha_url = sha_item.get("browser_download_url")
@@ -225,6 +236,7 @@ def extract_desktop_release_candidate(
         expected_sha256=parse_asset_digest(matched_asset.get("digest")),
         sha256_url=sha_url,
         asset_kind=matched_kind,
+        target_shell_edition=matched_target_edition,
     )
 
 

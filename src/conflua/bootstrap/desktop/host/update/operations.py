@@ -89,7 +89,6 @@ def is_cached_archive_valid(
     candidate: ReleaseAssetCandidate,
     target: DesktopPlatformTarget,
     *,
-    shell_edition: ShellEdition,
     expected_sha256: str | None = None,
 ) -> bool:
     try:
@@ -107,7 +106,9 @@ def is_cached_archive_valid(
         if candidate.asset_kind == "nsis":
             validate_nsis_installer(archive_path, candidate)
         else:
-            validate_edition_archive(archive_path, target, shell_edition=shell_edition)
+            validate_edition_archive(
+                archive_path, target, shell_edition=candidate.target_shell_edition
+            )
         return True
     except Exception:
         return False
@@ -118,7 +119,6 @@ def download_and_verify_archive(
     updates_root: Path,
     candidate: ReleaseAssetCandidate,
     target: DesktopPlatformTarget,
-    shell_edition: ShellEdition,
     url_opener: UrlOpener,
     current_version: str,
     cancel_check: Callable[[], bool],
@@ -171,7 +171,9 @@ def download_and_verify_archive(
         if candidate.asset_kind == "nsis":
             validate_nsis_installer(part_path, candidate)
         else:
-            validate_edition_archive(part_path, target, shell_edition=shell_edition)
+            validate_edition_archive(
+                part_path, target, shell_edition=candidate.target_shell_edition
+            )
         os.replace(part_path, final_path)
         return DownloadedArchive(
             path=final_path,
@@ -191,15 +193,12 @@ def probe_cached_candidate(
     candidate: ReleaseAssetCandidate | None,
     current_version: str,
     target: DesktopPlatformTarget,
-    shell_edition: ShellEdition,
 ) -> tuple[bool, tuple[Path, int, str | None] | None]:
     is_newer = candidate is not None and is_newer_version(candidate.version, current_version)
     if candidate is None or not is_newer:
         return is_newer, None
     cached = updates_root / candidate.version / candidate.asset_name
-    if cached.is_file() and is_cached_archive_valid(
-        cached, candidate, target, shell_edition=shell_edition
-    ):
+    if cached.is_file() and is_cached_archive_valid(cached, candidate, target):
         with suppress(OSError):
             return True, (cached, cached.stat().st_size, candidate.expected_sha256)
     return True, None
@@ -224,7 +223,6 @@ def fetch_and_probe_latest(
         candidate=candidate,
         current_version=current_version,
         target=target,
-        shell_edition=shell_edition,
     )
     return candidate, is_newer, cached_ready
 
@@ -234,14 +232,12 @@ def revalidate_or_discard_cached_archive(
     candidate: ReleaseAssetCandidate,
     target: DesktopPlatformTarget,
     *,
-    shell_edition: ShellEdition,
     expected_sha256: str | None,
 ) -> bool:
     is_valid = cached_path.is_file() and is_cached_archive_valid(
         cached_path,
         candidate,
         target,
-        shell_edition=shell_edition,
         expected_sha256=expected_sha256,
     )
     if not is_valid:
@@ -256,7 +252,6 @@ def verify_and_stage_archive(
     candidate: ReleaseAssetCandidate,
     downloaded_sha256: str | None,
     target: DesktopPlatformTarget,
-    shell_edition: ShellEdition,
     install_root: Path,
     extract_fn: Callable[..., Path] = extract_desktop_archive,
 ) -> tuple[Path, Path]:
@@ -265,12 +260,13 @@ def verify_and_stage_archive(
         raise ArchiveVerificationError("Missing expected SHA-256 checksum for update package")
     if expected_sha256 is not None and compute_file_sha256(archive_path) != expected_sha256:
         raise ArchiveVerificationError("Downloaded archive SHA-256 verification failed")
+    target_edition = candidate.target_shell_edition
     stage_dir = install_root.parent / f".conflua-update-stage-{candidate.version}-{os.getpid()}"
     try:
         staged_root = (
             extract_fn(archive_path, stage_dir, target)
-            if shell_edition == "pywebview"
-            else extract_fn(archive_path, stage_dir, target, shell_edition=shell_edition)
+            if target_edition == "pywebview"
+            else extract_fn(archive_path, stage_dir, target, shell_edition=target_edition)
         )
     except Exception:
         shutil.rmtree(stage_dir, ignore_errors=True)
@@ -284,7 +280,6 @@ def stage_and_launch_update(
     candidate: ReleaseAssetCandidate,
     downloaded_sha256: str | None,
     target: DesktopPlatformTarget,
-    shell_edition: ShellEdition,
     install_root: Path,
     extract_fn: Callable[..., Path],
     launch_fn: Callable[..., None],
@@ -297,7 +292,6 @@ def stage_and_launch_update(
             candidate=candidate,
             downloaded_sha256=downloaded_sha256,
             target=target,
-            shell_edition=shell_edition,
             install_root=install_root,
             extract_fn=extract_fn,
         )

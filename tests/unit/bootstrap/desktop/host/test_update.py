@@ -960,16 +960,21 @@ def test_desktop_update_shell_edition_isolates_assets_and_archives(tmp_path: Pat
 
     pyw_cand = extract_desktop_release_candidate(dual_release, target, shell_edition="pywebview")
     tauri_cand = extract_desktop_release_candidate(dual_release, target, shell_edition="tauri")
-    assert pyw_cand is not None and pyw_cand.asset_name == "conflua-0.230.0-windows-x64.zip"
-    assert (
-        tauri_cand is not None and tauri_cand.asset_name == "conflua-0.230.0-windows-x64-tauri.zip"
-    )
+    assert pyw_cand is not None
+    assert pyw_cand.asset_name == "conflua-0.230.0-windows-x64.zip"
+    assert pyw_cand.target_shell_edition == "pywebview"
+    assert tauri_cand is not None
+    assert tauri_cand.asset_name == "conflua-0.230.0-windows-x64-tauri.zip"
+    assert tauri_cand.target_shell_edition == "tauri"
 
-    # Cross-edition isolation: PyWebView never picks -tauri, Tauri never picks non-tauri
-    assert (
-        extract_desktop_release_candidate(tauri_only_release, target, shell_edition="pywebview")
-        is None
+    # Cross-edition fallback is one-way: PyWebView falls back to Tauri; Tauri never picks PyWebView
+    cross_cand = extract_desktop_release_candidate(
+        tauri_only_release, target, shell_edition="pywebview"
     )
+    assert cross_cand is not None
+    assert cross_cand.asset_name == "conflua-0.232.0-windows-x64-tauri.zip"
+    assert cross_cand.asset_kind == "zip"
+    assert cross_cand.target_shell_edition == "tauri"
     assert (
         extract_desktop_release_candidate(pyw_only_release, target, shell_edition="tauri") is None
     )
@@ -979,8 +984,12 @@ def test_desktop_update_shell_edition_isolates_assets_and_archives(tmp_path: Pat
     selected_tauri = select_desktop_release_from_list(
         [pyw_only_release, tauri_only_release], target, shell_edition="tauri"
     )
-    assert selected_pyw is not None and selected_pyw.version == "0.231.0"
-    assert selected_tauri is not None and selected_tauri.version == "0.232.0"
+    assert selected_pyw is not None
+    assert selected_pyw.version == "0.232.0"
+    assert selected_pyw.target_shell_edition == "tauri"
+    assert selected_tauri is not None
+    assert selected_tauri.version == "0.232.0"
+    assert selected_tauri.target_shell_edition == "tauri"
 
     # Archive layout verification differs between pywebview and tauri
     tauri_zip = tmp_path / "tauri.zip"
@@ -1477,3 +1486,670 @@ def test_macos_tauri_update_asset_isolation_archive_validation_and_app_detection
     assert 'WAIT_PIDS="2100 2200"' in script
     assert "Conflua.app" in script
     assert '/usr/bin/open -n "$INSTALL_APP"' in script
+
+
+def _make_tauri_macos_zip(path: Path) -> bytes:
+    with ZipFile(path, "w") as zf:
+        zf.writestr("Conflua.app/Contents/MacOS/conflua", b"macho-shell")
+        zf.writestr("Conflua.app/Contents/Info.plist", b"<plist/>")
+        zf.writestr("Conflua.app/Contents/Resources/backend/conflua-cli", b"macho-cli")
+        zf.writestr(
+            "Conflua.app/Contents/Resources/backend/_internal/resources/config/conflua.yaml",
+            b"profile: app\n",
+        )
+    return path.read_bytes()
+
+
+def test_pywebview_cross_edition_release_selection_windows_and_macos() -> None:
+    win_target = DesktopPlatformTarget(system="windows", architecture="x64")
+    nsis_sha = "3" * 64
+    zip_sha = "4" * 64
+    base_url = "https://github.com/leoninew/conflua/releases/download/v0.240.0"
+
+    dual_win: dict[str, Any] = {
+        "tag_name": "v0.240.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.240.0",
+        "assets": [
+            {
+                "name": "conflua-0.240.0-windows-x64.zip",
+                "browser_download_url": f"{base_url}/conflua-0.240.0-windows-x64.zip",
+                "size": 100,
+            },
+            {
+                "name": "conflua-0.240.0-windows-x64-tauri.zip",
+                "browser_download_url": f"{base_url}/conflua-0.240.0-windows-x64-tauri.zip",
+                "size": 200,
+                "digest": f"sha256:{zip_sha}",
+            },
+            {
+                "name": "conflua-0.240.0-windows-x64-tauri-setup.exe",
+                "browser_download_url": f"{base_url}/conflua-0.240.0-windows-x64-tauri-setup.exe",
+                "size": 300,
+                "digest": f"sha256:{nsis_sha}",
+            },
+            {
+                "name": "conflua-0.240.0-windows-x64-tauri-setup.exe.sha256",
+                "browser_download_url": (
+                    f"{base_url}/conflua-0.240.0-windows-x64-tauri-setup.exe.sha256"
+                ),
+                "size": 96,
+            },
+        ],
+    }
+
+    # Dual release still keeps PyWebView users on PyWebView
+    dual_pick = extract_desktop_release_candidate(dual_win, win_target, shell_edition="pywebview")
+    assert dual_pick is not None
+    assert dual_pick.asset_name == "conflua-0.240.0-windows-x64.zip"
+    assert dual_pick.asset_kind == "zip"
+    assert dual_pick.target_shell_edition == "pywebview"
+
+    # Pure Tauri Windows release prefers NSIS setup over portable ZIP
+    pure_tauri_win = {
+        **dual_win,
+        "assets": [
+            item for item in dual_win["assets"] if item["name"] != "conflua-0.240.0-windows-x64.zip"
+        ],
+    }
+    nsis_pick = extract_desktop_release_candidate(
+        pure_tauri_win, win_target, shell_edition="pywebview"
+    )
+    assert nsis_pick is not None
+    assert nsis_pick.asset_name == "conflua-0.240.0-windows-x64-tauri-setup.exe"
+    assert nsis_pick.asset_kind == "nsis"
+    assert nsis_pick.target_shell_edition == "tauri"
+    assert nsis_pick.expected_sha256 == nsis_sha
+    assert nsis_pick.sha256_url is not None
+
+    # Pure Tauri Windows release without NSIS falls back to Tauri ZIP
+    zip_only_tauri_win = {
+        **pure_tauri_win,
+        "assets": [
+            item
+            for item in pure_tauri_win["assets"]
+            if not str(item["name"]).startswith("conflua-0.240.0-windows-x64-tauri-setup.exe")
+        ],
+    }
+    zip_pick = extract_desktop_release_candidate(
+        zip_only_tauri_win, win_target, shell_edition="pywebview"
+    )
+    assert zip_pick is not None
+    assert zip_pick.asset_name == "conflua-0.240.0-windows-x64-tauri.zip"
+    assert zip_pick.asset_kind == "zip"
+    assert zip_pick.target_shell_edition == "tauri"
+    assert zip_pick.expected_sha256 == zip_sha
+
+    # Untrusted PyWebView / NSIS URLs are skipped, and untrusted-only release is rejected
+    untrusted_pyw_and_nsis = {
+        **dual_win,
+        "assets": [
+            {
+                "name": "conflua-0.240.0-windows-x64.zip",
+                "browser_download_url": "https://evil.example/conflua-0.240.0-windows-x64.zip",
+                "size": 100,
+            },
+            {
+                "name": "conflua-0.240.0-windows-x64-tauri-setup.exe",
+                "browser_download_url": (
+                    "https://evil.example/conflua-0.240.0-windows-x64-tauri-setup.exe"
+                ),
+                "size": 300,
+            },
+            {
+                "name": "conflua-0.240.0-windows-x64-tauri.zip",
+                "browser_download_url": f"{base_url}/conflua-0.240.0-windows-x64-tauri.zip",
+                "size": 200,
+            },
+        ],
+    }
+    skipped = extract_desktop_release_candidate(
+        untrusted_pyw_and_nsis, win_target, shell_edition="pywebview"
+    )
+    assert skipped is not None
+    assert skipped.asset_name == "conflua-0.240.0-windows-x64-tauri.zip"
+    assert skipped.target_shell_edition == "tauri"
+
+    untrusted_only = {
+        **dual_win,
+        "assets": [
+            {
+                "name": "conflua-0.240.0-windows-x64-tauri.zip",
+                "browser_download_url": "https://evil.example/tauri.zip",
+                "size": 200,
+            },
+        ],
+    }
+    assert (
+        extract_desktop_release_candidate(untrusted_only, win_target, shell_edition="pywebview")
+        is None
+    )
+
+    # Newer dual release beats older pure Tauri release and keeps target_shell_edition=pywebview
+    newer_dual = {
+        **dual_win,
+        "tag_name": "v0.241.0",
+        "assets": [
+            {
+                "name": "conflua-0.241.0-windows-x64.zip",
+                "browser_download_url": (
+                    "https://github.com/leoninew/conflua/releases/download/"
+                    "v0.241.0/conflua-0.241.0-windows-x64.zip"
+                ),
+                "size": 100,
+            },
+            {
+                "name": "conflua-0.241.0-windows-x64-tauri.zip",
+                "browser_download_url": (
+                    "https://github.com/leoninew/conflua/releases/download/"
+                    "v0.241.0/conflua-0.241.0-windows-x64-tauri.zip"
+                ),
+                "size": 200,
+            },
+        ],
+    }
+    picked_newer = select_desktop_release_from_list(
+        [pure_tauri_win, newer_dual], win_target, shell_edition="pywebview"
+    )
+    assert picked_newer is not None
+    assert picked_newer.version == "0.241.0"
+    assert picked_newer.target_shell_edition == "pywebview"
+
+    # macOS amd64 & arm64 cross-edition fallback matches -tauri.zip and ignores -tauri-setup.exe
+    for arch in ("amd64", "arm64"):
+        mac_target = DesktopPlatformTarget(system="macos", architecture=arch)
+        dual_mac = {
+            "tag_name": "v0.240.0",
+            "draft": False,
+            "prerelease": False,
+            "assets": [
+                {
+                    "name": f"conflua-0.240.0-macos-{arch}.zip",
+                    "browser_download_url": f"{base_url}/conflua-0.240.0-macos-{arch}.zip",
+                    "size": 100,
+                },
+                {
+                    "name": f"conflua-0.240.0-macos-{arch}-tauri.zip",
+                    "browser_download_url": f"{base_url}/conflua-0.240.0-macos-{arch}-tauri.zip",
+                    "size": 200,
+                },
+            ],
+        }
+        mac_dual_pick = extract_desktop_release_candidate(
+            dual_mac, mac_target, shell_edition="pywebview"
+        )
+        assert mac_dual_pick is not None
+        assert mac_dual_pick.asset_name == f"conflua-0.240.0-macos-{arch}.zip"
+        assert mac_dual_pick.target_shell_edition == "pywebview"
+
+        pure_tauri_mac = {
+            "tag_name": "v0.240.0",
+            "draft": False,
+            "prerelease": False,
+            "assets": [
+                {
+                    "name": f"conflua-0.240.0-macos-{arch}-tauri-setup.exe",
+                    "browser_download_url": (
+                        f"{base_url}/conflua-0.240.0-macos-{arch}-tauri-setup.exe"
+                    ),
+                    "size": 300,
+                },
+                {
+                    "name": f"conflua-0.240.0-macos-{arch}-tauri.zip",
+                    "browser_download_url": f"{base_url}/conflua-0.240.0-macos-{arch}-tauri.zip",
+                    "size": 200,
+                },
+            ],
+        }
+        mac_cross = extract_desktop_release_candidate(
+            pure_tauri_mac, mac_target, shell_edition="pywebview"
+        )
+        assert mac_cross is not None
+        assert mac_cross.asset_name == f"conflua-0.240.0-macos-{arch}-tauri.zip"
+        assert mac_cross.asset_kind == "zip"
+        assert mac_cross.target_shell_edition == "tauri"
+
+        pyw_only_mac = {
+            "tag_name": "v0.240.0",
+            "draft": False,
+            "prerelease": False,
+            "assets": [
+                {
+                    "name": f"conflua-0.240.0-macos-{arch}.zip",
+                    "browser_download_url": f"{base_url}/conflua-0.240.0-macos-{arch}.zip",
+                    "size": 100,
+                },
+            ],
+        }
+        assert (
+            extract_desktop_release_candidate(pyw_only_mac, mac_target, shell_edition="tauri")
+            is None
+        )
+
+
+def test_pywebview_cross_edition_windows_zip_upgrade_and_cache_revalidation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import conflua.bootstrap.desktop.host.update.manager as update_manager_mod
+    from conflua.bootstrap.desktop.host.update import extract_desktop_archive
+
+    user_root = tmp_path / "user"
+    install_dir = tmp_path / "install" / "conflua"
+    (install_dir / "_internal").mkdir(parents=True)
+    (install_dir / "conflua.exe").write_bytes(b"pyw-shell")
+    (install_dir / "_internal" / "conflua-cli.exe").write_bytes(b"pyw-cli")
+
+    archive_bytes = _make_tauri_windows_zip(tmp_path / "win-tauri.zip")
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    release_payload: dict[str, Any] = {
+        "tag_name": "v0.242.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.242.0",
+        "assets": [
+            {
+                "name": "conflua-0.242.0-windows-x64-tauri.zip",
+                "browser_download_url": (
+                    "https://github.com/leoninew/conflua/releases/download/"
+                    "v0.242.0/conflua-0.242.0-windows-x64-tauri.zip"
+                ),
+                "size": len(archive_bytes),
+                "digest": f"sha256:{archive_sha}",
+            },
+        ],
+    }
+    zip_fetches = 0
+
+    def opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        nonlocal zip_fetches
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        zip_fetches += 1
+        return _FakeHttpResponse(archive_bytes)
+
+    target = DesktopPlatformTarget(system="windows", architecture="x64")
+    exit_called = threading.Event()
+    launched: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        update_manager_mod,
+        "launch_external_updater",
+        lambda **kwargs: launched.append(kwargs),
+    )
+
+    manager = DesktopUpdateManager(
+        user_root=user_root,
+        current_version="0.228.0",
+        target=target,
+        install_capability=InstallCapability(True, install_dir),
+        url_opener=opener,
+        on_trigger_exit=exit_called.set,
+        shell_edition="pywebview",
+    )
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "available")
+    assert manager.get_state()["assetName"] == "conflua-0.242.0-windows-x64-tauri.zip"
+
+    manager.download_update()
+    _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
+    assert zip_fetches == 1
+
+    # Re-calling download_update revalidates cache using target_shell_edition="tauri"
+    cached_state = manager.download_update()
+    assert cached_state["status"] == "ready_to_install"
+    assert zip_fetches == 1
+
+    # A second PyWebView manager probing disk cache recognizes the cached Tauri archive
+    restarted = DesktopUpdateManager(
+        user_root=user_root,
+        current_version="0.228.0",
+        target=target,
+        install_capability=InstallCapability(True, install_dir),
+        url_opener=opener,
+        shell_edition="pywebview",
+    )
+    restarted.check_for_update(manual=True)
+    _wait_until(lambda: restarted.get_state()["status"] == "ready_to_install")
+    assert zip_fetches == 1
+
+    install_state = manager.install_update()
+    assert install_state["status"] == "installing"
+    assert exit_called.wait(timeout=2.0)
+    assert len(launched) == 1
+    assert (launched[0]["staged_root"] / "conflua.exe").is_file()
+    assert (launched[0]["staged_root"] / "conflua-cli.exe").is_file()
+    assert (launched[0]["staged_root"] / "_internal").is_dir()
+
+    # Incomplete Tauri ZIP (missing _internal/) is rejected even in cross-edition mode
+    bad_win_zip = tmp_path / "win-tauri-bad.zip"
+    with ZipFile(bad_win_zip, "w") as zf:
+        zf.writestr("conflua/conflua.exe", b"shell")
+        zf.writestr("conflua/conflua-cli.exe", b"cli")
+    bad_bytes = bad_win_zip.read_bytes()
+    bad_sha = hashlib.sha256(bad_bytes).hexdigest()
+    bad_release = {
+        **release_payload,
+        "assets": [
+            {
+                **release_payload["assets"][0],
+                "size": len(bad_bytes),
+                "digest": f"sha256:{bad_sha}",
+            }
+        ],
+    }
+
+    def bad_opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(bad_release).encode("utf-8"))
+        return _FakeHttpResponse(bad_bytes)
+
+    bad_mgr = DesktopUpdateManager(
+        user_root=tmp_path / "bad-win-user",
+        current_version="0.228.0",
+        target=target,
+        install_capability=InstallCapability(True, install_dir),
+        url_opener=bad_opener,
+        shell_edition="pywebview",
+    )
+    bad_mgr.check_for_update(manual=True)
+    _wait_until(lambda: bad_mgr.get_state()["status"] == "available")
+    bad_mgr.download_update()
+    _wait_until(lambda: bad_mgr.get_state()["status"] == "error")
+    assert bad_mgr.get_state()["errorCode"] == "verification_failed"
+    assert bad_mgr.get_state()["downloadedPath"] is None
+
+    # Directory entry masquerading as conflua-cli.exe must fail extraction verification
+    dir_cli_zip = tmp_path / "win-tauri-dir-cli.zip"
+    with ZipFile(dir_cli_zip, "w") as zf:
+        zf.writestr("conflua/conflua.exe", b"shell")
+        zf.writestr("conflua/conflua-cli.exe/", b"")
+        zf.writestr("conflua/_internal/config.yaml", b"ok\n")
+    with pytest.raises(ArchiveVerificationError, match="missing sidecar"):
+        extract_desktop_archive(
+            dir_cli_zip, tmp_path / "stage-dir-cli", target, shell_edition="tauri"
+        )
+
+
+def test_pywebview_cross_edition_windows_nsis_upgrade_and_relaunch_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import conflua.bootstrap.desktop.host.update.manager as update_manager_mod
+    from conflua.bootstrap.desktop.host.update import (
+        PORTABLE_MIGRATION_FILENAME,
+        build_windows_nsis_bridge_script,
+    )
+
+    install_dir = tmp_path / "pyw-portable" / "conflua"
+    (install_dir / "_internal").mkdir(parents=True)
+    (install_dir / "conflua.exe").write_bytes(b"pyw-shell")
+    (install_dir / "_internal" / "conflua-cli.exe").write_bytes(b"pyw-cli")
+
+    installer_bytes = b"MZ-cross-edition-nsis-payload" * 8
+    installer_sha = hashlib.sha256(installer_bytes).hexdigest()
+    sha_text = f"{installer_sha}  conflua-0.243.0-windows-x64-tauri-setup.exe\n".encode()
+    release_payload: dict[str, Any] = {
+        "tag_name": "v0.243.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.243.0",
+        "assets": [
+            {
+                "name": "conflua-0.243.0-windows-x64-tauri-setup.exe",
+                "browser_download_url": (
+                    "https://github.com/leoninew/conflua/releases/download/"
+                    "v0.243.0/conflua-0.243.0-windows-x64-tauri-setup.exe"
+                ),
+                "size": len(installer_bytes),
+            },
+            {
+                "name": "conflua-0.243.0-windows-x64-tauri-setup.exe.sha256",
+                "browser_download_url": (
+                    "https://github.com/leoninew/conflua/releases/download/"
+                    "v0.243.0/conflua-0.243.0-windows-x64-tauri-setup.exe.sha256"
+                ),
+                "size": len(sha_text),
+            },
+        ],
+    }
+
+    def opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        if req.full_url.endswith(".sha256"):
+            return _FakeHttpResponse(sha_text)
+        return _FakeHttpResponse(installer_bytes)
+
+    user_root = tmp_path / "user"
+    exit_called = threading.Event()
+    bridge_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        update_manager_mod,
+        "launch_windows_nsis_bridge",
+        lambda **kwargs: bridge_calls.append(kwargs),
+    )
+
+    manager = DesktopUpdateManager(
+        user_root=user_root,
+        current_version="0.228.0",
+        target=DesktopPlatformTarget(system="windows", architecture="x64"),
+        install_capability=InstallCapability(True, install_dir),
+        url_opener=opener,
+        on_trigger_exit=exit_called.set,
+        shell_edition="pywebview",
+    )
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "available")
+    assert manager.get_state()["assetName"] == "conflua-0.243.0-windows-x64-tauri-setup.exe"
+
+    manager.download_update()
+    _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
+    downloaded_path = Path(manager.get_state()["downloadedPath"])
+
+    # Missing SHA-256 must still fail for cross-edition NSIS downloads
+    no_sha_release = {
+        **release_payload,
+        "assets": [release_payload["assets"][0]],
+    }
+
+    def no_sha_opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(no_sha_release).encode("utf-8"))
+        return _FakeHttpResponse(installer_bytes)
+
+    no_sha_mgr = DesktopUpdateManager(
+        user_root=tmp_path / "no-sha-cross",
+        current_version="0.228.0",
+        target=DesktopPlatformTarget(system="windows", architecture="x64"),
+        install_capability=InstallCapability(True, install_dir),
+        url_opener=no_sha_opener,
+        shell_edition="pywebview",
+    )
+    no_sha_mgr.check_for_update(manual=True)
+    _wait_until(lambda: no_sha_mgr.get_state()["status"] == "available")
+    no_sha_mgr.download_update()
+    _wait_until(lambda: no_sha_mgr.get_state()["status"] == "error")
+    assert no_sha_mgr.get_state()["errorCode"] == "verification_failed"
+
+    # Install writes migration marker and launches bridge script
+    result = manager.install_update()
+    assert result["status"] == "installing"
+    assert exit_called.wait(timeout=2.0)
+    assert len(bridge_calls) == 1
+    assert bridge_calls[0]["extra_wait_pids"] == ()
+    marker_path = user_root / PORTABLE_MIGRATION_FILENAME
+    assert marker_path.is_file()
+    assert json.loads(marker_path.read_text(encoding="utf-8"))["targetVersion"] == "0.243.0"
+
+    script = build_windows_nsis_bridge_script(
+        old_pid=4242,
+        installer_exe=downloaded_path,
+        log_file=user_root / "logs" / "updater.log",
+    )
+    assert "if ($proc.ExitCode -ne 0)" in script
+    exit_guard_idx = script.index("if ($proc.ExitCode -ne 0)")
+    relaunch_idx = script.index("Conflua\\conflua.exe")
+    assert relaunch_idx > exit_guard_idx
+    assert "$env:LOCALAPPDATA" in script
+    assert "Get-CimInstance Win32_Process" in script
+    assert "Launching installed Conflua: $installedExe" in script
+    assert "Installed Conflua is already running: $installedExe" in script
+    assert "Start-Process -FilePath $installedExe -WorkingDirectory $installedDir" in script
+    assert "Stop-Process" not in script
+
+
+def test_pywebview_cross_edition_macos_zip_upgrade_and_anti_mix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    import conflua.bootstrap.desktop.host.update.archive as archive_mod
+    import conflua.bootstrap.desktop.host.update.manager as update_manager_mod
+
+    user_root = tmp_path / "user"
+    apps_dir = tmp_path / "Applications"
+    install_app = apps_dir / "Conflua.app"
+    (install_app / "Contents" / "MacOS").mkdir(parents=True)
+    (install_app / "Contents" / "MacOS" / "conflua").write_bytes(b"pyw-app")
+
+    archive_bytes = _make_tauri_macos_zip(tmp_path / "mac-tauri.zip")
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    release_payload: dict[str, Any] = {
+        "tag_name": "v0.244.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.244.0",
+        "assets": [
+            {
+                "name": "conflua-0.244.0-macos-arm64-tauri.zip",
+                "browser_download_url": (
+                    "https://github.com/leoninew/conflua/releases/download/"
+                    "v0.244.0/conflua-0.244.0-macos-arm64-tauri.zip"
+                ),
+                "size": len(archive_bytes),
+                "digest": f"sha256:{archive_sha}",
+            },
+        ],
+    }
+
+    def opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        return _FakeHttpResponse(archive_bytes)
+
+    if sys.platform != "darwin":
+
+        def fake_ditto(cmd: list[str], **_kwargs: Any) -> Mock:
+            with ZipFile(cmd[3], "r") as zf:
+                zf.extractall(cmd[4])
+            return Mock(returncode=0)
+
+        monkeypatch.setattr(archive_mod.subprocess, "run", fake_ditto)
+
+    launched: list[dict[str, Any]] = []
+    exit_called = threading.Event()
+    monkeypatch.setattr(
+        update_manager_mod,
+        "launch_external_updater",
+        lambda **kwargs: launched.append(kwargs),
+    )
+
+    target = DesktopPlatformTarget(system="macos", architecture="arm64")
+    manager = DesktopUpdateManager(
+        user_root=user_root,
+        current_version="0.228.0",
+        target=target,
+        install_capability=InstallCapability(True, install_app),
+        url_opener=opener,
+        on_trigger_exit=exit_called.set,
+        shell_edition="pywebview",
+    )
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "available")
+    assert manager.get_state()["assetName"] == "conflua-0.244.0-macos-arm64-tauri.zip"
+
+    manager.download_update()
+    _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
+    assert manager.download_update()["status"] == "ready_to_install"
+
+    install_state = manager.install_update()
+    assert install_state["status"] == "installing"
+    assert exit_called.wait(timeout=2.0)
+    assert len(launched) == 1
+    staged_app = launched[0]["staged_root"]
+    assert (staged_app / "Contents" / "MacOS" / "conflua").is_file()
+    assert (staged_app / "Contents" / "Resources" / "backend" / "conflua-cli").is_file()
+
+    # PyWebView-named archive containing Tauri macOS backend must still be rejected
+    mixed_release = {
+        **release_payload,
+        "assets": [
+            {
+                "name": "conflua-0.244.0-macos-arm64.zip",
+                "browser_download_url": (
+                    "https://github.com/leoninew/conflua/releases/download/"
+                    "v0.244.0/conflua-0.244.0-macos-arm64.zip"
+                ),
+                "size": len(archive_bytes),
+                "digest": f"sha256:{archive_sha}",
+            }
+        ],
+    }
+
+    def mixed_opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(mixed_release).encode("utf-8"))
+        return _FakeHttpResponse(archive_bytes)
+
+    mixed_mgr = DesktopUpdateManager(
+        user_root=tmp_path / "mixed-mac-user",
+        current_version="0.228.0",
+        target=target,
+        install_capability=InstallCapability(True, install_app),
+        url_opener=mixed_opener,
+        shell_edition="pywebview",
+    )
+    mixed_mgr.check_for_update(manual=True)
+    _wait_until(lambda: mixed_mgr.get_state()["status"] == "available")
+    mixed_mgr.download_update()
+    _wait_until(lambda: mixed_mgr.get_state()["status"] == "error")
+    assert mixed_mgr.get_state()["errorCode"] == "verification_failed"
+    assert mixed_mgr.get_state()["downloadedPath"] is None
+
+    # Incomplete macOS Tauri archive (missing backend/_internal) must fail verification
+    incomplete_mac = tmp_path / "mac-tauri-incomplete.zip"
+    with ZipFile(incomplete_mac, "w") as zf:
+        zf.writestr("Conflua.app/Contents/MacOS/conflua", b"macho-shell")
+        zf.writestr("Conflua.app/Contents/Info.plist", b"<plist/>")
+        zf.writestr("Conflua.app/Contents/Resources/backend/conflua-cli", b"macho-cli")
+    inc_bytes = incomplete_mac.read_bytes()
+    inc_sha = hashlib.sha256(inc_bytes).hexdigest()
+    inc_release = {
+        **release_payload,
+        "assets": [
+            {
+                **release_payload["assets"][0],
+                "size": len(inc_bytes),
+                "digest": f"sha256:{inc_sha}",
+            }
+        ],
+    }
+
+    def inc_opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(inc_release).encode("utf-8"))
+        return _FakeHttpResponse(inc_bytes)
+
+    inc_mgr = DesktopUpdateManager(
+        user_root=tmp_path / "inc-mac-user",
+        current_version="0.228.0",
+        target=target,
+        install_capability=InstallCapability(True, install_app),
+        url_opener=inc_opener,
+        shell_edition="pywebview",
+    )
+    inc_mgr.check_for_update(manual=True)
+    _wait_until(lambda: inc_mgr.get_state()["status"] == "available")
+    inc_mgr.download_update()
+    _wait_until(lambda: inc_mgr.get_state()["status"] == "error")
+    assert inc_mgr.get_state()["errorCode"] == "verification_failed"
+    assert inc_mgr.get_state()["downloadedPath"] is None

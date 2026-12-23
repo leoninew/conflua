@@ -128,4 +128,6 @@ def extract_desktop_archive(
     extracted_dir = stage_dir / "conflua"
     if not (extracted_dir / "conflua.exe").is_file():
         raise ArchiveVerificationError("Extracted Windows package is incomplete")
+    if shell_edition == "tauri" and not (extracted_dir / "conflua-cli.exe").is_file():
+        raise ArchiveVerificationError("Extracted Windows Tauri package is missing sidecar")
     return extracted_dir
