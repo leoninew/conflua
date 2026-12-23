@@ -8,7 +8,8 @@ Download and extract your platform package from [GitHub Releases](https://github
 
 | Platform | Launch Desktop App | CLI Executable |
 | --- | --- | --- |
-| Windows x64 | Run `conflua.exe` (keep `_internal/` alongside it; requires WebView2 Runtime). | `conflua.exe` in the extracted folder |
+| Windows x64 (PyWebView) | Run `conflua.exe` (keep `_internal/` alongside it; requires WebView2 Runtime). | `conflua.exe` in the extracted folder |
+| Windows x64 (Tauri 2) | Run `conflua.exe` (keep `conflua-cli.exe` and `_internal/` alongside it; requires WebView2 Runtime). | `conflua-cli.exe` in the extracted folder |
 | macOS | Choose `macos-arm64` (Apple Silicon) or `macos-amd64` (Intel) and open `Conflua.app`. | `Conflua.app/Contents/MacOS/conflua` (use full path) |
 
 Run `<binary> --help` for full flags, or `uv run --locked conflua` inside a source checkout. Run `conflua --version` to print the installed version.

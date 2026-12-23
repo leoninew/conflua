@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
-from conflua.bootstrap.desktop.host.update.release import DesktopPlatformTarget
+from conflua.bootstrap.desktop.host.update.release import DesktopPlatformTarget, ShellEdition
 
 DOWNLOAD_CHUNK_BYTES = 64 * 1024
 
@@ -24,7 +24,12 @@ def compute_file_sha256(path: Path) -> str:
     return digest.hexdigest().lower()
 
 
-def validate_desktop_archive(archive_path: Path, target: DesktopPlatformTarget) -> None:
+def validate_desktop_archive(
+    archive_path: Path,
+    target: DesktopPlatformTarget,
+    *,
+    shell_edition: ShellEdition = "pywebview",
+) -> None:
     if not archive_path.is_file():
         raise ArchiveVerificationError("Downloaded archive does not exist")
     try:
@@ -47,11 +52,20 @@ def validate_desktop_archive(archive_path: Path, target: DesktopPlatformTarget) 
         normalized_names.add("/".join(parts))
 
     if target.system == "windows":
-        required = {"conflua/conflua.exe", "conflua/_internal/conflua-cli.exe"}
+        if shell_edition == "tauri":
+            required = {"conflua/conflua.exe", "conflua/conflua-cli.exe"}
+        else:
+            required = {"conflua/conflua.exe", "conflua/_internal/conflua-cli.exe"}
     else:
         required = {"Conflua.app/Contents/MacOS/conflua", "Conflua.app/Contents/Info.plist"}
 
     missing = [item for item in required if item not in normalized_names]
+    if (
+        target.system == "windows"
+        and shell_edition == "tauri"
+        and not any(name.startswith("conflua/_internal/") for name in normalized_names)
+    ):
+        missing.append("conflua/_internal/")
     if missing:
         raise ArchiveVerificationError(
             f"Desktop archive is missing expected entries: {', '.join(missing)}"
@@ -59,9 +73,13 @@ def validate_desktop_archive(archive_path: Path, target: DesktopPlatformTarget) 
 
 
 def extract_desktop_archive(
-    archive_path: Path, stage_dir: Path, target: DesktopPlatformTarget
+    archive_path: Path,
+    stage_dir: Path,
+    target: DesktopPlatformTarget,
+    *,
+    shell_edition: ShellEdition = "pywebview",
 ) -> Path:
-    validate_desktop_archive(archive_path, target)
+    validate_desktop_archive(archive_path, target, shell_edition=shell_edition)
     if stage_dir.exists():
         shutil.rmtree(stage_dir)
     stage_dir.mkdir(parents=True, exist_ok=True)

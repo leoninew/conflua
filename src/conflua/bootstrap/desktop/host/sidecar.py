@@ -7,7 +7,7 @@ import threading
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, TextIO, cast
 
 from fastapi import FastAPI
 
@@ -45,7 +45,7 @@ from conflua.bootstrap.desktop.host.startup import (
     _startup_language,
 )
 from conflua.bootstrap.desktop.host.tray import _resolve_tray_icon_path
-from conflua.bootstrap.desktop.host.update import DesktopUpdateManager
+from conflua.bootstrap.desktop.host.update import DesktopUpdateManager, ShellEdition
 from conflua.bootstrap.desktop.host.window_state import (
     MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
@@ -298,8 +298,23 @@ def run_desktop_host(
                 remote_user_root=context.state_root,
             )
             remote_runtime = None
-            update_manager = DesktopUpdateManager(user_root=active_user_root)
+            update_manager = DesktopUpdateManager(
+                user_root=active_user_root,
+                shell_edition=cast(ShellEdition, shell),
+                shell_pid=parent_pid,
+            )
             update_manager.cleanup_stale_downloads()
+
+            def _trigger_update_exit() -> None:
+                timer = threading.Timer(
+                    0.1,
+                    active_controller.request_shutdown,
+                    kwargs={"notify_offline": True},
+                )
+                timer.daemon = True
+                timer.start()
+
+            update_manager.set_exit_trigger(_trigger_update_exit)
             api_server_started = False
             ready_emitted = False
             try:

@@ -1,14 +1,14 @@
 # Task / 子任务 T06：windows-integration-acceptance
 
-最后修改时间: 2026-12-23 11:17:16
+最后修改时间: 2026-12-23 13:05:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Scope and plan / 范围与方案
 
-- 总意图与总计划：[意图](../../intent/20261223-tauri-desktop-shell.md)、[计划](../../plan/20261223-tauri-desktop-shell.md)（修订 1）；频道任务不适用。
+- 总意图与总计划：[意图](../../intent/20261223-tauri-desktop-shell.md)、[计划](../../plan/20261223-tauri-desktop-shell.md)（修订 2）；频道任务不适用。
 - 交付目标与验收：
   - 在 Windows x64 上完成 Tauri 版本集成验收、并行发布与 Android 回归，补齐文档并编写验证记录（A01–A09）。
 - 可写范围与前置依赖：
@@ -25,7 +25,20 @@ Draft
 
 ## Delivery and evidence / 交付与验证证据
 
-- 工作区与基线：`D:/SourceCodes/mywork/conflua-tauri`，分支 `conflua/tauri`，基线待记录。
-- 实际变更与偏差：待实施。
-- 检查结果：待实施。
-- 风险与阻塞：待实施。
+- 工作区与基线：`D:/SourceCodes/mywork/conflua-tauri`，分支 `conflua/tauri`，基线 `945fe47c`（整合 Stage 1、Stage 2 `f478de86`、T05 及 P0 ACL 修复，未执行 `git commit`）。
+- 实际变更与偏差：
+  - 更新用户文档（中英双语同步）：
+    - `help/content/getting-started/install.md`、`help/content/en/getting-started/install.md`：补充 Windows x64 Tauri 2 并行版下载文件（`conflua-<version>-windows-x64-tauri.zip`）、目录保留项、`conflua-cli.exe` 命令行入口、独立更新轨道与 `make desktop-tauri-dev`。
+    - `help/content/reference/cli.md`、`help/content/en/reference/cli.md`：桌面版入口表拆分为 Windows x64（PyWebView）与 Windows x64（Tauri 2），明确 Tauri CLI 为 `conflua-cli.exe`。
+    - `help/content/reference/settings-updates.md`、`help/content/en/reference/settings-updates.md`：补充 Windows x64 双版本独立更新轨道与 `~/.conflua/` 数据共享说明。
+  - 更新开发文档：
+    - `docs/guide/windows-desktop.md`：补充 PyWebView vs Tauri 2 并行版本对比表、更新后的源码结构、Tauri 2 sidecar JSON Lines 握手与 Job Object（C06）生命周期、安全模型与 `X-Conflua-Desktop-Token` 机制、本地构建与排障指南。
+    - `desktop/README.md`：同步更新 `capabilities/main.json` 权限说明，纳入 `build.rs` `AppManifest::commands` 自动生成的 5 条应用命令权限。
+  - 新增最终验证文档：`docs/verification/20261223-tauri-desktop-shell.md`（逐条记录 A01–A09 结论、门禁证据、打包版实测证据与环境受限项）。
+  - 偏差说明：本机无 Android 真机/模拟器（A04 真机矩阵）、不推送远端分支（CI 远端运行），且任务栏托盘视觉/右键菜单与 WebView2 瞬态右键菜单受 Windows UIA 限制，均已在验证文档中如实标注为待人工/CI 补验项。
+- 检查结果：
+  - 打包版实测捕获并推动主责闭环修复 1 处 P0 阻断缺陷（`desktop/build.rs` 与 `desktop/capabilities/main.json` 缺失远程 URL 应用级命令 ACL 授权），重编后 5 个 IPC 命令端到端全部通过。
+  - 全量门禁通过：`ruff check/format`（1,284 files）、`mypy`（524 + 10 + 9 files）、`pytest tests/unit scripts/test_agent.py`（**1,659 passed**）、Web `lint/format/typecheck/test/build`（**181 files / 1,171 passed**）、Rust `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked`（**29 passed**）。
+  - 制品构建与冒烟通过：`scripts/desktop_build.py --edition tauri --build/--smoke`（产出 `dist/conflua-0.228.0-windows-x64-tauri.zip` 45,486,294 字节，SHA-256 `effba70b...`）与 PyWebView `scripts/desktop_build.py --smoke` 全绿。
+  - 打包版隔离实测全部通过：A01 无白屏/几何记忆/最大化后最小化保持 `maximized: true`/越界 `(5000,5000)` 居中回退/三态单实例唤起/三种关闭行为/5 个 IPC 命令闭环/原生目录与文件对话框/资源管理器与终端打开/远程访问 200/更新检查/界面缩放/启动失败原生弹窗；A02 PyWebView↔Tauri 双向共存互斥唤起；A05 四类非法请求全 `403` 且零令牌泄露；A07 强杀外壳 **76ms** 回收 `conflua-cli.exe` 且终端进程存活（C06）。
+- 风险与阻塞：无阻断项；待人工抽检 Android 真机 APK 回归（A04）、系统托盘/WebView2 右键菜单/物理拔屏/活跃会话退出弹窗，以及推送后观察 GitHub Actions CI。

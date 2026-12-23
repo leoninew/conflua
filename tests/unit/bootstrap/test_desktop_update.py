@@ -905,3 +905,176 @@ def test_desktop_update_transport_caches_shared_opener_and_ssl_context(
     second = transport_mod._get_shared_opener()
     assert first is second
     assert build_calls == 1
+
+
+def _make_tauri_windows_zip(path: Path) -> bytes:
+    with ZipFile(path, "w") as zf:
+        zf.writestr("conflua/conflua.exe", b"tauri-shell-binary")
+        zf.writestr("conflua/conflua-cli.exe", b"python-sidecar-binary")
+        zf.writestr("conflua/_internal/resources/config/conflua.yaml", b"profile: app\n")
+    return path.read_bytes()
+
+
+def test_desktop_update_shell_edition_isolates_assets_and_archives(tmp_path: Path) -> None:
+    target = DesktopPlatformTarget(system="windows", architecture="x64")
+    dual_release = {
+        "tag_name": "v0.230.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.230.0",
+        "assets": [
+            {
+                "name": "conflua-0.230.0-windows-x64.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.230.0/conflua-0.230.0-windows-x64.zip",
+                "size": 100,
+            },
+            {
+                "name": "conflua-0.230.0-windows-x64-tauri.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.230.0/conflua-0.230.0-windows-x64-tauri.zip",
+                "size": 200,
+            },
+        ],
+    }
+    pyw_only_release = {
+        **dual_release,
+        "tag_name": "v0.231.0",
+        "assets": [
+            {
+                "name": "conflua-0.231.0-windows-x64.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.231.0/conflua-0.231.0-windows-x64.zip",
+                "size": 100,
+            },
+        ],
+    }
+    tauri_only_release = {
+        **dual_release,
+        "tag_name": "v0.232.0",
+        "assets": [
+            {
+                "name": "conflua-0.232.0-windows-x64-tauri.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.232.0/conflua-0.232.0-windows-x64-tauri.zip",
+                "size": 200,
+            },
+        ],
+    }
+
+    pyw_cand = extract_desktop_release_candidate(dual_release, target, shell_edition="pywebview")
+    tauri_cand = extract_desktop_release_candidate(dual_release, target, shell_edition="tauri")
+    assert pyw_cand is not None and pyw_cand.asset_name == "conflua-0.230.0-windows-x64.zip"
+    assert (
+        tauri_cand is not None and tauri_cand.asset_name == "conflua-0.230.0-windows-x64-tauri.zip"
+    )
+
+    # Cross-edition isolation: PyWebView never picks -tauri, Tauri never picks non-tauri
+    assert (
+        extract_desktop_release_candidate(tauri_only_release, target, shell_edition="pywebview")
+        is None
+    )
+    assert (
+        extract_desktop_release_candidate(pyw_only_release, target, shell_edition="tauri") is None
+    )
+    selected_pyw = select_desktop_release_from_list(
+        [tauri_only_release, pyw_only_release], target, shell_edition="pywebview"
+    )
+    selected_tauri = select_desktop_release_from_list(
+        [pyw_only_release, tauri_only_release], target, shell_edition="tauri"
+    )
+    assert selected_pyw is not None and selected_pyw.version == "0.231.0"
+    assert selected_tauri is not None and selected_tauri.version == "0.232.0"
+
+    # Archive layout verification differs between pywebview and tauri
+    tauri_zip = tmp_path / "tauri.zip"
+    _make_tauri_windows_zip(tauri_zip)
+    validate_desktop_archive(tauri_zip, target, shell_edition="tauri")
+    with pytest.raises(ArchiveVerificationError, match="_internal/conflua-cli.exe"):
+        validate_desktop_archive(tauri_zip, target, shell_edition="pywebview")
+
+    pyw_zip = tmp_path / "pyw.zip"
+    with ZipFile(pyw_zip, "w") as zf:
+        zf.writestr("conflua/conflua.exe", b"pyw")
+        zf.writestr("conflua/_internal/conflua-cli.exe", b"cli")
+    with pytest.raises(ArchiveVerificationError, match="conflua/conflua-cli.exe"):
+        validate_desktop_archive(pyw_zip, target, shell_edition="tauri")
+
+
+def test_tauri_update_install_waits_for_shell_pid_and_detects_cli_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import conflua.bootstrap.desktop.host.update.manager as update_manager_mod
+
+    install_dir = tmp_path / "install" / "conflua"
+    (install_dir / "_internal").mkdir(parents=True)
+    cli_exe = install_dir / "conflua-cli.exe"
+    cli_exe.write_bytes(b"cli")
+    (install_dir / "conflua.exe").write_bytes(b"shell")
+
+    cap = detect_install_capability(frozen=True, executable=cli_exe, platform_name="win32")
+    assert cap.can_apply_in_place is True
+    assert cap.install_root == install_dir.resolve()
+
+    script = build_windows_updater_script(
+        old_pid=1111,
+        install_dir=install_dir,
+        staged_dir=tmp_path / "staged",
+        updates_dir=tmp_path / "updates",
+        log_file=tmp_path / "updater.log",
+        extra_wait_pids=(2222,),
+    )
+    assert "$OldPid = 1111" in script
+    assert "$WaitPids = @(1111, 2222)" in script
+    assert "(Join-Path $InstallDir 'conflua-cli.exe')" in script
+
+    archive_src = tmp_path / "tauri-release.zip"
+    archive_bytes = _make_tauri_windows_zip(archive_src)
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    release_payload = {
+        "tag_name": "v0.230.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.230.0",
+        "assets": [
+            {
+                "name": "conflua-0.230.0-windows-x64-tauri.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.230.0/conflua-0.230.0-windows-x64-tauri.zip",
+                "size": len(archive_bytes),
+                "digest": f"sha256:{archive_sha}",
+            },
+        ],
+    }
+
+    def fake_opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        return _FakeHttpResponse(archive_bytes, headers={"Content-Length": str(len(archive_bytes))})
+
+    exit_called = threading.Event()
+    launched: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        update_manager_mod,
+        "launch_external_updater",
+        lambda **kwargs: launched.append(kwargs),
+    )
+    target = DesktopPlatformTarget(system="windows", architecture="x64")
+    manager = DesktopUpdateManager(
+        user_root=tmp_path / "user",
+        current_version="0.228.0",
+        target=target,
+        install_capability=cap,
+        url_opener=fake_opener,
+        on_trigger_exit=exit_called.set,
+        shell_edition="tauri",
+        shell_pid=54321,
+    )
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "available")
+    assert manager.get_state()["assetName"] == "conflua-0.230.0-windows-x64-tauri.zip"
+
+    manager.download_update()
+    _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
+
+    result = manager.install_update()
+    assert result["status"] == "installing"
+    assert exit_called.wait(timeout=2.0)
+    assert len(launched) == 1
+    assert launched[0]["extra_wait_pids"] == (54321,)
+    assert (launched[0]["staged_root"] / "conflua-cli.exe").is_file()

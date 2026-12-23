@@ -33,6 +33,7 @@ from conflua.bootstrap.desktop.host.update.installer import (
 from conflua.bootstrap.desktop.host.update.release import (
     DesktopPlatformTarget,
     ReleaseAssetCandidate,
+    ShellEdition,
     detect_desktop_target,
     is_newer_version,
     is_trusted_github_url,
@@ -80,6 +81,8 @@ class DesktopUpdateManager:
         now_ms: Callable[[], int] | None = None,
         open_location: Callable[[Path], None] = _open_file_location,
         on_trigger_exit: Callable[[], Any] | None = None,
+        shell_edition: ShellEdition = "pywebview",
+        shell_pid: int | None = None,
     ) -> None:
         self._user_root = user_root.resolve()
         self._updates_root = self._user_root / "updates"
@@ -92,6 +95,12 @@ class DesktopUpdateManager:
         self._now_ms = now_ms or (lambda: int(time.time() * 1000))
         self._open_location = open_location
         self._on_trigger_exit = on_trigger_exit
+        self._shell_edition: ShellEdition = shell_edition
+        self._shell_pid = (
+            shell_pid
+            if isinstance(shell_pid, int) and not isinstance(shell_pid, bool) and shell_pid > 0
+            else None
+        )
 
         self._lock = threading.Lock()
         self._event_sink: DesktopUiEventSink | None = None
@@ -402,7 +411,13 @@ class DesktopUpdateManager:
             stage_dir = capability.install_root.parent / (
                 f".conflua-update-stage-{candidate.version}-{os.getpid()}"
             )
-            staged_root = extract_desktop_archive(archive_path, stage_dir, target)
+            staged_root = (
+                extract_desktop_archive(archive_path, stage_dir, target)
+                if self._shell_edition == "pywebview"
+                else extract_desktop_archive(
+                    archive_path, stage_dir, target, shell_edition=self._shell_edition
+                )
+            )
             with self._lock:
                 if self._closed:
                     shutil.rmtree(stage_dir, ignore_errors=True)
@@ -461,6 +476,7 @@ class DesktopUpdateManager:
         version_dir: Path,
         stage_parent_dir: Path | None = None,
     ) -> None:
+        extra_wait_pids = (self._shell_pid,) if self._shell_pid is not None else ()
         launch_external_updater(
             updates_root=self._updates_root,
             log_file=self._user_root / "logs" / "updater.log",
@@ -470,6 +486,7 @@ class DesktopUpdateManager:
             staged_root=staged_root,
             version_dir=version_dir,
             stage_parent_dir=stage_parent_dir,
+            extra_wait_pids=extra_wait_pids,
         )
 
     def _run_check(self, generation: int, target: DesktopPlatformTarget) -> None:
@@ -478,6 +495,7 @@ class DesktopUpdateManager:
                 target,
                 url_opener=self._url_opener,
                 current_version=self._current_version,
+                shell_edition=self._shell_edition,
             )
         except urllib.error.HTTPError as exc:
             error_code = "rate_limited" if exc.code in {403, 429} else "http_error"
@@ -559,7 +577,10 @@ class DesktopUpdateManager:
                 return False
             if resolved_sha256 is not None and compute_file_sha256(archive_path) != resolved_sha256:
                 return False
-            validate_desktop_archive(archive_path, target)
+            if self._shell_edition == "pywebview":
+                validate_desktop_archive(archive_path, target)
+            else:
+                validate_desktop_archive(archive_path, target, shell_edition=self._shell_edition)
             return True
         except Exception:
             return False
@@ -621,7 +642,10 @@ class DesktopUpdateManager:
             if expected_sha256 is not None and actual_sha256 != expected_sha256:
                 raise ArchiveVerificationError("Downloaded archive SHA-256 verification failed")
 
-            validate_desktop_archive(part_path, target)
+            if self._shell_edition == "pywebview":
+                validate_desktop_archive(part_path, target)
+            else:
+                validate_desktop_archive(part_path, target, shell_edition=self._shell_edition)
             os.replace(part_path, final_path)
 
             with self._lock:

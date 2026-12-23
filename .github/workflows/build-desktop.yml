@@ -160,10 +160,118 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  build-windows-tauri:
+    name: Build windows-x64-tauri
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || '' }}
+          fetch-depth: 0
+
+      - name: Verify checked out release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf 'Invalid release tag: %s\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"
+          test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$(git rev-parse HEAD)"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          architecture: x64
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-suffix: windows-x64-tauri
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+
+      - name: Set up GNU Make
+        shell: pwsh
+        run: choco install make --yes --no-progress
+
+      - name: Set up Corepack and pnpm
+        working-directory: web
+        run: |
+          test -x "$(command -v corepack)" || npm install --global corepack
+          corepack enable
+          corepack prepare pnpm@10.34.9 --activate
+          corepack pnpm --version
+
+      - name: Install locked dependencies
+        run: make deps
+
+      - name: Check version consistency
+        run: |
+          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then
+            printf 'Release tag %s does not match project version v%s\n' "$RELEASE_TAG" "$version" >&2
+            exit 1
+          fi
+
+      - name: Check Tauri Rust shell
+        working-directory: desktop
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Build and package Windows Tauri desktop ZIP
+        id: tauri_binary
+        run: make desktop-tauri-build
+
+      - name: Smoke-test packaged Tauri CLI, MCP, and sidecar
+        run: make desktop-tauri-smoke
+
+      - name: Verify Tauri artifact name and checksum
+        env:
+          ARTIFACT_NAME: ${{ steps.tauri_binary.outputs.artifact_name }}
+          ARCHIVE_PATH: ${{ steps.tauri_binary.outputs.archive }}
+          SHA256_PATH: ${{ steps.tauri_binary.outputs.sha256 }}
+        run: |
+          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
+          test "$ARTIFACT_NAME" = "conflua-$version-windows-x64-tauri"
+          test -s "$ARCHIVE_PATH"
+          test -s "$SHA256_PATH"
+
+      - name: Upload Windows Tauri ZIP
+        if: env.RELEASE_TAG != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tauri_binary.outputs.artifact_name }}
+          path: ${{ steps.tauri_binary.outputs.archive }}
+          if-no-files-found: error
+          compression-level: 0
+
   release:
     name: Upload desktop ZIPs to Draft Release
     if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, build-windows-tauri]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -185,6 +293,7 @@ jobs:
           version="${RELEASE_TAG#v}"
           archives=(
             "dist/conflua-$version-windows-x64.zip"
+            "dist/conflua-$version-windows-x64-tauri.zip"
             "dist/conflua-$version-macos-amd64.zip"
             "dist/conflua-$version-macos-arm64.zip"
           )

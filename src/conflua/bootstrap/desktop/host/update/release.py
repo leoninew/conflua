@@ -16,6 +16,9 @@ _SEMVER_RE = re.compile(r"^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
 _SHA256_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
 
 
+ShellEdition = Literal["pywebview", "tauri"]
+
+
 @dataclass(frozen=True)
 class DesktopPlatformTarget:
     system: Literal["windows", "macos"]
@@ -24,6 +27,16 @@ class DesktopPlatformTarget:
     @property
     def suffix(self) -> str:
         return f"{self.system}-{self.architecture}"
+
+
+def expected_desktop_asset_name(
+    version: str,
+    target: DesktopPlatformTarget,
+    *,
+    shell_edition: ShellEdition = "pywebview",
+) -> str:
+    edition_suffix = "-tauri" if shell_edition == "tauri" else ""
+    return f"conflua-{version}-{target.suffix}{edition_suffix}.zip"
 
 
 @dataclass(frozen=True)
@@ -117,7 +130,10 @@ def _trim_release_notes(raw: object) -> str | None:
 
 
 def extract_desktop_release_candidate(
-    release: object, target: DesktopPlatformTarget
+    release: object,
+    target: DesktopPlatformTarget,
+    *,
+    shell_edition: ShellEdition = "pywebview",
 ) -> ReleaseAssetCandidate | None:
     if not isinstance(release, dict):
         return None
@@ -130,7 +146,7 @@ def extract_desktop_release_candidate(
     if parsed is None:
         return None
     version = f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
-    expected_name = f"conflua-{version}-{target.suffix}.zip"
+    expected_name = expected_desktop_asset_name(version, target, shell_edition=shell_edition)
     sha_name = f"{expected_name}.sha256"
 
     raw_assets = release.get("assets")
@@ -188,14 +204,17 @@ def extract_desktop_release_candidate(
 
 
 def select_desktop_release_from_list(
-    releases: object, target: DesktopPlatformTarget
+    releases: object,
+    target: DesktopPlatformTarget,
+    *,
+    shell_edition: ShellEdition = "pywebview",
 ) -> ReleaseAssetCandidate | None:
     if not isinstance(releases, list):
         return None
     best: ReleaseAssetCandidate | None = None
     best_semver: tuple[int, int, int] | None = None
     for item in releases:
-        candidate = extract_desktop_release_candidate(item, target)
+        candidate = extract_desktop_release_candidate(item, target, shell_edition=shell_edition)
         if candidate is None:
             continue
         semver = parse_semver(candidate.version)

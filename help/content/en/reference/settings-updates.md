@@ -57,7 +57,7 @@ Configure incoming reply alerts under **Settings → General → Alerts** (or Cl
 
 Desktop and Android silently check [GitHub Releases](https://github.com/leoninew/conflua/releases) on startup (skipping drafts and prereleases) and notify you in menus and **About** when a new release is ready:
 
-- **Desktop**: Downloads the platform ZIP, verifies its checksum, and updates smoothly on restart (with automatic rollback if anything fails).
+- **Desktop**: Downloads the platform ZIP, verifies its checksum, and updates smoothly on restart (with automatic rollback if anything fails). On Windows x64, PyWebView (`windows-x64.zip`) and Tauri 2 (`windows-x64-tauri.zip`) editions stay on their own update track so they never overwrite each other, while sharing `~/.conflua/` cleanly.
 - **Android**: Downloads and verifies the signed APK, then opens the system installer. If you also run a developer debug build (`Conflua Debug`), release updates will not overwrite it.
 
 ## Where Config, Logs & Data Live

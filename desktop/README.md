@@ -37,7 +37,7 @@ desktop/
 - 初始化脚本仅在 `ready.url` 同源下注入 `window.__confluaDesktopShell = { kind: "tauri", apiVersion: 1, token }`（冻结且不可覆写）。
 - IPC 命令清单：`exit_app`、`cancel_exit`、`shell_set_unread(hasUnread, count)`、`shell_sync_language(locale)`、`shell_info`。
 - 有活跃会话或处于询问模式关闭时调用 `window.__confluaRequestDesktopExit({ activeSessionCount })`；页面未就绪或返回非 `true` 时退回原生确认框。
-- `capabilities/main.json` 仅放行 `http://127.0.0.1:*/**` 与 `http://localhost:*/**`，权限为 `core:default`、`dialog:allow-open`、`dialog:allow-message`、`dialog:allow-confirm`。
+- `capabilities/main.json` 仅放行 `http://127.0.0.1:*/**` 与 `http://localhost:*/**`，权限为 `core:default`、`dialog:allow-open`、`dialog:allow-message`、`dialog:allow-confirm` 及 `build.rs` 通过 `AppManifest::commands` 自动生成的 5 条应用命令权限（`allow-exit-app`、`allow-cancel-exit`、`allow-shell-set-unread`、`allow-shell-sync-language`、`allow-shell-info`）。
 
 ## 开发与验证
 

@@ -4,7 +4,7 @@ import os
 import subprocess
 import sys
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -115,6 +115,16 @@ def _windows_updater_creation_flags() -> int:
     )
 
 
+def _normalize_wait_pids(old_pid: int, extra_wait_pids: Sequence[int]) -> list[int]:
+    return list(
+        dict.fromkeys(
+            pid
+            for pid in (old_pid, *extra_wait_pids)
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
+        )
+    )
+
+
 def build_windows_updater_script(
     *,
     old_pid: int,
@@ -123,7 +133,10 @@ def build_windows_updater_script(
     updates_dir: Path,
     log_file: Path,
     stage_parent_dir: Path | None = None,
+    extra_wait_pids: Sequence[int] = (),
 ) -> str:
+    wait_pids = _normalize_wait_pids(old_pid, extra_wait_pids)
+    wait_pids_expr = ", ".join(str(pid) for pid in wait_pids)
     install_str = _ps_quote(str(install_dir.resolve()))
     staged_str = _ps_quote(str(staged_dir.resolve()))
     updates_str = _ps_quote(str(updates_dir.resolve()))
@@ -133,6 +146,7 @@ def build_windows_updater_script(
         [
             "$ErrorActionPreference = 'Stop'",
             f"$OldPid = {old_pid}",
+            f"$WaitPids = @({wait_pids_expr})",
             f"$InstallDir = {install_str}",
             f"$StagedDir = {staged_str}",
             f"$UpdatesDir = {updates_str}",
@@ -168,16 +182,23 @@ def build_windows_updater_script(
             "  } catch {}",
             "}",
             "try {",
-            '  Write-Log "Updater started for PID=$OldPid install=$InstallDir staged=$StagedDir"',
+            "  $pidList = $WaitPids -join ','",
+            '  Write-Log "Updater started for PIDs=$pidList install=$InstallDir staged=$StagedDir"',
             "  $deadline = (Get-Date).AddSeconds(60)",
             "  while ((Get-Date) -lt $deadline) {",
-            "    if (-not (Get-Process -Id $OldPid -ErrorAction SilentlyContinue)) { break }",
+            "    $alive = @($WaitPids | Where-Object {",
+            "      Get-Process -Id $_ -ErrorAction SilentlyContinue",
+            "    })",
+            "    if ($alive.Count -eq 0) { break }",
             "    Start-Sleep -Milliseconds 250",
             "  }",
-            "  if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) {",
-            '    Write-Log "Timed out waiting for PID=$OldPid to exit"',
+            "  foreach ($waitPid in $WaitPids) {",
+            "    if (Get-Process -Id $waitPid -ErrorAction SilentlyContinue) {",
+            '      Write-Log "Timed out waiting for PID=$waitPid to exit"',
+            "    }",
             "  }",
             "  $cliPaths = @(",
+            "    (Join-Path $InstallDir 'conflua-cli.exe'),",
             "    (Join-Path $InstallDir '_internal\\conflua-cli.exe'),",
             "    (Join-Path $InstallDir 'conflua.com')",
             "  )",
@@ -267,13 +288,17 @@ def build_macos_updater_script(
     updates_dir: Path,
     log_file: Path,
     stage_parent_dir: Path | None = None,
+    extra_wait_pids: Sequence[int] = (),
 ) -> str:
+    wait_pids = _normalize_wait_pids(old_pid, extra_wait_pids)
+    wait_pids_expr = " ".join(str(pid) for pid in wait_pids)
     stage_parent_str = _sh_quote(str(stage_parent_dir.resolve())) if stage_parent_dir else "''"
     return "\n".join(
         [
             "#!/bin/sh",
             "set -eu",
             f"OLD_PID={old_pid}",
+            f'WAIT_PIDS="{wait_pids_expr}"',
             f"INSTALL_APP={_sh_quote(str(install_app.resolve()))}",
             f"STAGED_APP={_sh_quote(str(staged_app.resolve()))}",
             f"UPDATES_DIR={_sh_quote(str(updates_dir.resolve()))}",
@@ -282,10 +307,14 @@ def build_macos_updater_script(
             'BACKUP_APP="${INSTALL_APP}.bak-$(date +%Y%m%d%H%M%S)"',
             'mkdir -p "$(dirname "$LOG_FILE")"',
             'log() { printf "[%s] %s\\n" "$(date "+%Y-%m-%d %H:%M:%S")" "$1" >> "$LOG_FILE"; }',
-            'log "Updater started for PID=$OLD_PID app=$INSTALL_APP"',
+            'log "Updater started for PIDs=$WAIT_PIDS app=$INSTALL_APP"',
             "i=0",
             'while [ "$i" -lt 240 ]; do',
-            '  if ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi',
+            "  alive=0",
+            "  for pid in $WAIT_PIDS; do",
+            '    if kill -0 "$pid" 2>/dev/null; then alive=1; fi',
+            "  done",
+            '  if [ "$alive" -eq 0 ]; then break; fi',
             "  sleep 0.25",
             "  i=$((i + 1))",
             "done",
@@ -324,6 +353,7 @@ def launch_external_updater(
     staged_root: Path,
     version_dir: Path,
     stage_parent_dir: Path | None = None,
+    extra_wait_pids: Sequence[int] = (),
 ) -> None:
     updates_root.mkdir(parents=True, exist_ok=True)
     old_pid = os.getpid()
@@ -338,6 +368,7 @@ def launch_external_updater(
             updates_dir=version_dir,
             log_file=log_file,
             stage_parent_dir=stage_parent_dir,
+            extra_wait_pids=extra_wait_pids,
         )
         script_path.write_text(script_text, encoding="utf-8-sig")
         subprocess.Popen(
@@ -371,6 +402,7 @@ def launch_external_updater(
         updates_dir=version_dir,
         log_file=log_file,
         stage_parent_dir=stage_parent_dir,
+        extra_wait_pids=extra_wait_pids,
     )
     script_path.write_text(script_text, encoding="utf-8")
     os.chmod(script_path, 0o700)

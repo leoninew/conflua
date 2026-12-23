@@ -693,3 +693,112 @@ def test_build_desktop_package_runs_web_before_hook_and_pyinstaller(
         tmp_path,
         binary.pyinstaller_build_command("/tools/uv"),
     )
+
+
+def _create_tauri_package(root: Path, version: str = "0.228.0") -> Path:
+    package = create_package(root, "windows", version=version)
+    # Remove PyWebView-only files and move conflua-cli.exe to top-level flat layout.
+    (package / "conflua.com").unlink()
+    cli_src = package / "_internal" / "conflua-cli.exe"
+    cli_dst = package / "conflua-cli.exe"
+    cli_src.replace(cli_dst)
+    (package / "_internal" / "conflua.pyz").unlink()
+    shutil.rmtree(package / "_internal" / "webview")
+    return package
+
+
+def test_build_tauri_package_runs_web_pyinstaller_cargo_and_copies_shell(
+    binary: ModuleType, tmp_path: Path
+) -> None:
+    events: list[object] = []
+
+    def fake_run_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
+        events.append((cwd, list(command)))
+        if "cargo" in command[0]:
+            shell_out = tmp_path / "desktop" / "target" / "release" / "conflua.exe"
+            shell_out.parent.mkdir(parents=True, exist_ok=True)
+            shell_out.write_bytes(b"tauri-exe")
+
+    package_dir = binary.build_tauri_package(
+        repo_root=tmp_path,
+        env={"PATH": "/tools"},
+        run_step=fake_run_step,
+        which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm", "cargo"} else None,
+    )
+    assert package_dir == tmp_path / "dist" / "tauri" / "conflua"
+    assert (package_dir / "conflua.exe").read_bytes() == b"tauri-exe"
+    assert events == [
+        (tmp_path / "web", ["/tools/pnpm", "build"]),
+        (
+            tmp_path,
+            [
+                "/tools/uv",
+                "run",
+                "--locked",
+                "--no-sync",
+                "pyinstaller",
+                "--noconfirm",
+                "--clean",
+                "--distpath",
+                "dist/tauri",
+                "--workpath",
+                "build/pyinstaller-tauri",
+                "packaging/tauri/backend.spec",
+            ],
+        ),
+        (
+            tmp_path,
+            [
+                "/tools/cargo",
+                "build",
+                "--release",
+                "--manifest-path",
+                "desktop/Cargo.toml",
+                "--locked",
+            ],
+        ),
+    ]
+
+
+def test_validate_tauri_package_hygiene_and_sha256(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import PyInstaller.archive.readers as readers
+
+    pkg = _create_tauri_package(tmp_path / "tauri", version="0.228.0")
+    executable = binary.validate_package(pkg, "windows", "x64", "0.228.0", edition="tauri")
+    assert executable == pkg / "conflua.exe"
+
+    # Reject leaked webview artifact in _internal/
+    (pkg / "_internal" / "webview").mkdir()
+    with pytest.raises(ValueError, match="Unexpected dev-only artifacts.*webview"):
+        binary.validate_package(pkg, "windows", "x64", "0.228.0", edition="tauri")
+    shutil.rmtree(pkg / "_internal" / "webview")
+
+    # Reject unexpected conflua.com in Tauri package
+    (pkg / "conflua.com").write_bytes(b"shim")
+    with pytest.raises(ValueError, match="Unexpected desktop executables"):
+        binary.validate_package(pkg, "windows", "x64", "0.228.0", edition="tauri")
+    (pkg / "conflua.com").unlink()
+
+    # PYZ hygiene verifies embedded PYZ inside conflua-cli.exe excludes webview/clr/dev
+    toc: dict[str, tuple[int, int, int]] = {"conflua": (1, 0, 10), "uvicorn": (1, 10, 20)}
+    monkeypatch.setattr(
+        readers,
+        "CArchiveReader",
+        lambda _path: Mock(open_embedded_archive=lambda _name: Mock(toc=toc)),
+    )
+    binary.validate_pyz_hygiene(pkg, "windows", edition="tauri")
+
+    toc["webview.window"] = (1, 20, 30)
+    with pytest.raises(ValueError, match="Unexpected dev-only modules.*webview"):
+        binary.validate_pyz_hygiene(pkg, "windows", edition="tauri")
+
+    # SHA-256 sidecar file matches standard sha256sum format
+    sample = tmp_path / "conflua-0.228.0-windows-x64-tauri.zip"
+    sample.write_bytes(b"zip-bytes")
+    sha_path = binary.write_sha256_file(sample)
+    assert sha_path == tmp_path / "conflua-0.228.0-windows-x64-tauri.zip.sha256"
+    content = sha_path.read_text(encoding="utf-8")
+    assert content.endswith("  conflua-0.228.0-windows-x64-tauri.zip\n")
+    assert len(content.split()[0]) == 64
