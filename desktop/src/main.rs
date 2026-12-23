@@ -12,6 +12,7 @@ mod navigation;
 mod protocol;
 mod sidecar;
 mod tray;
+mod updater;
 mod window_ops;
 
 use backend::BackendClient;
@@ -36,6 +37,10 @@ use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 use tray::TrayState;
+use updater::{
+    extract_updater_pubkey, resolve_updater_mode, run_prepare_update_install, UpdaterMode,
+    UPDATER_MODE_ENV_VAR,
+};
 use url::Url;
 use window_ops::{
     activate_main_window, parse_hex_color, reveal_main_window_once, MAIN_WINDOW_LABEL,
@@ -51,6 +56,8 @@ pub struct AppState {
     pub tray: Arc<Mutex<TrayState>>,
     pub reveal_done: Arc<AtomicBool>,
     pub shutdown_started: Arc<AtomicBool>,
+    pub exit_requested: Arc<AtomicBool>,
+    pub updater_mode: UpdaterMode,
 }
 
 fn startup_timeout() -> Duration {
@@ -170,22 +177,42 @@ pub fn perform_exit(app: AppHandle, state: AppState) {
         let mut guard = state.close_state.lock().unwrap_or_else(|p| p.into_inner());
         guard.mark_confirmed();
     }
-    if state.shutdown_started.swap(true, Ordering::SeqCst) {
+    if state.exit_requested.swap(true, Ordering::SeqCst) {
         return;
     }
 
+    let should_shutdown_sidecar = !state.shutdown_started.swap(true, Ordering::SeqCst);
     thread::spawn(move || {
-        state.geometry.stop_and_flush();
-        // Shell-initiated shutdown always passes notifyOffline: false; the page handles
-        // offline notifications separately during confirm_exit(false).
-        let _ = state.backend.post_shutdown(false);
-        let mut sidecar_guard = state.sidecar.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(mut handle) = sidecar_guard.take() {
-            handle.shutdown(Duration::from_secs(8));
+        if should_shutdown_sidecar {
+            state.geometry.stop_and_flush();
+            // Shell-initiated shutdown always passes notifyOffline: false; the page handles
+            // offline notifications separately during confirm_exit(false).
+            let _ = state.backend.post_shutdown(false);
+            let mut sidecar_guard = state.sidecar.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(mut handle) = sidecar_guard.take() {
+                handle.shutdown(Duration::from_secs(8));
+            }
         }
-        drop(sidecar_guard);
         app.exit(0);
     });
+}
+
+pub fn prepare_update_install_sync(state: &AppState) -> Result<(), String> {
+    run_prepare_update_install(
+        &state.shutdown_started,
+        || {
+            let mut guard = state.close_state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.mark_confirmed();
+        },
+        || state.geometry.stop_and_flush(),
+        || state.backend.post_shutdown(true),
+        || {
+            let mut sidecar_guard = state.sidecar.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(mut handle) = sidecar_guard.take() {
+                handle.shutdown(Duration::from_secs(8));
+            }
+        },
+    )
 }
 
 fn spawn_sidecar_event_loop(
@@ -272,6 +299,7 @@ fn collect_logical_screens(app: &tauri::App) -> Vec<ScreenRect> {
 }
 
 fn main() {
+    let context = tauri::generate_context!();
     let current_exe = match std::env::current_exe() {
         Ok(path) => path,
         Err(err) => {
@@ -282,15 +310,26 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let updater_pubkey = extract_updater_pubkey(&context.config().plugins.0);
+    let updater_mode_override = std::env::var(UPDATER_MODE_ENV_VAR).ok();
+    let updater_mode = resolve_updater_mode(
+        updater_mode_override.as_deref(),
+        updater_pubkey.as_deref(),
+        &current_exe,
+    );
     let override_cmd = std::env::var("CONFLUA_DESKTOP_HOST_CMD").ok();
-    let spec =
-        match resolve_sidecar_command(override_cmd.as_deref(), &current_exe, std::process::id()) {
-            Ok(s) => s,
-            Err(err) => {
-                native_dialog::show_error_dialog("Conflua", &err);
-                std::process::exit(1);
-            }
-        };
+    let spec = match resolve_sidecar_command(
+        override_cmd.as_deref(),
+        &current_exe,
+        std::process::id(),
+        updater_mode,
+    ) {
+        Ok(s) => s,
+        Err(err) => {
+            native_dialog::show_error_dialog("Conflua", &err);
+            std::process::exit(1);
+        }
+    };
 
     let mut sidecar = match SidecarHandle::spawn(&spec) {
         Ok(handle) => handle,
@@ -361,18 +400,21 @@ fn main() {
         ))),
         reveal_done: Arc::new(AtomicBool::new(false)),
         shutdown_started: Arc::new(AtomicBool::new(false)),
+        exit_requested: Arc::new(AtomicBool::new(false)),
+        updater_mode,
     };
 
     let state_for_setup = state.clone();
     let state_for_run = state.clone();
 
-    let context = tauri::generate_context!();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             activate_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             commands::exit_app,
@@ -380,6 +422,7 @@ fn main() {
             commands::shell_set_unread,
             commands::shell_sync_language,
             commands::shell_info,
+            commands::prepare_update_install,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -426,8 +469,11 @@ fn main() {
                 &screens,
             );
 
-            let init_script =
-                build_init_script(&nav_policy.origin_string(), &state.ready.desktop_token);
+            let init_script = build_init_script(
+                &nav_policy.origin_string(),
+                &state.ready.desktop_token,
+                state.updater_mode,
+            );
             let bg_color = parse_hex_color(state.ready.background_color());
 
             let nav_handle = handle.clone();

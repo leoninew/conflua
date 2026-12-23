@@ -6,6 +6,7 @@ fn main() {
             "shell_set_unread",
             "shell_sync_language",
             "shell_info",
+            "prepare_update_install",
         ]),
     ))
     .expect("failed to build tauri application");

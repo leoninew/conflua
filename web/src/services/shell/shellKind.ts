@@ -1,9 +1,11 @@
 export type ShellKind = "desktop" | "android" | "browser";
+export type TauriUpdaterMode = "tauri" | "bridge";
 
 export interface DesktopShellMarker {
   kind: string;
   apiVersion: number;
   token?: string;
+  updaterMode?: TauriUpdaterMode;
 }
 
 declare global {
@@ -60,4 +62,12 @@ export function getTauriDesktopToken(): string | undefined {
   }
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** Returns the active updater mode for the Tauri desktop shell (defaults to "bridge"). */
+export function getTauriUpdaterMode(): TauriUpdaterMode {
+  if (isTauriShell() && window.__confluaDesktopShell?.updaterMode === "tauri") {
+    return "tauri";
+  }
+  return "bridge";
 }

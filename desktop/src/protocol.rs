@@ -1,4 +1,5 @@
 use crate::messages::{Locale, NativeMessagesOverride};
+use crate::updater::UpdaterMode;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -168,14 +169,20 @@ pub fn parse_sidecar_event(line: &str) -> Result<Option<SidecarEvent>, String> {
 
 /// Build the initialization script that injects `window.__confluaDesktopShell`
 /// only when running on the expected loopback origin.
-pub fn build_init_script(expected_origin: &str, desktop_token: &str) -> String {
+pub fn build_init_script(
+    expected_origin: &str,
+    desktop_token: &str,
+    updater_mode: UpdaterMode,
+) -> String {
     let origin_json = serde_json::to_string(expected_origin).expect("string serializes");
     let token_json = serde_json::to_string(desktop_token).expect("string serializes");
+    let updater_mode_json =
+        serde_json::to_string(updater_mode.as_str()).expect("string serializes");
     format!(
         "(function(){{\
 if(window.location.origin!=={origin_json})return;\
 if(window.__confluaDesktopShell)return;\
-var m=Object.freeze({{kind:\"tauri\",apiVersion:1,token:{token_json}}});\
+var m=Object.freeze({{kind:\"tauri\",apiVersion:1,token:{token_json},updaterMode:{updater_mode_json}}});\
 Object.defineProperty(window,\"__confluaDesktopShell\",{{value:m,writable:false,configurable:false,enumerable:true}});\
 }})();"
     )
@@ -270,11 +277,15 @@ mod tests {
     }
 
     #[test]
-    fn init_script_escapes_origin_and_token() {
-        let script = build_init_script("http://127.0.0.1:8080", "tok\"'\\test");
+    fn init_script_escapes_origin_and_token_and_includes_updater_mode() {
+        let script = build_init_script("http://127.0.0.1:8080", "tok\"'\\test", UpdaterMode::Tauri);
         assert!(script.contains("\"http://127.0.0.1:8080\""));
         assert!(script.contains("kind:\"tauri\",apiVersion:1"));
         assert!(script.contains("\"tok\\\"'\\\\test\""));
+        assert!(script.contains("updaterMode:\"tauri\""));
+
+        let bridge_script = build_init_script("http://127.0.0.1:8080", "t", UpdaterMode::Bridge);
+        assert!(bridge_script.contains("updaterMode:\"bridge\""));
     }
 
     #[test]

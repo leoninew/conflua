@@ -240,6 +240,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--shell", default="tauri")
     parser.add_argument("--parent-pid", type=int, default=os.getppid())
+    parser.add_argument("--updater-mode", choices=("tauri", "bridge"), default="bridge")
     parser.add_argument(
         "--mode",
         choices=("ready", "error", "already-running", "activate-after"),

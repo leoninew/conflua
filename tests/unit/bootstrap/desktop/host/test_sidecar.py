@@ -162,6 +162,8 @@ def test_sidecar_controller_finalize_once_is_idempotent() -> None:
 def test_run_desktop_host_rejects_invalid_args_and_cli_hides_command() -> None:
     with pytest.raises(ValueError, match="Unsupported desktop host shell"):
         run_desktop_host(shell="pywebview", parent_pid=1234)
+    with pytest.raises(ValueError, match="Unsupported desktop updater mode"):
+        run_desktop_host(shell="tauri", parent_pid=1234, updater_mode="invalid")
     with pytest.raises(ValueError, match="Invalid parent PID"):
         run_desktop_host(shell="tauri", parent_pid=0)
 
@@ -171,6 +173,12 @@ def test_run_desktop_host_rejects_invalid_args_and_cli_hides_command() -> None:
     assert "desktop-host" not in help_result.output
 
     assert cli_main(["desktop-host", "--shell", "invalid", "--parent-pid", "123"]) == 2
+    assert (
+        cli_main(
+            ["desktop-host", "--shell", "tauri", "--parent-pid", "123", "--updater-mode", "invalid"]
+        )
+        == 2
+    )
     assert cli_main(["desktop-host", "--shell", "tauri", "--parent-pid", "0"]) == 2
 
 
@@ -583,3 +591,108 @@ def test_run_desktop_host_startup_failure_emits_only_error_without_stopped(
     assert events[0]["event"] == "error"
     assert events[0]["code"] == "port_bind_failed"
     assert events[0]["logPath"] == str(tmp_path.resolve() / "logs" / "conflua.log")
+
+
+@pytest.mark.thread
+def test_desktop_host_updater_mode_tauri_disables_python_update_manager(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import conflua.bootstrap.desktop.host.sidecar as sidecar_mod
+
+    home_dir = tmp_path / "home"
+    static_dir = tmp_path / "static"
+    static_dir.mkdir(parents=True, exist_ok=True)
+    (static_dir / "index.html").write_text("<html>updater-mode-tauri</html>", encoding="utf-8")
+    user_root = _write_isolated_app_env(home_dir, static_dir)
+    env = _make_isolated_env(home_dir)
+
+    # 1. Verify in-process wiring never instantiates DesktopUpdateManager under updater_mode="tauri"
+    def _forbid_update_manager(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("DesktopUpdateManager must not be instantiated in updater_mode=tauri")
+
+    monkeypatch.setattr(sidecar_mod, "DesktopUpdateManager", _forbid_update_manager)
+    base = load_settings()
+    settings = base.model_copy(
+        update={
+            "server": base.server.model_copy(update={"port": 0}),
+            "static": base.static.model_copy(update={"directory": static_dir}),
+            "remote_access": base.remote_access.model_copy(update={"enabled": False}),
+            "data": base.data.model_copy(update={"directory": tmp_path / "inproc-data"}),
+        }
+    )
+    stdout_buf = io.StringIO()
+    inproc_code = run_desktop_host(
+        shell="tauri",
+        parent_pid=os.getpid(),
+        updater_mode="tauri",
+        settings=settings,
+        resources=tmp_path,
+        user_root=tmp_path / "inproc-user",
+        stdout=stdout_buf,
+        stdin=io.StringIO(""),
+        configure_logging_fn=lambda _root: None,
+    )
+    assert inproc_code == EXIT_OK
+    assert [e["event"] for e in _parse_lines(stdout_buf)] == ["ready", "stopped"]
+
+    # 2. Subprocess check with CLI --updater-mode tauri returns shell-managed update snapshots
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "conflua.cli",
+            "desktop-host",
+            "--shell",
+            "tauri",
+            "--parent-pid",
+            str(os.getpid()),
+            "--updater-mode",
+            "tauri",
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    )
+    try:
+        ready = _read_next_event(proc, timeout=30.0)
+        assert ready["event"] == "ready"
+        url = ready["url"]
+        token = ready["desktopToken"]
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+        for method, path, data in (
+            ("GET", "/local/desktop/update/state", None),
+            ("POST", "/local/desktop/update/check", b'{"manual":true}'),
+            ("POST", "/local/desktop/update/download", b""),
+            ("POST", "/local/desktop/update/cancel", b""),
+            ("POST", "/local/desktop/update/install", b""),
+            ("POST", "/local/desktop/update/open-download", b""),
+        ):
+            req = urllib.request.Request(
+                f"{url}{path}",
+                data=data,
+                method=method,
+                headers={
+                    DESKTOP_TOKEN_HEADER: token,
+                    **({"Content-Type": "application/json"} if data else {}),
+                },
+            )
+            with opener.open(req, timeout=5) as res:
+                assert res.status == 200
+                body = json.loads(res.read().decode("utf-8"))
+                assert body["status"] == "idle"
+                assert body["managedByShell"] is True
+                assert body["canApplyInPlace"] is False
+
+        assert proc.stdin is not None
+        proc.stdin.close()
+        assert _read_next_event(proc, timeout=15.0) == {"event": "stopped"}
+        assert proc.wait(timeout=10.0) == EXIT_OK
+        assert not (user_root / RUNTIME_FILENAME).exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)

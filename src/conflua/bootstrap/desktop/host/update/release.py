@@ -17,6 +17,7 @@ _SHA256_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
 
 
 ShellEdition = Literal["pywebview", "tauri"]
+AssetKind = Literal["zip", "nsis"]
 
 
 @dataclass(frozen=True)
@@ -39,6 +40,13 @@ def expected_desktop_asset_name(
     return f"conflua-{version}-{target.suffix}{edition_suffix}.zip"
 
 
+def expected_desktop_nsis_asset_name(
+    version: str,
+    target: DesktopPlatformTarget,
+) -> str:
+    return f"conflua-{version}-{target.suffix}-tauri-setup.exe"
+
+
 @dataclass(frozen=True)
 class ReleaseAssetCandidate:
     version: str
@@ -52,6 +60,7 @@ class ReleaseAssetCandidate:
     asset_size: int | None
     expected_sha256: str | None
     sha256_url: str | None
+    asset_kind: AssetKind = "zip"
 
 
 def parse_semver(raw: str | None) -> tuple[int, int, int] | None:
@@ -146,31 +155,46 @@ def extract_desktop_release_candidate(
     if parsed is None:
         return None
     version = f"{parsed[0]}.{parsed[1]}.{parsed[2]}"
-    expected_name = expected_desktop_asset_name(version, target, shell_edition=shell_edition)
-    sha_name = f"{expected_name}.sha256"
-
     raw_assets = release.get("assets")
     if not isinstance(raw_assets, list):
         return None
 
-    matched_asset: dict[str, Any] | None = None
-    sha_url: str | None = None
+    assets_by_name: dict[str, dict[str, Any]] = {}
     for item in raw_assets:
-        if not isinstance(item, dict):
+        if isinstance(item, dict) and isinstance(item.get("name"), str):
+            assets_by_name[item["name"]] = item
+
+    candidate_specs: list[tuple[str, AssetKind]] = []
+    if shell_edition == "tauri" and target.system == "windows":
+        candidate_specs.append((expected_desktop_nsis_asset_name(version, target), "nsis"))
+    candidate_specs.append(
+        (expected_desktop_asset_name(version, target, shell_edition=shell_edition), "zip")
+    )
+
+    matched_asset: dict[str, Any] | None = None
+    matched_name: str | None = None
+    matched_kind: AssetKind = "zip"
+    sha_url: str | None = None
+    for expected_name, kind in candidate_specs:
+        candidate_asset = assets_by_name.get(expected_name)
+        if candidate_asset is None:
             continue
-        name = item.get("name")
-        if name == expected_name:
-            matched_asset = item
-        elif name == sha_name:
-            candidate_sha_url = item.get("browser_download_url")
+        candidate_url = candidate_asset.get("browser_download_url")
+        if not isinstance(candidate_url, str) or not is_trusted_github_url(candidate_url):
+            continue
+        matched_asset = candidate_asset
+        matched_name = expected_name
+        matched_kind = kind
+        sha_item = assets_by_name.get(f"{expected_name}.sha256")
+        if sha_item is not None:
+            candidate_sha_url = sha_item.get("browser_download_url")
             if isinstance(candidate_sha_url, str) and is_trusted_github_url(candidate_sha_url):
                 sha_url = candidate_sha_url.strip()
+        break
 
-    if matched_asset is None:
+    if matched_asset is None or matched_name is None:
         return None
-    download_url = matched_asset.get("browser_download_url")
-    if not isinstance(download_url, str) or not is_trusted_github_url(download_url):
-        return None
+    download_url = str(matched_asset["browser_download_url"])
 
     raw_size = matched_asset.get("size")
     asset_size = raw_size if isinstance(raw_size, int) and raw_size > 0 else None
@@ -195,11 +219,12 @@ def extract_desktop_release_candidate(
         release_url=release_url,
         release_notes=_trim_release_notes(release.get("body")),
         published_at=published_at,
-        asset_name=expected_name,
+        asset_name=matched_name,
         download_url=download_url.strip(),
         asset_size=asset_size,
         expected_sha256=parse_asset_digest(matched_asset.get("digest")),
         sha256_url=sha_url,
+        asset_kind=matched_kind,
     )
 
 

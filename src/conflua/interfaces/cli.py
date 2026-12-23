@@ -86,11 +86,17 @@ def _resolve_base_url(base_url: str | None) -> str:
 @click.command(name="desktop-host", hidden=True)
 @click.option("--shell", type=click.Choice(["tauri"]), required=True)
 @click.option("--parent-pid", type=click.IntRange(min=1), required=True)
-def desktop_host_command(shell: str, parent_pid: int) -> None:
+@click.option(
+    "--updater-mode",
+    type=click.Choice(["bridge", "tauri"]),
+    default="bridge",
+    show_default=True,
+)
+def desktop_host_command(shell: str, parent_pid: int, updater_mode: str) -> None:
     """Run the windowless desktop host sidecar for an external native shell."""
     from conflua.bootstrap.desktop.host.sidecar import run_desktop_host
 
-    exit_code = run_desktop_host(shell=shell, parent_pid=parent_pid)
+    exit_code = run_desktop_host(shell=shell, parent_pid=parent_pid, updater_mode=updater_mode)
     if exit_code != 0:
         raise SystemExit(exit_code)
 

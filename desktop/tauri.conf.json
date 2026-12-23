@@ -15,11 +15,25 @@
     }
   },
   "bundle": {
-    "active": false,
-    "targets": [],
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
     "icon": [
       "icons/conflua.ico",
       "icons/conflua.png"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/leoninew/conflua/releases/latest/download/latest.json"
+      ],
+      "pubkey": ""
+    }
   }
 }

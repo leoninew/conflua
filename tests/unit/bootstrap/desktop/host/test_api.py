@@ -42,6 +42,7 @@ _AUTH_HEADERS = {DESKTOP_TOKEN_HEADER: _TEST_TOKEN}
 
 _ALL_DESKTOP_ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("GET", "/local/desktop/shell", None),
+    ("DELETE", "/local/desktop/shell/portable-migration", None),
     ("PUT", "/local/desktop/shell/close-behavior", {"behavior": "exit"}),
     ("PUT", "/local/desktop/window/geometry", {"width": 1280, "height": 800}),
     ("GET", "/local/desktop/exit/active-sessions", None),
@@ -524,3 +525,121 @@ def test_desktop_api_rejects_multiple_origin_headers_with_non_loopback() -> None
     with pytest.raises(HTTPException) as exc_info:
         verify_desktop_api_request(Request(scope), expected_token=_TEST_TOKEN)
     assert exc_info.value.status_code == 403
+
+
+def test_local_desktop_updater_mode_tauri_returns_shell_managed_snapshot(tmp_path: Path) -> None:
+    event_bus = SseDesktopEventBus(keepalive_seconds=0.5)
+    update_manager = Mock()
+    app = FastAPI()
+    service = DesktopShellService(
+        app=app,
+        window_state_store=DesktopWindowStateStore(tmp_path),
+        update_manager=update_manager,
+        updater_mode="tauri",
+        user_root=tmp_path,
+    )
+    mount_local_desktop_routes(app, service, desktop_token=_TEST_TOKEN, event_bus=event_bus)
+    try:
+        with TestClient(app) as client:
+            for method, path, body in (
+                ("GET", "/local/desktop/update/state", None),
+                ("POST", "/local/desktop/update/check", {"manual": True}),
+                ("POST", "/local/desktop/update/download", None),
+                ("POST", "/local/desktop/update/cancel", None),
+                ("POST", "/local/desktop/update/install", None),
+                ("POST", "/local/desktop/update/open-download", None),
+            ):
+                res = client.request(method, path, json=body, headers=_AUTH_HEADERS)
+                assert res.status_code == 200
+                payload = res.json()
+                assert payload["status"] == "idle"
+                assert payload["managedByShell"] is True
+                assert payload["canApplyInPlace"] is False
+                assert payload["platform"] == "desktop"
+    finally:
+        event_bus.close()
+
+    update_manager.get_state.assert_not_called()
+    update_manager.check_for_update.assert_not_called()
+    update_manager.download_update.assert_not_called()
+    update_manager.cancel_download.assert_not_called()
+    update_manager.install_update.assert_not_called()
+    update_manager.open_download_location.assert_not_called()
+
+
+def test_local_desktop_shell_returns_and_dismisses_portable_migration_hint(tmp_path: Path) -> None:
+    from conflua.bootstrap.desktop.host.update import (
+        PORTABLE_MIGRATION_FILENAME,
+        write_portable_migration_marker,
+    )
+
+    user_root = tmp_path / "user"
+    portable_dir = tmp_path / "portable-conflua"
+    installed_dir = tmp_path / "installed-conflua"
+    portable_dir.mkdir(parents=True)
+    installed_dir.mkdir(parents=True)
+    write_portable_migration_marker(
+        user_root,
+        portable_install_dir=portable_dir,
+        target_version="0.230.0",
+        created_at="2026-12-23T08:30:00Z",
+    )
+
+    # Running from the SAME portable directory suppresses the hint
+    same_bus = SseDesktopEventBus(keepalive_seconds=0.5)
+    same_app = FastAPI()
+    same_service = DesktopShellService(
+        app=same_app,
+        window_state_store=DesktopWindowStateStore(user_root),
+        user_root=user_root,
+        current_install_dir=portable_dir,
+        tray_available=True,
+    )
+    mount_local_desktop_routes(
+        same_app, same_service, desktop_token=_TEST_TOKEN, event_bus=same_bus
+    )
+    try:
+        with TestClient(same_app) as client:
+            res = client.get("/local/desktop/shell", headers=_AUTH_HEADERS)
+            assert res.status_code == 200
+            assert "portableMigration" not in res.json()
+    finally:
+        same_bus.close()
+
+    # Running from a different (NSIS installed) directory exposes portableMigration & dismiss
+    new_bus = SseDesktopEventBus(keepalive_seconds=0.5)
+    new_app = FastAPI()
+    new_service = DesktopShellService(
+        app=new_app,
+        window_state_store=DesktopWindowStateStore(user_root),
+        user_root=user_root,
+        current_install_dir=installed_dir,
+        tray_available=True,
+    )
+    mount_local_desktop_routes(new_app, new_service, desktop_token=_TEST_TOKEN, event_bus=new_bus)
+    try:
+        with TestClient(new_app) as client:
+            res = client.get("/local/desktop/shell", headers=_AUTH_HEADERS)
+            assert res.status_code == 200
+            data = res.json()
+            assert data["trayAvailable"] is True
+            assert data["portableMigration"] == {
+                "portableInstallDir": str(portable_dir.resolve()),
+                "targetVersion": "0.230.0",
+                "createdAt": "2026-12-23T08:30:00Z",
+                "exists": True,
+            }
+
+            dismiss = client.delete(
+                "/local/desktop/shell/portable-migration", headers=_AUTH_HEADERS
+            )
+            assert dismiss.status_code == 200
+            assert dismiss.json() == {"dismissed": True, "removed": True}
+            assert not (user_root / PORTABLE_MIGRATION_FILENAME).exists()
+            assert portable_dir.is_dir()
+
+            after = client.get("/local/desktop/shell", headers=_AUTH_HEADERS)
+            assert after.status_code == 200
+            assert "portableMigration" not in after.json()
+    finally:
+        new_bus.close()

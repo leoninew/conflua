@@ -1,5 +1,5 @@
 use crate::messages::Locale;
-use crate::{perform_exit, prompt_native_confirm, AppState};
+use crate::{perform_exit, prepare_update_install_sync, prompt_native_confirm, AppState};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
@@ -11,6 +11,7 @@ pub struct ShellInfo {
     pub version: &'static str,
     pub platform: &'static str,
     pub tray_available: bool,
+    pub updater_mode: &'static str,
 }
 
 #[tauri::command]
@@ -54,7 +55,16 @@ pub fn shell_info(state: State<'_, AppState>) -> ShellInfo {
         version: env!("CARGO_PKG_VERSION"),
         platform: std::env::consts::OS,
         tray_available,
+        updater_mode: state.updater_mode.as_str(),
     }
+}
+
+#[tauri::command]
+pub async fn prepare_update_install(state: State<'_, AppState>) -> Result<(), String> {
+    let app_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || prepare_update_install_sync(&app_state))
+        .await
+        .map_err(|err| format!("Failed to join prepare_update_install task: {err}"))?
 }
 
 #[cfg(test)]
@@ -71,9 +81,16 @@ mod tests {
             "allow-shell-set-unread",
             "allow-shell-sync-language",
             "allow-shell-info",
+            "allow-prepare-update-install",
             "dialog:allow-open",
             "dialog:allow-message",
             "dialog:allow-confirm",
+            "updater:allow-check",
+            "updater:allow-download",
+            "updater:allow-install",
+            "updater:allow-download-and-install",
+            "process:allow-restart",
+            "core:resources:allow-close",
         ] {
             assert!(
                 spec.permissions.contains(&required),

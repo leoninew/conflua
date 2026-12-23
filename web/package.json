@@ -23,6 +23,8 @@
     "@lucide/vue": "1.70.0",
     "@tauri-apps/api": "^2.12.5",
     "@tauri-apps/plugin-dialog": "^2.8.4",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "@tiptap/core": "3.33.1",
     "@tiptap/extension-mention": "3.33.1",
     "@tiptap/extensions": "3.33.1",

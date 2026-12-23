@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from conflua.application.dto.preferences import ResolvedLanguage
 from conflua.bootstrap.desktop.host.desktop_api import (
     DesktopShellService,
+    UpdaterMode,
     mount_local_desktop_routes,
 )
 from conflua.bootstrap.desktop.host.events import SseDesktopEventBus
@@ -62,6 +63,7 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_ALREADY_RUNNING = 3
 SUPPORTED_SHELLS: frozenset[str] = frozenset({"tauri"})
+SUPPORTED_UPDATER_MODES: frozenset[str] = frozenset({"bridge", "tauri"})
 WATCHDOG_INTERVAL_SECONDS = 1.0
 
 
@@ -253,6 +255,7 @@ def run_desktop_host(
     *,
     shell: str,
     parent_pid: int,
+    updater_mode: str = "bridge",
     settings: Settings | None = None,
     resources: Path | None = None,
     user_root: Path | None = None,
@@ -268,6 +271,8 @@ def run_desktop_host(
     """Run the windowless desktop host sidecar using the D02 JSON Lines protocol."""
     if shell not in SUPPORTED_SHELLS:
         raise ValueError(f"Unsupported desktop host shell: {shell!r}")
+    if updater_mode not in SUPPORTED_UPDATER_MODES:
+        raise ValueError(f"Unsupported desktop updater mode: {updater_mode!r}")
     if isinstance(parent_pid, bool) or parent_pid <= 0:
         raise ValueError(f"Invalid parent PID: {parent_pid!r}")
 
@@ -286,7 +291,12 @@ def run_desktop_host(
             configure_logging_fn=lambda _root: None,
         )
         active_user_root = context.active_user_root
-        logger.info("Starting desktop host sidecar shell=%s parent_pid=%s", shell, parent_pid)
+        logger.info(
+            "Starting desktop host sidecar shell=%s parent_pid=%s updater_mode=%s",
+            shell,
+            parent_pid,
+            updater_mode,
+        )
 
         event_bus = SseDesktopEventBus()
         with DesktopInstanceLock(active_user_root):
@@ -298,23 +308,25 @@ def run_desktop_host(
                 remote_user_root=context.state_root,
             )
             remote_runtime = None
-            update_manager = DesktopUpdateManager(
-                user_root=active_user_root,
-                shell_edition=cast(ShellEdition, shell),
-                shell_pid=parent_pid,
-            )
-            update_manager.cleanup_stale_downloads()
-
-            def _trigger_update_exit() -> None:
-                timer = threading.Timer(
-                    0.1,
-                    active_controller.request_shutdown,
-                    kwargs={"notify_offline": True},
+            update_manager: DesktopUpdateManager | None = None
+            if updater_mode == "bridge":
+                update_manager = DesktopUpdateManager(
+                    user_root=active_user_root,
+                    shell_edition=cast(ShellEdition, shell),
+                    shell_pid=parent_pid,
                 )
-                timer.daemon = True
-                timer.start()
+                update_manager.cleanup_stale_downloads()
 
-            update_manager.set_exit_trigger(_trigger_update_exit)
+                def _trigger_update_exit() -> None:
+                    timer = threading.Timer(
+                        0.1,
+                        active_controller.request_shutdown,
+                        kwargs={"notify_offline": True},
+                    )
+                    timer.daemon = True
+                    timer.start()
+
+                update_manager.set_exit_trigger(_trigger_update_exit)
             api_server_started = False
             ready_emitted = False
             try:
@@ -327,7 +339,8 @@ def run_desktop_host(
                     settings=context.configured,
                     preferences=context.preferences,
                 )
-                update_manager.attach_event_sink(event_bus)
+                if update_manager is not None:
+                    update_manager.attach_event_sink(event_bus)
                 remote_runtime.attach_event_sink(event_bus)
                 workspace_actions = DesktopWorkspaceActionService(
                     app if isinstance(app, FastAPI) else None
@@ -354,6 +367,8 @@ def run_desktop_host(
                     on_shutdown=active_controller.request_shutdown,
                     tray_icon_path=_resolve_tray_icon_path(context.active_resources),
                     tray_available=True,
+                    updater_mode=cast(UpdaterMode, updater_mode),
+                    user_root=active_user_root,
                 )
                 if isinstance(app, FastAPI):
                     app.state.local_remote_access = remote_runtime.bridge
@@ -390,8 +405,9 @@ def run_desktop_host(
                 def _close_all() -> None:
                     with suppress(Exception):
                         event_bus.close()
-                    with suppress(Exception):
-                        update_manager.close()
+                    if update_manager is not None:
+                        with suppress(Exception):
+                            update_manager.close()
                     if remote_runtime is not None:
                         with suppress(Exception):
                             remote_runtime.close()

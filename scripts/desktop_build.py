@@ -9,6 +9,8 @@ import json
 import os
 import platform
 import plistlib
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -17,6 +19,7 @@ import threading
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -34,6 +37,13 @@ SHIM_SOURCE = ROOT / "packaging" / "pywebview" / "conflua_com.cs"
 PYINSTALLER_SPEC = Path("packaging") / "pywebview" / "conflua.spec"
 TAURI_PYINSTALLER_SPEC = Path("packaging") / "tauri" / "backend.spec"
 TAURI_CARGO_MANIFEST = Path("desktop") / "Cargo.toml"
+TAURI_GITHUB_REPO = "leoninew/conflua"
+TAURI_SIGNING_KEY_ENV = "TAURI_SIGNING_PRIVATE_KEY"
+TAURI_SIGNING_KEY_PATH_ENV = "TAURI_SIGNING_PRIVATE_KEY_PATH"
+TAURI_SIGNING_PASSWORD_ENV = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
+TAURI_UPDATER_PUBKEY_ENV = "TAURI_UPDATER_PUBKEY"
+WINDOWS_CODE_SIGN_COMMAND_ENV = "CONFLUA_WIN_SIGN_COMMAND"
+_SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 SHARED_PYZ_NAME = "conflua.pyz"
 DesktopEdition = Literal["pywebview", "tauri"]
 FORBIDDEN_TAURI_PACKAGES = frozenset({"webview", "clr", "pythonnet", "clr_loader"})
@@ -238,6 +248,328 @@ def build_tauri_package(
         package_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(shell_source, package_dir / "conflua.exe")
     return package_dir
+
+
+def require_tauri_signing_key(env: Mapping[str, str] | None = None) -> None:
+    """Ensure a Tauri updater minisign private key is configured for signed bundle builds."""
+    source = os.environ if env is None else env
+    key = source.get(TAURI_SIGNING_KEY_ENV, "").strip()
+    key_path = source.get(TAURI_SIGNING_KEY_PATH_ENV, "").strip()
+    if not key and not key_path:
+        raise RuntimeError(
+            f"{TAURI_SIGNING_KEY_ENV} (or {TAURI_SIGNING_KEY_PATH_ENV}) is required to build "
+            "signed Tauri NSIS updater artifacts. Configure the GitHub Secret / environment "
+            "variable (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD if the key is encrypted), "
+            "or pass --unsigned-bundle for local unsigned bundle verification."
+        )
+
+
+def format_tauri_windows_sign_command(raw_command: str) -> str:
+    """Convert CONFLUA_WIN_SIGN_COMMAND into Tauri v2 ``bundle.windows.signCommand`` (%1)."""
+    trimmed = raw_command.strip()
+    if not trimmed:
+        return ""
+    if "{file}" in trimmed:
+        return trimmed.replace("{file}", "%1")
+    if "%1" in trimmed:
+        return trimmed
+    return f"{trimmed} %1"
+
+
+def maybe_run_windows_code_sign(
+    target_path: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    run_step: StepRunner = _default_run_step,
+) -> bool:
+    """Invoke optional Windows Authenticode signing via CONFLUA_WIN_SIGN_COMMAND."""
+    source = os.environ if env is None else env
+    raw_command = source.get(WINDOWS_CODE_SIGN_COMMAND_ENV, "").strip()
+    if not raw_command:
+        return False
+    tokens = shlex.split(raw_command, posix=(sys.platform != "win32"))
+    cleaned_tokens = [
+        token[1:-1]
+        if len(token) >= 2 and token[0] == token[-1] and token[0] in {"'", '"'}
+        else token
+        for token in tokens
+    ]
+    if not cleaned_tokens:
+        return False
+    target_str = str(target_path)
+    if any("{file}" in token for token in cleaned_tokens):
+        command = [token.replace("{file}", target_str) for token in cleaned_tokens]
+    else:
+        command = [*cleaned_tokens, target_str]
+    run_step(
+        f"Signing Windows artifact {target_path.name}...",
+        command,
+        target_path.parent,
+        dict(source),
+    )
+    return True
+
+
+def resolve_tauri_bundle_command(
+    env: Mapping[str, str] | None = None,
+    *,
+    which: Callable[..., str | None] = shutil.which,
+) -> list[str]:
+    """Resolve the Tauri CLI command used to build the Windows NSIS bundle."""
+    search_path = (os.environ if env is None else env).get("PATH")
+    cargo = which("cargo", path=search_path)
+    cargo_tauri = which("cargo-tauri", path=search_path)
+    if cargo and cargo_tauri:
+        return [cargo, "tauri", "build", "--bundles", "nsis"]
+    if cargo_tauri:
+        return [cargo_tauri, "build", "--bundles", "nsis"]
+    pnpm = which("pnpm", path=search_path)
+    if pnpm:
+        return [pnpm, "dlx", "@tauri-apps/cli", "build", "--bundles", "nsis"]
+    corepack = which("corepack", path=search_path)
+    if corepack:
+        return [corepack, "pnpm", "dlx", "@tauri-apps/cli", "build", "--bundles", "nsis"]
+    raise FileNotFoundError(
+        "Could not locate `cargo-tauri`, `pnpm`, or `corepack` on PATH for Tauri NSIS bundling"
+    )
+
+
+def validate_updater_manifest(
+    data: Any,
+    *,
+    required_platforms: Sequence[str] = ("windows-x86_64",),
+) -> dict[str, Any]:
+    """Validate a Tauri updater ``latest.json`` payload against the v2 schema."""
+    if not isinstance(data, dict):
+        raise ValueError("Updater manifest must be a JSON object")
+    version = data.get("version")
+    if not isinstance(version, str) or _SEMVER_RE.fullmatch(version.strip()) is None:
+        raise ValueError(f"Updater manifest has invalid semver version: {version!r}")
+    notes = data.get("notes")
+    if not isinstance(notes, str):
+        raise ValueError("Updater manifest field 'notes' must be a string")
+    pub_date = data.get("pub_date")
+    if not isinstance(pub_date, str) or not pub_date.strip():
+        raise ValueError("Updater manifest field 'pub_date' must be a non-empty RFC 3339 string")
+    try:
+        parsed_dt = datetime.fromisoformat(pub_date.strip().replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError(f"Updater manifest has invalid RFC 3339 pub_date: {pub_date!r}") from exc
+    if parsed_dt.tzinfo is None:
+        raise ValueError(f"Updater manifest pub_date must include timezone info: {pub_date!r}")
+    platforms = data.get("platforms")
+    if not isinstance(platforms, dict) or not platforms:
+        raise ValueError("Updater manifest field 'platforms' must be a non-empty object")
+    for required_platform in required_platforms:
+        if required_platform not in platforms:
+            raise ValueError(f"Updater manifest is missing required platform: {required_platform}")
+    for plat_name, entry in platforms.items():
+        if not isinstance(plat_name, str) or not isinstance(entry, dict):
+            raise ValueError(f"Invalid platform entry in updater manifest: {plat_name!r}")
+        signature = entry.get("signature")
+        url = entry.get("url")
+        if not isinstance(signature, str) or not signature.strip():
+            raise ValueError(f"Updater manifest platform {plat_name!r} has empty signature")
+        if not isinstance(url, str) or not url.strip().startswith("https://"):
+            raise ValueError(
+                f"Updater manifest platform {plat_name!r} must use an https:// download URL"
+            )
+    return data
+
+
+def generate_updater_manifest(
+    version: str,
+    notes: str,
+    pub_date: str,
+    installer_url: str,
+    signature: str,
+    *,
+    platform_key: str = "windows-x86_64",
+) -> dict[str, Any]:
+    """Generate and validate a Tauri updater ``latest.json`` manifest dictionary."""
+    manifest: dict[str, Any] = {
+        "version": version.strip().lstrip("v"),
+        "notes": notes.strip(),
+        "pub_date": pub_date.strip(),
+        "platforms": {
+            platform_key: {
+                "signature": signature.strip(),
+                "url": installer_url.strip(),
+            }
+        },
+    }
+    return validate_updater_manifest(manifest, required_platforms=(platform_key,))
+
+
+def _locate_nsis_installer(bundle_dir: Path) -> Path:
+    nsis_dir = bundle_dir / "nsis"
+    if not nsis_dir.is_dir():
+        raise FileNotFoundError(f"Tauri NSIS bundle directory not found: {nsis_dir}")
+    candidates = sorted(
+        path
+        for path in nsis_dir.iterdir()
+        if path.is_file() and path.name.lower().endswith("-setup.exe")
+    )
+    if not candidates:
+        raise FileNotFoundError(f"No NSIS *-setup.exe installer produced in {nsis_dir}")
+    return max(candidates, key=lambda item: item.stat().st_mtime)
+
+
+def resolve_tauri_updater_pubkey(
+    *,
+    explicit_pubkey: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> str | None:
+    """Resolve optional Tauri updater pubkey override from CLI or TAURI_UPDATER_PUBKEY."""
+    if explicit_pubkey and explicit_pubkey.strip():
+        return explicit_pubkey.strip()
+    source = os.environ if env is None else env
+    env_key = source.get(TAURI_UPDATER_PUBKEY_ENV, "").strip()
+    return env_key or None
+
+
+def build_tauri_bundle_config_override(
+    *,
+    repo_root: Path,
+    sidecar_dir: Path,
+    version: str,
+    unsigned_bundle: bool = False,
+    updater_pubkey: str | None = None,
+    win_sign_command: str | None = None,
+) -> dict[str, Any]:
+    """Build JSON override passed via ``--config`` to inject sidecar resources and hooks."""
+    desktop_dir = repo_root / "desktop"
+    cli_rel = os.path.relpath(sidecar_dir / "conflua-cli.exe", desktop_dir).replace("\\", "/")
+    internal_rel = os.path.relpath(sidecar_dir / "_internal", desktop_dir).replace("\\", "/")
+    bundle_cfg: dict[str, Any] = {
+        "resources": {
+            cli_rel: "conflua-cli.exe",
+            internal_rel: "_internal",
+        },
+    }
+    if unsigned_bundle:
+        bundle_cfg["createUpdaterArtifacts"] = False
+    if win_sign_command and win_sign_command.strip():
+        bundle_cfg["windows"] = {
+            "signCommand": format_tauri_windows_sign_command(win_sign_command),
+        }
+    override: dict[str, Any] = {
+        "version": version,
+        "bundle": bundle_cfg,
+    }
+    if updater_pubkey and updater_pubkey.strip():
+        override["plugins"] = {"updater": {"pubkey": updater_pubkey.strip()}}
+    return override
+
+
+def build_tauri_bundle(
+    repo_root: Path = ROOT,
+    *,
+    version: str,
+    skip_web_build: bool = False,
+    unsigned_bundle: bool = False,
+    updater_pubkey: str | None = None,
+    notes: str | None = None,
+    pub_date: str | None = None,
+    repo: str | None = None,
+    env: Mapping[str, str] | None = None,
+    run_step: StepRunner = _default_run_step,
+    distpath: Path | str = "dist/tauri",
+    workpath: Path | str = "build/pyinstaller-tauri",
+    which: Callable[..., str | None] = shutil.which,
+) -> dict[str, Path]:
+    """Build Windows Tauri NSIS installer, optional updater signature, latest.json, and SHA-256."""
+    process_env = dict(os.environ if env is None else env)
+    if not unsigned_bundle:
+        require_tauri_signing_key(process_env)
+    resolved_pubkey = resolve_tauri_updater_pubkey(explicit_pubkey=updater_pubkey, env=process_env)
+    uv = resolve_uv_executable(process_env, which=which)
+    tauri_cmd = resolve_tauri_bundle_command(process_env, which=which)
+    if not skip_web_build:
+        web_cmd = resolve_web_build_command(process_env, which=which)
+        run_step("Building web frontend...", web_cmd, repo_root / "web", process_env)
+    pyi_cmd = pyinstaller_build_command(
+        uv,
+        distpath=distpath,
+        workpath=workpath,
+        spec_path=TAURI_PYINSTALLER_SPEC,
+    )
+    run_step("Packaging Tauri backend sidecar with PyInstaller...", pyi_cmd, repo_root, process_env)
+
+    dist_root = Path(distpath)
+    sidecar_dir = (dist_root if dist_root.is_absolute() else repo_root / dist_root) / "conflua"
+    sidecar_exe = sidecar_dir / "conflua-cli.exe"
+    if sidecar_exe.is_file():
+        maybe_run_windows_code_sign(sidecar_exe, env=process_env, run_step=run_step)
+
+    config_override = build_tauri_bundle_config_override(
+        repo_root=repo_root,
+        sidecar_dir=sidecar_dir,
+        version=version,
+        unsigned_bundle=unsigned_bundle,
+        updater_pubkey=resolved_pubkey,
+        win_sign_command=process_env.get(WINDOWS_CODE_SIGN_COMMAND_ENV),
+    )
+    with tempfile.TemporaryDirectory(prefix="conflua-tauri-cfg-") as cfg_dir:
+        config_override_path = Path(cfg_dir) / "override.json"
+        config_override_path.write_text(
+            json.dumps(config_override, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        run_step(
+            "Bundling Windows Tauri NSIS installer...",
+            [*tauri_cmd, "--config", str(config_override_path)],
+            repo_root / "desktop",
+            process_env,
+        )
+
+    bundle_dir = repo_root / "desktop" / "target" / "release" / "bundle"
+    source_installer = _locate_nsis_installer(bundle_dir)
+    release_dist = repo_root / "dist"
+    release_dist.mkdir(parents=True, exist_ok=True)
+    installer_name = f"conflua-{version}-windows-x64-tauri-setup.exe"
+    installer_dest = release_dist / installer_name
+    shutil.copy2(source_installer, installer_dest)
+    installer_sha256 = write_sha256_file(installer_dest)
+
+    outputs: dict[str, Path] = {
+        "installer": installer_dest,
+        "installer_sha256": installer_sha256,
+    }
+    if not unsigned_bundle:
+        source_sig = source_installer.with_name(f"{source_installer.name}.sig")
+        if not source_sig.is_file():
+            raise FileNotFoundError(
+                f"Expected Tauri updater signature file was not generated: {source_sig}"
+            )
+        sig_text = source_sig.read_text(encoding="utf-8").strip()
+        if not sig_text:
+            raise ValueError(f"Generated Tauri updater signature file is empty: {source_sig}")
+        sig_dest = release_dist / f"{installer_name}.sig"
+        sig_dest.write_text(sig_text + "\n", encoding="utf-8")
+
+        target_repo = (repo or process_env.get("GITHUB_REPOSITORY") or TAURI_GITHUB_REPO).strip()
+        manifest_pub_date = (pub_date or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")).strip()
+        manifest_notes = (notes if notes is not None else f"Conflua v{version}").strip()
+        installer_url = (
+            f"https://github.com/{target_repo}/releases/download/v{version}/{installer_name}"
+        )
+        manifest = generate_updater_manifest(
+            version=version,
+            notes=manifest_notes,
+            pub_date=manifest_pub_date,
+            installer_url=installer_url,
+            signature=sig_text,
+        )
+        latest_json = release_dist / "latest.json"
+        latest_json.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        latest_json_sha256 = write_sha256_file(latest_json)
+        outputs["installer_sig"] = sig_dest
+        outputs["latest_json"] = latest_json
+        outputs["latest_json_sha256"] = latest_json_sha256
+    return outputs
 
 
 def read_pe_subsystem(path: Path) -> int:
@@ -771,9 +1103,43 @@ def main() -> None:
         help="Build the frontend and run PyInstaller before validating/archiving",
     )
     parser.add_argument(
+        "--bundle",
+        action="store_true",
+        help="Build Windows Tauri NSIS installer, .sig updater artifact, latest.json, and SHA-256",
+    )
+    parser.add_argument(
+        "--unsigned-bundle",
+        action="store_true",
+        help="Allow --bundle without TAURI_SIGNING_PRIVATE_KEY for local unsigned verification",
+    )
+    parser.add_argument(
+        "--updater-pubkey",
+        type=str,
+        default=None,
+        help="Minisign public key injected into plugins.updater.pubkey via --config",
+    )
+    parser.add_argument(
+        "--notes",
+        type=str,
+        default=None,
+        help="Release notes text written into latest.json when using --bundle",
+    )
+    parser.add_argument(
+        "--pub-date",
+        type=str,
+        default=None,
+        help="RFC 3339 UTC timestamp written into latest.json when using --bundle",
+    )
+    parser.add_argument(
+        "--repo",
+        type=str,
+        default=None,
+        help="GitHub repository slug (owner/name) for latest.json download URLs",
+    )
+    parser.add_argument(
         "--skip-web-build",
         action="store_true",
-        help="Skip frontend build when used together with --build",
+        help="Skip frontend build when used together with --build or --bundle",
     )
     parser.add_argument(
         "--smoke",
@@ -781,10 +1147,18 @@ def main() -> None:
         help="Smoke-test the built CLI and stdio MCP server without creating a ZIP",
     )
     arguments = parser.parse_args()
-    if arguments.check_version and (arguments.build or arguments.smoke or arguments.skip_web_build):
-        parser.error("--check-version cannot be combined with --build, --skip-web-build or --smoke")
-    if arguments.skip_web_build and not arguments.build:
-        parser.error("--skip-web-build requires --build")
+    if arguments.check_version and (
+        arguments.build or arguments.bundle or arguments.smoke or arguments.skip_web_build
+    ):
+        parser.error(
+            "--check-version cannot be combined with --build, --bundle, --skip-web-build or --smoke"
+        )
+    if arguments.bundle and (arguments.build or arguments.smoke):
+        parser.error("--bundle cannot be combined with --build or --smoke")
+    if arguments.unsigned_bundle and not arguments.bundle:
+        parser.error("--unsigned-bundle requires --bundle")
+    if arguments.skip_web_build and not (arguments.build or arguments.bundle):
+        parser.error("--skip-web-build requires --build or --bundle")
 
     version = project_version()
     if arguments.check_version:
@@ -792,9 +1166,34 @@ def main() -> None:
         return
 
     edition: DesktopEdition = arguments.edition
+    if arguments.bundle and edition != "tauri":
+        parser.error("--bundle is only supported with --edition tauri")
     system, architecture = package_target()
     if edition == "tauri" and system != "windows":
         raise ValueError(f"Unsupported Tauri build platform: {system}/{architecture}")
+
+    if arguments.bundle:
+        try:
+            bundle_outputs = build_tauri_bundle(
+                repo_root=ROOT,
+                version=version,
+                skip_web_build=arguments.skip_web_build,
+                unsigned_bundle=arguments.unsigned_bundle,
+                updater_pubkey=arguments.updater_pubkey,
+                notes=arguments.notes,
+                pub_date=arguments.pub_date,
+                repo=arguments.repo,
+            )
+        except RuntimeError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            raise SystemExit(1) from None
+        if output_path := os.environ.get("GITHUB_OUTPUT"):
+            with Path(output_path).open("a", encoding="utf-8") as outputs:
+                for key, path in bundle_outputs.items():
+                    outputs.write(f"{key}={path.as_posix()}\n")
+        for path in bundle_outputs.values():
+            print(path)
+        return
 
     if arguments.build:
         if edition == "tauri":

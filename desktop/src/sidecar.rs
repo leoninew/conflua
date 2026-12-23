@@ -1,5 +1,6 @@
 use crate::job_object::JobObject;
 use crate::protocol::{parse_sidecar_event, ErrorPayload, ReadyPayload, SidecarEvent};
+use crate::updater::{UpdaterMode, UPDATER_MODE_ENV_VAR};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ const MAX_STDERR_LINES: usize = 20;
 pub const SHELL_ONLY_ENV_VARS: &[&str] = &[
     "CONFLUA_DESKTOP_HOST_CMD",
     "CONFLUA_DESKTOP_STARTUP_TIMEOUT_SECONDS",
+    UPDATER_MODE_ENV_VAR,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +35,7 @@ pub fn resolve_sidecar_command(
     override_cmd: Option<&str>,
     current_exe: &Path,
     parent_pid: u32,
+    updater_mode: UpdaterMode,
 ) -> Result<SidecarCommandSpec, String> {
     let pid_str = parent_pid.to_string();
 
@@ -50,6 +53,10 @@ pub fn resolve_sidecar_command(
             parts.push("--parent-pid".to_string());
             parts.push(pid_str);
         }
+        if !parts.iter().any(|a| a == "--updater-mode") {
+            parts.push("--updater-mode".to_string());
+            parts.push(updater_mode.as_str().to_string());
+        }
         return Ok(SidecarCommandSpec {
             program,
             args: parts,
@@ -65,6 +72,8 @@ pub fn resolve_sidecar_command(
             "tauri".to_string(),
             "--parent-pid".to_string(),
             pid_str,
+            "--updater-mode".to_string(),
+            updater_mode.as_str().to_string(),
         ],
     })
 }
@@ -413,7 +422,7 @@ mod tests {
     #[test]
     fn resolves_sibling_cli_and_override_cmd() {
         let exe = Path::new(r"D:\apps\conflua\conflua.exe");
-        let spec = resolve_sidecar_command(None, exe, 4321).unwrap();
+        let spec = resolve_sidecar_command(None, exe, 4321, UpdaterMode::Tauri).unwrap();
         let expected_bin = if cfg!(windows) {
             r"D:\apps\conflua\conflua-cli.exe"
         } else {
@@ -422,11 +431,24 @@ mod tests {
         assert_eq!(spec.program, expected_bin);
         assert_eq!(
             spec.args,
-            vec!["desktop-host", "--shell", "tauri", "--parent-pid", "4321"]
+            vec![
+                "desktop-host",
+                "--shell",
+                "tauri",
+                "--parent-pid",
+                "4321",
+                "--updater-mode",
+                "tauri",
+            ]
         );
 
-        let override_spec =
-            resolve_sidecar_command(Some("uv run conflua desktop-host"), exe, 999).unwrap();
+        let override_spec = resolve_sidecar_command(
+            Some("uv run conflua desktop-host"),
+            exe,
+            999,
+            UpdaterMode::Bridge,
+        )
+        .unwrap();
         assert_eq!(override_spec.program, "uv");
         assert_eq!(
             override_spec.args,
@@ -437,7 +459,9 @@ mod tests {
                 "--shell",
                 "tauri",
                 "--parent-pid",
-                "999"
+                "999",
+                "--updater-mode",
+                "bridge",
             ]
         );
     }

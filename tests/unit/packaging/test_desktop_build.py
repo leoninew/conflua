@@ -802,3 +802,217 @@ def test_validate_tauri_package_hygiene_and_sha256(
     content = sha_path.read_text(encoding="utf-8")
     assert content.endswith("  conflua-0.228.0-windows-x64-tauri.zip\n")
     assert len(content.split()[0]) == 64
+
+
+def test_generate_and_validate_updater_manifest(binary: ModuleType) -> None:
+    manifest = binary.generate_updater_manifest(
+        version="v0.236.0",
+        notes="Bug fixes and updater support",
+        pub_date="2026-12-23T09:00:00Z",
+        installer_url="https://github.com/leoninew/conflua/releases/download/v0.236.0/conflua-0.236.0-windows-x64-tauri-setup.exe",
+        signature="dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWdu",
+    )
+    assert manifest == {
+        "version": "0.236.0",
+        "notes": "Bug fixes and updater support",
+        "pub_date": "2026-12-23T09:00:00Z",
+        "platforms": {
+            "windows-x86_64": {
+                "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWdu",
+                "url": "https://github.com/leoninew/conflua/releases/download/v0.236.0/conflua-0.236.0-windows-x64-tauri-setup.exe",
+            }
+        },
+    }
+    assert binary.validate_updater_manifest(manifest) == manifest
+
+    for bad_payload, match in (
+        ({**manifest, "version": "not-semver"}, "invalid semver"),
+        ({**manifest, "pub_date": "2026-12-23T09:00:00"}, "timezone"),
+        ({**manifest, "pub_date": "invalid-date"}, "RFC 3339"),
+        ({**manifest, "platforms": {}}, "non-empty object"),
+        (
+            {
+                **manifest,
+                "platforms": {
+                    "windows-x86_64": {
+                        "signature": "",
+                        "url": "https://github.com/leoninew/conflua/releases/download/v0.236.0/x.exe",
+                    }
+                },
+            },
+            "empty signature",
+        ),
+        (
+            {
+                **manifest,
+                "platforms": {
+                    "windows-x86_64": {
+                        "signature": "sig",
+                        "url": "http://insecure.example/x.exe",
+                    }
+                },
+            },
+            "https://",
+        ),
+    ):
+        with pytest.raises(ValueError, match=match):
+            binary.validate_updater_manifest(bad_payload)
+
+
+def test_build_tauri_bundle_requires_signing_key_and_produces_signed_artifacts(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Missing signing key fails clearly unless --unsigned-bundle is passed
+    with pytest.raises(RuntimeError, match="TAURI_SIGNING_PRIVATE_KEY.*--unsigned-bundle"):
+        binary.build_tauri_bundle(
+            repo_root=tmp_path,
+            version="0.236.0",
+            env={"PATH": "/tools"},
+            which=lambda name, path=None: (
+                f"/tools/{name}" if name in {"uv", "pnpm", "cargo", "cargo-tauri"} else None
+            ),
+        )
+
+    # CLI exits cleanly with code 1 and readable stderr error when key is missing
+    monkeypatch.setattr(binary, "project_version", lambda: "0.236.0")
+    monkeypatch.setattr(binary, "package_target", lambda: ("windows", "x64"))
+    monkeypatch.delenv("TAURI_SIGNING_PRIVATE_KEY", raising=False)
+    monkeypatch.delenv("TAURI_SIGNING_PRIVATE_KEY_PATH", raising=False)
+    monkeypatch.setattr(binary.sys, "argv", ["desktop_build.py", "--edition", "tauri", "--bundle"])
+    with pytest.raises(SystemExit) as exc_info:
+        binary.main()
+    assert exc_info.value.code == 1
+    assert "TAURI_SIGNING_PRIVATE_KEY" in capsys.readouterr().err
+
+    # format_tauri_windows_sign_command converts {file} or appends %1 for Tauri v2 signCommand
+    assert (
+        binary.format_tauri_windows_sign_command("signtool sign /fd SHA256 {file}")
+        == "signtool sign /fd SHA256 %1"
+    )
+    assert (
+        binary.format_tauri_windows_sign_command("signtool sign /fd SHA256")
+        == "signtool sign /fd SHA256 %1"
+    )
+    assert (
+        binary.format_tauri_windows_sign_command("signtool sign /fd SHA256 %1")
+        == "signtool sign /fd SHA256 %1"
+    )
+
+    # Signed bundle build injects bundle.resources, bundle.windows.signCommand, and optional pubkey
+    # via --config BEFORE Tauri generates .sig (and never re-signs installer_dest after .sig)
+    events: list[tuple[Path, list[str]]] = []
+    captured_configs: list[dict[str, object]] = []
+
+    def fake_run_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
+        events.append((cwd, list(command)))
+        if "pyinstaller" in command:
+            cli_out = tmp_path / "dist" / "tauri" / "conflua" / "conflua-cli.exe"
+            cli_out.parent.mkdir(parents=True, exist_ok=True)
+            cli_out.write_bytes(b"sidecar-exe")
+        elif "tauri" in command:
+            cfg_path = Path(command[command.index("--config") + 1])
+            captured_configs.append(json.loads(cfg_path.read_text(encoding="utf-8")))
+            nsis_dir = tmp_path / "desktop" / "target" / "release" / "bundle" / "nsis"
+            nsis_dir.mkdir(parents=True, exist_ok=True)
+            installer = nsis_dir / "Conflua_0.236.0_x64-setup.exe"
+            installer.write_bytes(b"MZ-signed-nsis-installer")
+            installer.with_name(f"{installer.name}.sig").write_text(
+                "MINISIGN-SIGNATURE-BODY\n", encoding="utf-8"
+            )
+
+    signed_outputs = binary.build_tauri_bundle(
+        repo_root=tmp_path,
+        version="0.236.0",
+        notes="Release notes 0.236.0",
+        pub_date="2026-12-23T09:15:00Z",
+        env={
+            "PATH": "/tools",
+            "TAURI_SIGNING_PRIVATE_KEY": "secret-minisign-key",
+            "TAURI_UPDATER_PUBKEY": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmtleQ==",
+            "CONFLUA_WIN_SIGN_COMMAND": "signtool sign /fd SHA256 {file}",
+        },
+        run_step=fake_run_step,
+        which=lambda name, path=None: (
+            f"/tools/{name}" if name in {"uv", "pnpm", "cargo", "cargo-tauri"} else None
+        ),
+    )
+    assert (
+        signed_outputs["installer"]
+        == tmp_path / "dist" / "conflua-0.236.0-windows-x64-tauri-setup.exe"
+    )
+    assert signed_outputs["installer_sha256"].is_file()
+    assert (
+        signed_outputs["installer_sig"].read_text(encoding="utf-8").strip()
+        == "MINISIGN-SIGNATURE-BODY"
+    )
+    # Verify --config override injected flat bundle.resources, signCommand, and optional pubkey
+    assert captured_configs == [
+        {
+            "version": "0.236.0",
+            "bundle": {
+                "resources": {
+                    "../dist/tauri/conflua/conflua-cli.exe": "conflua-cli.exe",
+                    "../dist/tauri/conflua/_internal": "_internal",
+                },
+                "windows": {
+                    "signCommand": "signtool sign /fd SHA256 %1",
+                },
+            },
+            "plugins": {
+                "updater": {
+                    "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmtleQ==",
+                }
+            },
+        }
+    ]
+    latest = json.loads(signed_outputs["latest_json"].read_text(encoding="utf-8"))
+    assert latest["version"] == "0.236.0"
+    assert latest["notes"] == "Release notes 0.236.0"
+    assert latest["pub_date"] == "2026-12-23T09:15:00Z"
+    assert latest["platforms"]["windows-x86_64"] == {
+        "signature": "MINISIGN-SIGNATURE-BODY",
+        "url": "https://github.com/leoninew/conflua/releases/download/v0.236.0/conflua-0.236.0-windows-x64-tauri-setup.exe",
+    }
+    assert signed_outputs["latest_json_sha256"].is_file()
+    # Direct Authenticode hook ran ONLY for sidecar before tauri build (not after .sig!)
+    sign_commands = [cmd for _cwd, cmd in events if cmd[0] == "signtool"]
+    assert len(sign_commands) == 1
+    assert sign_commands[0][-1].endswith("conflua-cli.exe")
+
+    # Unsigned local verification skips signing key, disables createUpdaterArtifacts, omits .sig
+    unsigned_root = tmp_path / "unsigned"
+    unsigned_root.mkdir()
+    unsigned_configs: list[dict[str, object]] = []
+
+    def fake_unsigned_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
+        if "--bundles" in command:
+            cfg_path = Path(command[command.index("--config") + 1])
+            unsigned_configs.append(json.loads(cfg_path.read_text(encoding="utf-8")))
+            nsis_dir = unsigned_root / "desktop" / "target" / "release" / "bundle" / "nsis"
+            nsis_dir.mkdir(parents=True, exist_ok=True)
+            (nsis_dir / "Conflua_0.236.0_x64-setup.exe").write_bytes(b"MZ-unsigned")
+
+    unsigned_outputs = binary.build_tauri_bundle(
+        repo_root=unsigned_root,
+        version="0.236.0",
+        skip_web_build=True,
+        unsigned_bundle=True,
+        env={"PATH": "/tools"},
+        run_step=fake_unsigned_step,
+        which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm"} else None,
+    )
+    assert set(unsigned_outputs.keys()) == {"installer", "installer_sha256"}
+    assert unsigned_outputs["installer"].is_file()
+    assert unsigned_outputs["installer_sha256"].is_file()
+    assert unsigned_configs == [
+        {
+            "version": "0.236.0",
+            "bundle": {
+                "createUpdaterArtifacts": False,
+                "resources": {
+                    "../dist/tauri/conflua/conflua-cli.exe": "conflua-cli.exe",
+                    "../dist/tauri/conflua/_internal": "_internal",
+                },
+            },
+        }
+    ]

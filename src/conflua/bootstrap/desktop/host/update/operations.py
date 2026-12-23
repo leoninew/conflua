@@ -14,6 +14,10 @@ from conflua.bootstrap.desktop.host.update.archive import (
     extract_desktop_archive,
     validate_desktop_archive,
 )
+from conflua.bootstrap.desktop.host.update.bridge import (
+    validate_nsis_installer,
+    write_portable_migration_marker,
+)
 from conflua.bootstrap.desktop.host.update.release import (
     DesktopPlatformTarget,
     ReleaseAssetCandidate,
@@ -61,7 +65,10 @@ def cleanup_stale_update_files(
     if updates_root.is_dir():
         for entry in list(updates_root.iterdir()):
             try:
-                if entry.is_file() and entry.name.startswith("apply-update-"):
+                if entry.is_file() and (
+                    entry.name.startswith("apply-update-")
+                    or entry.name.startswith("bridge-install-")
+                ):
                     entry.unlink(missing_ok=True)
                     continue
                 if entry.is_dir():
@@ -89,13 +96,18 @@ def is_cached_archive_valid(
         resolved_sha256 = (
             expected_sha256 if expected_sha256 is not None else candidate.expected_sha256
         )
+        if candidate.asset_kind == "nsis" and resolved_sha256 is None:
+            return False
         if resolved_sha256 is None and candidate.sha256_url is not None:
             return False
         if candidate.asset_size is not None and archive_path.stat().st_size != candidate.asset_size:
             return False
         if resolved_sha256 is not None and compute_file_sha256(archive_path) != resolved_sha256:
             return False
-        validate_edition_archive(archive_path, target, shell_edition=shell_edition)
+        if candidate.asset_kind == "nsis":
+            validate_nsis_installer(archive_path, candidate)
+        else:
+            validate_edition_archive(archive_path, target, shell_edition=shell_edition)
         return True
     except Exception:
         return False
@@ -130,6 +142,8 @@ def download_and_verify_archive(
                 url_opener=url_opener,
                 current_version=current_version,
             )
+        if candidate.asset_kind == "nsis" and expected_sha256 is None:
+            raise ArchiveVerificationError("Missing expected SHA-256 checksum for NSIS installer")
 
         stream_result = download_archive_stream(
             candidate.download_url,
@@ -154,7 +168,10 @@ def download_and_verify_archive(
         if expected_sha256 is not None and actual_sha256 != expected_sha256:
             raise ArchiveVerificationError("Downloaded archive SHA-256 verification failed")
 
-        validate_edition_archive(part_path, target, shell_edition=shell_edition)
+        if candidate.asset_kind == "nsis":
+            validate_nsis_installer(part_path, candidate)
+        else:
+            validate_edition_archive(part_path, target, shell_edition=shell_edition)
         os.replace(part_path, final_path)
         return DownloadedArchive(
             path=final_path,
@@ -300,3 +317,31 @@ def stage_and_launch_update(
         if stage_dir is not None:
             shutil.rmtree(stage_dir, ignore_errors=True)
         raise
+
+
+def verify_and_launch_nsis_bridge(
+    *,
+    installer_path: Path,
+    candidate: ReleaseAssetCandidate,
+    downloaded_sha256: str | None,
+    user_root: Path,
+    portable_install_dir: Path | None,
+    launch_bridge_fn: Callable[..., None],
+    is_closed: Callable[[], bool],
+) -> bool:
+    expected_sha256 = candidate.expected_sha256 or downloaded_sha256
+    if expected_sha256 is None:
+        raise ArchiveVerificationError("Missing expected SHA-256 checksum for NSIS installer")
+    if compute_file_sha256(installer_path) != expected_sha256:
+        raise ArchiveVerificationError("Downloaded NSIS installer SHA-256 verification failed")
+    validate_nsis_installer(installer_path, candidate)
+    if is_closed():
+        return False
+    if portable_install_dir is not None:
+        write_portable_migration_marker(
+            user_root,
+            portable_install_dir=portable_install_dir,
+            target_version=candidate.version,
+        )
+    launch_bridge_fn(version=candidate.version, installer_exe=installer_path)
+    return True

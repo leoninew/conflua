@@ -13,6 +13,7 @@ force ?=
 detach ?=
 fast ?=
 skip_web ?=
+unsigned ?=
 delay ?=
 apply ?=
 ver ?=
@@ -29,7 +30,7 @@ GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mi
 
 .PHONY: help deps check test web webapi migrate doc install uninstall \
 	desktop-dev desktop-build desktop-smoke desktop-restart \
-	desktop-tauri-dev desktop-tauri-build desktop-tauri-smoke \
+	desktop-tauri-dev desktop-tauri-build desktop-tauri-bundle desktop-tauri-smoke \
 	gate-test gate-build portal-build \
 	android-deps android-sync android-test android-build android-install \
 	version
@@ -55,6 +56,7 @@ help:
 	@printf "\nDesktop (Tauri):\n"
 	@printf "  make desktop-tauri-dev [profile=dev] Build frontend and launch the Tauri desktop shell with source sidecar\n"
 	@printf "  make desktop-tauri-build   Build, validate, and archive the Windows x64 Tauri ZIP + SHA-256\n"
+	@printf "  make desktop-tauri-bundle [unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
 	@printf "  make desktop-tauri-smoke   Validate an existing Tauri package and run CLI + MCP + sidecar smoke checks\n"
 	@printf "\nGate & Portal:\n"
 	@printf "  make gate-test             Run Go race tests and go vet for the public Gate proxy\n"
@@ -149,6 +151,9 @@ desktop-tauri-dev:
 
 desktop-tauri-build:
 	$(UV_RUN) python scripts/desktop_build.py --edition tauri --build
+
+desktop-tauri-bundle:
+	$(UV_RUN) python scripts/desktop_build.py --edition tauri --bundle $(if $(filter 1 true yes,$(unsigned)),--unsigned-bundle,)
 
 desktop-tauri-smoke:
 	$(UV_RUN) python scripts/desktop_build.py --edition tauri --smoke

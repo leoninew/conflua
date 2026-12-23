@@ -1,10 +1,11 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { invokeMock, openDialogMock, updatePreferencesMock } = vi.hoisted(() => ({
+const { invokeMock, openDialogMock, updatePreferencesMock, updaterCheckMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   openDialogMock: vi.fn(),
   updatePreferencesMock: vi.fn(),
+  updaterCheckMock: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -13,6 +14,10 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
   open: openDialogMock,
+}));
+
+vi.mock("@tauri-apps/plugin-updater", () => ({
+  check: updaterCheckMock,
 }));
 
 vi.mock("@/services/preferencesApi", async (importOriginal) => {
@@ -45,12 +50,18 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function stubTauriWindow(options?: { token?: string; withInternals?: boolean; platform?: string }) {
+function stubTauriWindow(options?: {
+  token?: string;
+  withInternals?: boolean;
+  platform?: string;
+  updaterMode?: "tauri" | "bridge";
+}) {
   const win: Record<string, unknown> = {
     __confluaDesktopShell: {
       kind: "tauri",
       apiVersion: 1,
       ...(options?.token !== undefined ? { token: options.token } : { token: "secret-tok-1" }),
+      ...(options?.updaterMode !== undefined ? { updaterMode: options.updaterMode } : {}),
     },
     ...(options?.withInternals === false ? {} : { __TAURI_INTERNALS__: {} }),
   };
@@ -66,6 +77,7 @@ describe("tauriAdapter", () => {
     invokeMock.mockReset();
     openDialogMock.mockReset();
     updatePreferencesMock.mockReset();
+    updaterCheckMock.mockReset();
     resetTauriAdapterForTest();
     resetDesktopEventsForTest();
   });
@@ -363,5 +375,39 @@ describe("tauriAdapter", () => {
     await vi.waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("shell_sync_language", { locale: "en" });
     });
+  });
+
+  it("routes app_update_* to Tauri plugin when updaterMode=tauri and keeps HTTP in bridge/default mode", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse({ platform: "desktop", status: "idle" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Default (omitted) & explicit bridge mode use /local/desktop/update/* HTTP endpoints
+    stubTauriWindow({ token: "tok-bridge", updaterMode: "bridge" });
+    const bridge = getTauriDesktopBridge();
+    await bridge.app_update_check?.(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/local/desktop/update/check",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(updaterCheckMock).not.toHaveBeenCalled();
+
+    // Tauri updater mode routes to plugin-updater and does NOT call /local/desktop/update/*
+    fetchMock.mockClear();
+    stubTauriWindow({ token: "tok-tauri", updaterMode: "tauri" });
+    updaterCheckMock.mockResolvedValueOnce(null);
+    await expect(bridge.app_update_check?.(true)).resolves.toMatchObject({
+      platform: "desktop",
+      status: "up_to_date",
+    });
+    expect(updaterCheckMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Missing __TAURI_INTERNALS__ in updaterMode=tauri never calls plugin-updater
+    updaterCheckMock.mockClear();
+    stubTauriWindow({ token: "tok-no-int", updaterMode: "tauri", withInternals: false });
+    await expect(bridge.app_update_check?.(true)).rejects.toThrow(/Tauri shell runtime/i);
+    expect(updaterCheckMock).not.toHaveBeenCalled();
   });
 });

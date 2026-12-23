@@ -1,10 +1,10 @@
 # Task / 子任务 T02：signed-release-pipeline
 
-最后修改时间: 2026-12-23 11:17:16
+最后修改时间: 2026-12-23 16:45:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Scope and plan / 范围与方案
 
@@ -23,7 +23,13 @@ Draft
 
 ## Delivery and evidence / 交付与验证证据
 
-- 工作区与基线：`D:/SourceCodes/mywork/conflua-tauri`，分支 `conflua/tauri`，基线待记录。
-- 实际变更与偏差：待实施。
-- 检查结果：待实施。
-- 风险与阻塞：待实施。
+- 工作区与基线：`D:/SourceCodes/mywork/conflua-tauri`，分支 `conflua/tauri`，基线 `40a7a4d3`。
+- 实际变更与偏差：
+  - 外壳配置（T19）：`desktop/tauri.conf.json`（NSIS `installMode: "currentUser"`、`createUpdaterArtifacts: true`、`endpoints` 指向 GitHub Releases `latest.json`、`pubkey: ""` 待填入生产公钥、不含静态 `bundle.resources`）、`desktop/README.md`。
+  - 打包脚本、CI 与运维文档（T21）：`scripts/desktop_build.py`（`build_tauri_bundle()` 经 `--config` 注入 `bundle.resources` / `bundle.windows.signCommand` / `--unsigned-bundle` / `TAURI_UPDATER_PUBKEY`，生成并校验 `latest.json`）、`Makefile`、`tests/unit/packaging/test_desktop_build.py`、`.github/workflows/build-desktop.yml`（按 `secrets.TAURI_SIGNING_PRIVATE_KEY` 条件构建签名 NSIS 并上传至 Draft Release，不破坏无密钥 PR CI）、`docs/guide/releases.md`、`docs/guide/windows-desktop.md`。
+  - 偏差说明：仓库尚未录入生产 `TAURI_SIGNING_PRIVATE_KEY`，故 `desktop/tauri.conf.json` 暂保持 `pubkey: ""`，并通过 `TAURI_UPDATER_PUBKEY` 环境变量覆盖或后续填回配置启用。
+- 检查结果：
+  - `pytest tests/unit/packaging/test_desktop_build.py` 与全量 Python 门禁（1,669 passed）通过；
+  - `uv run --locked --no-sync python scripts/desktop_build.py --edition tauri --build`（产出 `dist/conflua-0.228.0-windows-x64-tauri.zip` 47,087,832 字节、SHA-256 `41e7143b...`）与 `--edition tauri --smoke` / PyWebView `--smoke` 全通过；
+  - 审计确认仓库零私钥残留、`signCommand` 在 `.sig` 生成之前执行、`latest.json` 字段经 `validate_updater_manifest()` 强校验。详见 [20261223-tauri-updater-migration.md](../../verification/20261223-tauri-updater-migration.md)。
+- 风险与阻塞：本机无 `makensis` 且生产签名私钥尚未录入 GitHub Secrets，待配置 Secrets 并填入公钥后由 GitHub Actions `Build desktop` 补验真实签名 NSIS、`.sig`、`latest.json` 构建与 Draft Release 上传。

@@ -1,10 +1,10 @@
 # Task / 子任务 T01：updater-integration
 
-最后修改时间: 2026-12-23 11:17:16
+最后修改时间: 2026-12-23 16:45:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Scope and plan / 范围与方案
 
@@ -24,7 +24,14 @@ Draft
 
 ## Delivery and evidence / 交付与验证证据
 
-- 工作区与基线：`D:/SourceCodes/mywork/conflua-tauri`，分支 `conflua/tauri`，基线待记录。
-- 实际变更与偏差：待实施。
-- 检查结果：待实施。
-- 风险与阻塞：待实施。
+- 工作区与基线：`D:/SourceCodes/mywork/conflua-tauri`，分支 `conflua/tauri`，基线 `40a7a4d3`。
+- 实际变更与偏差：
+  - 外壳（T19）：`desktop/Cargo.toml`、`desktop/Cargo.lock`（接入 `tauri-plugin-updater ~2.14.1`、`tauri-plugin-process ~2.4.0`，锁 `rust-version = "1.90"`）、`desktop/build.rs`、`desktop/src/updater.rs`（`resolve_updater_mode` 与 `run_prepare_update_install`）、`desktop/src/capabilities.rs`（动态精确端口 15 条最小权限，零 `core:default` / 零 `process:allow-exit`）、`desktop/src/commands.rs`、`desktop/src/main.rs`（拆分 `shutdown_started` / `exit_requested` 避免安装前提前 `app.exit`）、`desktop/src/protocol.rs`、`desktop/src/sidecar.rs`（剥离 `CONFLUA_TAURI_UPDATER_MODE` 并传 `--updater-mode`）、`desktop/scripts/mock_sidecar.py`。
+  - 前端（T20）：`web/package.json`、`web/pnpm-lock.yaml`（`@tauri-apps/plugin-updater@^2.14.1`、`@tauri-apps/plugin-process@^2.4.0`）、`web/src/services/shell/shellKind.ts`、`web/src/services/shell/tauriUpdater.ts`、`web/src/services/shell/tauriAdapter.ts`、`web/tests/services/shell/tauriUpdater.test.ts`、`web/tests/services/shell/tauriAdapter.test.ts`；`appUpdate.ts` 与更新 UI 零改动。
+  - 后端防双源（T21）：`src/conflua/interfaces/cli.py`、`src/conflua/bootstrap/desktop/host/sidecar.py`、`src/conflua/bootstrap/desktop/host/desktop_api.py`（`--updater-mode tauri` 下返回 `managedByShell: true` 且零外联）及对应单测 `test_api.py`、`test_sidecar.py`。
+- 检查结果：
+  - Rust：`cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked`（37 passed）；
+  - Web：`lint` / `format` / `typecheck` / `vitest`（183 files / 1,180 passed）/ `vite build`（3,303 modules）全绿；
+  - Python：`ruff` / `mypy` / `pytest tests/unit scripts/test_agent.py`（1,669 passed）全绿；
+  - 打包版隔离实测（`dist/tauri/conflua/conflua.exe`）：默认 `updaterMode === "bridge"`；`CONFLUA_TAURI_UPDATER_MODE=tauri` 下动态 ACL 放行 `plugin:updater|check` / `plugin:resources|close` 并拒绝 `plugin:process|exit` / `plugin:window|title`；`prepare_update_install` 发送 `POST /local/desktop/shutdown` (`{"notifyOffline": true}`)、sidecar 退出（0 残留）且外壳存活不提前退出；打包版 `conflua-cli.exe --updater-mode tauri` 返回 `managedByShell: true` 且零外联。详见 [20261223-tauri-updater-migration.md](../../verification/20261223-tauri-updater-migration.md)。
+- 风险与阻塞：本机无 `makensis` 且仓库尚未配置生产 `TAURI_SIGNING_PRIVATE_KEY`，基于真实签名 NSIS 安装包的端到端检查 → 下载 → 安装 → 重启与篡改包 minisign 拒装待 CI 产出签名制品后补验。

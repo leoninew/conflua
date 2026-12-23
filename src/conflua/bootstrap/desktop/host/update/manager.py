@@ -19,6 +19,7 @@ from conflua.bootstrap.desktop.host.update.archive import (
     ArchiveVerificationError,
     extract_desktop_archive,
 )
+from conflua.bootstrap.desktop.host.update.bridge import launch_windows_nsis_bridge
 from conflua.bootstrap.desktop.host.update.installer import (
     InstallCapability,
     _open_file_location,
@@ -253,21 +254,31 @@ class DesktopUpdateManager:
         self._emit_snapshot_async(snapshot)
         if early_error is not None:
             return snapshot
-        assert candidate is not None and target is not None
-        assert archive_path is not None and capability.install_root is not None
-
+        assert candidate is not None and target is not None and archive_path is not None
         try:
-            launched = _ops.stage_and_launch_update(
-                archive_path=archive_path,
-                candidate=candidate,
-                downloaded_sha256=downloaded_sha256,
-                target=target,
-                shell_edition=self._shell_edition,
-                install_root=capability.install_root,
-                extract_fn=extract_desktop_archive,
-                launch_fn=self._launch_external_updater,
-                is_closed=self._is_closed,
-            )
+            if candidate.asset_kind == "nsis":
+                launched = _ops.verify_and_launch_nsis_bridge(
+                    installer_path=archive_path,
+                    candidate=candidate,
+                    downloaded_sha256=downloaded_sha256,
+                    user_root=self._user_root,
+                    portable_install_dir=capability.install_root,
+                    launch_bridge_fn=self._launch_nsis_bridge,
+                    is_closed=self._is_closed,
+                )
+            else:
+                assert capability.install_root is not None
+                launched = _ops.stage_and_launch_update(
+                    archive_path=archive_path,
+                    candidate=candidate,
+                    downloaded_sha256=downloaded_sha256,
+                    target=target,
+                    shell_edition=self._shell_edition,
+                    install_root=capability.install_root,
+                    extract_fn=extract_desktop_archive,
+                    launch_fn=self._launch_external_updater,
+                    is_closed=self._is_closed,
+                )
         except Exception as exc:
             return self._handle_install_failure(exc)
 
@@ -307,6 +318,15 @@ class DesktopUpdateManager:
             staged_root=staged_root,
             version_dir=version_dir,
             stage_parent_dir=stage_parent_dir,
+            extra_wait_pids=(self._shell_pid,) if self._shell_pid is not None else (),
+        )
+
+    def _launch_nsis_bridge(self, *, version: str, installer_exe: Path) -> None:
+        launch_windows_nsis_bridge(
+            updates_root=self._updates_root,
+            log_file=self._user_root / "logs" / "updater.log",
+            version=version,
+            installer_exe=installer_exe,
             extra_wait_pids=(self._shell_pid,) if self._shell_pid is not None else (),
         )
 

@@ -271,6 +271,67 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      - name: Check Tauri updater signing secrets
+        id: tauri_signing
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            printf 'has_signing=true\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'has_signing=false\n' >> "$GITHUB_OUTPUT"
+            printf 'Skipping signed Windows Tauri NSIS bundle: TAURI_SIGNING_PRIVATE_KEY secret is not configured.\n'
+          fi
+
+      - name: Build signed Windows Tauri NSIS bundle and latest.json
+        id: tauri_bundle
+        if: steps.tauri_signing.outputs.has_signing == 'true'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          CONFLUA_WIN_SIGN_COMMAND: ${{ secrets.CONFLUA_WIN_SIGN_COMMAND }}
+        run: |
+          set -euo pipefail
+          uv run --locked --no-sync python scripts/desktop_build.py --edition tauri --bundle --skip-web-build
+
+      - name: Verify signed Windows Tauri NSIS bundle and latest.json
+        if: steps.tauri_signing.outputs.has_signing == 'true'
+        env:
+          INSTALLER_PATH: ${{ steps.tauri_bundle.outputs.installer }}
+          INSTALLER_SHA256_PATH: ${{ steps.tauri_bundle.outputs.installer_sha256 }}
+          INSTALLER_SIG_PATH: ${{ steps.tauri_bundle.outputs.installer_sig }}
+          LATEST_JSON_PATH: ${{ steps.tauri_bundle.outputs.latest_json }}
+        run: |
+          set -euo pipefail
+          test -s "$INSTALLER_PATH"
+          test -s "$INSTALLER_SHA256_PATH"
+          test -s "$INSTALLER_SIG_PATH"
+          test -s "$LATEST_JSON_PATH"
+          uv run --locked --no-sync python -c '
+          import json, pathlib, sys
+          from importlib.util import module_from_spec, spec_from_file_location
+          spec = spec_from_file_location("desktop_build", "scripts/desktop_build.py")
+          mod = module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          mod.validate_updater_manifest(json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")))
+          ' "$LATEST_JSON_PATH"
+
+      - name: Upload signed Windows Tauri NSIS bundle artifacts
+        if: env.RELEASE_TAG != '' && steps.tauri_signing.outputs.has_signing == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: conflua-windows-x64-tauri-updater
+          path: |
+            ${{ steps.tauri_bundle.outputs.installer }}
+            ${{ steps.tauri_bundle.outputs.installer_sha256 }}
+            ${{ steps.tauri_bundle.outputs.installer_sig }}
+            ${{ steps.tauri_bundle.outputs.latest_json }}
+            ${{ steps.tauri_bundle.outputs.latest_json_sha256 }}
+          if-no-files-found: error
+          compression-level: 0
+
   release:
     name: Upload desktop ZIPs to Draft Release
     if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
@@ -308,6 +369,20 @@ jobs:
             test -s "$sha_file"
             release_files+=("$archive" "$sha_file")
           done
+          nsis_installer="dist/conflua-$version-windows-x64-tauri-setup.exe"
+          if [[ -s "$nsis_installer" ]]; then
+            for extra in \
+              "$nsis_installer" \
+              "${nsis_installer}.sha256" \
+              "${nsis_installer}.sig" \
+              "dist/latest.json" \
+              "dist/latest.json.sha256"; do
+              test -s "$extra"
+              release_files+=("$extra")
+            done
+          else
+            printf 'Notice: signed Windows Tauri NSIS installer and latest.json were not produced; uploading ZIP assets only.\n'
+          fi
           release_url=""
           state_label="Draft"
           if existing_meta="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft --jq '"\(.url)\t\(.isDraft)"' 2>/dev/null)"; then

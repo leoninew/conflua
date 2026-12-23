@@ -30,19 +30,20 @@ desktop/
     protocol.rs             # D02 JSON Lines 解析与初始化/退出脚本构造
     sidecar.rs              # sidecar 命令解析、CREATE_NO_WINDOW 启动、stdout/stderr 线程、优雅停止
     tray.rs                 # 系统托盘、未读图标/提示与语言切换
+    updater.rs              # updaterMode 判定（tauri/bridge）与 prepare_update_install 安装前收尾编排
     window_ops.rs           # 背景色解析、隐藏启动显现、Win32 置前激活
 ```
 
 ## 前端契约
 
-- 初始化脚本仅在 `ready.url` 同源下注入 `window.__confluaDesktopShell = { kind: "tauri", apiVersion: 1, token }`（冻结且不可覆写）。
-- IPC 命令清单：`exit_app`、`cancel_exit`、`shell_set_unread(hasUnread, count)`、`shell_sync_language(locale)`、`shell_info`。
+- 初始化脚本仅在 `ready.url` 同源下注入 `window.__confluaDesktopShell = { kind: "tauri", apiVersion: 1, token, updaterMode }`（冻结且不可覆写；`updaterMode` 为 `"tauri"` 或 `"bridge"`）。
+- IPC 命令清单：`exit_app`、`cancel_exit`、`shell_set_unread(hasUnread, count)`、`shell_sync_language(locale)`、`shell_info`、`prepare_update_install`。
 - 有活跃会话或处于询问模式关闭时调用 `window.__confluaRequestDesktopExit({ activeSessionCount })`；页面未就绪或返回非 `true` 时退回原生确认框。
-- 权限最小化：静态 `capabilities/main.json` 不再声明通配端口或 `core:default`（`local: false`、`permissions: []`）；外壳在 `ready` 握手并校验 `ready.url` 后，经 `Manager::add_capability` + `CapabilityBuilder` 仅向本次实际绑定的精确 loopback origin（`http://127.0.0.1:<port>/**`）授予 `dialog:allow-open`、`dialog:allow-message`、`dialog:allow-confirm` 及 `build.rs` 通过 `AppManifest::commands` 自动生成的 5 条应用命令权限（`allow-exit-app`、`allow-cancel-exit`、`allow-shell-set-unread`、`allow-shell-sync-language`、`allow-shell-info`），不授予任何 `core:*` 权限。
+- 权限最小化：静态 `capabilities/main.json` 不再声明通配端口或 `core:default`（`local: false`、`permissions: []`）；外壳在 `ready` 握手并校验 `ready.url` 后，经 `Manager::add_capability` + `CapabilityBuilder` 仅向本次实际绑定的精确 loopback origin（`http://127.0.0.1:<port>/**`）授予 `dialog:allow-{open,message,confirm}`、`updater:allow-{check,download,install,download-and-install}`、`process:allow-restart`、`core:resources:allow-close` 及 `build.rs` 通过 `AppManifest::commands` 自动生成的 6 条应用命令权限（`allow-exit-app`、`allow-cancel-exit`、`allow-shell-set-unread`、`allow-shell-sync-language`、`allow-shell-info`、`allow-prepare-update-install`）。
 
 ## 开发与验证
 
-依赖以本机 Rust 1.90.0（MSVC）兼容的 Tauri 2 稳定版锁定（`Cargo.lock` 已提交）：`tauri ~2.12.7`、`tauri-build ~2.7.6`、`tauri-plugin-dialog ~2.8.4`、`tauri-plugin-opener ~2.7.3`、`tauri-plugin-single-instance ~2.5.5`。
+依赖以本机 Rust 1.90.0（MSVC）兼容的 Tauri 2 稳定版锁定（`Cargo.lock` 已提交）：`tauri ~2.12.7`、`tauri-build ~2.7.6`、`tauri-plugin-dialog ~2.8.4`、`tauri-plugin-opener ~2.7.3`、`tauri-plugin-process ~2.4.0`、`tauri-plugin-single-instance ~2.5.5`、`tauri-plugin-updater ~2.14.1`。
 
 ```powershell
 # 质量检查与构建（无需 tauri-cli）
@@ -68,5 +69,6 @@ $env:CONFLUA_DESKTOP_HOST_CMD = "python desktop/scripts/mock_sidecar.py --mode r
 
 可选环境变量（外壳拉起 sidecar 时会自动从子进程环境剥离，避免触发后端 Dynaconf `extra="forbid"` 校验失败）：
 
-- `CONFLUA_DESKTOP_HOST_CMD`：开发 / 联调模式覆盖 sidecar 启动命令（默认同目录 `conflua-cli.exe desktop-host --shell tauri --parent-pid <pid>`）。
+- `CONFLUA_DESKTOP_HOST_CMD`：开发 / 联调模式覆盖 sidecar 启动命令（默认同目录 `conflua-cli.exe desktop-host --shell tauri --parent-pid <pid> --updater-mode <tauri|bridge>`）。
 - `CONFLUA_DESKTOP_STARTUP_TIMEOUT_SECONDS`：等待 sidecar `ready` 事件超时秒数（默认 `15.0`）。
+- `CONFLUA_TAURI_UPDATER_MODE`：覆盖 `updaterMode`（`tauri` / `bridge`，用于开发和测试；默认需配置非空 `plugins.updater.pubkey` 且存在 NSIS `uninstall.exe` 时为 `tauri`，否则为 `bridge`）。

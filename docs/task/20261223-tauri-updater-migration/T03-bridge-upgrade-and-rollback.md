@@ -1,10 +1,10 @@
 # Task / 子任务 T03：bridge-upgrade-and-rollback
 
-最后修改时间: 2026-12-23 11:17:16
+最后修改时间: 2026-12-23 16:45:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Scope and plan / 范围与方案
 
@@ -23,7 +23,11 @@ Draft
 
 ## Delivery and evidence / 交付与验证证据
 
-- 工作区与基线：`D:/SourceCodes/mywork/conflua-tauri`，分支 `conflua/tauri`，基线待记录。
-- 实际变更与偏差：待实施。
-- 检查结果：待实施。
-- 风险与阻塞：待实施。
+- 工作区与基线：`D:/SourceCodes/mywork/conflua-tauri`，分支 `conflua/tauri`，基线 `40a7a4d3`。
+- 实际变更与偏差：
+  - 后端桥接更新（T21）：`src/conflua/bootstrap/desktop/host/update/{bridge.py,__init__.py,manager.py,operations.py,release.py,state.py}`（便携 ZIP 优先选 `-tauri-setup.exe`、缺失回退 `-tauri.zip`、强制 `.sha256` 校验拒绝缺失/篡改、写入 `portable-migration.json` 且不自动删旧便携目录、双 PID 等待桥接安装脚本 `bridge-install-<ver>.ps1`），`tests/unit/bootstrap/desktop/host/test_update.py`。
+  - 文档与验证（T22）：更新 `help/content/reference/settings-updates.md`、`help/content/en/reference/settings-updates.md`，撰写验证报告 [20261223-tauri-updater-migration.md](../../verification/20261223-tauri-updater-migration.md)；未改动 `desktop/`、`.github/workflows/`、PyWebView 更新逻辑与 `mobile/`。
+- 检查结果：
+  - `tests/unit/bootstrap/desktop/host/test_update.py` 及全量 Python 门禁（1,669 passed）通过，覆盖资产选择优先级、SHA-256 校验拒装、无 NSIS 回退 ZIP、双 PID 桥接脚本与迁移标记不删旧目录；
+  - 重建 `dist/tauri/conflua/conflua.exe` 默认便携态实测 `updaterMode === "bridge"`，PyWebView `--smoke` 零回归通过。详见 [20261223-tauri-updater-migration.md](../../verification/20261223-tauri-updater-migration.md)。
+- 风险与阻塞：待 CI 产出首个签名 NSIS 安装包与 `latest.json` 后，在隔离 `USERPROFILE` 下补跑「便携 ZIP → 桥接 → NSIS 安装版 → 下一版本（经 Tauri updater）」端到端实机升级并核验 `~/.conflua/` 数据完整与零残留 sidecar。

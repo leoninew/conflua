@@ -6,7 +6,21 @@ import type {
   DesktopUpdateRemoteGatewayInput,
 } from "@/services/shell/desktopBridge";
 import { DESKTOP_TOKEN_HEADER } from "@/services/shell/desktopEvents";
-import { getTauriDesktopToken, hasTauriInternals, isTauriShell } from "@/services/shell/shellKind";
+import {
+  getTauriDesktopToken,
+  getTauriUpdaterMode,
+  hasTauriInternals,
+  isTauriShell,
+} from "@/services/shell/shellKind";
+import {
+  cancelTauriUpdateDownload,
+  checkTauriUpdate,
+  downloadTauriUpdate,
+  getTauriUpdateState,
+  installTauriUpdate,
+  openTauriUpdateDownload,
+  resetTauriUpdaterForTest,
+} from "@/services/shell/tauriUpdater";
 
 const LOCAL_DESKTOP_BASE = "/local/desktop";
 const LOCAL_REMOTE_ACCESS_BASE = "/local/remote-access";
@@ -293,21 +307,39 @@ const tauriDesktopBridge: DesktopShellBridge = {
 
   // Application updater
   app_update_get_state() {
+    if (getTauriUpdaterMode() === "tauri") {
+      return getTauriUpdateState();
+    }
     return desktopRequest("/update/state", "GET");
   },
   app_update_check(manual = true) {
+    if (getTauriUpdaterMode() === "tauri") {
+      return checkTauriUpdate();
+    }
     return desktopRequest("/update/check", "POST", { manual: Boolean(manual) });
   },
   app_update_download() {
+    if (getTauriUpdaterMode() === "tauri") {
+      return downloadTauriUpdate();
+    }
     return desktopRequest("/update/download", "POST");
   },
   app_update_cancel() {
+    if (getTauriUpdaterMode() === "tauri") {
+      return cancelTauriUpdateDownload();
+    }
     return desktopRequest("/update/cancel", "POST");
   },
   app_update_install() {
+    if (getTauriUpdaterMode() === "tauri") {
+      return installTauriUpdate();
+    }
     return desktopRequest("/update/install", "POST");
   },
   async app_update_open_download() {
+    if (getTauriUpdaterMode() === "tauri") {
+      return openTauriUpdateDownload();
+    }
     const result = await desktopRequest("/update/open-download", "POST");
     if (isRecord(result)) {
       return { ok: Boolean(result.ok) };
@@ -377,8 +409,9 @@ export function getTauriDesktopBridge(): DesktopShellBridge {
   return tauriDesktopBridge;
 }
 
-/** Clears cached locale and shell info state (for unit tests). */
+/** Clears cached locale, shell info, and updater state (for unit tests). */
 export function resetTauriAdapterForTest(): void {
   lastSyncedLocale = undefined;
   cachedShellInfo = null;
+  resetTauriUpdaterForTest();
 }

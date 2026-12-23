@@ -6,18 +6,24 @@ pub const DYNAMIC_CAPABILITY_ID: &str = "main-dynamic-loopback";
 
 /// Minimal runtime IPC permissions granted solely to the exact bound loopback origin.
 ///
-/// Neither custom `#[tauri::command]` invocations nor `@tauri-apps/plugin-dialog`
-/// (`open` / `message` / `confirm`) call any `core:*` plugin commands, so `core:default`
-/// and all `core:*` permissions are intentionally omitted.
+/// Broad `core:default` is intentionally omitted; only `core:resources:allow-close` is granted
+/// so `@tauri-apps/plugin-updater`'s `Update` resource can call `close()` cleanly.
 pub const DYNAMIC_PERMISSIONS: &[&str] = &[
     "dialog:allow-open",
     "dialog:allow-message",
     "dialog:allow-confirm",
+    "updater:allow-check",
+    "updater:allow-download",
+    "updater:allow-install",
+    "updater:allow-download-and-install",
+    "process:allow-restart",
+    "core:resources:allow-close",
     "allow-exit-app",
     "allow-cancel-exit",
     "allow-shell-set-unread",
     "allow-shell-sync-language",
     "allow-shell-info",
+    "allow-prepare-update-install",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,18 +135,29 @@ mod tests {
         assert_eq!(spec.remote_url_pattern, "http://127.0.0.1:53332/**");
         assert!(!spec.remote_url_pattern.contains(":*"));
         assert!(!spec.permissions.contains(&"core:default"));
-        assert!(spec.permissions.iter().all(|p| !p.starts_with("core:")));
+        assert!(spec
+            .permissions
+            .iter()
+            .filter(|p| p.starts_with("core:"))
+            .all(|p| *p == "core:resources:allow-close"));
         assert_eq!(
             spec.permissions,
             vec![
                 "dialog:allow-open",
                 "dialog:allow-message",
                 "dialog:allow-confirm",
+                "updater:allow-check",
+                "updater:allow-download",
+                "updater:allow-install",
+                "updater:allow-download-and-install",
+                "process:allow-restart",
+                "core:resources:allow-close",
                 "allow-exit-app",
                 "allow-cancel-exit",
                 "allow-shell-set-unread",
                 "allow-shell-sync-language",
                 "allow-shell-info",
+                "allow-prepare-update-install",
             ]
         );
 

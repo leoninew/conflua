@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import StreamingResponse
 
+from conflua import __version__
 from conflua.application.dto.preferences import ResolvedLanguage
 from conflua.bootstrap.desktop.host.dialog_paths import resolve_initial_directory
 from conflua.bootstrap.desktop.host.events import SseDesktopEventBus
@@ -24,11 +25,42 @@ from conflua.bootstrap.desktop.host.messages import shell_messages
 from conflua.bootstrap.desktop.host.security import build_desktop_api_guard
 from conflua.bootstrap.desktop.host.shell_actions import DesktopWorkspaceActionService
 from conflua.bootstrap.desktop.host.tray import DesktopTrayController, render_tray_icon_bytes
-from conflua.bootstrap.desktop.host.update import DesktopUpdateManager
+from conflua.bootstrap.desktop.host.update import (
+    DesktopUpdateManager,
+    detect_current_install_dir,
+    dismiss_portable_migration_marker,
+    read_portable_migration_marker,
+)
 from conflua.bootstrap.desktop.host.window_state import DesktopWindowState, DesktopWindowStateStore
 
 logger = logging.getLogger("conflua.desktop")
 _SHUTDOWN_REPLY_GRACE_SECONDS = 0.05
+UpdaterMode = Literal["bridge", "tauri"]
+
+
+def _shell_managed_update_snapshot() -> dict[str, Any]:
+    return {
+        "platform": "desktop",
+        "status": "idle",
+        "currentVersion": __version__,
+        "latestVersion": None,
+        "releaseTag": None,
+        "releaseName": None,
+        "releaseUrl": None,
+        "releaseNotes": None,
+        "publishedAt": None,
+        "assetName": None,
+        "assetSize": None,
+        "downloadedBytes": 0,
+        "totalBytes": None,
+        "progress": None,
+        "downloadedPath": None,
+        "canApplyInPlace": False,
+        "managedByShell": True,
+        "errorCode": None,
+        "errorMessage": None,
+        "checkedAt": None,
+    }
 
 
 class _CloseBehaviorBody(BaseModel):
@@ -109,6 +141,9 @@ class DesktopShellService:
         on_shutdown: Callable[[bool], None] | None = None,
         tray_icon_path: Path | None = None,
         tray_available: bool | None = None,
+        updater_mode: UpdaterMode = "bridge",
+        user_root: Path | None = None,
+        current_install_dir: Path | None = None,
     ) -> None:
         self._app = app
         self._window_state_store = window_state_store
@@ -121,6 +156,13 @@ class DesktopShellService:
         self._on_shutdown = on_shutdown
         self._tray_icon_path = tray_icon_path
         self._tray_available_override = tray_available
+        self._updater_mode: UpdaterMode = updater_mode
+        self._user_root = user_root.resolve() if user_root is not None else None
+        self._current_install_dir = (
+            current_install_dir.resolve()
+            if current_install_dir is not None
+            else detect_current_install_dir()
+        )
         self._shutdown_lock = threading.Lock()
         self._shutdown_requested = False
 
@@ -144,12 +186,26 @@ class DesktopShellService:
     def get_shell_info(self) -> dict[str, Any]:
         language = self._language()
         state = self.get_shell_state()
-        return {
+        info: dict[str, Any] = {
             **state,
             "language": language,
             "backgroundColor": self._background_color(),
             "messages": shell_messages(language),
         }
+        if self._user_root is not None:
+            migration = read_portable_migration_marker(
+                self._user_root,
+                current_install_dir=self._current_install_dir,
+            )
+            if migration is not None:
+                info["portableMigration"] = migration
+        return info
+
+    def dismiss_portable_migration(self) -> dict[str, Any]:
+        if self._user_root is None:
+            return {"dismissed": True, "removed": False}
+        removed = dismiss_portable_migration_marker(self._user_root)
+        return {"dismissed": True, "removed": removed}
 
     def set_close_behavior(self, behavior: str) -> dict[str, Any]:
         if self._window_state_store is None:
@@ -214,21 +270,33 @@ class DesktopShellService:
         return {"status": "stopping"}
 
     def update_state(self) -> dict[str, Any]:
+        if self._updater_mode == "tauri":
+            return _shell_managed_update_snapshot()
         return self._require_update_manager().get_state()
 
     def update_check(self, manual: bool = True) -> dict[str, Any]:
+        if self._updater_mode == "tauri":
+            return _shell_managed_update_snapshot()
         return self._require_update_manager().check_for_update(bool(manual))
 
     def update_download(self) -> dict[str, Any]:
+        if self._updater_mode == "tauri":
+            return _shell_managed_update_snapshot()
         return self._require_update_manager().download_update()
 
     def update_cancel(self) -> dict[str, Any]:
+        if self._updater_mode == "tauri":
+            return _shell_managed_update_snapshot()
         return self._require_update_manager().cancel_download()
 
     def update_install(self) -> dict[str, Any]:
+        if self._updater_mode == "tauri":
+            return _shell_managed_update_snapshot()
         return self._require_update_manager().install_update()
 
     def update_open_download(self) -> dict[str, Any]:
+        if self._updater_mode == "tauri":
+            return {**_shell_managed_update_snapshot(), "ok": False}
         return self._require_update_manager().open_download_location()
 
     def open_workspace_in_explorer(
@@ -283,6 +351,13 @@ def create_local_desktop_router(
     async def get_shell() -> dict[str, Any]:
         try:
             return await run_in_threadpool(service.get_shell_info)
+        except Exception as exc:
+            raise _map_service_error(exc) from None
+
+    @router.delete("/shell/portable-migration")
+    async def delete_portable_migration() -> dict[str, Any]:
+        try:
+            return await run_in_threadpool(service.dismiss_portable_migration)
         except Exception as exc:
             raise _map_service_error(exc) from None
 

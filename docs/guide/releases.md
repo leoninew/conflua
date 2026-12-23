@@ -34,7 +34,7 @@ make version apply=1 ver=0.106.0
 - 先完成的构建 job 会为对应 tag 创建 **Draft** 状态的 GitHub Release 并上传该端产物与 `.sha256` 校验文件；
 - 后完成的构建 job（或后续重跑）检测到同 tag Release 已存在后，仅通过 `--clobber` 追加或覆盖资产，不改变发布状态；
 - 桌面端与 Android 应用内更新检查会自动忽略 `draft: true` 的草稿版本，因此任一端构建失败都不会产生面向用户的半成品 Release；
-- 确认四端 8 个资产（Windows x64、macOS amd64/arm64、Android APK 及各自 `.sha256`）齐备后，补齐中英双语说明（控制在 2000 字符内以免应用内更新截断）并手动发布：
+- 确认桌面端与 Android 资产（Windows PyWebView / Tauri ZIP、Windows Tauri NSIS 安装包及 `.sig` / `latest.json`、macOS amd64/arm64、Android APK 及各自 `.sha256`）齐备后，补齐中英双语说明（控制在 2000 字符内以免应用内更新截断）并手动发布：
 
 ```bash
 gh release edit vX.Y.Z --notes-file release-notes.md --draft=false
@@ -45,9 +45,55 @@ gh release edit vX.Y.Z --notes-file release-notes.md --draft=false
 [Build desktop](../../.github/workflows/build-desktop.yml) 支持三类触发：
 
 - `develop` 分支 `push`：在 Windows x64、macOS Intel（`macos-15-intel`）和 macOS Apple Silicon（`macos-15`）runner 上检出当前提交，依次执行 `make deps`、版本一致性校验、`make check`、`make test`、`make desktop-build`、`make desktop-smoke`（CLI 与 stdio MCP 冒烟检查）及平台产物核验，但不上传 Actions Artifacts、也不创建 GitHub Release（同一分支并发推送自动取消旧运行）。
-- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全部三平台构建与验证后，将三个已验证 ZIP 上传为 Actions Artifacts，并由同一上传 job 生成对应的 `.sha256` 校验文件（`conflua-<version>-windows-x64.zip.sha256`、`conflua-<version>-macos-amd64.zip.sha256`、`conflua-<version>-macos-arm64.zip.sha256`），与 ZIP 一并挂到对应 GitHub Release（首次创建为 **Draft**，已存在则覆盖同名资产，不自动公开）。
+- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全部三平台构建与验证后，将已验证 ZIP 与签名更新产物上传为 Actions Artifacts，并由同一上传 job 汇总挂到对应 GitHub Release（首次创建为 **Draft**，已存在则覆盖同名资产，不自动公开）。当仓库尚未录入 `TAURI_SIGNING_PRIVATE_KEY` Secret 时，Windows Tauri job 会明确打印跳过提示，不影响 PR/分支 CI 与便携 ZIP 资产上传。
 
 tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。
+
+### Windows Tauri NSIS 签名更新包与 `latest.json`
+
+Windows Tauri 2 安装版采用 **NSIS 按用户安装（`installMode: currentUser`）**，通过 Tauri Updater 静态清单 `latest.json`（托管于 GitHub Release：`https://github.com/leoninew/conflua/releases/latest/download/latest.json`）分发签名更新：
+
+1. **生成 minisign 密钥对**（任选其一，私钥务必设置强口令并离线加密备份至团队密码库，禁止提交到仓库）：
+
+   ```bash
+   # 方式 A：已安装 cargo-tauri
+   cargo tauri signer generate -w ~/.tauri/conflua.key
+
+   # 方式 B：通过 pnpm 临时调用 Tauri CLI
+   pnpm dlx @tauri-apps/cli signer generate -w ~/.tauri/conflua.key
+   ```
+
+2. **配置公钥与 GitHub Secrets**：
+   - 将生成的 `.pub` 公钥内容写入 `desktop/tauri.conf.json` 的 `plugins.updater.pubkey`（或在构建期通过 `TAURI_UPDATER_PUBKEY` Secret / `--updater-pubkey` 参数注入，`scripts/desktop_build.py --edition tauri --bundle` 会经 `cargo tauri build --config` 动态注入 `bundle.resources`（平级打入 `conflua-cli.exe` 与 `_internal/`）与非空 `plugins.updater.pubkey`）；
+   - 在 GitHub 仓库 **Settings → Secrets and variables → Actions** 录入：
+     - `TAURI_SIGNING_PRIVATE_KEY`：私钥文件完整文本内容（推荐直接粘贴内容；本地构建也可使用 `TAURI_SIGNING_PRIVATE_KEY_PATH`）；
+     - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：私钥口令（如未设口令可留空）；
+     - `TAURI_UPDATER_PUBKEY`（当 `desktop/tauri.conf.json` 的 `plugins.updater.pubkey` 留空时必填）：与私钥配对的 minisign 公钥内容；
+     - `CONFLUA_WIN_SIGN_COMMAND`（可选，预留 Windows Authenticode 代码签名扩展钩子）：未配置时自动跳过；配置后会在打包前对 `conflua-cli.exe` 执行签名，并将命令转换为 Tauri v2 `bundle.windows.signCommand`（`{file}` 映射为 `%1`，未写占位符时末尾追加 `%1`）经 `--config` 注入，由 Tauri 在生成 minisign `.sig` **之前**完成对 `conflua.exe` 与 NSIS 安装包的 Authenticode 签名，避免破坏 `.sig` 验签。
+
+3. **本地构建与校验**：
+
+   ```bash
+   # 使用签名密钥构建 NSIS 安装包、.sig、latest.json 与 .sha256
+   make desktop-tauri-bundle
+
+   # 无签名私钥时进行本地未签名构建验证（不产出 .sig 与 latest.json）
+   make desktop-tauri-bundle unsigned=1
+   ```
+
+   未使用 `unsigned=1` 且缺少 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时，脚本会直接报错退出并提示缺失的环境变量。
+
+4. **密钥持有人与轮换流程（双公钥过渡）**：
+   - 私钥离线备份与主持有人信息由发布负责人登记于团队密码库（至少保留两份独立离线备份）。
+   - 轮换或怀疑私钥泄露时**不得直接替换线上公钥**，必须执行双公钥过渡：
+     1. 生成新密钥对，先发布一个过渡版本：在 updater 验签配置中同时信任旧公钥与新公钥（并用旧私钥签名该过渡版本，使存量客户端能无缝升级）；
+     2. 确认存量活跃用户已升级到过渡版本后，将 GitHub Secrets 切换为新私钥与口令，并发布使用新私钥签名的新版本；
+     3. 在后续主/次版本中移除旧公钥并作废旧私钥。
+   - 若已发布版本发现严重缺陷，撤下该 GitHub Release 中的 `latest.json` 即可立即阻止存量 Tauri 安装版继续发现该版本。
+
+5. **便携 ZIP → NSIS 桥接升级**：
+   - 便携 ZIP 版的 `desktop_update` 在 Windows Tauri 轨道检查更新时，会优先匹配同版本 Release 中的 `conflua-<version>-windows-x64-tauri-setup.exe`（配 `.sha256`）；若该 Release 尚未提供 NSIS 安装包，则无缝回退到 `conflua-<version>-windows-x64-tauri.zip`。
+   - 桥接升级前强制校验 `.sha256`（失败拒绝安装，保留旧便携版可继续启动）；启动 NSIS 半静默安装（`/S`）前写入 `~/.conflua/portable-migration.json` 记录旧便携目录，供新安装版首次启动提示用户手动清理，**绝不自动删除旧目录**。
 
 ### Android APK
 

@@ -1078,3 +1078,283 @@ def test_tauri_update_install_waits_for_shell_pid_and_detects_cli_layout(
     assert len(launched) == 1
     assert launched[0]["extra_wait_pids"] == (54321,)
     assert (launched[0]["staged_root"] / "conflua-cli.exe").is_file()
+
+
+def test_tauri_release_prefers_nsis_setup_and_falls_back_to_zip() -> None:
+    target = DesktopPlatformTarget(system="windows", architecture="x64")
+    nsis_sha = "1" * 64
+    zip_sha = "2" * 64
+    release_with_nsis: dict[str, Any] = {
+        "tag_name": "v0.235.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.235.0",
+        "assets": [
+            {
+                "name": "conflua-0.235.0-windows-x64.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.235.0/conflua-0.235.0-windows-x64.zip",
+                "size": 100,
+            },
+            {
+                "name": "conflua-0.235.0-windows-x64-tauri.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.235.0/conflua-0.235.0-windows-x64-tauri.zip",
+                "size": 200,
+                "digest": f"sha256:{zip_sha}",
+            },
+            {
+                "name": "conflua-0.235.0-windows-x64-tauri-setup.exe",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.235.0/conflua-0.235.0-windows-x64-tauri-setup.exe",
+                "size": 300,
+                "digest": f"sha256:{nsis_sha}",
+            },
+            {
+                "name": "conflua-0.235.0-windows-x64-tauri-setup.exe.sha256",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.235.0/conflua-0.235.0-windows-x64-tauri-setup.exe.sha256",
+                "size": 96,
+            },
+        ],
+    }
+
+    tauri_cand = extract_desktop_release_candidate(release_with_nsis, target, shell_edition="tauri")
+    assert tauri_cand is not None
+    assert tauri_cand.asset_kind == "nsis"
+    assert tauri_cand.asset_name == "conflua-0.235.0-windows-x64-tauri-setup.exe"
+    assert tauri_cand.expected_sha256 == nsis_sha
+    assert tauri_cand.sha256_url is not None
+
+    # PyWebView must stay completely unaffected even when Tauri NSIS is present
+    pyw_cand = extract_desktop_release_candidate(
+        release_with_nsis, target, shell_edition="pywebview"
+    )
+    assert pyw_cand is not None
+    assert pyw_cand.asset_kind == "zip"
+    assert pyw_cand.asset_name == "conflua-0.235.0-windows-x64.zip"
+
+    # Without NSIS asset, Tauri seamlessly falls back to portable ZIP
+    release_zip_only = {
+        **release_with_nsis,
+        "assets": [
+            item
+            for item in release_with_nsis["assets"]
+            if not str(item["name"]).startswith("conflua-0.235.0-windows-x64-tauri-setup.exe")
+        ],
+    }
+    fallback_cand = extract_desktop_release_candidate(
+        release_zip_only, target, shell_edition="tauri"
+    )
+    assert fallback_cand is not None
+    assert fallback_cand.asset_kind == "zip"
+    assert fallback_cand.asset_name == "conflua-0.235.0-windows-x64-tauri.zip"
+    assert fallback_cand.expected_sha256 == zip_sha
+
+
+def test_nsis_bridge_upgrade_verifies_sha256_writes_marker_and_launches_script(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import conflua.bootstrap.desktop.host.update.manager as update_manager_mod
+    from conflua.bootstrap.desktop.host.update import (
+        PORTABLE_MIGRATION_FILENAME,
+        build_windows_nsis_bridge_script,
+        dismiss_portable_migration_marker,
+        read_portable_migration_marker,
+    )
+
+    install_dir = tmp_path / "portable" / "conflua"
+    (install_dir / "_internal").mkdir(parents=True)
+    (install_dir / "conflua.exe").write_bytes(b"old-shell")
+    (install_dir / "conflua-cli.exe").write_bytes(b"old-cli")
+
+    installer_bytes = b"MZ-not-a-zip-nsis-installer-payload" * 8
+    installer_sha = hashlib.sha256(installer_bytes).hexdigest()
+    sha_text = f"{installer_sha}  conflua-0.236.0-windows-x64-tauri-setup.exe\n".encode()
+
+    release_payload = {
+        "tag_name": "v0.236.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.236.0",
+        "assets": [
+            {
+                "name": "conflua-0.236.0-windows-x64-tauri-setup.exe",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.236.0/conflua-0.236.0-windows-x64-tauri-setup.exe",
+                "size": len(installer_bytes),
+            },
+            {
+                "name": "conflua-0.236.0-windows-x64-tauri-setup.exe.sha256",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.236.0/conflua-0.236.0-windows-x64-tauri-setup.exe.sha256",
+                "size": len(sha_text),
+            },
+        ],
+    }
+
+    def fake_opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        if req.full_url.endswith(".sha256"):
+            return _FakeHttpResponse(sha_text)
+        return _FakeHttpResponse(installer_bytes)
+
+    target = DesktopPlatformTarget(system="windows", architecture="x64")
+    user_root = tmp_path / "user"
+    exit_called = threading.Event()
+    bridge_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        update_manager_mod,
+        "launch_windows_nsis_bridge",
+        lambda **kwargs: bridge_calls.append(kwargs),
+    )
+
+    manager = DesktopUpdateManager(
+        user_root=user_root,
+        current_version="0.235.0",
+        target=target,
+        install_capability=InstallCapability(True, install_dir),
+        url_opener=fake_opener,
+        on_trigger_exit=exit_called.set,
+        shell_edition="tauri",
+        shell_pid=65432,
+    )
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "available")
+    assert manager.get_state()["assetName"] == "conflua-0.236.0-windows-x64-tauri-setup.exe"
+
+    manager.download_update()
+    _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
+    downloaded_path = Path(manager.get_state()["downloadedPath"])
+    assert downloaded_path.name == "conflua-0.236.0-windows-x64-tauri-setup.exe"
+
+    # Tampering before install must reject without writing marker or launching bridge
+    downloaded_path.write_bytes(b"TAMPERED" + installer_bytes[8:])
+    failed = manager.install_update()
+    assert failed["status"] == "error"
+    assert failed["errorCode"] == "verification_failed"
+    assert not (user_root / PORTABLE_MIGRATION_FILENAME).exists()
+    assert bridge_calls == []
+    assert not exit_called.is_set()
+    assert install_dir.is_dir()
+
+    # Re-download clean installer and perform bridge install
+    manager.download_update()
+    _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
+    result = manager.install_update()
+    assert result["status"] == "installing"
+    assert exit_called.wait(timeout=2.0)
+    assert len(bridge_calls) == 1
+    assert bridge_calls[0]["version"] == "0.236.0"
+    assert bridge_calls[0]["extra_wait_pids"] == (65432,)
+    assert bridge_calls[0]["installer_exe"].name == "conflua-0.236.0-windows-x64-tauri-setup.exe"
+
+    # Marker written accurately, old portable directory preserved untouched
+    marker_file = user_root / PORTABLE_MIGRATION_FILENAME
+    assert marker_file.is_file()
+    marker_json = json.loads(marker_file.read_text(encoding="utf-8"))
+    assert marker_json["portableInstallDir"] == str(install_dir.resolve())
+    assert marker_json["targetVersion"] == "0.236.0"
+    assert marker_json["createdAt"].endswith("Z")
+    assert install_dir.is_dir() and (install_dir / "conflua.exe").is_file()
+
+    # Marker hidden when running from same portable dir, shown from new install dir
+    assert read_portable_migration_marker(user_root, current_install_dir=install_dir) is None
+    hint = read_portable_migration_marker(
+        user_root, current_install_dir=tmp_path / "LocalAppData" / "Conflua"
+    )
+    assert hint is not None
+    assert hint["portableInstallDir"] == str(install_dir.resolve())
+    assert hint["exists"] is True
+    assert dismiss_portable_migration_marker(user_root) is True
+    assert install_dir.is_dir()
+
+    # Verify PowerShell bridge script waits for exact dual PIDs and invokes /S
+    script = build_windows_nsis_bridge_script(
+        old_pid=1111,
+        installer_exe=downloaded_path,
+        log_file=user_root / "logs" / "updater.log",
+        extra_wait_pids=(65432,),
+    )
+    assert "$OldPid = 1111" in script
+    assert "$WaitPids = @(1111, 65432)" in script
+    assert "$InstallerArgs = @('/S')" in script
+    assert "Start-Process -FilePath $InstallerExe -ArgumentList $InstallerArgs" in script
+    assert "Stop-Process" not in script
+
+
+def test_nsis_download_rejects_missing_or_mismatched_sha256(tmp_path: Path) -> None:
+    target = DesktopPlatformTarget(system="windows", architecture="x64")
+    installer_bytes = b"MZ-nsis-binary-data" * 4
+
+    # 1. Missing both digest and .sha256 asset -> must refuse download
+    no_sha_release = {
+        "tag_name": "v0.237.0",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "conflua-0.237.0-windows-x64-tauri-setup.exe",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.237.0/conflua-0.237.0-windows-x64-tauri-setup.exe",
+                "size": len(installer_bytes),
+            }
+        ],
+    }
+
+    def no_sha_opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(no_sha_release).encode("utf-8"))
+        return _FakeHttpResponse(installer_bytes)
+
+    mgr1 = DesktopUpdateManager(
+        user_root=tmp_path / "no-sha",
+        current_version="0.235.0",
+        target=target,
+        install_capability=InstallCapability(True, tmp_path / "portable1"),
+        url_opener=no_sha_opener,
+        shell_edition="tauri",
+    )
+    mgr1.check_for_update(manual=True)
+    _wait_until(lambda: mgr1.get_state()["status"] == "available")
+    mgr1.download_update()
+    _wait_until(lambda: mgr1.get_state()["status"] == "error")
+    assert mgr1.get_state()["errorCode"] == "verification_failed"
+    assert mgr1.get_state()["downloadedPath"] is None
+
+    # 2. Mismatched .sha256 -> must reject download
+    bad_sha_release = {
+        "tag_name": "v0.237.0",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "conflua-0.237.0-windows-x64-tauri-setup.exe",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.237.0/conflua-0.237.0-windows-x64-tauri-setup.exe",
+                "size": len(installer_bytes),
+            },
+            {
+                "name": "conflua-0.237.0-windows-x64-tauri-setup.exe.sha256",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.237.0/conflua-0.237.0-windows-x64-tauri-setup.exe.sha256",
+                "size": 120,
+            },
+        ],
+    }
+
+    def bad_sha_opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(bad_sha_release).encode("utf-8"))
+        if req.full_url.endswith(".sha256"):
+            return _FakeHttpResponse(
+                f"{'0' * 64}  conflua-0.237.0-windows-x64-tauri-setup.exe\n".encode()
+            )
+        return _FakeHttpResponse(installer_bytes)
+
+    mgr2 = DesktopUpdateManager(
+        user_root=tmp_path / "bad-sha",
+        current_version="0.235.0",
+        target=target,
+        install_capability=InstallCapability(True, tmp_path / "portable2"),
+        url_opener=bad_sha_opener,
+        shell_edition="tauri",
+    )
+    mgr2.check_for_update(manual=True)
+    _wait_until(lambda: mgr2.get_state()["status"] == "available")
+    mgr2.download_update()
+    _wait_until(lambda: mgr2.get_state()["status"] == "error")
+    assert mgr2.get_state()["errorCode"] == "verification_failed"
+    assert mgr2.get_state()["downloadedPath"] is None
