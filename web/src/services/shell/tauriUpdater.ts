@@ -1,3 +1,4 @@
+import { GITHUB_REPOSITORY_URL } from "@/services/appMeta";
 import { APP_UPDATE_STATE_EVENT, type AppUpdateSnapshot } from "@/services/appUpdateTypes";
 import { hasTauriInternals, isTauriShell } from "@/services/shell/shellKind";
 
@@ -415,13 +416,24 @@ export async function installTauriUpdate(): Promise<AppUpdateSnapshot> {
   }
 }
 
-/** Opens the release page in a browser tab when a releaseUrl is available. */
+function resolveReleaseUrl(snapshot: AppUpdateSnapshot): string {
+  const explicit = asHttpUrl(snapshot.releaseUrl);
+  if (explicit) {
+    return explicit;
+  }
+  const tag = asNonEmptyString(snapshot.releaseTag);
+  if (tag) {
+    return `${GITHUB_REPOSITORY_URL}/releases/tag/${encodeURIComponent(tag)}`;
+  }
+  return `${GITHUB_REPOSITORY_URL}/releases`;
+}
+
+/** Opens the release page in a browser tab, falling back to the release tag or releases index. */
 export function openTauriUpdateDownload(): { ok: boolean } {
-  const url = asHttpUrl(currentSnapshot.releaseUrl);
-  if (!url || typeof window === "undefined" || typeof window.open !== "function") {
+  if (typeof window === "undefined" || typeof window.open !== "function") {
     return { ok: false };
   }
-  window.open(url, "_blank", "noopener,noreferrer");
+  window.open(resolveReleaseUrl(currentSnapshot), "_blank", "noopener,noreferrer");
   return { ok: true };
 }
 

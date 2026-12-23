@@ -7,6 +7,12 @@ pub enum NavigationDecision {
     Block,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NewWindowAction {
+    OpenExternal(String),
+    Deny,
+}
+
 #[derive(Debug, Clone)]
 pub struct NavigationPolicy {
     allowed_origin: Origin,
@@ -36,6 +42,13 @@ impl NavigationPolicy {
         match target.scheme() {
             "http" | "https" => NavigationDecision::OpenExternal(target.to_string()),
             _ => NavigationDecision::Block,
+        }
+    }
+
+    pub fn evaluate_new_window(&self, target: &Url) -> NewWindowAction {
+        match self.evaluate(target) {
+            NavigationDecision::OpenExternal(url) => NewWindowAction::OpenExternal(url),
+            NavigationDecision::Allow | NavigationDecision::Block => NewWindowAction::Deny,
         }
     }
 }
@@ -76,6 +89,40 @@ mod tests {
         assert_eq!(
             policy.evaluate(&Url::parse("file:///C:/Windows/win.ini").unwrap()),
             NavigationDecision::Block
+        );
+    }
+
+    #[test]
+    fn routes_only_external_http_new_windows_to_system_browser() {
+        let policy = NavigationPolicy::from_ready_url("http://127.0.0.1:18421/static/").unwrap();
+
+        assert_eq!(
+            policy.evaluate_new_window(&Url::parse("https://github.com/leoninew/conflua").unwrap()),
+            NewWindowAction::OpenExternal("https://github.com/leoninew/conflua".to_string())
+        );
+        assert_eq!(
+            policy.evaluate_new_window(&Url::parse("http://example.com/help").unwrap()),
+            NewWindowAction::OpenExternal("http://example.com/help".to_string())
+        );
+        assert_eq!(
+            policy.evaluate_new_window(&Url::parse("http://127.0.0.1:18421/channels/1").unwrap()),
+            NewWindowAction::Deny
+        );
+        assert_eq!(
+            policy.evaluate_new_window(&Url::parse("javascript:alert(1)").unwrap()),
+            NewWindowAction::Deny
+        );
+        assert_eq!(
+            policy.evaluate_new_window(&Url::parse("file:///etc/passwd").unwrap()),
+            NewWindowAction::Deny
+        );
+        assert_eq!(
+            policy.evaluate_new_window(&Url::parse("mailto:dev@example.com").unwrap()),
+            NewWindowAction::Deny
+        );
+        assert_eq!(
+            policy.evaluate_new_window(&Url::parse("data:text/html,<h1>x</h1>").unwrap()),
+            NewWindowAction::Deny
         );
     }
 

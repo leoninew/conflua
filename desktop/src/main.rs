@@ -22,7 +22,7 @@ use geometry::{
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
 use messages::{Locale, NativeMessages};
-use navigation::{NavigationDecision, NavigationPolicy};
+use navigation::{NavigationDecision, NavigationPolicy, NewWindowAction};
 use protocol::{
     build_exit_request_script, build_init_script, CloseBehavior, ReadyPayload,
     DEFAULT_STARTUP_TIMEOUT_SECONDS,
@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use tauri::webview::PageLoadEvent;
+use tauri::webview::{NewWindowResponse, PageLoadEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 use tray::TrayState;
@@ -75,8 +75,10 @@ const MENU_ID_APP_QUIT: &str = "app_quit";
 #[cfg(target_os = "macos")]
 fn install_macos_app_menu(
     app: &tauri::App,
+    locale: Locale,
     quit_label: &str,
-) -> tauri::Result<tauri::menu::MenuItem<tauri::Wry>> {
+) -> tauri::Result<tray::MacosAppMenu> {
+    use messages::MacosMenuLabels;
     use tauri::menu::{
         AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu, HELP_SUBMENU_ID,
         WINDOW_SUBMENU_ID,
@@ -84,15 +86,22 @@ fn install_macos_app_menu(
 
     let app_handle = app.handle();
     let pkg_info = app_handle.package_info();
+    let app_name = pkg_info.name.clone();
+    let labels = MacosMenuLabels::for_locale(locale, &app_name);
     let config = app_handle.config();
     let about_metadata = AboutMetadata {
-        name: Some(pkg_info.name.clone()),
+        name: Some(app_name.clone()),
         version: Some(pkg_info.version.to_string()),
         copyright: config.bundle.copyright.clone(),
         authors: config.bundle.publisher.clone().map(|p| vec![p]),
         ..Default::default()
     };
 
+    let about_item =
+        PredefinedMenuItem::about(app_handle, Some(&labels.about), Some(about_metadata))?;
+    let services_item = PredefinedMenuItem::services(app_handle, Some(&labels.services))?;
+    let hide_item = PredefinedMenuItem::hide(app_handle, Some(&labels.hide))?;
+    let hide_others_item = PredefinedMenuItem::hide_others(app_handle, Some(&labels.hide_others))?;
     let quit_item = MenuItem::with_id(
         app_handle,
         MENU_ID_APP_QUIT,
@@ -103,63 +112,66 @@ fn install_macos_app_menu(
 
     let app_submenu = Submenu::with_items(
         app_handle,
-        pkg_info.name.clone(),
+        app_name.clone(),
         true,
         &[
-            &PredefinedMenuItem::about(app_handle, None, Some(about_metadata))?,
+            &about_item,
             &PredefinedMenuItem::separator(app_handle)?,
-            &PredefinedMenuItem::services(app_handle, None)?,
+            &services_item,
             &PredefinedMenuItem::separator(app_handle)?,
-            &PredefinedMenuItem::hide(app_handle, None)?,
-            &PredefinedMenuItem::hide_others(app_handle, None)?,
+            &hide_item,
+            &hide_others_item,
             &PredefinedMenuItem::separator(app_handle)?,
             &quit_item,
         ],
     )?;
 
-    let file_submenu = Submenu::with_items(
-        app_handle,
-        "File",
-        true,
-        &[&PredefinedMenuItem::close_window(app_handle, None)?],
-    )?;
+    let file_close_item = PredefinedMenuItem::close_window(app_handle, Some(&labels.close_window))?;
+    let file_submenu = Submenu::with_items(app_handle, &labels.file, true, &[&file_close_item])?;
 
+    let undo_item = PredefinedMenuItem::undo(app_handle, Some(&labels.undo))?;
+    let redo_item = PredefinedMenuItem::redo(app_handle, Some(&labels.redo))?;
+    let cut_item = PredefinedMenuItem::cut(app_handle, Some(&labels.cut))?;
+    let copy_item = PredefinedMenuItem::copy(app_handle, Some(&labels.copy))?;
+    let paste_item = PredefinedMenuItem::paste(app_handle, Some(&labels.paste))?;
+    let select_all_item = PredefinedMenuItem::select_all(app_handle, Some(&labels.select_all))?;
     let edit_submenu = Submenu::with_items(
         app_handle,
-        "Edit",
+        &labels.edit,
         true,
         &[
-            &PredefinedMenuItem::undo(app_handle, None)?,
-            &PredefinedMenuItem::redo(app_handle, None)?,
+            &undo_item,
+            &redo_item,
             &PredefinedMenuItem::separator(app_handle)?,
-            &PredefinedMenuItem::cut(app_handle, None)?,
-            &PredefinedMenuItem::copy(app_handle, None)?,
-            &PredefinedMenuItem::paste(app_handle, None)?,
-            &PredefinedMenuItem::select_all(app_handle, None)?,
+            &cut_item,
+            &copy_item,
+            &paste_item,
+            &select_all_item,
         ],
     )?;
 
-    let view_submenu = Submenu::with_items(
-        app_handle,
-        "View",
-        true,
-        &[&PredefinedMenuItem::fullscreen(app_handle, None)?],
-    )?;
+    let fullscreen_item = PredefinedMenuItem::fullscreen(app_handle, Some(&labels.fullscreen))?;
+    let view_submenu = Submenu::with_items(app_handle, &labels.view, true, &[&fullscreen_item])?;
 
+    let minimize_item = PredefinedMenuItem::minimize(app_handle, Some(&labels.minimize))?;
+    let maximize_item = PredefinedMenuItem::maximize(app_handle, Some(&labels.zoom))?;
+    let window_close_item =
+        PredefinedMenuItem::close_window(app_handle, Some(&labels.close_window))?;
     let window_submenu = Submenu::with_id_and_items(
         app_handle,
         WINDOW_SUBMENU_ID,
-        "Window",
+        &labels.window,
         true,
         &[
-            &PredefinedMenuItem::minimize(app_handle, None)?,
-            &PredefinedMenuItem::maximize(app_handle, None)?,
+            &minimize_item,
+            &maximize_item,
             &PredefinedMenuItem::separator(app_handle)?,
-            &PredefinedMenuItem::close_window(app_handle, None)?,
+            &window_close_item,
         ],
     )?;
 
-    let help_submenu = Submenu::with_id_and_items(app_handle, HELP_SUBMENU_ID, "Help", true, &[])?;
+    let help_submenu =
+        Submenu::with_id_and_items(app_handle, HELP_SUBMENU_ID, &labels.help, true, &[])?;
 
     let menu = Menu::with_items(
         app_handle,
@@ -173,7 +185,30 @@ fn install_macos_app_menu(
         ],
     )?;
     app.set_menu(menu)?;
-    Ok(quit_item)
+    Ok(tray::MacosAppMenu {
+        app_name,
+        about_item,
+        services_item,
+        hide_item,
+        hide_others_item,
+        quit_item,
+        file_submenu,
+        file_close_item,
+        edit_submenu,
+        undo_item,
+        redo_item,
+        cut_item,
+        copy_item,
+        paste_item,
+        select_all_item,
+        view_submenu,
+        fullscreen_item,
+        window_submenu,
+        minimize_item,
+        maximize_item,
+        window_close_item,
+        help_submenu,
+    })
 }
 
 fn format_error_dialog_text(locale: Locale, message: &str, log_path: Option<&str>) -> String {
@@ -268,7 +303,12 @@ pub fn prompt_native_confirm(app: AppHandle, state: AppState) {
         .messages();
 
     thread::spawn(move || {
-        let confirmed = native_dialog::show_confirm_dialog(&msgs.exit_title, &msgs.exit_body);
+        let confirmed = native_dialog::show_confirm_dialog_with_labels(
+            &msgs.exit_title,
+            &msgs.exit_body,
+            &msgs.dialog_ok,
+            &msgs.dialog_cancel,
+        );
         {
             let mut guard = state.close_state.lock().unwrap_or_else(|p| p.into_inner());
             guard.end_native_confirm();
@@ -348,12 +388,17 @@ fn spawn_sidecar_event_loop(
                                 .lock()
                                 .unwrap_or_else(|p| p.into_inner())
                                 .locale();
+                            let msgs = NativeMessages::defaults(locale);
                             let body = format_error_dialog_text(
                                 locale,
                                 &err.message,
                                 err.log_path.as_deref(),
                             );
-                            native_dialog::show_error_dialog("Conflua", &body);
+                            native_dialog::show_error_dialog_with_label(
+                                "Conflua",
+                                &body,
+                                &msgs.dialog_ok,
+                            );
                             perform_exit(app, state);
                             break;
                         }
@@ -366,7 +411,11 @@ fn spawn_sidecar_event_loop(
                                 .unwrap_or_else(|p| p.into_inner())
                                 .locale();
                             let msgs = NativeMessages::defaults(locale);
-                            native_dialog::show_error_dialog("Conflua", &msgs.startup_failed);
+                            native_dialog::show_error_dialog_with_label(
+                                "Conflua",
+                                &msgs.startup_failed,
+                                &msgs.dialog_ok,
+                            );
                             perform_exit(app, state);
                         }
                         break;
@@ -441,8 +490,10 @@ fn main() {
     let mut sidecar = match SidecarHandle::spawn(&spec) {
         Ok(handle) => handle,
         Err(err) => {
-            let body = format_error_dialog_text(Locale::ZhCn, &err, None);
-            native_dialog::show_error_dialog("Conflua", &body);
+            let locale = Locale::detect_system();
+            let msgs = NativeMessages::defaults(locale);
+            let body = format_error_dialog_text(locale, &err, None);
+            native_dialog::show_error_dialog_with_label("Conflua", &body, &msgs.dialog_ok);
             std::process::exit(1);
         }
     };
@@ -453,8 +504,10 @@ fn main() {
             std::process::exit(0);
         }
         ReadyOutcome::Failed { message, log_path } => {
-            let body = format_error_dialog_text(Locale::ZhCn, &message, log_path.as_deref());
-            native_dialog::show_error_dialog("Conflua", &body);
+            let locale = Locale::detect_system();
+            let msgs = NativeMessages::defaults(locale);
+            let body = format_error_dialog_text(locale, &message, log_path.as_deref());
+            native_dialog::show_error_dialog_with_label("Conflua", &body, &msgs.dialog_ok);
             sidecar.shutdown(Duration::from_secs(2));
             std::process::exit(1);
         }
@@ -555,19 +608,17 @@ fn main() {
 
             #[cfg(target_os = "macos")]
             {
-                let quit_label = state
-                    .tray
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .messages()
-                    .tray_quit;
-                match install_macos_app_menu(app, &quit_label) {
-                    Ok(quit_item) => {
+                let (menu_locale, quit_label) = {
+                    let tray_guard = state.tray.lock().unwrap_or_else(|p| p.into_inner());
+                    (tray_guard.locale(), tray_guard.messages().tray_quit)
+                };
+                match install_macos_app_menu(app, menu_locale, &quit_label) {
+                    Ok(macos_menu) => {
                         state
                             .tray
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
-                            .set_app_quit_item(quit_item);
+                            .set_macos_menu(macos_menu);
                         let menu_quit_state = state.clone();
                         app.on_menu_event(move |app_handle, event| {
                             if event.id().as_ref() == MENU_ID_APP_QUIT {
@@ -615,6 +666,8 @@ fn main() {
 
             let nav_handle = handle.clone();
             let nav_policy_clone = nav_policy.clone();
+            let new_win_handle = handle.clone();
+            let new_win_policy = nav_policy.clone();
             let load_state = state.clone();
             let load_maximize = restored.maximized;
 
@@ -637,6 +690,14 @@ fn main() {
                             NavigationDecision::Block => false,
                         },
                     )
+                    .on_new_window(move |target_url, _features| {
+                        if let NewWindowAction::OpenExternal(external) =
+                            new_win_policy.evaluate_new_window(&target_url)
+                        {
+                            let _ = new_win_handle.opener().open_url(external, None::<&str>);
+                        }
+                        NewWindowResponse::Deny
+                    })
                     .on_page_load(move |window, payload| {
                         if matches!(payload.event(), PageLoadEvent::Finished) {
                             load_state

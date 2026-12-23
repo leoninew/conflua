@@ -301,6 +301,62 @@ describe("tauriUpdater", () => {
     ]);
   });
 
+  it("falls back to releaseTag and releases index URL when releaseUrl is missing", async () => {
+    const openSpy = vi.fn();
+    vi.stubGlobal("window", createEventWindow({ open: openSpy }));
+
+    // No releaseUrl and no releaseTag (idle state) -> /releases
+    expect(openTauriUpdateDownload()).toEqual({ ok: true });
+    expect(openSpy).toHaveBeenLastCalledWith(
+      "https://github.com/leoninew/conflua/releases",
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    // Non-http releaseUrl with explicit releaseTag -> /releases/tag/<encodedTag>
+    checkMock.mockResolvedValueOnce(
+      makePendingUpdate({
+        version: "0.151.0",
+        rawJson: {
+          releaseUrl: "javascript:alert(1)",
+          releaseTag: "v0.151.0+hotfix",
+        },
+      }),
+    );
+    await checkTauriUpdate();
+    expect(openTauriUpdateDownload()).toEqual({ ok: true });
+    expect(openSpy).toHaveBeenLastCalledWith(
+      "https://github.com/leoninew/conflua/releases/tag/v0.151.0%2Bhotfix",
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    // Missing rawJson -> derived v<version> tag URL
+    checkMock.mockResolvedValueOnce(
+      makePendingUpdate({
+        version: "0.152.0",
+        rawJson: undefined,
+      }),
+    );
+    await checkTauriUpdate();
+    expect(openTauriUpdateDownload()).toEqual({ ok: true });
+    expect(openSpy).toHaveBeenLastCalledWith(
+      "https://github.com/leoninew/conflua/releases/tag/v0.152.0",
+      "_blank",
+      "noopener,noreferrer",
+    );
+
+    // Up to date clears tag -> back to /releases
+    checkMock.mockResolvedValueOnce(null);
+    await checkTauriUpdate();
+    expect(openTauriUpdateDownload()).toEqual({ ok: true });
+    expect(openSpy).toHaveBeenLastCalledWith(
+      "https://github.com/leoninew/conflua/releases",
+      "_blank",
+      "noopener,noreferrer",
+    );
+  });
+
   it("refuses Tauri updater calls when __TAURI_INTERNALS__ is missing", async () => {
     vi.stubGlobal("window", createEventWindow({ withInternals: false }));
 
