@@ -22,6 +22,8 @@ Every Project comes with a non-archivable default channel. Click **Add Channel**
   - Worktree channels show a branch icon in the sidebar (hover for full path), and the right-hand Channel Details panel displays both **Branch** and **Base branch**. When binding an existing session here, make sure its folder matches the worktree path.
   - **Safe cleanup on delete**: Deleting a worktree channel runs a read-only preflight check first and leaves **Remove Git worktree directory** unchecked by default. Dirty worktrees (uncommitted or untracked edits) are always blocked from removal; when removing a clean directory, active sessions are closed first, merged or commit-free channel branches default to safe deletion, and unmerged branches are preserved unless you explicitly confirm force-deletion.
 
+![Standard channel vs Git Worktree channel sibling folder isolation layout](../../illustrations/conflua-worktree-isolation-en.png)
+
 To pre-create a matching worktree offline before adding a channel:
 
 ```bash

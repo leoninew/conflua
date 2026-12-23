@@ -31,7 +31,9 @@ When multiple PCs have cloned the same Git repository (matched by normalized rem
 - Once Conflua detects the same repository on **2 or more devices**, a compact shuttle button appears next to the **top-right search button in the chat panel** (hidden for single-device projects).
 - Open it to see a flat list of every device holding that project (multiple checkouts on the same PC display their trailing directory path, and only abnormal/offline states show status hints). Picking a device switches straight to the **same project** on that PC and restores its last active channel—no need to switch devices first and hunt for the project again.
 
-![Desktop bottom-left device switcher listing local and remote PC connections](../../illustrations/desktop-multipc-switcher-en.png)
+![Top-right Cross-Device Project Shuttle menu listing every device holding the same Git repository](../../illustrations/desktop-device-shuttle-en.png)
+
+![Desktop bottom-left device switcher listing local and remote PC connections in a flat menu](../../illustrations/desktop-multipc-switcher-en.png)
 
 ![Controlling a remote PC workspace with the highlighted remote device pill and Back to local PC menu item](../../illustrations/desktop-multipc-remote-en.png)
 

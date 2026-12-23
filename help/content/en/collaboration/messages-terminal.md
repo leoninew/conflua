@@ -69,7 +69,7 @@ To see what commands an agent is running, debug a stall, or check if it replied 
 1. Click **View activity** from the member menu (or click **View** on the **Activity** row in member details) to open the read-only live activity drawer. Output from Codex, Antigravity, Grok Build, and Claude Code is structured into turns, thinking blocks, steps, file diffs, plans, localized Conflua MCP tool summaries, and replies—with **Compact / All** filtering, raw-log toggle, Clear, Fullscreen, Reconnect, and quick Send Message.
 2. Click **Interrupt** to stop the current turn immediately. Files already written and messages already published remain intact.
 
-![Read-only live activity drawer showing real command output and MCP message publication](../../illustrations/desktop-messages-terminal-en.png)
+![Read-only live activity drawer showing collapsed thinking, execution plan, unified diff, and single-line Conflua MCP summaries](../../illustrations/desktop-messages-terminal-en.png)
 
 ## Message Read Aloud & Client-Local Auto Read Aloud
 

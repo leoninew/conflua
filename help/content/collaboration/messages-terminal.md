@@ -69,7 +69,7 @@ stateDiagram-v2
 1. 从成员菜单点**「查看活动」**（或在右侧成员详情的「活动」行点**「查看」**）打开只读实时活动抽屉：自动将 Codex、Antigravity、Grok Build、Claude Code 的输出整理为轮次、思考、步骤、文件 diff、执行计划、Conflua MCP 工具调用摘要与回复块，支持「精简 / 全部」筛选、切换原始日志、清屏、全屏、重连和快捷回信。
 2. 发现它跑偏了，点**「打断」**立刻停掉当前这一轮。已经改好的文件和发出去的消息都会保留。
 
-![成员只读实时活动抽屉：实时查看命令输出与 MCP 消息发布状态](../illustrations/desktop-messages-terminal-zh.png)
+![成员只读实时活动抽屉：折叠思考、执行计划、红绿代码 diff 与单行 Conflua MCP 摘要](../illustrations/desktop-messages-terminal-zh.png)
 
 ## 语音朗读与客户端本地「自动朗读」
 
