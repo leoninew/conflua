@@ -41,11 +41,27 @@ backend = Analysis(
     datas=resources,
     hiddenimports=runtime_imports,
     excludes=[
-        # Tauri backend sidecar never loads PyWebView or pythonnet/WinForms.
+        # Tauri backend sidecar never loads PyWebView, pythonnet/WinForms, or Cocoa/PyObjC.
         "webview",
         "clr",
         "pythonnet",
         "clr_loader",
+        "objc",
+        "pyobjc",
+        "pyobjc_core",
+        "PyObjCTools",
+        "Cocoa",
+        "AppKit",
+        "Foundation",
+        "WebKit",
+        "Quartz",
+        "Security",
+        "CoreFoundation",
+        "UniformTypeIdentifiers",
+        "pyobjc_framework_Cocoa",
+        "pyobjc_framework_WebKit",
+        "pyobjc_framework_Quartz",
+        "pyobjc_framework_Security",
         "bottle",
         "proxy_tools",
         "conflua.bootstrap.desktop.pywebview",
@@ -85,7 +101,7 @@ cli_executable = EXE(
     exclude_binaries=True,
     name="conflua-cli",
     console=True,
-    icon=str(app_icon),
+    icon=str(app_icon) if is_win else None,
     target_arch=target_arch,
 )
 COLLECT(

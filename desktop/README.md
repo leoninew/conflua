@@ -1,9 +1,9 @@
 # Conflua Desktop (Tauri 2)
 
-本目录存放 **Tauri 2 桌面外壳**（Windows x64 优先），与 `mobile/`、`web/`、`gate/` 并列。
+本目录存放 **Tauri 2 桌面外壳**（支持 Windows x64 与 macOS amd64/arm64），与 `mobile/`、`web/`、`gate/` 并列。
 
-- 归属意图：`docs/intent/20261223-tauri-desktop-shell.md`
-- 计划与任务：`docs/plan/20261223-tauri-desktop-shell.md`、`docs/task/20261223-tauri-desktop-shell/T03-tauri-shell.md`
+- 归属意图：`docs/intent/20261223-tauri-desktop-shell.md`、`docs/intent/20261223-macos-tauri-shell.md`
+- 计划与任务：`docs/plan/20261223-tauri-desktop-shell.md`、`docs/plan/20261223-macos-tauri-shell.md`
 
 ## 目录结构
 
@@ -69,6 +69,14 @@ $env:CONFLUA_DESKTOP_HOST_CMD = "python desktop/scripts/mock_sidecar.py --mode r
 
 可选环境变量（外壳拉起 sidecar 时会自动从子进程环境剥离，避免触发后端 Dynaconf `extra="forbid"` 校验失败）：
 
-- `CONFLUA_DESKTOP_HOST_CMD`：开发 / 联调模式覆盖 sidecar 启动命令（默认同目录 `conflua-cli.exe desktop-host --shell tauri --parent-pid <pid> --updater-mode <tauri|bridge>`）。
+- `CONFLUA_DESKTOP_HOST_CMD`：开发 / 联调模式覆盖 sidecar 启动命令（Windows 默认同目录 `conflua-cli.exe`；macOS `.app` 优先 `Conflua.app/Contents/Resources/backend/conflua-cli`，非 `.app` 扁平目录回退同目录 `conflua-cli`；均附加 `desktop-host --shell tauri --parent-pid <pid> --updater-mode <tauri|bridge>`）。
 - `CONFLUA_DESKTOP_STARTUP_TIMEOUT_SECONDS`：等待 sidecar `ready` 事件超时秒数（默认 `15.0`）。
 - `CONFLUA_TAURI_UPDATER_MODE`：覆盖 `updaterMode`（`tauri` / `bridge`，用于开发和测试；默认需配置非空 `plugins.updater.pubkey` 且存在 NSIS `uninstall.exe` 时为 `tauri`，否则为 `bridge`）。
+
+## macOS 布局与平台行为
+
+- **sidecar 目录**：macOS `.app` 将后端 onedir（`conflua-cli` + `_internal/`）放入 `Conflua.app/Contents/Resources/backend/`，由 `sidecar::resolve_packaged_sidecar_path` 优先解析 `current_exe/../../Resources/backend/conflua-cli`，非 `.app` 目录回退同目录 `conflua-cli`。
+- **Dock 唤起**：`main.rs` 监听 `#[cfg(target_os = "macos")] RunEvent::Reopen`，点击 Dock 图标时还原并置前主窗口。
+- **菜单栏托盘图标**：后端 `host/tray.py` 渲染彩色 `conflua.png` 与橙色未读红点，因此 `tray.rs` 显式设置 `icon_as_template(false)`，避免 macOS AppKit 将图标抹平为单色轮廓导致未读红点不可见。
+- **进程回收**：macOS 无 Windows Job Object（`job_object.rs` 在非 Windows 下为无副作用空实现），正常退出通过 `POST /local/desktop/shutdown` + 关闭 stdin + 等待/终止子进程完成，外壳异常退出时由 sidecar 的 1s `--parent-pid` 看门狗回收。
+- **非签名基础配置**：`tauri.conf.json` 仅声明 `bundle.macOS.minimumSystemVersion: "11.0"`，不写入签名 / 公证字段（归属 `macos-tauri-signing`）；`desktop/icons/conflua-macos.png` 自 `assets/` 复制供 macOS 打包复用；静态配置不写 `bundle.resources` 以保持本地 `cargo build` 与双端打包脚本无冲突。

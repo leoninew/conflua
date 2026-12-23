@@ -332,6 +332,148 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  build-macos-tauri:
+    name: Build macos-${{ matrix.architecture }}-tauri
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            architecture: amd64
+            python_architecture: x64
+          - runner: macos-15
+            architecture: arm64
+            python_architecture: arm64
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || '' }}
+          fetch-depth: 0
+
+      - name: Verify checked out release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            printf 'Invalid release tag: %s\n' "$RELEASE_TAG" >&2
+            exit 1
+          fi
+          git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"
+          test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$(git rev-parse HEAD)"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          architecture: ${{ matrix.python_architecture }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-suffix: ${{ matrix.architecture == 'amd64' && 'macos-amd64-tauri-openssl-static' || 'macos-arm64-tauri' }}
+
+      - name: Configure static OpenSSL for macOS amd64 builds
+        if: matrix.architecture == 'amd64'
+        run: |
+          openssl_dir="$(brew --prefix openssl@3)"
+          if [[ ! -f "$openssl_dir/lib/libssl.a" || ! -f "$openssl_dir/lib/libcrypto.a" ]]; then
+            brew install openssl@3
+            openssl_dir="$(brew --prefix openssl@3)"
+          fi
+          test -f "$openssl_dir/lib/libssl.a"
+          test -f "$openssl_dir/lib/libcrypto.a"
+          {
+            printf 'OPENSSL_DIR=%s\n' "$openssl_dir"
+            printf 'OPENSSL_STATIC=1\n'
+          } >> "$GITHUB_ENV"
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop -> target
+          key: macos-${{ matrix.architecture }}-tauri
+
+      - name: Set up Corepack and pnpm
+        working-directory: web
+        run: |
+          test -x "$(command -v corepack)" || npm install --global corepack
+          corepack enable
+          corepack prepare pnpm@10.34.9 --activate
+          corepack pnpm --version
+
+      - name: Install locked dependencies
+        run: make deps
+
+      - name: Verify static OpenSSL linkage on macOS amd64
+        if: matrix.architecture == 'amd64'
+        run: |
+          rust_ext="$(uv run --locked --no-sync python -c 'import cryptography.hazmat.bindings._rust as mod; print(mod.__file__)')"
+          otool -L "$rust_ext"
+          if otool -L "$rust_ext" | grep -Eq 'lib(ssl|crypto)'; then
+            printf 'Expected statically linked OpenSSL in %s\n' "$rust_ext" >&2
+            exit 1
+          fi
+
+      - name: Check version consistency
+        run: |
+          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
+          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then
+            printf 'Release tag %s does not match project version v%s\n' "$RELEASE_TAG" "$version" >&2
+            exit 1
+          fi
+
+      - name: Check Tauri Rust shell
+        working-directory: desktop
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Build and package macOS Tauri desktop ZIP
+        id: tauri_binary
+        run: make desktop-tauri-build
+
+      - name: Smoke-test packaged macOS Tauri CLI, MCP, and sidecar
+        run: make desktop-tauri-smoke
+
+      - name: Verify macOS Tauri artifact name and checksum
+        env:
+          ARTIFACT_NAME: ${{ steps.tauri_binary.outputs.artifact_name }}
+          ARCHIVE_PATH: ${{ steps.tauri_binary.outputs.archive }}
+          SHA256_PATH: ${{ steps.tauri_binary.outputs.sha256 }}
+          EXPECTED_ARCH: ${{ matrix.architecture }}
+        run: |
+          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
+          test "$ARTIFACT_NAME" = "conflua-$version-macos-$EXPECTED_ARCH-tauri"
+          test -s "$ARCHIVE_PATH"
+          test -s "$SHA256_PATH"
+
+      - name: Upload macOS Tauri unsigned workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-tauri-${{ steps.tauri_binary.outputs.artifact_name }}
+          path: |
+            ${{ steps.tauri_binary.outputs.archive }}
+            ${{ steps.tauri_binary.outputs.sha256 }}
+          if-no-files-found: error
+          compression-level: 0
+
   release:
     name: Upload desktop ZIPs to Draft Release
     if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')

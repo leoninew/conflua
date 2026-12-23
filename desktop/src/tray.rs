@@ -83,6 +83,9 @@ impl TrayState {
         };
         if let Ok(img) = Image::from_bytes(bytes) {
             let _ = tray.set_icon(Some(img));
+            // Keep full-color RGBA rendering on macOS menu bar so the orange unread badge dot
+            // rendered by `host/tray.py` remains visible instead of being flattened to monochrome.
+            let _ = tray.set_icon_as_template(false);
         }
         let tooltip = format_tray_tooltip(&self.messages(), self.has_unread, self.unread_count);
         let _ = tray.set_tooltip(Some(tooltip));
@@ -150,6 +153,9 @@ pub fn build_tray(
 
     let builder = TrayIconBuilder::with_id("conflua-tray")
         .icon(icon)
+        // `host/tray.py` renders full-color `conflua.png` plus an orange (#f97316) unread dot;
+        // `icon_as_template(false)` prevents macOS AppKit from painting the icon solid black/white.
+        .icon_as_template(false)
         .tooltip(tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)

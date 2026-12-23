@@ -56,6 +56,12 @@ def validate_desktop_archive(
             required = {"conflua/conflua.exe", "conflua/conflua-cli.exe"}
         else:
             required = {"conflua/conflua.exe", "conflua/_internal/conflua-cli.exe"}
+    elif shell_edition == "tauri":
+        required = {
+            "Conflua.app/Contents/MacOS/conflua",
+            "Conflua.app/Contents/Info.plist",
+            "Conflua.app/Contents/Resources/backend/conflua-cli",
+        }
     else:
         required = {"Conflua.app/Contents/MacOS/conflua", "Conflua.app/Contents/Info.plist"}
 
@@ -66,6 +72,21 @@ def validate_desktop_archive(
         and not any(name.startswith("conflua/_internal/") for name in normalized_names)
     ):
         missing.append("conflua/_internal/")
+    if (
+        target.system == "macos"
+        and shell_edition == "tauri"
+        and not any(
+            name.startswith("Conflua.app/Contents/Resources/backend/_internal/")
+            for name in normalized_names
+        )
+    ):
+        missing.append("Conflua.app/Contents/Resources/backend/_internal/")
+    if (
+        target.system == "macos"
+        and shell_edition == "pywebview"
+        and "Conflua.app/Contents/Resources/backend/conflua-cli" in normalized_names
+    ):
+        raise ArchiveVerificationError("Unexpected Tauri backend layout in PyWebView archive")
     if missing:
         raise ArchiveVerificationError(
             f"Desktop archive is missing expected entries: {', '.join(missing)}"
@@ -95,6 +116,11 @@ def extract_desktop_archive(
         extracted_app = stage_dir / "Conflua.app"
         if not (extracted_app / "Contents" / "MacOS" / "conflua").is_file():
             raise ArchiveVerificationError("Extracted macOS app bundle is incomplete")
+        if (
+            shell_edition == "tauri"
+            and not (extracted_app / "Contents" / "Resources" / "backend" / "conflua-cli").is_file()
+        ):
+            raise ArchiveVerificationError("Extracted macOS Tauri app bundle is missing sidecar")
         return extracted_app
 
     with ZipFile(archive_path, "r") as zf:

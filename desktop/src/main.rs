@@ -596,7 +596,8 @@ fn main() {
 
     match app {
         Ok(app) => {
-            app.run(move |_app_handle, event| {
+            app.run(move |app_handle, event| {
+                let _ = &app_handle;
                 if let RunEvent::Exit = event {
                     state_for_run.geometry.stop_and_flush();
                     let mut guard = state_for_run
@@ -606,6 +607,15 @@ fn main() {
                     if let Some(mut handle) = guard.take() {
                         handle.shutdown(Duration::from_secs(3));
                     }
+                }
+                #[cfg(target_os = "macos")]
+                if let RunEvent::Reopen {
+                    has_visible_windows,
+                    ..
+                } = event
+                {
+                    let _ = has_visible_windows;
+                    activate_main_window(app_handle);
                 }
             });
         }

@@ -1358,3 +1358,122 @@ def test_nsis_download_rejects_missing_or_mismatched_sha256(tmp_path: Path) -> N
     _wait_until(lambda: mgr2.get_state()["status"] == "error")
     assert mgr2.get_state()["errorCode"] == "verification_failed"
     assert mgr2.get_state()["downloadedPath"] is None
+
+
+def test_macos_tauri_update_asset_isolation_archive_validation_and_app_detection(
+    tmp_path: Path,
+) -> None:
+    release: dict[str, Any] = {
+        "tag_name": "v0.238.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.238.0",
+        "assets": [
+            {
+                "name": "conflua-0.238.0-macos-amd64.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.238.0/conflua-0.238.0-macos-amd64.zip",
+                "size": 100,
+            },
+            {
+                "name": "conflua-0.238.0-macos-arm64.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.238.0/conflua-0.238.0-macos-arm64.zip",
+                "size": 100,
+            },
+            {
+                "name": "conflua-0.238.0-macos-amd64-tauri.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.238.0/conflua-0.238.0-macos-amd64-tauri.zip",
+                "size": 200,
+            },
+            {
+                "name": "conflua-0.238.0-macos-arm64-tauri.zip",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.238.0/conflua-0.238.0-macos-arm64-tauri.zip",
+                "size": 200,
+            },
+            {
+                "name": "conflua-0.238.0-macos-arm64-tauri-setup.exe",
+                "browser_download_url": "https://github.com/leoninew/conflua/releases/download/v0.238.0/conflua-0.238.0-macos-arm64-tauri-setup.exe",
+                "size": 300,
+            },
+        ],
+    }
+
+    for arch in ("amd64", "arm64"):
+        target = DesktopPlatformTarget(system="macos", architecture=arch)
+        tauri_cand = extract_desktop_release_candidate(release, target, shell_edition="tauri")
+        pyw_cand = extract_desktop_release_candidate(release, target, shell_edition="pywebview")
+        assert tauri_cand is not None
+        assert tauri_cand.asset_kind == "zip"
+        assert tauri_cand.asset_name == f"conflua-0.238.0-macos-{arch}-tauri.zip"
+        assert pyw_cand is not None
+        assert pyw_cand.asset_kind == "zip"
+        assert pyw_cand.asset_name == f"conflua-0.238.0-macos-{arch}.zip"
+
+    # Cross-edition archive validation on macOS: Tauri requires Resources/backend/*
+    mac_target = DesktopPlatformTarget(system="macos", architecture="arm64")
+    macos_tauri_zip = tmp_path / "macos-tauri.zip"
+    with ZipFile(macos_tauri_zip, "w") as zf:
+        zf.writestr("Conflua.app/Contents/MacOS/conflua", b"macho-shell")
+        zf.writestr("Conflua.app/Contents/Info.plist", b"<plist/>")
+        zf.writestr("Conflua.app/Contents/Resources/backend/conflua-cli", b"macho-cli")
+        zf.writestr(
+            "Conflua.app/Contents/Resources/backend/_internal/resources/config/conflua.yaml",
+            b"profile: app\n",
+        )
+    validate_desktop_archive(macos_tauri_zip, mac_target, shell_edition="tauri")
+
+    # PyWebView must reject a macOS Tauri archive and vice versa
+    with pytest.raises(ArchiveVerificationError, match="Unexpected Tauri backend layout"):
+        validate_desktop_archive(macos_tauri_zip, mac_target, shell_edition="pywebview")
+
+    macos_pyw_zip = tmp_path / "macos-pyw.zip"
+    _make_macos_zip(macos_pyw_zip)
+    validate_desktop_archive(macos_pyw_zip, mac_target, shell_edition="pywebview")
+    with pytest.raises(
+        ArchiveVerificationError, match="Conflua.app/Contents/Resources/backend/conflua-cli"
+    ):
+        validate_desktop_archive(macos_pyw_zip, mac_target, shell_edition="tauri")
+
+    # detect_install_capability locates outer Conflua.app from backend/conflua-cli
+    apps_dir = tmp_path / "Applications"
+    tauri_cli = apps_dir / "Conflua.app" / "Contents" / "Resources" / "backend" / "conflua-cli"
+    tauri_cli.parent.mkdir(parents=True)
+    tauri_cli.write_bytes(b"macho-cli")
+    cap = detect_install_capability(frozen=True, executable=tauri_cli, platform_name="darwin")
+    assert cap.can_apply_in_place is True
+    assert cap.install_root == (apps_dir / "Conflua.app").resolve()
+
+    translocated_cli = (
+        tmp_path
+        / "private"
+        / "var"
+        / "folders"
+        / "AppTranslocation"
+        / "XYZ"
+        / "d"
+        / "Conflua.app"
+        / "Contents"
+        / "Resources"
+        / "backend"
+        / "conflua-cli"
+    )
+    translocated_cli.parent.mkdir(parents=True)
+    translocated_cli.write_bytes(b"macho-cli")
+    trans_cap = detect_install_capability(
+        frozen=True, executable=translocated_cli, platform_name="darwin"
+    )
+    assert trans_cap.can_apply_in_place is False
+    assert trans_cap.reason == "macos_app_translocation"
+    assert trans_cap.install_root == translocated_cli.parents[3].resolve()
+
+    # macOS updater script waits for dual PIDs and replaces outer Conflua.app
+    script = build_macos_updater_script(
+        old_pid=2100,
+        install_app=apps_dir / "Conflua.app",
+        staged_app=tmp_path / "staged" / "Conflua.app",
+        updates_dir=tmp_path / "updates" / "0.238.0",
+        log_file=tmp_path / "updater.log",
+        extra_wait_pids=(2200,),
+    )
+    assert 'WAIT_PIDS="2100 2200"' in script
+    assert "Conflua.app" in script
+    assert '/usr/bin/open -n "$INSTALL_APP"' in script

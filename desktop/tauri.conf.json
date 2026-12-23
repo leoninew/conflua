@@ -22,6 +22,9 @@
       "icons/conflua.ico",
       "icons/conflua.png"
     ],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
     "windows": {
       "nsis": {
         "installMode": "currentUser"

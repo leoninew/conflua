@@ -1016,3 +1016,163 @@ def test_build_tauri_bundle_requires_signing_key_and_produces_signed_artifacts(
             },
         }
     ]
+
+
+def _create_macos_tauri_sidecar_output(dist_conflua: Path, version: str = "0.238.0") -> None:
+    """Populate a fake PyInstaller onedir output for macOS Tauri sidecar."""
+    runtime = dist_conflua / "_internal"
+    for relative in (
+        "resources/assets/conflua-macos.png",
+        "resources/config/conflua.yaml",
+        "resources/web/dist/index.html",
+        "resources/web/dist/conflua.png",
+        "resources/alembic.ini",
+        "resources/migrations/sqlite/env.py",
+        "resources/plugins/conflua/.claude-plugin/mcp.json",
+        "resources/plugins/conflua/.codex-plugin/mcp.json",
+        "conflua/logging.yaml",
+    ):
+        target = runtime / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.touch()
+    source_skills = Path(__file__).resolve().parents[3] / "plugins" / "conflua" / "skills"
+    shutil.copytree(source_skills, runtime / "resources/plugins/conflua/skills")
+    create_plugin_manifests(runtime / "resources/plugins/conflua", version)
+    create_marketplace(runtime / "resources", {"source": "local", "path": "./plugins/conflua"})
+    claude_mp = runtime / "resources/.claude-plugin/marketplace.json"
+    claude_mp.parent.mkdir(parents=True, exist_ok=True)
+    claude_mp.write_text(
+        json.dumps(
+            {
+                "name": "conflua-local",
+                "owner": {"name": "Conflua contributors"},
+                "plugins": [{"name": "conflua", "source": "./plugins/conflua"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cli_bin = dist_conflua / "conflua-cli"
+    cli_bin.write_bytes(b"macho-sidecar")
+    cli_bin.chmod(0o755)
+
+
+def test_build_validate_and_smoke_macos_tauri_app_bundle(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import PyInstaller.archive.readers as readers
+
+    version = "0.238.0"
+    real_icon = Path(__file__).resolve().parents[3] / "assets" / "conflua-macos.png"
+    repo_assets = tmp_path / "assets"
+    repo_assets.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(real_icon, repo_assets / "conflua-macos.png")
+
+    def fake_run_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
+        if "pyinstaller" in command:
+            _create_macos_tauri_sidecar_output(tmp_path / "dist" / "tauri" / "conflua", version)
+        elif "cargo" in command[0]:
+            shell_out = tmp_path / "desktop" / "target" / "release" / "conflua"
+            shell_out.parent.mkdir(parents=True, exist_ok=True)
+            shell_out.write_bytes(b"macho-rust-shell")
+            shell_out.chmod(0o755)
+
+    app_bundle = binary.build_tauri_package(
+        repo_root=tmp_path,
+        env={"PATH": "/tools"},
+        run_step=fake_run_step,
+        which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm", "cargo"} else None,
+        system="macos",
+        version=version,
+    )
+    assert app_bundle == tmp_path / "dist" / "tauri" / "Conflua.app"
+    shell_exe = app_bundle / "Contents" / "MacOS" / "conflua"
+    cli_exe = app_bundle / "Contents" / "Resources" / "backend" / "conflua-cli"
+    icns_file = app_bundle / "Contents" / "Resources" / "conflua-macos.icns"
+    assert shell_exe.read_bytes() == b"macho-rust-shell"
+    assert cli_exe.read_bytes() == b"macho-sidecar"
+    assert icns_file.is_file() and icns_file.read_bytes()[:4] == b"icns"
+
+    with (app_bundle / "Contents" / "Info.plist").open("rb") as plist_in:
+        info = plistlib.load(plist_in)
+    assert info["CFBundleExecutable"] == "conflua"
+    assert info["CFBundleName"] == "Conflua"
+    assert info["CFBundleDisplayName"] == "Conflua"
+    assert info["CFBundleIdentifier"] == "io.github.leoninew.conflua"
+    assert info["CFBundleShortVersionString"] == version
+    assert info["CFBundleVersion"] == version
+    assert info["CFBundlePackageType"] == "APPL"
+    assert info["CFBundleIconFile"] == "conflua-macos.icns"
+    assert info["LSMinimumSystemVersion"] == "11.0"
+    assert info["NSHighResolutionCapable"] is True
+    assert info["LSBackgroundOnly"] is False
+
+    # Validate checks lipo on BOTH Contents/MacOS/conflua AND Contents/Resources/backend/conflua-cli
+    lipo_calls: list[list[str]] = []
+
+    def fake_check_output(cmd: list[str], text: bool = True) -> str:
+        lipo_calls.append(cmd)
+        return "arm64\n"
+
+    monkeypatch.setattr(binary.subprocess, "check_output", fake_check_output)
+    executable = binary.validate_package(app_bundle, "macos", "arm64", version, edition="tauri")
+    assert executable == shell_exe
+    assert lipo_calls == [
+        ["/usr/bin/lipo", "-archs", str(shell_exe)],
+        ["/usr/bin/lipo", "-archs", str(cli_exe)],
+    ]
+
+    # Reject architecture mismatch on sidecar binary
+    def mismatched_cli_lipo(cmd: list[str], text: bool = True) -> str:
+        return "x86_64\n" if cmd[-1].endswith("conflua-cli") else "arm64\n"
+
+    monkeypatch.setattr(binary.subprocess, "check_output", mismatched_cli_lipo)
+    with pytest.raises(ValueError, match="Expected arm64, got x86_64.*conflua-cli"):
+        binary.validate_package(app_bundle, "macos", "arm64", version, edition="tauri")
+
+    # Reject leaked macOS PyObjC artifact in _internal
+    monkeypatch.setattr(binary.subprocess, "check_output", lambda _cmd, text=True: "arm64\n")
+    leaked_objc = app_bundle / "Contents" / "Resources" / "backend" / "_internal" / "objc"
+    leaked_objc.mkdir()
+    with pytest.raises(ValueError, match="Unexpected dev-only artifacts.*objc"):
+        binary.validate_package(app_bundle, "macos", "arm64", version, edition="tauri")
+    shutil.rmtree(leaked_objc)
+
+    # PYZ hygiene inspects Contents/Resources/backend/conflua-cli and blocks objc/webview
+    toc: dict[str, tuple[int, int, int]] = {"conflua": (1, 0, 10), "uvicorn": (1, 10, 20)}
+    inspected: list[str] = []
+
+    def fake_carchive(path: str) -> Mock:
+        inspected.append(path)
+        return Mock(open_embedded_archive=lambda _name: Mock(toc=toc))
+
+    monkeypatch.setattr(readers, "CArchiveReader", fake_carchive)
+    binary.validate_pyz_hygiene(app_bundle, "macos", edition="tauri")
+    assert inspected == [str(cli_exe)]
+
+    toc["objc._objc"] = (1, 20, 30)
+    with pytest.raises(ValueError, match="Unexpected dev-only modules.*objc"):
+        binary.validate_pyz_hygiene(app_bundle, "macos", edition="tauri")
+    toc.pop("objc._objc")
+
+    # CLI smoke & main --edition tauri --smoke target Contents/Resources/backend/conflua-cli
+    run_mock = Mock(
+        side_effect=[Mock(stdout=b"Usage: conflua"), Mock(returncode=2, stderr=b"invalid")]
+    )
+    monkeypatch.setattr(binary.subprocess, "run", run_mock)
+    monkeypatch.setattr(binary, "ROOT", tmp_path)
+    monkeypatch.setattr(binary, "package_target", lambda: ("macos", "arm64"))
+    monkeypatch.setattr(binary, "project_version", lambda: version)
+    smoke_mcp_mock = AsyncMock()
+    smoke_sidecar_mock = Mock()
+    monkeypatch.setattr(binary, "smoke_mcp", smoke_mcp_mock)
+    monkeypatch.setattr(binary, "smoke_tauri_sidecar", smoke_sidecar_mock)
+    monkeypatch.setattr(binary.sys, "argv", ["desktop_build.py", "--edition", "tauri", "--smoke"])
+
+    binary.main()
+
+    assert [call.args[0] for call in run_mock.call_args_list] == [
+        [str(cli_exe), "--help"],
+        [str(cli_exe), "--invalid-smoke-option"],
+    ]
+    smoke_mcp_mock.assert_awaited_once_with(cli_exe, app_bundle.parent)
+    smoke_sidecar_mock.assert_called_once_with(cli_exe, app_bundle.parent)

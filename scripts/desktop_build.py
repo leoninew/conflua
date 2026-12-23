@@ -46,7 +46,21 @@ WINDOWS_CODE_SIGN_COMMAND_ENV = "CONFLUA_WIN_SIGN_COMMAND"
 _SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 SHARED_PYZ_NAME = "conflua.pyz"
 DesktopEdition = Literal["pywebview", "tauri"]
-FORBIDDEN_TAURI_PACKAGES = frozenset({"webview", "clr", "pythonnet", "clr_loader"})
+FORBIDDEN_TAURI_PACKAGES = frozenset(
+    {
+        "webview",
+        "clr",
+        "pythonnet",
+        "clr_loader",
+        "objc",
+        "pyobjc",
+        "pyobjc_core",
+        "pyobjctools",
+        "appkit",
+        "foundation",
+        "webkit",
+    }
+)
 FORBIDDEN_DEV_PACKAGES = frozenset(
     {
         "_distutils_hack",
@@ -211,6 +225,119 @@ def build_desktop_package(
     run_step("Packaging desktop binary with PyInstaller...", pyi_cmd, repo_root, process_env)
 
 
+_MACOS_ICONSET_SIZES: tuple[tuple[int, str], ...] = (
+    (16, "icon_16x16.png"),
+    (32, "icon_16x16@2x.png"),
+    (32, "icon_32x32.png"),
+    (64, "icon_32x32@2x.png"),
+    (128, "icon_128x128.png"),
+    (256, "icon_128x128@2x.png"),
+    (256, "icon_256x256.png"),
+    (512, "icon_256x256@2x.png"),
+    (512, "icon_512x512.png"),
+    (1024, "icon_512x512@2x.png"),
+)
+
+
+def generate_macos_icns(source_png: Path, target_icns: Path) -> None:
+    """Generate a macOS ``.icns`` icon from a PNG via sips+iconutil, falling back to Pillow."""
+    if not source_png.is_file():
+        raise FileNotFoundError(f"Source macOS icon PNG not found: {source_png}")
+    target_icns.parent.mkdir(parents=True, exist_ok=True)
+    sips = Path("/usr/bin/sips")
+    iconutil = Path("/usr/bin/iconutil")
+    if sys.platform == "darwin" and sips.is_file() and iconutil.is_file():
+        with tempfile.TemporaryDirectory(prefix="conflua-iconset-") as tmp_dir:
+            iconset = Path(tmp_dir) / "conflua.iconset"
+            iconset.mkdir()
+            for size, filename in _MACOS_ICONSET_SIZES:
+                subprocess.run(
+                    [
+                        str(sips),
+                        "-z",
+                        str(size),
+                        str(size),
+                        str(source_png),
+                        "--out",
+                        str(iconset / filename),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+            subprocess.run(
+                [str(iconutil), "-c", "icns", str(iconset), "-o", str(target_icns)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return
+
+    from PIL import Image
+
+    with Image.open(source_png) as image:
+        image.save(target_icns, format="ICNS")
+
+
+def assemble_macos_tauri_app(
+    repo_root: Path,
+    *,
+    sidecar_dir: Path,
+    shell_binary: Path,
+    app_bundle: Path,
+    version: str,
+    icon_generator: Callable[[Path, Path], None] = generate_macos_icns,
+) -> Path:
+    """Assemble ``Conflua.app`` with Rust shell in Contents/MacOS and Python sidecar in backend/."""
+    if not shell_binary.is_file():
+        raise FileNotFoundError(f"Built Tauri macOS shell binary not found: {shell_binary}")
+    cli_source = sidecar_dir / "conflua-cli"
+    internal_source = sidecar_dir / "_internal"
+    if not cli_source.is_file():
+        raise FileNotFoundError(f"Built Tauri macOS sidecar binary not found: {cli_source}")
+    if not internal_source.is_dir():
+        raise FileNotFoundError(f"Built Tauri macOS sidecar runtime not found: {internal_source}")
+
+    if app_bundle.exists():
+        shutil.rmtree(app_bundle)
+
+    macos_dir = app_bundle / "Contents" / "MacOS"
+    resources_dir = app_bundle / "Contents" / "Resources"
+    backend_dir = resources_dir / "backend"
+    macos_dir.mkdir(parents=True, exist_ok=True)
+    backend_dir.mkdir(parents=True, exist_ok=True)
+
+    shell_dest = macos_dir / "conflua"
+    shutil.copy2(shell_binary, shell_dest)
+    shell_dest.chmod(0o755)
+
+    cli_dest = backend_dir / "conflua-cli"
+    shutil.copy2(cli_source, cli_dest)
+    cli_dest.chmod(0o755)
+    shutil.copytree(internal_source, backend_dir / "_internal", symlinks=True)
+
+    icon_name = "conflua-macos.icns"
+    icon_generator(repo_root / "assets" / "conflua-macos.png", resources_dir / icon_name)
+
+    info_plist = {
+        "CFBundleExecutable": "conflua",
+        "CFBundleName": "Conflua",
+        "CFBundleDisplayName": "Conflua",
+        "CFBundleIdentifier": "io.github.leoninew.conflua",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
+        "CFBundlePackageType": "APPL",
+        "CFBundleIconFile": icon_name,
+        "LSMinimumSystemVersion": "11.0",
+        "NSHighResolutionCapable": True,
+        "LSBackgroundOnly": False,
+        "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
+    }
+    with (app_bundle / "Contents" / "Info.plist").open("wb") as plist_out:
+        plistlib.dump(info_plist, plist_out)
+    return app_bundle
+
+
 def build_tauri_package(
     repo_root: Path = ROOT,
     *,
@@ -221,8 +348,12 @@ def build_tauri_package(
     workpath: Path | str = "build/pyinstaller-tauri",
     which: Callable[..., str | None] = shutil.which,
     copy_shell_binary: bool = True,
+    system: str | None = None,
+    version: str | None = None,
+    icon_generator: Callable[[Path, Path], None] = generate_macos_icns,
 ) -> Path:
-    """Build web frontend, PyInstaller backend sidecar, and Rust Tauri shell into a flat layout."""
+    """Build web frontend, PyInstaller backend sidecar, and Rust Tauri shell."""
+    target_system = system or ("macos" if sys.platform == "darwin" else "windows")
     process_env = dict(os.environ if env is None else env)
     uv = resolve_uv_executable(process_env, which=which)
     cargo = resolve_cargo_executable(process_env, which=which)
@@ -240,7 +371,22 @@ def build_tauri_package(
     run_step("Building Tauri desktop shell with Cargo...", cargo_cmd, repo_root, process_env)
 
     dist_root = Path(distpath)
-    package_dir = (dist_root if dist_root.is_absolute() else repo_root / dist_root) / "conflua"
+    resolved_dist = dist_root if dist_root.is_absolute() else repo_root / dist_root
+    package_dir = resolved_dist / "conflua"
+    if target_system == "macos":
+        app_bundle = resolved_dist / "Conflua.app"
+        if copy_shell_binary:
+            shell_source = repo_root / "desktop" / "target" / "release" / "conflua"
+            assemble_macos_tauri_app(
+                repo_root,
+                sidecar_dir=package_dir,
+                shell_binary=shell_source,
+                app_bundle=app_bundle,
+                version=version or __version__,
+                icon_generator=icon_generator,
+            )
+        return app_bundle
+
     if copy_shell_binary:
         shell_source = repo_root / "desktop" / "target" / "release" / "conflua.exe"
         if not shell_source.is_file():
@@ -602,9 +748,12 @@ def validate_package(
 ) -> Path:
     is_macos = system == "macos"
     is_tauri = edition == "tauri"
-    if is_tauri and is_macos:
-        raise ValueError("Tauri desktop package validation currently supports Windows x64 only")
-    runtime = package / "Contents" / "Frameworks" if is_macos else package / "_internal"
+    if is_macos and is_tauri:
+        runtime = package / "Contents" / "Resources" / "backend" / "_internal"
+    elif is_macos:
+        runtime = package / "Contents" / "Frameworks"
+    else:
+        runtime = package / "_internal"
     executables = package / "Contents" / "MacOS" if is_macos else package
     suffix = "" if is_macos else ".exe"
     icon = "conflua-macos.png" if is_macos else "conflua.ico"
@@ -719,12 +868,21 @@ def validate_package(
     if is_macos:
         if not os.access(executable, os.X_OK):
             raise ValueError(f"Not executable: {executable}")
-        actual_arch = subprocess.check_output(
-            ["/usr/bin/lipo", "-archs", str(executable)], text=True
-        ).strip()
         expected_arch = "x86_64" if architecture == "amd64" else "arm64"
-        if actual_arch != expected_arch:
-            raise ValueError(f"Expected {expected_arch}, got {actual_arch}: {executable}")
+        arch_targets: list[Path] = [executable]
+        if is_tauri:
+            macos_cli = package / "Contents" / "Resources" / "backend" / "conflua-cli"
+            if not macos_cli.is_file():
+                raise FileNotFoundError(f"Incomplete desktop package: {macos_cli}")
+            if not os.access(macos_cli, os.X_OK):
+                raise ValueError(f"Not executable: {macos_cli}")
+            arch_targets.append(macos_cli)
+        for binary_target in arch_targets:
+            actual_arch = subprocess.check_output(
+                ["/usr/bin/lipo", "-archs", str(binary_target)], text=True
+            ).strip()
+            if actual_arch != expected_arch:
+                raise ValueError(f"Expected {expected_arch}, got {actual_arch}: {binary_target}")
         with (package / "Contents" / "Info.plist").open("rb") as source:
             info = plistlib.load(source)
         if (
@@ -732,6 +890,7 @@ def validate_package(
             or info.get("CFBundleShortVersionString") != version
             or info.get("CFBundleVersion") != version
             or info.get("LSBackgroundOnly", False)
+            or (is_tauri and info.get("CFBundleIdentifier") != "io.github.leoninew.conflua")
         ):
             raise ValueError("Invalid desktop bundle metadata")
         icon_file = package / "Contents" / "Resources" / info["CFBundleIconFile"]
@@ -756,7 +915,11 @@ def validate_pyz_hygiene(
     )
 
     if edition == "tauri":
-        binary_path = package / "conflua-cli.exe"
+        binary_path = (
+            package / "Contents" / "Resources" / "backend" / "conflua-cli"
+            if system == "macos"
+            else package / "conflua-cli.exe"
+        )
         embedded_pyz = CArchiveReader(str(binary_path)).open_embedded_archive("PYZ.pyz")
         module_names = set(embedded_pyz.toc)
         forbidden = FORBIDDEN_DEV_PACKAGES | FORBIDDEN_TAURI_PACKAGES
@@ -818,7 +981,10 @@ def build_windows_cli_shim(package: Path) -> Path:
 
 def smoke_cli(executable: Path, cwd: Path, *, edition: DesktopEdition = "pywebview") -> None:
     if edition == "tauri":
-        targets: tuple[Path, ...] = (executable.parent / "conflua-cli.exe",)
+        if executable.suffix.lower() == ".exe":
+            targets: tuple[Path, ...] = (executable.parent / "conflua-cli.exe",)
+        else:
+            targets = (executable.parents[1] / "Resources" / "backend" / "conflua-cli",)
     elif executable.suffix.lower() == ".exe":
         targets = (
             executable,
@@ -1169,8 +1335,8 @@ def main() -> None:
     if arguments.bundle and edition != "tauri":
         parser.error("--bundle is only supported with --edition tauri")
     system, architecture = package_target()
-    if edition == "tauri" and system != "windows":
-        raise ValueError(f"Unsupported Tauri build platform: {system}/{architecture}")
+    if arguments.bundle and system != "windows":
+        raise ValueError(f"Unsupported Tauri NSIS bundle platform: {system}/{architecture}")
 
     if arguments.bundle:
         try:
@@ -1197,14 +1363,19 @@ def main() -> None:
 
     if arguments.build:
         if edition == "tauri":
-            build_tauri_package(repo_root=ROOT, skip_web_build=arguments.skip_web_build)
+            build_tauri_package(
+                repo_root=ROOT,
+                skip_web_build=arguments.skip_web_build,
+                system=system,
+                version=version,
+            )
         else:
             build_desktop_package(repo_root=ROOT, skip_web_build=arguments.skip_web_build)
 
     if arguments.package is not None:
         package = arguments.package.resolve()
     elif edition == "tauri":
-        package = ROOT / "dist" / "tauri" / "conflua"
+        package = ROOT / "dist" / "tauri" / ("Conflua.app" if system == "macos" else "conflua")
     else:
         package = ROOT / "dist" / ("Conflua.app" if system == "macos" else "conflua")
 
@@ -1226,7 +1397,11 @@ def main() -> None:
         smoke_cli(executable, package.parent, edition=edition)
     if arguments.smoke:
         if edition == "tauri":
-            cli_executable = package / "conflua-cli.exe"
+            cli_executable = (
+                package / "Contents" / "Resources" / "backend" / "conflua-cli"
+                if system == "macos"
+                else package / "conflua-cli.exe"
+            )
             asyncio.run(smoke_mcp(cli_executable, package.parent))
             smoke_tauri_sidecar(cli_executable, package.parent)
             print("Packaged Tauri CLI, stdio MCP, and sidecar handshake smoke checks passed")

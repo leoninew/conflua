@@ -63,9 +63,9 @@ pub fn resolve_sidecar_command(
         });
     }
 
-    let sibling = sibling_cli_path(current_exe)?;
+    let bundled = resolve_packaged_sidecar_path(current_exe, cfg!(target_os = "macos"))?;
     Ok(SidecarCommandSpec {
-        program: sibling.to_string_lossy().into_owned(),
+        program: bundled.to_string_lossy().into_owned(),
         args: vec![
             "desktop-host".to_string(),
             "--shell".to_string(),
@@ -78,16 +78,76 @@ pub fn resolve_sidecar_command(
     })
 }
 
-fn sibling_cli_path(current_exe: &Path) -> Result<PathBuf, String> {
+/// Resolve the packaged sidecar executable path from `current_exe`.
+///
+/// On macOS (`is_macos == true`), prefers `Conflua.app/Contents/Resources/backend/conflua-cli`
+/// (either when present on disk or when `current_exe` follows the `.app/Contents/MacOS/<bin>`
+/// bundle layout) and falls back to sibling `conflua-cli` for flat development directories.
+/// On non-macOS platforms, resolves sibling `conflua-cli.exe` (Windows) or `conflua-cli`.
+pub fn resolve_packaged_sidecar_path(
+    current_exe: &Path,
+    is_macos: bool,
+) -> Result<PathBuf, String> {
+    resolve_packaged_sidecar_path_for(current_exe, is_macos, !is_macos && cfg!(windows))
+}
+
+fn resolve_packaged_sidecar_path_for(
+    current_exe: &Path,
+    is_macos: bool,
+    is_windows: bool,
+) -> Result<PathBuf, String> {
     let dir = current_exe
         .parent()
         .ok_or_else(|| "Unable to determine executable directory".to_string())?;
-    let binary = if cfg!(windows) {
+
+    if is_macos {
+        let sibling = dir.join("conflua-cli");
+        if let Some(contents_dir) = dir.parent() {
+            let bundled = contents_dir
+                .join("Resources")
+                .join("backend")
+                .join("conflua-cli");
+            if bundled.is_file() {
+                return Ok(bundled);
+            }
+            if is_macos_app_bundle_macos_dir(dir) && !sibling.is_file() {
+                return Ok(bundled);
+            }
+        }
+        return Ok(sibling);
+    }
+
+    let binary = if is_windows {
         "conflua-cli.exe"
     } else {
         "conflua-cli"
     };
     Ok(dir.join(binary))
+}
+
+fn is_macos_app_bundle_macos_dir(dir: &Path) -> bool {
+    let is_macos_dir = dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "MacOS");
+    if !is_macos_dir {
+        return false;
+    }
+    let Some(contents_dir) = dir.parent() else {
+        return false;
+    };
+    let is_contents_dir = contents_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "Contents");
+    if !is_contents_dir {
+        return false;
+    }
+    contents_dir
+        .parent()
+        .and_then(|p| p.extension())
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
 }
 
 /// Split a command line string respecting single and double quotes.
@@ -421,13 +481,21 @@ mod tests {
 
     #[test]
     fn resolves_sibling_cli_and_override_cmd() {
-        let exe = Path::new(r"D:\apps\conflua\conflua.exe");
-        let spec = resolve_sidecar_command(None, exe, 4321, UpdaterMode::Tauri).unwrap();
-        let expected_bin = if cfg!(windows) {
-            r"D:\apps\conflua\conflua-cli.exe"
+        let exe_dir = PathBuf::from("apps").join("conflua");
+        let exe = exe_dir.join(if cfg!(windows) {
+            "conflua.exe"
         } else {
-            r"D:\apps\conflua\conflua-cli"
-        };
+            "conflua"
+        });
+        let spec = resolve_sidecar_command(None, &exe, 4321, UpdaterMode::Tauri).unwrap();
+        let expected_bin = exe_dir
+            .join(if cfg!(windows) {
+                "conflua-cli.exe"
+            } else {
+                "conflua-cli"
+            })
+            .to_string_lossy()
+            .into_owned();
         assert_eq!(spec.program, expected_bin);
         assert_eq!(
             spec.args,
@@ -444,7 +512,7 @@ mod tests {
 
         let override_spec = resolve_sidecar_command(
             Some("uv run conflua desktop-host"),
-            exe,
+            &exe,
             999,
             UpdaterMode::Bridge,
         )
@@ -463,6 +531,63 @@ mod tests {
                 "--updater-mode",
                 "bridge",
             ]
+        );
+    }
+
+    #[test]
+    fn resolves_macos_app_bundle_resources_and_flat_fallback() {
+        // 1. macOS .app/Contents/MacOS/conflua -> Contents/Resources/backend/conflua-cli
+        //    (even before the backend binary is materialized on disk).
+        let app_root = PathBuf::from("Applications").join("Conflua.app");
+        let app_exe = app_root.join("Contents").join("MacOS").join("conflua");
+        let resolved_bundle = resolve_packaged_sidecar_path(&app_exe, true).unwrap();
+        assert_eq!(
+            resolved_bundle,
+            app_root
+                .join("Contents")
+                .join("Resources")
+                .join("backend")
+                .join("conflua-cli")
+        );
+
+        // 2. Materialized Contents/Resources/backend/conflua-cli is preferred even outside .app.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let temp_root = std::env::temp_dir().join(format!(
+            "conflua-macos-bundle-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let macos_dir = temp_root.join("Conflua.app").join("Contents").join("MacOS");
+        let backend_dir = temp_root
+            .join("Conflua.app")
+            .join("Contents")
+            .join("Resources")
+            .join("backend");
+        std::fs::create_dir_all(&macos_dir).expect("create MacOS dir");
+        std::fs::create_dir_all(&backend_dir).expect("create Resources/backend dir");
+        let real_cli = backend_dir.join("conflua-cli");
+        std::fs::write(&real_cli, b"stub").expect("write stub conflua-cli");
+        let resolved_real =
+            resolve_packaged_sidecar_path(&macos_dir.join("conflua"), true).unwrap();
+        assert_eq!(resolved_real, real_cli);
+        let _ = std::fs::remove_dir_all(&temp_root);
+
+        // 3. Non-.app flat directory on macOS falls back to sibling conflua-cli.
+        let flat_dir = PathBuf::from("opt").join("conflua");
+        let flat_exe = flat_dir.join("conflua");
+        assert_eq!(
+            resolve_packaged_sidecar_path(&flat_exe, true).unwrap(),
+            flat_dir.join("conflua-cli")
+        );
+
+        // 4. Windows layout always resolves sibling conflua-cli.exe.
+        let win_dir = PathBuf::from("apps").join("conflua");
+        let win_exe = win_dir.join("conflua.exe");
+        assert_eq!(
+            resolve_packaged_sidecar_path_for(&win_exe, false, true).unwrap(),
+            win_dir.join("conflua-cli.exe")
         );
     }
 }

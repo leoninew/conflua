@@ -29,11 +29,11 @@ Accepted
 
 ## Tasks and dependencies / 任务拆解与依赖
 
-- 方案修订与授权依据：修订 1；工作目录 `D:/SourceCodes/mywork/conflua-tauri`（分支 `conflua/tauri`）；用户于 2026-12-23 16:03 确认 G02–G04、16:28 采纳方案 A 独立拆分并先完成 Tauri 开发。频道任务待 `tauri-updater-migration` 收口后创建并回填。
+- 方案修订与授权依据：修订 1；工作目录 `D:/SourceCodes/mywork/conflua-tauri`（分支 `conflua/tauri`，基线 `ee3f6c86`）；用户于 2026-12-23 16:03 确认 G02–G04、16:28 采纳方案 A 独立拆分并先完成 Tauri 开发。父任务 `T23`（`0SM7BJQB409ZM`），拆分为并行实现 `T24`（外壳）/`T25`（打包/更新/CI）与独立验收 `T26`。
 
 | ID | 频道任务 | 任务文档 | 直接前置依赖 | 预期交付与验收归属 |
 | --- | --- | --- | --- | --- |
-| T01 | 待创建 | [T01-macos-bundle-and-parity](../task/20261223-macos-tauri-shell/T01-macos-bundle-and-parity.md) | `tauri-updater-migration` 提交 | macOS Tauri 未签名 `.app` 打包、平台对等、更新定位与 CI 冒烟；A01–A05 |
+| T01 | `T24`（外壳）、`T25`（打包/更新/CI）、`T26`（验收） | [T01-macos-bundle-and-parity](../task/20261223-macos-tauri-shell/T01-macos-bundle-and-parity.md) | `tauri-updater-migration` 提交（`ee3f6c86`） | macOS Tauri 未签名 `.app` 打包、平台对等、更新定位与双架构 CI 冒烟；A01–A05 |
 
 ## Checks and review / 检查与审查记录
 

@@ -8,7 +8,7 @@ Accepted
 
 ## Scope and plan / 范围与方案
 
-- 总意图与总计划：[意图](../../intent/20261223-macos-tauri-shell.md)、[计划](../../plan/20261223-macos-tauri-shell.md)（修订 1，D01–D05）；频道任务待创建。
+- 总意图与总计划：[意图](../../intent/20261223-macos-tauri-shell.md)、[计划](../../plan/20261223-macos-tauri-shell.md)（修订 1，D01–D05）；频道任务 `T23`（父）/ `T24`（外壳）/ `T25`（打包更新 CI）/ `T26`（验收）。
 - 交付目标与验收：CI 产出未签名的 macOS amd64 / arm64 Tauri 制品（`Conflua.app` 内嵌 sidecar）并通过无头冒烟；补齐 macOS 平台行为对等与 `desktop_update` 定位（A01–A05）。
 - 可写范围与前置依赖：
   - 可写：`desktop/`（macOS 条件编译、`sidecar.rs` 资源路径解析、`tray.rs` 菜单栏模板图标、`main.rs` `RunEvent::Reopen`、`tauri.conf.json` 非签名 `bundle.macOS` 配置）、`packaging/tauri/backend.spec`、`scripts/desktop_build.py`（macOS Tauri `.app` 组装与冒烟）、`src/conflua/bootstrap/desktop/host/update/`（macOS Tauri 资产名与 `.app` 路径识别）、`.github/workflows/build-desktop.yml`（`build-macos-tauri` 矩阵，不上传 Release）、对应测试。
