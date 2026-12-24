@@ -29,8 +29,8 @@ MAINTAINED_SCRIPTS := scripts/android_run.py scripts/desktop_build.py scripts/de
 GATE_BIN_EXT := $(if $(filter Windows_NT,$(OS)),.exe,)
 GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mingw32-gcc 2>/dev/null),x86_64-w64-mingw32-gcc,),)
 
-.PHONY: help deps check test web webapi migrate doc install uninstall \
-	desktop-dev desktop-build desktop-bundle desktop-smoke desktop-restart \
+.PHONY: help deps check test web webapi migrate doc desktop install uninstall \
+	desktop-build desktop-bundle desktop-smoke desktop-restart \
 	gate-test gate-build portal-build \
 	android-deps android-sync android-test android-build android-install \
 	version
@@ -43,13 +43,13 @@ help:
 	@printf "\nLocal Dev:\n"
 	@printf "  make web [profile=dev]     Start the Vite development server on port 9080\n"
 	@printf "  make webapi [profile=dev]  Start the FastAPI development server on port 9081\n"
+	@printf "  make desktop [profile=dev] Build frontend and launch the Tauri desktop shell with source sidecar\n"
 	@printf "  make migrate [profile=dev] Upgrade the configured database schema\n"
 	@printf "  make doc                   Serve the bilingual help site at http://127.0.0.1:9083/conflua/\n"
 	@printf "\nLocal CLI:\n"
 	@printf "  make install [force=1]     Install editable Conflua CLI via uv\n"
 	@printf "  make uninstall             Uninstall CLI and remove Conflua plugin and marketplace registrations\n"
 	@printf "\nDesktop:\n"
-	@printf "  make desktop-dev [profile=dev] Build frontend and launch the Tauri desktop shell with source sidecar\n"
 	@printf "  make desktop-build         Build and validate desktop package (Windows dist/conflua; macOS ZIP + SHA-256)\n"
 	@printf "  make desktop-bundle [unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
 	@printf "  make desktop-smoke         Validate an existing desktop package and run CLI + MCP + sidecar smoke checks\n"
@@ -96,13 +96,17 @@ test:
 # Local Dev
 # ---------------------------------------------------------------------------
 
-desktop-dev migrate webapi: export CONFLUA_PROFILE = $(profile)
+desktop migrate webapi: export CONFLUA_PROFILE = $(profile)
 
 web:
 	cd web && $(PNPM) exec vite --mode "$(profile)"
 
 webapi:
 	$(UV_RUN) python -m conflua.server
+
+desktop:
+	cd web && $(PNPM) build
+	CONFLUA_DESKTOP_HOST_CMD="$(UV) run --locked --no-sync conflua desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
 
 migrate:
 	$(UV_RUN) python -m conflua.migrate
@@ -125,10 +129,6 @@ uninstall:
 # ---------------------------------------------------------------------------
 # Desktop
 # ---------------------------------------------------------------------------
-
-desktop-dev:
-	cd web && $(PNPM) build
-	CONFLUA_DESKTOP_HOST_CMD="$(UV) run --locked --no-sync conflua desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
 
 desktop-build:
 	$(UV_RUN) python scripts/desktop_build.py --build

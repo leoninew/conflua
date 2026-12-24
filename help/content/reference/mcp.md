@@ -38,7 +38,7 @@ Conflua 采用仓库根目录的 `agent.json` 统一声明插件资产、内置 
 
 ## 同步与更新插件
 
-- **启动自动同步（默认）**：无论运行桌面安装包还是从源码启动（`make desktop-dev` / `make webapi`），Conflua 都会在启动时自动向本机已安装的 Codex、Antigravity、Grok Build 和 Claude Code 同步自带插件，跳过未安装或不可用的客户端；在设置页一键安装新智能体后也会自动补同步该端插件。
+- **启动自动同步（默认）**：无论运行桌面安装包还是从源码启动（`make desktop` / `make webapi`），Conflua 都会在启动时自动向本机已安装的 Codex、Antigravity、Grok Build 和 Claude Code 同步自带插件，跳过未安装或不可用的客户端；在设置页一键安装新智能体后也会自动补同步该端插件。
 - **源码辅助命令**：
 
 ```bash

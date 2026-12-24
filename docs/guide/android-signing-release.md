@@ -29,8 +29,8 @@
 
 `mobile/android/app/build.gradle` 支持通过 `mobile/android/keystore.properties` 或环境变量注入签名（`keystore.properties` 优先级高于环境变量）；`make android-build` / `make android-install` 会通过 `scripts/android_run.py` 按 `profile=<profile>` 自动读取仓库根 `.env.<profile>` 中的工具链与签名变量（终端显式环境变量优先级更高）：
 
-- **`profile=dev`（默认）**：默认构建 `variant=debug`（`app-debug.apk`），读取 `.env.dev`。签名密钥优先使用仓库 `data/` 目录中的调试密钥（如 `data/conflua-debug.jks`）；若 `data/` 中不存在，依次回退检查用户目录（`~/.conflua/data/`、`~/.android/`），均不存在时回退至 Android Gradle Plugin 默认的用户目录 `~/.android/debug.keystore`。
-- **`profile=prod`**：默认构建 `variant=release`（`app-release.apk`），读取 `.env.prod`，优先查找并使用仓库 `data/` 目录中的正式密钥（如 `data/conflua-release.jks`，不存在时再查找用户目录 `~/.conflua/data/`、`~/.android/`）；若配置了正式密钥路径但文件不存在，会在调用 Gradle 前立即报错中止。
+- **`profile=dev`（默认）**：默认构建 `variant=debug`（`app-debug.apk`），读取 `.env.dev`。仅当未配置自定义 debug keystore 变量时，回退至 Android Gradle Plugin 默认的用户目录 `~/.android/debug.keystore`；若显式配置了 keystore 路径或部分变量，须全部齐全且文件存在（相对路径按仓库根解析，不扫描 `~/.conflua/data/`），否则立即报错。
+- **`profile=prod`**：默认构建 `variant=release`（`app-release.apk`），读取 `.env.prod`。需显式配置 `CONFLUA_ANDROID_KEYSTORE_PATH/PASSWORD/KEY_ALIAS/KEY_PASSWORD`（相对仓库根或绝对路径，不扫描 `~/.conflua/data/` 与 `~/.android/`）；完全未配置且未开启 `CONFLUA_ANDROID_REQUIRE_SIGNED=1` 时本地允许回退为未签名 Release APK（如存在 `mobile/android/keystore.properties` 则使用该文件）；配置不完整或文件缺失时立即 Fail-Fast。
 
 > GitHub Actions 工作流（`.github/workflows/build-android.yml`）直接调用 `./gradlew` 并通过 Secrets 注入 `CONFLUA_ANDROID_KEYSTORE_*`，不受本地 `.env.<profile>` 与自定义 Debug 签名回退逻辑影响。
 
@@ -39,7 +39,7 @@
 按 [`.env.example`](../../.env.example) 在 `.env.dev` 配置 Debug 签名、在 `.env.prod` 配置 Release 签名后直接构建或安装：
 
 ```bash
-make android-build                          # 默认 profile=dev、variant=debug（优先 data/conflua-debug.jks，否则回退用户目录）
+make android-build                          # 默认 profile=dev、variant=debug（未配自定义 debug 密钥时回退 AGP 默认 ~/.android/debug.keystore）
 make android-install serial=<serial>        # 编译并安装 Debug APK
 make android-build profile=prod             # 读取 .env.prod，默认 variant=release，使用 release jks
 make android-install profile=prod serial=<serial>
@@ -91,8 +91,8 @@ APKSIGNER="$ANDROID_HOME/build-tools/37.0.0/apksigner"
 
 [.github/workflows/build-android.yml](../../.github/workflows/build-android.yml) 的触发与产物行为：
 
-- **推送 `develop` 或不填 `tag` 手动触发**：运行 Android 单元测试、构建并上传 Debug APK Artifact；若 4 个 Keystore Secrets 均已配置，同时构建签名 Release APK Artifact（不创建 GitHub Release）。
-- **推送 `v*` Tag 或填写 `tag` 手动触发**：按 Tag 计算 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE`（`max(1, major*1000000 + minor*1000 + patch)`）；4 个 Keystore Secrets 齐全时，构建签名 `conflua-<version>-android.apk`、执行 `apksigner verify` 并生成 `.sha256`，以 `--clobber` 上传至对应 GitHub Release（不存在时创建为 Draft，已存在时覆盖同名资产）。缺少任一 Secret 时跳过 Release 上传并在 Job Summary 中提示。
+- **推送 `develop` 或不填 `tag` 手动触发**：运行 Android 单元测试、构建并上传 Debug APK Artifact，同时**强制要求 4 个 Keystore Secrets 齐全**（缺失立即 Fail-Fast），构建并校验签名 Release APK Artifact（不创建 GitHub Release）。
+- **推送 `v*` Tag 或填写 `tag` 手动触发**：按 Tag 计算 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE`（`max(1, major*1000000 + minor*1000 + patch)`）；强制校验 4 个 Keystore Secrets 齐全，构建签名 `conflua-<version>-android.apk`、执行 `apksigner verify` 并生成 `.sha256`，以 `--clobber` 上传至对应 GitHub Release（不存在时创建为 Draft，已存在时覆盖同名资产）。
 
 ### 写入或轮换 GitHub Repository Secrets
 

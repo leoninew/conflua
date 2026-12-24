@@ -47,8 +47,19 @@ TAURI_SIGNING_KEY_PATH_ENV = "TAURI_SIGNING_PRIVATE_KEY_PATH"
 TAURI_SIGNING_PASSWORD_ENV = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
 TAURI_UPDATER_PUBKEY_ENV = "TAURI_UPDATER_PUBKEY"
 WINDOWS_CODE_SIGN_COMMAND_ENV = "CONFLUA_WIN_SIGN_COMMAND"
+WINDOWS_REQUIRE_SIGNED_ENV = "CONFLUA_WINDOWS_REQUIRE_SIGNED"
+WINDOWS_SIGNING_ENV_KEYS = frozenset(
+    {
+        TAURI_SIGNING_KEY_ENV,
+        TAURI_SIGNING_KEY_PATH_ENV,
+        TAURI_SIGNING_PASSWORD_ENV,
+        TAURI_UPDATER_PUBKEY_ENV,
+        WINDOWS_CODE_SIGN_COMMAND_ENV,
+        WINDOWS_REQUIRE_SIGNED_ENV,
+    }
+)
+WINDOWS_SIGNING_MODE = Literal["signed", "unsigned"]
 MACOS_BUNDLE_IDENTIFIER = "io.github.leoninew.conflua"
-MACOS_DEFAULT_P12_NAME = "conflua-macos-codesign.p12"
 MACOS_DEFAULT_ENTITLEMENTS = Path("packaging") / "macos" / "entitlements.plist"
 MACOS_SIGNING_P12_PATH_ENV = "CONFLUA_MACOS_SIGNING_P12_PATH"
 MACOS_SIGNING_P12_PASSWORD_ENV = "CONFLUA_MACOS_SIGNING_P12_PASSWORD"
@@ -283,6 +294,15 @@ def _default_run_step(
 
 
 @dataclass(frozen=True)
+class WindowsSigningConfig:
+    mode: WINDOWS_SIGNING_MODE
+    key_source: Literal["env", "file"] | None = None
+    key_path: Path | None = None
+    require_signed: bool = False
+    has_authenticode: bool = False
+
+
+@dataclass(frozen=True)
 class MacosSigningConfig:
     mode: MACOS_SIGNING_MODE
     p12_path: Path | None = None
@@ -316,6 +336,192 @@ def _redact_secrets(text: str, *secrets_to_hide: str | None) -> str:
     return sanitized
 
 
+def _resolve_explicit_repo_file(raw_path: str, repo_root: Path) -> Path | None:
+    """Resolve an explicitly configured file path relative to repo_root (or absolute)."""
+    cleaned = raw_path.strip()
+    if not cleaned:
+        return None
+    try:
+        candidate = Path(cleaned).expanduser()
+        resolved = (
+            candidate.resolve() if candidate.is_absolute() else (repo_root / candidate).resolve()
+        )
+        return resolved if resolved.is_file() else None
+    except OSError:
+        return None
+
+
+def _strip_tauri_signing_env(env: dict[str, str]) -> dict[str, str]:
+    for key in (TAURI_SIGNING_KEY_ENV, TAURI_SIGNING_KEY_PATH_ENV, TAURI_SIGNING_PASSWORD_ENV):
+        env.pop(key, None)
+    return env
+
+
+def build_windows_signing_env(
+    repo_root: Path = ROOT,
+    *,
+    profile: str = "prod",
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Merge Windows Tauri signing variables from .env.<profile> under base_env."""
+    env = dict(os.environ if base_env is None else base_env)
+    has_explicit_key = bool((env.get(TAURI_SIGNING_KEY_ENV) or "").strip())
+    has_explicit_key_path = bool((env.get(TAURI_SIGNING_KEY_PATH_ENV) or "").strip())
+    env_file = repo_root / f".env.{profile}"
+    if env_file.is_file():
+        loaded = dotenv_values(env_file, encoding="utf-8", interpolate=False)
+        for key, value in loaded.items():
+            if key not in WINDOWS_SIGNING_ENV_KEYS or value is None or env.get(key):
+                continue
+            if key == TAURI_SIGNING_KEY_PATH_ENV and has_explicit_key:
+                continue
+            if key == TAURI_SIGNING_KEY_ENV and has_explicit_key_path:
+                continue
+            env[key] = value
+    return env
+
+
+def resolve_tauri_signing_key_file(raw_path: str, repo_root: Path) -> Path | None:
+    """Resolve an explicitly configured Tauri minisign private key file path."""
+    return _resolve_explicit_repo_file(raw_path, repo_root)
+
+
+def resolve_windows_signing_config(
+    repo_root: Path = ROOT,
+    *,
+    env: Mapping[str, str] | None = None,
+    profile: str = "prod",
+    unsigned_bundle: bool = False,
+) -> tuple[WindowsSigningConfig, dict[str, str]]:
+    """Resolve Windows Tauri NSIS updater signing mode and normalized environment."""
+    merged = build_windows_signing_env(repo_root, profile=profile, base_env=env)
+    require_signed = bool(
+        _parse_bool_env(merged.get(WINDOWS_REQUIRE_SIGNED_ENV), name=WINDOWS_REQUIRE_SIGNED_ENV)
+    )
+    has_authenticode = bool((merged.get(WINDOWS_CODE_SIGN_COMMAND_ENV) or "").strip())
+
+    if unsigned_bundle:
+        if require_signed:
+            raise ValueError(
+                f"--unsigned-bundle cannot be combined with {WINDOWS_REQUIRE_SIGNED_ENV}=1"
+            )
+        _strip_tauri_signing_env(merged)
+        return (
+            WindowsSigningConfig(
+                mode="unsigned",
+                require_signed=False,
+                has_authenticode=has_authenticode,
+            ),
+            merged,
+        )
+
+    raw_key = (merged.get(TAURI_SIGNING_KEY_ENV) or "").strip()
+    raw_key_path = (merged.get(TAURI_SIGNING_KEY_PATH_ENV) or "").strip()
+    raw_password = (merged.get(TAURI_SIGNING_PASSWORD_ENV) or "").strip()
+
+    if raw_key:
+        if "\n" not in raw_key and not raw_key.startswith("untrusted comment:"):
+            try:
+                resolved_inline_path = resolve_tauri_signing_key_file(raw_key, repo_root)
+            except OSError:
+                resolved_inline_path = None
+            if resolved_inline_path is not None:
+                key_content = resolved_inline_path.read_text(encoding="utf-8").strip()
+                if not key_content:
+                    raise ValueError(
+                        f"Configured Tauri signing private key file is empty: "
+                        f"{resolved_inline_path}"
+                    )
+                merged[TAURI_SIGNING_KEY_ENV] = key_content
+                merged.pop(TAURI_SIGNING_KEY_PATH_ENV, None)
+                return (
+                    WindowsSigningConfig(
+                        mode="signed",
+                        key_source="file",
+                        key_path=resolved_inline_path,
+                        require_signed=require_signed,
+                        has_authenticode=has_authenticode,
+                    ),
+                    merged,
+                )
+        merged[TAURI_SIGNING_KEY_ENV] = raw_key
+        merged.pop(TAURI_SIGNING_KEY_PATH_ENV, None)
+        return (
+            WindowsSigningConfig(
+                mode="signed",
+                key_source="env",
+                require_signed=require_signed,
+                has_authenticode=has_authenticode,
+            ),
+            merged,
+        )
+
+    if raw_key_path:
+        resolved_key = resolve_tauri_signing_key_file(raw_key_path, repo_root)
+        if resolved_key is None:
+            raise FileNotFoundError(
+                f"Configured Tauri signing private key not found: {raw_key_path}"
+            )
+        key_content = resolved_key.read_text(encoding="utf-8").strip()
+        if not key_content:
+            raise ValueError(f"Configured Tauri signing private key file is empty: {resolved_key}")
+        # Pass raw key content via TAURI_SIGNING_PRIVATE_KEY and drop TAURI_SIGNING_PRIVATE_KEY_PATH
+        # so both `tauri build` and `tauri signer sign` work identically without clap env conflicts.
+        merged[TAURI_SIGNING_KEY_ENV] = key_content
+        merged.pop(TAURI_SIGNING_KEY_PATH_ENV, None)
+        return (
+            WindowsSigningConfig(
+                mode="signed",
+                key_source="file",
+                key_path=resolved_key,
+                require_signed=require_signed,
+                has_authenticode=has_authenticode,
+            ),
+            merged,
+        )
+
+    if require_signed:
+        raise RuntimeError(
+            f"{WINDOWS_REQUIRE_SIGNED_ENV} is enabled, but neither {TAURI_SIGNING_KEY_ENV} "
+            f"nor {TAURI_SIGNING_KEY_PATH_ENV} is configured."
+        )
+
+    if raw_password:
+        raise ValueError(
+            f"{TAURI_SIGNING_KEY_ENV} or {TAURI_SIGNING_KEY_PATH_ENV} is required when "
+            f"{TAURI_SIGNING_PASSWORD_ENV} is configured"
+        )
+
+    _strip_tauri_signing_env(merged)
+    return (
+        WindowsSigningConfig(
+            mode="unsigned",
+            require_signed=False,
+            has_authenticode=has_authenticode,
+        ),
+        merged,
+    )
+
+
+def describe_windows_signing_config(config: WindowsSigningConfig) -> str:
+    """Return a log-safe summary of the resolved Windows NSIS signing configuration."""
+    auth_label = "enabled" if config.has_authenticode else "disabled"
+    if config.mode == "unsigned":
+        return (
+            f"unsigned fallback (skipping .sig and latest.json; authenticode={auth_label}; "
+            f"set {TAURI_SIGNING_KEY_PATH_ENV} in .env.prod or {TAURI_SIGNING_KEY_ENV} to sign)"
+        )
+    if config.key_source == "file" and config.key_path is not None:
+        return (
+            f"signed (key_path={config.key_path}, require_signed="
+            f"{str(config.require_signed).lower()}, authenticode={auth_label})"
+        )
+    return (
+        f"signed (key_source=env, require_signed={str(config.require_signed).lower()}, "
+        f"authenticode={auth_label})"
+    )
+
+
 def build_macos_signing_env(
     repo_root: Path = ROOT,
     *,
@@ -336,31 +542,9 @@ def build_macos_signing_env(
 def resolve_macos_p12_file(
     raw_path: str,
     repo_root: Path,
-    *,
-    home_dir: Path | None = None,
 ) -> Path | None:
-    """Resolve a macOS .p12 certificate prioritizing repo data/ before ~/.conflua/data/."""
-    home = Path.home() if home_dir is None else home_dir
-    cleaned = raw_path.strip()
-    if cleaned:
-        candidate = Path(cleaned).expanduser()
-        if candidate.is_absolute():
-            return candidate.resolve() if candidate.is_file() else None
-        repo_candidate = (repo_root / candidate).resolve()
-        if repo_candidate.is_file():
-            return repo_candidate
-        user_candidate = home / ".conflua" / "data" / candidate.name
-        if user_candidate.is_file():
-            return user_candidate.resolve()
-        return None
-
-    repo_default = repo_root / "data" / MACOS_DEFAULT_P12_NAME
-    if repo_default.is_file():
-        return repo_default.resolve()
-    user_default = home / ".conflua" / "data" / MACOS_DEFAULT_P12_NAME
-    if user_default.is_file():
-        return user_default.resolve()
-    return None
+    """Resolve an explicitly configured macOS .p12 path relative to repo_root or absolute."""
+    return _resolve_explicit_repo_file(raw_path, repo_root)
 
 
 def resolve_macos_signing_config(
@@ -368,7 +552,6 @@ def resolve_macos_signing_config(
     *,
     env: Mapping[str, str] | None = None,
     profile: str = "prod",
-    home_dir: Path | None = None,
 ) -> MacosSigningConfig:
     """Resolve macOS code-signing mode and parameters without exposing passwords."""
     merged = build_macos_signing_env(repo_root, profile=profile, base_env=env)
@@ -385,16 +568,13 @@ def resolve_macos_signing_config(
     raw_entitlements = (merged.get(MACOS_ENTITLEMENTS_FILE_ENV) or "").strip()
     entitlements_file: Path | None = None
     if raw_entitlements:
-        candidate = Path(raw_entitlements).expanduser()
-        entitlements_file = (
-            candidate.resolve() if candidate.is_absolute() else (repo_root / candidate).resolve()
-        )
-        if not entitlements_file.is_file():
+        entitlements_file = _resolve_explicit_repo_file(raw_entitlements, repo_root)
+        if entitlements_file is None:
             raise FileNotFoundError(
-                f"Configured macOS entitlements plist not found: {entitlements_file}"
+                f"Configured macOS entitlements plist not found: {raw_entitlements}"
             )
 
-    p12_path = resolve_macos_p12_file(raw_p12, repo_root, home_dir=home_dir)
+    p12_path = resolve_macos_p12_file(raw_p12, repo_root)
     if raw_p12 and p12_path is None:
         raise FileNotFoundError(f"Configured macOS signing certificate not found: {raw_p12}")
 
@@ -406,14 +586,18 @@ def resolve_macos_signing_config(
                 f"macOS signing certificate {p12_path}"
             )
         mode = "p12"
+    elif p12_password:
+        raise ValueError(
+            f"{MACOS_SIGNING_P12_PATH_ENV} is required when "
+            f"{MACOS_SIGNING_P12_PASSWORD_ENV} is configured"
+        )
     elif identity is not None:
         mode = "keychain"
     else:
         if require_signed:
             raise RuntimeError(
-                f"{MACOS_REQUIRE_SIGNED_ENV} is enabled, but neither a macOS .p12 certificate "
-                f"(data/{MACOS_DEFAULT_P12_NAME}, ~/.conflua/data/{MACOS_DEFAULT_P12_NAME}, or "
-                f"{MACOS_SIGNING_P12_PATH_ENV}) nor {MACOS_CODESIGN_IDENTITY_ENV} is configured."
+                f"{MACOS_REQUIRE_SIGNED_ENV} is enabled, but neither "
+                f"{MACOS_SIGNING_P12_PATH_ENV} nor {MACOS_CODESIGN_IDENTITY_ENV} is configured."
             )
         return MacosSigningConfig(
             mode="adhoc",
@@ -1163,20 +1347,6 @@ def build_tauri_package(
     return package_dir
 
 
-def require_tauri_signing_key(env: Mapping[str, str] | None = None) -> None:
-    """Ensure a Tauri updater minisign private key is configured for signed bundle builds."""
-    source = os.environ if env is None else env
-    key = source.get(TAURI_SIGNING_KEY_ENV, "").strip()
-    key_path = source.get(TAURI_SIGNING_KEY_PATH_ENV, "").strip()
-    if not key and not key_path:
-        raise RuntimeError(
-            f"{TAURI_SIGNING_KEY_ENV} (or {TAURI_SIGNING_KEY_PATH_ENV}) is required to build "
-            "signed Tauri NSIS updater artifacts. Configure the GitHub Secret / environment "
-            "variable (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD if the key is encrypted), "
-            "or pass --unsigned-bundle for local unsigned bundle verification."
-        )
-
-
 def format_tauri_windows_sign_command(raw_command: str) -> str:
     """Convert CONFLUA_WIN_SIGN_COMMAND into Tauri v2 ``bundle.windows.signCommand`` (%1)."""
     trimmed = raw_command.strip()
@@ -1392,9 +1562,16 @@ def build_tauri_bundle(
     which: Callable[..., str | None] = shutil.which,
 ) -> dict[str, Path]:
     """Build Windows Tauri NSIS installer, optional updater signature, latest.json, and SHA-256."""
-    process_env = dict(os.environ if env is None else env)
-    if not unsigned_bundle:
-        require_tauri_signing_key(process_env)
+    signing_config, process_env = resolve_windows_signing_config(
+        repo_root,
+        env=env,
+        unsigned_bundle=unsigned_bundle,
+    )
+    effective_unsigned = signing_config.mode == "unsigned"
+    print(
+        f"Windows NSIS bundle signing: {describe_windows_signing_config(signing_config)}",
+        flush=True,
+    )
     resolved_pubkey = resolve_tauri_updater_pubkey(explicit_pubkey=updater_pubkey, env=process_env)
     uv = resolve_uv_executable(process_env, which=which)
     tauri_cmd = resolve_tauri_bundle_command(process_env, which=which)
@@ -1419,7 +1596,7 @@ def build_tauri_bundle(
         repo_root=repo_root,
         sidecar_dir=sidecar_dir,
         version=version,
-        unsigned_bundle=unsigned_bundle,
+        unsigned_bundle=effective_unsigned,
         updater_pubkey=resolved_pubkey,
         win_sign_command=process_env.get(WINDOWS_CODE_SIGN_COMMAND_ENV),
     )
@@ -1449,7 +1626,7 @@ def build_tauri_bundle(
         "installer": installer_dest,
         "installer_sha256": installer_sha256,
     }
-    if not unsigned_bundle:
+    if not effective_unsigned:
         source_sig = source_installer.with_name(f"{source_installer.name}.sig")
         if not source_sig.is_file():
             raise FileNotFoundError(
@@ -1949,7 +2126,10 @@ def main() -> None:
     parser.add_argument(
         "--unsigned-bundle",
         action="store_true",
-        help="Allow --bundle without TAURI_SIGNING_PRIVATE_KEY for local unsigned verification",
+        help=(
+            "Force an unsigned Windows NSIS bundle "
+            "(skip .sig and latest.json even if a signing key is configured)"
+        ),
     )
     parser.add_argument(
         "--updater-pubkey",
@@ -2020,7 +2200,7 @@ def main() -> None:
                 pub_date=arguments.pub_date,
                 repo=arguments.repo,
             )
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError, FileNotFoundError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from None
         if output_path := os.environ.get("GITHUB_OUTPUT"):

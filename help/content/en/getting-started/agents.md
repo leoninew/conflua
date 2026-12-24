@@ -16,7 +16,7 @@ Conflua coordinates the agent CLIs already installed and signed in on your compu
 
 ## Plugins Sync Automatically
 
-Every time Conflua starts—whether from a packaged Desktop build or from source (`make desktop-dev` / `make webapi`)—it automatically syncs the bundled Conflua plugin (MCP tools plus the `conflua`, `/lead`, `/flow`, `/check`, and `/commit` skills) to whichever supported clients are installed on your machine, skipping any that aren’t.
+Every time Conflua starts—whether from a packaged Desktop build or from source (`make desktop` / `make webapi`)—it automatically syncs the bundled Conflua plugin (MCP tools plus the `conflua`, `/lead`, `/flow`, `/check`, and `/commit` skills) to whichever supported clients are installed on your machine, skipping any that aren’t.
 
 - **Newly started sessions** pick up the synced plugin automatically.
 - From a source checkout, run `make install` if you want the editable `conflua` CLI on your `PATH`.

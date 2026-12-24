@@ -6,11 +6,11 @@
 
 在目标平台运行 `make desktop-build`（Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 Python，均需 Rust 1.90+ 工具链）：
 
-- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe`、`conflua-cli.exe`、`_internal/`）并执行结构、PYZ 洁净与 CLI 冒烟校验（不再生成已取消的 Windows 便携 Release ZIP）；`make desktop-bundle`（本地无签名私钥可加 `unsigned=1`）构建按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-tauri-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`。
+- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe`、`conflua-cli.exe`、`_internal/`）并执行结构、PYZ 洁净与 CLI 冒烟校验（不再生成已取消的 Windows 便携 Release ZIP）；`make desktop-bundle` 自动合并 `.env.prod`（终端环境变量优先），配置了 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时产出按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-tauri-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`，本地未配置私钥且未设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 时自动回退为未签名 NSIS（跳过 `.sig` 与 `latest.json`）。
 - **macOS `amd64` / `arm64`**：`make desktop-build` 组装并签名 `dist/Conflua.app`，通过架构、签名与冒烟校验后归档为 `dist/conflua-<version>-macos-amd64-tauri.zip` 或 `dist/conflua-<version>-macos-arm64-tauri.zip` 及对应 `.sha256`。
 - 包内布局、冒烟检查（`make desktop-smoke`）、本地重建重启（`make desktop-restart`）与运行要求见 [Windows 指南](windows-desktop.md) 和 [macOS 指南](macos-desktop.md)。
 
-macOS 制品为包含 Tauri 2 外壳与 `Contents/Resources/backend/conflua-cli` 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。构建脚本支持通过 `.env.prod` 或 GitHub Secrets 注入固定 `.p12` 代码签名证书（含临时钥匙串与 Designated Requirement 强校验），未配置时自动回退规范 `ad-hoc` 签名（见 [macOS 签名与发布指南](./macos-signing-release.md)）；当前尚未接入 Apple Developer ID 公证与 DMG 安装器。
+macOS 制品为包含 Tauri 2 外壳与 `Contents/Resources/backend/conflua-cli` 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。构建脚本支持通过 `.env.prod` 或 GitHub Secrets 注入固定 `.p12` 代码签名证书（含临时钥匙串与 Designated Requirement 强校验）：GitHub CI 全量强制要求 `.p12` 不回退，仅本地未配置证书且未开严格模式时回退规范 `ad-hoc` 签名（见 [macOS 签名与发布指南](./macos-signing-release.md)）；当前尚未接入 Apple Developer ID 公证与 DMG 安装器。
 
 ## 版本计算与更新
 
@@ -55,14 +55,14 @@ gh release edit vX.Y.Z --notes-file release-notes.md --draft=false
 
 [Build desktop](../../.github/workflows/build-desktop.yml) 包含 `build-windows-tauri`（`windows-latest`）、`build-macos-tauri`（`macos-15-intel` / `macos-15`）与 `release`（`needs: [build-windows-tauri, build-macos-tauri]`），已在全部三个平台完整执行 `make check` 与 `make test`（不再保留旧 PyWebView `build` job），支持三类触发：
 
-- `develop` 分支 `push` 与 PR：完成全部平台版本一致性校验、`make check`、`make test`、`make desktop-build` 与 `make desktop-smoke`（非发布 PR/分支在缺少 `TAURI_SIGNING_PRIVATE_KEY` 时允许跳过 Windows 签名打包步骤，不破坏外部 fork PR；不创建 GitHub Release；同一分支并发推送自动取消旧运行）。
-- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成三平台门禁、打包与冒烟后，`build-windows-tauri` 强制要求存在 `TAURI_SIGNING_PRIVATE_KEY` Secret（缺失时 Fail-Fast 失败），运行 `uv run --locked --no-sync python scripts/desktop_build.py --bundle --skip-web-build` 并校验 `latest.json`，产出 5 项 NSIS 更新资产；`build-macos-tauri` 沿用固定 `.p12` Secrets（缺失且非严格模式时回退规范 `ad-hoc` 并写入 Job Summary），产出 4 项 macOS `-tauri.zip` 与 `.sha256` 资产。`release` job 汇总校验并上传全部 9 项桌面资产至对应 GitHub Release（首次创建为 **Draft**，已存在则通过 `--clobber` 覆盖同名资产，不自动公开）。
+- `develop` 分支 `push` 与 PR：完成全部平台版本一致性校验、`make check`、`make test`、`make desktop-build` 与 `make desktop-smoke`；**GitHub CI 全量不回退**——`build-windows-tauri` 强制要求 `TAURI_SIGNING_PRIVATE_KEY`（并设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1`）构建并校验签名 NSIS 与 `latest.json`，`build-macos-tauri` 强制要求 `MACOS_SIGNING_CERT_P12_BASE64` 与 `MACOS_SIGNING_CERT_PASSWORD`（并设 `CONFLUA_MACOS_REQUIRE_SIGNED=1`）执行固定 `.p12` 签名，避免配置缺失拖到发版阶段才暴露（不创建 GitHub Release；同一分支并发推送自动取消旧运行）。
+- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全量签名构建与冒烟后，`build-windows-tauri` 上传 5 项 NSIS 更新资产，`build-macos-tauri` 上传 4 项 macOS `-tauri.zip` 与 `.sha256` 资产。`release` job 汇总校验并上传全部 9 项桌面资产至对应 GitHub Release（首次创建为 **Draft**，已存在则通过 `--clobber` 覆盖同名资产，不自动公开）。
 
 tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。
 
 ### macOS 固定代码签名（自签 `.p12` / 规范 `ad-hoc`）
 
-macOS 构建使用临时钥匙串 `.p12` 签名链（未配置且非严格模式时回退规范 `ad-hoc`），本地配置、10 年期自签证书生成、GitHub Secrets（`MACOS_SIGNING_CERT_P12_BASE64`、`MACOS_SIGNING_CERT_PASSWORD`、`MACOS_CODESIGN_IDENTITY`）、自用 Mac 导入 `.cer` 信任与未来切换 Apple Developer ID 的步骤见 [macOS 签名与发布指南](./macos-signing-release.md)。
+macOS 构建使用临时钥匙串 `.p12` 签名链（GitHub CI 强制要求 `.p12` 不回退；本地未配置且非严格模式时回退规范 `ad-hoc`），本地配置、10 年期自签证书生成、GitHub Secrets（`MACOS_SIGNING_CERT_P12_BASE64`、`MACOS_SIGNING_CERT_PASSWORD`、`MACOS_CODESIGN_IDENTITY`）、自用 Mac 导入 `.cer` 信任与未来切换 Apple Developer ID 的步骤见 [macOS 签名与发布指南](./macos-signing-release.md)。
 
 ### Windows Tauri NSIS 签名更新包与 `latest.json`
 
@@ -90,15 +90,24 @@ Windows Tauri 2 正式版采用 **NSIS 按用户安装（`installMode: currentUs
 
 3. **本地构建与校验**：
 
+   `scripts/desktop_build.py --bundle` 自动读取仓库根 `.env.prod`（优先级：**终端环境变量 > `.env.prod`**，支持显式配置的相对或绝对 `TAURI_SIGNING_PRIVATE_KEY_PATH`，不做 `~/.conflua/data/` 或隐式 `data/` 扫描）：
+
+   ```dotenv
+   # 仓库根 .env.prod（已忽略，私钥副本建议放在已忽略的 data/ 目录）
+   TAURI_SIGNING_PRIVATE_KEY_PATH=data/conflua-tauri-updater.key
+   TAURI_SIGNING_PRIVATE_KEY_PASSWORD=<minisign-password>
+   # CONFLUA_WINDOWS_REQUIRE_SIGNED=1
+   ```
+
    ```bash
-   # 使用签名密钥构建 NSIS 安装包、.sig、latest.json 与 .sha256
+   # 已配置私钥时签出完整 5 件套；本地未配置私钥且未开严格模式时自动回退为未签名 NSIS（跳过 .sig 与 latest.json）
    make desktop-bundle
 
-   # 无签名私钥时进行本地未签名构建验证（不产出 .sig 与 latest.json）
+   # 即使已配置私钥也强制跳过签名（不可与 CONFLUA_WINDOWS_REQUIRE_SIGNED=1 同时启用）
    make desktop-bundle unsigned=1
    ```
 
-   未使用 `unsigned=1` 且缺少 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时，脚本会直接报错退出并提示缺失的环境变量。
+   若显式配置的 `TAURI_SIGNING_PRIVATE_KEY_PATH` 文件不存在、仅配置了口令却未配置私钥，或开启了 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 却缺少私钥，脚本都会立即 Fail-Fast 报错退出。
 
 4. **密钥持有人与轮换流程（双公钥过渡）**：
    - 私钥离线备份与主持有人信息由发布负责人登记于团队密码库（至少保留两份独立离线备份）。
@@ -115,8 +124,8 @@ Windows Tauri 2 正式版采用 **NSIS 按用户安装（`installMode: currentUs
 
 [Build Android](../../.github/workflows/build-android.yml) 同样支持 `develop` 分支 `push`、`v*` tag `push` 与手动 `workflow_dispatch`（`tag` 为可选输入）：
 
-- `develop` 分支 `push` 或不填 `tag` 的 `workflow_dispatch`：在 `ubuntu-latest` 上安装 mobile 依赖并执行 `cap:sync`、`./gradlew testDebugUnitTest`、构建并核验 Debug APK（`conflua-<short_sha>-android-debug.apk`，包名 `cn.preflite.conflua.debug`、应用名 `Conflua Debug`，可与正式版同机并存调试）；当 4 个 Keystore Secrets 均已配置时同步构建并校验签名 Release APK（`conflua-<short_sha>-android-release.apk`，包名 `cn.preflite.conflua`、应用名 `Conflua`），仅上传 Actions Artifacts，不创建 GitHub Release。
-- `v*` tag `push` 或填写 `tag` 的 `workflow_dispatch`：按 tag 检出并校验 `vMAJOR.MINOR.PATCH`，由 tag 计算 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE`（`max(1, major*1000000 + minor*1000 + patch)`），上传 Debug APK Artifact（`conflua-<version>-android-debug.apk`，`cn.preflite.conflua.debug` / `Conflua Debug` / `<version>-debug`）；当 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 均已配置时，构建并通过 `apksigner` 校验签名 Release APK（`conflua-<version>-android.apk`，`cn.preflite.conflua` / `Conflua`），生成 `conflua-<version>-android.apk.sha256`，将 APK 与 `.sha256` 一并上传至对应 GitHub Release（首次创建为 **Draft**，已存在则覆盖同名资产，不自动公开）。若缺少任一 Keystore Secret，则仅产出 Debug APK Artifact 并在 Job Summary 中提示跳过 Release 上传。
+- `develop` 分支 `push` 或不填 `tag` 的 `workflow_dispatch`：在 `ubuntu-latest` 上安装 mobile 依赖并执行 `cap:sync`、`./gradlew testDebugUnitTest`、构建并核验 Debug APK（`conflua-<short_sha>-android-debug.apk`，包名 `cn.preflite.conflua.debug`、应用名 `Conflua Debug`，可与正式版同机并存调试）；同时**强制要求 4 个 Keystore Secrets 齐全**（缺失立即 Fail-Fast），构建并校验签名 Release APK（`conflua-<short_sha>-android-release.apk`，包名 `cn.preflite.conflua`、应用名 `Conflua`），仅上传 Actions Artifacts，不创建 GitHub Release。
+- `v*` tag `push` 或填写 `tag` 的 `workflow_dispatch`：按 tag 检出并校验 `vMAJOR.MINOR.PATCH`，由 tag 计算 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE`（`max(1, major*1000000 + minor*1000 + patch)`），上传 Debug APK Artifact（`conflua-<version>-android-debug.apk`，`cn.preflite.conflua.debug` / `Conflua Debug` / `<version>-debug`）；强制要求 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD` 全部存在，构建并通过 `apksigner` 校验签名 Release APK（`conflua-<version>-android.apk`，`cn.preflite.conflua` / `Conflua`），生成 `conflua-<version>-android.apk.sha256`，将 APK 与 `.sha256` 一并上传至对应 GitHub Release（首次创建为 **Draft**，已存在则覆盖同名资产，不自动公开）。
 
 Keystore 生成与 GitHub Secrets 配置见 [Android 签名与发布指南](./android-signing-release.md)。各平台压缩包、APK 与 `.sha256` 校验文件在仓库页的 **Releases** 下载，**Packages** 用于独立的包仓库。
 

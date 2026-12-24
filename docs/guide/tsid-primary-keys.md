@@ -18,7 +18,7 @@ Makefile 默认使用 `dev` profile，启动参数由 `config/config.yaml`、`.e
 
 ### 桌面端（Tauri sidecar）
 
-`make desktop-dev` 启动 Tauri 2 桌面外壳及单一 Python sidecar 进程（`conflua desktop-host`）。sidecar 在该进程内创建一个 `conflua-api` 服务线程，Uvicorn 使用已构造的应用对象并明确设置 `reload=False`。按此启动方式，线程共享同一进程的 TSID 生成器，由生成器锁协调。
+`make desktop` 启动 Tauri 2 桌面外壳及单一 Python sidecar 进程（`conflua desktop-host`）。sidecar 在该进程内创建一个 `conflua-api` 服务线程，Uvicorn 使用已构造的应用对象并明确设置 `reload=False`。按此启动方式，线程共享同一进程的 TSID 生成器，由生成器锁协调。
 
 桌面数据库默认位于 `~/.conflua/data/conflua.db`。开发 API 和桌面端默认都绑定 `127.0.0.1:9081`，通常不能同时占用该端口；两者默认数据库路径也不同。若通过更改端口和数据库配置使两个应用进程同时写同一数据库，仍会有相同节点的多进程冲突风险。项目没有为多个并发实例自动分配节点。
 

@@ -56,13 +56,21 @@ Requires Python 3.12+ (uv), Node.js (see `.node-version`, pnpm pinned per worksp
 make deps               # Install locked backend, Web, and help-site dependencies
 make web                # Start Vite dev server (http://localhost:9080)
 make webapi             # Start FastAPI server (http://127.0.0.1:9081, SQLite default)
-make desktop-dev        # Build Web assets and launch desktop app from source (Tauri 2)
+make desktop            # Build Web assets and launch desktop app from source (Tauri 2)
 make doc                # Preview the bilingual help site (http://127.0.0.1:9083/conflua/)
 make check              # Run Python, Web, and Rust type, lint, and format checks
 make test               # Run backend, Web, and Rust unit tests
 ```
 
-Packaging & CLI: `make desktop-build` (Windows `dist/conflua` directory build & smoke; macOS `dist/Conflua.app` + `-tauri.zip` + `.sha256`), `make desktop-bundle` (Windows signed NSIS installer + `.sig` + `latest.json` + `.sha256`; pass `unsigned=1` locally without a signing key), `make desktop-smoke` (package CLI / stdio MCP / sidecar smoke checks), `make desktop-restart` (local rebuild and restart), `make gate-build` (Go Gate), `make android-build` (Android APK), `make install` (install editable `conflua` CLI; the bundled plugin syncs automatically on desktop and server startup), and `make uninstall` (uninstall CLI, plugins, and marketplace registrations). See [`docs/guide/macos-signing-release.md`](docs/guide/macos-signing-release.md) for macOS code-signing setup and [CONTRIBUTING.md](CONTRIBUTING.md) before opening PRs.
+### Packaging & Distribution
+
+```bash
+make desktop-build      # Build the desktop app (Windows / macOS)
+make gate-build         # Build the Go Gate proxy binary
+make android-build      # Build the Android APK
+```
+
+Run `make help` or see [`docs/guide/releases.md`](docs/guide/releases.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for packaging, signing, and contribution details.
 
 ## Docs & License
 

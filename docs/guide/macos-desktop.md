@@ -16,7 +16,7 @@ macOS（`amd64` / `arm64`）仅发布 **Tauri 2** 正式版（GitHub Release 已
 | 命令行 / MCP 入口 | `Conflua.app/Contents/Resources/backend/conflua-cli` |
 | 托盘、菜单与窗口行为 | 菜单栏托盘（`icon_as_template(false)` 保留彩色图标与橙色未读红点）+ macOS 原生应用菜单栏（`MacosAppMenu`）+ `RunEvent::Reopen` Dock 点击置前主窗口 |
 | 应用内更新 | `desktop_update` 匹配 `conflua-<ver>-macos-{amd64,arm64}-tauri.zip` + `.sha256`，自动识别外层 `Conflua.app` 并原地替换 |
-| 分发与签名状态 | 随 GitHub Draft Release 发布，使用固定自签 `.p12` 临时钥匙串签名（缺失且非严格模式时回退规范 `ad-hoc`），详见 [macos-signing-release.md](./macos-signing-release.md)；尚未接入 Apple Developer ID 公证与 DMG |
+| 分发与签名状态 | 随 GitHub Draft Release 发布，GitHub CI 强制使用固定自签 `.p12` 临时钥匙串签名不回退；仅本地未配置证书且非严格模式时回退规范 `ad-hoc`，详见 [macos-signing-release.md](./macos-signing-release.md)；尚未接入 Apple Developer ID 公证与 DMG |
 
 ## 源码结构
 
@@ -34,13 +34,13 @@ macOS（`amd64` / `arm64`）仅发布 **Tauri 2** 正式版（GitHub Release 已
   - `~/.conflua/` 核心数据（项目、频道、消息、任务、设备身份与偏好设置）完整保留；因 WKWebView 使用独立存储容器，浏览器 `localStorage` 内的轻量前端态（界面缩放、消息提醒开关、未发草稿）会重置一次。
   - 命令行 / MCP 可执行路径由旧版 `Conflua.app/Contents/MacOS/conflua` 调整为 `Conflua.app/Contents/Resources/backend/conflua-cli`。
 - **`desktop_update` 原地替换**：在 macOS 上从 `Contents/Resources/backend/conflua-cli` 向上识别外层 `Conflua.app`（同步保留 App Translocation 与目录可写性检测），下载校验后整包替换 `Conflua.app` 并重新拉起。
-- **代码签名与 Gatekeeper 提示**：使用 [macOS 签名与发布指南](./macos-signing-release.md) 中的固定自签 `.p12` 临时钥匙串签名链（缺失证书且非严格模式时回退规范 `ad-hoc`，显式 `--identifier io.github.leoninew.conflua`）。已导入并信任公钥 `.cer` 的自用 Mac 可在更新后延续 TCC 授权；尚未经 Apple Developer ID 公证，陌生电脑首次下载触发 Gatekeeper 拦截时需右键打开或在「系统设置 → 隐私与安全性 → 仍要打开」放行。
+- **代码签名与 Gatekeeper 提示**：使用 [macOS 签名与发布指南](./macos-signing-release.md) 中的固定自签 `.p12` 临时钥匙串签名链（GitHub CI 强制要求 `.p12` 不回退；本地未配置证书且非严格模式时回退规范 `ad-hoc`，显式 `--identifier io.github.leoninew.conflua`）。已导入并信任公钥 `.cer` 的自用 Mac 可在更新后延续 TCC 授权；尚未经 Apple Developer ID 公证，陌生电脑首次下载触发 Gatekeeper 拦截时需右键打开或在「系统设置 → 隐私与安全性 → 仍要打开」放行。
 
 ## 本地开发与构建
 
 ```bash
 # 需 Rust 1.90+ 工具链，在原生 x86_64 或 arm64 Python 环境下运行
-make desktop-dev
+make desktop
 make desktop-build
 make desktop-smoke
 make desktop-restart

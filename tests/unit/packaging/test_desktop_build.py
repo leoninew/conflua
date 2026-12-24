@@ -833,30 +833,153 @@ def test_generate_and_validate_updater_manifest(binary: ModuleType) -> None:
             binary.validate_updater_manifest(bad_payload)
 
 
-def test_build_tauri_bundle_requires_signing_key_and_produces_signed_artifacts(
+def test_resolve_windows_signing_config_resolution_and_precedence(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    import errno
+
+    # No key and not strict -> local unsigned fallback (even if a key sits in data/ unconfigured).
+    unconfigured_key = tmp_path / "data" / "conflua-tauri-updater.key"
+    unconfigured_key.parent.mkdir(parents=True)
+    unconfigured_key.write_text("untrusted comment: minisign\nKEYDATA\n", encoding="utf-8")
+
+    fallback_cfg, fallback_env = binary.resolve_windows_signing_config(tmp_path, env={})
+    assert fallback_cfg.mode == "unsigned"
+    assert fallback_cfg.key_source is None
+    assert "TAURI_SIGNING_PRIVATE_KEY" not in fallback_env
+    assert "TAURI_SIGNING_PRIVATE_KEY_PATH" not in fallback_env
+    assert "TAURI_SIGNING_PRIVATE_KEY_PASSWORD" not in fallback_env
+    assert "unsigned fallback" in binary.describe_windows_signing_config(fallback_cfg)
+
+    # Strict mode with no key -> fail fast.
+    with pytest.raises(RuntimeError, match="CONFLUA_WINDOWS_REQUIRE_SIGNED"):
+        binary.resolve_windows_signing_config(
+            tmp_path,
+            env={"CONFLUA_WINDOWS_REQUIRE_SIGNED": "1"},
+        )
+
+    # Strict mode conflicts with --unsigned-bundle.
+    with pytest.raises(ValueError, match="--unsigned-bundle.*CONFLUA_WINDOWS_REQUIRE_SIGNED"):
+        binary.resolve_windows_signing_config(
+            tmp_path,
+            env={"CONFLUA_WINDOWS_REQUIRE_SIGNED": "1"},
+            unsigned_bundle=True,
+        )
+
+    # Password configured without key/key_path -> fail fast.
+    with pytest.raises(ValueError, match="TAURI_SIGNING_PRIVATE_KEY_PASSWORD"):
+        binary.resolve_windows_signing_config(
+            tmp_path,
+            env={"TAURI_SIGNING_PRIVATE_KEY_PASSWORD": "pw-only"},
+        )
+
+    # Explicit relative TAURI_SIGNING_PRIVATE_KEY_PATH in .env.prod resolves to absolute path
+    # and populates TAURI_SIGNING_PRIVATE_KEY for Tauri v2 `tauri build`.
+    (tmp_path / ".env.prod").write_text(
+        "\n".join(
+            [
+                "TAURI_SIGNING_PRIVATE_KEY_PATH=data/conflua-tauri-updater.key",
+                "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=dotenv-pw",
+                "CONFLUA_WIN_SIGN_COMMAND=signtool sign /fd SHA256 {file}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    # Explicit --unsigned-bundle strips .env.prod signing secrets from child env.
+    forced_unsigned_cfg, forced_unsigned_env = binary.resolve_windows_signing_config(
+        tmp_path,
+        env={},
+        unsigned_bundle=True,
+    )
+    assert forced_unsigned_cfg.mode == "unsigned"
+    assert "TAURI_SIGNING_PRIVATE_KEY" not in forced_unsigned_env
+    assert "TAURI_SIGNING_PRIVATE_KEY_PATH" not in forced_unsigned_env
+    assert "TAURI_SIGNING_PRIVATE_KEY_PASSWORD" not in forced_unsigned_env
+
+    file_cfg, file_env = binary.resolve_windows_signing_config(tmp_path, env={})
+    assert file_cfg.mode == "signed"
+    assert file_cfg.key_source == "file"
+    assert file_cfg.key_path == unconfigured_key.resolve()
+    assert file_cfg.has_authenticode is True
+    assert "TAURI_SIGNING_PRIVATE_KEY_PATH" not in file_env
+    assert file_env["TAURI_SIGNING_PRIVATE_KEY"] == "untrusted comment: minisign\nKEYDATA"
+    assert file_env["TAURI_SIGNING_PRIVATE_KEY_PASSWORD"] == "dotenv-pw"
+    assert "dotenv-pw" not in repr(file_cfg)
+    assert "dotenv-pw" not in binary.describe_windows_signing_config(file_cfg)
+    assert "KEYDATA" not in repr(file_cfg)
+    assert "KEYDATA" not in binary.describe_windows_signing_config(file_cfg)
+
+    # Single-line 348+ char Base64 private key must not crash on ENAMETOOLONG during path probe.
+    single_line_b64_key = "A" * 348
+    original_is_file = Path.is_file
+
+    def guarded_is_file(self: Path) -> bool:
+        if len(self.name) > 255:
+            raise OSError(errno.ENAMETOOLONG, "File name too long")
+        return original_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", guarded_is_file)
+    b64_cfg, b64_env = binary.resolve_windows_signing_config(
+        tmp_path,
+        env={"TAURI_SIGNING_PRIVATE_KEY": single_line_b64_key},
+    )
+    monkeypatch.undo()
+    assert b64_cfg.mode == "signed"
+    assert b64_cfg.key_source == "env"
+    assert b64_env["TAURI_SIGNING_PRIVATE_KEY"] == single_line_b64_key
+    assert "TAURI_SIGNING_PRIVATE_KEY_PATH" not in b64_env
+
+    # Terminal TAURI_SIGNING_PRIVATE_KEY overrides .env.prod TAURI_SIGNING_PRIVATE_KEY_PATH.
+    env_cfg, override_env = binary.resolve_windows_signing_config(
+        tmp_path,
+        env={
+            "TAURI_SIGNING_PRIVATE_KEY": "untrusted comment: inline\nINLINEKEY",
+            "TAURI_SIGNING_PRIVATE_KEY_PASSWORD": "env-pw",
+        },
+    )
+    assert env_cfg.mode == "signed"
+    assert env_cfg.key_source == "env"
+    assert override_env["TAURI_SIGNING_PRIVATE_KEY"] == "untrusted comment: inline\nINLINEKEY"
+    assert "TAURI_SIGNING_PRIVATE_KEY_PATH" not in override_env
+    assert override_env["TAURI_SIGNING_PRIVATE_KEY_PASSWORD"] == "env-pw"
+    assert "INLINEKEY" not in repr(env_cfg)
+    assert "INLINEKEY" not in binary.describe_windows_signing_config(env_cfg)
+
+    # Explicit missing TAURI_SIGNING_PRIVATE_KEY_PATH fails fast.
+    with pytest.raises(FileNotFoundError, match="missing.key"):
+        binary.resolve_windows_signing_config(
+            tmp_path,
+            env={"TAURI_SIGNING_PRIVATE_KEY_PATH": "data/missing.key"},
+        )
+
+
+def test_build_tauri_bundle_signing_fallback_strict_and_signed_artifacts(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Missing signing key fails clearly unless --unsigned-bundle is passed
-    with pytest.raises(RuntimeError, match="TAURI_SIGNING_PRIVATE_KEY.*--unsigned-bundle"):
+    # Strict mode with missing signing key fails clearly (including CLI exit code 1).
+    with pytest.raises(RuntimeError, match="CONFLUA_WINDOWS_REQUIRE_SIGNED"):
         binary.build_tauri_bundle(
             repo_root=tmp_path,
             version="0.236.0",
-            env={"PATH": "/tools"},
+            env={"PATH": "/tools", "CONFLUA_WINDOWS_REQUIRE_SIGNED": "1"},
             which=lambda name, path=None: (
                 f"/tools/{name}" if name in {"uv", "pnpm", "cargo", "cargo-tauri"} else None
             ),
         )
 
-    # CLI exits cleanly with code 1 and readable stderr error when key is missing
+    monkeypatch.setattr(binary, "ROOT", tmp_path)
     monkeypatch.setattr(binary, "project_version", lambda: "0.236.0")
     monkeypatch.setattr(binary, "package_target", lambda: ("windows", "x64"))
     monkeypatch.delenv("TAURI_SIGNING_PRIVATE_KEY", raising=False)
     monkeypatch.delenv("TAURI_SIGNING_PRIVATE_KEY_PATH", raising=False)
+    monkeypatch.delenv("TAURI_SIGNING_PRIVATE_KEY_PASSWORD", raising=False)
+    monkeypatch.setenv("CONFLUA_WINDOWS_REQUIRE_SIGNED", "1")
     monkeypatch.setattr(binary.sys, "argv", ["desktop_build.py", "--bundle"])
     with pytest.raises(SystemExit) as exc_info:
         binary.main()
     assert exc_info.value.code == 1
-    assert "TAURI_SIGNING_PRIVATE_KEY" in capsys.readouterr().err
+    assert "CONFLUA_WINDOWS_REQUIRE_SIGNED" in capsys.readouterr().err
 
     # format_tauri_windows_sign_command converts {file} or appends %1 for Tauri v2 signCommand
     assert (
@@ -876,6 +999,7 @@ def test_build_tauri_bundle_requires_signing_key_and_produces_signed_artifacts(
     # via --config BEFORE Tauri generates .sig (and never re-signs installer_dest after .sig)
     events: list[tuple[Path, list[str]]] = []
     captured_configs: list[dict[str, object]] = []
+    captured_tauri_envs: list[dict[str, str]] = []
 
     def fake_run_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
         events.append((cwd, list(command)))
@@ -884,6 +1008,7 @@ def test_build_tauri_bundle_requires_signing_key_and_produces_signed_artifacts(
             cli_out.parent.mkdir(parents=True, exist_ok=True)
             cli_out.write_bytes(b"sidecar-exe")
         elif "tauri" in command:
+            captured_tauri_envs.append(dict(env))
             cfg_path = Path(command[command.index("--config") + 1])
             captured_configs.append(json.loads(cfg_path.read_text(encoding="utf-8")))
             nsis_dir = tmp_path / "desktop" / "target" / "release" / "bundle" / "nsis"
@@ -894,17 +1019,28 @@ def test_build_tauri_bundle_requires_signing_key_and_produces_signed_artifacts(
                 "MINISIGN-SIGNATURE-BODY\n", encoding="utf-8"
             )
 
+    key_file = tmp_path / "data" / "conflua-tauri-updater.key"
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    key_file.write_text("untrusted comment: minisign\nKEYDATA\n", encoding="utf-8")
+    (tmp_path / ".env.prod").write_text(
+        "\n".join(
+            [
+                "TAURI_SIGNING_PRIVATE_KEY_PATH=data/conflua-tauri-updater.key",
+                "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=dotenv-pw",
+                "TAURI_UPDATER_PUBKEY=dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmtleQ==",
+                "CONFLUA_WIN_SIGN_COMMAND=signtool sign /fd SHA256 {file}",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
     signed_outputs = binary.build_tauri_bundle(
         repo_root=tmp_path,
         version="0.236.0",
         notes="Release notes 0.236.0",
         pub_date="2026-12-23T09:15:00Z",
-        env={
-            "PATH": "/tools",
-            "TAURI_SIGNING_PRIVATE_KEY": "secret-minisign-key",
-            "TAURI_UPDATER_PUBKEY": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmtleQ==",
-            "CONFLUA_WIN_SIGN_COMMAND": "signtool sign /fd SHA256 {file}",
-        },
+        env={"PATH": "/tools"},
         run_step=fake_run_step,
         which=lambda name, path=None: (
             f"/tools/{name}" if name in {"uv", "pnpm", "cargo", "cargo-tauri"} else None
@@ -919,6 +1055,11 @@ def test_build_tauri_bundle_requires_signing_key_and_produces_signed_artifacts(
         signed_outputs["installer_sig"].read_text(encoding="utf-8").strip()
         == "MINISIGN-SIGNATURE-BODY"
     )
+    assert captured_tauri_envs[0]["TAURI_SIGNING_PRIVATE_KEY"] == (
+        "untrusted comment: minisign\nKEYDATA"
+    )
+    assert "TAURI_SIGNING_PRIVATE_KEY_PATH" not in captured_tauri_envs[0]
+    assert captured_tauri_envs[0]["TAURI_SIGNING_PRIVATE_KEY_PASSWORD"] == "dotenv-pw"
     # Verify --config override injected flat bundle.resources, signCommand, and optional pubkey
     assert captured_configs == [
         {
@@ -953,7 +1094,8 @@ def test_build_tauri_bundle_requires_signing_key_and_produces_signed_artifacts(
     assert len(sign_commands) == 1
     assert sign_commands[0][-1].endswith("conflua-cli.exe")
 
-    # Unsigned local verification skips signing key, disables createUpdaterArtifacts, omits .sig
+    # Local fallback without signing key (no --unsigned-bundle needed) disables updater artifacts
+    # and omits .sig / latest.json so contributors can build locally out of the box.
     unsigned_root = tmp_path / "unsigned"
     unsigned_root.mkdir()
     unsigned_configs: list[dict[str, object]] = []
@@ -970,7 +1112,6 @@ def test_build_tauri_bundle_requires_signing_key_and_produces_signed_artifacts(
         repo_root=unsigned_root,
         version="0.236.0",
         skip_web_build=True,
-        unsigned_bundle=True,
         env={"PATH": "/tools"},
         run_step=fake_unsigned_step,
         which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm"} else None,
@@ -1176,30 +1317,45 @@ def _ok_completed(stdout: str = "", stderr: str = "") -> subprocess.CompletedPro
 def test_resolve_macos_signing_config_resolution_and_precedence(
     binary: ModuleType, tmp_path: Path
 ) -> None:
-    home_dir = tmp_path / "home"
     entitlements = tmp_path / "packaging" / "macos" / "entitlements.plist"
     entitlements.parent.mkdir(parents=True)
     entitlements.write_text("<plist/>", encoding="utf-8")
 
-    # No certificate and not strict -> canonical ad-hoc
-    adhoc = binary.resolve_macos_signing_config(tmp_path, env={}, home_dir=home_dir)
+    # Even if a .p12 file exists in data/, it is NOT picked up implicitly without explicit config.
+    repo_p12 = tmp_path / "data" / "conflua-macos-codesign.p12"
+    repo_p12.parent.mkdir(parents=True)
+    repo_p12.write_bytes(b"repo-p12")
+
+    # No config and not strict -> canonical ad-hoc
+    adhoc = binary.resolve_macos_signing_config(tmp_path, env={})
     assert adhoc.mode == "adhoc"
     assert adhoc.identifier == "io.github.leoninew.conflua"
     assert adhoc.hardened_runtime is False
 
     # Strict mode with no cert or identity -> fail fast
     with pytest.raises(RuntimeError, match="CONFLUA_MACOS_REQUIRE_SIGNED"):
+        binary.resolve_macos_signing_config(tmp_path, env={"CONFLUA_MACOS_REQUIRE_SIGNED": "1"})
+
+    # Password configured without path fails fast even when CODESIGN_IDENTITY is also set.
+    with pytest.raises(ValueError, match="CONFLUA_MACOS_SIGNING_P12_PATH"):
         binary.resolve_macos_signing_config(
-            tmp_path, env={"CONFLUA_MACOS_REQUIRE_SIGNED": "1"}, home_dir=home_dir
+            tmp_path,
+            env={"CONFLUA_MACOS_SIGNING_P12_PASSWORD": "pw-without-path"},
+        )
+    with pytest.raises(ValueError, match="CONFLUA_MACOS_SIGNING_P12_PATH"):
+        binary.resolve_macos_signing_config(
+            tmp_path,
+            env={
+                "CONFLUA_MACOS_SIGNING_P12_PASSWORD": "pw-without-path",
+                "CONFLUA_MACOS_CODESIGN_IDENTITY": "0123456789ABCDEF0123456789ABCDEF01234567",
+            },
         )
 
-    # Fallback to ~/.conflua/data/conflua-macos-codesign.p12
-    user_p12 = home_dir / ".conflua" / "data" / "conflua-macos-codesign.p12"
-    user_p12.parent.mkdir(parents=True)
-    user_p12.write_bytes(b"user-p12")
+    # Explicit relative path in .env.prod resolves against repo root; env overrides .env.prod.
     (tmp_path / ".env.prod").write_text(
         "\n".join(
             [
+                "CONFLUA_MACOS_SIGNING_P12_PATH=data/conflua-macos-codesign.p12",
                 "CONFLUA_MACOS_SIGNING_P12_PASSWORD=dotenv-pw",
                 "CONFLUA_MACOS_CODESIGN_IDENTITY=dotenv-id",
             ]
@@ -1207,28 +1363,23 @@ def test_resolve_macos_signing_config_resolution_and_precedence(
         + "\n",
         encoding="utf-8",
     )
-    user_cfg = binary.resolve_macos_signing_config(tmp_path, env={}, home_dir=home_dir)
-    assert user_cfg.mode == "p12"
-    assert user_cfg.p12_path == user_p12.resolve()
-    assert user_cfg.p12_password == "dotenv-pw"
-    assert user_cfg.identity == "dotenv-id"
-    assert user_cfg.hardened_runtime is False
-    assert "dotenv-pw" not in repr(user_cfg)
-    assert "dotenv-pw" not in binary.describe_macos_signing_config(user_cfg)
+    dotenv_cfg = binary.resolve_macos_signing_config(tmp_path, env={})
+    assert dotenv_cfg.mode == "p12"
+    assert dotenv_cfg.p12_path == repo_p12.resolve()
+    assert dotenv_cfg.p12_password == "dotenv-pw"
+    assert dotenv_cfg.identity == "dotenv-id"
+    assert dotenv_cfg.hardened_runtime is False
+    assert "dotenv-pw" not in repr(dotenv_cfg)
+    assert "dotenv-pw" not in binary.describe_macos_signing_config(dotenv_cfg)
 
-    # Repo data/ takes precedence over ~/.conflua/data/ and terminal env overrides .env.prod
-    repo_p12 = tmp_path / "data" / "conflua-macos-codesign.p12"
-    repo_p12.parent.mkdir(parents=True)
-    repo_p12.write_bytes(b"repo-p12")
-    repo_cfg = binary.resolve_macos_signing_config(
+    override_cfg = binary.resolve_macos_signing_config(
         tmp_path,
         env={"CONFLUA_MACOS_SIGNING_P12_PASSWORD": "env-pw"},
-        home_dir=home_dir,
     )
-    assert repo_cfg.p12_path == repo_p12.resolve()
-    assert repo_cfg.p12_password == "env-pw"
+    assert override_cfg.p12_path == repo_p12.resolve()
+    assert override_cfg.p12_password == "env-pw"
 
-    # Explicit missing path fails fast even when default cert exists
+    # Explicit missing path fails fast even when data/conflua-macos-codesign.p12 exists
     with pytest.raises(FileNotFoundError, match="missing.p12"):
         binary.resolve_macos_signing_config(
             tmp_path,
@@ -1236,21 +1387,21 @@ def test_resolve_macos_signing_config_resolution_and_precedence(
                 "CONFLUA_MACOS_SIGNING_P12_PATH": "data/missing.p12",
                 "CONFLUA_MACOS_SIGNING_P12_PASSWORD": "pw",
             },
-            home_dir=home_dir,
         )
 
-    # Missing password for resolved .p12 fails fast
-    (tmp_path / ".env.prod").unlink()
+    # Missing password for configured .p12 fails fast
+    (tmp_path / ".env.prod").write_text(
+        "CONFLUA_MACOS_SIGNING_P12_PATH=data/conflua-macos-codesign.p12\n",
+        encoding="utf-8",
+    )
     with pytest.raises(ValueError, match="CONFLUA_MACOS_SIGNING_P12_PASSWORD"):
-        binary.resolve_macos_signing_config(tmp_path, env={}, home_dir=home_dir)
+        binary.resolve_macos_signing_config(tmp_path, env={})
 
     # Keychain mode with Developer ID auto-enables hardened runtime and default entitlements
-    repo_p12.unlink()
-    user_p12.unlink()
+    (tmp_path / ".env.prod").unlink()
     dev_id = binary.resolve_macos_signing_config(
         tmp_path,
         env={"CONFLUA_MACOS_CODESIGN_IDENTITY": "Developer ID Application: Example (TEAM123)"},
-        home_dir=home_dir,
     )
     assert dev_id.mode == "keychain"
     assert dev_id.hardened_runtime is True

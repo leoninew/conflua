@@ -2,7 +2,7 @@
 
 本文档说明 Conflua macOS 固定代码签名证书管理、本地 `.env.prod` / 环境变量签名构建、GitHub Actions 自动签发、自用 Mac 信任验证以及未来切换到 Apple Developer ID 的路径。完整发版流程见 [releases.md](./releases.md)，macOS 外壳与构建说明见 [macos-desktop.md](./macos-desktop.md)。
 
-> **安全边界**：严禁将任何 `.p12` / `.pfx` 私钥证书或 `.env.prod` 提交到 Git。仓库根目录 `.gitignore` 已忽略 `/data/`、`*.p12`、`*.pfx` 与 `.env.*`。建议将证书主备份保存于离线加密存储，仅将本机构建副本放在已忽略的 `data/conflua-macos-codesign.p12` 或 `~/.conflua/data/conflua-macos-codesign.p12`。
+> **安全边界**：严禁将任何 `.p12` / `.pfx` 私钥证书或 `.env.prod` 提交到 Git。仓库根目录 `.gitignore` 已忽略 `/data/`、`*.p12`、`*.pfx` 与 `.env.*`。建议将证书主备份保存于离线加密存储，仅将本机构建副本放在已忽略的仓库 `data/` 目录（或显式指定绝对路径），不要混放进运行态数据目录 `~/.conflua/data/`。
 
 ## 1. 生成固定自签名代码签名证书（10 年期）
 
@@ -76,7 +76,7 @@ openssl x509 -noout -fingerprint -sha1 -inform DER -in data/conflua-macos-codesi
 
 | 变量名 | 默认行为与说明 |
 | --- | --- |
-| `CONFLUA_MACOS_SIGNING_P12_PATH` | `.p12` 证书路径；未显式设置时按 `data/conflua-macos-codesign.p12` → `~/.conflua/data/conflua-macos-codesign.p12` 自动解析；显式设置但文件不存在时立即报错 |
+| `CONFLUA_MACOS_SIGNING_P12_PATH` | `.p12` 证书显式路径（相对仓库根或绝对路径）；不做 `~/.conflua/data/` 或隐式 `data/` 自动扫描；显式设置但文件不存在时立即报错 |
 | `CONFLUA_MACOS_SIGNING_P12_PASSWORD` | `.p12` 导入口令（与 `.p12` 配对，缺失时立即报错；日志与异常中绝不回显） |
 | `CONFLUA_MACOS_CODESIGN_IDENTITY` | 可选，推荐 40 位 SHA-1 指纹或证书 CN；`.p12` 仅含一张代码签名证书时可自动提取；未提供 `.p12` 时回退从本机钥匙串按该身份签名 |
 | `CONFLUA_MACOS_REQUIRE_SIGNED` | 设为 `1`/`true`/`yes` 时开启严格门禁：缺证、导入失败或最终产物非证书锚定签名立即中止 |
@@ -134,10 +134,9 @@ codesign -dv --requirements - dist/Conflua.app
 
 ## 3. GitHub Actions CI 自动签名与 Secrets 配置
 
-[.github/workflows/build-desktop.yml](../../.github/workflows/build-desktop.yml) 的 `build-macos-tauri` job（`amd64` 与 `arm64` 矩阵）使用以下可选签名逻辑：
+[.github/workflows/build-desktop.yml](../../.github/workflows/build-desktop.yml) 的 `build-macos-tauri` job（`amd64` 与 `arm64` 矩阵）在所有分支、PR 与 tag 构建中**强制要求**配置固定签名 Secrets（不做 `ad-hoc` 回退，配置缺失立即暴露）：
 
-- **Secrets 齐全**：将 `MACOS_SIGNING_CERT_P12_BASE64` 解码到 `$RUNNER_TEMP/conflua-macos-codesign.p12`（`chmod 600`），仅把 `CONFLUA_MACOS_SIGNING_P12_PATH` 与 `CONFLUA_MACOS_REQUIRE_SIGNED=1` 写入 `$GITHUB_ENV`；密码与身份仅在 build / smoke 步骤的 `env:` 中注入，严禁写入 `$GITHUB_ENV` 或打印日志；任务末尾通过 `if: always()` 删除 `$RUNNER_TEMP/conflua-macos-codesign.p12`。
-- **Secrets 缺失**：在 `$GITHUB_STEP_SUMMARY` 记录回退说明，平滑执行规范 `ad-hoc` 签名（不阻塞 PR 与主干构建）。
+- **Secrets 校验与注入**：缺少 `MACOS_SIGNING_CERT_P12_BASE64` 或 `MACOS_SIGNING_CERT_PASSWORD` 时直接失败；校验通过后将 `MACOS_SIGNING_CERT_P12_BASE64` 解码到 `$RUNNER_TEMP/conflua-macos-codesign.p12`（`chmod 600`），仅把 `CONFLUA_MACOS_SIGNING_P12_PATH` 与 `CONFLUA_MACOS_REQUIRE_SIGNED=1` 写入 `$GITHUB_ENV`；密码与身份仅在 build / smoke 步骤的 `env:` 中注入，严禁写入 `$GITHUB_ENV` 或打印日志；任务末尾通过 `if: always()` 删除 `$RUNNER_TEMP/conflua-macos-codesign.p12`。
 
 ### GitHub Repository Secrets
 

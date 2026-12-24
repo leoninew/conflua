@@ -53,9 +53,9 @@ Windows x64 仅发布 **Tauri 2** 正式版（GitHub Release 已停止发布 PyW
 
 ```bash
 # 需 Rust 1.90+ MSVC 工具链
-make desktop-dev
+make desktop
 make desktop-build                    # 构建 dist/conflua 目录与冒烟（不生成已取消的 Windows 便携 Release ZIP）
-make desktop-bundle                   # 需配置 TAURI_SIGNING_PRIVATE_KEY（本地无私钥可加 unsigned=1）
+make desktop-bundle                   # 读取 .env.prod / 环境变量；已配私钥出签名 5 件套，本地无私钥自动回退未签名 NSIS（严格模式设 CONFLUA_WINDOWS_REQUIRE_SIGNED=1）
 make desktop-smoke
 make desktop-restart                  # 停止 dist 进程、重建并重启
 ```

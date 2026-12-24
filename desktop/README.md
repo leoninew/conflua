@@ -49,9 +49,9 @@ desktop/
 
 ```bash
 # 开发、构建、打包、冒烟与重启（仓库根目录）
-make desktop-dev                    # 构建前端并启动 Tauri 2 外壳 + 源码 sidecar
+make desktop                        # 构建前端并启动 Tauri 2 外壳 + 源码 sidecar
 make desktop-build                  # Windows: dist/conflua/ 与冒烟；macOS: dist/Conflua.app + -tauri.zip + .sha256
-make desktop-bundle                 # Windows NSIS 安装包 + .sig + latest.json + .sha256（无私钥加 unsigned=1）
+make desktop-bundle                 # Windows NSIS 安装包（读取 .env.prod / env：有私钥签 5 件套，本地无私钥自动回退未签名 NSIS）
 make desktop-smoke                  # 校验产物并执行 CLI + stdio MCP + sidecar 冒烟
 make desktop-restart                # 停止 dist 进程、重建并重启
 

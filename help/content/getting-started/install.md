@@ -43,7 +43,7 @@ Windows x64 统一采用 Tauri 2（Rust 外壳 + WebView2 + Python sidecar）按
 
 ```bash
 make deps               # 安装依赖
-make desktop-dev        # 构建前端并启动开发态桌面版（Tauri 2，需 Rust 1.90+）
+make desktop            # 构建前端并启动开发态桌面版（Tauri 2，需 Rust 1.90+）
 make install            # 安装可编辑 conflua CLI（自带插件由启动时自动同步）
 make uninstall          # 卸载 CLI、插件及本机市场注册
 ```

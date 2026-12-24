@@ -21,7 +21,7 @@ package_windows:
     - bash --noprofile --norc -e -o pipefail -c 'make test'
     - bash --noprofile --norc -e -o pipefail -c 'make desktop-build'
     - bash --noprofile --norc -e -o pipefail -c 'make desktop-smoke'
-    - bash --noprofile --norc -e -o pipefail -c 'make desktop-bundle'
+    - bash --noprofile --norc -e -o pipefail -c 'CONFLUA_WINDOWS_REQUIRE_SIGNED=1 make desktop-bundle'
     - |
       $version = $env:CI_COMMIT_TAG.Substring(1)
       $installerName = "conflua-$version-windows-x64-tauri-setup.exe"

@@ -265,6 +265,7 @@ def test_rebuild_and_restart_macos_forwards_signing_env_without_secret_leak(
     (tmp_path / ".env.prod").write_text(
         "\n".join(
             [
+                "CONFLUA_MACOS_SIGNING_P12_PATH=data/conflua-macos-codesign.p12",
                 "CONFLUA_MACOS_SIGNING_P12_PASSWORD=top-secret-password",
                 "CONFLUA_MACOS_REQUIRE_SIGNED=1",
             ]

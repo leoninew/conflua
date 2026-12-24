@@ -268,6 +268,7 @@ def test_load_settings_ignores_android_build_variables_in_profile_dotenv(
                 "CONFLUA_ANDROID_DEBUG_KEYSTORE_PASSWORD=secret",
                 "CONFLUA_ANDROID_DEBUG_KEY_ALIAS=conflua-debug",
                 "CONFLUA_ANDROID_DEBUG_KEY_PASSWORD=secret",
+                "CONFLUA_ANDROID_REQUIRE_SIGNED=1",
                 "CONFLUA_ANDROID_VERSION_NAME=0.1.0",
                 "CONFLUA_ANDROID_VERSION_CODE=1000",
             ]
@@ -283,7 +284,7 @@ def test_load_settings_ignores_android_build_variables_in_profile_dotenv(
     assert settings.profile == "dev"
 
 
-def test_load_settings_ignores_macos_signing_variables_in_profile_dotenv(
+def test_load_settings_ignores_desktop_signing_variables_in_profile_dotenv(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     env_file = tmp_path / ".env.prod"
@@ -296,12 +297,18 @@ def test_load_settings_ignores_macos_signing_variables_in_profile_dotenv(
                 "CONFLUA_MACOS_REQUIRE_SIGNED=1",
                 "CONFLUA_MACOS_HARDENED_RUNTIME=0",
                 "CONFLUA_MACOS_ENTITLEMENTS_FILE=packaging/macos/entitlements.plist",
+                "TAURI_SIGNING_PRIVATE_KEY_PATH=data/conflua-tauri-updater.key",
+                "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=tauri-secret",
+                "TAURI_UPDATER_PUBKEY=pubkey",
+                "CONFLUA_WINDOWS_REQUIRE_SIGNED=1",
+                "CONFLUA_WIN_SIGN_COMMAND=signtool sign /fd SHA256 {file}",
             ]
         )
         + "\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("CONFLUA_MACOS_CODESIGN_IDENTITY", "override-identity")
+    monkeypatch.setenv("CONFLUA_WIN_SIGN_COMMAND", "signtool sign /fd SHA256 %1")
     load_settings.cache_clear()
 
     settings = load_settings(tmp_path, default_config=CONFIG_FILE, profile="prod")

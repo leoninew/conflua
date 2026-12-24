@@ -6,7 +6,7 @@ Conflua 插件随附五个开箱即用的协作与工程 Skill：`conflua`（基
 
 ## 前置条件
 
-1. 已安装并登录计划调用的智能体 CLI，且 Conflua 启动时已自动同步自带插件（桌面版与源码 `make desktop-dev` / `make webapi` 均会自动同步）。
+1. 已安装并登录计划调用的智能体 CLI，且 Conflua 启动时已自动同步自带插件（桌面版与源码 `make desktop` / `make webapi` 均会自动同步）。
 2. 负责统筹的主责成员须使用插件同步后的会话（确保已加载最新 Skill 与 Conflua MCP 工具）。
 
 ## 使用 `/lead` 统筹多智能体交付

@@ -43,7 +43,7 @@ Open your PC’s LAN URL or GATE link in a mobile browser and install it to your
 
 ```bash
 make deps               # Install dependencies
-make desktop-dev        # Build Web assets and launch desktop app from source (Tauri 2, requires Rust 1.90+)
+make desktop            # Build Web assets and launch desktop app from source (Tauri 2, requires Rust 1.90+)
 make install            # Install editable conflua CLI (bundled plugin syncs automatically on launch)
 make uninstall          # Uninstall CLI, plugins, and local marketplace registrations
 ```

@@ -43,61 +43,67 @@ _ANDROID_ENV_KEYS = frozenset(
         "no_proxy",
         *_RELEASE_KEYSTORE_KEYS,
         *_DEBUG_KEYSTORE_KEYS,
+        "CONFLUA_ANDROID_REQUIRE_SIGNED",
         "CONFLUA_ANDROID_VERSION_NAME",
         "CONFLUA_ANDROID_VERSION_CODE",
     }
 )
 
 
+def _parse_bool_env(raw: str | None, *, name: str) -> bool | None:
+    if raw is None:
+        return None
+    normalized = raw.strip().lower()
+    if not normalized:
+        return None
+    if normalized in {"1", "true", "yes"}:
+        return True
+    if normalized in {"0", "false", "no"}:
+        return False
+    raise ValueError(f"Invalid boolean value for {name}: {raw!r} (expected 1/0/true/false/yes/no)")
+
+
 def default_variant_for_profile(profile: str) -> str:
     return "release" if profile.strip().lower() == "prod" else "debug"
 
 
-def _user_keystore_dirs(home_dir: Path) -> tuple[Path, ...]:
-    return (
-        home_dir / ".conflua" / "data",
-        home_dir / ".android",
-    )
+def _expand_repo_path(raw_path: str, repo_root: Path) -> Path:
+    candidate = Path(raw_path.strip()).expanduser()
+    return candidate.resolve() if candidate.is_absolute() else (repo_root / candidate).resolve()
 
 
-def resolve_keystore_file(
-    raw_path: str,
-    repo_root: Path,
-    *,
-    variant: str,
-    home_dir: Path | None = None,
-) -> Path | None:
-    """Resolve a keystore path prioritizing repo data/ before user-directory fallbacks."""
-    home = Path.home() if home_dir is None else home_dir
+def resolve_keystore_file(raw_path: str, repo_root: Path) -> Path | None:
+    """Resolve an explicitly configured keystore path relative to repo_root (or absolute)."""
     cleaned = raw_path.strip()
-    if cleaned:
-        candidate = Path(cleaned).expanduser()
-        if candidate.is_absolute():
-            return candidate.resolve() if candidate.is_file() else None
-        repo_candidate = (repo_root / candidate).resolve()
-        if repo_candidate.is_file():
-            return repo_candidate
-        for user_dir in _user_keystore_dirs(home):
-            user_candidate = user_dir / candidate.name
-            if user_candidate.is_file():
-                return user_candidate.resolve()
+    if not cleaned:
         return None
+    resolved = _expand_repo_path(cleaned, repo_root)
+    return resolved if resolved.is_file() else None
 
-    default_names = (
-        ("conflua-release.jks", "release.jks")
-        if variant == "release"
-        else ("conflua-debug.jks", "debug.jks")
+
+def _has_release_keystore_properties(repo_root: Path) -> bool:
+    props_path = repo_root / "mobile" / "android" / "keystore.properties"
+    if not props_path.is_file():
+        return False
+    props: dict[str, str] = {}
+    for raw_line in props_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", "!")):
+            continue
+        sep = "=" if "=" in line else (":" if ":" in line else "")
+        if not sep:
+            continue
+        key, value = line.split(sep, 1)
+        props[key.strip()] = value.strip()
+    if not all(props.get(k) for k in ("storeFile", "storePassword", "keyAlias", "keyPassword")):
+        return False
+    store_file = Path(props["storeFile"]).expanduser()
+    resolved = (
+        store_file.resolve()
+        if store_file.is_absolute()
+        else (repo_root / "mobile" / "android" / "app" / store_file).resolve()
     )
-    for name in default_names:
-        repo_candidate = repo_root / "data" / name
-        if repo_candidate.is_file():
-            return repo_candidate.resolve()
-    for user_dir in _user_keystore_dirs(home):
-        for name in default_names:
-            user_candidate = user_dir / name
-            if user_candidate.is_file():
-                return user_candidate.resolve()
-    return None
+    return resolved.is_file()
 
 
 def build_android_env(
@@ -107,7 +113,6 @@ def build_android_env(
     variant: str | None = None,
     base_env: Mapping[str, str] | None = None,
     platform: str = sys.platform,
-    home_dir: Path | None = None,
 ) -> dict[str, str]:
     """Merge Android toolchain/signing variables from .env.<profile> under base_env."""
     env = dict(os.environ if base_env is None else base_env)
@@ -133,7 +138,12 @@ def build_android_env(
 
     effective_variant = (variant or "").strip() or default_variant_for_profile(profile)
     is_prod = profile.strip().lower() == "prod"
-    home = Path.home() if home_dir is None else home_dir
+    require_signed = bool(
+        _parse_bool_env(
+            env.get("CONFLUA_ANDROID_REQUIRE_SIGNED"),
+            name="CONFLUA_ANDROID_REQUIRE_SIGNED",
+        )
+    )
 
     if effective_variant == "debug":
         debug_path = (env.get("CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH") or "").strip()
@@ -155,13 +165,27 @@ def build_android_env(
         for key in (*_DEBUG_KEYSTORE_KEYS, *_RELEASE_KEYSTORE_KEYS):
             env.pop(key, None)
 
-        if debug_store_password and debug_key_alias and debug_key_password:
-            resolved = resolve_keystore_file(debug_path, repo_root, variant="debug", home_dir=home)
-            if resolved is not None:
-                env["CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH"] = str(resolved)
-                env["CONFLUA_ANDROID_DEBUG_KEYSTORE_PASSWORD"] = debug_store_password
-                env["CONFLUA_ANDROID_DEBUG_KEY_ALIAS"] = debug_key_alias
-                env["CONFLUA_ANDROID_DEBUG_KEY_PASSWORD"] = debug_key_password
+        debug_fields = {
+            "CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH": debug_path,
+            "CONFLUA_ANDROID_DEBUG_KEYSTORE_PASSWORD": debug_store_password,
+            "CONFLUA_ANDROID_DEBUG_KEY_ALIAS": debug_key_alias,
+            "CONFLUA_ANDROID_DEBUG_KEY_PASSWORD": debug_key_password,
+        }
+        if any(debug_fields.values()):
+            missing = [name for name, val in debug_fields.items() if not val]
+            if missing:
+                raise ValueError(
+                    "Incomplete Android debug keystore configuration; missing: "
+                    + ", ".join(missing)
+                )
+            resolved = resolve_keystore_file(debug_path, repo_root)
+            if resolved is None:
+                expected = _expand_repo_path(debug_path, repo_root)
+                raise FileNotFoundError(f"Debug keystore not found: {expected}")
+            env["CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH"] = str(resolved)
+            env["CONFLUA_ANDROID_DEBUG_KEYSTORE_PASSWORD"] = debug_store_password
+            env["CONFLUA_ANDROID_DEBUG_KEY_ALIAS"] = debug_key_alias
+            env["CONFLUA_ANDROID_DEBUG_KEY_PASSWORD"] = debug_key_password
     else:
         for key in _DEBUG_KEYSTORE_KEYS:
             env.pop(key, None)
@@ -170,21 +194,35 @@ def build_android_env(
         release_store_password = (env.get("CONFLUA_ANDROID_KEYSTORE_PASSWORD") or "").strip()
         release_key_alias = (env.get("CONFLUA_ANDROID_KEY_ALIAS") or "").strip()
         release_key_password = (env.get("CONFLUA_ANDROID_KEY_PASSWORD") or "").strip()
-        if release_path:
-            resolved = resolve_keystore_file(
-                release_path, repo_root, variant="release", home_dir=home
-            )
-            if resolved is not None:
-                env["CONFLUA_ANDROID_KEYSTORE_PATH"] = str(resolved)
-            else:
-                candidate = Path(release_path).expanduser()
-                if not candidate.is_absolute():
-                    candidate = (repo_root / candidate).resolve()
-                env["CONFLUA_ANDROID_KEYSTORE_PATH"] = str(candidate)
-        elif release_store_password and release_key_alias and release_key_password:
-            resolved = resolve_keystore_file("", repo_root, variant="release", home_dir=home)
-            if resolved is not None:
-                env["CONFLUA_ANDROID_KEYSTORE_PATH"] = str(resolved)
+        release_fields = {
+            "CONFLUA_ANDROID_KEYSTORE_PATH": release_path,
+            "CONFLUA_ANDROID_KEYSTORE_PASSWORD": release_store_password,
+            "CONFLUA_ANDROID_KEY_ALIAS": release_key_alias,
+            "CONFLUA_ANDROID_KEY_PASSWORD": release_key_password,
+        }
+        if any(release_fields.values()):
+            missing = [name for name, val in release_fields.items() if not val]
+            if missing:
+                raise ValueError(
+                    "Incomplete Android release keystore configuration; missing: "
+                    + ", ".join(missing)
+                )
+            resolved = resolve_keystore_file(release_path, repo_root)
+            if resolved is None:
+                expected = _expand_repo_path(release_path, repo_root)
+                raise FileNotFoundError(f"Release keystore not found: {expected}")
+            env["CONFLUA_ANDROID_KEYSTORE_PATH"] = str(resolved)
+            env["CONFLUA_ANDROID_KEYSTORE_PASSWORD"] = release_store_password
+            env["CONFLUA_ANDROID_KEY_ALIAS"] = release_key_alias
+            env["CONFLUA_ANDROID_KEY_PASSWORD"] = release_key_password
+        else:
+            if require_signed and not _has_release_keystore_properties(repo_root):
+                raise RuntimeError(
+                    "CONFLUA_ANDROID_REQUIRE_SIGNED is enabled, but Android release keystore "
+                    "variables (CONFLUA_ANDROID_KEYSTORE_PATH/PASSWORD/KEY_ALIAS/KEY_PASSWORD) "
+                    "and valid release entries in mobile/android/keystore.properties are not "
+                    "configured."
+                )
 
     return env
 
@@ -251,7 +289,11 @@ def main(argv: Sequence[str] | None = None, *, repo_root: Path = REPO_ROOT) -> i
         if args.action == "test"
         else ((args.variant or "").strip() or default_variant_for_profile(args.profile))
     )
-    env = build_android_env(repo_root, args.profile, variant=effective_variant)
+    try:
+        env = build_android_env(repo_root, args.profile, variant=effective_variant)
+    except (FileNotFoundError, RuntimeError, ValueError) as error:
+        print(str(error), file=sys.stderr)
+        return 1
     android_dir = repo_root / "mobile" / "android"
 
     if args.action == "test":
@@ -293,6 +335,16 @@ def main(argv: Sequence[str] | None = None, *, repo_root: Path = REPO_ROOT) -> i
             and unsigned_apk
             and unsigned_apk.is_file()
         ):
+            if _parse_bool_env(
+                env.get("CONFLUA_ANDROID_REQUIRE_SIGNED"),
+                name="CONFLUA_ANDROID_REQUIRE_SIGNED",
+            ):
+                print(
+                    "CONFLUA_ANDROID_REQUIRE_SIGNED is enabled, but only unsigned Release APK "
+                    f"was produced: {unsigned_apk.relative_to(repo_root).as_posix()}",
+                    file=sys.stderr,
+                )
+                return 1
             print(f"Built unsigned Release APK: {unsigned_apk.relative_to(repo_root).as_posix()}")
             return 0
         if not expected_apk.is_file():

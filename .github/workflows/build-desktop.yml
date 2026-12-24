@@ -122,26 +122,20 @@ jobs:
           test -s "$PACKAGE_PATH/conflua.exe"
           test -s "$PACKAGE_PATH/conflua-cli.exe"
 
-      - name: Check Tauri updater signing secrets
-        id: tauri_signing
+      - name: Verify Tauri updater signing secrets
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-            printf 'has_signing=true\n' >> "$GITHUB_OUTPUT"
-          elif [[ -n "$RELEASE_TAG" ]]; then
-            printf 'Error: TAURI_SIGNING_PRIVATE_KEY secret is required for release tag %s.\n' "$RELEASE_TAG" >&2
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            printf 'Error: TAURI_SIGNING_PRIVATE_KEY secret is required for all Windows CI builds.\n' >&2
             exit 1
-          else
-            printf 'has_signing=false\n' >> "$GITHUB_OUTPUT"
-            printf 'Skipping signed Windows Tauri NSIS bundle: TAURI_SIGNING_PRIVATE_KEY secret is not configured.\n'
           fi
 
       - name: Build signed Windows Tauri NSIS bundle and latest.json
         id: tauri_bundle
-        if: steps.tauri_signing.outputs.has_signing == 'true'
         env:
+          CONFLUA_WINDOWS_REQUIRE_SIGNED: '1'
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
@@ -151,7 +145,6 @@ jobs:
           uv run --locked --no-sync python scripts/desktop_build.py --bundle --skip-web-build
 
       - name: Verify signed Windows Tauri NSIS bundle and latest.json
-        if: steps.tauri_signing.outputs.has_signing == 'true'
         env:
           INSTALLER_PATH: ${{ steps.tauri_bundle.outputs.installer }}
           INSTALLER_SHA256_PATH: ${{ steps.tauri_bundle.outputs.installer_sha256 }}
@@ -176,7 +169,7 @@ jobs:
           ' "$LATEST_JSON_PATH"
 
       - name: Upload signed Windows Tauri NSIS bundle artifacts
-        if: env.RELEASE_TAG != '' && steps.tauri_signing.outputs.has_signing == 'true'
+        if: env.RELEASE_TAG != ''
         uses: actions/upload-artifact@v4
         with:
           name: conflua-windows-x64-tauri-updater
@@ -301,25 +294,21 @@ jobs:
       - name: Run unit tests
         run: make test
 
-      - name: Check macOS code-signing secrets
-        id: macos_signing
+      - name: Verify macOS code-signing secrets
         env:
           CERT_P12_B64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
           CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -n "$CERT_P12_B64" && -n "$CERT_PASSWORD" ]]; then
-            printf 'has_signing=true\n' >> "$GITHUB_OUTPUT"
-          else
-            printf 'has_signing=false\n' >> "$GITHUB_OUTPUT"
-            {
-              printf '## macOS Tauri signing fallback (macos-%s-tauri)\n\n' "${{ matrix.architecture }}"
-              printf 'Falling back to canonical `ad-hoc` signing (`io.github.leoninew.conflua`) because `MACOS_SIGNING_CERT_P12_BASE64` and/or `MACOS_SIGNING_CERT_PASSWORD` secrets are not configured.\n'
-            } >> "$GITHUB_STEP_SUMMARY"
+          missing=()
+          [[ -n "${CERT_P12_B64:-}" ]] || missing+=(MACOS_SIGNING_CERT_P12_BASE64)
+          [[ -n "${CERT_PASSWORD:-}" ]] || missing+=(MACOS_SIGNING_CERT_PASSWORD)
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Error: Missing required macOS code-signing secrets: %s\n' "${missing[*]}" >&2
+            exit 1
           fi
 
       - name: Decode macOS signing certificate
-        if: steps.macos_signing.outputs.has_signing == 'true'
         env:
           CERT_P12_B64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
         run: |
@@ -336,14 +325,14 @@ jobs:
       - name: Build and package macOS Tauri desktop ZIP
         id: tauri_binary
         env:
-          CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
-          CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
+          CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+          CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
         run: make desktop-build
 
       - name: Smoke-test packaged macOS Tauri CLI, MCP, and sidecar
         env:
-          CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
-          CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
+          CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+          CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
         run: make desktop-smoke
 
       - name: Clean up decoded macOS signing certificate
