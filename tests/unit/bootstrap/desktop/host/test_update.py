@@ -90,6 +90,18 @@ def _wait_until(predicate: Any, timeout: float = 3.0) -> None:
     raise AssertionError("Condition was not met before timeout")
 
 
+def _stub_macos_ditto_if_needed(monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform == "darwin":
+        return
+
+    def fake_ditto(cmd: list[str], **_kwargs: Any) -> Mock:
+        with ZipFile(cmd[3], "r") as zf:
+            zf.extractall(cmd[4])
+        return Mock(returncode=0)
+
+    monkeypatch.setattr("conflua.bootstrap.desktop.host.update.archive.subprocess.run", fake_ditto)
+
+
 def test_removed_legacy_pywebview_and_windows_updater_symbols() -> None:
     for symbol in (
         "ShellEdition",
@@ -319,16 +331,7 @@ def test_validate_and_extract_macos_tauri_archive(
         zf.writestr("Conflua.app/Contents/Info.plist", b"<plist/>")
         zf.writestr("Conflua.app/Contents/Resources/backend/conflua-cli/", b"")
         zf.writestr("Conflua.app/Contents/Resources/backend/_internal/config.yaml", b"ok\n")
-    if sys.platform != "darwin":
-
-        def fake_ditto(cmd: list[str], **_kwargs: Any) -> Mock:
-            with ZipFile(cmd[3], "r") as zf:
-                zf.extractall(cmd[4])
-            return Mock(returncode=0)
-
-        monkeypatch.setattr(
-            "conflua.bootstrap.desktop.host.update.archive.subprocess.run", fake_ditto
-        )
+    _stub_macos_ditto_if_needed(monkeypatch)
     with pytest.raises(ArchiveVerificationError, match="missing sidecar"):
         extract_desktop_archive(dir_sidecar_zip, tmp_path / "stage", mac_target)
 
@@ -427,6 +430,7 @@ def test_desktop_update_manager_macos_tauri_check_download_verify_and_install(
     exit_called = threading.Event()
     opened_paths: list[Path] = []
     launched: list[dict[str, Any]] = []
+    _stub_macos_ditto_if_needed(monkeypatch)
     monkeypatch.setattr(
         update_manager_mod,
         "launch_external_updater",
@@ -924,10 +928,15 @@ def test_desktop_update_install_aborts_if_closed_during_extraction(
         extract_desktop_archive as real_extract,
     )
 
+    _stub_macos_ditto_if_needed(monkeypatch)
+    extracted = False
+
     def extract_then_close(
         archive_path: Path, stage_dir: Path, target: DesktopPlatformTarget
     ) -> Path:
+        nonlocal extracted
         staged = real_extract(archive_path, stage_dir, target)
+        extracted = True
         manager.close()
         return staged
 
@@ -936,6 +945,7 @@ def test_desktop_update_install_aborts_if_closed_during_extraction(
     manager._launch_external_updater = lambda **kwargs: launched.append(kwargs)  # type: ignore[method-assign]
 
     manager.install_update()
+    assert extracted is True
     assert launched == []
     assert not exit_called.wait(timeout=0.1)
 
