@@ -2,6 +2,13 @@
 
 按 Git 提交日期整理。每条聚焦项目能力与行为变化，具体提交以短哈希附后；实现细节、测试与发布流水线不单列。
 
+## 2026-12-24
+
+- 正式切换为纯 Tauri 2 桌面版并彻底退役 PyWebView：全面移除 PyWebView 后端、独立 GUI 入口、前端适配器、`pywebview` 可选依赖及旧打包配置；`make desktop-dev` / `desktop-build` / `desktop-bundle` / `desktop-smoke` / `desktop-restart` 全部直接收回给 Tauri 2，首屏防闪烁脚本同步切换至 `window.__confluaDesktopShell`，中英双语文档与帮助手册全面收敛为纯 Tauri 口径。
+- Windows 切换为签名按用户安装 NSIS 安装包与 Tauri 原生更新器：启用生产 minisign 签名校验与 `latest.json` 更新清单，停止发布 PyWebView 与 Windows 便携 ZIP，正式 Release 收敛为 11 项全必填资产（Windows NSIS 安装包 + `.sha256` + `.sig` + `latest.json` + `.sha256`、macOS `amd64`/`arm64` `-tauri.zip` + `.sha256`、Android `.apk` + `.sha256`）；继续保留 `-tauri` 资产命名与 `.sha256` 保障存量 `v0.228.0` / `v0.237.1` 用户自动跨壳升级不断链，并保留 Windows `portable-migration.json` 旧便携目录首次启动清理提示与 macOS `.app` 原地替换能力。
+
+对应提交：`cbd19d75`、`5b51ef71`。
+
 ## 2026-12-23
 
 - 新增 Windows x64 与 macOS（`amd64` / `arm64`）Tauri 2 桌面外壳：将外壳无关的桌面宿主层从 PyWebView 解耦，引入独立 `conflua-cli` 无窗口 sidecar、`/local/desktop/*` 本地 HTTP/SSE 桥接与精确 loopback origin 动态能力授权；Rust Tauri 2 外壳补齐系统托盘、窗口几何记忆、单实例激活、活跃会话退出确认、macOS 原生弹窗与顶部菜单中英文实时同步、`Cmd+Q` 退出与 Dock 图标尺寸，以及外链拉起系统默认浏览器与更新下载页链接回退；与 PyWebView 版共用 `~/.conflua/` 数据目录与单实例锁。
