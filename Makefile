@@ -6,8 +6,7 @@ PNPM ?= $(if $(filter Windows_NT,$(OS)),corepack.cmd,corepack) pnpm
 export PNPM
 
 fix ?= 0
-profile ?= dev
-variant ?= $(if $(filter prod,$(profile)),release,debug)
+profile ?= debug
 serial ?=
 force ?=
 detach ?=
@@ -41,11 +40,11 @@ help:
 	@printf "  make check [fix=1]         Run Python/script/Web/Rust type, lint, and format checks; fix=1 applies fixes\n"
 	@printf "  make test                  Run backend, Web, and Rust unit tests\n"
 	@printf "\nLocal Dev:\n"
-	@printf "  make web [profile=dev]     Start the Vite development server on port 9080\n"
-	@printf "  make webapi [profile=dev]  Start the FastAPI development server on port 9081\n"
-	@printf "  make desktop [profile=dev] Build frontend and launch the Tauri desktop shell with source sidecar\n"
-	@printf "  make migrate [profile=dev] Upgrade the configured database schema\n"
-	@printf "  make doc                   Serve the bilingual help site at http://127.0.0.1:9083/conflua/\n"
+	@printf "  make web [profile=debug]     Start the Vite development server on port 9080\n"
+	@printf "  make webapi [profile=debug]  Start the FastAPI development server on port 9081\n"
+	@printf "  make desktop [profile=debug] Build frontend and launch the Tauri desktop shell with source sidecar\n"
+	@printf "  make migrate [profile=debug] Upgrade the configured database schema\n"
+	@printf "  make doc                     Serve the bilingual help site at http://127.0.0.1:9083/conflua/\n"
 	@printf "\nLocal CLI:\n"
 	@printf "  make install [force=1]     Install editable Conflua CLI via uv\n"
 	@printf "  make uninstall             Uninstall CLI and remove Conflua plugin and marketplace registrations\n"
@@ -62,8 +61,8 @@ help:
 	@printf "  make android-deps          Install locked Capacitor Android dependencies\n"
 	@printf "  make android-sync          Sync mobile assets and Capacitor Android plugins\n"
 	@printf "  make android-test          Run Android unit tests\n"
-	@printf "  make android-build         Build Android APK (profile=dev|prod, variant=debug|release)\n"
-	@printf "  make android-install       Build and install Android APK via adb (serial=<id>)\n"
+	@printf "  make android-build         Build Android APK (profile=debug|release)\n"
+	@printf "  make android-install       Build and install Android APK via adb (profile=debug|release, serial=<id>)\n"
 	@printf "\nRelease:\n"
 	@printf "  make version [apply=1 ver=X.Y.Z] Preview or apply derived/explicit version across manifests\n"
 
@@ -176,10 +175,10 @@ android-test: android-sync
 	$(UV_RUN) python scripts/android_run.py test --profile "$(profile)" --gradle-flags "$(ANDROID_GRADLE_FLAGS)"
 
 android-build: android-sync
-	$(UV_RUN) python scripts/android_run.py build --profile "$(profile)" --variant "$(variant)" --gradle-flags "$(ANDROID_GRADLE_FLAGS)"
+	$(UV_RUN) python scripts/android_run.py build --profile "$(profile)" --gradle-flags "$(ANDROID_GRADLE_FLAGS)"
 
 android-install: android-build
-	$(UV_RUN) python scripts/android_run.py install --profile "$(profile)" --variant "$(variant)" --serial "$(serial)"
+	$(UV_RUN) python scripts/android_run.py install --profile "$(profile)" --serial "$(serial)"
 
 # ---------------------------------------------------------------------------
 # Release

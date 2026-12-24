@@ -1,8 +1,8 @@
 # macOS 签名、临时钥匙串构建与 CI 发布指南
 
-本文档说明 Conflua macOS 固定代码签名证书管理、本地 `.env.prod` / 环境变量签名构建、GitHub Actions 自动签发、自用 Mac 信任验证以及未来切换到 Apple Developer ID 的路径。完整发版流程见 [releases.md](./releases.md)，macOS 外壳与构建说明见 [macos-desktop.md](./macos-desktop.md)。
+本文档说明 Conflua macOS 固定代码签名证书管理、本地 `.env.release` / 环境变量签名构建、GitHub Actions 自动签发、自用 Mac 信任验证以及未来切换到 Apple Developer ID 的路径。完整发版流程见 [releases.md](./releases.md)，macOS 外壳与构建说明见 [macos-desktop.md](./macos-desktop.md)。
 
-> **安全边界**：严禁将任何 `.p12` / `.pfx` 私钥证书或 `.env.prod` 提交到 Git。仓库根目录 `.gitignore` 已忽略 `/data/`、`*.p12`、`*.pfx` 与 `.env.*`。建议将证书主备份保存于离线加密存储，仅将本机构建副本放在已忽略的仓库 `data/` 目录（或显式指定绝对路径），不要混放进运行态数据目录 `~/.conflua/data/`。
+> **安全边界**：严禁将任何 `.p12` / `.pfx` 私钥证书或 `.env.release` 提交到 Git。仓库根目录 `.gitignore` 已忽略 `/data/`、`*.p12`、`*.pfx` 与 `.env.*`。建议将证书主备份保存于离线加密存储，仅将本机构建副本放在已忽略的仓库 `data/` 目录（或显式指定绝对路径），不要混放进运行态数据目录 `~/.conflua/data/`。
 
 ## 1. 生成固定自签名代码签名证书（10 年期）
 
@@ -72,7 +72,7 @@ openssl x509 -noout -fingerprint -sha1 -inform DER -in data/conflua-macos-codesi
 
 ## 2. 本地签名打包与校验
 
-`scripts/desktop_build.py` 与 `scripts/desktop_restart.py` 统一读取以下环境变量（优先级：**终端环境变量 > 仓库根 `.env.prod`**）。这些键已加入 `src/conflua/bootstrap/config.py` 的 `_CLIENT_ENVIRONMENT_VARIABLES`，写入 `.env.prod` 不会影响运行时 `load_settings()`。
+`scripts/desktop_build.py` 与 `scripts/desktop_restart.py` 统一读取以下环境变量（优先级：**终端环境变量 > 仓库根 `.env.release`**）。这些键已加入 `src/conflua/bootstrap/config.py` 的 `_CLIENT_ENVIRONMENT_VARIABLES`，写入 `.env.release` 不会影响运行时 `load_settings()`。
 
 | 变量名 | 默认行为与说明 |
 | --- | --- |
@@ -89,9 +89,9 @@ openssl x509 -noout -fingerprint -sha1 -inform DER -in data/conflua-macos-codesi
 
 使用 `.p12` 时，`scripts/desktop_build.py` 在临时目录创建随机口令一次性钥匙串，执行 `security import`、`security set-key-partition-list -S apple-tool:,apple:,codesign:` 与 `security find-identity -p codesigning`（**不带 `-v`**，避免未信任自签证书被误判过滤），再以 `codesign --keychain <tmp>` **由内而外**签名（嵌套 Mach-O 与嵌套 bundle → `Contents/Resources/backend/conflua-cli` → `Contents/MacOS/conflua` → 外层 `Conflua.app`），并在 `finally` 块销毁临时钥匙串。
 
-### 方式 A：写入 `.env.prod`（推荐）
+### 方式 A：写入 `.env.release`（推荐）
 
-参考 [`.env.example`](../../.env.example) 在仓库根 `.env.prod` 添加：
+参考 [`.env.example`](../../.env.example) 在仓库根 `.env.release` 添加：
 
 ```dotenv
 CONFLUA_MACOS_SIGNING_P12_PATH=data/conflua-macos-codesign.p12
@@ -200,7 +200,7 @@ security verify-cert -p codeSign \
 
 获得 Apple Developer Program 账号并签发 `Developer ID Application: <Team Name> (<TEAMID>)` 证书后：
 
-1. 将新 `.p12` 与密码替换本机 `data/conflua-macos-codesign.p12` / `.env.prod` 与 GitHub Secrets（若 `.p12` 含多张证书，同步更新 `MACOS_CODESIGN_IDENTITY`）。
+1. 将新 `.p12` 与密码替换本机 `data/conflua-macos-codesign.p12` / `.env.release` 与 GitHub Secrets（若 `.p12` 含多张证书，同步更新 `MACOS_CODESIGN_IDENTITY`）。
 2. `scripts/desktop_build.py` 会自动识别 `Developer ID Application:` 前缀（即使通过 SHA-1 传入也会从临时钥匙串反查证书标签），自动开启 `--options runtime --timestamp --entitlements packaging/macos/entitlements.plist`，无需修改签名脚本。
 3. 提醒已信任旧自签证书的自用 Mac：首次切换到 Developer ID 证书时，TCC 授权需要重新确认一次。
 4. Apple 公证（`xcrun notarytool` / `stapler`）与 DMG 安装包制作属后续独立工作，当前流水线尚未集成。
@@ -211,7 +211,7 @@ security verify-cert -p codeSign \
 | --- | --- |
 | `security import` 失败 | 检查口令是否正确；若由 OpenSSL 3 生成 `.p12`，请确认导出时已加 `-legacy` |
 | 担心自签证书触发 `CSSMERR_TP_NOT_TRUSTED` | 正常现象：未在 runner 导入信任的证书会被 `find-identity -v` 过滤；构建脚本已省略 `-v` 并在 `Valid identities only` 之前截断去重 |
-| `CONFLUA_MACOS_SIGNING_P12_PASSWORD is required` | 已检测到 `.p12` 文件但未提供密码；在 `.env.prod` 或环境变量补齐口令 |
+| `CONFLUA_MACOS_SIGNING_P12_PASSWORD is required` | 已检测到 `.p12` 文件但未提供密码；在 `.env.release` 或环境变量补齐口令 |
 | `Expected exactly 1 code-signing identity` | `.p12` 内包含多张代码签名证书；设置 `CONFLUA_MACOS_CODESIGN_IDENTITY` 为目标 40 位 SHA-1 指纹 |
 | `Expected certificate-anchored macOS signature, got Signature=adhoc` | 严格模式下产物未用证书签出或 DR 退化为纯 `cdhash`；检查 `.p12` 密钥权限与 `codesign -dv --requirements -` 输出 |
 | 双击 `.cer` 报 `Error: -25294` | 新版 macOS（15 / 26）可能无法定位默认钥匙串；改用第 4 节的 `security add-trusted-cert -r trustRoot -p codeSign` 命令导入 |

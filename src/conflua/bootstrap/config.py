@@ -45,7 +45,7 @@ def load_settings(
     override_file: Path | None = None,
 ) -> Settings:
     root = (project_root or Path.cwd()).resolve()
-    selected_profile = profile or os.environ.get("CONFLUA_PROFILE", "prod")
+    selected_profile = profile or os.environ.get("CONFLUA_PROFILE", "release")
     config_file = (
         default_config.resolve() if default_config is not None else root / "config" / "conflua.yaml"
     )

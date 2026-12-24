@@ -360,7 +360,7 @@ def _strip_tauri_signing_env(env: dict[str, str]) -> dict[str, str]:
 def build_windows_signing_env(
     repo_root: Path = ROOT,
     *,
-    profile: str = "prod",
+    profile: str = "release",
     base_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Merge Windows Tauri signing variables from .env.<profile> under base_env."""
@@ -390,7 +390,7 @@ def resolve_windows_signing_config(
     repo_root: Path = ROOT,
     *,
     env: Mapping[str, str] | None = None,
-    profile: str = "prod",
+    profile: str = "release",
     unsigned_bundle: bool = False,
 ) -> tuple[WindowsSigningConfig, dict[str, str]]:
     """Resolve Windows Tauri NSIS updater signing mode and normalized environment."""
@@ -509,7 +509,7 @@ def describe_windows_signing_config(config: WindowsSigningConfig) -> str:
     if config.mode == "unsigned":
         return (
             f"unsigned fallback (skipping .sig and latest.json; authenticode={auth_label}; "
-            f"set {TAURI_SIGNING_KEY_PATH_ENV} in .env.prod or {TAURI_SIGNING_KEY_ENV} to sign)"
+            f"set {TAURI_SIGNING_KEY_PATH_ENV} in .env.release or {TAURI_SIGNING_KEY_ENV} to sign)"
         )
     if config.key_source == "file" and config.key_path is not None:
         return (
@@ -525,7 +525,7 @@ def describe_windows_signing_config(config: WindowsSigningConfig) -> str:
 def build_macos_signing_env(
     repo_root: Path = ROOT,
     *,
-    profile: str = "prod",
+    profile: str = "release",
     base_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Merge CONFLUA_MACOS_* signing variables from .env.<profile> under base_env."""
@@ -551,7 +551,7 @@ def resolve_macos_signing_config(
     repo_root: Path = ROOT,
     *,
     env: Mapping[str, str] | None = None,
-    profile: str = "prod",
+    profile: str = "release",
 ) -> MacosSigningConfig:
     """Resolve macOS code-signing mode and parameters without exposing passwords."""
     merged = build_macos_signing_env(repo_root, profile=profile, base_env=env)

@@ -79,7 +79,7 @@ adb devices -l
 ```bash
 make android-install                                  # 单设备编译并安装 Debug APK
 make android-install serial=<serial>                  # 多设备指定序列号
-make android-install variant=release serial=<serial>  # 安装签名 Release APK（需先配置签名）
+make android-install profile=release serial=<serial>  # 安装签名 Release APK（需先配置签名）
 ```
 
 ### 3.2 直接安装已有 APK 与签名冲突处理

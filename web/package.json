@@ -8,8 +8,8 @@
     "node": "^22.23.4 || ^24.15.0 || >=26.0.0"
   },
   "scripts": {
-    "dev": "vite --mode dev",
-    "build": "vue-tsc --build && vite build --mode prod",
+    "dev": "vite --mode debug",
+    "build": "vue-tsc --build && vite build --mode release",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix --fix-type=problem,suggestion",
     "format": "prettier --check .",

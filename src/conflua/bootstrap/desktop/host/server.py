@@ -143,7 +143,7 @@ class LocalApiServer:
         self._on_loop_shutdown: Callable[[], Awaitable[None]] | None = None
         self.preferences_service = preferences_service
         self.remote_user_root = remote_user_root or (
-            settings.data.directory if settings.profile == "dev" else user_data_root()
+            settings.data.directory if settings.profile == "debug" else user_data_root()
         )
 
     @property

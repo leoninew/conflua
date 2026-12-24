@@ -35,18 +35,18 @@ def test_ui_order_paths_follow_profile_and_explicit_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = load_settings()
-    dev = settings.model_copy(update={"profile": "dev"})
+    debug = settings.model_copy(update={"profile": "debug"})
     app = settings.model_copy(update={"profile": "app"})
     home_root = tmp_path / "home"
     explicit_root = tmp_path / "explicit"
     monkeypatch.setattr("conflua.bootstrap.ui_order.user_data_root", lambda: home_root)
 
-    assert resolve_ui_order_path(dev) == settings.data.directory / UI_ORDER_FILENAME
+    assert resolve_ui_order_path(debug) == settings.data.directory / UI_ORDER_FILENAME
     assert resolve_ui_order_path(app) == home_root / UI_ORDER_FILENAME
-    assert resolve_ui_order_path(dev, user_root=explicit_root) == (
+    assert resolve_ui_order_path(debug, user_root=explicit_root) == (
         explicit_root / UI_ORDER_FILENAME
     )
-    assert resolve_ui_order_path(settings.model_copy(update={"profile": "prod"})) == (
+    assert resolve_ui_order_path(settings.model_copy(update={"profile": "release"})) == (
         home_root / UI_ORDER_FILENAME
     )
 

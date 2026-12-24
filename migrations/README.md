@@ -12,7 +12,7 @@
 
 ## SQLite 初始化或升级
 
-在仓库根目录运行，默认使用 `dev`，可追加 `profile=<名称>` 覆盖。目标数据库取自对应环境的 `database.url`：
+在仓库根目录运行，默认使用 `debug`，可追加 `profile=<名称>` 覆盖。目标数据库取自对应环境的 `database.url`：
 
 ```bash
 make migrate
@@ -21,7 +21,7 @@ make migrate
 PowerShell 等价命令：
 
 ```powershell
-$env:CONFLUA_PROFILE = 'dev'
+$env:CONFLUA_PROFILE = 'debug'
 uv run --locked python -m conflua.migrate
 # 或使用 CLI 入口：
 conflua migrate

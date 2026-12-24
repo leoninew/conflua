@@ -10,7 +10,7 @@
 
 ### `make webapi`
 
-Makefile 默认使用 `dev` profile，启动参数由 `config/config.yaml`、`.env.dev` 和环境变量共同决定。仓库中的 `config/config.yaml` 默认 `reload: false`；本次评估工作区读取到的 dev 生效值为 `reload: true`。启用 reload 时，项目的 `DevelopmentReload` supervisor 同一时刻只运行一个服务子进程，重载时等待旧进程退出后再启动新进程。因此，正常 reload 本身不会形成多个同时发号的服务子进程。
+Makefile 默认使用 `debug` profile，启动参数由 `config/config.yaml`、`.env.debug` 和环境变量共同决定。仓库中的 `config/config.yaml` 默认 `reload: false`；本次评估工作区读取到的 debug 生效值为 `reload: true`。启用 reload 时，项目的 `DevelopmentReload` supervisor 同一时刻只运行一个服务子进程，重载时等待旧进程退出后再启动新进程。因此，正常 reload 本身不会形成多个同时发号的服务子进程。
 
 普通 Uvicorn 启动未在项目代码中指定 worker 数，默认是一个 worker。不过 Uvicorn 会读取 `WEB_CONCURRENCY`：当 reload 关闭且该变量设为大于 `1` 时，会启动多个 worker。要让多个 worker 访问同一数据库，不能直接沿用默认节点 `0`。reload 重启会重建进程内生成器，计数状态不持久化；极端情况下若重启后复用相同时间和初始计数，仍有重复可能。
 

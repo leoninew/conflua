@@ -135,13 +135,13 @@ def test_cli_migrate_errors_redact_database_credentials(
     assert "***" in captured.err
 
 
-def test_cli_migrate_resolves_frozen_and_dev_profile_paths(
+def test_cli_migrate_resolves_frozen_and_debug_profile_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     resources = tmp_path / "resources"
     _copy_migration_resources(resources)
-    (resources / ".env.dev").write_text(
-        "CONFLUA_DATABASE__URL=sqlite+pysqlite:///./dev-data/dev.sqlite3\n",
+    (resources / ".env.debug").write_text(
+        "CONFLUA_DATABASE__URL=sqlite+pysqlite:///./debug-data/debug.sqlite3\n",
         encoding="utf-8",
     )
     user_root = tmp_path / "user"
@@ -156,7 +156,7 @@ def test_cli_migrate_resolves_frozen_and_dev_profile_paths(
     monkeypatch.setattr(
         "conflua.infrastructure.persistence.migrations.resource_root", Mock(return_value=resources)
     )
-    monkeypatch.setenv("CONFLUA_PROFILE", "dev")
+    monkeypatch.setenv("CONFLUA_PROFILE", "debug")
     monkeypatch.delenv("CONFLUA_DATABASE__URL", raising=False)
     monkeypatch.delenv("CONFLUA_DATA__DIRECTORY", raising=False)
 
@@ -167,9 +167,9 @@ def test_cli_migrate_resolves_frozen_and_dev_profile_paths(
         "backend: sqlite",
         "status: migrated",
     ]
-    dev_db = resources / "dev-data" / "dev.sqlite3"
-    assert dev_db.is_file()
-    with sqlite3.connect(dev_db) as conn:
+    debug_db = resources / "debug-data" / "debug.sqlite3"
+    assert debug_db.is_file()
+    with sqlite3.connect(debug_db) as conn:
         assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [
             (MIGRATION_HEAD,)
         ]

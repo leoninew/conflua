@@ -61,7 +61,7 @@ GITEE_HOST = "gitee.com"
 GITEE_API_PREFIX = "/api/v5"
 DEFAULT_GITEE_REMOTE = "gitee"
 DEFAULT_GITHUB_REMOTE = "github"
-DEFAULT_ENV_FILE = REPO_ROOT / ".env.prod"
+DEFAULT_ENV_FILE = REPO_ROOT / ".env.release"
 DEFAULT_CACHE_ROOT = REPO_ROOT / "build" / "gitee-release"
 OLDER_NOTICE_MARKER = "历史版本制品仅保留在 GitHub Release"
 CHUNK_SIZE = 256 * 1024
@@ -1039,7 +1039,7 @@ def sync_gitee_releases(
     if not token:
         click.echo(
             "Error: GITEE_TOKEN is required with --no-dry-run "
-            "(set env var or configure .env.prod).",
+            "(set env var or configure .env.release).",
             err=True,
         )
         return 2

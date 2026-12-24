@@ -105,7 +105,8 @@ def test_parse_remote_slug(release_mod: ModuleType, url: str, expected: str) -> 
 
 
 def test_resolve_token_prefers_env_over_dotenv(release_mod: ModuleType, tmp_path: Path) -> None:
-    env_file = tmp_path / ".env.prod"
+    assert release_mod.DEFAULT_ENV_FILE == release_mod.REPO_ROOT / ".env.release"
+    env_file = tmp_path / ".env.release"
     env_file.write_text('# comment\nexport GITEE_TOKEN="from-dotenv"\n', encoding="utf-8")
 
     assert (

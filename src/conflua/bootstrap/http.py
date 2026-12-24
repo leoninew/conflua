@@ -267,7 +267,7 @@ def _configure_remote_access(
         if remote_user_root is not None
         else (
             configured.data.directory.resolve()
-            if configured.profile == "dev"
+            if configured.profile == "debug"
             else user_data_root().resolve()
         )
     )

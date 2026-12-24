@@ -6,11 +6,11 @@
 
 在目标平台运行 `make desktop-build`（Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 Python，均需 Rust 1.90+ 工具链）：
 
-- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe`、`conflua-cli.exe`、`_internal/`）并执行结构、PYZ 洁净与 CLI 冒烟校验（不再生成已取消的 Windows 便携 Release ZIP）；`make desktop-bundle` 自动合并 `.env.prod`（终端环境变量优先），配置了 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时产出按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-tauri-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`，本地未配置私钥且未设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 时自动回退为未签名 NSIS（跳过 `.sig` 与 `latest.json`）。
+- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe`、`conflua-cli.exe`、`_internal/`）并执行结构、PYZ 洁净与 CLI 冒烟校验（不再生成已取消的 Windows 便携 Release ZIP）；`make desktop-bundle` 自动合并 `.env.release`（终端环境变量优先），配置了 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时产出按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-tauri-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`，本地未配置私钥且未设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 时自动回退为未签名 NSIS（跳过 `.sig` 与 `latest.json`）。
 - **macOS `amd64` / `arm64`**：`make desktop-build` 组装并签名 `dist/Conflua.app`，通过架构、签名与冒烟校验后归档为 `dist/conflua-<version>-macos-amd64-tauri.zip` 或 `dist/conflua-<version>-macos-arm64-tauri.zip` 及对应 `.sha256`。
 - 包内布局、冒烟检查（`make desktop-smoke`）、本地重建重启（`make desktop-restart`）与运行要求见 [Windows 指南](windows-desktop.md) 和 [macOS 指南](macos-desktop.md)。
 
-macOS 制品为包含 Tauri 2 外壳与 `Contents/Resources/backend/conflua-cli` 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。构建脚本支持通过 `.env.prod` 或 GitHub Secrets 注入固定 `.p12` 代码签名证书（含临时钥匙串与 Designated Requirement 强校验）：GitHub CI 全量强制要求 `.p12` 不回退，仅本地未配置证书且未开严格模式时回退规范 `ad-hoc` 签名（见 [macOS 签名与发布指南](./macos-signing-release.md)）；当前尚未接入 Apple Developer ID 公证与 DMG 安装器。
+macOS 制品为包含 Tauri 2 外壳与 `Contents/Resources/backend/conflua-cli` 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。构建脚本支持通过 `.env.release` 或 GitHub Secrets 注入固定 `.p12` 代码签名证书（含临时钥匙串与 Designated Requirement 强校验）：GitHub CI 全量强制要求 `.p12` 不回退，仅本地未配置证书且未开严格模式时回退规范 `ad-hoc` 签名（见 [macOS 签名与发布指南](./macos-signing-release.md)）；当前尚未接入 Apple Developer ID 公证与 DMG 安装器。
 
 ## 版本计算与更新
 
@@ -90,10 +90,10 @@ Windows Tauri 2 正式版采用 **NSIS 按用户安装（`installMode: currentUs
 
 3. **本地构建与校验**：
 
-   `scripts/desktop_build.py --bundle` 自动读取仓库根 `.env.prod`（优先级：**终端环境变量 > `.env.prod`**，支持显式配置的相对或绝对 `TAURI_SIGNING_PRIVATE_KEY_PATH`，不做 `~/.conflua/data/` 或隐式 `data/` 扫描）：
+   `scripts/desktop_build.py --bundle` 自动读取仓库根 `.env.release`（优先级：**终端环境变量 > `.env.release`**，支持显式配置的相对或绝对 `TAURI_SIGNING_PRIVATE_KEY_PATH`，不做 `~/.conflua/data/` 或隐式 `data/` 扫描）：
 
    ```dotenv
-   # 仓库根 .env.prod（已忽略，私钥副本建议放在已忽略的 data/ 目录）
+   # 仓库根 .env.release（已忽略，私钥副本建议放在已忽略的 data/ 目录）
    TAURI_SIGNING_PRIVATE_KEY_PATH=data/conflua-tauri-updater.key
    TAURI_SIGNING_PRIVATE_KEY_PASSWORD=<minisign-password>
    # CONFLUA_WINDOWS_REQUIRE_SIGNED=1

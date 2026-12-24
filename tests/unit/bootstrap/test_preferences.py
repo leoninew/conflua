@@ -70,18 +70,18 @@ def test_preferences_paths_follow_profile_and_explicit_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = load_settings()
-    dev = settings.model_copy(update={"profile": "dev"})
+    debug = settings.model_copy(update={"profile": "debug"})
     app = settings.model_copy(update={"profile": "app"})
     home_root = tmp_path / "home"
     explicit_root = tmp_path / "explicit"
     monkeypatch.setattr("conflua.bootstrap.preferences.user_data_root", lambda: home_root)
 
-    assert resolve_preferences_path(dev) == settings.data.directory / "preferences.json"
+    assert resolve_preferences_path(debug) == settings.data.directory / "preferences.json"
     assert resolve_preferences_path(app) == home_root / "preferences.json"
-    assert resolve_preferences_path(dev, user_root=explicit_root) == (
+    assert resolve_preferences_path(debug, user_root=explicit_root) == (
         explicit_root / "preferences.json"
     )
-    assert resolve_preferences_path(settings.model_copy(update={"profile": "prod"})) == (
+    assert resolve_preferences_path(settings.model_copy(update={"profile": "release"})) == (
         home_root / "preferences.json"
     )
 

@@ -49,16 +49,16 @@ def test_app_settings_use_user_override_and_separate_path_roots(
     assert settings.static.directory == (resources / "web-assets").resolve()
 
 
-def test_app_settings_follow_profile_in_dev_and_use_user_env_when_frozen(
+def test_app_settings_follow_profile_in_debug_and_use_user_env_when_frozen(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     resources = tmp_path / "repo"
     config = resources / "config" / "conflua.yaml"
     config.parent.mkdir(parents=True)
     copyfile(APP_CONFIG, config)
-    (resources / ".env.dev").write_text(
+    (resources / ".env.debug").write_text(
         "CONFLUA_SERVER__PORT=19181\n"
-        "CONFLUA_DATA__DIRECTORY=./dev-data\n"
+        "CONFLUA_DATA__DIRECTORY=./debug-data\n"
         "CONFLUA_REMOTE_ACCESS__VISIBLE=true\n",
         encoding="utf-8",
     )
@@ -68,18 +68,18 @@ def test_app_settings_follow_profile_in_dev_and_use_user_env_when_frozen(
         "CONFLUA_SERVER__PORT=19282\nCONFLUA_DATABASE__AUTO_MIGRATE=false\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("CONFLUA_PROFILE", "dev")
+    monkeypatch.setenv("CONFLUA_PROFILE", "debug")
     monkeypatch.delenv("CONFLUA_DATABASE__URL", raising=False)
     monkeypatch.delenv("CONFLUA_DATABASE__AUTO_MIGRATE", raising=False)
     monkeypatch.delenv("CONFLUA_DATA__DIRECTORY", raising=False)
     monkeypatch.delenv("CONFLUA_REMOTE_ACCESS__VISIBLE", raising=False)
 
-    dev_settings = paths.load_app_settings(user_root=user_root, resources=resources)
-    assert dev_settings.profile == "dev"
-    assert dev_settings.server.port == 19181
-    assert dev_settings.database.auto_migrate is True
-    assert dev_settings.remote_access.visible is True
-    assert dev_settings.data.directory == (resources / "dev-data").resolve()
+    debug_settings = paths.load_app_settings(user_root=user_root, resources=resources)
+    assert debug_settings.profile == "debug"
+    assert debug_settings.server.port == 19181
+    assert debug_settings.database.auto_migrate is True
+    assert debug_settings.remote_access.visible is True
+    assert debug_settings.data.directory == (resources / "debug-data").resolve()
 
     monkeypatch.setattr("conflua.bootstrap.paths.sys", SimpleNamespace(frozen=True))
     frozen_settings = paths.load_app_settings(user_root=user_root, resources=resources)
@@ -186,14 +186,14 @@ def test_app_settings_resolves_images_local_directory_and_preserves_none(
     app_settings = paths.load_app_settings(user_root=user_root, resources=resources)
     assert app_settings.images.local.directory == (user_root / "uploads/images").resolve()
 
-    (resources / ".env.dev").write_text(
-        "CONFLUA_IMAGES__LOCAL__DIRECTORY=./dev-images\n",
+    (resources / ".env.debug").write_text(
+        "CONFLUA_IMAGES__LOCAL__DIRECTORY=./debug-images\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("CONFLUA_PROFILE", "dev")
+    monkeypatch.setenv("CONFLUA_PROFILE", "debug")
     load_settings.cache_clear()
-    dev_settings = paths.load_app_settings(user_root=user_root, resources=resources)
-    assert dev_settings.images.local.directory == (resources / "dev-images").resolve()
+    debug_settings = paths.load_app_settings(user_root=user_root, resources=resources)
+    assert debug_settings.images.local.directory == (resources / "debug-images").resolve()
 
     monkeypatch.setenv("CONFLUA_IMAGES__LOCAL__DIRECTORY", "   ")
     load_settings.cache_clear()

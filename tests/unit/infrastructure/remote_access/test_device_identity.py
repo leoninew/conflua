@@ -264,13 +264,13 @@ def test_ecdsa_p256_sign_verify_fingerprint_and_canonical_messages() -> None:
 def test_resolve_device_identity_path_respects_profile(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("CONFLUA_PROFILE", "dev")
+    monkeypatch.setenv("CONFLUA_PROFILE", "debug")
     load_settings.cache_clear()
-    dev_settings = load_app_settings(user_root=tmp_path)
-    expected_dev = dev_settings.data.directory / "device.json"
-    assert resolve_device_identity_path(dev_settings) == expected_dev
+    debug_settings = load_app_settings(user_root=tmp_path)
+    expected_debug = debug_settings.data.directory / "device.json"
+    assert resolve_device_identity_path(debug_settings) == expected_debug
     assert (
-        resolve_device_identity_path(dev_settings, user_root=tmp_path) == tmp_path / "device.json"
+        resolve_device_identity_path(debug_settings, user_root=tmp_path) == tmp_path / "device.json"
     )
 
     monkeypatch.delenv("CONFLUA_PROFILE", raising=False)

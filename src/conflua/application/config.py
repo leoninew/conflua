@@ -98,7 +98,7 @@ class LoggingConfig:
 
 @dataclass(frozen=True)
 class AppConfig:
-    profile: str = "prod"
+    profile: str = "release"
     session: SessionConfig = SessionConfig()
     limits: LimitsConfig = LimitsConfig()
     terminal: TerminalConfig = TerminalConfig()

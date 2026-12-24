@@ -19,7 +19,7 @@ def test_build_android_env_loads_profile_dotenv_with_env_override_and_relative_k
     (tmp_path / "data").mkdir()
     ks = tmp_path / "data" / "conflua-release.jks"
     ks.write_bytes(b"fake")
-    (tmp_path / ".env.prod").write_text(
+    (tmp_path / ".env.release").write_text(
         "\n".join(
             [
                 "CONFLUA_DATABASE__URL=postgresql+psycopg://ignored/db",
@@ -38,7 +38,7 @@ def test_build_android_env_loads_profile_dotenv_with_env_override_and_relative_k
 
     env = script.build_android_env(
         tmp_path,
-        "prod",
+        "release",
         base_env={"CONFLUA_ANDROID_KEY_ALIAS": "override-alias"},
         platform="linux",
     )
@@ -66,12 +66,12 @@ def test_build_android_env_normalizes_windows_paths_and_resolves_adb(
     adb_file = sdk_dir / "platform-tools" / "adb.exe"
     adb_file.parent.mkdir(parents=True)
     adb_file.write_bytes(b"")
-    (tmp_path / ".env.dev").write_text(
+    (tmp_path / ".env.debug").write_text(
         f"ANDROID_JAVA_HOME={tmp_path.as_posix()}/jdk-21\nANDROID_HOME={sdk_dir.as_posix()}\n",
         encoding="utf-8",
     )
 
-    env = script.build_android_env(tmp_path, "dev", base_env={}, platform="win32")
+    env = script.build_android_env(tmp_path, "debug", base_env={}, platform="win32")
 
     assert env["JAVA_HOME"].endswith("\\jdk-21")
     assert env["ANDROID_HOME"] == env["ANDROID_SDK_ROOT"]
@@ -87,14 +87,14 @@ def test_build_android_env_normalizes_windows_paths_and_resolves_adb(
     ]
 
 
-def test_build_android_env_dev_uses_explicit_debug_keystore_and_fails_fast_when_broken(
+def test_build_android_env_debug_uses_explicit_debug_keystore_and_fails_fast_when_broken(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = _load_android_run(monkeypatch)
     (tmp_path / "data").mkdir()
     repo_debug_ks = tmp_path / "data" / "conflua-debug.jks"
     repo_debug_ks.write_bytes(b"repo-debug")
-    (tmp_path / ".env.dev").write_text(
+    (tmp_path / ".env.debug").write_text(
         "\n".join(
             [
                 "CONFLUA_ANDROID_KEYSTORE_PATH=data/conflua-debug.jks",
@@ -107,7 +107,7 @@ def test_build_android_env_dev_uses_explicit_debug_keystore_and_fails_fast_when_
         encoding="utf-8",
     )
 
-    env = script.build_android_env(tmp_path, "dev", base_env={}, platform="linux")
+    env = script.build_android_env(tmp_path, "debug", base_env={}, platform="linux")
 
     assert env["CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH"] == str(repo_debug_ks.resolve())
     assert env["CONFLUA_ANDROID_DEBUG_KEYSTORE_PASSWORD"] == "debug-pw"
@@ -118,18 +118,18 @@ def test_build_android_env_dev_uses_explicit_debug_keystore_and_fails_fast_when_
     # Missing configured debug keystore fails fast (never falls back to ~/.conflua/data).
     repo_debug_ks.unlink()
     with pytest.raises(FileNotFoundError, match="Debug keystore not found"):
-        script.build_android_env(tmp_path, "dev", base_env={}, platform="linux")
+        script.build_android_env(tmp_path, "debug", base_env={}, platform="linux")
 
     # Partial debug keystore configuration fails fast.
-    (tmp_path / ".env.dev").write_text(
+    (tmp_path / ".env.debug").write_text(
         "CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH=data/conflua-debug.jks\n",
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="Incomplete Android debug keystore configuration"):
-        script.build_android_env(tmp_path, "dev", base_env={}, platform="linux")
+        script.build_android_env(tmp_path, "debug", base_env={}, platform="linux")
 
 
-def test_build_android_env_dev_falls_back_to_agp_default_only_when_unconfigured(
+def test_build_android_env_debug_falls_back_to_agp_default_only_when_unconfigured(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = _load_android_run(monkeypatch)
@@ -137,12 +137,12 @@ def test_build_android_env_dev_falls_back_to_agp_default_only_when_unconfigured(
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "conflua-debug.jks").write_bytes(b"unused-without-config")
 
-    env_default = script.build_android_env(tmp_path, "dev", base_env={}, platform="linux")
+    env_default = script.build_android_env(tmp_path, "debug", base_env={}, platform="linux")
     assert "CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH" not in env_default
     assert "CONFLUA_ANDROID_KEYSTORE_PATH" not in env_default
 
 
-def test_build_android_env_prod_requires_explicit_path_and_never_leaks_release_to_debug(
+def test_build_android_env_release_requires_explicit_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = _load_android_run(monkeypatch)
@@ -151,18 +151,18 @@ def test_build_android_env_prod_requires_explicit_path_and_never_leaks_release_t
     release_ks.write_bytes(b"release")
 
     # Unconfigured release falls back to unsigned locally unless CONFLUA_ANDROID_REQUIRE_SIGNED=1.
-    env_unsigned = script.build_android_env(tmp_path, "prod", base_env={}, platform="linux")
+    env_unsigned = script.build_android_env(tmp_path, "release", base_env={}, platform="linux")
     assert "CONFLUA_ANDROID_KEYSTORE_PATH" not in env_unsigned
     with pytest.raises(RuntimeError, match="CONFLUA_ANDROID_REQUIRE_SIGNED"):
         script.build_android_env(
             tmp_path,
-            "prod",
+            "release",
             base_env={"CONFLUA_ANDROID_REQUIRE_SIGNED": "1"},
             platform="linux",
         )
 
     # Partial release config (passwords without explicit path) fails fast instead of scanning data/.
-    (tmp_path / ".env.prod").write_text(
+    (tmp_path / ".env.release").write_text(
         "\n".join(
             [
                 "CONFLUA_ANDROID_KEYSTORE_PASSWORD=rel-pw",
@@ -174,64 +174,59 @@ def test_build_android_env_prod_requires_explicit_path_and_never_leaks_release_t
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="CONFLUA_ANDROID_KEYSTORE_PATH"):
-        script.build_android_env(tmp_path, "prod", base_env={}, platform="linux")
+        script.build_android_env(tmp_path, "release", base_env={}, platform="linux")
 
-    # Invalid CONFLUA_ANDROID_REQUIRE_SIGNED fails fast regardless of variant or keystore state.
+    # Invalid CONFLUA_ANDROID_REQUIRE_SIGNED fails fast regardless of profile or keystore state.
     with pytest.raises(ValueError, match="CONFLUA_ANDROID_REQUIRE_SIGNED"):
         script.build_android_env(
             tmp_path,
-            "dev",
+            "debug",
             base_env={"CONFLUA_ANDROID_REQUIRE_SIGNED": "maybe"},
             platform="linux",
         )
 
     # keystore.properties containing only debug properties does NOT satisfy REQUIRE_SIGNED=1.
-    (tmp_path / ".env.prod").unlink()
+    (tmp_path / ".env.release").unlink()
     props_file = tmp_path / "mobile" / "android" / "keystore.properties"
     props_file.parent.mkdir(parents=True)
     props_file.write_text("debugStoreFile=../../../data/conflua-debug.jks\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="CONFLUA_ANDROID_REQUIRE_SIGNED"):
         script.build_android_env(
             tmp_path,
-            "prod",
+            "release",
             base_env={"CONFLUA_ANDROID_REQUIRE_SIGNED": "1"},
             platform="linux",
         )
     props_file.unlink()
 
-    # Complete explicit release config resolves cleanly and never leaks into debug builds.
-    (tmp_path / ".env.prod").write_text(
+    # Complete explicit release config resolves cleanly and strips debug keystore keys.
+    (tmp_path / ".env.release").write_text(
         "\n".join(
             [
                 "CONFLUA_ANDROID_KEYSTORE_PATH=data/conflua-release.jks",
                 "CONFLUA_ANDROID_KEYSTORE_PASSWORD=rel-pw",
                 "CONFLUA_ANDROID_KEY_ALIAS=conflua-release",
                 "CONFLUA_ANDROID_KEY_PASSWORD=rel-pw",
+                "CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH=data/ignored-debug.jks",
             ]
         )
         + "\n",
         encoding="utf-8",
     )
 
-    assert script.default_variant_for_profile("dev") == "debug"
-    assert script.default_variant_for_profile("prod") == "release"
+    assert script.normalize_android_profile("debug") == "debug"
+    assert script.normalize_android_profile("release") == "release"
 
-    env_release = script.build_android_env(tmp_path, "prod", base_env={}, platform="linux")
+    env_release = script.build_android_env(tmp_path, "release", base_env={}, platform="linux")
     assert env_release["CONFLUA_ANDROID_KEYSTORE_PATH"] == str(release_ks.resolve())
     assert "CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH" not in env_release
 
-    env_debug_on_prod = script.build_android_env(
-        tmp_path, "prod", variant="debug", base_env={}, platform="linux"
-    )
-    assert "CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH" not in env_debug_on_prod
-    assert "CONFLUA_ANDROID_KEYSTORE_PATH" not in env_debug_on_prod
 
-
-def test_main_prod_build_fails_fast_when_configured_release_keystore_missing(
+def test_main_release_build_fails_fast_when_configured_release_keystore_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     script = _load_android_run(monkeypatch)
-    (tmp_path / ".env.prod").write_text(
+    (tmp_path / ".env.release").write_text(
         "\n".join(
             [
                 "CONFLUA_ANDROID_KEYSTORE_PATH=data/conflua-release.jks",
@@ -248,20 +243,20 @@ def test_main_prod_build_fails_fast_when_configured_release_keystore_missing(
     monkeypatch.delenv("CONFLUA_ANDROID_KEY_ALIAS", raising=False)
     monkeypatch.delenv("CONFLUA_ANDROID_KEY_PASSWORD", raising=False)
 
-    rc = script.main(["build", "--profile", "prod"], repo_root=tmp_path)
+    rc = script.main(["build", "--profile", "release"], repo_root=tmp_path)
 
     assert rc == 1
     assert "Release keystore not found" in capsys.readouterr().err
 
 
-def test_main_prod_build_rejects_unsigned_apk_when_require_signed_enabled(
+def test_main_release_build_rejects_unsigned_apk_when_require_signed_enabled(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     script = _load_android_run(monkeypatch)
     (tmp_path / "data").mkdir()
     ks = tmp_path / "data" / "conflua-release.jks"
     ks.write_bytes(b"fake-ks")
-    (tmp_path / ".env.prod").write_text(
+    (tmp_path / ".env.release").write_text(
         "\n".join(
             [
                 "CONFLUA_ANDROID_KEYSTORE_PATH=data/conflua-release.jks",
@@ -294,7 +289,7 @@ def test_main_prod_build_rejects_unsigned_apk_when_require_signed_enabled(
     ):
         monkeypatch.delenv(key, raising=False)
 
-    rc = script.main(["build", "--profile", "prod"], repo_root=tmp_path)
+    rc = script.main(["build", "--profile", "release"], repo_root=tmp_path)
 
     assert rc == 1
     assert "CONFLUA_ANDROID_REQUIRE_SIGNED" in capsys.readouterr().err

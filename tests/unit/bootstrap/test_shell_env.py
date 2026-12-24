@@ -52,7 +52,7 @@ def test_hydrate_macos_shell_environment_replaces_minimal_path_and_filters_vars(
                     "CODEX_HOME=/Users/test/.codex",
                     "HTTP_PROXY=http://from-shell:7890",
                     "HTTPS_PROXY=http://from-shell:7890",
-                    "CONFLUA_PROFILE=dev",
+                    "CONFLUA_PROFILE=debug",
                     "DYLD_LIBRARY_PATH=/bad/lib",
                     "__VFOX_PID=999",
                     "PWD=/tmp/elsewhere",

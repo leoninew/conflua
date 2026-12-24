@@ -29,20 +29,20 @@
 
 `mobile/android/app/build.gradle` 支持通过 `mobile/android/keystore.properties` 或环境变量注入签名（`keystore.properties` 优先级高于环境变量）；`make android-build` / `make android-install` 会通过 `scripts/android_run.py` 按 `profile=<profile>` 自动读取仓库根 `.env.<profile>` 中的工具链与签名变量（终端显式环境变量优先级更高）：
 
-- **`profile=dev`（默认）**：默认构建 `variant=debug`（`app-debug.apk`），读取 `.env.dev`。仅当未配置自定义 debug keystore 变量时，回退至 Android Gradle Plugin 默认的用户目录 `~/.android/debug.keystore`；若显式配置了 keystore 路径或部分变量，须全部齐全且文件存在（相对路径按仓库根解析，不扫描 `~/.conflua/data/`），否则立即报错。
-- **`profile=prod`**：默认构建 `variant=release`（`app-release.apk`），读取 `.env.prod`。需显式配置 `CONFLUA_ANDROID_KEYSTORE_PATH/PASSWORD/KEY_ALIAS/KEY_PASSWORD`（相对仓库根或绝对路径，不扫描 `~/.conflua/data/` 与 `~/.android/`）；完全未配置且未开启 `CONFLUA_ANDROID_REQUIRE_SIGNED=1` 时本地允许回退为未签名 Release APK（如存在 `mobile/android/keystore.properties` 则使用该文件）；配置不完整或文件缺失时立即 Fail-Fast。
+- **`profile=debug`（默认）**：构建 Debug APK（`app-debug.apk`），读取 `.env.debug`。仅当未配置自定义 debug keystore 变量时，回退至 Android Gradle Plugin 默认的用户目录 `~/.android/debug.keystore`；若显式配置了 keystore 路径或部分变量，须全部齐全且文件存在（相对路径按仓库根解析，不扫描 `~/.conflua/data/`），否则立即报错。
+- **`profile=release`**：构建 Release APK（`app-release.apk`），读取 `.env.release`。需显式配置 `CONFLUA_ANDROID_KEYSTORE_PATH/PASSWORD/KEY_ALIAS/KEY_PASSWORD`（相对仓库根或绝对路径，不扫描 `~/.conflua/data/` 与 `~/.android/`）；完全未配置且未开启 `CONFLUA_ANDROID_REQUIRE_SIGNED=1` 时本地允许回退为未签名 Release APK（如存在 `mobile/android/keystore.properties` 则使用该文件）；配置不完整或文件缺失时立即 Fail-Fast。
 
 > GitHub Actions 工作流（`.github/workflows/build-android.yml`）直接调用 `./gradlew` 并通过 Secrets 注入 `CONFLUA_ANDROID_KEYSTORE_*`，不受本地 `.env.<profile>` 与自定义 Debug 签名回退逻辑影响。
 
-### 方式 A：按 `.env.dev` / `.env.prod` 配置（推荐，配合 `Makefile` 使用）
+### 方式 A：按 `.env.debug` / `.env.release` 配置（推荐，配合 `Makefile` 使用）
 
-按 [`.env.example`](../../.env.example) 在 `.env.dev` 配置 Debug 签名、在 `.env.prod` 配置 Release 签名后直接构建或安装：
+按 [`.env.example`](../../.env.example) 在 `.env.debug` 配置 Debug 签名、在 `.env.release` 配置 Release 签名后直接构建或安装：
 
 ```bash
-make android-build                          # 默认 profile=dev、variant=debug（未配自定义 debug 密钥时回退 AGP 默认 ~/.android/debug.keystore）
-make android-install serial=<serial>        # 编译并安装 Debug APK
-make android-build profile=prod             # 读取 .env.prod，默认 variant=release，使用 release jks
-make android-install profile=prod serial=<serial>
+make android-build                                # 默认 profile=debug（未配自定义 debug 密钥时回退 AGP 默认 ~/.android/debug.keystore）
+make android-install serial=<serial>              # 编译并安装 Debug APK
+make android-build profile=release                # 读取 .env.release，使用 release jks 构建 Release APK
+make android-install profile=release serial=<serial>
 ```
 
 ### 方式 B：终端临时环境变量（适合 CI 或单次覆盖）
@@ -53,7 +53,7 @@ export CONFLUA_ANDROID_KEYSTORE_PASSWORD="<keystore-password>"
 export CONFLUA_ANDROID_KEY_ALIAS="conflua-release"
 export CONFLUA_ANDROID_KEY_PASSWORD="<key-password>"
 
-make android-build variant=release
+make android-build profile=release
 ```
 
 ### 方式 C：本地 `mobile/android/keystore.properties`（已忽略）
@@ -126,7 +126,7 @@ Android 原地升级要求**同包名（`cn.preflite.conflua`）+ 同签名证�
 
 ```bash
 CONFLUA_ANDROID_VERSION_NAME=0.1.0 CONFLUA_ANDROID_VERSION_CODE=1000 \
-  make android-install variant=release serial=<serial>
+  make android-install profile=release serial=<serial>
 ```
 
 安装后打开手机上的 **Conflua**（正式版），进入「客户端设置 → 关于」，即可端到端验证检查更新、下载、SHA-256 / 包名 / `versionCode` 校验以及拉起系统安装器覆盖升级。

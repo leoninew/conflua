@@ -600,7 +600,7 @@ async def _noop_asgi_app(
 def resolve_device_identity_path(settings: Settings, *, user_root: Path | None = None) -> Path:
     if user_root is not None:
         return user_root / "device.json"
-    if settings.profile == "dev":
+    if settings.profile == "debug":
         return settings.data.directory / "device.json"
     return user_data_root() / "device.json"
 

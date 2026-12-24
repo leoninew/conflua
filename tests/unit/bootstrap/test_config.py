@@ -28,7 +28,7 @@ def test_settings_loads_dotenv_with_environment_override(
     monkeypatch: MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    env_file = tmp_path / ".env.prod"
+    env_file = tmp_path / ".env.release"
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     copyfile(CONFIG_FILE, config_dir / CONFIG_FILE.name)
@@ -37,7 +37,7 @@ def test_settings_loads_dotenv_with_environment_override(
         encoding="utf-8",
     )
     monkeypatch.setenv("CONFLUA_SERVER__HOST", "127.0.0.2")
-    monkeypatch.setenv("CONFLUA_PROFILE", "prod")
+    monkeypatch.setenv("CONFLUA_PROFILE", "release")
 
     settings = load_settings(tmp_path)
 
@@ -254,7 +254,7 @@ def test_fastapi_dependencies_expose_app_config_slices(tmp_path: Path) -> None:
 def test_load_settings_ignores_android_build_variables_in_profile_dotenv(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    env_file = tmp_path / ".env.dev"
+    env_file = tmp_path / ".env.debug"
     env_file.write_text(
         "\n".join(
             [
@@ -279,15 +279,15 @@ def test_load_settings_ignores_android_build_variables_in_profile_dotenv(
     monkeypatch.setenv("CONFLUA_ANDROID_KEY_ALIAS", "override-alias")
     load_settings.cache_clear()
 
-    settings = load_settings(tmp_path, default_config=CONFIG_FILE, profile="dev")
+    settings = load_settings(tmp_path, default_config=CONFIG_FILE, profile="debug")
 
-    assert settings.profile == "dev"
+    assert settings.profile == "debug"
 
 
 def test_load_settings_ignores_desktop_signing_variables_in_profile_dotenv(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    env_file = tmp_path / ".env.prod"
+    env_file = tmp_path / ".env.release"
     env_file.write_text(
         "\n".join(
             [
@@ -311,9 +311,9 @@ def test_load_settings_ignores_desktop_signing_variables_in_profile_dotenv(
     monkeypatch.setenv("CONFLUA_WIN_SIGN_COMMAND", "signtool sign /fd SHA256 %1")
     load_settings.cache_clear()
 
-    settings = load_settings(tmp_path, default_config=CONFIG_FILE, profile="prod")
+    settings = load_settings(tmp_path, default_config=CONFIG_FILE, profile="release")
 
-    assert settings.profile == "prod"
+    assert settings.profile == "release"
 
 
 def test_database_postgresql_schema_defaults_and_normalizes(

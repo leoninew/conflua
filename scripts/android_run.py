@@ -63,8 +63,14 @@ def _parse_bool_env(raw: str | None, *, name: str) -> bool | None:
     raise ValueError(f"Invalid boolean value for {name}: {raw!r} (expected 1/0/true/false/yes/no)")
 
 
-def default_variant_for_profile(profile: str) -> str:
-    return "release" if profile.strip().lower() == "prod" else "debug"
+VALID_ANDROID_PROFILES = frozenset({"debug", "release"})
+
+
+def normalize_android_profile(profile: str) -> str:
+    normalized = profile.strip().lower()
+    if normalized not in VALID_ANDROID_PROFILES:
+        raise ValueError(f"Unsupported Android profile {profile!r} (expected debug or release)")
+    return normalized
 
 
 def _expand_repo_path(raw_path: str, repo_root: Path) -> Path:
@@ -110,13 +116,13 @@ def build_android_env(
     repo_root: Path,
     profile: str,
     *,
-    variant: str | None = None,
     base_env: Mapping[str, str] | None = None,
     platform: str = sys.platform,
 ) -> dict[str, str]:
     """Merge Android toolchain/signing variables from .env.<profile> under base_env."""
+    normalized_profile = normalize_android_profile(profile)
     env = dict(os.environ if base_env is None else base_env)
-    env_file = repo_root / f".env.{profile}"
+    env_file = repo_root / f".env.{normalized_profile}"
     if env_file.is_file():
         loaded = dotenv_values(env_file, encoding="utf-8", interpolate=False)
         for key, value in loaded.items():
@@ -136,8 +142,6 @@ def build_android_env(
         env["ANDROID_HOME"] = normalized_sdk
         env["ANDROID_SDK_ROOT"] = normalized_sdk
 
-    effective_variant = (variant or "").strip() or default_variant_for_profile(profile)
-    is_prod = profile.strip().lower() == "prod"
     require_signed = bool(
         _parse_bool_env(
             env.get("CONFLUA_ANDROID_REQUIRE_SIGNED"),
@@ -145,22 +149,19 @@ def build_android_env(
         )
     )
 
-    if effective_variant == "debug":
-        debug_path = (env.get("CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH") or "").strip()
-        debug_store_password = (env.get("CONFLUA_ANDROID_DEBUG_KEYSTORE_PASSWORD") or "").strip()
-        debug_key_alias = (env.get("CONFLUA_ANDROID_DEBUG_KEY_ALIAS") or "").strip()
-        debug_key_password = (env.get("CONFLUA_ANDROID_DEBUG_KEY_PASSWORD") or "").strip()
-        if not is_prod:
-            debug_path = debug_path or (env.get("CONFLUA_ANDROID_KEYSTORE_PATH") or "").strip()
-            debug_store_password = (
-                debug_store_password or (env.get("CONFLUA_ANDROID_KEYSTORE_PASSWORD") or "").strip()
-            )
-            debug_key_alias = (
-                debug_key_alias or (env.get("CONFLUA_ANDROID_KEY_ALIAS") or "").strip()
-            )
-            debug_key_password = (
-                debug_key_password or (env.get("CONFLUA_ANDROID_KEY_PASSWORD") or "").strip()
-            )
+    if normalized_profile == "debug":
+        debug_path = (env.get("CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH") or "").strip() or (
+            env.get("CONFLUA_ANDROID_KEYSTORE_PATH") or ""
+        ).strip()
+        debug_store_password = (
+            env.get("CONFLUA_ANDROID_DEBUG_KEYSTORE_PASSWORD") or ""
+        ).strip() or (env.get("CONFLUA_ANDROID_KEYSTORE_PASSWORD") or "").strip()
+        debug_key_alias = (env.get("CONFLUA_ANDROID_DEBUG_KEY_ALIAS") or "").strip() or (
+            env.get("CONFLUA_ANDROID_KEY_ALIAS") or ""
+        ).strip()
+        debug_key_password = (env.get("CONFLUA_ANDROID_DEBUG_KEY_PASSWORD") or "").strip() or (
+            env.get("CONFLUA_ANDROID_KEY_PASSWORD") or ""
+        ).strip()
 
         for key in (*_DEBUG_KEYSTORE_KEYS, *_RELEASE_KEYSTORE_KEYS):
             env.pop(key, None)
@@ -251,18 +252,17 @@ def gradle_command(
     return ["./gradlew", task, *extra]
 
 
-def apk_paths(repo_root: Path, variant: str) -> tuple[Path, Path | None]:
-    if variant == "debug":
+def apk_paths(repo_root: Path, profile: str) -> tuple[Path, Path | None]:
+    normalized_profile = normalize_android_profile(profile)
+    if normalized_profile == "debug":
         return (
             repo_root / "mobile/android/app/build/outputs/apk/debug/app-debug.apk",
             None,
         )
-    if variant == "release":
-        return (
-            repo_root / "mobile/android/app/build/outputs/apk/release/app-release.apk",
-            repo_root / "mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk",
-        )
-    raise ValueError(f"Unsupported variant {variant!r} (expected debug or release)")
+    return (
+        repo_root / "mobile/android/app/build/outputs/apk/release/app-release.apk",
+        repo_root / "mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk",
+    )
 
 
 def main(argv: Sequence[str] | None = None, *, repo_root: Path = REPO_ROOT) -> int:
@@ -270,27 +270,21 @@ def main(argv: Sequence[str] | None = None, *, repo_root: Path = REPO_ROOT) -> i
     subparsers = parser.add_subparsers(dest="action", required=True)
 
     test_parser = subparsers.add_parser("test")
-    test_parser.add_argument("--profile", default="dev")
+    test_parser.add_argument("--profile", default="debug")
     test_parser.add_argument("--gradle-flags", default="")
 
     build_parser = subparsers.add_parser("build")
-    build_parser.add_argument("--profile", default="dev")
-    build_parser.add_argument("--variant", default="")
+    build_parser.add_argument("--profile", default="debug")
     build_parser.add_argument("--gradle-flags", default="")
 
     install_parser = subparsers.add_parser("install")
-    install_parser.add_argument("--profile", default="dev")
-    install_parser.add_argument("--variant", default="")
+    install_parser.add_argument("--profile", default="debug")
     install_parser.add_argument("--serial", default="")
 
     args = parser.parse_args(argv)
-    effective_variant = (
-        "debug"
-        if args.action == "test"
-        else ((args.variant or "").strip() or default_variant_for_profile(args.profile))
-    )
     try:
-        env = build_android_env(repo_root, args.profile, variant=effective_variant)
+        normalized_profile = normalize_android_profile(args.profile)
+        env = build_android_env(repo_root, normalized_profile)
     except (FileNotFoundError, RuntimeError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 1
@@ -301,12 +295,8 @@ def main(argv: Sequence[str] | None = None, *, repo_root: Path = REPO_ROOT) -> i
         return subprocess.run(cmd, cwd=android_dir, env=env, check=False).returncode
 
     if args.action == "build":
-        try:
-            expected_apk, unsigned_apk = apk_paths(repo_root, effective_variant)
-        except ValueError as error:
-            print(str(error), file=sys.stderr)
-            return 1
-        if effective_variant == "debug":
+        expected_apk, unsigned_apk = apk_paths(repo_root, normalized_profile)
+        if normalized_profile == "debug":
             debug_ks = env.get("CONFLUA_ANDROID_DEBUG_KEYSTORE_PATH")
             if debug_ks:
                 print(f"Android debug signing: {debug_ks}")
@@ -324,13 +314,13 @@ def main(argv: Sequence[str] | None = None, *, repo_root: Path = REPO_ROOT) -> i
                     "Android release signing: not configured "
                     "(using mobile/android/keystore.properties if present, else unsigned)"
                 )
-        task = "assembleRelease" if effective_variant == "release" else "assembleDebug"
+        task = "assembleRelease" if normalized_profile == "release" else "assembleDebug"
         cmd = gradle_command(task, gradle_flags=args.gradle_flags, env=env)
         rc = subprocess.run(cmd, cwd=android_dir, env=env, check=False).returncode
         if rc != 0:
             return rc
         if (
-            effective_variant == "release"
+            normalized_profile == "release"
             and not expected_apk.is_file()
             and unsigned_apk
             and unsigned_apk.is_file()
@@ -356,11 +346,7 @@ def main(argv: Sequence[str] | None = None, *, repo_root: Path = REPO_ROOT) -> i
         print(f"Built APK: {expected_apk.relative_to(repo_root).as_posix()}")
         return 0
 
-    try:
-        expected_apk, _ = apk_paths(repo_root, effective_variant)
-    except ValueError as error:
-        print(str(error), file=sys.stderr)
-        return 1
+    expected_apk, _ = apk_paths(repo_root, normalized_profile)
     if not expected_apk.is_file():
         print(
             f"Installable signed APK not found: {expected_apk.relative_to(repo_root).as_posix()}",

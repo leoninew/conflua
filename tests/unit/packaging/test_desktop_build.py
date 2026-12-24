@@ -850,6 +850,7 @@ def test_resolve_windows_signing_config_resolution_and_precedence(
     assert "TAURI_SIGNING_PRIVATE_KEY_PATH" not in fallback_env
     assert "TAURI_SIGNING_PRIVATE_KEY_PASSWORD" not in fallback_env
     assert "unsigned fallback" in binary.describe_windows_signing_config(fallback_cfg)
+    assert ".env.release" in binary.describe_windows_signing_config(fallback_cfg)
 
     # Strict mode with no key -> fail fast.
     with pytest.raises(RuntimeError, match="CONFLUA_WINDOWS_REQUIRE_SIGNED"):
@@ -873,9 +874,9 @@ def test_resolve_windows_signing_config_resolution_and_precedence(
             env={"TAURI_SIGNING_PRIVATE_KEY_PASSWORD": "pw-only"},
         )
 
-    # Explicit relative TAURI_SIGNING_PRIVATE_KEY_PATH in .env.prod resolves to absolute path
+    # Explicit relative TAURI_SIGNING_PRIVATE_KEY_PATH in .env.release resolves to absolute path
     # and populates TAURI_SIGNING_PRIVATE_KEY for Tauri v2 `tauri build`.
-    (tmp_path / ".env.prod").write_text(
+    (tmp_path / ".env.release").write_text(
         "\n".join(
             [
                 "TAURI_SIGNING_PRIVATE_KEY_PATH=data/conflua-tauri-updater.key",
@@ -886,7 +887,7 @@ def test_resolve_windows_signing_config_resolution_and_precedence(
         + "\n",
         encoding="utf-8",
     )
-    # Explicit --unsigned-bundle strips .env.prod signing secrets from child env.
+    # Explicit --unsigned-bundle strips .env.release signing secrets from child env.
     forced_unsigned_cfg, forced_unsigned_env = binary.resolve_windows_signing_config(
         tmp_path,
         env={},
@@ -930,7 +931,7 @@ def test_resolve_windows_signing_config_resolution_and_precedence(
     assert b64_env["TAURI_SIGNING_PRIVATE_KEY"] == single_line_b64_key
     assert "TAURI_SIGNING_PRIVATE_KEY_PATH" not in b64_env
 
-    # Terminal TAURI_SIGNING_PRIVATE_KEY overrides .env.prod TAURI_SIGNING_PRIVATE_KEY_PATH.
+    # Terminal TAURI_SIGNING_PRIVATE_KEY overrides .env.release TAURI_SIGNING_PRIVATE_KEY_PATH.
     env_cfg, override_env = binary.resolve_windows_signing_config(
         tmp_path,
         env={
@@ -1022,7 +1023,7 @@ def test_build_tauri_bundle_signing_fallback_strict_and_signed_artifacts(
     key_file = tmp_path / "data" / "conflua-tauri-updater.key"
     key_file.parent.mkdir(parents=True, exist_ok=True)
     key_file.write_text("untrusted comment: minisign\nKEYDATA\n", encoding="utf-8")
-    (tmp_path / ".env.prod").write_text(
+    (tmp_path / ".env.release").write_text(
         "\n".join(
             [
                 "TAURI_SIGNING_PRIVATE_KEY_PATH=data/conflua-tauri-updater.key",
@@ -1351,8 +1352,8 @@ def test_resolve_macos_signing_config_resolution_and_precedence(
             },
         )
 
-    # Explicit relative path in .env.prod resolves against repo root; env overrides .env.prod.
-    (tmp_path / ".env.prod").write_text(
+    # Explicit relative path in .env.release resolves against repo root; env overrides .env.release.
+    (tmp_path / ".env.release").write_text(
         "\n".join(
             [
                 "CONFLUA_MACOS_SIGNING_P12_PATH=data/conflua-macos-codesign.p12",
@@ -1390,7 +1391,7 @@ def test_resolve_macos_signing_config_resolution_and_precedence(
         )
 
     # Missing password for configured .p12 fails fast
-    (tmp_path / ".env.prod").write_text(
+    (tmp_path / ".env.release").write_text(
         "CONFLUA_MACOS_SIGNING_P12_PATH=data/conflua-macos-codesign.p12\n",
         encoding="utf-8",
     )
@@ -1398,7 +1399,7 @@ def test_resolve_macos_signing_config_resolution_and_precedence(
         binary.resolve_macos_signing_config(tmp_path, env={})
 
     # Keychain mode with Developer ID auto-enables hardened runtime and default entitlements
-    (tmp_path / ".env.prod").unlink()
+    (tmp_path / ".env.release").unlink()
     dev_id = binary.resolve_macos_signing_config(
         tmp_path,
         env={"CONFLUA_MACOS_CODESIGN_IDENTITY": "Developer ID Application: Example (TEAM123)"},

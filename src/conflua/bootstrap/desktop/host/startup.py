@@ -26,7 +26,7 @@ def _is_frozen() -> bool:
 def _resolve_state_root(
     active_user_root: Path, user_root: Path | None, configured: Settings
 ) -> Path:
-    if user_root is not None or configured.profile != "dev":
+    if user_root is not None or configured.profile != "debug":
         return active_user_root
     return configured.data.directory.resolve()
 

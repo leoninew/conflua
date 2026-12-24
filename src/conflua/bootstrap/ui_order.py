@@ -11,7 +11,7 @@ UI_ORDER_FILENAME = "ui-order.json"
 def resolve_ui_order_path(settings: Settings, *, user_root: Path | None = None) -> Path:
     if user_root is not None:
         return user_root / UI_ORDER_FILENAME
-    if settings.profile == "dev":
+    if settings.profile == "debug":
         return settings.data.directory / UI_ORDER_FILENAME
     return user_data_root() / UI_ORDER_FILENAME
 

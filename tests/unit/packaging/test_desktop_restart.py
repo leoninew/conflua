@@ -262,7 +262,7 @@ def test_rebuild_and_restart_macos_forwards_signing_env_without_secret_leak(
     cert = tmp_path / "data" / "conflua-macos-codesign.p12"
     cert.parent.mkdir(parents=True)
     cert.write_bytes(b"p12-bytes")
-    (tmp_path / ".env.prod").write_text(
+    (tmp_path / ".env.release").write_text(
         "\n".join(
             [
                 "CONFLUA_MACOS_SIGNING_P12_PATH=data/conflua-macos-codesign.p12",
