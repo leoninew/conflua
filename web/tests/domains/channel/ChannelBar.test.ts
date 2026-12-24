@@ -231,12 +231,7 @@ describe("ChannelBar archived channel menu", () => {
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
       }),
-      pywebview: {
-        api: {
-          open_workspace_in_explorer: vi.fn(),
-          open_workspace_in_terminal: vi.fn(),
-        },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     });
     resetDesktopShellUxForTest();
 

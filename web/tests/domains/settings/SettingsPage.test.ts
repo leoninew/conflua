@@ -291,7 +291,7 @@ describe("SettingsPage single-agent focus view", () => {
     await router.push("/settings#settings-desktop-shell");
     await router.isReady();
 
-    // Regular browser (no pywebview bridge) hides desktop shell card
+    // Regular browser (no desktop shell marker) hides desktop shell card
     vi.stubGlobal("window", {
       matchMedia: () => ({
         matches: false,
@@ -309,9 +309,9 @@ describe("SettingsPage single-agent focus view", () => {
     expect(browserHtml).not.toContain('href="#settings-desktop-shell"');
     expect(browserHtml).not.toContain('id="settings-desktop-shell"');
 
-    // Desktop shell (pywebview api present) + PC viewport shows desktop shell nav item and card
+    // Desktop shell (Tauri marker present) + PC viewport shows desktop shell nav item and card
     vi.stubGlobal("window", {
-      pywebview: { api: {} },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
       matchMedia: () => ({
         matches: false,
         addEventListener: vi.fn(),
@@ -335,7 +335,7 @@ describe("SettingsPage single-agent focus view", () => {
 
     // Desktop shell on mobile viewport hides desktop shell nav item and card
     vi.stubGlobal("window", {
-      pywebview: { api: {} },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
       matchMedia: () => ({
         matches: true,
         addEventListener: vi.fn(),
@@ -367,7 +367,7 @@ describe("SettingsPage single-agent focus view", () => {
     await router.isReady();
 
     vi.stubGlobal("window", {
-      pywebview: { api: {} },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
       matchMedia: () => ({
         matches: false,
         addEventListener: vi.fn(),

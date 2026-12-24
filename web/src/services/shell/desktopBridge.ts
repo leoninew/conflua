@@ -1,5 +1,4 @@
 import { ensureDesktopEventsStarted } from "@/services/shell/desktopEvents";
-import { getPyWebViewApi, onPyWebViewReady } from "@/services/shell/pywebviewAdapter";
 import { isTauriShell } from "@/services/shell/shellKind";
 import { getTauriDesktopBridge, syncTauriShellLanguage } from "@/services/shell/tauriAdapter";
 
@@ -85,30 +84,30 @@ export interface DesktopShellBridge {
   ) => Promise<unknown> | unknown;
 }
 
-/** Returns the active desktop shell bridge implementation, if injected. */
+/** Returns the active Tauri desktop shell bridge implementation, if running in Tauri. */
 export function getDesktopShellBridge(): DesktopShellBridge | undefined {
-  if (isTauriShell()) {
-    ensureDesktopEventsStarted();
-    return getTauriDesktopBridge();
+  if (!isTauriShell()) {
+    return undefined;
   }
-  return getPyWebViewApi();
+  ensureDesktopEventsStarted();
+  return getTauriDesktopBridge();
 }
 
 /** Subscribes to desktop shell readiness events and returns an unsubscribe callback. */
 export function onDesktopShellReady(listener: () => void): () => void {
-  if (isTauriShell()) {
-    ensureDesktopEventsStarted();
-    let cancelled = false;
-    queueMicrotask(() => {
-      if (!cancelled) {
-        listener();
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
+  if (!isTauriShell()) {
+    return () => {};
   }
-  return onPyWebViewReady(listener);
+  ensureDesktopEventsStarted();
+  let cancelled = false;
+  queueMicrotask(() => {
+    if (!cancelled) {
+      listener();
+    }
+  });
+  return () => {
+    cancelled = true;
+  };
 }
 
 /** Synchronizes the resolved UI locale with the active native desktop shell (Tauri only). */

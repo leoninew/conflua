@@ -66,7 +66,7 @@ def prepare_desktop_host(
     default_app_factory: AppFactory = build_app,
     sync_host_plugin_fn: Callable[..., bool] = sync_host_plugin_async,
 ) -> DesktopHostContext:
-    """Run window-independent initialization shared by PyWebView and sidecar hosts."""
+    """Run window-independent initialization for the desktop host sidecar."""
     active_user_root = (user_root or user_data_root()).resolve()
     active_resources = (resources or resource_root()).resolve()
     configure_logging_fn(active_user_root)

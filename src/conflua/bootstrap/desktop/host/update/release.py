@@ -16,14 +16,10 @@ _SEMVER_RE = re.compile(r"^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"
 _SHA256_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
 
 
-ShellEdition = Literal["pywebview", "tauri"]
-AssetKind = Literal["zip", "nsis"]
-
-
 @dataclass(frozen=True)
 class DesktopPlatformTarget:
-    system: Literal["windows", "macos"]
-    architecture: Literal["x64", "amd64", "arm64"]
+    system: Literal["macos"]
+    architecture: Literal["amd64", "arm64"]
 
     @property
     def suffix(self) -> str:
@@ -33,18 +29,8 @@ class DesktopPlatformTarget:
 def expected_desktop_asset_name(
     version: str,
     target: DesktopPlatformTarget,
-    *,
-    shell_edition: ShellEdition = "pywebview",
 ) -> str:
-    edition_suffix = "-tauri" if shell_edition == "tauri" else ""
-    return f"conflua-{version}-{target.suffix}{edition_suffix}.zip"
-
-
-def expected_desktop_nsis_asset_name(
-    version: str,
-    target: DesktopPlatformTarget,
-) -> str:
-    return f"conflua-{version}-{target.suffix}-tauri-setup.exe"
+    return f"conflua-{version}-{target.suffix}-tauri.zip"
 
 
 @dataclass(frozen=True)
@@ -60,8 +46,6 @@ class ReleaseAssetCandidate:
     asset_size: int | None
     expected_sha256: str | None
     sha256_url: str | None
-    asset_kind: AssetKind = "zip"
-    target_shell_edition: ShellEdition = "pywebview"
 
 
 def parse_semver(raw: str | None) -> tuple[int, int, int] | None:
@@ -119,8 +103,6 @@ def detect_desktop_target(
 ) -> DesktopPlatformTarget | None:
     plat = (platform_name or sys.platform).lower()
     machine = (machine_name or platform.machine()).lower()
-    if plat == "win32" and machine in {"amd64", "x86_64"}:
-        return DesktopPlatformTarget(system="windows", architecture="x64")
     if plat == "darwin" and machine in {"x86_64", "amd64"}:
         return DesktopPlatformTarget(system="macos", architecture="amd64")
     if plat == "darwin" and machine in {"arm64", "aarch64"}:
@@ -142,8 +124,6 @@ def _trim_release_notes(raw: object) -> str | None:
 def extract_desktop_release_candidate(
     release: object,
     target: DesktopPlatformTarget,
-    *,
-    shell_edition: ShellEdition = "pywebview",
 ) -> ReleaseAssetCandidate | None:
     if not isinstance(release, dict):
         return None
@@ -165,47 +145,21 @@ def extract_desktop_release_candidate(
         if isinstance(item, dict) and isinstance(item.get("name"), str):
             assets_by_name[item["name"]] = item
 
-    candidate_specs: list[tuple[str, AssetKind, ShellEdition]] = []
-    if shell_edition == "pywebview":
-        candidate_specs.append(
-            (
-                expected_desktop_asset_name(version, target, shell_edition="pywebview"),
-                "zip",
-                "pywebview",
-            )
-        )
-    if target.system == "windows":
-        candidate_specs.append((expected_desktop_nsis_asset_name(version, target), "nsis", "tauri"))
-    candidate_specs.append(
-        (expected_desktop_asset_name(version, target, shell_edition="tauri"), "zip", "tauri")
-    )
-
-    matched_asset: dict[str, Any] | None = None
-    matched_name: str | None = None
-    matched_kind: AssetKind = "zip"
-    matched_target_edition: ShellEdition = shell_edition
-    sha_url: str | None = None
-    for expected_name, kind, target_edition in candidate_specs:
-        candidate_asset = assets_by_name.get(expected_name)
-        if candidate_asset is None:
-            continue
-        candidate_url = candidate_asset.get("browser_download_url")
-        if not isinstance(candidate_url, str) or not is_trusted_github_url(candidate_url):
-            continue
-        matched_asset = candidate_asset
-        matched_name = expected_name
-        matched_kind = kind
-        matched_target_edition = target_edition
-        sha_item = assets_by_name.get(f"{expected_name}.sha256")
-        if sha_item is not None:
-            candidate_sha_url = sha_item.get("browser_download_url")
-            if isinstance(candidate_sha_url, str) and is_trusted_github_url(candidate_sha_url):
-                sha_url = candidate_sha_url.strip()
-        break
-
-    if matched_asset is None or matched_name is None:
+    expected_name = expected_desktop_asset_name(version, target)
+    matched_asset = assets_by_name.get(expected_name)
+    if matched_asset is None:
         return None
-    download_url = str(matched_asset["browser_download_url"])
+    candidate_url = matched_asset.get("browser_download_url")
+    if not isinstance(candidate_url, str) or not is_trusted_github_url(candidate_url):
+        return None
+    download_url = candidate_url.strip()
+
+    sha_url: str | None = None
+    sha_item = assets_by_name.get(f"{expected_name}.sha256")
+    if sha_item is not None:
+        candidate_sha_url = sha_item.get("browser_download_url")
+        if isinstance(candidate_sha_url, str) and is_trusted_github_url(candidate_sha_url):
+            sha_url = candidate_sha_url.strip()
 
     raw_size = matched_asset.get("size")
     asset_size = raw_size if isinstance(raw_size, int) and raw_size > 0 else None
@@ -230,28 +184,24 @@ def extract_desktop_release_candidate(
         release_url=release_url,
         release_notes=_trim_release_notes(release.get("body")),
         published_at=published_at,
-        asset_name=matched_name,
-        download_url=download_url.strip(),
+        asset_name=expected_name,
+        download_url=download_url,
         asset_size=asset_size,
         expected_sha256=parse_asset_digest(matched_asset.get("digest")),
         sha256_url=sha_url,
-        asset_kind=matched_kind,
-        target_shell_edition=matched_target_edition,
     )
 
 
 def select_desktop_release_from_list(
     releases: object,
     target: DesktopPlatformTarget,
-    *,
-    shell_edition: ShellEdition = "pywebview",
 ) -> ReleaseAssetCandidate | None:
     if not isinstance(releases, list):
         return None
     best: ReleaseAssetCandidate | None = None
     best_semver: tuple[int, int, int] | None = None
     for item in releases:
-        candidate = extract_desktop_release_candidate(item, target, shell_edition=shell_edition)
+        candidate = extract_desktop_release_candidate(item, target)
         if candidate is None:
             continue
         semver = parse_semver(candidate.version)

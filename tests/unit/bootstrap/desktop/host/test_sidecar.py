@@ -504,54 +504,6 @@ def test_desktop_host_subprocess_parent_watchdog_exits_cleanly(tmp_path: Path) -
             proc.wait(timeout=5)
 
 
-def test_pywebview_mode_does_not_mount_local_desktop_api_routes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from unittest.mock import MagicMock
-
-    from fastapi import FastAPI
-
-    from conflua.bootstrap.desktop.pywebview import app as pywebview_app
-
-    (tmp_path / "index.html").touch()
-    base = load_settings()
-    settings = base.model_copy(
-        update={
-            "static": base.static.model_copy(update={"directory": tmp_path}),
-            "remote_access": base.remote_access.model_copy(update={"enabled": False}),
-        }
-    )
-    mounted_app = FastAPI()
-    api_server = MagicMock()
-    api_server.return_value.__enter__.return_value.url = "http://127.0.0.1:9081"
-    api_server.return_value.__enter__.return_value.app = mounted_app
-    preferences = Mock()
-    preferences.get.return_value.theme = "light"
-    preferences.get.return_value.resolved_language = "zh-CN"
-
-    monkeypatch.setattr(pywebview_app, "configure_logging", Mock())
-    monkeypatch.setattr(pywebview_app, "create_preferences_service", Mock(return_value=preferences))
-    monkeypatch.setattr(pywebview_app, "LocalApiServer", api_server)
-    monkeypatch.setattr(pywebview_app, "start_plugin_sync", Mock())
-
-    pywebview_app.run_desktop(
-        settings=settings,
-        resources=tmp_path,
-        user_root=tmp_path,
-        webview_api=MagicMock(),
-    )
-
-    route_paths = {getattr(route, "path", "") for route in mounted_app.routes}
-    assert "/local/desktop/activate" in route_paths
-    assert "/local/desktop/shell" not in route_paths
-    assert "/local/desktop/events" not in route_paths
-    assert "/local/desktop/shutdown" not in route_paths
-    assert not any(
-        path.startswith("/local/desktop/") and path != "/local/desktop/activate"
-        for path in route_paths
-    )
-
-
 def test_run_desktop_host_startup_failure_emits_only_error_without_stopped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

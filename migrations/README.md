@@ -7,7 +7,7 @@
 - **启动自动迁移（默认开启）**：`config/conflua.yaml` 中 `database.auto_migrate` 默认为 `true`。无论是 SQLite 还是 PostgreSQL，服务或桌面端启动时都会自动将空库或受支持的旧 revision 升级到当前 head，并在迁移完成后复核 revision。PostgreSQL 自动迁移在事务级写锁 `pg_advisory_xact_lock` 与 `database.postgresql_lock_timeout_seconds` 约束下执行，幂等且防并发。
 - **关闭自动迁移（运维分离模式）**：若需要将迁移账号与运行账号分离，或在上线前手工管控 schema 变更，可设置环境变量 `CONFLUA_DATABASE__AUTO_MIGRATE=false`（或配置 `database.auto_migrate: false`）。关闭后，服务和桌面端启动不再执行迁移，仅校验 revision；遇到空库、缺库或低版本库时会拒绝启动且不修改库结构。
 - **手工迁移 CLI 入口**：
-  - `conflua migrate`（支持 `-o json` / `text`，仅输出后端与状态，不泄露凭据）：同时兼容桌面端打包制品与开发态。Windows 桌面包可使用 `conflua.com migrate` 或 `_internal\conflua-cli.exe migrate`（macOS 使用 `Conflua.app/Contents/MacOS/conflua migrate`），冻结态自动读取 `~/.conflua/.env` 与打包内 `resources/config/conflua.yaml`；开发态可设置 `CONFLUA_PROFILE` 选择对应 `.env.<profile>`。
+  - `conflua migrate`（支持 `-o json` / `text`，仅输出后端与状态，不泄露凭据）：同时兼容桌面端打包制品与开发态。Windows 桌面版可使用安装目录中的 `conflua-cli.exe migrate`（macOS 使用 `Conflua.app/Contents/Resources/backend/conflua-cli migrate`），冻结态自动读取 `~/.conflua/.env` 与打包内 `resources/config/conflua.yaml`；开发态可设置 `CONFLUA_PROFILE` 选择对应 `.env.<profile>`。
   - `python -m conflua.migrate`（仓库内可用 `make migrate`）：源码与容器镜像入口，沿用当前工作目录的 `config/conflua.yaml` 与 `.env.<profile>`。
 
 ## SQLite 初始化或升级

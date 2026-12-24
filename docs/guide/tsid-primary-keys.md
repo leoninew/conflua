@@ -2,7 +2,7 @@
 
 ## 结论
 
-对 Conflua 当前的单实例 `make webapi` 开发运行和单实例 pywebview，`tsidpy==1.1.5` 生成的 TSID 可用于 SQLite 文本主键。写入同一数据库的服务实例必须避免并发共用相同发号节点。
+对 Conflua 当前的单实例 `make webapi` 开发运行和单实例桌面端（Tauri sidecar），`tsidpy==1.1.5` 生成的 TSID 可用于 SQLite 文本主键。写入同一数据库的服务实例必须避免并发共用相同发号节点。
 
 当前 `new_tsid` 使用进程内共享生成器，默认节点为 `0`。应用启动时会自动读取配置 `database.tsid_node`（环境变量 `CONFLUA_DATABASE__TSID_NODE`，范围 `0..1023`）并通过线程安全的 `configure_tsid_node(...)` 切换默认生成器的节点位。生成器的线程锁能协调同一进程内的线程，但不能协调独立进程。发生数据库主键冲突时，SQLite 会拒绝写入；业务事务会回滚，不会覆盖已有记录，但请求会失败。
 
@@ -16,11 +16,11 @@ Makefile 默认使用 `dev` profile，启动参数由 `config/config.yaml`、`.e
 
 开发数据库默认位于工作目录下的 `data/conflua.db`。
 
-### pywebview
+### 桌面端（Tauri sidecar）
 
-`make desktop-dev` 启动一个 pywebview 应用进程。应用在该进程内创建一个 `conflua-api` 服务线程，Uvicorn 使用已构造的应用对象并明确设置 `reload=False`。按此启动方式，线程共享同一进程的 TSID 生成器，由生成器锁协调。
+`make desktop-dev` 启动 Tauri 2 桌面外壳及单一 Python sidecar 进程（`conflua desktop-host`）。sidecar 在该进程内创建一个 `conflua-api` 服务线程，Uvicorn 使用已构造的应用对象并明确设置 `reload=False`。按此启动方式，线程共享同一进程的 TSID 生成器，由生成器锁协调。
 
-桌面数据库默认位于 `~/.conflua/data/conflua.db`。开发 API 和 pywebview 默认都绑定 `127.0.0.1:9081`，通常不能同时占用该端口；两者默认数据库路径也不同。若通过更改端口和数据库配置使两个应用进程同时写同一数据库，仍会有相同节点的多进程冲突风险。项目没有为多个并发实例自动分配节点。
+桌面数据库默认位于 `~/.conflua/data/conflua.db`。开发 API 和桌面端默认都绑定 `127.0.0.1:9081`，通常不能同时占用该端口；两者默认数据库路径也不同。若通过更改端口和数据库配置使两个应用进程同时写同一数据库，仍会有相同节点的多进程冲突风险。项目没有为多个并发实例自动分配节点。
 
 ## SQLite 主键压力测试
 
@@ -39,7 +39,7 @@ CREATE TABLE pk_probe (id TEXT NOT NULL PRIMARY KEY);
 
 固定到同一毫秒的额外压力测试中，同节点为 21,119 / 32,768 次主键冲突 (64.45%)；使用四个不同节点为 0 / 32,768。该冻结时钟场景用于暴露重叠计数空间，不代表日常请求的冲突率。
 
-这些比例只适用于该压力负载和同一个主键作用域，不是 `make webapi` 或 pywebview 的线上失败率。它证明多个进程共享节点 `0` 时会产生实际主键冲突；分配不同节点后，本测试样本未出现冲突。测试不能证明所有时钟回拨、进程重启或节点错误复用的情况都安全。
+这些比例只适用于该压力负载和同一个主键作用域，不是 `make webapi` 或桌面端的线上失败率。它证明多个进程共享节点 `0` 时会产生实际主键冲突；分配不同节点后，本测试样本未出现冲突。测试不能证明所有时钟回拨、进程重启或节点错误复用的情况都安全。
 
 ## 数据与顺序验证
 
@@ -52,6 +52,6 @@ CREATE TABLE pk_probe (id TEXT NOT NULL PRIMARY KEY);
 
 ## 使用建议
 
-- 当前 `make webapi` 和单实例 pywebview 可继续使用 TSID；开发环境确认 reload/worker 的有效配置。
+- 当前 `make webapi` 和单实例桌面端可继续使用 TSID；开发环境确认 reload/worker 的有效配置。
 - 不要让多个 worker 或多个 Conflua 进程共用默认节点 `0` 并写入同一数据库。开发服务与桌面默认使用不同数据库，但同时启动时要注意默认端口冲突。
 - 若多个进程共享同一数据库，必须通过 `database.tsid_node` / `CONFLUA_DATABASE__TSID_NODE`（`0..1023`）为每个同时活跃的发号进程分配互不重复的节点；不要由每个进程随机选节点。还要单独验证重启、时钟回拨和节点回收策略。

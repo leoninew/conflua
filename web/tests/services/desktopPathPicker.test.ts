@@ -10,10 +10,29 @@ import {
   useDesktopPathPickerField,
 } from "@/services/desktopPathPicker";
 import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
+import type * as desktopBridgeModule from "@/services/shell/desktopBridge";
 import { desktopPeer } from "../fixtures/desktopPeer";
+
+const desktopBridgeMocks = vi.hoisted(() => ({
+  bridge: undefined as desktopBridgeModule.DesktopShellBridge | undefined,
+}));
+
+vi.mock("@/services/shell/desktopBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof desktopBridgeModule>();
+  return {
+    ...actual,
+    getDesktopShellBridge: () =>
+      typeof window !== "undefined" &&
+      window.__confluaDesktopShell?.kind === "tauri" &&
+      desktopBridgeMocks.bridge
+        ? desktopBridgeMocks.bridge
+        : actual.getDesktopShellBridge(),
+  };
+});
 
 describe("desktopPathPicker bridge and composables", () => {
   afterEach(() => {
+    desktopBridgeMocks.bridge = undefined;
     resetRemoteContextForTest();
     vi.unstubAllGlobals();
   });
@@ -41,7 +60,7 @@ describe("desktopPathPicker bridge and composables", () => {
     expect(isDesktopFilePickerAvailable()).toBe(false);
   });
 
-  it("calls pywebview pick_directory and pick_file with this-binding and strictly validates responses", async () => {
+  it("calls desktop shell pick_directory and pick_file with this-binding and strictly validates responses", async () => {
     const api = {
       pick_directory: vi.fn(function (this: unknown, initialPath?: string): Promise<unknown> {
         expect(this).toBe(api);
@@ -52,7 +71,10 @@ describe("desktopPathPicker bridge and composables", () => {
         return Promise.resolve({ status: "selected", path: "C:/Tools/codex.exe" });
       }),
     };
-    vi.stubGlobal("window", { pywebview: { api } });
+    desktopBridgeMocks.bridge = api;
+    vi.stubGlobal("window", {
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
+    });
 
     expect(isDesktopDirectoryPickerAvailable()).toBe(true);
     expect(isDesktopFilePickerAvailable()).toBe(true);
@@ -108,60 +130,42 @@ describe("desktopPathPicker bridge and composables", () => {
     await expect(pickDesktopFile("codex", { local: true })).resolves.toBe("C:/Tools/codex.exe");
   });
 
-  it("tracks partial bridge availability and updates on pywebviewready with cleanup on dispose", () => {
-    const listeners = new Map<string, Set<() => void>>();
-    const win: {
-      pywebview?: { api?: Record<string, unknown> };
-      addEventListener: (event: string, listener: () => void) => void;
-      removeEventListener: (event: string, listener: () => void) => void;
-      dispatch: (event: string) => void;
-    } = {
-      addEventListener: vi.fn((event, listener) => {
-        if (!listeners.has(event)) {
-          listeners.set(event, new Set());
-        }
-        listeners.get(event)!.add(listener);
-      }),
-      removeEventListener: vi.fn((event, listener) => {
-        listeners.get(event)?.delete(listener);
-      }),
-      dispatch(event) {
-        for (const listener of listeners.get(event) ?? []) {
-          listener();
-        }
-      },
-    };
-    vi.stubGlobal("window", win);
+  it("tracks partial bridge availability and refreshes via Tauri ready microtask with cleanup on dispose", async () => {
+    vi.stubGlobal("window", {
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
+    });
+    desktopBridgeMocks.bridge = { pick_directory: vi.fn() };
 
     const scope = effectScope();
     const capabilities = scope.run(() => useDesktopPathPickerCapabilities())!;
 
-    expect(capabilities.canPickDirectory.value).toBe(false);
-    expect(capabilities.canPickFile.value).toBe(false);
-    expect(win.addEventListener).toHaveBeenCalledWith("pywebviewready", expect.any(Function));
-    expect(listeners.get("pywebviewready")?.size).toBe(1);
-
-    // Partial injection: directory only
-    win.pywebview = { api: { pick_directory: vi.fn() } };
-    win.dispatch("pywebviewready");
+    // Partial bridge before microtask fires: directory only
     expect(capabilities.canPickDirectory.value).toBe(true);
     expect(capabilities.canPickFile.value).toBe(false);
 
-    // Full injection on subsequent ready signal
-    win.pywebview = { api: { pick_directory: vi.fn(), pick_file: vi.fn() } };
-    win.dispatch("pywebviewready");
+    // Full bridge available when Tauri ready microtask runs
+    desktopBridgeMocks.bridge = { pick_directory: vi.fn(), pick_file: vi.fn() };
+    await Promise.resolve();
     expect(capabilities.canPickDirectory.value).toBe(true);
     expect(capabilities.canPickFile.value).toBe(true);
 
     scope.stop();
-    expect(win.removeEventListener).toHaveBeenCalledWith("pywebviewready", expect.any(Function));
-    expect(listeners.get("pywebviewready")?.size).toBe(0);
 
-    // Mutating after unmount does not update stopped capabilities
-    win.pywebview = undefined;
-    win.dispatch("pywebviewready");
+    // Mutating after dispose does not update stopped capabilities
+    desktopBridgeMocks.bridge = undefined;
+    capabilities.refresh();
     expect(capabilities.canPickDirectory.value).toBe(true);
     expect(capabilities.canPickFile.value).toBe(true);
+
+    // Disposing before the ready microtask fires cancels the refresh
+    desktopBridgeMocks.bridge = { pick_directory: vi.fn() };
+    const cancelledScope = effectScope();
+    const cancelledCapabilities = cancelledScope.run(() => useDesktopPathPickerCapabilities())!;
+    expect(cancelledCapabilities.canPickFile.value).toBe(false);
+    desktopBridgeMocks.bridge = { pick_directory: vi.fn(), pick_file: vi.fn() };
+    cancelledScope.stop();
+    await Promise.resolve();
+    expect(cancelledCapabilities.canPickFile.value).toBe(false);
   });
 
   it("manages busy state, unlocks before onSelected commit, preserves input on cancel/error, and blocks pure Web mode", async () => {

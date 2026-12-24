@@ -211,20 +211,19 @@ def read_package_version(repo_root: Path = REPO_ROOT) -> str:
 
 def expected_release_asset_names(version: str) -> tuple[str, ...]:
     clean = version.removeprefix("v")
-    bases = (
-        f"conflua-{clean}-windows-x64.zip",
-        f"conflua-{clean}-windows-x64-tauri.zip",
-        f"conflua-{clean}-macos-amd64.zip",
+    return (
+        f"conflua-{clean}-windows-x64-tauri-setup.exe",
+        f"conflua-{clean}-windows-x64-tauri-setup.exe.sha256",
+        f"conflua-{clean}-windows-x64-tauri-setup.exe.sig",
+        "latest.json",
+        "latest.json.sha256",
         f"conflua-{clean}-macos-amd64-tauri.zip",
-        f"conflua-{clean}-macos-arm64.zip",
+        f"conflua-{clean}-macos-amd64-tauri.zip.sha256",
         f"conflua-{clean}-macos-arm64-tauri.zip",
+        f"conflua-{clean}-macos-arm64-tauri.zip.sha256",
         f"conflua-{clean}-android.apk",
+        f"conflua-{clean}-android.apk.sha256",
     )
-    names: list[str] = []
-    for base in bases:
-        names.append(base)
-        names.append(f"{base}.sha256")
-    return tuple(names)
 
 
 def parse_git_status_paths(porcelain_output: str) -> list[str]:

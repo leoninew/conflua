@@ -64,7 +64,6 @@ backend = Analysis(
         "pyobjc_framework_Security",
         "bottle",
         "proxy_tools",
-        "conflua.bootstrap.desktop.pywebview",
         "tkinter",
         "PyQt5",
         "PyQt6",

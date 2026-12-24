@@ -12,7 +12,25 @@ import {
 } from "@/services/desktopShellUx";
 import { publishUnreadSummary, resetMessageAlertsForTest } from "@/services/messageAlerts";
 import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
+import type * as desktopBridgeModule from "@/services/shell/desktopBridge";
 import { desktopPeer } from "../fixtures/desktopPeer";
+
+const desktopBridgeMocks = vi.hoisted(() => ({
+  bridge: undefined as desktopBridgeModule.DesktopShellBridge | undefined,
+}));
+
+vi.mock("@/services/shell/desktopBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof desktopBridgeModule>();
+  return {
+    ...actual,
+    getDesktopShellBridge: () =>
+      typeof window !== "undefined" &&
+      window.__confluaDesktopShell?.kind === "tauri" &&
+      desktopBridgeMocks.bridge
+        ? desktopBridgeMocks.bridge
+        : actual.getDesktopShellBridge(),
+  };
+});
 
 describe("desktopShellUx", () => {
   beforeEach(() => {
@@ -22,6 +40,7 @@ describe("desktopShellUx", () => {
   });
 
   afterEach(() => {
+    desktopBridgeMocks.bridge = undefined;
     resetRemoteContextForTest();
     resetMessageAlertsForTest();
     resetDesktopShellUxForTest();
@@ -29,39 +48,18 @@ describe("desktopShellUx", () => {
   });
 
   it("gates canOpenLocalDesktopWorkspace to local PC desktop shell only", () => {
-    // Plain browser (no pywebview)
+    // Plain browser (no desktop shell marker)
     vi.stubGlobal("window", {});
     resetDesktopShellUxForTest();
     expect(canOpenLocalDesktopWorkspace.value).toBe(false);
 
-    // Desktop shell, local target
-    const listeners = new Map<string, Set<() => void>>();
-    const win: {
-      pywebview?: { api?: Record<string, unknown> };
-      addEventListener: (type: string, fn: () => void) => void;
-      removeEventListener: (type: string, fn: () => void) => void;
-    } = {
-      addEventListener(type, fn) {
-        let set = listeners.get(type);
-        if (!set) {
-          set = new Set();
-          listeners.set(type, set);
-        }
-        set.add(fn);
-      },
-      removeEventListener(type, fn) {
-        listeners.get(type)?.delete(fn);
-      },
-    };
-    vi.stubGlobal("window", win);
+    // Tauri desktop shell, local target
+    vi.stubGlobal("window", {
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
     resetDesktopShellUxForTest();
-    expect(canOpenLocalDesktopWorkspace.value).toBe(false);
-
-    // Inject pywebview and dispatch pywebviewready -> becomes true reactively
-    win.pywebview = { api: {} };
-    for (const fn of listeners.get("pywebviewready") ?? []) {
-      fn();
-    }
     expect(canOpenLocalDesktopWorkspace.value).toBe(true);
 
     // Controlling a remote PC peer disables local workspace opening immediately
@@ -88,13 +86,12 @@ describe("desktopShellUx", () => {
       closeBehavior: "minimize_to_tray",
       platform: "win32",
     });
+    desktopBridgeMocks.bridge = {
+      desktop_shell_get_state,
+      desktop_shell_set_close_behavior,
+    };
     vi.stubGlobal("window", {
-      pywebview: {
-        api: {
-          desktop_shell_get_state,
-          desktop_shell_set_close_behavior,
-        },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     });
     resetDesktopShellUxForTest();
 
@@ -124,13 +121,12 @@ describe("desktopShellUx", () => {
       status: "missing_path",
       code: "workspace_path_not_found",
     });
+    desktopBridgeMocks.bridge = {
+      open_workspace_in_explorer,
+      open_workspace_in_terminal,
+    };
     vi.stubGlobal("window", {
-      pywebview: {
-        api: {
-          open_workspace_in_explorer,
-          open_workspace_in_terminal,
-        },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     });
     resetDesktopShellUxForTest();
 
@@ -172,10 +168,9 @@ describe("desktopShellUx", () => {
 
   it("bridges unread summaries to tray with deduplication and clean error handling", async () => {
     const desktop_shell_set_unread_state = vi.fn().mockResolvedValue({ status: "ok" });
+    desktopBridgeMocks.bridge = { desktop_shell_set_unread_state };
     vi.stubGlobal("window", {
-      pywebview: {
-        api: { desktop_shell_set_unread_state },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     });
     resetDesktopShellUxForTest();
 

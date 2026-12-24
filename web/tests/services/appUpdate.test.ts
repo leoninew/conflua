@@ -18,6 +18,24 @@ import {
   type AppUpdateSnapshot,
 } from "@/services/appUpdateTypes";
 import { resetRemoteContextForTest } from "@/services/remoteContext";
+import type * as desktopBridgeModule from "@/services/shell/desktopBridge";
+
+const desktopBridgeMocks = vi.hoisted(() => ({
+  bridge: undefined as desktopBridgeModule.DesktopShellBridge | undefined,
+}));
+
+vi.mock("@/services/shell/desktopBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof desktopBridgeModule>();
+  return {
+    ...actual,
+    getDesktopShellBridge: () =>
+      typeof window !== "undefined" &&
+      window.__confluaDesktopShell?.kind === "tauri" &&
+      desktopBridgeMocks.bridge
+        ? desktopBridgeMocks.bridge
+        : actual.getDesktopShellBridge(),
+  };
+});
 
 function makeSnapshot(overrides: Partial<AppUpdateSnapshot> = {}): AppUpdateSnapshot {
   return {
@@ -79,6 +97,7 @@ describe("appUpdate service", () => {
   });
 
   afterEach(() => {
+    desktopBridgeMocks.bridge = undefined;
     resetAppUpdateForTest();
     resetRemoteContextForTest();
     vi.unstubAllGlobals();
@@ -190,7 +209,7 @@ describe("appUpdate service", () => {
     expect(await openAppUpdateDownload()).toBe(false);
   });
 
-  it("handles PC desktop pywebview update bridge and folder opening", async () => {
+  it("handles PC desktop Tauri shell update bridge and folder opening", async () => {
     const readySnap = makeSnapshot({
       platform: "desktop",
       status: "ready_to_install",
@@ -210,18 +229,17 @@ describe("appUpdate service", () => {
     const app_update_install = vi.fn(async () => ({ ...readySnap, status: "installing" }));
     const app_update_open_download = vi.fn(async () => ({ ok: true }));
 
+    desktopBridgeMocks.bridge = {
+      confirm_exit: vi.fn(),
+      app_update_get_state,
+      app_update_check,
+      app_update_download,
+      app_update_cancel,
+      app_update_install,
+      app_update_open_download,
+    };
     const win = createEventWindow({
-      pywebview: {
-        api: {
-          confirm_exit: vi.fn(),
-          app_update_get_state,
-          app_update_check,
-          app_update_download,
-          app_update_cancel,
-          app_update_install,
-          app_update_open_download,
-        },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     });
     vi.stubGlobal("window", win);
 

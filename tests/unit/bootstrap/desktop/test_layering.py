@@ -9,6 +9,7 @@ HOST_ROOT = (
 FORBIDDEN_PREFIXES: tuple[str, ...] = (
     "webview",
     "clr",
+    "pythonnet",
     "System",
     "AppKit",
     "conflua.bootstrap.desktop.pywebview",

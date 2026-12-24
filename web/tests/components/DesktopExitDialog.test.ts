@@ -14,11 +14,29 @@ import { renderToString } from "vue/server-renderer";
 import { createAppI18n } from "@/i18n";
 import type * as desktopExitModule from "@/services/desktopExit";
 import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
+import type * as desktopBridgeModule from "@/services/shell/desktopBridge";
 import { desktopPeer } from "../fixtures/desktopPeer";
 
 const dialogMocks = vi.hoisted(() => ({
   override: null as ReturnType<typeof desktopExitModule.useDesktopExitDialog> | null,
 }));
+
+const desktopBridgeMocks = vi.hoisted(() => ({
+  bridge: undefined as desktopBridgeModule.DesktopShellBridge | undefined,
+}));
+
+vi.mock("@/services/shell/desktopBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof desktopBridgeModule>();
+  return {
+    ...actual,
+    getDesktopShellBridge: () =>
+      typeof window !== "undefined" &&
+      window.__confluaDesktopShell?.kind === "tauri" &&
+      desktopBridgeMocks.bridge
+        ? desktopBridgeMocks.bridge
+        : actual.getDesktopShellBridge(),
+  };
+});
 
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -136,6 +154,7 @@ function createMockRenderer() {
 describe("DesktopExitDialog and desktopExit bridge", () => {
   afterEach(() => {
     dialogMocks.override = null;
+    desktopBridgeMocks.bridge = undefined;
     resetRemoteContextForTest();
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -159,14 +178,13 @@ describe("DesktopExitDialog and desktopExit bridge", () => {
     expect(win.__confluaRequestDesktopExit).toBeUndefined();
   });
 
-  it("calls pywebview snake_case exit API methods and strictly validates responses", async () => {
+  it("calls desktop shell snake_case exit API methods and strictly validates responses", async () => {
     const confirm_exit = vi.fn().mockResolvedValue({ status: "closing", failures: [] });
     const force_exit = vi.fn().mockResolvedValue({ status: "closing", failures: [] });
     const cancel_exit = vi.fn().mockResolvedValue({ status: "cancelled" });
+    desktopBridgeMocks.bridge = { confirm_exit, force_exit, cancel_exit };
     vi.stubGlobal("window", {
-      pywebview: {
-        api: { confirm_exit, force_exit, cancel_exit },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     });
 
     await expect(confirmDesktopExit(true)).resolves.toEqual({ status: "closing", failures: [] });
@@ -202,10 +220,9 @@ describe("DesktopExitDialog and desktopExit bridge", () => {
     const confirm_exit = vi.fn();
     const force_exit = vi.fn();
     const cancel_exit = vi.fn().mockResolvedValue({ status: "cancelled" });
+    desktopBridgeMocks.bridge = { confirm_exit, force_exit, cancel_exit };
     const win = {
-      pywebview: {
-        api: { confirm_exit, force_exit, cancel_exit },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     } as unknown as Window;
     vi.stubGlobal("window", win);
 
@@ -284,10 +301,9 @@ describe("DesktopExitDialog and desktopExit bridge", () => {
         }),
     );
     const force_exit = vi.fn().mockResolvedValue({ status: "closing", failures: [] });
+    desktopBridgeMocks.bridge = { confirm_exit, force_exit };
     const win = {
-      pywebview: {
-        api: { confirm_exit, force_exit },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     } as unknown as Window;
     vi.stubGlobal("window", win);
 
@@ -341,10 +357,9 @@ describe("DesktopExitDialog and desktopExit bridge", () => {
 
   it("renders idle close confirmation, active session confirmation, force exit state, and cleans up on unmount", async () => {
     const confirm_exit = vi.fn().mockResolvedValue({ status: "closing", failures: [] });
+    desktopBridgeMocks.bridge = { confirm_exit };
     const win = {
-      pywebview: {
-        api: { confirm_exit },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     } as unknown as Window;
     vi.stubGlobal("window", win);
 

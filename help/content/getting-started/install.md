@@ -4,29 +4,26 @@
 
 | 平台 | 下载文件 | 怎么用 |
 | --- | --- | --- |
-| **Windows x64（PyWebView）** | `conflua-<version>-windows-x64.zip` | 解压后双击 `conflua.exe`（需 WebView2 Runtime） |
-| **Windows x64（Tauri 2，并行版）** | `conflua-<version>-windows-x64-tauri.zip` | 解压后双击 `conflua.exe`（需 WebView2 Runtime；Rust 外壳 + Python sidecar） |
-| **macOS（Apple Silicon / Intel，PyWebView）** | `conflua-<version>-macos-arm64.zip` / `conflua-<version>-macos-amd64.zip` | 解压后把 `Conflua.app` 拖进应用程序打开 |
-| **macOS（Apple Silicon / Intel，Tauri 2 并行版）** | `conflua-<version>-macos-arm64-tauri.zip` / `conflua-<version>-macos-amd64-tauri.zip` | 解压后把 `Conflua.app` 拖进应用程序打开（Rust 外壳 + WKWebView + Python sidecar） |
-| **Android** | `conflua-<version>-android.apk` | 手机直接安装，通过局域网或网关连电脑 |
+| **Windows x64** | `conflua-<version>-windows-x64-tauri-setup.exe` | 按用户安装 NSIS 安装包（免管理员权限，需 WebView2 Runtime），配 `.sha256` / `.sig` / `latest.json` 自动更新 |
+| **macOS（Apple Silicon / Intel）** | `conflua-<version>-macos-arm64-tauri.zip` / `conflua-<version>-macos-amd64-tauri.zip` | 解压后把 `Conflua.app` 拖进应用程序打开（配 `.sha256`） |
+| **Android** | `conflua-<version>-android.apk` | 手机直接安装（配 `.sha256`），通过局域网或网关连电脑 |
 | **移动 Web / PWA** | 无需下载 | 手机浏览器打开电脑地址，添加到主屏幕即可 |
 
 ## Windows 桌面版
 
-Windows x64 提供 **PyWebView** 与 **Tauri 2** 两种并行版本，核心功能一致，均共用 `~/.conflua/` 数据目录（配置、数据库、窗口状态与单实例锁，同一时刻只运行一个实例），按需择一解压使用：
+Windows x64 统一采用 Tauri 2（Rust 外壳 + WebView2 + Python sidecar）按用户安装 NSIS 安装包（不再发布 PyWebView 版与 Windows 便携 ZIP）：
 
-1. 下载并解压 `conflua-<version>-windows-x64.zip`（PyWebView）或 `conflua-<version>-windows-x64-tauri.zip`（Tauri 2）到固定目录。
-2. 保留同目录下的 `_internal/` 文件夹（Tauri 版还需保留同级 `conflua-cli.exe`），不要把 `conflua.exe` 单独拷走。
-3. 双击 `conflua.exe` 启动；如果系统提示缺少 WebView2 Runtime，按提示安装即可。
-4. 想在终端用命令行或 stdio MCP：PyWebView 版运行解压目录里的 `conflua.exe`（内部由 `conflua.com` 转发），Tauri 版运行同目录里的 `conflua-cli.exe`（也可将该目录加入 `PATH`）。
-5. 过渡版本中 PyWebView 版优先升级到后续 PyWebView 制品；当后续纯 Tauri 版本停止发布 PyWebView 资产（仅保留 `-tauri` 资产名）时，过渡版 PyWebView 会自动跨外壳原地替换为 Tauri 2 版（此时同目录 `conflua.com` 会变为 `conflua-cli.exe`，手工 CLI 脚本需同步调整；`~/.conflua/` 数据自动沿用）。
+1. 下载并运行 `conflua-<version>-windows-x64-tauri-setup.exe` 完成按用户安装（无需管理员权限；如系统提示缺少 WebView2 Runtime，按提示安装即可）。
+2. 安装目录内的 `conflua.exe` 依赖同级 `conflua-cli.exe` 与 `_internal/`，请勿将 `conflua.exe` 单独拷走。
+3. 命令行或 stdio MCP 入口为安装目录中的 `conflua-cli.exe`（可按需加入 `PATH`）。
+4. **从旧版（`v0.228.0` / `v0.237.1`）升级说明**：正式版继续保留 `-tauri` 资产名与 `.sha256`，旧版 PyWebView 与便携 ZIP 可自动升级至签名 NSIS 安装版。升级后旧便携目录原样保留，应用首次启动会提示手动清理（程序不会自动删除）；命令行入口由 `conflua.com` 换为 `conflua-cli.exe`（托管 MCP 会自动重同步，手工 CLI 脚本需同步调整）；`~/.conflua/` 数据自动沿用。
 
 ## macOS 桌面版
 
-1. 按芯片选择 Apple Silicon（`arm64`）或 Intel（`amd64`）对应的 ZIP（推荐并行尝鲜 `-tauri.zip`）解压，把 `Conflua.app` 放进「应用程序」。
+1. 按芯片选择 Apple Silicon（`arm64`）或 Intel（`amd64`）对应的 `-tauri.zip` 解压，把 `Conflua.app` 放进「应用程序」。
 2. **首次打开放行**：当前版本尚未经过 Apple Developer ID 公证；首次打开若系统提示无法验证开发者，请在确认来源后右键点「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。若使用团队/自用固定自签证书，请一次性导入并信任对应公钥 `.cer`（见仓库 `docs/guide/macos-signing-release.md`），之后覆盖升级可保留隐私授权。
-3. 桌面应用启动时会自动读取登录 shell 的 `PATH`，通常能直接找到本机装好的智能体 CLI。命令行可执行文件位置：PyWebView 版在 `Conflua.app/Contents/MacOS/conflua`，Tauri 2 版在 `Conflua.app/Contents/Resources/backend/conflua-cli`。
-4. **跨外壳升级提示**：过渡版 PyWebView 检测到后续纯 Tauri Release 时会自动跨外壳整包替换；共享 `~/.conflua/` 核心数据完整保留，但 WKWebView 与旧版 WebView 的 `localStorage` 彼此独立，界面缩放、消息提醒开关和未发草稿等轻量前端状态会重置。
+3. 桌面应用启动时会自动读取登录 shell 的 `PATH`，通常能直接找到本机装好的智能体 CLI。命令行可执行文件位于 `Conflua.app/Contents/Resources/backend/conflua-cli`。
+4. **从旧版（`v0.228.0` / `v0.237.1`）升级说明**：旧版 PyWebView 会通过保留的 `-tauri.zip` 资产名自动整包替换为 Tauri 2 版；共享 `~/.conflua/` 核心数据完整保留，但 WKWebView `localStorage` 彼此独立，界面缩放、消息提醒开关和未发草稿等轻量前端状态会重置一次；CLI 路径由 `Contents/MacOS/conflua` 调整为 `Contents/Resources/backend/conflua-cli`。
 
 ## Android App
 
@@ -46,8 +43,7 @@ Windows x64 提供 **PyWebView** 与 **Tauri 2** 两种并行版本，核心功�
 
 ```bash
 make deps               # 安装依赖
-make desktop-dev        # 构建前端并启动开发态桌面版（PyWebView）
-make desktop-tauri-dev  # 构建前端并启动开发态桌面版（Tauri 2，需 Rust 1.90+）
+make desktop-dev        # 构建前端并启动开发态桌面版（Tauri 2，需 Rust 1.90+）
 make install            # 安装可编辑 conflua CLI（自带插件由启动时自动同步）
 make uninstall          # 卸载 CLI、插件及本机市场注册
 ```

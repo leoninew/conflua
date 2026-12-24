@@ -1,4 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type * as desktopBridgeModule from "@/services/shell/desktopBridge";
+
+const desktopBridgeMocks = vi.hoisted(() => ({
+  bridge: undefined as desktopBridgeModule.DesktopShellBridge | undefined,
+}));
+
+vi.mock("@/services/shell/desktopBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof desktopBridgeModule>();
+  return {
+    ...actual,
+    getDesktopShellBridge: () =>
+      typeof window !== "undefined" &&
+      window.__confluaDesktopShell?.kind === "tauri" &&
+      desktopBridgeMocks.bridge
+        ? desktopBridgeMocks.bridge
+        : actual.getDesktopShellBridge(),
+  };
+});
 
 const base = {
   config: {
@@ -33,6 +51,7 @@ const lan = {
 
 describe("desktop remote access bridge", () => {
   afterEach(() => {
+    desktopBridgeMocks.bridge = undefined;
     vi.unstubAllGlobals();
     vi.resetModules();
   });
@@ -214,13 +233,14 @@ describe("desktop remote access bridge", () => {
       ],
     };
     const nativeWindow = new EventTarget() as EventTarget & {
-      pywebview?: { api: Record<string, unknown> };
+      __confluaDesktopShell?: { kind: string; apiVersion: number };
     };
     const api = {
       remote_access_get_state: vi.fn().mockResolvedValue({ ...base, lan: multiLan }),
       remote_access_save_lan_config: vi.fn().mockResolvedValue({ ...base, lan: multiLan }),
     };
-    nativeWindow.pywebview = { api };
+    desktopBridgeMocks.bridge = api;
+    nativeWindow.__confluaDesktopShell = { kind: "tauri", apiVersion: 1 };
     vi.stubGlobal("window", nativeWindow);
 
     const service = await import("@/services/remoteAccessBridge");
@@ -238,14 +258,15 @@ describe("desktop remote access bridge", () => {
 
   it("calls each action on its bound API and prevents stale refreshes from replacing newer state", async () => {
     const target = new EventTarget() as EventTarget & {
-      pywebview?: { api: Record<string, unknown> };
+      __confluaDesktopShell?: { kind: string; apiVersion: number };
     };
     let resolveOlder!: (value: unknown) => void;
     const older = new Promise((resolve) => {
       resolveOlder = resolve;
     });
+    let returnOlder = false;
     const api = {
-      remote_access_get_state: vi.fn().mockResolvedValueOnce(base).mockReturnValueOnce(older),
+      remote_access_get_state: vi.fn(() => (returnOlder ? older : Promise.resolve(base))),
       remote_access_refresh_state: vi.fn().mockResolvedValue({ ...base, lan }),
       remote_access_save_config: vi.fn(function (this: unknown) {
         expect(this).toBe(api);
@@ -258,12 +279,14 @@ describe("desktop remote access bridge", () => {
       remote_access_reject_pairing: vi.fn().mockResolvedValue(base),
       remote_access_revoke_grant: vi.fn().mockResolvedValue(base),
     };
-    target.pywebview = { api };
+    desktopBridgeMocks.bridge = api;
+    target.__confluaDesktopShell = { kind: "tauri", apiVersion: 1 };
     vi.stubGlobal("window", target);
     const service = await import("@/services/remoteAccessBridge");
     const bridge = service.useRemoteAccessBridge();
     service.initRemoteAccessBridge();
     await vi.waitFor(() => expect(bridge.snapshot.value).toEqual(base));
+    returnOlder = true;
     const oldRefresh = bridge.refresh();
     const input = { gateUrl: "http://gate", serverDeviceId: "pc-test", deviceSecret: "secret" };
     await bridge.saveConfig(input);
@@ -440,7 +463,7 @@ describe("desktop remote access bridge", () => {
     }
   });
 
-  it("supports multi-gateway CRUD and independent enable toggles over PyWebView and local HTTP transports", async () => {
+  it("supports multi-gateway CRUD and independent enable toggles over desktop shell bridge and local HTTP transports", async () => {
     const gateway = { id: "gw-1", label: "Team Gate", url: "https://gate.team.example" };
     const gatewayWithState = {
       ...gateway,
@@ -476,9 +499,10 @@ describe("desktop remote access bridge", () => {
       remote_access_delete_gateway: vi.fn().mockResolvedValue({ ...base, gateways: [] }),
     };
     const nativeWindow = new EventTarget() as EventTarget & {
-      pywebview?: { api: Record<string, unknown> };
+      __confluaDesktopShell?: { kind: string; apiVersion: number };
     };
-    nativeWindow.pywebview = { api };
+    desktopBridgeMocks.bridge = api;
+    nativeWindow.__confluaDesktopShell = { kind: "tauri", apiVersion: 1 };
     vi.stubGlobal("window", nativeWindow);
 
     let service = await import("@/services/remoteAccessBridge");
@@ -512,6 +536,7 @@ describe("desktop remote access bridge", () => {
     expect(api.remote_access_delete_gateway).toHaveBeenCalledWith("gw-1");
 
     vi.resetModules();
+    desktopBridgeMocks.bridge = undefined;
     vi.stubGlobal("window", new EventTarget());
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/local/remote-access/state") {

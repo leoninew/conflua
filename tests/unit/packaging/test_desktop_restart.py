@@ -25,20 +25,6 @@ def test_package_paths_for_supported_platforms(restart_script: ModuleType, tmp_p
     assert mac_dir == tmp_path / "dist" / "Conflua.app"
     assert mac_exe == tmp_path / "dist" / "Conflua.app" / "Contents" / "MacOS" / "conflua"
 
-    tauri_win_dir, tauri_win_exe = restart_script.package_paths(
-        tmp_path, platform_name="win32", edition="tauri"
-    )
-    assert tauri_win_dir == tmp_path / "dist" / "tauri" / "conflua"
-    assert tauri_win_exe == tmp_path / "dist" / "tauri" / "conflua" / "conflua.exe"
-
-    tauri_mac_dir, tauri_mac_exe = restart_script.package_paths(
-        tmp_path, platform_name="darwin", edition="tauri"
-    )
-    assert tauri_mac_dir == tmp_path / "dist" / "tauri" / "Conflua.app"
-    assert tauri_mac_exe == (
-        tmp_path / "dist" / "tauri" / "Conflua.app" / "Contents" / "MacOS" / "conflua"
-    )
-
     with pytest.raises(RuntimeError, match="Unsupported desktop rebuild platform"):
         restart_script.package_paths(tmp_path, platform_name="linux")
 
@@ -60,7 +46,7 @@ def test_is_locking_process_matches_package_tree_and_webview2(
     assert restart_script.is_locking_process(
         pid=201,
         name="conflua-cli.exe",
-        exe=str(package_dir / "_internal" / "conflua-cli.exe"),
+        exe=str(package_dir / "conflua-cli.exe"),
         cmdline=(),
         package_dir=package_dir,
         platform_name="win32",
@@ -104,24 +90,14 @@ def test_is_locking_process_matches_package_tree_and_webview2(
         current_pid=100,
     )
 
-    tauri_mac_dir = tmp_path / "dist" / "tauri" / "Conflua.app"
+    mac_dir = tmp_path / "dist" / "Conflua.app"
     assert restart_script.is_locking_process(
         pid=205,
         name="conflua-cli",
-        exe=str(tauri_mac_dir / "Contents" / "Resources" / "backend" / "conflua-cli"),
+        exe=str(mac_dir / "Contents" / "Resources" / "backend" / "conflua-cli"),
         cmdline=(),
-        package_dir=tauri_mac_dir,
+        package_dir=mac_dir,
         platform_name="darwin",
-        current_pid=100,
-    )
-    tauri_win_dir = tmp_path / "dist" / "tauri" / "conflua"
-    assert restart_script.is_locking_process(
-        pid=206,
-        name="conflua-cli.exe",
-        exe=str(tauri_win_dir / "conflua-cli.exe"),
-        cmdline=(),
-        package_dir=tauri_win_dir,
-        platform_name="win32",
         current_pid=100,
     )
 
@@ -139,7 +115,7 @@ def test_stop_locking_processes_stops_primary_before_children(
     child = restart_script.ProcessMatch(
         pid=20,
         name="conflua-cli.exe",
-        exe=str(package_dir / "_internal" / "conflua-cli.exe"),
+        exe=str(package_dir / "conflua-cli.exe"),
         cmdline=(),
     )
     snapshots = [[child, primary], []]
@@ -206,24 +182,18 @@ def test_launch_detached_worker_uses_wmi_on_windows(
     cmd = captured["command"]
     assert isinstance(cmd, list)
     assert "--detach" not in cmd
-    assert "--edition" in cmd
-    assert cmd[cmd.index("--edition") + 1] == "pywebview"
+    assert "--edition" not in cmd
     assert "--delay" in cmd
     assert str(restart_script.DEFAULT_DETACH_DELAY_SECONDS) in cmd
     assert "--fast" in cmd
     assert "--skip-web-build" in cmd
 
-    tauri_args = restart_script.parse_args(
-        ["--edition", "tauri", "--detach", "--log-file", str(log_path)]
-    )
-    assert restart_script._build_worker_args(tauri_args, log_path)[2:4] == ["--edition", "tauri"]
 
-
-def test_rebuild_and_restart_delegates_to_desktop_build(
+def test_rebuild_and_restart_delegates_to_tauri_build_on_windows(
     restart_script: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     log_path = tmp_path / "rebuild.log"
-    args = restart_script.parse_args(["--fast", "--no-restart", "--log-file", str(log_path)])
+    args = restart_script.parse_args(["--no-restart", "--log-file", str(log_path)])
 
     monkeypatch.setattr(restart_script, "build_toolchain_env", lambda: {"PATH": "/tools"})
     monkeypatch.setattr(restart_script, "resolve_uv_executable", lambda env: "/tools/uv")
@@ -232,22 +202,22 @@ def test_rebuild_and_restart_delegates_to_desktop_build(
 
     build_calls: list[dict[str, object]] = []
 
-    def fake_build_desktop_package(
+    def fake_build_tauri_package(
         *,
         repo_root: Path,
         skip_web_build: bool,
         env: Mapping[str, str],
         run_step: Callable[[str, Sequence[str], Path, dict[str, str]], None],
-        before_pyinstaller: Callable[[], None] | None = None,
         system: str | None = None,
         macos_signing: object = None,
-    ) -> None:
-        build_calls.append({"repo_root": repo_root, "skip_web_build": skip_web_build})
-        if before_pyinstaller is not None:
-            before_pyinstaller()
+    ) -> Path:
+        build_calls.append(
+            {"repo_root": repo_root, "skip_web_build": skip_web_build, "system": system}
+        )
+        return repo_root / "dist" / "conflua"
 
-    monkeypatch.setattr(restart_script, "build_desktop_package", fake_build_desktop_package)
-    recorded_cmds: list[list[str]] = []
+    monkeypatch.setattr(restart_script, "build_tauri_package", fake_build_tauri_package)
+    recorded_cmds: list[tuple[str, list[str]]] = []
 
     def fake_run_checked(
         label: str,
@@ -257,7 +227,7 @@ def test_rebuild_and_restart_delegates_to_desktop_build(
         env: dict[str, str],
         logger: object,
     ) -> None:
-        recorded_cmds.append(list(command))
+        recorded_cmds.append((label, list(command)))
 
     monkeypatch.setattr(restart_script, "run_checked", fake_run_checked)
     launch_mock = Mock()
@@ -266,24 +236,26 @@ def test_rebuild_and_restart_delegates_to_desktop_build(
     rc = restart_script.rebuild_and_restart(args, repo_root=tmp_path, platform_name="win32")
 
     assert rc == 0
-    assert stop_mock.call_count == 2
-    assert build_calls == [{"repo_root": tmp_path, "skip_web_build": False}]
+    assert stop_mock.call_count == 1
+    assert build_calls == [{"repo_root": tmp_path, "skip_web_build": False, "system": "windows"}]
     assert launch_mock.call_count == 0
     assert recorded_cmds == [
-        [
-            "/tools/uv",
-            "run",
-            "--locked",
-            "--no-sync",
-            "python",
-            "scripts/desktop_build.py",
-            "--smoke",
-        ]
+        (
+            "Validating package (scripts/desktop_build.py)...",
+            [
+                "/tools/uv",
+                "run",
+                "--locked",
+                "--no-sync",
+                "python",
+                "scripts/desktop_build.py",
+            ],
+        )
     ]
     assert log_path.is_file()
 
 
-def test_rebuild_and_restart_tauri_macos_forwards_signing_env_without_secret_leak(
+def test_rebuild_and_restart_macos_forwards_signing_env_without_secret_leak(
     restart_script: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     log_path = tmp_path / "rebuild-tauri.log"
@@ -300,9 +272,7 @@ def test_rebuild_and_restart_tauri_macos_forwards_signing_env_without_secret_lea
         + "\n",
         encoding="utf-8",
     )
-    args = restart_script.parse_args(
-        ["--edition", "tauri", "--fast", "--no-restart", "--log-file", str(log_path)]
-    )
+    args = restart_script.parse_args(["--fast", "--no-restart", "--log-file", str(log_path)])
 
     monkeypatch.setattr(restart_script, "build_toolchain_env", lambda: {"PATH": "/tools"})
     monkeypatch.setattr(restart_script, "resolve_uv_executable", lambda env: "/tools/uv")
@@ -323,7 +293,7 @@ def test_rebuild_and_restart_tauri_macos_forwards_signing_env_without_secret_lea
         captured["env"] = dict(env)
         captured["system"] = system
         captured["signing"] = macos_signing
-        return repo_root / "dist" / "tauri" / "Conflua.app"
+        return repo_root / "dist" / "Conflua.app"
 
     monkeypatch.setattr(restart_script, "build_tauri_package", fake_build_tauri_package)
     recorded_finalize: list[tuple[list[str], dict[str, str]]] = []
@@ -360,8 +330,6 @@ def test_rebuild_and_restart_tauri_macos_forwards_signing_env_without_secret_lea
         "--no-sync",
         "python",
         "scripts/desktop_build.py",
-        "--edition",
-        "tauri",
         "--smoke",
     ]
     assert recorded_finalize[0][1]["CONFLUA_MACOS_REQUIRE_SIGNED"] == "1"

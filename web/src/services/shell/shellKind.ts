@@ -15,7 +15,6 @@ declare global {
 }
 
 type ShellProbeWindow = Window & {
-  pywebview?: unknown;
   __confluaAndroidShell?: unknown;
   __TAURI_INTERNALS__?: unknown;
 };
@@ -29,7 +28,7 @@ export function shellKind(): ShellKind {
     return "browser";
   }
   const probe = window as ShellProbeWindow;
-  if (probe.__confluaDesktopShell || probe.pywebview) {
+  if (probe.__confluaDesktopShell) {
     return "desktop";
   }
   if (probe.__confluaAndroidShell) {

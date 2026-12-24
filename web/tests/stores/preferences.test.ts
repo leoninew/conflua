@@ -1019,7 +1019,7 @@ describe("preferences", () => {
   it("reads and writes local PC preferences with { local: true } while controlling a desktop peer", async () => {
     const entries = new Map<string, string>();
     vi.stubGlobal("window", {
-      pywebview: { api: {} },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
       localStorage: {
         getItem: (key: string) => entries.get(key) ?? null,
         setItem: (key: string, value: string) => {
@@ -1070,7 +1070,7 @@ describe("preferences", () => {
         ["conflua:client:language", JSON.stringify("en")],
       ]);
       vi.stubGlobal("window", {
-        ...(desktopShell ? { pywebview: { api: {} } } : {}),
+        ...(desktopShell ? { __confluaDesktopShell: { kind: "tauri", apiVersion: 1 } } : {}),
         localStorage: {
           getItem: (key: string) => entries.get(key) ?? null,
           setItem: (key: string, value: string) => {

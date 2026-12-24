@@ -64,9 +64,9 @@ describe("remoteContext", () => {
     }
   });
 
-  it("never enters remote mode inside pywebview desktop shell", () => {
+  it("never enters remote mode inside Tauri desktop shell", () => {
     vi.stubGlobal("window", {
-      pywebview: { api: {} },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
       localStorage: memoryStorage(),
       location: { pathname: "/remote", search: "?device=pc-home-01" },
     });

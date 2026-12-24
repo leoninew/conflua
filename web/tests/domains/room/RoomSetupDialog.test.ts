@@ -6,8 +6,26 @@ import { useRoomWorkspaceDirectoryPicker } from "@/domains/room/directoryPicker"
 import type { MessageDescriptor } from "@/i18n";
 import type { Room } from "@/services/roomApi";
 import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
+import type * as desktopBridgeModule from "@/services/shell/desktopBridge";
 import { useRoomsStore } from "@/stores/rooms";
 import { desktopPeer } from "../../fixtures/desktopPeer";
+
+const desktopBridgeMocks = vi.hoisted(() => ({
+  bridge: undefined as desktopBridgeModule.DesktopShellBridge | undefined,
+}));
+
+vi.mock("@/services/shell/desktopBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof desktopBridgeModule>();
+  return {
+    ...actual,
+    getDesktopShellBridge: () =>
+      typeof window !== "undefined" &&
+      window.__confluaDesktopShell?.kind === "tauri" &&
+      desktopBridgeMocks.bridge
+        ? desktopBridgeMocks.bridge
+        : actual.getDesktopShellBridge(),
+  };
+});
 
 function flushPromises(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -19,6 +37,7 @@ describe("RoomSetupDialog workspace directory picker integration", () => {
   });
 
   afterEach(() => {
+    desktopBridgeMocks.bridge = undefined;
     resetRemoteContextForTest();
     vi.unstubAllGlobals();
   });
@@ -156,13 +175,14 @@ describe("RoomSetupDialog workspace directory picker integration", () => {
     }
   });
 
-  it("keeps native pywebview pick_directory on local desktop shell and falls back to embedded picker for remote peers", async () => {
+  it("keeps native Tauri pick_directory on local desktop shell and falls back to embedded picker for remote peers", async () => {
     const pickDirectory = vi.fn().mockResolvedValue({
       status: "selected",
       path: "D:/Workspace/native-picked",
     });
+    desktopBridgeMocks.bridge = { pick_directory: pickDirectory };
     vi.stubGlobal("window", {
-      pywebview: { api: { pick_directory: pickDirectory } },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
     });

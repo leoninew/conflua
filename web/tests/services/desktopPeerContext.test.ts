@@ -15,16 +15,38 @@ import {
   pickDesktopDirectory,
   useDesktopPathPickerCapabilities,
 } from "@/services/desktopPathPicker";
+import type * as desktopBridgeModule from "@/services/shell/desktopBridge";
 import { desktopPeer } from "../fixtures/desktopPeer";
 
+const desktopBridgeMocks = vi.hoisted(() => ({
+  bridge: undefined as desktopBridgeModule.DesktopShellBridge | undefined,
+}));
+
+vi.mock("@/services/shell/desktopBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof desktopBridgeModule>();
+  return {
+    ...actual,
+    getDesktopShellBridge: () =>
+      typeof window !== "undefined" &&
+      window.__confluaDesktopShell?.kind === "tauri" &&
+      desktopBridgeMocks.bridge
+        ? desktopBridgeMocks.bridge
+        : actual.getDesktopShellBridge(),
+  };
+});
+
 afterEach(() => {
+  desktopBridgeMocks.bridge = undefined;
   resetRemoteContextForTest();
   vi.unstubAllGlobals();
 });
 
 it("keeps the shell local while changing rendered images, drafts and native picker capabilities", async () => {
   const pick = vi.fn().mockResolvedValue({ status: "selected", path: "C:\\work" });
-  vi.stubGlobal("window", { pywebview: { api: { pick_directory: pick, pick_file: pick } } });
+  desktopBridgeMocks.bridge = { pick_directory: pick, pick_file: pick };
+  vi.stubGlobal("window", {
+    __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
+  });
   const capabilities = useDesktopPathPickerCapabilities();
   const draftKey = () => channelCacheKey("room", "channel", "draft");
   const local = draftKey();

@@ -31,7 +31,6 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-desktop = ["pywebview==6.2.1"]
 postgres = ["psycopg[binary]==3.3.4"]
 
 [project.scripts]

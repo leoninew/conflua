@@ -27,196 +27,6 @@ concurrency:
   cancel-in-progress: ${{ !(inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')) }}
 
 jobs:
-  build:
-    name: Build ${{ matrix.platform }}-${{ matrix.architecture }}
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-latest
-            platform: windows
-            architecture: x64
-            python_architecture: x64
-          - runner: macos-15-intel
-            platform: macos
-            architecture: amd64
-            python_architecture: x64
-          - runner: macos-15
-            platform: macos
-            architecture: arm64
-            python_architecture: arm64
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || '' }}
-          fetch-depth: 0
-
-      - name: Verify checked out release tag
-        if: env.RELEASE_TAG != ''
-        run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            printf 'Invalid release tag: %s\n' "$RELEASE_TAG" >&2
-            exit 1
-          fi
-          git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"
-          test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$(git rev-parse HEAD)"
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version-file: .python-version
-          architecture: ${{ matrix.python_architecture }}
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-          cache-suffix: ${{ matrix.platform == 'macos' && matrix.architecture == 'amd64' && 'macos-amd64-openssl-static' || format('{0}-{1}', matrix.platform, matrix.architecture) }}
-
-      - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop -> target
-          key: ${{ matrix.platform }}-${{ matrix.architecture }}-pywebview
-
-      - name: Configure static OpenSSL for macOS amd64 builds
-        if: matrix.platform == 'macos' && matrix.architecture == 'amd64'
-        run: |
-          openssl_dir="$(brew --prefix openssl@3)"
-          if [[ ! -f "$openssl_dir/lib/libssl.a" || ! -f "$openssl_dir/lib/libcrypto.a" ]]; then
-            brew install openssl@3
-            openssl_dir="$(brew --prefix openssl@3)"
-          fi
-          test -f "$openssl_dir/lib/libssl.a"
-          test -f "$openssl_dir/lib/libcrypto.a"
-          {
-            printf 'OPENSSL_DIR=%s\n' "$openssl_dir"
-            printf 'OPENSSL_STATIC=1\n'
-          } >> "$GITHUB_ENV"
-
-      - name: Set up GNU Make
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: choco install make --yes --no-progress
-
-      - name: Set up Corepack and pnpm
-        working-directory: web
-        run: |
-          test -x "$(command -v corepack)" || npm install --global corepack
-          corepack enable
-          corepack prepare pnpm@10.34.9 --activate
-          corepack pnpm --version
-
-      - name: Install locked dependencies
-        run: make deps
-
-      - name: Verify static OpenSSL linkage on macOS amd64
-        if: matrix.platform == 'macos' && matrix.architecture == 'amd64'
-        run: |
-          rust_ext="$(uv run --locked --no-sync python -c 'import cryptography.hazmat.bindings._rust as mod; print(mod.__file__)')"
-          otool -L "$rust_ext"
-          if otool -L "$rust_ext" | grep -Eq 'lib(ssl|crypto)'; then
-            printf 'Expected statically linked OpenSSL in %s\n' "$rust_ext" >&2
-            exit 1
-          fi
-
-      - name: Check version consistency
-        run: |
-          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
-          if [[ -n "$RELEASE_TAG" && "$RELEASE_TAG" != "v$version" ]]; then
-            printf 'Release tag %s does not match project version v%s\n' "$RELEASE_TAG" "$version" >&2
-            exit 1
-          fi
-
-      - name: Check types, lint and format
-        run: make check
-
-      - name: Run unit tests
-        run: make test
-
-      - name: Check macOS code-signing secrets
-        id: macos_signing
-        if: matrix.platform == 'macos'
-        env:
-          CERT_P12_B64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
-          CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [[ -n "$CERT_P12_B64" && -n "$CERT_PASSWORD" ]]; then
-            printf 'has_signing=true\n' >> "$GITHUB_OUTPUT"
-          else
-            printf 'has_signing=false\n' >> "$GITHUB_OUTPUT"
-            {
-              printf '## macOS signing fallback (%s-%s)\n\n' "${{ matrix.platform }}" "${{ matrix.architecture }}"
-              printf 'Falling back to canonical `ad-hoc` signing (`io.github.leoninew.conflua`) because `MACOS_SIGNING_CERT_P12_BASE64` and/or `MACOS_SIGNING_CERT_PASSWORD` secrets are not configured.\n'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Decode macOS signing certificate
-        if: matrix.platform == 'macos' && steps.macos_signing.outputs.has_signing == 'true'
-        env:
-          CERT_P12_B64: ${{ secrets.MACOS_SIGNING_CERT_P12_BASE64 }}
-        run: |
-          set -euo pipefail
-          p12_path="$RUNNER_TEMP/conflua-macos-codesign.p12"
-          printf '%s' "$CERT_P12_B64" | tr -d '\r\n ' | base64 --decode > "$p12_path"
-          chmod 600 "$p12_path"
-          test -s "$p12_path"
-          {
-            printf 'CONFLUA_MACOS_SIGNING_P12_PATH=%s\n' "$p12_path"
-            printf 'CONFLUA_MACOS_REQUIRE_SIGNED=1\n'
-          } >> "$GITHUB_ENV"
-
-      - name: Build and package native binaries
-        id: binary
-        env:
-          CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
-          CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
-        run: make desktop-build
-
-      - name: Smoke-test packaged CLI and stdio MCP
-        env:
-          CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
-          CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
-        run: make desktop-smoke
-
-      - name: Clean up decoded macOS signing certificate
-        if: always() && matrix.platform == 'macos'
-        run: rm -f "$RUNNER_TEMP/conflua-macos-codesign.p12"
-
-      - name: Verify artifact platform
-        env:
-          ARTIFACT_NAME: ${{ steps.binary.outputs.artifact_name }}
-          EXPECTED_SUFFIX: ${{ matrix.platform }}-${{ matrix.architecture }}
-        run: |
-          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
-          test "$ARTIFACT_NAME" = "conflua-$version-$EXPECTED_SUFFIX"
-
-      - name: Upload desktop ZIP
-        if: env.RELEASE_TAG != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.binary.outputs.artifact_name }}
-          path: ${{ steps.binary.outputs.archive }}
-          if-no-files-found: error
-          compression-level: 0
-
   build-windows-tauri:
     name: Build windows-x64-tauri
     runs-on: windows-latest
@@ -291,39 +101,26 @@ jobs:
             exit 1
           fi
 
-      - name: Check Tauri Rust shell
-        working-directory: desktop
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test --locked
+      - name: Check types, lint and format
+        run: make check
 
-      - name: Build and package Windows Tauri desktop ZIP
+      - name: Run unit tests
+        run: make test
+
+      - name: Build and validate Windows Tauri desktop package
         id: tauri_binary
-        run: make desktop-tauri-build
+        run: make desktop-build
 
       - name: Smoke-test packaged Tauri CLI, MCP, and sidecar
-        run: make desktop-tauri-smoke
+        run: make desktop-smoke
 
-      - name: Verify Tauri artifact name and checksum
+      - name: Verify Windows Tauri package directory
         env:
-          ARTIFACT_NAME: ${{ steps.tauri_binary.outputs.artifact_name }}
-          ARCHIVE_PATH: ${{ steps.tauri_binary.outputs.archive }}
-          SHA256_PATH: ${{ steps.tauri_binary.outputs.sha256 }}
+          PACKAGE_PATH: ${{ steps.tauri_binary.outputs.package }}
         run: |
-          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
-          test "$ARTIFACT_NAME" = "conflua-$version-windows-x64-tauri"
-          test -s "$ARCHIVE_PATH"
-          test -s "$SHA256_PATH"
-
-      - name: Upload Windows Tauri ZIP
-        if: env.RELEASE_TAG != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.tauri_binary.outputs.artifact_name }}
-          path: ${{ steps.tauri_binary.outputs.archive }}
-          if-no-files-found: error
-          compression-level: 0
+          test -d "$PACKAGE_PATH"
+          test -s "$PACKAGE_PATH/conflua.exe"
+          test -s "$PACKAGE_PATH/conflua-cli.exe"
 
       - name: Check Tauri updater signing secrets
         id: tauri_signing
@@ -333,6 +130,9 @@ jobs:
           set -euo pipefail
           if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
             printf 'has_signing=true\n' >> "$GITHUB_OUTPUT"
+          elif [[ -n "$RELEASE_TAG" ]]; then
+            printf 'Error: TAURI_SIGNING_PRIVATE_KEY secret is required for release tag %s.\n' "$RELEASE_TAG" >&2
+            exit 1
           else
             printf 'has_signing=false\n' >> "$GITHUB_OUTPUT"
             printf 'Skipping signed Windows Tauri NSIS bundle: TAURI_SIGNING_PRIVATE_KEY secret is not configured.\n'
@@ -348,7 +148,7 @@ jobs:
           CONFLUA_WIN_SIGN_COMMAND: ${{ secrets.CONFLUA_WIN_SIGN_COMMAND }}
         run: |
           set -euo pipefail
-          uv run --locked --no-sync python scripts/desktop_build.py --edition tauri --bundle --skip-web-build
+          uv run --locked --no-sync python scripts/desktop_build.py --bundle --skip-web-build
 
       - name: Verify signed Windows Tauri NSIS bundle and latest.json
         if: steps.tauri_signing.outputs.has_signing == 'true'
@@ -357,12 +157,14 @@ jobs:
           INSTALLER_SHA256_PATH: ${{ steps.tauri_bundle.outputs.installer_sha256 }}
           INSTALLER_SIG_PATH: ${{ steps.tauri_bundle.outputs.installer_sig }}
           LATEST_JSON_PATH: ${{ steps.tauri_bundle.outputs.latest_json }}
+          LATEST_JSON_SHA256_PATH: ${{ steps.tauri_bundle.outputs.latest_json_sha256 }}
         run: |
           set -euo pipefail
           test -s "$INSTALLER_PATH"
           test -s "$INSTALLER_SHA256_PATH"
           test -s "$INSTALLER_SIG_PATH"
           test -s "$LATEST_JSON_PATH"
+          test -s "$LATEST_JSON_SHA256_PATH"
           uv run --locked --no-sync python -c '
           import json, pathlib, sys
           from importlib.util import module_from_spec, spec_from_file_location
@@ -493,12 +295,11 @@ jobs:
             exit 1
           fi
 
-      - name: Check Tauri Rust shell
-        working-directory: desktop
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test --locked
+      - name: Check types, lint and format
+        run: make check
+
+      - name: Run unit tests
+        run: make test
 
       - name: Check macOS code-signing secrets
         id: macos_signing
@@ -537,13 +338,13 @@ jobs:
         env:
           CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
           CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
-        run: make desktop-tauri-build
+        run: make desktop-build
 
       - name: Smoke-test packaged macOS Tauri CLI, MCP, and sidecar
         env:
           CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_SIGNING_CERT_PASSWORD || '' }}
           CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ steps.macos_signing.outputs.has_signing == 'true' && secrets.MACOS_CODESIGN_IDENTITY || '' }}
-        run: make desktop-tauri-smoke
+        run: make desktop-smoke
 
       - name: Clean up decoded macOS signing certificate
         if: always()
@@ -584,9 +385,9 @@ jobs:
           compression-level: 0
 
   release:
-    name: Upload desktop ZIPs to Draft Release
+    name: Upload desktop artifacts to Draft Release
     if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/v')
-    needs: [build, build-windows-tauri, build-macos-tauri]
+    needs: [build-windows-tauri, build-macos-tauri]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -594,48 +395,35 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Download desktop ZIPs
+      - name: Download desktop artifacts
         uses: actions/download-artifact@v5
         with:
           pattern: conflua-*
           merge-multiple: true
           path: dist
 
-      - name: Upload desktop ZIPs to GitHub Release (keep Draft)
+      - name: Upload desktop artifacts to GitHub Release (keep Draft)
         shell: bash
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
-          archives=(
-            "dist/conflua-$version-windows-x64.zip"
-            "dist/conflua-$version-windows-x64-tauri.zip"
-            "dist/conflua-$version-macos-amd64.zip"
+          release_files=(
+            "dist/conflua-$version-windows-x64-tauri-setup.exe"
+            "dist/conflua-$version-windows-x64-tauri-setup.exe.sha256"
+            "dist/conflua-$version-windows-x64-tauri-setup.exe.sig"
+            "dist/latest.json"
+            "dist/latest.json.sha256"
             "dist/conflua-$version-macos-amd64-tauri.zip"
-            "dist/conflua-$version-macos-arm64.zip"
+            "dist/conflua-$version-macos-amd64-tauri.zip.sha256"
             "dist/conflua-$version-macos-arm64-tauri.zip"
+            "dist/conflua-$version-macos-arm64-tauri.zip.sha256"
           )
-          release_files=()
-          for archive in "${archives[@]}"; do
-            test -s "$archive"
-            sha_file="${archive}.sha256"
-            (cd dist && sha256sum "$(basename "$archive")" > "$(basename "$sha_file")")
-            test -s "$sha_file"
-            release_files+=("$archive" "$sha_file")
+          for artifact in "${release_files[@]}"; do
+            test -s "$artifact"
+            if [[ "$artifact" == *.sha256 ]]; then
+              (cd dist && sha256sum -c "$(basename "$artifact")")
+            fi
           done
-          nsis_installer="dist/conflua-$version-windows-x64-tauri-setup.exe"
-          if [[ -s "$nsis_installer" ]]; then
-            for extra in \
-              "$nsis_installer" \
-              "${nsis_installer}.sha256" \
-              "${nsis_installer}.sig" \
-              "dist/latest.json" \
-              "dist/latest.json.sha256"; do
-              test -s "$extra"
-              release_files+=("$extra")
-            done
-          else
-            printf 'Notice: signed Windows Tauri NSIS installer and latest.json were not produced; uploading ZIP assets only.\n'
-          fi
           release_url=""
           state_label="Draft"
           if existing_meta="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url,isDraft --jq '"\(.url)\t\(.isDraft)"' 2>/dev/null)"; then

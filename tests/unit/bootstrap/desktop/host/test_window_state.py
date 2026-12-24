@@ -1,8 +1,5 @@
 import json
-import math
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -14,29 +11,6 @@ from conflua.bootstrap.desktop.host.window_state import (
     ScreenRect,
     resolve_restored_window_geometry,
 )
-from conflua.bootstrap.desktop.pywebview.window import extract_screen_rects
-
-
-def test_extract_screen_rects_ignores_invalid_or_non_list_inputs() -> None:
-    assert extract_screen_rects(None) == []
-    assert extract_screen_rects(MagicMock()) == []
-    assert extract_screen_rects(SimpleNamespace(screens="not-a-list")) == []
-    assert extract_screen_rects(
-        SimpleNamespace(
-            screens=[
-                SimpleNamespace(x=0, y=0, width=1920, height=1080),
-                SimpleNamespace(x=-1920, y=0, width=1920, height=1080),
-                SimpleNamespace(x=0, y=0, width=0, height=1080),
-                SimpleNamespace(x=0, y=0, width=1920, height=-100),
-                SimpleNamespace(x=True, y=0, width=1920, height=1080),
-                SimpleNamespace(x=0, y=0, width=math.nan, height=1080),
-                SimpleNamespace(x=0, y=0, width=1920),
-            ]
-        )
-    ) == [
-        ScreenRect(x=0, y=0, width=1920, height=1080),
-        ScreenRect(x=-1920, y=0, width=1920, height=1080),
-    ]
 
 
 def test_resolve_restored_window_geometry_preserves_visible_multi_monitor_bounds() -> None:

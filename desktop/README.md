@@ -2,8 +2,8 @@
 
 本目录存放 **Tauri 2 桌面外壳**（支持 Windows x64 与 macOS amd64/arm64），与 `mobile/`、`web/`、`gate/` 并列。
 
-- 归属意图：`docs/intent/20261223-tauri-desktop-shell.md`、`docs/intent/20261223-macos-tauri-shell.md`
-- 计划与任务：`docs/plan/20261223-tauri-desktop-shell.md`、`docs/plan/20261223-macos-tauri-shell.md`
+- 当前基线：`docs/intent/20261224-pure-tauri-release.md`、`docs/plan/20261224-pure-tauri-release.md`
+- 历史来源：`docs/intent/20261223-tauri-desktop-shell.md`、`docs/intent/20261223-macos-tauri-shell.md`、`docs/plan/20261223-tauri-desktop-shell.md`、`docs/plan/20261223-macos-tauri-shell.md`
 
 ## 目录结构
 
@@ -21,15 +21,15 @@ desktop/
     backend.rs              # /local/desktop/* HTTP 客户端（携带 X-Conflua-Desktop-Token）
     capabilities.rs         # 运行时按 ready.url 精确端口构造动态 Capability（无通配端口与 core:default）
     close_flow.rs           # 关闭与退出决策状态机
-    commands.rs             # Tauri IPC 命令（exit_app / cancel_exit / shell_set_unread / shell_sync_language / shell_info）
+    commands.rs             # Tauri IPC 命令（exit_app / cancel_exit / shell_set_unread / shell_sync_language / shell_info / prepare_update_install）
     geometry/               # 窗口几何子模块（mod.rs / bounds.rs / debouncer.rs）
-    job_object.rs           # Windows Job Object（KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK，C06）
+    job_object.rs           # Windows Job Object（KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK）
     messages.rs             # 本地化文案与 63 字符托盘提示截断
-    native_dialog.rs        # 原生错误框 / 退出确认兜底（Windows MessageBoxW）
+    native_dialog.rs        # 原生错误框 / 退出确认兜底（Windows MessageBoxW + macOS osascript）
     navigation.rs           # ready.url 同源导航白名单
-    protocol.rs             # D02 JSON Lines 解析与初始化/退出脚本构造
+    protocol.rs             # JSON Lines 协议解析与初始化/退出脚本构造
     sidecar.rs              # sidecar 命令解析、CREATE_NO_WINDOW 启动、stdout/stderr 线程、优雅停止
-    tray.rs                 # 系统托盘、未读图标/提示与语言切换
+    tray.rs                 # 系统托盘、未读图标/提示、语言同步与 macOS 原生应用菜单（MacosAppMenu）
     updater.rs              # updaterMode 判定（tauri/bridge）与 prepare_update_install 安装前收尾编排
     window_ops.rs           # 背景色解析、隐藏启动显现、Win32 置前激活
 ```
@@ -43,14 +43,23 @@ desktop/
 
 ## 开发与验证
 
-依赖以本机 Rust 1.90.0（MSVC）兼容的 Tauri 2 稳定版锁定（`Cargo.lock` 已提交）：`tauri ~2.12.7`、`tauri-build ~2.7.6`、`tauri-plugin-dialog ~2.8.4`、`tauri-plugin-opener ~2.7.3`、`tauri-plugin-process ~2.4.0`、`tauri-plugin-single-instance ~2.5.5`、`tauri-plugin-updater ~2.14.1`。
+依赖以 Rust 1.90.0 兼容的 Tauri 2 稳定版锁定（`Cargo.lock` 已提交）：`tauri ~2.12.7`、`tauri-build ~2.7.6`、`tauri-plugin-dialog ~2.8.4`、`tauri-plugin-opener ~2.7.3`、`tauri-plugin-process ~2.4.0`、`tauri-plugin-single-instance ~2.5.5`、`tauri-plugin-updater ~2.14.1`。
 
-```powershell
-# 质量检查与构建（无需 tauri-cli）
+通过仓库根目录 `Makefile` 运行统一桌面入口（本地打包产物位于 `dist/conflua/` 或 `dist/Conflua.app`）：
+
+```bash
+# 开发、构建、打包、冒烟与重启（仓库根目录）
+make desktop-dev                    # 构建前端并启动 Tauri 2 外壳 + 源码 sidecar
+make desktop-build                  # Windows: dist/conflua/ 与冒烟；macOS: dist/Conflua.app + -tauri.zip + .sha256
+make desktop-bundle                 # Windows NSIS 安装包 + .sig + latest.json + .sha256（无私钥加 unsigned=1）
+make desktop-smoke                  # 校验产物并执行 CLI + stdio MCP + sidecar 冒烟
+make desktop-restart                # 停止 dist 进程、重建并重启
+
+# Rust 质量检查与单元测试（无需 tauri-cli）
 cd desktop
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test
+cargo test --locked
 cargo build
 
 # 模拟 sidecar Python 检查
@@ -58,25 +67,22 @@ cd ..
 uv run --locked --no-sync ruff check desktop/scripts
 uv run --locked --no-sync ruff format --check desktop/scripts
 
-# 使用真实源码宿主启动（建议在隔离 USERPROFILE 下测试）
-$env:CONFLUA_DESKTOP_HOST_CMD = "uv run --locked --no-sync conflua desktop-host"
-./desktop/target/debug/conflua.exe
-
-# 使用模拟 sidecar 启动冒烟
-$env:CONFLUA_DESKTOP_HOST_CMD = "python desktop/scripts/mock_sidecar.py --mode ready"
-./desktop/target/debug/conflua.exe
+# 使用模拟 sidecar 启动冒烟（Windows 示例将二进制替换为 ./desktop/target/debug/conflua.exe）
+CONFLUA_DESKTOP_HOST_CMD="python desktop/scripts/mock_sidecar.py --mode ready" \
+  ./desktop/target/debug/conflua
 ```
 
 可选环境变量（外壳拉起 sidecar 时会自动从子进程环境剥离，避免触发后端 Dynaconf `extra="forbid"` 校验失败）：
 
 - `CONFLUA_DESKTOP_HOST_CMD`：开发 / 联调模式覆盖 sidecar 启动命令（Windows 默认同目录 `conflua-cli.exe`；macOS `.app` 优先 `Conflua.app/Contents/Resources/backend/conflua-cli`，非 `.app` 扁平目录回退同目录 `conflua-cli`；均附加 `desktop-host --shell tauri --parent-pid <pid> --updater-mode <tauri|bridge>`）。
 - `CONFLUA_DESKTOP_STARTUP_TIMEOUT_SECONDS`：等待 sidecar `ready` 事件超时秒数（默认 `15.0`）。
-- `CONFLUA_TAURI_UPDATER_MODE`：覆盖 `updaterMode`（`tauri` / `bridge`，用于开发和测试；默认需配置非空 `plugins.updater.pubkey` 且存在 NSIS `uninstall.exe` 时为 `tauri`，否则为 `bridge`）。
+- `CONFLUA_TAURI_UPDATER_MODE`：覆盖 `updaterMode`（`tauri` / `bridge`，用于开发和测试；默认在存在非空 `plugins.updater.pubkey` 且存在 NSIS `uninstall.exe` 时为 `tauri`，否则为 `bridge`；当前 `tauri.conf.json` 已启用生产 minisign `pubkey` 与 `latest.json` 更新端点）。
 
 ## macOS 布局与平台行为
 
 - **sidecar 目录**：macOS `.app` 将后端 onedir（`conflua-cli` + `_internal/`）放入 `Conflua.app/Contents/Resources/backend/`，由 `sidecar::resolve_packaged_sidecar_path` 优先解析 `current_exe/../../Resources/backend/conflua-cli`，非 `.app` 目录回退同目录 `conflua-cli`。
 - **Dock 唤起**：`main.rs` 监听 `#[cfg(target_os = "macos")] RunEvent::Reopen`，点击 Dock 图标时还原并置前主窗口。
-- **菜单栏托盘图标**：后端 `host/tray.py` 渲染彩色 `conflua.png` 与橙色未读红点，因此 `tray.rs` 显式设置 `icon_as_template(false)`，避免 macOS AppKit 将图标抹平为单色轮廓导致未读红点不可见。
+- **菜单栏托盘与原生菜单**：后端 `host/tray.py` 渲染彩色 `conflua.png` 与橙色未读红点，因此 `tray.rs` 显式设置 `icon_as_template(false)` 避免 AppKit 抹平颜色；`main.rs` / `tray.rs` 同步挂载并本地化 macOS 应用菜单栏（`MacosAppMenu`）。
+- **原生对话框兜底**：`native_dialog.rs` 在 macOS 上通过参数化调用 `/usr/bin/osascript`（`display alert`）展示错误与退出确认框，避免命令注入。
 - **进程回收**：macOS 无 Windows Job Object（`job_object.rs` 在非 Windows 下为无副作用空实现），正常退出通过 `POST /local/desktop/shutdown` + 关闭 stdin + 等待/终止子进程完成，外壳异常退出时由 sidecar 的 1s `--parent-pid` 看门狗回收。
-- **非签名基础配置**：`tauri.conf.json` 仅声明 `bundle.macOS.minimumSystemVersion: "11.0"`，不写入签名 / 公证字段（归属 `macos-tauri-signing`）；`desktop/icons/conflua-macos.png` 自 `assets/` 复制供 macOS 打包复用；静态配置不写 `bundle.resources` 以保持本地 `cargo build` 与双端打包脚本无冲突。
+- **基础配置与外部签名**：`tauri.conf.json` 声明 `bundle.macOS.minimumSystemVersion: "11.0"`、`bundle.targets: ["nsis"]`（`installMode: "currentUser"`）以及生产 minisign `plugins.updater.pubkey` / `endpoints`；`desktop/icons/conflua-macos.png` 自 `assets/` 复制供 macOS 打包复用；静态配置不写 `bundle.resources` 以保持本地 `cargo build` 与双端打包脚本无冲突。macOS 代码签名（固定 `.p12` 临时钥匙串或规范 `ad-hoc`）由 `scripts/desktop_build.py` 在组装 `dist/Conflua.app` 时外部执行，详见 [`docs/guide/macos-signing-release.md`](../docs/guide/macos-signing-release.md)；Apple Developer ID 公证与 DMG 尚未启用。

@@ -106,7 +106,10 @@ describe("capacitorShellNotifications", () => {
     expect(bridge.setBackgroundKeepAlive).toHaveBeenCalledWith(true);
 
     // Desktop shell disables Android bridge even if __confluaAndroidShell exists
-    vi.stubGlobal("window", { ...createFakeWindow(bridge), pywebview: {} });
+    vi.stubGlobal("window", {
+      ...createFakeWindow(bridge),
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
+    });
     expect(canUseAndroidNotifications()).toBe(false);
   });
 
