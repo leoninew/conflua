@@ -2,6 +2,14 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-24
+
+- Retired PyWebView and switched to a pure Tauri 2 desktop edition: removed the PyWebView backend, legacy GUI entry point, web adapter, `pywebview` optional dependency, and legacy packaging specs; reclaimed `make desktop-dev`, `desktop-build`, `desktop-bundle`, `desktop-smoke`, and `desktop-restart` directly for Tauri 2, switched the initial-theme script to `window.__confluaDesktopShell`, and aligned all bilingual guides, help pages, and migration docs to pure Tauri.
+- Switched Windows releases to signed per-user NSIS installers with the native Tauri updater: enabled production minisign verification with `latest.json`, dropped PyWebView and Windows portable ZIPs, and converged official releases to 11 required assets (Windows NSIS installer + `.sha256` + `.sig` + `latest.json` + `.sha256`, macOS `amd64`/`arm64` `-tauri.zip` + `.sha256`, and Android `.apk` + `.sha256`); retained `-tauri` asset names and `.sha256` checksums so existing `v0.228.0` / `v0.237.1` users upgrade seamlessly, while preserving Windows `portable-migration.json` cleanup notices and macOS `.app` in-place replacement.
+- Hardened in-app update download resilience and error reporting: the desktop updater now detects premature stream EOF and automatically retries via bounded HTTP `Range` resume or full-download fallback while logging failures at the boundary; desktop, Tauri updater, Web About panel, Android, and Mobile Hub now separate transfer interruptions and network errors from package integrity verification failures and expose direct Retry download actions whenever a target release is known.
+
+Commits: `a2ba5412`, `11fe53ca`.
+
 ## 2026-12-23
 
 - Added Tauri 2 desktop shells for Windows x64 and macOS (`amd64` / `arm64`): separated the shell-agnostic desktop host from PyWebView with a headless `conflua-cli` sidecar, `/local/desktop/*` HTTP/SSE bridging, and dynamic exact-loopback-origin capability grants; implemented system tray, debounced window geometry persistence, single-instance activation, active-session exit confirmation, macOS native `osascript` alerts and live localized app menus, macOS `Cmd+Q` exit and HIG Dock icon sizing, external HTTP(S) link routing to the system browser, and Tauri update download URL fallbacks while sharing `~/.conflua/` data and single-instance locking with PyWebView.

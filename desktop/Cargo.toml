@@ -1,6 +1,6 @@
 [package]
 name = "conflua-desktop"
-version = "0.237.1"
+version = "0.238.2"
 description = "Conflua desktop shell built with Tauri 2"
 authors = ["Conflua"]
 license = "Apache-2.0"
