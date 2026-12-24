@@ -174,4 +174,23 @@ mod tests {
         assert!(build_dynamic_capability_spec("http://127.0.0.1:53332/static/").is_err());
         assert!(build_dynamic_capability_spec("http://localhost:8080").is_ok());
     }
+
+    #[test]
+    fn opener_js_click_interception_is_disabled_when_ipc_opener_is_ungranted() {
+        assert!(
+            !DYNAMIC_PERMISSIONS
+                .iter()
+                .any(|permission| permission.starts_with("opener:")),
+            "minimal dynamic capability must not expose opener IPC commands to web content"
+        );
+        let main_rs = include_str!("main.rs");
+        assert!(
+            !main_rs.contains("tauri_plugin_opener::init()"),
+            "default tauri_plugin_opener::init() injects JS click interception that calls ungranted plugin:opener|open_url"
+        );
+        assert!(
+            main_rs.contains("open_js_links_on_click(false)"),
+            "opener plugin must disable JS link interception so target=_blank links reach on_new_window"
+        );
+    }
 }

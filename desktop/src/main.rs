@@ -211,6 +211,12 @@ fn install_macos_app_menu(
     })
 }
 
+fn open_external_url(app: &AppHandle, url: String) {
+    if let Err(err) = app.opener().open_url(url, None::<&str>) {
+        eprintln!("warning: failed to open external URL: {err}");
+    }
+}
+
 fn format_error_dialog_text(locale: Locale, message: &str, log_path: Option<&str>) -> String {
     let msgs = NativeMessages::defaults(locale);
     match log_path.filter(|p| !p.trim().is_empty()) {
@@ -567,12 +573,20 @@ fn main() {
     let state_for_setup = state.clone();
     let state_for_run = state.clone();
 
+    // Disable opener's injected JS click interceptor (`init-iife.js`): our minimal
+    // dynamic capability intentionally omits `opener:allow-open-url`, so JS interception
+    // would `preventDefault()` and fail ACL silently. Disabling it lets `target="_blank"`
+    // and `window.open` flow through `on_new_window` and `NavigationPolicy`.
+    let opener_plugin = tauri_plugin_opener::Builder::new()
+        .open_js_links_on_click(false)
+        .build();
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             activate_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(opener_plugin)
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state.clone())
@@ -684,7 +698,7 @@ fn main() {
                         move |target_url| match nav_policy_clone.evaluate(target_url) {
                             NavigationDecision::Allow => true,
                             NavigationDecision::OpenExternal(external) => {
-                                let _ = nav_handle.opener().open_url(external, None::<&str>);
+                                open_external_url(&nav_handle, external);
                                 false
                             }
                             NavigationDecision::Block => false,
@@ -694,7 +708,7 @@ fn main() {
                         if let NewWindowAction::OpenExternal(external) =
                             new_win_policy.evaluate_new_window(&target_url)
                         {
-                            let _ = new_win_handle.opener().open_url(external, None::<&str>);
+                            open_external_url(&new_win_handle, external);
                         }
                         NewWindowResponse::Deny
                     })
