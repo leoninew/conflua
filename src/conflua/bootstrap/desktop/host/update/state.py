@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import http.client
 import urllib.error
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -11,7 +12,11 @@ from conflua.bootstrap.desktop.host.update.release import (
     DesktopPlatformTarget,
     ReleaseAssetCandidate,
 )
-from conflua.bootstrap.desktop.host.update.transport import _is_timeout_error
+from conflua.bootstrap.desktop.host.update.transport import (
+    IncompleteDownloadError,
+    _is_timeout_error,
+    _is_transient_network_error,
+)
 
 UpdateStatus = Literal[
     "idle",
@@ -256,6 +261,10 @@ def _classify_download_error(exc: Exception) -> tuple[str, str]:
         return error_code, f"Download failed with HTTP {exc.code}"
     if _is_timeout_error(exc):
         return "timeout", "Timed out downloading update package."
+    if isinstance(exc, (IncompleteDownloadError, http.client.IncompleteRead)):
+        return "download_interrupted", str(exc) or "Update download was interrupted."
+    if _is_transient_network_error(exc) or isinstance(exc, urllib.error.URLError):
+        return "network_error", str(exc) or "Network error while downloading update package."
     if isinstance(exc, ArchiveVerificationError):
         return "verification_failed", str(exc)
     return "download_failed", str(exc) or "Failed to download update package."

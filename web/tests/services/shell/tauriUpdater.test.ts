@@ -199,6 +199,20 @@ describe("tauriUpdater", () => {
     expect(failed.status).toBe("error");
     expect(failed.errorCode).toBe("verification_failed");
     expect(failed.errorMessage).toContain("signature");
+
+    // Truncated/unexpected-EOF stream error maps to download_interrupted rather than verification_failed
+    resetTauriUpdaterForTest();
+    const interrupted = makePendingUpdate({
+      download: vi.fn(async () => {
+        throw new Error("error decoding response body: unexpected EOF");
+      }),
+    });
+    checkMock.mockResolvedValueOnce(interrupted);
+    await checkTauriUpdate();
+    const interruptedResult = await downloadTauriUpdate();
+    expect(interruptedResult.status).toBe("error");
+    expect(interruptedResult.errorCode).toBe("download_interrupted");
+    expect(interruptedResult.errorMessage).toContain("unexpected EOF");
   });
 
   it("isolates late download progress events and resolution after cancel()", async () => {

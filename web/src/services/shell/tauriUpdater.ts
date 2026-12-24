@@ -22,6 +22,8 @@ const VERIFICATION_ERROR_PATTERN =
   /signature|pubkey|public\s*key|minisign|verify|verification|checksum|sha-?256|digest|hash/i;
 const TIMEOUT_ERROR_PATTERN = /timeout|timed\s*out|abort/i;
 const RATE_LIMIT_ERROR_PATTERN = /429|rate\s*limit/i;
+const DOWNLOAD_INTERRUPTED_ERROR_PATTERN =
+  /unexpected\s*eof|early\s*eof|incomplete\s*(message|body|read)|truncat/i;
 const NETWORK_ERROR_PATTERN = /network|fetch|dns|connect|socket|offline|econn|enotfound|tls|ssl/i;
 
 function createInitialSnapshot(): AppUpdateSnapshot {
@@ -131,6 +133,9 @@ function classifyUpdaterError(
   }
   if (RATE_LIMIT_ERROR_PATTERN.test(errorMessage)) {
     return { errorCode: "rate_limited", errorMessage };
+  }
+  if (DOWNLOAD_INTERRUPTED_ERROR_PATTERN.test(errorMessage)) {
+    return { errorCode: "download_interrupted", errorMessage };
   }
   if (NETWORK_ERROR_PATTERN.test(errorMessage)) {
     return { errorCode: "network_error", errorMessage };

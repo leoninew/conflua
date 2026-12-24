@@ -1615,6 +1615,7 @@ button:disabled {
       updateErrRateLimited: "GitHub API \u8BBF\u95EE\u53D7\u9650\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u6216\u524D\u5F80 GitHub Releases \u624B\u52A8\u4E0B\u8F7D\u3002",
       updateErrTimeout: "\u8FDE\u63A5 GitHub \u8D85\u65F6\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u4EE3\u7406\u540E\u91CD\u8BD5\u3002",
       updateErrNetwork: "\u65E0\u6CD5\u8FDE\u63A5 GitHub\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u4EE3\u7406\u540E\u91CD\u8BD5\u3002",
+      updateErrInterrupted: "\u4E0B\u8F7D\u4E2D\u65AD\uFF0C\u5B89\u88C5\u5305\u672A\u4E0B\u8F7D\u5B8C\u6574\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u6216\u4EE3\u7406\u540E\u91CD\u8BD5\u3002",
       updateErrVerification: "\u5B89\u88C5\u5305\u5B8C\u6574\u6027\u6821\u9A8C\u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u6216\u524D\u5F80 GitHub Releases \u4E0B\u8F7D\u3002",
       updateErrUnsupported: "\u5F53\u524D\u5E73\u53F0\u6682\u4E0D\u652F\u6301\u5E94\u7528\u5185\u66F4\u65B0\u3002",
       updateErrGeneric: "\u66F4\u65B0\u68C0\u67E5\u6216\u4E0B\u8F7D\u5931\u8D25\uFF0C\u8BF7\u7A0D\u540E\u91CD\u8BD5\u3002"
@@ -1728,6 +1729,7 @@ button:disabled {
       updateErrRateLimited: "GitHub API rate limit reached. Try again later or download directly from GitHub Releases.",
       updateErrTimeout: "Timed out connecting to GitHub. Check your network or proxy and try again.",
       updateErrNetwork: "Unable to reach GitHub. Check your network or proxy and try again.",
+      updateErrInterrupted: "Download interrupted before completion. Check your network or proxy and try again.",
       updateErrVerification: "Package integrity verification failed. Retry or download from GitHub Releases.",
       updateErrUnsupported: "In-app updates are not supported on this platform.",
       updateErrGeneric: "Failed to check or download the update. Please try again later."
@@ -2212,6 +2214,8 @@ button:disabled {
         return t("updateErrTimeout");
       case "network_error":
         return t("updateErrNetwork");
+      case "download_interrupted":
+        return t("updateErrInterrupted");
       case "verification_failed":
         return t("updateErrVerification");
       case "unsupported_platform":
@@ -3028,7 +3032,7 @@ button:disabled {
       card.dataset.tone = "error";
       statusEl.textContent = mapUpdateErrorMessage(snap);
       const canRetryDownload = Boolean(
-        snap && snap.latestVersion && (snap.errorCode === "download_failed" || snap.errorCode === "verification_failed" || snap.errorCode === "download_missing" || snap.errorCode === "storage_error")
+        snap && snap.latestVersion && (snap.errorCode === "download_failed" || snap.errorCode === "download_interrupted" || snap.errorCode === "network_error" || snap.errorCode === "timeout" || snap.errorCode === "verification_failed" || snap.errorCode === "download_missing" || snap.errorCode === "storage_error")
       );
       if (canRetryDownload) {
         actionsEl.appendChild(makeActionBtn(t("updateRetryBtn"), downloadUpdateAction));

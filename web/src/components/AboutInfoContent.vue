@@ -169,6 +169,8 @@
         return t("appUpdate.errorTimeout");
       case "network_error":
         return t("appUpdate.errorNetwork");
+      case "download_interrupted":
+        return t("appUpdate.errorDownloadInterrupted");
       case "verification_failed":
         return t("appUpdate.errorVerificationFailed");
       case "unsupported_platform":
@@ -327,6 +329,9 @@
         const canRetryDownload =
           Boolean(snap?.latestVersion) &&
           (snap?.errorCode === "download_failed" ||
+            snap?.errorCode === "download_interrupted" ||
+            snap?.errorCode === "network_error" ||
+            snap?.errorCode === "timeout" ||
             snap?.errorCode === "verification_failed" ||
             snap?.errorCode === "download_missing" ||
             snap?.errorCode === "storage_error");

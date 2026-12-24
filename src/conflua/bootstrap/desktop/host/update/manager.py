@@ -369,6 +369,13 @@ class DesktopUpdateManager:
             )
         except Exception as exc:
             error_code, error_message = _classify_download_error(exc)
+            logger.warning(
+                "Desktop update download failed version=%s asset=%s error_code=%s reason=%s",
+                candidate.version,
+                candidate.asset_name,
+                error_code,
+                error_message,
+            )
             self._commit_generation(
                 generation,
                 lambda: self._state.set_error(error_code, error_message),

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import logging
 import ssl
 import subprocess
 import sys
@@ -26,12 +27,14 @@ from conflua.bootstrap.desktop.host.update import (
     ArchiveVerificationError,
     DesktopPlatformTarget,
     DesktopUpdateManager,
+    IncompleteDownloadError,
     InstallCapability,
     build_macos_updater_script,
     detect_current_install_dir,
     detect_desktop_target,
     detect_install_capability,
     dismiss_portable_migration_marker,
+    download_archive_stream,
     expected_desktop_asset_name,
     extract_desktop_archive,
     extract_desktop_release_candidate,
@@ -48,9 +51,16 @@ from conflua.bootstrap.remote_access import DesktopRemoteAccessBridge, DesktopRe
 
 
 class _FakeHttpResponse:
-    def __init__(self, body: bytes, *, headers: dict[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        body: bytes,
+        *,
+        headers: dict[str, str] | None = None,
+        status: int = 200,
+    ) -> None:
         self._stream = io.BytesIO(body)
-        self.headers = headers or {"Content-Length": str(len(body))}
+        self.headers = headers if headers is not None else {"Content-Length": str(len(body))}
+        self.status = status
 
     def read(self, size: int = -1) -> bytes:
         return self._stream.read(size)
@@ -1024,3 +1034,233 @@ def test_portable_migration_marker_read_and_dismiss(tmp_path: Path) -> None:
     assert dismiss_portable_migration_marker(user_root) is True
     assert not marker_path.exists()
     assert portable_dir.is_dir()
+
+
+def test_download_archive_stream_resumes_after_premature_eof_with_range(tmp_path: Path) -> None:
+    archive_src = tmp_path / "release.zip"
+    archive_bytes = _make_macos_tauri_zip(archive_src)
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    split_at = len(archive_bytes) // 2
+    seen_ranges: list[str | None] = []
+
+    def opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        range_header = req.get_header("Range")
+        seen_ranges.append(range_header)
+        if range_header is None:
+            return _FakeHttpResponse(
+                archive_bytes[:split_at],
+                headers={"Content-Length": str(len(archive_bytes))},
+                status=200,
+            )
+        assert range_header == f"bytes={split_at}-"
+        tail = archive_bytes[split_at:]
+        return _FakeHttpResponse(
+            tail,
+            headers={
+                "Content-Length": str(len(tail)),
+                "Content-Range": f"bytes {split_at}-{len(archive_bytes) - 1}/{len(archive_bytes)}",
+            },
+            status=206,
+        )
+
+    dest = tmp_path / "archive.zip.part"
+    result = download_archive_stream(
+        "https://github.com/leoninew/conflua/releases/download/v0.238.1/conflua-0.238.1-macos-arm64-tauri.zip",
+        dest_path=dest,
+        url_opener=opener,
+        current_version="0.237.1",
+        expected_size=len(archive_bytes),
+        cancel_check=lambda: False,
+        on_progress=lambda _dl, _tot: None,
+        progress_interval=10.0,
+        retry_delay=0.0,
+    )
+    assert result == (len(archive_bytes), archive_sha, len(archive_bytes))
+    assert dest.read_bytes() == archive_bytes
+    assert seen_ranges == [None, f"bytes={split_at}-"]
+
+
+def test_download_archive_stream_falls_back_to_full_download_when_range_ignored(
+    tmp_path: Path,
+) -> None:
+    archive_src = tmp_path / "release.zip"
+    archive_bytes = _make_macos_tauri_zip(archive_src)
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    split_at = len(archive_bytes) // 2
+    calls = 0
+
+    class _MidStreamEofResponse:
+        def __init__(self) -> None:
+            self.headers = {"Content-Length": str(len(archive_bytes))}
+            self.status = 200
+            self._sent_first = False
+
+        def read(self, _size: int = -1) -> bytes:
+            if not self._sent_first:
+                self._sent_first = True
+                return archive_bytes[:split_at]
+            raise ssl.SSLEOFError(8, "EOF occurred in violation of protocol (_ssl.c:1010)")
+
+        def __enter__(self) -> _MidStreamEofResponse:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+    def opener(req: urllib.request.Request, _timeout: float) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return _MidStreamEofResponse()
+        assert req.get_header("Range") == f"bytes={split_at}-"
+        return _FakeHttpResponse(archive_bytes, status=200)
+
+    dest = tmp_path / "archive.zip.part"
+    result = download_archive_stream(
+        "https://github.com/leoninew/conflua/releases/download/v0.238.1/conflua-0.238.1-macos-arm64-tauri.zip",
+        dest_path=dest,
+        url_opener=opener,
+        current_version="0.237.1",
+        expected_size=len(archive_bytes),
+        cancel_check=lambda: False,
+        on_progress=lambda _dl, _tot: None,
+        progress_interval=10.0,
+        retry_delay=0.0,
+    )
+    assert calls == 2
+    assert result == (len(archive_bytes), archive_sha, len(archive_bytes))
+    assert dest.read_bytes() == archive_bytes
+
+
+def test_download_archive_stream_raises_incomplete_download_error_after_exhausting_retries(
+    tmp_path: Path,
+) -> None:
+    payload = b"a" * 2048
+    truncated = payload[:512]
+    attempts = 0
+
+    def opener(_req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        nonlocal attempts
+        attempts += 1
+        return _FakeHttpResponse(
+            truncated,
+            headers={"Content-Length": str(len(payload))},
+            status=200,
+        )
+
+    dest = tmp_path / "truncated.zip.part"
+    with pytest.raises(IncompleteDownloadError) as exc_info:
+        download_archive_stream(
+            "https://github.com/leoninew/conflua/releases/download/v0.238.1/conflua-0.238.1-macos-arm64-tauri.zip",
+            dest_path=dest,
+            url_opener=opener,
+            current_version="0.237.1",
+            expected_size=len(payload),
+            cancel_check=lambda: False,
+            on_progress=lambda _dl, _tot: None,
+            progress_interval=10.0,
+            max_attempts=3,
+            retry_delay=0.0,
+        )
+    assert attempts == 3
+    assert exc_info.value.downloaded == len(truncated)
+    assert exc_info.value.expected == len(payload)
+
+
+def test_desktop_update_truncated_download_classifies_as_download_interrupted_and_logs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(transport_mod, "DOWNLOAD_RETRY_DELAY_SECONDS", 0.0)
+    monkeypatch.setattr(transport_mod, "DOWNLOAD_STREAM_MAX_ATTEMPTS", 2)
+
+    archive_src = tmp_path / "release.zip"
+    archive_bytes = _make_macos_tauri_zip(archive_src)
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    truncated = archive_bytes[: len(archive_bytes) // 2]
+
+    release_payload = {
+        "tag_name": "v0.238.1",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "conflua-0.238.1-macos-arm64-tauri.zip",
+                "browser_download_url": (
+                    "https://github.com/leoninew/conflua/releases/download/"
+                    "v0.238.1/conflua-0.238.1-macos-arm64-tauri.zip"
+                ),
+                "size": len(archive_bytes),
+                "digest": f"sha256:{archive_sha}",
+            }
+        ],
+    }
+
+    def truncated_opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        return _FakeHttpResponse(
+            truncated,
+            headers={"Content-Length": str(len(archive_bytes))},
+            status=200,
+        )
+
+    manager = DesktopUpdateManager(
+        user_root=tmp_path / "truncated-user",
+        current_version="0.237.1",
+        target=DesktopPlatformTarget(system="macos", architecture="arm64"),
+        install_capability=InstallCapability(False, None, "not_frozen"),
+        url_opener=truncated_opener,
+    )
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "available")
+
+    with caplog.at_level(logging.WARNING, logger="conflua.desktop.update"):
+        manager.download_update()
+        _wait_until(lambda: manager.get_state()["status"] == "error")
+
+    snap = manager.get_state()
+    assert snap["errorCode"] == "download_interrupted"
+    assert snap["downloadedPath"] is None
+    part_file = (
+        tmp_path
+        / "truncated-user"
+        / "updates"
+        / "0.238.1"
+        / "conflua-0.238.1-macos-arm64-tauri.zip.part"
+    )
+    assert not part_file.exists()
+    assert any(
+        "error_code=download_interrupted" in record.getMessage() for record in caplog.records
+    )
+
+    # Full HTTP response whose declared Content-Length disagrees with release metadata
+    # must still fail integrity verification rather than download_interrupted.
+    caplog.clear()
+
+    def mismatched_size_opener(req: urllib.request.Request, _timeout: float) -> _FakeHttpResponse:
+        if req.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        return _FakeHttpResponse(
+            truncated,
+            headers={"Content-Length": str(len(truncated))},
+            status=200,
+        )
+
+    mismatch_mgr = DesktopUpdateManager(
+        user_root=tmp_path / "mismatch-user",
+        current_version="0.237.1",
+        target=DesktopPlatformTarget(system="macos", architecture="arm64"),
+        install_capability=InstallCapability(False, None, "not_frozen"),
+        url_opener=mismatched_size_opener,
+    )
+    mismatch_mgr.check_for_update(manual=True)
+    _wait_until(lambda: mismatch_mgr.get_state()["status"] == "available")
+
+    with caplog.at_level(logging.WARNING, logger="conflua.desktop.update"):
+        mismatch_mgr.download_update()
+        _wait_until(lambda: mismatch_mgr.get_state()["status"] == "error")
+
+    assert mismatch_mgr.get_state()["errorCode"] == "verification_failed"
+    assert any("error_code=verification_failed" in record.getMessage() for record in caplog.records)

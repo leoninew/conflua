@@ -50,10 +50,13 @@ from conflua.bootstrap.desktop.host.update.release import (
 )
 from conflua.bootstrap.desktop.host.update.state import DesktopUpdateState
 from conflua.bootstrap.desktop.host.update.transport import (
+    DOWNLOAD_RETRY_DELAY_SECONDS,
+    DOWNLOAD_STREAM_MAX_ATTEMPTS,
     DOWNLOAD_TIMEOUT_SECONDS,
     MAX_JSON_RESPONSE_BYTES,
     MAX_SHA256_RESPONSE_BYTES,
     REQUEST_TIMEOUT_SECONDS,
+    IncompleteDownloadError,
     UrlOpener,
     _build_ssl_context,
     _default_url_opener,
@@ -70,6 +73,8 @@ __all__ = [
     "ArchiveVerificationError",
     "CHECK_COOLDOWN_SECONDS",
     "DOWNLOAD_CHUNK_BYTES",
+    "DOWNLOAD_RETRY_DELAY_SECONDS",
+    "DOWNLOAD_STREAM_MAX_ATTEMPTS",
     "DOWNLOAD_TIMEOUT_SECONDS",
     "DesktopPlatformTarget",
     "DesktopUpdateManager",
@@ -77,6 +82,7 @@ __all__ = [
     "GITHUB_API_LATEST_URL",
     "GITHUB_API_RELEASES_URL",
     "GITHUB_REPO",
+    "IncompleteDownloadError",
     "InstallCapability",
     "MAX_JSON_RESPONSE_BYTES",
     "MAX_RELEASE_NOTES_LENGTH",

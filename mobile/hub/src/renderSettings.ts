@@ -185,6 +185,9 @@ export function renderUpdateSection(): void {
       snap &&
         snap.latestVersion &&
         (snap.errorCode === "download_failed" ||
+          snap.errorCode === "download_interrupted" ||
+          snap.errorCode === "network_error" ||
+          snap.errorCode === "timeout" ||
           snap.errorCode === "verification_failed" ||
           snap.errorCode === "download_missing" ||
           snap.errorCode === "storage_error"),

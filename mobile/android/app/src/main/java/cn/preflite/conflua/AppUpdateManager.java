@@ -347,8 +347,9 @@ final class AppUpdateManager {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             long written = 0L;
             long expectedTotal = target.assetSize;
+            long contentLen = -1L;
             try {
-                long contentLen = conn.getContentLengthLong();
+                contentLen = conn.getContentLengthLong();
                 if (contentLen > 0) {
                     expectedTotal = contentLen;
                 }
@@ -388,9 +389,7 @@ final class AppUpdateManager {
 
             emitVerifying(activeGen, written, expectedTotal > 0 ? expectedTotal : written);
 
-            if (target.assetSize > 0 && written != target.assetSize) {
-                throw new VerificationException("Downloaded APK size mismatch.");
-            }
+            verifyDownloadedByteCount(written, contentLen, target.assetSize);
             if (expectedSha256 != null) {
                 String actualSha256 = toHex(digest.digest());
                 if (!expectedSha256.equalsIgnoreCase(actualSha256)) {
@@ -427,6 +426,10 @@ final class AppUpdateManager {
                 progress = 100;
                 prepareAndLaunchInstallLocked();
             }
+        } catch (IncompleteDownloadException interrupted) {
+            //noinspection ResultOfMethodCallIgnored
+            partFile.delete();
+            failDownload(activeGen, activeCancel, "download_interrupted", interrupted.getMessage());
         } catch (VerificationException verifyError) {
             //noinspection ResultOfMethodCallIgnored
             partFile.delete();
@@ -692,7 +695,46 @@ final class AppUpdateManager {
         return sb.toString();
     }
 
-    private static final class VerificationException extends Exception {
+    static void verifyDownloadedByteCount(
+        long written,
+        long contentLength,
+        long expectedAssetSize
+    ) throws IncompleteDownloadException, VerificationException {
+        if (contentLength > 0 && written < contentLength) {
+            throw new IncompleteDownloadException(written, contentLength);
+        }
+        if (contentLength <= 0 && expectedAssetSize > 0 && written < expectedAssetSize) {
+            throw new IncompleteDownloadException(written, expectedAssetSize);
+        }
+        if (expectedAssetSize > 0 && written != expectedAssetSize) {
+            throw new VerificationException(
+                "Downloaded APK size ("
+                    + written
+                    + " bytes) does not match release metadata ("
+                    + expectedAssetSize
+                    + " bytes)."
+            );
+        }
+    }
+
+    static final class IncompleteDownloadException extends IOException {
+        final long downloadedBytes;
+        final long expectedBytes;
+
+        IncompleteDownloadException(long downloadedBytes, long expectedBytes) {
+            super(
+                "Download stream ended early ("
+                    + downloadedBytes
+                    + " of "
+                    + expectedBytes
+                    + " bytes received)."
+            );
+            this.downloadedBytes = downloadedBytes;
+            this.expectedBytes = expectedBytes;
+        }
+    }
+
+    static final class VerificationException extends Exception {
         VerificationException(String message) {
             super(message);
         }

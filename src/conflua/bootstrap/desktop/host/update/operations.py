@@ -134,7 +134,8 @@ def download_and_verify_archive(
 
         if candidate.asset_size is not None and downloaded != candidate.asset_size:
             raise ArchiveVerificationError(
-                "Downloaded archive size does not match release metadata"
+                f"Downloaded archive size ({downloaded} bytes) does not match "
+                f"release metadata ({candidate.asset_size} bytes)"
             )
         if expected_sha256 is not None and actual_sha256 != expected_sha256:
             raise ArchiveVerificationError("Downloaded archive SHA-256 verification failed")

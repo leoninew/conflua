@@ -1378,6 +1378,7 @@ export default {
     errorRateLimited: "GitHub API 访问受限，请稍后重试或前往 GitHub Releases 手动下载。",
     errorTimeout: "连接 GitHub 超时，请检查网络或代理后重试。",
     errorNetwork: "无法连接 GitHub，请检查网络或代理后重试。",
+    errorDownloadInterrupted: "下载中断，安装包未下载完整，请检查网络或代理后重试。",
     errorVerificationFailed: "安装包完整性校验失败，请重试或前往 GitHub Releases 下载。",
     errorUnsupportedPlatform: "当前平台暂不支持应用内更新。",
     errorGeneric: "更新检查或下载失败，请稍后重试。",

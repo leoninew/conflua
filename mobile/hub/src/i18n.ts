@@ -110,6 +110,7 @@ export const TEXT = {
     updateErrRateLimited: "GitHub API 访问受限，请稍后重试或前往 GitHub Releases 手动下载。",
     updateErrTimeout: "连接 GitHub 超时，请检查网络或代理后重试。",
     updateErrNetwork: "无法连接 GitHub，请检查网络或代理后重试。",
+    updateErrInterrupted: "下载中断，安装包未下载完整，请检查网络或代理后重试。",
     updateErrVerification: "安装包完整性校验失败，请重试或前往 GitHub Releases 下载。",
     updateErrUnsupported: "当前平台暂不支持应用内更新。",
     updateErrGeneric: "更新检查或下载失败，请稍后重试。",
@@ -235,6 +236,8 @@ export const TEXT = {
     updateErrTimeout:
       "Timed out connecting to GitHub. Check your network or proxy and try again.",
     updateErrNetwork: "Unable to reach GitHub. Check your network or proxy and try again.",
+    updateErrInterrupted:
+      "Download interrupted before completion. Check your network or proxy and try again.",
     updateErrVerification:
       "Package integrity verification failed. Retry or download from GitHub Releases.",
     updateErrUnsupported: "In-app updates are not supported on this platform.",

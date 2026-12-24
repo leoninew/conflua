@@ -1474,6 +1474,8 @@ export default {
       "GitHub API rate limit reached. Try again later or download directly from GitHub Releases.",
     errorTimeout: "Timed out connecting to GitHub. Check your network or proxy and try again.",
     errorNetwork: "Unable to reach GitHub. Check your network or proxy and try again.",
+    errorDownloadInterrupted:
+      "Download interrupted before completion. Check your network or proxy and try again.",
     errorVerificationFailed:
       "Package integrity verification failed. Retry or download from GitHub Releases.",
     errorUnsupportedPlatform: "In-app updates are not supported on this platform.",

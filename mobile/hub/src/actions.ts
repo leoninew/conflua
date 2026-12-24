@@ -40,6 +40,8 @@ export function mapUpdateErrorMessage(snapshot: AppUpdateSnapshot | null): strin
       return t("updateErrTimeout");
     case "network_error":
       return t("updateErrNetwork");
+    case "download_interrupted":
+      return t("updateErrInterrupted");
     case "verification_failed":
       return t("updateErrVerification");
     case "unsupported_platform":
