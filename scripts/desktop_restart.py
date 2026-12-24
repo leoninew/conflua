@@ -1,9 +1,8 @@
 """Stop running packaged desktop processes, rebuild via desktop_build, and restart.
 
-Stops running packaged Conflua desktop/MCP processes under ``dist/conflua`` or
-``dist/tauri/conflua`` (Windows) and ``dist/Conflua.app`` or
-``dist/tauri/Conflua.app`` (macOS), delegates building and validation to
-``scripts/desktop_build.py``, and launches the newly built desktop executable.
+Stops running packaged Conflua desktop/MCP processes under ``dist/conflua``
+(Windows) and ``dist/Conflua.app`` (macOS), delegates building and validation
+to ``scripts/desktop_build.py``, and launches the newly built desktop executable.
 
 Use ``--detach`` when invoking from inside a Conflua-managed agent session so
 the rebuild survives stopping the packaged desktop/MCP processes and the
@@ -27,9 +26,7 @@ from typing import TextIO
 
 import psutil
 from desktop_build import (
-    DesktopEdition,
     MacosSigningConfig,
-    build_desktop_package,
     build_macos_signing_env,
     build_tauri_package,
     describe_macos_signing_config,
@@ -61,12 +58,10 @@ def _normalize_path(path: Path | str) -> str:
 def package_paths(
     repo_root: Path = REPO_ROOT,
     platform_name: str | None = None,
-    *,
-    edition: DesktopEdition = "pywebview",
 ) -> tuple[Path, Path]:
-    """Return ``(package_dir, executable_path)`` for the current desktop platform and edition."""
+    """Return ``(package_dir, executable_path)`` for the current desktop platform."""
     system = sys.platform if platform_name is None else platform_name
-    dist_root = repo_root / "dist" / "tauri" if edition == "tauri" else repo_root / "dist"
+    dist_root = repo_root / "dist"
     if system == "win32":
         package_dir = dist_root / "conflua"
         return package_dir, package_dir / "conflua.exe"
@@ -371,8 +366,6 @@ def _build_worker_args(args: argparse.Namespace, log_path: Path) -> list[str]:
     command = [
         sys.executable,
         str(Path(__file__).resolve()),
-        "--edition",
-        args.edition,
         "--delay",
         str(delay),
         "--log-file",
@@ -470,14 +463,12 @@ def rebuild_and_restart(
     platform_name: str | None = None,
 ) -> int:
     system = sys.platform if platform_name is None else platform_name
-    edition: DesktopEdition = args.edition
-    package_dir, executable = package_paths(repo_root, platform_name=system, edition=edition)
+    package_dir, executable = package_paths(repo_root, platform_name=system)
     log_path = Path(args.log_file).resolve() if args.log_file else None
     delay = 0 if args.delay is None else args.delay
 
     with Logger(log_path) as logger:
         logger.step(f"Repo root: {repo_root}")
-        logger.step(f"Desktop edition: {edition}")
         logger.step(f"Target executable: {executable}")
         if log_path is not None:
             logger.step(f"Log file: {log_path}")
@@ -497,7 +488,7 @@ def rebuild_and_restart(
         logger.step(f"Step 1/3: Closing running Conflua processes under {package_dir}...")
         stop_locking_processes(package_dir, logger, timeout_seconds=15.0, platform_name=system)
 
-        logger.step(f"Step 2/3: Building Conflua desktop application ({edition})...")
+        logger.step("Step 2/3: Building Conflua desktop application...")
 
         def _run_logged_step(
             label: str,
@@ -507,40 +498,27 @@ def rebuild_and_restart(
         ) -> None:
             run_checked(label, command, cwd=cwd, env=step_env, logger=logger)
 
-        if edition == "tauri":
-            build_tauri_package(
-                repo_root=repo_root,
-                skip_web_build=args.skip_web_build,
-                env=env,
-                run_step=_run_logged_step,
-                system="macos" if system == "darwin" else "windows",
-                macos_signing=macos_signing,
-            )
-        else:
-            build_desktop_package(
-                repo_root=repo_root,
-                skip_web_build=args.skip_web_build,
-                env=env,
-                run_step=_run_logged_step,
-                before_pyinstaller=lambda: stop_locking_processes(
-                    package_dir, logger, timeout_seconds=10.0, platform_name=system
-                ),
-                system="macos" if system == "darwin" else "windows",
-                macos_signing=macos_signing,
-            )
+        build_tauri_package(
+            repo_root=repo_root,
+            skip_web_build=args.skip_web_build,
+            env=env,
+            run_step=_run_logged_step,
+            system="macos" if system == "darwin" else "windows",
+            macos_signing=macos_signing,
+        )
 
         finalize_cmd = [uv, "run", "--locked", "--no-sync", "python", "scripts/desktop_build.py"]
-        if edition == "tauri":
-            finalize_cmd.extend(["--edition", "tauri"])
         if args.fast:
             finalize_cmd.append("--smoke")
             finalize_label = (
                 "Validating package and running smoke checks (scripts/desktop_build.py --smoke)..."
             )
-        else:
+        elif system == "darwin":
             finalize_label = (
                 "Validating package and archiving release ZIP (scripts/desktop_build.py)..."
             )
+        else:
+            finalize_label = "Validating package (scripts/desktop_build.py)..."
         run_checked(finalize_label, finalize_cmd, cwd=repo_root, env=env, logger=logger)
 
         if args.no_restart:
@@ -553,12 +531,6 @@ def rebuild_and_restart(
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--edition",
-        choices=("pywebview", "tauri"),
-        default="pywebview",
-        help="Desktop shell edition to stop, rebuild, and relaunch (default: pywebview)",
-    )
     parser.add_argument(
         "--detach",
         action="store_true",

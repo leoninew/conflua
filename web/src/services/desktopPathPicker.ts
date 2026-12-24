@@ -20,7 +20,7 @@ export type DesktopPathPickResult = {
   path: string | null;
 };
 
-export type PyWebViewPathApi = Pick<DesktopShellBridge, "pick_directory" | "pick_file">;
+export type DesktopPathApi = Pick<DesktopShellBridge, "pick_directory" | "pick_file">;
 
 export type DesktopPathPickerCapabilities = {
   canPickDirectory: Readonly<Ref<boolean>>;
@@ -40,7 +40,7 @@ export type DesktopPathPickerFieldOptions = {
   onError: (error: unknown) => void;
 };
 
-function getPyWebViewPathApi(scope: "target" | "local" = "target"): PyWebViewPathApi | undefined {
+function getDesktopPathApi(scope: "target" | "local" = "target"): DesktopPathApi | undefined {
   if (!isDesktopShell()) {
     return undefined;
   }
@@ -76,7 +76,7 @@ async function pickDesktopPath(
   initialPath?: string,
   scope: "target" | "local" = "target",
 ): Promise<string | null> {
-  const api = getPyWebViewPathApi(scope);
+  const api = getDesktopPathApi(scope);
   const bridgeMethod = api?.[method];
   if (typeof bridgeMethod !== "function") {
     throw new Error(unavailableMessage);
@@ -94,11 +94,11 @@ async function pickDesktopPath(
 }
 
 export function isDesktopDirectoryPickerAvailable(): boolean {
-  return typeof getPyWebViewPathApi("target")?.pick_directory === "function";
+  return typeof getDesktopPathApi("target")?.pick_directory === "function";
 }
 
 export function isDesktopFilePickerAvailable(options?: { local?: boolean }): boolean {
-  return typeof getPyWebViewPathApi(options?.local ? "local" : "target")?.pick_file === "function";
+  return typeof getDesktopPathApi(options?.local ? "local" : "target")?.pick_file === "function";
 }
 
 export function pickDesktopDirectory(initialPath?: string): Promise<string | null> {

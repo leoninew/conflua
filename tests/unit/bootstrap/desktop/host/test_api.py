@@ -30,11 +30,6 @@ from conflua.bootstrap.desktop.host.security import (
     generate_desktop_token,
 )
 from conflua.bootstrap.desktop.host.window_state import DesktopWindowStateStore
-from conflua.bootstrap.desktop.pywebview.bridge import DesktopWindowBridge
-from conflua.bootstrap.desktop.pywebview.events import (
-    PyWebViewEventSink,
-    format_pywebview_event_script,
-)
 from conflua.infrastructure.remote_access.lan_gate import LanAccessAsgiGate
 
 _TEST_TOKEN = "test-desktop-token-123456"
@@ -455,56 +450,6 @@ def test_sse_event_bus_streams_events_and_closes_cleanly(tmp_path: Path) -> None
         http_bus.close()
 
 
-def test_pywebview_event_sink_matches_legacy_scripts_verbatim() -> None:
-    expected_remote = "window.__confluaRemoteAccessUpdated && window.__confluaRemoteAccessUpdated()"
-    assert format_pywebview_event_script(REMOTE_ACCESS_UPDATED_EVENT_NAME, {}) == expected_remote
-
-    snapshot = {
-        "status": "available",
-        "latestVersion": "0.141.0",
-        "errorMessage": "发现新版本",
-    }
-    expected_update = (
-        f"window.dispatchEvent(new CustomEvent({json.dumps(APP_UPDATE_EVENT_NAME)}, "
-        f"{{detail: {json.dumps(snapshot, ensure_ascii=False)}}}))"
-    )
-    assert format_pywebview_event_script(APP_UPDATE_EVENT_NAME, snapshot) == expected_update
-
-    window = Mock()
-    sink = PyWebViewEventSink(window)
-    sink.publish(REMOTE_ACCESS_UPDATED_EVENT_NAME, {})
-    sink.publish(APP_UPDATE_EVENT_NAME, snapshot)
-    assert [call.args[0] for call in window.evaluate_js.call_args_list] == [
-        expected_remote,
-        expected_update,
-    ]
-
-
-def test_desktop_window_bridge_delegates_to_shell_service() -> None:
-    shell_service = Mock()
-    shell_service.get_shell_state.return_value = {"trayAvailable": False, "closeBehavior": "ask"}
-    shell_service.set_close_behavior.return_value = {
-        "trayAvailable": False,
-        "closeBehavior": "exit",
-    }
-    shell_service.update_state.return_value = {"status": "idle"}
-    shell_service.update_check.return_value = {"status": "checking"}
-    shell_service.open_workspace_in_explorer.return_value = {"status": "ok"}
-    shell_service.open_workspace_in_terminal.return_value = {"status": "ok"}
-
-    bridge = DesktopWindowBridge(Mock(), Mock(), shell_service=shell_service)
-    assert bridge.desktop_shell_get_state() == {"trayAvailable": False, "closeBehavior": "ask"}
-    assert bridge.desktop_shell_set_close_behavior("exit") == {
-        "trayAvailable": False,
-        "closeBehavior": "exit",
-    }
-    assert bridge.app_update_get_state() == {"status": "idle"}
-    assert bridge.app_update_check(False) == {"status": "checking"}
-    shell_service.update_check.assert_called_once_with(False)
-    assert bridge.open_workspace_in_explorer("r1") == {"status": "ok"}
-    assert bridge.open_workspace_in_terminal("r1", "c1") == {"status": "ok"}
-
-
 def test_desktop_api_rejects_multiple_origin_headers_with_non_loopback() -> None:
     from fastapi import HTTPException
     from starlette.requests import Request
@@ -568,21 +513,26 @@ def test_local_desktop_updater_mode_tauri_returns_shell_managed_snapshot(tmp_pat
 
 
 def test_local_desktop_shell_returns_and_dismisses_portable_migration_hint(tmp_path: Path) -> None:
-    from conflua.bootstrap.desktop.host.update import (
-        PORTABLE_MIGRATION_FILENAME,
-        write_portable_migration_marker,
-    )
+    from conflua.bootstrap.desktop.host.update import PORTABLE_MIGRATION_FILENAME
 
     user_root = tmp_path / "user"
     portable_dir = tmp_path / "portable-conflua"
     installed_dir = tmp_path / "installed-conflua"
+    user_root.mkdir(parents=True)
     portable_dir.mkdir(parents=True)
     installed_dir.mkdir(parents=True)
-    write_portable_migration_marker(
-        user_root,
-        portable_install_dir=portable_dir,
-        target_version="0.230.0",
-        created_at="2026-12-23T08:30:00Z",
+    (user_root / PORTABLE_MIGRATION_FILENAME).write_text(
+        json.dumps(
+            {
+                "portableInstallDir": str(portable_dir.resolve()),
+                "targetVersion": "0.230.0",
+                "createdAt": "2026-12-23T08:30:00Z",
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
     )
 
     # Running from the SAME portable directory suppresses the hint

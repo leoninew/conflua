@@ -194,19 +194,7 @@ class DesktopUpdateState:
             error = ("download_missing", "Update package is missing. Please download again.")
             self.set_error(*error)
             return error
-        if self.candidate.asset_kind == "nsis":
-            if target.system != "windows" or (
-                not capability.can_apply_in_place
-                and capability.reason != "install_dir_not_writable"
-            ):
-                error = (
-                    capability.reason or "manual_install_required",
-                    "Automatic NSIS upgrade is unavailable for this installation. "
-                    "Open the downloaded installer to update manually.",
-                )
-                self.set_error(*error)
-                return error
-        elif not capability.can_apply_in_place or capability.install_root is None:
+        if not capability.can_apply_in_place or capability.install_root is None:
             error = (
                 capability.reason or "manual_install_required",
                 "Automatic replacement is unavailable for this installation directory. "

@@ -8,8 +8,26 @@ import type { Channel } from "@/services/channelApi";
 import { resetDesktopShellUxForTest } from "@/services/desktopShellUx";
 import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
 import type { Member, RoomMessage } from "@/services/roomApi";
+import type * as desktopBridgeModule from "@/services/shell/desktopBridge";
 import { useToastsStore } from "@/stores/toasts";
 import { desktopPeer } from "../../fixtures/desktopPeer";
+
+const desktopBridgeMocks = vi.hoisted(() => ({
+  bridge: undefined as desktopBridgeModule.DesktopShellBridge | undefined,
+}));
+
+vi.mock("@/services/shell/desktopBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof desktopBridgeModule>();
+  return {
+    ...actual,
+    getDesktopShellBridge: () =>
+      typeof window !== "undefined" &&
+      window.__confluaDesktopShell?.kind === "tauri" &&
+      desktopBridgeMocks.bridge
+        ? desktopBridgeMocks.bridge
+        : actual.getDesktopShellBridge(),
+  };
+});
 
 type CapturedMenuItem = {
   label: string;
@@ -111,6 +129,7 @@ describe("MessageDetails channel menu", () => {
   });
 
   afterEach(() => {
+    desktopBridgeMocks.bridge = undefined;
     resetRemoteContextForTest();
     resetDesktopShellUxForTest();
     vi.unstubAllGlobals();
@@ -208,18 +227,17 @@ describe("MessageDetails channel menu", () => {
       .mockResolvedValueOnce({ status: "unsupported", code: "terminal_unavailable" })
       .mockResolvedValueOnce({ status: "error" });
 
+    desktopBridgeMocks.bridge = {
+      open_workspace_in_explorer: openExplorerMock,
+      open_workspace_in_terminal: openTerminalMock,
+    };
     vi.stubGlobal("window", {
       matchMedia: () => ({
         matches: false,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
       }),
-      pywebview: {
-        api: {
-          open_workspace_in_explorer: openExplorerMock,
-          open_workspace_in_terminal: openTerminalMock,
-        },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     });
     resetDesktopShellUxForTest();
 
@@ -304,12 +322,7 @@ describe("MessageDetails channel menu", () => {
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
       }),
-      pywebview: {
-        api: {
-          open_workspace_in_explorer: openExplorerMock,
-          open_workspace_in_terminal: openTerminalMock,
-        },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     });
     resetDesktopShellUxForTest();
     const mobileHtml = await renderForChannel(customChannel);

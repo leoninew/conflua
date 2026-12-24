@@ -88,9 +88,9 @@ describe("remote router guard", () => {
     vi.unstubAllGlobals();
   });
 
-  it("keeps desktop pywebview on business routes, blocks /remote, and always routes settings and connections to /preferences", async () => {
+  it("keeps Tauri desktop shell on business routes, blocks /remote, and always routes settings and connections to /preferences", async () => {
     vi.stubGlobal("window", {
-      pywebview: { api: {} },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
       localStorage: memoryStorage(),
       location: { pathname: "/", search: "" },
     });

@@ -6,7 +6,7 @@ import {
 } from "@/services/shell/appUpdateBridge";
 import { getDesktopShellBridge, type DesktopShellBridge } from "@/services/shell/desktopBridge";
 
-export type PyWebViewUpdateApi = Pick<
+export type DesktopUpdateApi = Pick<
   DesktopShellBridge,
   | "app_update_get_state"
   | "app_update_check"
@@ -16,7 +16,7 @@ export type PyWebViewUpdateApi = Pick<
   | "app_update_open_download"
 >;
 
-function desktopUpdateApi(): PyWebViewUpdateApi | undefined {
+function desktopUpdateApi(): DesktopUpdateApi | undefined {
   if (typeof window === "undefined" || !isDesktopShell()) {
     return undefined;
   }

@@ -161,7 +161,7 @@ function unwrapEnvelope(parsed: ParsedSseEvent): { name: string; detail: unknown
   return { name: parsed.event, detail: payload };
 }
 
-/** Dispatches a parsed SSE event to window hooks matching PyWebView evaluate_js semantics. */
+/** Dispatches a parsed SSE event to registered window hooks and CustomEvent listeners. */
 export function dispatchDesktopEvent(parsed: ParsedSseEvent): void {
   if (typeof window === "undefined") {
     return;

@@ -34,7 +34,7 @@ Conflua uses a **local-host + multi-client access** architecture:
 
 ## Quick Start
 
-1. Download the Windows / macOS desktop package or Android APK from [GitHub Releases](https://github.com/leoninew/conflua/releases/latest).
+1. Download the Windows NSIS installer (`-tauri-setup.exe`), macOS app archive (`-tauri.zip`), or Android APK from [GitHub Releases](https://github.com/leoninew/conflua/releases/latest).
 2. Install and sign in to the agent CLIs you want to use (Conflua Desktop syncs its plugin and MCP automatically on launch).
 3. Follow [5-Minute First Agent Team](https://leoninew.github.io/conflua/en/guide/quickstart.html) to run your first workflow, or see [Multi-PC Control](https://leoninew.github.io/conflua/en/multi-device/multi-pc.html) and [Mobile (Android & PWA)](https://leoninew.github.io/conflua/en/multi-device/mobile.html) to connect multiple machines.
 
@@ -56,14 +56,13 @@ Requires Python 3.12+ (uv), Node.js (see `.node-version`, pnpm pinned per worksp
 make deps               # Install locked backend, Web, and help-site dependencies
 make web                # Start Vite dev server (http://localhost:9080)
 make webapi             # Start FastAPI server (http://127.0.0.1:9081, SQLite default)
-make desktop-dev        # Build Web assets and launch desktop app from source (PyWebView)
-make desktop-tauri-dev  # Build Web assets and launch desktop app from source (Tauri 2)
+make desktop-dev        # Build Web assets and launch desktop app from source (Tauri 2)
 make doc                # Preview the bilingual help site (http://127.0.0.1:9083/conflua/)
 make check              # Run Python, Web, and Rust type, lint, and format checks
 make test               # Run backend, Web, and Rust unit tests
 ```
 
-Packaging & CLI: `make desktop-build` (PyWebView ZIP), `make desktop-tauri-build` (Windows / macOS Tauri 2 ZIP + SHA-256), `make desktop-smoke` / `make desktop-tauri-smoke` (package smoke checks), `make desktop-restart` / `make desktop-restart edition=tauri` (local rebuild and restart), `make gate-build` (Go Gate), `make android-build` (Android APK), `make install` (install editable `conflua` CLI; the bundled plugin syncs automatically on desktop and server startup), and `make uninstall` (uninstall CLI, plugins, and marketplace registrations). See [`docs/guide/macos-signing-release.md`](docs/guide/macos-signing-release.md) for macOS code-signing setup and [CONTRIBUTING.md](CONTRIBUTING.md) before opening PRs.
+Packaging & CLI: `make desktop-build` (Windows `dist/conflua` directory build & smoke; macOS `dist/Conflua.app` + `-tauri.zip` + `.sha256`), `make desktop-bundle` (Windows signed NSIS installer + `.sig` + `latest.json` + `.sha256`; pass `unsigned=1` locally without a signing key), `make desktop-smoke` (package CLI / stdio MCP / sidecar smoke checks), `make desktop-restart` (local rebuild and restart), `make gate-build` (Go Gate), `make android-build` (Android APK), `make install` (install editable `conflua` CLI; the bundled plugin syncs automatically on desktop and server startup), and `make uninstall` (uninstall CLI, plugins, and marketplace registrations). See [`docs/guide/macos-signing-release.md`](docs/guide/macos-signing-release.md) for macOS code-signing setup and [CONTRIBUTING.md](CONTRIBUTING.md) before opening PRs.
 
 ## Docs & License
 

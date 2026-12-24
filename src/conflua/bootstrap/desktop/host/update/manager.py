@@ -12,14 +12,12 @@ from conflua import __version__
 from conflua.bootstrap.desktop.host.events import (
     APP_UPDATE_EVENT_NAME,
     DesktopUiEventSink,
-    wrap_window_event_sink,
 )
 from conflua.bootstrap.desktop.host.update import operations as _ops
 from conflua.bootstrap.desktop.host.update.archive import (
     ArchiveVerificationError,
     extract_desktop_archive,
 )
-from conflua.bootstrap.desktop.host.update.bridge import launch_windows_nsis_bridge
 from conflua.bootstrap.desktop.host.update.installer import (
     InstallCapability,
     _open_file_location,
@@ -29,7 +27,6 @@ from conflua.bootstrap.desktop.host.update.installer import (
 from conflua.bootstrap.desktop.host.update.release import (
     DesktopPlatformTarget,
     ReleaseAssetCandidate,
-    ShellEdition,
     detect_desktop_target,
 )
 from conflua.bootstrap.desktop.host.update.state import (
@@ -61,7 +58,6 @@ class DesktopUpdateManager:
         now_ms: Callable[[], int] | None = None,
         open_location: Callable[[Path], None] = _open_file_location,
         on_trigger_exit: Callable[[], Any] | None = None,
-        shell_edition: ShellEdition = "pywebview",
         shell_pid: int | None = None,
     ) -> None:
         self._user_root = user_root.resolve()
@@ -75,7 +71,6 @@ class DesktopUpdateManager:
         self._now_ms = now_ms or (lambda: int(time.time() * 1000))
         self._open_location = open_location
         self._on_trigger_exit = on_trigger_exit
-        self._shell_edition: ShellEdition = shell_edition
         self._shell_pid = (
             shell_pid
             if isinstance(shell_pid, int) and not isinstance(shell_pid, bool) and shell_pid > 0
@@ -90,9 +85,6 @@ class DesktopUpdateManager:
     def attach_event_sink(self, sink: DesktopUiEventSink | None) -> None:
         with self._lock:
             self._event_sink = sink
-
-    def attach_window(self, window: Any) -> None:
-        self.attach_event_sink(wrap_window_event_sink(window))
 
     def set_exit_trigger(self, callback: Callable[[], Any] | None) -> None:
         with self._lock:
@@ -254,29 +246,18 @@ class DesktopUpdateManager:
         if early_error is not None:
             return snapshot
         assert candidate is not None and target is not None and archive_path is not None
+        assert capability.install_root is not None
         try:
-            if candidate.asset_kind == "nsis":
-                launched = _ops.verify_and_launch_nsis_bridge(
-                    installer_path=archive_path,
-                    candidate=candidate,
-                    downloaded_sha256=downloaded_sha256,
-                    user_root=self._user_root,
-                    portable_install_dir=capability.install_root,
-                    launch_bridge_fn=self._launch_nsis_bridge,
-                    is_closed=self._is_closed,
-                )
-            else:
-                assert capability.install_root is not None
-                launched = _ops.stage_and_launch_update(
-                    archive_path=archive_path,
-                    candidate=candidate,
-                    downloaded_sha256=downloaded_sha256,
-                    target=target,
-                    install_root=capability.install_root,
-                    extract_fn=extract_desktop_archive,
-                    launch_fn=self._launch_external_updater,
-                    is_closed=self._is_closed,
-                )
+            launched = _ops.stage_and_launch_update(
+                archive_path=archive_path,
+                candidate=candidate,
+                downloaded_sha256=downloaded_sha256,
+                target=target,
+                install_root=capability.install_root,
+                extract_fn=extract_desktop_archive,
+                launch_fn=self._launch_external_updater,
+                is_closed=self._is_closed,
+            )
         except Exception as exc:
             return self._handle_install_failure(exc)
 
@@ -319,22 +300,12 @@ class DesktopUpdateManager:
             extra_wait_pids=(self._shell_pid,) if self._shell_pid is not None else (),
         )
 
-    def _launch_nsis_bridge(self, *, version: str, installer_exe: Path) -> None:
-        launch_windows_nsis_bridge(
-            updates_root=self._updates_root,
-            log_file=self._user_root / "logs" / "updater.log",
-            version=version,
-            installer_exe=installer_exe,
-            extra_wait_pids=(self._shell_pid,) if self._shell_pid is not None else (),
-        )
-
     def _run_check(self, generation: int, target: DesktopPlatformTarget) -> None:
         try:
             candidate, is_newer, cached_ready = _ops.fetch_and_probe_latest(
                 target=target,
                 url_opener=self._url_opener,
                 current_version=self._current_version,
-                shell_edition=self._shell_edition,
                 updates_root=self._updates_root,
             )
         except Exception as exc:

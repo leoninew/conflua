@@ -46,7 +46,7 @@ from conflua.bootstrap.desktop.host.startup import (
     _startup_language,
 )
 from conflua.bootstrap.desktop.host.tray import _resolve_tray_icon_path
-from conflua.bootstrap.desktop.host.update import DesktopUpdateManager, ShellEdition
+from conflua.bootstrap.desktop.host.update import DesktopUpdateManager
 from conflua.bootstrap.desktop.host.window_state import (
     MIN_WINDOW_HEIGHT,
     MIN_WINDOW_WIDTH,
@@ -312,7 +312,6 @@ def run_desktop_host(
             if updater_mode == "bridge":
                 update_manager = DesktopUpdateManager(
                     user_root=active_user_root,
-                    shell_edition=cast(ShellEdition, shell),
                     shell_pid=parent_pid,
                 )
                 update_manager.cleanup_stale_downloads()

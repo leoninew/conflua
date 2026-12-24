@@ -23,7 +23,6 @@ from conflua.bootstrap.desktop.host.update.release import (
     GITHUB_API_RELEASES_URL,
     DesktopPlatformTarget,
     ReleaseAssetCandidate,
-    ShellEdition,
     extract_desktop_release_candidate,
     is_trusted_github_url,
     parse_sha256_text,
@@ -202,7 +201,6 @@ def fetch_latest_candidate(
     *,
     url_opener: UrlOpener,
     current_version: str,
-    shell_edition: ShellEdition = "pywebview",
 ) -> ReleaseAssetCandidate | None:
     try:
         latest_payload = fetch_json(
@@ -210,9 +208,7 @@ def fetch_latest_candidate(
             url_opener=url_opener,
             current_version=current_version,
         )
-        candidate = extract_desktop_release_candidate(
-            latest_payload, target, shell_edition=shell_edition
-        )
+        candidate = extract_desktop_release_candidate(latest_payload, target)
         if candidate is not None:
             return candidate
     except urllib.error.HTTPError as exc:
@@ -224,7 +220,7 @@ def fetch_latest_candidate(
         url_opener=url_opener,
         current_version=current_version,
     )
-    return select_desktop_release_from_list(releases_payload, target, shell_edition=shell_edition)
+    return select_desktop_release_from_list(releases_payload, target)
 
 
 def download_archive_stream(

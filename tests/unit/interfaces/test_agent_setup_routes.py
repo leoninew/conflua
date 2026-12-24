@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from threading import Event
 from typing import Any
-from unittest.mock import MagicMock, Mock
+from unittest.mock import Mock
 
 import httpx2 as httpx
 import pytest
@@ -34,7 +34,7 @@ from conflua.application.errors.agent_setup import (
 )
 from conflua.application.preferences.service import PreferencesService
 from conflua.bootstrap.config import load_settings
-from conflua.bootstrap.desktop.pywebview import app as desktop
+from conflua.bootstrap.desktop.host.lifecycle import prepare_desktop_host
 from conflua.bootstrap.http import build_app
 from conflua.domain.rooms.models import AgentRuntime
 from conflua.infrastructure.agent_setup.catalog import build_install_guide
@@ -654,7 +654,7 @@ def test_build_app_wires_agent_setup_service_and_closes_on_lifespan_shutdown(
 
 
 @pytest.mark.parametrize("frozen", [False, True])
-def test_desktop_injects_plugin_sync_callback_for_agent_setup_in_dev_and_frozen_modes(
+def test_desktop_host_injects_plugin_sync_callback_for_agent_setup_in_dev_and_frozen_modes(
     frozen: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -668,40 +668,34 @@ def test_desktop_injects_plugin_sync_callback_for_agent_setup_in_dev_and_frozen_
         }
     )
     preferences = PreferencesService("zh-CN", "system", InMemoryPreferencesStore(), "zh-CN")
-    captured_app_factories: list[Any] = []
     captured_callbacks: list[Any] = []
     sync_single = Mock(return_value=True)
+    hydrate_env = Mock()
 
     def fake_build_app(**kwargs: Any) -> FastAPI:
         captured_callbacks.append(kwargs.get("on_agent_install_succeeded"))
         return FastAPI()
 
-    api_server = MagicMock()
-    api_server.return_value.__enter__.return_value.url = "http://127.0.0.1:9081"
-
-    def capture_server(*args: Any, **kwargs: Any) -> Any:
-        captured_app_factories.append(kwargs["app_factory"])
-        return api_server(*args, **kwargs)
-
     monkeypatch.setattr(sys, "frozen", frozen, raising=False)
-    monkeypatch.setattr(desktop, "configure_logging", Mock())
-    monkeypatch.setattr(desktop, "hydrate_macos_shell_environment", Mock())
-    monkeypatch.setattr(desktop, "create_preferences_service", Mock(return_value=preferences))
-    monkeypatch.setattr(desktop, "LocalApiServer", capture_server)
-    monkeypatch.setattr(desktop, "start_plugin_sync", Mock())
-    monkeypatch.setattr(desktop, "sync_host_plugin_async", sync_single)
-    monkeypatch.setattr(desktop, "build_app", fake_build_app)
 
-    desktop.run_desktop(
+    context = prepare_desktop_host(
         settings=settings,
         resources=tmp_path,
         user_root=tmp_path,
-        webview_api=MagicMock(),
         app_factory=fake_build_app,
+        default_app_factory=fake_build_app,
+        configure_logging_fn=Mock(),
+        hydrate_env_fn=hydrate_env,
+        preferences_factory=Mock(return_value=preferences),
+        sync_host_plugin_fn=sync_single,
     )
 
-    assert len(captured_app_factories) == 1
-    captured_app_factories[0](settings=settings, static_directory=tmp_path)
+    if frozen and sys.platform == "darwin":
+        hydrate_env.assert_called_once_with()
+    else:
+        hydrate_env.assert_not_called()
+
+    context.active_app_factory(settings=settings, static_directory=tmp_path)
     assert len(captured_callbacks) == 1
     callback = captured_callbacks[0]
     assert callable(callback)

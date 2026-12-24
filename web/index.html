@@ -20,7 +20,7 @@
         let dark = false;
         try {
           const storage = window.localStorage;
-          const isDesktopShell = Boolean(window.pywebview);
+          const isDesktopShell = Boolean(window.__confluaDesktopShell);
           const isMobileViewport =
             typeof window.matchMedia === "function" &&
             window.matchMedia("(max-width: 720px)").matches === true;

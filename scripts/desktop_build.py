@@ -38,8 +38,6 @@ from conflua.resources import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-SHIM_SOURCE = ROOT / "packaging" / "pywebview" / "conflua_com.cs"
-PYINSTALLER_SPEC = Path("packaging") / "pywebview" / "conflua.spec"
 TAURI_PYINSTALLER_SPEC = Path("packaging") / "tauri" / "backend.spec"
 TAURI_CONFIG_FILE = Path("desktop") / "tauri.conf.json"
 TAURI_CARGO_MANIFEST = Path("desktop") / "Cargo.toml"
@@ -88,8 +86,6 @@ _MACHO_FAT_MAGIC = b"\xca\xfe\xba\xbe"
 _MACOS_NESTED_BUNDLE_SUFFIXES = (".framework", ".app", ".bundle", ".xpc")
 _MACOS_ENTITLEMENT_BUNDLE_SUFFIXES = (".app", ".xpc")
 _SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
-SHARED_PYZ_NAME = "conflua.pyz"
-DesktopEdition = Literal["pywebview", "tauri"]
 FORBIDDEN_TAURI_PACKAGES = frozenset(
     {
         "webview",
@@ -241,7 +237,7 @@ def pyinstaller_build_command(
     *,
     distpath: Path | str = "dist",
     workpath: Path | str = "build/pyinstaller",
-    spec_path: Path | str = PYINSTALLER_SPEC,
+    spec_path: Path | str = TAURI_PYINSTALLER_SPEC,
 ) -> list[str]:
     return [
         uv_executable,
@@ -698,24 +694,16 @@ def _is_macho_file(path: Path) -> bool:
 
 def discover_macos_signing_targets(
     app_bundle: Path,
-    *,
-    edition: DesktopEdition = "pywebview",
 ) -> tuple[list[Path], list[Path], Path | None, Path]:
     """Return inside-out signing targets: (macho_files, nested_bundles, sidecar_cli, main_exe)."""
     main_exe = app_bundle / "Contents" / "MacOS" / "conflua"
-    sidecar_cli = (
-        app_bundle / "Contents" / "Resources" / "backend" / "conflua-cli"
-        if edition == "tauri"
-        else None
-    )
-    excluded_files = {main_exe}
-    if sidecar_cli is not None:
-        excluded_files.add(sidecar_cli)
+    sidecar_cli = app_bundle / "Contents" / "Resources" / "backend" / "conflua-cli"
+    excluded_files = {main_exe, sidecar_cli}
 
-    scan_roots: list[Path] = []
-    if edition == "tauri":
-        scan_roots.append(app_bundle / "Contents" / "Resources" / "backend" / "_internal")
-    scan_roots.append(app_bundle / "Contents" / "Frameworks")
+    scan_roots = [
+        app_bundle / "Contents" / "Resources" / "backend" / "_internal",
+        app_bundle / "Contents" / "Frameworks",
+    ]
 
     macho_files: list[Path] = []
     nested_bundles: list[Path] = []
@@ -785,7 +773,6 @@ def build_codesign_command(
 def _sign_macos_targets(
     app_bundle: Path,
     *,
-    edition: DesktopEdition,
     signing_mode: MACOS_SIGNING_MODE,
     sign_target: str,
     keychain_path: Path | None,
@@ -795,9 +782,7 @@ def _sign_macos_targets(
     secrets_to_hide: Sequence[str | None],
     runner: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    macho_files, nested_bundles, sidecar_cli, main_exe = discover_macos_signing_targets(
-        app_bundle, edition=edition
-    )
+    macho_files, nested_bundles, sidecar_cli, main_exe = discover_macos_signing_targets(app_bundle)
     steps: list[tuple[Path, Path | None, str | None]] = []
     for macho_file in macho_files:
         steps.append((macho_file, None, None))
@@ -848,7 +833,6 @@ def sign_macos_app_bundle(
     app_bundle: Path,
     *,
     signing_config: MacosSigningConfig,
-    edition: DesktopEdition = "pywebview",
     repo_root: Path = ROOT,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> MacosSigningConfig:
@@ -860,7 +844,6 @@ def sign_macos_app_bundle(
     if signing_config.mode == "adhoc":
         _sign_macos_targets(
             app_bundle,
-            edition=edition,
             signing_mode="adhoc",
             sign_target="-",
             keychain_path=None,
@@ -876,7 +859,6 @@ def sign_macos_app_bundle(
         assert signing_config.identity is not None
         _sign_macos_targets(
             app_bundle,
-            edition=edition,
             signing_mode="keychain",
             sign_target=signing_config.identity,
             keychain_path=None,
@@ -916,7 +898,6 @@ def sign_macos_app_bundle(
         )
         _sign_macos_targets(
             app_bundle,
-            edition=edition,
             signing_mode="p12",
             sign_target=sha1,
             keychain_path=keychain_path,
@@ -995,48 +976,6 @@ def verify_macos_code_signature(
         raise ValueError(
             f"macOS designated requirement must anchor a certificate (got non-certificate DR): "
             f"{dr_clause}"
-        )
-
-
-def build_desktop_package(
-    repo_root: Path = ROOT,
-    *,
-    skip_web_build: bool = False,
-    env: Mapping[str, str] | None = None,
-    run_step: StepRunner = _default_run_step,
-    before_pyinstaller: Callable[[], None] | None = None,
-    distpath: Path | str = "dist",
-    workpath: Path | str = "build/pyinstaller",
-    which: Callable[..., str | None] = shutil.which,
-    system: str | None = None,
-    macos_signing: MacosSigningConfig | None = None,
-    sign_macos: bool = True,
-    signing_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
-) -> None:
-    """Build the frontend (unless skipped) and package the desktop app via PyInstaller."""
-    target_system = system or ("macos" if sys.platform == "darwin" else "windows")
-    process_env = dict(os.environ if env is None else env)
-    uv = resolve_uv_executable(process_env, which=which)
-    if not skip_web_build:
-        web_cmd = resolve_web_build_command(process_env, which=which)
-        run_step("Building web frontend...", web_cmd, repo_root / "web", process_env)
-    if before_pyinstaller is not None:
-        before_pyinstaller()
-    pyi_cmd = pyinstaller_build_command(uv, distpath=distpath, workpath=workpath)
-    run_step("Packaging desktop binary with PyInstaller...", pyi_cmd, repo_root, process_env)
-    if target_system == "macos" and sign_macos:
-        dist_root = Path(distpath)
-        resolved_dist = dist_root if dist_root.is_absolute() else repo_root / dist_root
-        app_bundle = resolved_dist / "Conflua.app"
-        effective_signing = macos_signing or resolve_macos_signing_config(
-            repo_root, env=process_env
-        )
-        sign_macos_app_bundle(
-            app_bundle,
-            signing_config=effective_signing,
-            edition="pywebview",
-            repo_root=repo_root,
-            runner=signing_runner,
         )
 
 
@@ -1159,8 +1098,8 @@ def build_tauri_package(
     skip_web_build: bool = False,
     env: Mapping[str, str] | None = None,
     run_step: StepRunner = _default_run_step,
-    distpath: Path | str = "dist/tauri",
-    workpath: Path | str = "build/pyinstaller-tauri",
+    distpath: Path | str = "dist",
+    workpath: Path | str = "build/pyinstaller",
     which: Callable[..., str | None] = shutil.which,
     copy_shell_binary: bool = True,
     system: str | None = None,
@@ -1210,7 +1149,6 @@ def build_tauri_package(
                 sign_macos_app_bundle(
                     app_bundle,
                     signing_config=effective_signing,
-                    edition="tauri",
                     repo_root=repo_root,
                     runner=signing_runner,
                 )
@@ -1449,8 +1387,8 @@ def build_tauri_bundle(
     repo: str | None = None,
     env: Mapping[str, str] | None = None,
     run_step: StepRunner = _default_run_step,
-    distpath: Path | str = "dist/tauri",
-    workpath: Path | str = "build/pyinstaller-tauri",
+    distpath: Path | str = "dist",
+    workpath: Path | str = "build/pyinstaller",
     which: Callable[..., str | None] = shutil.which,
 ) -> dict[str, Path]:
     """Build Windows Tauri NSIS installer, optional updater signature, latest.json, and SHA-256."""
@@ -1573,17 +1511,14 @@ def validate_package(
     architecture: str,
     version: str,
     *,
-    edition: DesktopEdition = "pywebview",
     signing_config: MacosSigningConfig | None = None,
 ) -> Path:
     is_macos = system == "macos"
-    is_tauri = edition == "tauri"
-    if is_macos and is_tauri:
-        runtime = package / "Contents" / "Resources" / "backend" / "_internal"
-    elif is_macos:
-        runtime = package / "Contents" / "Frameworks"
-    else:
-        runtime = package / "_internal"
+    runtime = (
+        package / "Contents" / "Resources" / "backend" / "_internal"
+        if is_macos
+        else package / "_internal"
+    )
     executables = package / "Contents" / "MacOS" if is_macos else package
     suffix = "" if is_macos else ".exe"
     icon = "conflua-macos.png" if is_macos else "conflua.ico"
@@ -1623,8 +1558,6 @@ def validate_package(
         f"resources/{PLUGIN_PATH.as_posix()}/.codex-plugin/mcp.json",
         "conflua/logging.yaml",
     ]
-    if not is_tauri:
-        required_files.append("webview/js/api.js")
     for relative in required_files:
         if not (runtime / relative).is_file():
             raise FileNotFoundError(f"Incomplete desktop package: {relative}")
@@ -1637,9 +1570,7 @@ def validate_package(
     validate_plugin_versions(resources / PLUGIN_PATH, version)
     validate_plugin_marketplace(resources)
 
-    forbidden_set = (
-        FORBIDDEN_DEV_PACKAGES | FORBIDDEN_TAURI_PACKAGES if is_tauri else FORBIDDEN_DEV_PACKAGES
-    )
+    forbidden_set = FORBIDDEN_DEV_PACKAGES | FORBIDDEN_TAURI_PACKAGES
     forbidden_entries = sorted(
         entry.name
         for entry in runtime.iterdir()
@@ -1660,7 +1591,7 @@ def validate_package(
         raise FileNotFoundError(f"Incomplete desktop package: {executable}")
     if is_macos:
         unexpected = [path for path in executables.iterdir() if path != executable]
-    elif is_tauri:
+    else:
         cli = executables / "conflua-cli.exe"
         if not cli.is_file():
             raise FileNotFoundError(f"Incomplete desktop package: {cli}")
@@ -1673,25 +1604,6 @@ def validate_package(
             for path in executables.iterdir()
             if path not in {executable, cli} and path.suffix.lower() in {".exe", ".com"}
         ]
-    else:
-        shim = executables / "conflua.com"
-        if not shim.is_file():
-            raise FileNotFoundError(f"Incomplete desktop package: {shim}")
-        cli = runtime / "conflua-cli.exe"
-        if not cli.is_file():
-            raise FileNotFoundError(f"Incomplete desktop package: {cli}")
-        shared_pyz = runtime / SHARED_PYZ_NAME
-        if not shared_pyz.is_file():
-            raise FileNotFoundError(f"Incomplete desktop package: {shared_pyz}")
-        for target, expected in ((executable, 2), (cli, 3)):
-            actual = read_pe_subsystem(target)
-            if actual != expected:
-                raise ValueError(f"Expected PE subsystem {expected}, got {actual}: {target}")
-        unexpected = [
-            path
-            for path in executables.iterdir()
-            if path not in {executable, shim} and path.suffix.lower() in {".exe", ".com"}
-        ]
     if unexpected:
         raise ValueError(f"Unexpected desktop executables: {unexpected}")
 
@@ -1699,15 +1611,12 @@ def validate_package(
         if not os.access(executable, os.X_OK):
             raise ValueError(f"Not executable: {executable}")
         expected_arch = "x86_64" if architecture == "amd64" else "arm64"
-        arch_targets: list[Path] = [executable]
-        if is_tauri:
-            macos_cli = package / "Contents" / "Resources" / "backend" / "conflua-cli"
-            if not macos_cli.is_file():
-                raise FileNotFoundError(f"Incomplete desktop package: {macos_cli}")
-            if not os.access(macos_cli, os.X_OK):
-                raise ValueError(f"Not executable: {macos_cli}")
-            arch_targets.append(macos_cli)
-        for binary_target in arch_targets:
+        macos_cli = package / "Contents" / "Resources" / "backend" / "conflua-cli"
+        if not macos_cli.is_file():
+            raise FileNotFoundError(f"Incomplete desktop package: {macos_cli}")
+        if not os.access(macos_cli, os.X_OK):
+            raise ValueError(f"Not executable: {macos_cli}")
+        for binary_target in (executable, macos_cli):
             actual_arch = subprocess.check_output(
                 ["/usr/bin/lipo", "-archs", str(binary_target)], text=True
             ).strip()
@@ -1720,7 +1629,7 @@ def validate_package(
             or info.get("CFBundleShortVersionString") != version
             or info.get("CFBundleVersion") != version
             or info.get("LSBackgroundOnly", False)
-            or (is_tauri and info.get("CFBundleIdentifier") != "io.github.leoninew.conflua")
+            or info.get("CFBundleIdentifier") != MACOS_BUNDLE_IDENTIFIER
         ):
             raise ValueError("Invalid desktop bundle metadata")
         icon_file = package / "Contents" / "Resources" / info["CFBundleIconFile"]
@@ -1737,40 +1646,19 @@ def _forbidden_pyz_packages(
     return sorted({name.split(".", 1)[0] for name in module_names} & forbidden)
 
 
-def validate_pyz_hygiene(
-    package: Path, system: str, *, edition: DesktopEdition = "pywebview"
-) -> None:
+def validate_pyz_hygiene(package: Path, system: str) -> None:
     from PyInstaller.archive.readers import (  # type: ignore[import-untyped]
         CArchiveReader,
-        ZlibArchiveReader,
     )
 
-    if edition == "tauri":
-        binary_path = (
-            package / "Contents" / "Resources" / "backend" / "conflua-cli"
-            if system == "macos"
-            else package / "conflua-cli.exe"
-        )
-        embedded_pyz = CArchiveReader(str(binary_path)).open_embedded_archive("PYZ.pyz")
-        module_names = set(embedded_pyz.toc)
-        forbidden = FORBIDDEN_DEV_PACKAGES | FORBIDDEN_TAURI_PACKAGES
-    elif system == "windows":
-        runtime = package / "_internal"
-        for binary_path in (package / "conflua.exe", runtime / "conflua-cli.exe"):
-            embedded_pyz = CArchiveReader(str(binary_path)).open_embedded_archive("PYZ.pyz")
-            if embedded_pyz.toc:
-                raise ValueError(
-                    f"Expected empty embedded PYZ in {binary_path.name}, "
-                    f"found {len(embedded_pyz.toc)} modules"
-                )
-        shared_pyz = ZlibArchiveReader(str(runtime / SHARED_PYZ_NAME))
-        module_names = set(shared_pyz.toc)
-        forbidden = FORBIDDEN_DEV_PACKAGES
-    else:
-        binary_path = package / "Contents" / "MacOS" / "conflua"
-        embedded_pyz = CArchiveReader(str(binary_path)).open_embedded_archive("PYZ.pyz")
-        module_names = set(embedded_pyz.toc)
-        forbidden = FORBIDDEN_DEV_PACKAGES
+    binary_path = (
+        package / "Contents" / "Resources" / "backend" / "conflua-cli"
+        if system == "macos"
+        else package / "conflua-cli.exe"
+    )
+    embedded_pyz = CArchiveReader(str(binary_path)).open_embedded_archive("PYZ.pyz")
+    module_names = set(embedded_pyz.toc)
+    forbidden = FORBIDDEN_DEV_PACKAGES | FORBIDDEN_TAURI_PACKAGES
 
     if "conflua" not in module_names:
         raise ValueError("Packaged PYZ archive does not contain the conflua package")
@@ -1779,51 +1667,11 @@ def validate_pyz_hygiene(
         raise ValueError(f"Unexpected dev-only modules in packaged PYZ: {', '.join(leaked)}")
 
 
-def _windows_csc() -> Path:
-    system_root = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
-    for framework in ("Framework64", "Framework"):
-        candidate = system_root / "Microsoft.NET" / framework / "v4.0.30319" / "csc.exe"
-        if candidate.is_file():
-            return candidate
-    if found := shutil.which("csc.exe"):
-        return Path(found)
-    raise FileNotFoundError("Could not locate .NET Framework csc.exe to build conflua.com")
-
-
-def build_windows_cli_shim(package: Path) -> Path:
-    shim = package / "conflua.com"
-    subprocess.run(
-        [
-            str(_windows_csc()),
-            "/nologo",
-            "/target:exe",
-            "/platform:x64",
-            "/optimize+",
-            f"/out:{shim}",
-            str(SHIM_SOURCE),
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    return shim
-
-
-def smoke_cli(executable: Path, cwd: Path, *, edition: DesktopEdition = "pywebview") -> None:
-    if edition == "tauri":
-        if executable.suffix.lower() == ".exe":
-            targets: tuple[Path, ...] = (executable.parent / "conflua-cli.exe",)
-        else:
-            targets = (executable.parents[1] / "Resources" / "backend" / "conflua-cli",)
-    elif executable.suffix.lower() == ".exe":
-        targets = (
-            executable,
-            executable.with_suffix(".com"),
-            executable.parent / "_internal/conflua-cli.exe",
-        )
+def smoke_cli(executable: Path, cwd: Path) -> None:
+    if executable.suffix.lower() == ".exe":
+        targets: tuple[Path, ...] = (executable.parent / "conflua-cli.exe",)
     else:
-        targets = (executable,)
+        targets = (executable.parents[1] / "Resources" / "backend" / "conflua-cli",)
     for target in targets:
         help_result = subprocess.run(
             [str(target), "--help"], cwd=cwd, capture_output=True, check=True, timeout=30
@@ -2082,12 +1930,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Build, validate, smoke-test, and archive native desktop binaries"
     )
-    parser.add_argument(
-        "--edition",
-        choices=("pywebview", "tauri"),
-        default="pywebview",
-        help="Desktop shell edition to build or smoke-test",
-    )
     parser.add_argument("--package", type=Path, help="Path to the desktop package to validate")
     parser.add_argument(
         "--check-version",
@@ -2162,9 +2004,6 @@ def main() -> None:
         print(version)
         return
 
-    edition: DesktopEdition = arguments.edition
-    if arguments.bundle and edition != "tauri":
-        parser.error("--bundle is only supported with --edition tauri")
     system, architecture = package_target()
     if arguments.bundle and system != "windows":
         raise ValueError(f"Unsupported Tauri NSIS bundle platform: {system}/{architecture}")
@@ -2202,86 +2041,57 @@ def main() -> None:
 
     if arguments.build:
         try:
-            if edition == "tauri":
-                build_tauri_package(
-                    repo_root=ROOT,
-                    skip_web_build=arguments.skip_web_build,
-                    system=system,
-                    version=version,
-                    macos_signing=macos_signing,
-                )
-            else:
-                build_desktop_package(
-                    repo_root=ROOT,
-                    skip_web_build=arguments.skip_web_build,
-                    system=system,
-                    macos_signing=macos_signing,
-                )
+            build_tauri_package(
+                repo_root=ROOT,
+                skip_web_build=arguments.skip_web_build,
+                system=system,
+                version=version,
+                macos_signing=macos_signing,
+            )
         except RuntimeError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(1) from None
 
     if arguments.package is not None:
         package = arguments.package.resolve()
-    elif edition == "tauri":
-        package = ROOT / "dist" / "tauri" / ("Conflua.app" if system == "macos" else "conflua")
     else:
         package = ROOT / "dist" / ("Conflua.app" if system == "macos" else "conflua")
 
-    if system == "windows" and edition == "pywebview":
-        shim = package / "conflua.com"
-        if (
-            not arguments.smoke
-            or not shim.is_file()
-            or shim.stat().st_mtime < SHIM_SOURCE.stat().st_mtime
-        ):
-            build_windows_cli_shim(package)
-    if edition == "pywebview":
-        executable = validate_package(
-            package, system, architecture, version, signing_config=macos_signing
-        )
-        validate_pyz_hygiene(package, system)
-        smoke_cli(executable, package.parent)
-    else:
-        executable = validate_package(
-            package,
-            system,
-            architecture,
-            version,
-            edition=edition,
-            signing_config=macos_signing,
-        )
-        validate_pyz_hygiene(package, system, edition=edition)
-        smoke_cli(executable, package.parent, edition=edition)
+    executable = validate_package(
+        package,
+        system,
+        architecture,
+        version,
+        signing_config=macos_signing,
+    )
+    validate_pyz_hygiene(package, system)
+    smoke_cli(executable, package.parent)
     if arguments.smoke:
-        if edition == "tauri":
-            cli_executable = (
-                package / "Contents" / "Resources" / "backend" / "conflua-cli"
-                if system == "macos"
-                else package / "conflua-cli.exe"
-            )
-            asyncio.run(smoke_mcp(cli_executable, package.parent))
-            smoke_tauri_sidecar(cli_executable, package.parent)
-            print("Packaged Tauri CLI, stdio MCP, and sidecar handshake smoke checks passed")
-            return
-        mcp_executable = (
-            package / "_internal/conflua-cli.exe" if system == "windows" else executable
+        cli_executable = (
+            package / "Contents" / "Resources" / "backend" / "conflua-cli"
+            if system == "macos"
+            else package / "conflua-cli.exe"
         )
-        asyncio.run(smoke_mcp(mcp_executable, package.parent))
-        print("Packaged CLI and stdio MCP smoke checks passed")
+        asyncio.run(smoke_mcp(cli_executable, package.parent))
+        smoke_tauri_sidecar(cli_executable, package.parent)
+        print("Packaged Tauri CLI, stdio MCP, and sidecar handshake smoke checks passed")
         return
-    edition_suffix = "-tauri" if edition == "tauri" else ""
-    artifact_name = f"conflua-{version}-{system}-{architecture}{edition_suffix}"
-    archive_dir = ROOT / "dist" if edition == "tauri" else package.parent
+    if system != "macos":
+        if output_path := os.environ.get("GITHUB_OUTPUT"):
+            with Path(output_path).open("a", encoding="utf-8") as outputs:
+                outputs.write(f"package={package.as_posix()}\n")
+        print(package)
+        return
+    artifact_name = f"conflua-{version}-{system}-{architecture}-tauri"
+    archive_dir = ROOT / "dist"
     archive_dir.mkdir(parents=True, exist_ok=True)
     archive = archive_dir / f"{artifact_name}.zip"
     archive_package(package, archive, system)
-    sha_file = write_sha256_file(archive) if edition == "tauri" else None
+    sha_file = write_sha256_file(archive)
     if output_path := os.environ.get("GITHUB_OUTPUT"):
         with Path(output_path).open("a", encoding="utf-8") as outputs:
             outputs.write(f"artifact_name={artifact_name}\narchive={archive.as_posix()}\n")
-            if sha_file is not None:
-                outputs.write(f"sha256={sha_file.as_posix()}\n")
+            outputs.write(f"sha256={sha_file.as_posix()}\n")
     print(archive)
 
 

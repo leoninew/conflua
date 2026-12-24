@@ -87,7 +87,7 @@ openssl x509 -noout -fingerprint -sha1 -inform DER -in data/conflua-macos-codesi
 
 ### 签名执行方式
 
-使用 `.p12` 时，`scripts/desktop_build.py` 在临时目录创建随机口令一次性钥匙串，执行 `security import`、`security set-key-partition-list -S apple-tool:,apple:,codesign:` 与 `security find-identity -p codesigning`（**不带 `-v`**，避免未信任自签证书被误判过滤），再以 `codesign --keychain <tmp>` **由内而外**签名（嵌套 Mach-O 与嵌套 bundle → `Contents/Resources/backend/conflua-cli` → `Contents/MacOS/conflua` → 外层 `Conflua.app`），并在 `finally` 块销毁临时钥匙串。过渡期 PyWebView 与 Tauri 2 的 `Conflua.app` 共用同一签名与校验流程，以便跨壳升级时延续 TCC 授权。
+使用 `.p12` 时，`scripts/desktop_build.py` 在临时目录创建随机口令一次性钥匙串，执行 `security import`、`security set-key-partition-list -S apple-tool:,apple:,codesign:` 与 `security find-identity -p codesigning`（**不带 `-v`**，避免未信任自签证书被误判过滤），再以 `codesign --keychain <tmp>` **由内而外**签名（嵌套 Mach-O 与嵌套 bundle → `Contents/Resources/backend/conflua-cli` → `Contents/MacOS/conflua` → 外层 `Conflua.app`），并在 `finally` 块销毁临时钥匙串。
 
 ### 方式 A：写入 `.env.prod`（推荐）
 
@@ -104,13 +104,9 @@ CONFLUA_MACOS_SIGNING_P12_PASSWORD=<p12-export-password>
 随后直接执行构建或重启（日志仅打印脱敏后的签名模式摘要，不输出密码）：
 
 ```bash
-make desktop-tauri-build
-make desktop-tauri-smoke
-make desktop-restart edition=tauri
-
-# 过渡期同步构建 PyWebView 版
 make desktop-build
 make desktop-smoke
+make desktop-restart
 ```
 
 ### 方式 B：终端临时环境变量
@@ -119,7 +115,7 @@ make desktop-smoke
 CONFLUA_MACOS_SIGNING_P12_PATH=data/conflua-macos-codesign.p12 \
 CONFLUA_MACOS_SIGNING_P12_PASSWORD="<p12-export-password>" \
 CONFLUA_MACOS_REQUIRE_SIGNED=1 \
-  make desktop-tauri-build
+  make desktop-build
 ```
 
 ### 手动核验签名与 Designated Requirement
@@ -128,17 +124,17 @@ CONFLUA_MACOS_REQUIRE_SIGNED=1 \
 
 ```bash
 # 1. 严格完整性校验
-codesign --verify --deep --strict --verbose=2 dist/tauri/Conflua.app
+codesign --verify --deep --strict --verbose=2 dist/Conflua.app
 
 # 2. 检查 Signature 与 Designated Requirement (DR)
-codesign -dv --requirements - dist/tauri/Conflua.app
+codesign -dv --requirements - dist/Conflua.app
 ```
 
 固定证书模式下，输出必须**不包含** `Signature=adhoc`，且 `designated =>` 同时锚定 `identifier "io.github.leoninew.conflua"` 与 `certificate`（而不是仅包含 `cdhash`）。
 
 ## 3. GitHub Actions CI 自动签名与 Secrets 配置
 
-[.github/workflows/build-desktop.yml](../../.github/workflows/build-desktop.yml) 的 `build`（`matrix.platform == 'macos'`）与 `build-macos-tauri` 两个 job 共用同一套可选签名逻辑：
+[.github/workflows/build-desktop.yml](../../.github/workflows/build-desktop.yml) 的 `build-macos-tauri` job（`amd64` 与 `arm64` 矩阵）使用以下可选签名逻辑：
 
 - **Secrets 齐全**：将 `MACOS_SIGNING_CERT_P12_BASE64` 解码到 `$RUNNER_TEMP/conflua-macos-codesign.p12`（`chmod 600`），仅把 `CONFLUA_MACOS_SIGNING_P12_PATH` 与 `CONFLUA_MACOS_REQUIRE_SIGNED=1` 写入 `$GITHUB_ENV`；密码与身份仅在 build / smoke 步骤的 `env:` 中注入，严禁写入 `$GITHUB_ENV` 或打印日志；任务末尾通过 `if: always()` 删除 `$RUNNER_TEMP/conflua-macos-codesign.p12`。
 - **Secrets 缺失**：在 `$GITHUB_STEP_SUMMARY` 记录回退说明，平滑执行规范 `ad-hoc` 签名（不阻塞 PR 与主干构建）。
@@ -173,8 +169,27 @@ gh workflow run build-desktop.yml -f tag=vX.Y.Z
 
 ## 4. 自用 Mac 信任 `.cer` 与 TCC 持久性验证
 
-1. 将公钥证书 `conflua-macos-codesign.cer`（**不含私钥**）复制到目标自用 Mac，双击导入 **登录** 或 **系统** 钥匙串。
-2. 在「钥匙串访问」打开该证书 → 展开 **信任** → 将 **代码签名** 设为 **始终信任**（关闭窗口输入系统密码确认）。
+1. 将公钥证书 `conflua-macos-codesign.cer`（**不含私钥**）复制到目标自用 Mac。
+
+> **避坑说明**：新版 macOS（15 / 26）直接双击 `.cer` 可能触发 `Error: -25294`（找不到默认钥匙串），且自签证书（`Issuer == Subject`）调用 `security add-trusted-cert` 时**必须传 `-r trustRoot`**（误传 `-r trustAsRoot` 会报 `SecTrustSettingsSetTrustSettings: One or more parameters passed to a function were not valid`）。推荐优先在终端执行以下命令：
+
+```bash
+# 仅当前用户生效（导入到「登录」钥匙串，弹出一次 Touch ID / 密码确认）
+security add-trusted-cert -r trustRoot -p codeSign \
+  -k ~/Library/Keychains/login.keychain-db \
+  "<path>/conflua-macos-codesign.cer"
+
+# 或全机生效（导入到「系统」钥匙串，终端输 sudo 密码）
+sudo security add-trusted-cert -d -r trustRoot -p codeSign \
+  -k /Library/Keychains/System.keychain \
+  "<path>/conflua-macos-codesign.cer"
+
+# 验证生效（输出 ...certificate verification successful. 即通过）
+security verify-cert -p codeSign \
+  -c "<path>/conflua-macos-codesign.cer"
+```
+
+2. 若证书已导入 **登录** 或 **系统** 钥匙串，也可直接打开「钥匙串访问」→ 双击该证书 → 展开 **信任** → 将 **代码签名** 设为 **始终信任**（关闭窗口输入系统密码确认），再用上面的 `security verify-cert -p codeSign` 核验。
 3. 启动签名版 `Conflua.app` 并触发一次需要 TCC 授权的操作，完成授权后执行：
    - 记录 `codesign -dv --requirements - /Applications/Conflua.app` 输出；
    - 重建或用新版本签名包覆盖 `/Applications/Conflua.app` 后重启；
@@ -200,3 +215,5 @@ gh workflow run build-desktop.yml -f tag=vX.Y.Z
 | `CONFLUA_MACOS_SIGNING_P12_PASSWORD is required` | 已检测到 `.p12` 文件但未提供密码；在 `.env.prod` 或环境变量补齐口令 |
 | `Expected exactly 1 code-signing identity` | `.p12` 内包含多张代码签名证书；设置 `CONFLUA_MACOS_CODESIGN_IDENTITY` 为目标 40 位 SHA-1 指纹 |
 | `Expected certificate-anchored macOS signature, got Signature=adhoc` | 严格模式下产物未用证书签出或 DR 退化为纯 `cdhash`；检查 `.p12` 密钥权限与 `codesign -dv --requirements -` 输出 |
+| 双击 `.cer` 报 `Error: -25294` | 新版 macOS（15 / 26）可能无法定位默认钥匙串；改用第 4 节的 `security add-trusted-cert -r trustRoot -p codeSign` 命令导入 |
+| `SecTrustSettingsSetTrustSettings: One or more parameters passed to a function were not valid` | 自签证书（`Issuer == Subject`）误传了 `-r trustAsRoot`；改为 `-r trustRoot` 重试，或直接在「钥匙串访问」中对已导入证书设为「始终信任」 |

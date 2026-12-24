@@ -20,7 +20,7 @@ export type DesktopExitDialogOptions = {
   forceTimeoutMs?: number;
 };
 
-export type PyWebViewExitApi = Pick<
+export type DesktopExitApi = Pick<
   DesktopShellBridge,
   "confirm_exit" | "force_exit" | "cancel_exit"
 >;
@@ -55,7 +55,7 @@ function parseDesktopExitResult(value: unknown): DesktopExitResult {
   };
 }
 
-function getPyWebViewApi(): PyWebViewExitApi | undefined {
+function getDesktopExitApi(): DesktopExitApi | undefined {
   return getDesktopShellBridge();
 }
 
@@ -78,7 +78,7 @@ export function registerDesktopExitHandler(
 }
 
 export async function confirmDesktopExit(closeSessions: boolean): Promise<DesktopExitResult> {
-  const api = getPyWebViewApi();
+  const api = getDesktopExitApi();
   if (typeof api?.confirm_exit !== "function") {
     throw new Error("Desktop exit bridge is unavailable.");
   }
@@ -86,7 +86,7 @@ export async function confirmDesktopExit(closeSessions: boolean): Promise<Deskto
 }
 
 export async function forceDesktopExit(): Promise<DesktopExitResult> {
-  const api = getPyWebViewApi();
+  const api = getDesktopExitApi();
   if (typeof api?.force_exit !== "function") {
     throw new Error("Desktop exit bridge is unavailable.");
   }
@@ -94,7 +94,7 @@ export async function forceDesktopExit(): Promise<DesktopExitResult> {
 }
 
 export async function cancelDesktopExit(): Promise<void> {
-  const api = getPyWebViewApi();
+  const api = getDesktopExitApi();
   if (typeof api?.cancel_exit !== "function") {
     return;
   }

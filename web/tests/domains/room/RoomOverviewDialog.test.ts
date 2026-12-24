@@ -13,6 +13,7 @@ import { createMemoryHistory, createRouter } from "vue-router";
 import { renderToString } from "vue/server-renderer";
 
 import type { Room } from "@/services/roomApi";
+import type * as desktopBridgeModule from "@/services/shell/desktopBridge";
 
 const sampleRooms: Room[] = [
   {
@@ -53,6 +54,22 @@ const mockCrudLoading = ref(false);
 const mockCrudLoadFailed = ref(false);
 const startCreateMock = vi.fn();
 const selectRoomMock = vi.fn();
+const desktopBridgeMocks = vi.hoisted(() => ({
+  bridge: undefined as desktopBridgeModule.DesktopShellBridge | undefined,
+}));
+
+vi.mock("@/services/shell/desktopBridge", async (importOriginal) => {
+  const actual = await importOriginal<typeof desktopBridgeModule>();
+  return {
+    ...actual,
+    getDesktopShellBridge: () =>
+      typeof window !== "undefined" &&
+      window.__confluaDesktopShell?.kind === "tauri" &&
+      desktopBridgeMocks.bridge
+        ? desktopBridgeMocks.bridge
+        : actual.getDesktopShellBridge(),
+  };
+});
 
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -221,6 +238,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
   });
 
   afterEach(() => {
+    desktopBridgeMocks.bridge = undefined;
     resetRemoteContextForTest();
     resetDesktopShellUxForTest();
     resetKeyboardShortcutsForTest();
@@ -553,7 +571,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     await router.push("/");
     await router.isReady();
 
-    // 1. Browser (no pywebview) -> hidden in both RoomSwitcher and RoomOverviewItem
+    // 1. Browser (no desktop shell marker) -> hidden in both RoomSwitcher and RoomOverviewItem
     vi.stubGlobal("window", {
       matchMedia: () => ({
         matches: false,
@@ -581,18 +599,17 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
       .mockResolvedValueOnce({ status: "unsupported", code: "terminal_unavailable" })
       .mockRejectedValueOnce(new Error("boom"));
 
+    desktopBridgeMocks.bridge = {
+      open_workspace_in_explorer: openExplorerMock,
+      open_workspace_in_terminal: openTerminalMock,
+    };
     vi.stubGlobal("window", {
       matchMedia: () => ({
         matches: false,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
       }),
-      pywebview: {
-        api: {
-          open_workspace_in_explorer: openExplorerMock,
-          open_workspace_in_terminal: openTerminalMock,
-        },
-      },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
     });
     resetDesktopShellUxForTest();
 

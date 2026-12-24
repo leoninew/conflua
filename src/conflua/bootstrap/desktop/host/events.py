@@ -2,20 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 import threading
 from collections.abc import AsyncIterator, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-logger = logging.getLogger("conflua.desktop")
-
 APP_UPDATE_EVENT_NAME = "conflua-app-update-state"
 REMOTE_ACCESS_UPDATED_EVENT_NAME = "conflua-remote-access-updated"
-_REMOTE_ACCESS_UPDATED_SCRIPT = (
-    "window.__confluaRemoteAccessUpdated && window.__confluaRemoteAccessUpdated()"
-)
 _SSE_QUEUE_MAXSIZE = 128
 _SSE_KEEPALIVE_SECONDS = 15.0
 
@@ -36,33 +30,6 @@ class NullDesktopEventSink:
 
     def publish(self, event_name: str, detail: Mapping[str, Any]) -> None:
         del event_name, detail
-
-
-class _LegacyEvaluateJsEventSink:
-    """Minimal duck-typed adapter for callers passing a window with ``evaluate_js``."""
-
-    def __init__(self, window: Any) -> None:
-        self._window = window
-
-    def publish(self, event_name: str, detail: Mapping[str, Any]) -> None:
-        script = (
-            _REMOTE_ACCESS_UPDATED_SCRIPT
-            if event_name == REMOTE_ACCESS_UPDATED_EVENT_NAME
-            else (
-                f"window.dispatchEvent(new CustomEvent({json.dumps(event_name)}, "
-                f"{{detail: {json.dumps(dict(detail), ensure_ascii=False)}}}))"
-            )
-        )
-        try:
-            self._window.evaluate_js(script)
-        except Exception:
-            logger.debug("Unable to push desktop UI event %s to window", event_name, exc_info=True)
-
-
-def wrap_window_event_sink(window: Any | None) -> DesktopUiEventSink | None:
-    if window is None:
-        return None
-    return _LegacyEvaluateJsEventSink(window)
 
 
 def format_desktop_sse_frame(event: DesktopUiEvent) -> str:

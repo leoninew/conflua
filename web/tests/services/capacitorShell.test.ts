@@ -47,7 +47,7 @@ describe("Android shell bridge", () => {
 
   it("ignores an Android hook in a desktop WebView", () => {
     vi.stubGlobal("window", {
-      pywebview: {},
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
       __confluaAndroidShell: { getShellInfo: () => JSON.stringify({ platform: "android" }) },
     });
     expect(isAndroidShell()).toBe(false);
@@ -304,9 +304,9 @@ describe("Android shell bridge", () => {
     off();
     expect(listeners.get(ANDROID_CLIENT_PREFERENCES_CHANGED_EVENT)?.size).toBe(0);
 
-    // Desktop pywebview ignores Android local hub hooks
+    // Tauri desktop shell ignores Android local hub hooks
     vi.stubGlobal("window", {
-      pywebview: {},
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
       __confluaAndroidShell: {
         openConnections,
         openConnectionsWithNotice,
@@ -391,9 +391,9 @@ describe("Android shell bridge", () => {
     expect(signAndroidDevicePairingProof("pc-01", "gate", "2026-12-12T11:45:00Z")).toBeNull();
     expect(signAndroidDeviceAuthChallenge("chl_1", "nonce_1", "pc-01", "gate")).toBeNull();
 
-    // Desktop pywebview ignores Android identity hooks
+    // Tauri desktop shell ignores Android identity hooks
     vi.stubGlobal("window", {
-      pywebview: {},
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
       __confluaAndroidShell: {
         getShellInfo: () => JSON.stringify({ apiVersion: 6, platform: "android", devices: [] }),
         getDeviceIdentity,

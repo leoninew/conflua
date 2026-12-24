@@ -16,11 +16,6 @@ from conflua.application.dto.remote_access import (
     RemoteInstanceConfig,
 )
 from conflua.bootstrap.config import load_settings
-from conflua.bootstrap.desktop.pywebview.app import DesktopExitBridge
-from conflua.bootstrap.desktop.pywebview.bridge import (
-    DesktopPathBridge,
-    DesktopWindowBridge,
-)
 from conflua.bootstrap.preferences import create_preferences_service
 from conflua.bootstrap.remote_access import DesktopRemoteAccessBridge, create_desktop_remote_access
 from conflua.bootstrap.settings import Settings
@@ -133,7 +128,7 @@ def test_remote_access_settings_map_to_app_config(monkeypatch: MonkeyPatch) -> N
     assert "sec_env_secret" not in repr(config)
 
 
-def test_desktop_window_bridge_remote_access_contract_and_notifications(
+def test_desktop_remote_access_bridge_contract_and_notifications(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     fake_interfaces = [
@@ -154,12 +149,9 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
     runtime.service.attach_lan_listener(
         _StubLanListener(interfaces_fn=lambda: list(fake_interfaces))
     )
-    window = Mock()
-    runtime.attach_window(window)
-
-    exit_bridge = DesktopExitBridge(None, lambda: "en", lambda _lang: None, None)
-    path_bridge = DesktopPathBridge(Mock())
-    bridge = DesktopWindowBridge(exit_bridge, path_bridge, runtime.bridge)
+    event_sink = Mock()
+    runtime.attach_event_sink(event_sink)
+    bridge = runtime.bridge
 
     try:
         initial = bridge.remote_access_get_state()
@@ -282,7 +274,7 @@ def test_desktop_window_bridge_remote_access_contract_and_notifications(
             "http://192.168.1.5:8443",
         ]
 
-        # PyWebView single-argument gateway methods manage saved gateways cleanly
+        # Single-argument gateway methods manage saved gateways cleanly
         added_gw = bridge.remote_access_add_gateway(
             {"url": "https://gate-extra.example/", "label": "Extra", "activate": False}
         )
@@ -450,12 +442,7 @@ def test_desktop_remote_access_bridge_caches_lan_interfaces_with_ttl_and_refresh
         assert [item["host"] for item in expired["lan"]["addresses"]] == ["192.168.1.20"]
 
         current_interfaces = [LanInterface("10.0.0.5", "VPN")]
-        window_bridge = DesktopWindowBridge(
-            DesktopExitBridge(None, lambda: "en", lambda _lang: None, None),
-            DesktopPathBridge(Mock()),
-            bridge,
-        )
-        refreshed = window_bridge.remote_access_refresh_state()
+        refreshed = bridge.remote_access_refresh_state()
         assert calls == 3
         assert [item["host"] for item in refreshed["lan"]["addresses"]] == ["10.0.0.5"]
 

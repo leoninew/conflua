@@ -35,7 +35,6 @@ from conflua.application.remote_access.service import (
 from conflua.bootstrap.desktop.host.events import (
     REMOTE_ACCESS_UPDATED_EVENT_NAME,
     DesktopUiEventSink,
-    wrap_window_event_sink,
 )
 from conflua.bootstrap.paths import user_data_root
 from conflua.bootstrap.preferences import resolve_preferences_path
@@ -335,9 +334,6 @@ class DesktopRemoteAccessBridge:
         with self._notify_lock:
             self._event_sink = sink
 
-    def attach_window(self, window: Any) -> None:
-        self.attach_event_sink(wrap_window_event_sink(window))
-
     def close(self) -> None:
         with self._notify_lock:
             self._closed = True
@@ -561,9 +557,6 @@ class DesktopRemoteAccessRuntime:
 
     def attach_event_sink(self, sink: DesktopUiEventSink | None) -> None:
         self.bridge.attach_event_sink(sink)
-
-    def attach_window(self, window: Any) -> None:
-        self.bridge.attach_window(window)
 
     def start(self) -> None:
         self.service.start()

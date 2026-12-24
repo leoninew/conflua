@@ -60,7 +60,10 @@ describe("registerServiceWorker", () => {
   });
 
   it.each([
-    ["a desktop WebView", { isSecureContext: true, pywebview: {} }],
+    [
+      "a desktop WebView",
+      { isSecureContext: true, __confluaDesktopShell: { kind: "tauri", apiVersion: 1 } },
+    ],
     [
       "a Capacitor native shell",
       { isSecureContext: true, Capacitor: { isNativePlatform: () => true } },

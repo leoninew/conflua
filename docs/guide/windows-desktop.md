@@ -4,63 +4,63 @@
 
 从源码构建发布包的步骤见[桌面发布指南](./releases.md)。
 
-## 并行版本对比（PyWebView vs Tauri 2）
+## 发行形态与目录布局
 
-Windows x64 同时提供 **PyWebView** 与 **Tauri 2** 两种并行发行版，功能对等且共用 `~/.conflua/` 数据目录（单实例锁 `desktop.lock` 跨版本生效，同一时刻仅运行一个实例）：
+Windows x64 仅发布 **Tauri 2** 正式版（GitHub Release 已停止发布 PyWebView 与 Windows 便携 ZIP；为保障存量 `v0.228.0` / `v0.237.1` 客户端自动升级，Release 资产名继续保留 `-tauri` 后缀与 `.sha256`）：
 
-| 维度 | PyWebView 版 | Tauri 2 版 |
-| --- | --- | --- |
-| Release 资产 | `conflua-<ver>-windows-x64.zip` | 便携版 `conflua-<ver>-windows-x64-tauri.zip` + `.sha256`；安装版 `conflua-<ver>-windows-x64-tauri-setup.exe` + `.sig` + `.sha256` + `latest.json` |
-| 目录布局 | `conflua.exe`、`conflua.com`、`_internal/`（含 `_internal/conflua-cli.exe`、`_internal/conflua.pyz`） | `conflua.exe`（Rust 外壳）、`conflua-cli.exe`（Python sidecar/CLI）、`_internal/` |
-| 命令行 / MCP 入口 | `conflua.exe`（经 `conflua.com` 转发） | `conflua-cli.exe` |
-| 外壳与桥接方式 | Python 进程内 PyWebView `js_api` + WinForms 托盘 | Rust Tauri 2 外壳 + `/local/desktop/*` HTTP/SSE + Tauri IPC |
-| 应用内更新 | 同版优先匹配 `windows-x64.zip`；若目标纯 Tauri Release 不含 PyWebView 资产，自动跨壳优先匹配 `windows-x64-tauri-setup.exe`（缺失时回退 `windows-x64-tauri.zip`） | 安装版使用 Tauri Updater + minisign 签名（sidecar 启动 `--updater-mode tauri` 防止双源）；便携版通过桥接升级优先匹配 `-tauri-setup.exe`（缺失时回退 `-tauri.zip`） |
+| 维度 | 说明 |
+| --- | --- |
+| Release 资产（5 项必填） | `conflua-<ver>-windows-x64-tauri-setup.exe`（按用户安装 NSIS，免管理员权限）、`.sha256`、`.sig`、`latest.json`、`latest.json.sha256` |
+| 目录布局（安装版 / 本地 `dist/conflua/`） | `conflua.exe`（Rust 外壳）、`conflua-cli.exe`（Python sidecar/CLI）、`_internal/`；NSIS 安装目录另含 `uninstall.exe` |
+| 命令行 / MCP 入口 | `conflua-cli.exe` |
+| 外壳与桥接方式 | Rust Tauri 2 外壳 + `/local/desktop/*` HTTP/SSE + Tauri IPC |
+| 应用内更新 | 安装版运行 `updaterMode: "tauri"`（`desktop/tauri.conf.json` 已内置生产 minisign 公钥，且安装目录存在 `uninstall.exe` 时自动启用），走 `tauri-plugin-updater` + `latest.json` 签名校验，sidecar 零 GitHub 外联；本地开发或无 `uninstall.exe` 的目录版运行 `--updater-mode bridge`，`detect_desktop_target()` 返回 `None` 且不影响 `/local/desktop/shell` 与冒烟 |
+
+### 从旧版（`v0.228.0` / `v0.237.1`）升级与迁移说明
+
+- 存量 `v0.228.0` / `v0.237.1` PyWebView 与便携 Tauri ZIP 客户端检测到不含旧资产的纯 Tauri Release 时，会自动匹配 `conflua-<ver>-windows-x64-tauri-setup.exe` + `.sha256` 完成跨壳升级至签名 NSIS 安装版。
+- 从便携 ZIP 迁入 NSIS 安装版后，旧便携目录原样保留（绝不自动删除）；新安装版首次启动时 `GET /local/desktop/shell` 会通过 `portableMigration` 返回旧目录路径供用户手动清理（`DELETE /local/desktop/shell/portable-migration` 可消除提示）。
+- 命令行入口由旧版 `conflua.com` 变为 `conflua-cli.exe`（托管 MCP 启动时自动重同步，手工 CLI 脚本需同步调整）；`~/.conflua/` 数据目录完整保留。
 
 ## 源码结构
 
-- `src/conflua/bootstrap/desktop/host/`：外壳无关的桌面宿主层（本地服务生命周期、单实例锁、窗口状态、系统菜单动作、本地化消息、启动参数、退出编排、托盘协议、应用更新、`/local/desktop/*` 路由与安全校验、SSE 事件总线与 `sidecar.py` 无窗口宿主入口），禁止导入 `webview`、`clr`、`System`、`AppKit` 或 `pywebview` 子包。
-- `src/conflua/bootstrap/desktop/pywebview/`：PyWebView 外壳适配器（`app.py`、`bridge.py`、`window.py`、`launch.py`、`tray.py`），依赖方向严格为 `pywebview → host → application / infrastructure`。
+- `src/conflua/bootstrap/desktop/host/`：桌面宿主层（本地服务生命周期、单实例锁、窗口状态、系统菜单动作、本地化消息、启动参数、退出编排、托盘协议、应用更新、`/local/desktop/*` 路由与安全校验、SSE 事件总线与 `sidecar.py` 无窗口宿主入口），禁止导入 `webview`、`clr`、`System`、`AppKit` 或已退役的 `pywebview` 子包。其中 `host/update/` 专注维护 macOS Tauri `Conflua.app` 原地替换，并保留 Windows `portable-migration.json` 读取与消除接口（`read_portable_migration_marker`、`dismiss_portable_migration_marker`、`detect_current_install_dir`）。
 - `desktop/`：Tauri 2 Rust 桌面外壳工程（`Cargo.toml` 声明 `rust-version = "1.90"`、`Cargo.lock`、`build.rs`、`tauri.conf.json`、`capabilities/main.json`、`src/`，详见 [desktop/README.md](../../desktop/README.md)）。
-- `web/src/services/shell/`：前端外壳适配层，统一三态平台判定（`shellKind()`）与桥接选择（`desktopBridge.ts` 在 Tauri 下返回 `tauriAdapter.ts` 并启动 `desktopEvents.ts` SSE 桥，在 PyWebView 下返回 `pywebviewAdapter.ts`）；`web/dist` 为桌面、浏览器远程与 Android 三端共用的单一前端产物。
-- `packaging/pywebview/`：PyWebView 打包配置（`conflua.spec`、`conflua_com.cs`、`pyi_rth_shared_pyz.py`）。
-- `packaging/tauri/`：Tauri 2 后端 sidecar PyInstaller 配置（`backend.spec`，仅产出 `conflua-cli.exe` + `_internal/`，排除 `webview` / `clr` / `pythonnet`）。
+- `web/src/services/shell/`：前端外壳适配层，统一平台判定（`shellKind()` 仅识别 `window.__confluaDesktopShell`）、桥接访问（`desktopBridge.ts` 返回 `tauriAdapter.ts`）、SSE 事件桥（`desktopEvents.ts`）与原生更新器封装（`tauriUpdater.ts`）；`web/dist` 为桌面、浏览器远程与 Android 三端共用的单一前端产物。
+- `packaging/tauri/`：Tauri 2 后端 sidecar PyInstaller 配置（`backend.spec`，仅产出 `conflua-cli.exe` + `_internal/`，保留 `webview` / `clr` / `pythonnet` 等防回归排除项）。
 
 ## Tauri 2 架构与 sidecar 握手协议
 
 1. **进程启动与生命周期**：
-   - 打包版外壳 `conflua.exe` 以 `CREATE_NO_WINDOW` 启动同目录 `conflua-cli.exe desktop-host --shell tauri --parent-pid <shell_pid> [--updater-mode bridge|tauri]`（开发模式可通过 `CONFLUA_DESKTOP_HOST_CMD` 覆盖为 `uv run --locked --no-sync conflua desktop-host`，外壳会自动从子进程环境剥离外壳专用环境变量）。当启用 Tauri 原生更新器时传入 `--updater-mode tauri`，sidecar 不启动内置 `desktop_update`，`/local/desktop/update/*` 返回 `status: "idle"`、`managedByShell: true`、`canApplyInPlace: false` 且不发起 GitHub 请求；默认 `--updater-mode bridge` 保留便携版桥接升级能力。
-   - 外壳将直接拉起的 sidecar 放入 Windows Job Object，同时设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`：外壳崩溃或被任务管理器强杀时系统即时回收 `conflua-cli.exe`；而由 sidecar 拉起的外部终端窗口、更新脚本与智能体子进程自动脱离 Job，不会被外壳退出误杀。
+   - 打包版外壳 `conflua.exe` 以 `CREATE_NO_WINDOW` 启动同目录 `conflua-cli.exe desktop-host --shell tauri --parent-pid <shell_pid> [--updater-mode bridge|tauri]`（开发模式可通过 `CONFLUA_DESKTOP_HOST_CMD` 覆盖为 `uv run --locked --no-sync conflua desktop-host`，外壳会自动从子进程环境剥离外壳专用环境变量）。NSIS 安装版在 `desktop/tauri.conf.json` 已内置非空 `plugins.updater.pubkey` 且存在 `uninstall.exe` 时自动传入 `--updater-mode tauri`，sidecar 不启动内置 `desktop_update`，`/local/desktop/update/*` 返回 `status: "idle"`、`managedByShell: true`、`canApplyInPlace: false` 且不发起 GitHub 请求；本地开发态或目录版默认走 `--updater-mode bridge`。
+   - 外壳将直接拉起的 sidecar 放入 Windows Job Object，同时设置 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK`：外壳崩溃或被任务管理器强杀时系统即时回收 `conflua-cli.exe`；而由 sidecar 拉起的外部终端窗口与智能体子进程自动脱离 Job，不会被外壳退出误杀。
    - sidecar 同时运行 1 秒 `--parent-pid` 看门狗，并监听 stdin EOF 及 `POST /local/desktop/shutdown` 执行幂等优雅关闭。
 2. **stdout JSON Lines 协议**：
    - `ready`：携带 `url`、`activationToken`、`desktopToken`、`userRoot`、`webviewDataDir`、`backgroundColor`、`window`（几何与最大化）、`closeBehavior`、`language`、`windowRevealTimeoutSeconds`、`messages`。
    - `error`：携带 `code`、已本地化 `message`、`logPath`，外壳弹出原生错误框后退出。
-   - `activate`：已有实例收到其他进程（跨外壳同理）的 `POST /local/desktop/activate` 唤起请求，外壳将主窗口取消最小化/显现并置前。
+   - `activate`：已有实例收到其他进程的 `POST /local/desktop/activate` 唤起请求，外壳将主窗口取消最小化/显现并置前。
    - `stopped`：sidecar 优雅退出前输出（含更新安装主动触发退出时），外壳同步收尾退出。
    - **退出码**：`0` 正常退出；`3` 命中单实例锁且已请求已有实例唤起（外壳静默退出码 `0`）；其他非零表示启动失败。
 
 ## 安全模型与令牌机制
 
 - **每次运行随机令牌**：sidecar 启动时生成随机 `desktopToken`，仅通过 stdout `ready` 事件交给外壳，**不写入 `runtime.json`，不落盘，不打印日志**。
-- **同源冻结注入**：Tauri 初始化脚本仅在 `window.location.origin === ready.url` 时向页面注入不可覆写的 `Object.freeze({ kind: "tauri", apiVersion: 1, token })`（挂于 `window.__confluaDesktopShell`）。
+- **同源冻结注入**：Tauri 初始化脚本仅在 `window.location.origin === ready.url` 时向页面注入不可覆写的 `Object.freeze({ kind: "tauri", apiVersion: 1, token, updaterMode })`（挂于 `window.__confluaDesktopShell`）。
 - **后端 `/local/desktop/*` 守卫**：仅在桌面宿主模式挂载（普通 `conflua serve` 不暴露），全部路由（含 `GET /local/desktop/events` SSE）均校验 loopback 客户端、全部 `Origin` 头为 loopback、拒绝 `conflua_remote`（`lan_gate` 同步拦截 `/local/*`）以及常量时间比对请求头 `X-Conflua-Desktop-Token`；SSE 明确拒绝查询参数携带令牌，前端使用 `fetch` + `ReadableStream` 携带请求头订阅。
 - **最小化导航与 IPC 权限**：`on_navigation`（及新窗拦截 `on_new_window`）仅放行 `ready.url` 精确同源，其他 `http/https` 链接交由系统浏览器打开，非 `http/https` 协议一律拒绝；静态 `capabilities/main.json` 保持 `local: false` 且 `permissions` 为空（不含通配端口 `:*` 或 `remote.urls`），运行期由 `CapabilityBuilder` 动态注册 `main-dynamic-loopback` 仅绑定 sidecar 实际监听的精确 loopback origin（`http://<host>:<port>/**`），不授予宽泛 `core:default`（仅保留 `core:resources:allow-close` 供 updater 资源释放），按最小集授予 `dialog:allow-{open,message,confirm}`、`updater:allow-{check,download,install,download-and-install}`、`process:allow-restart` 与 `build.rs` `AppManifest` 声明的 6 个应用命令（`exit_app`、`cancel_exit`、`shell_set_unread`、`shell_sync_language`、`shell_info`、`prepare_update_install`）。
 
 ## 本地开发、构建与排障
 
 ```bash
-# PyWebView 版
+# 需 Rust 1.90+ MSVC 工具链
 make desktop-dev
-make desktop-build
+make desktop-build                    # 构建 dist/conflua 目录与冒烟（不生成已取消的 Windows 便携 Release ZIP）
+make desktop-bundle                   # 需配置 TAURI_SIGNING_PRIVATE_KEY（本地无私钥可加 unsigned=1）
 make desktop-smoke
-
-# Tauri 2 版（需 Rust 1.90+ MSVC 工具链）
-make desktop-tauri-dev
-make desktop-tauri-build
-make desktop-tauri-bundle             # 需配置 TAURI_SIGNING_PRIVATE_KEY（本地无私钥可加 unsigned=1）
-make desktop-tauri-smoke
+make desktop-restart                  # 停止 dist 进程、重建并重启
 ```
 
 - **排查启动失败**：优先查看 `~/.conflua/logs/conflua.log`（或原生错误弹窗中的日志路径）。端口被占用时可确认 `~/.conflua/.env` 中的 `CONFLUA_SERVER__PORT`；缺少 WebView2 Runtime 时按系统提示安装。
-- **排查单实例冲突**：若已有 PyWebView 或 Tauri 实例在后台托盘运行，再次启动任一版本都会激活现有实例并静默退出，可在系统托盘右键打开或退出。
-- **排查应用内更新与便携版迁入**：更新日志位于 `~/.conflua/logs/updater.log`；便携 ZIP 版检测到 NSIS 安装包后，会先严格校验 `.sha256`、写入 `~/.conflua/portable-migration.json` 并等待 sidecar 与外壳双 PID 退出后以 `/S` 启动安装程序（失败时旧便携目录完整保留，可直接重新启动）。新安装版首次启动时 `GET /local/desktop/shell` 会通过 `portableMigration` 提示旧便携目录路径供用户手动清理（可通过 `DELETE /local/desktop/shell/portable-migration` 消除提示，程序绝不自动删除旧目录）。
+- **排查单实例冲突**：若已有 Conflua 实例在后台托盘运行，再次启动会激活现有实例并静默退出，可在系统托盘右键打开或退出。
+- **排查旧便携版迁移提示**：从 `v0.228.0` / `v0.237.1` 便携版升级至 NSIS 安装版后，旧便携目录仍保留在原路径；确认新安装版工作正常后可手动删除旧目录，并通过 `DELETE /local/desktop/shell/portable-migration`（或界面提示按钮）消除首次启动提醒。
 - **隔离调试**：测试或开发时避免污染真实数据目录，可临时设置独立的 `USERPROFILE` / `HOME` 环境变量与空闲 `CONFLUA_SERVER__PORT`。

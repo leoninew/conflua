@@ -25,7 +25,7 @@ def format_tray_tooltip(
     has_unread: bool,
     unread_channel_count: int = 0,
 ) -> str:
-    """Build a localized tray tooltip truncated to the WinForms 63-char limit."""
+    """Build a localized tray tooltip truncated to the 63-char limit."""
     if not has_unread:
         text = native_message(language, "trayTooltip")
     elif unread_channel_count > 0:

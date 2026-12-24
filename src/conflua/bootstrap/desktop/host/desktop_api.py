@@ -125,7 +125,7 @@ def _map_service_error(exc: Exception) -> HTTPException:
 
 
 class DesktopShellService:
-    """Shared in-process service used by both ``/local/desktop/*`` routes and PyWebView."""
+    """Shared in-process service backing ``/local/desktop/*`` routes."""
 
     def __init__(
         self,
