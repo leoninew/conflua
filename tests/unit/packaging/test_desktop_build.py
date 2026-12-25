@@ -500,8 +500,8 @@ def test_main_windows_build_archives_tauri_zip_and_sha256(
 
     binary.main()
 
-    expected_archive = tmp_path / "dist" / "conflua-0.239.0-windows-x64-tauri.zip"
-    expected_sha = tmp_path / "dist" / "conflua-0.239.0-windows-x64-tauri.zip.sha256"
+    expected_archive = tmp_path / "dist" / "conflua-0.239.0-windows-x64.zip"
+    expected_sha = tmp_path / "dist" / "conflua-0.239.0-windows-x64.zip.sha256"
     assert expected_archive.is_file()
     assert expected_sha.is_file()
     with ZipFile(expected_archive, "r") as zf:
@@ -511,7 +511,7 @@ def test_main_windows_build_archives_tauri_zip_and_sha256(
     assert any(name.startswith("conflua/_internal/") for name in names)
     assert output_file.read_text(encoding="utf-8") == (
         f"package={package.as_posix()}\n"
-        f"artifact_name=conflua-0.239.0-windows-x64-tauri\n"
+        f"artifact_name=conflua-0.239.0-windows-x64\n"
         f"archive={expected_archive.as_posix()}\n"
         f"sha256={expected_sha.as_posix()}\n"
     )
@@ -547,13 +547,13 @@ def test_main_macos_build_archives_tauri_zip_and_sha256(
 
     binary.main()
 
-    expected_archive = tmp_path / "dist" / "conflua-0.238.0-macos-arm64-tauri.zip"
-    expected_sha = tmp_path / "dist" / "conflua-0.238.0-macos-arm64-tauri.zip.sha256"
+    expected_archive = tmp_path / "dist" / "conflua-0.238.0-macos-arm64.zip"
+    expected_sha = tmp_path / "dist" / "conflua-0.238.0-macos-arm64.zip.sha256"
     assert expected_archive.is_file()
     assert expected_sha.is_file()
     assert output_file.read_text(encoding="utf-8") == (
         f"package={package.as_posix()}\n"
-        f"artifact_name=conflua-0.238.0-macos-arm64-tauri\n"
+        f"artifact_name=conflua-0.238.0-macos-arm64\n"
         f"archive={expected_archive.as_posix()}\n"
         f"sha256={expected_sha.as_posix()}\n"
     )
@@ -783,12 +783,12 @@ def test_validate_tauri_package_hygiene_and_sha256(
         binary.validate_pyz_hygiene(pkg, "windows")
 
     # SHA-256 sidecar file matches standard sha256sum format
-    sample = tmp_path / "conflua-0.228.0-macos-arm64-tauri.zip"
+    sample = tmp_path / "conflua-0.240.0-macos-arm64.zip"
     sample.write_bytes(b"zip-bytes")
     sha_path = binary.write_sha256_file(sample)
-    assert sha_path == tmp_path / "conflua-0.228.0-macos-arm64-tauri.zip.sha256"
+    assert sha_path == tmp_path / "conflua-0.240.0-macos-arm64.zip.sha256"
     content = sha_path.read_text(encoding="utf-8")
-    assert content.endswith("  conflua-0.228.0-macos-arm64-tauri.zip\n")
+    assert content.endswith("  conflua-0.240.0-macos-arm64.zip\n")
     assert len(content.split()[0]) == 64
 
 
@@ -797,7 +797,7 @@ def test_generate_and_validate_updater_manifest(binary: ModuleType) -> None:
         version="v0.236.0",
         notes="Bug fixes and updater support",
         pub_date="2026-12-23T09:00:00Z",
-        installer_url="https://github.com/leoninew/conflua/releases/download/v0.236.0/conflua-0.236.0-windows-x64-tauri-setup.exe",
+        installer_url="https://github.com/leoninew/conflua/releases/download/v0.240.0/conflua-0.240.0-windows-x64-setup.exe",
         signature="dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWdu",
     )
     assert manifest == {
@@ -807,7 +807,7 @@ def test_generate_and_validate_updater_manifest(binary: ModuleType) -> None:
         "platforms": {
             "windows-x86_64": {
                 "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWdu",
-                "url": "https://github.com/leoninew/conflua/releases/download/v0.236.0/conflua-0.236.0-windows-x64-tauri-setup.exe",
+                "url": "https://github.com/leoninew/conflua/releases/download/v0.240.0/conflua-0.240.0-windows-x64-setup.exe",
             }
         },
     }
@@ -1062,8 +1062,7 @@ def test_build_tauri_bundle_signing_fallback_strict_and_signed_artifacts(
         ),
     )
     assert (
-        signed_outputs["installer"]
-        == tmp_path / "dist" / "conflua-0.236.0-windows-x64-tauri-setup.exe"
+        signed_outputs["installer"] == tmp_path / "dist" / "conflua-0.236.0-windows-x64-setup.exe"
     )
     assert signed_outputs["installer_sha256"].is_file()
     assert (
@@ -1101,7 +1100,7 @@ def test_build_tauri_bundle_signing_fallback_strict_and_signed_artifacts(
     assert latest["pub_date"] == "2026-12-23T09:15:00Z"
     assert latest["platforms"]["windows-x86_64"] == {
         "signature": "MINISIGN-SIGNATURE-BODY",
-        "url": "https://github.com/leoninew/conflua/releases/download/v0.236.0/conflua-0.236.0-windows-x64-tauri-setup.exe",
+        "url": "https://github.com/leoninew/conflua/releases/download/v0.236.0/conflua-0.236.0-windows-x64-setup.exe",
     }
     assert signed_outputs["latest_json_sha256"].is_file()
     # Direct Authenticode hook ran ONLY for sidecar before tauri build (not after .sig!)

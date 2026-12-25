@@ -6,11 +6,11 @@
 
 ## 发行形态与目录布局
 
-Windows x64 发布 **Tauri 2** 正式版，同时提供**按用户安装 NSIS 安装包**与**免安装便携 ZIP**（GitHub Release 已停止发布 PyWebView；为保障存量 `v0.228.0` / `v0.237.1` 客户端自动升级不与旧 PyWebView 无后缀 ZIP 冲突，当前 Release 资产名继续保留 `-tauri` 后缀与 `.sha256`，便携 ZIP 更新器已同步支持无后缀优先、`-tauri` 回退双匹配）：
+Windows x64 发布 **Tauri 2** 正式版，同时提供**按用户安装 NSIS 安装包**与**免安装便携 ZIP**（GitHub Release 已停止发布 PyWebView，且已在完成 `v0.239.2` 过渡版发布后统一移除 `-tauri` 资产名后缀；便携 ZIP 更新器保持无后缀 `.zip` 优先、`-tauri.zip` 回退双匹配）：
 
 | 维度 | 说明 |
 | --- | --- |
-| Release 资产（7 项必填） | `conflua-<ver>-windows-x64-tauri-setup.exe`（按用户安装 NSIS，免管理员权限）、`.sha256`、`.sig`、`latest.json`、`latest.json.sha256`；以及便携包 `conflua-<ver>-windows-x64-tauri.zip`、`.sha256` |
+| Release 资产（7 项必填） | `conflua-<ver>-windows-x64-setup.exe`（按用户安装 NSIS，免管理员权限）、`.sha256`、`.sig`、`latest.json`、`latest.json.sha256`；以及便携包 `conflua-<ver>-windows-x64.zip`、`.sha256` |
 | 目录布局（安装版 / 便携 ZIP / 本地 `dist/conflua/`） | `conflua.exe`（Rust 外壳）、`conflua-cli.exe`（Python sidecar/CLI）、`_internal/`；NSIS 安装目录另含 `uninstall.exe` |
 | 命令行 / MCP 入口 | `conflua-cli.exe` |
 | 外壳与桥接方式 | Rust Tauri 2 外壳 + `/local/desktop/*` HTTP/SSE + Tauri IPC |
@@ -18,7 +18,7 @@ Windows x64 发布 **Tauri 2** 正式版，同时提供**按用户安装 NSIS �
 
 ### 从旧版（`v0.228.0` / `v0.237.1`）升级与迁移说明
 
-- 存量 `v0.228.0` / `v0.237.1` PyWebView 与便携 Tauri ZIP 客户端检测到不含旧资产的纯 Tauri Release 时，会自动匹配 `conflua-<ver>-windows-x64-tauri-setup.exe` + `.sha256` 完成跨壳升级至签名 NSIS 安装版。
+- `v0.239.2` 为最后一个保留 `-tauri` 后缀的过渡版；`v0.239.2` 及以上版本的 NSIS 安装版与便携 ZIP 均可自动升级至当前无后缀正式版；仍停留在 `v0.228.0` / `v0.237.1` 的旧版用户请先升级到 `v0.239.2`（或从 GitHub Releases 直接下载最新安装包）。
 - 从便携 ZIP 迁入 NSIS 安装版后，旧便携目录原样保留（绝不自动删除）；新安装版首次启动时 `GET /local/desktop/shell` 会通过 `portableMigration` 返回旧目录路径供用户手动清理（`DELETE /local/desktop/shell/portable-migration` 可消除提示）。
 - 命令行入口由旧版 `conflua.com` 变为 `conflua-cli.exe`（托管 MCP 启动时自动重同步，手工 CLI 脚本需同步调整）；`~/.conflua/` 数据目录完整保留。
 
@@ -54,7 +54,7 @@ Windows x64 发布 **Tauri 2** 正式版，同时提供**按用户安装 NSIS �
 ```bash
 # 需 Rust 1.90+ MSVC 工具链
 make desktop
-make desktop-build                    # 构建并校验 dist/conflua 目录，归档 dist/conflua-<ver>-windows-x64-tauri.zip 与 .sha256
+make desktop-build                    # 构建并校验 dist/conflua 目录，归档 dist/conflua-<ver>-windows-x64.zip 与 .sha256
 make desktop-bundle                   # 读取 .env.release / 环境变量；已配私钥出签名 5 件套，本地无私钥自动回退未签名 NSIS（严格模式设 CONFLUA_WINDOWS_REQUIRE_SIGNED=1）
 make desktop-smoke
 make desktop-restart                  # 停止 dist 进程、重建并重启

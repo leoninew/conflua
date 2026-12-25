@@ -24,10 +24,10 @@ package_windows:
     - bash --noprofile --norc -e -o pipefail -c 'CONFLUA_WINDOWS_REQUIRE_SIGNED=1 make desktop-bundle'
     - |
       $version = $env:CI_COMMIT_TAG.Substring(1)
-      $installerName = "conflua-$version-windows-x64-tauri-setup.exe"
+      $installerName = "conflua-$version-windows-x64-setup.exe"
       $installerPath = "dist/$installerName"
       $shaPath = "$installerPath.sha256"
-      $zipName = "conflua-$version-windows-x64-tauri.zip"
+      $zipName = "conflua-$version-windows-x64.zip"
       $zipPath = "dist/$zipName"
       $zipShaPath = "$zipPath.sha256"
       foreach ($path in @($installerPath, $shaPath, $zipPath, $zipShaPath)) {
@@ -36,24 +36,24 @@ package_windows:
         }
       }
       $baseUrl = "$env:CI_API_V4_URL/projects/$env:CI_PROJECT_ID/packages/generic/conflua/$env:CI_COMMIT_TAG"
-      curl.exe --fail --show-error --location --header "JOB-TOKEN: $env:CI_JOB_TOKEN" --upload-file $installerPath "$baseUrl/conflua-windows-x64-tauri-setup.exe"
+      curl.exe --fail --show-error --location --header "JOB-TOKEN: $env:CI_JOB_TOKEN" --upload-file $installerPath "$baseUrl/conflua-windows-x64-setup.exe"
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      curl.exe --fail --show-error --location --header "JOB-TOKEN: $env:CI_JOB_TOKEN" --upload-file $shaPath "$baseUrl/conflua-windows-x64-tauri-setup.exe.sha256"
+      curl.exe --fail --show-error --location --header "JOB-TOKEN: $env:CI_JOB_TOKEN" --upload-file $shaPath "$baseUrl/conflua-windows-x64-setup.exe.sha256"
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      curl.exe --fail --show-error --location --header "JOB-TOKEN: $env:CI_JOB_TOKEN" --upload-file $zipPath "$baseUrl/conflua-windows-x64-tauri.zip"
+      curl.exe --fail --show-error --location --header "JOB-TOKEN: $env:CI_JOB_TOKEN" --upload-file $zipPath "$baseUrl/conflua-windows-x64.zip"
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      curl.exe --fail --show-error --location --header "JOB-TOKEN: $env:CI_JOB_TOKEN" --upload-file $zipShaPath "$baseUrl/conflua-windows-x64-tauri.zip.sha256"
+      curl.exe --fail --show-error --location --header "JOB-TOKEN: $env:CI_JOB_TOKEN" --upload-file $zipShaPath "$baseUrl/conflua-windows-x64.zip.sha256"
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   artifacts:
-    name: "conflua-${CI_COMMIT_TAG}-windows-x64-tauri"
+    name: "conflua-${CI_COMMIT_TAG}-windows-x64"
     paths:
-      - dist/conflua-*-windows-x64-tauri-setup.exe
-      - dist/conflua-*-windows-x64-tauri-setup.exe.sha256
-      - dist/conflua-*-windows-x64-tauri-setup.exe.sig
+      - dist/conflua-*-windows-x64-setup.exe
+      - dist/conflua-*-windows-x64-setup.exe.sha256
+      - dist/conflua-*-windows-x64-setup.exe.sig
       - dist/latest.json
       - dist/latest.json.sha256
-      - dist/conflua-*-windows-x64-tauri.zip
-      - dist/conflua-*-windows-x64-tauri.zip.sha256
+      - dist/conflua-*-windows-x64.zip
+      - dist/conflua-*-windows-x64.zip.sha256
     expire_in: 1 week
 
 create_release:
@@ -71,18 +71,18 @@ create_release:
   release:
     tag_name: "$CI_COMMIT_TAG"
     name: "Conflua $CI_COMMIT_TAG"
-    description: "Windows x64 Tauri desktop installer and portable ZIP for $CI_COMMIT_TAG."
+    description: "Windows x64 desktop installer and portable ZIP for $CI_COMMIT_TAG."
     assets:
       links:
-        - name: Windows x64 Tauri NSIS installer
-          url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/conflua/$CI_COMMIT_TAG/conflua-windows-x64-tauri-setup.exe"
+        - name: Windows x64 NSIS installer
+          url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/conflua/$CI_COMMIT_TAG/conflua-windows-x64-setup.exe"
           link_type: package
-        - name: Windows x64 Tauri NSIS installer SHA-256
-          url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/conflua/$CI_COMMIT_TAG/conflua-windows-x64-tauri-setup.exe.sha256"
+        - name: Windows x64 NSIS installer SHA-256
+          url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/conflua/$CI_COMMIT_TAG/conflua-windows-x64-setup.exe.sha256"
           link_type: package
-        - name: Windows x64 Tauri portable ZIP
-          url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/conflua/$CI_COMMIT_TAG/conflua-windows-x64-tauri.zip"
+        - name: Windows x64 portable ZIP
+          url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/conflua/$CI_COMMIT_TAG/conflua-windows-x64.zip"
           link_type: package
-        - name: Windows x64 Tauri portable ZIP SHA-256
-          url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/conflua/$CI_COMMIT_TAG/conflua-windows-x64-tauri.zip.sha256"
+        - name: Windows x64 portable ZIP SHA-256
+          url: "$CI_API_V4_URL/projects/$CI_PROJECT_ID/packages/generic/conflua/$CI_COMMIT_TAG/conflua-windows-x64.zip.sha256"
           link_type: package

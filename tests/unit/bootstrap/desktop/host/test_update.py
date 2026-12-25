@@ -195,26 +195,20 @@ def test_detect_desktop_target_and_expected_asset_names() -> None:
     mac_arm64 = DesktopPlatformTarget(system="macos", architecture="arm64")
     mac_amd64 = DesktopPlatformTarget(system="macos", architecture="amd64")
 
-    assert (
-        expected_desktop_asset_name("0.239.0", win_x64) == "conflua-0.239.0-windows-x64-tauri.zip"
+    assert expected_desktop_asset_name("0.240.0", win_x64) == "conflua-0.240.0-windows-x64.zip"
+    assert expected_desktop_asset_names("0.240.0", win_x64) == (
+        "conflua-0.240.0-windows-x64.zip",
+        "conflua-0.240.0-windows-x64-tauri.zip",
     )
-    assert expected_desktop_asset_names("0.239.0", win_x64) == (
-        "conflua-0.239.0-windows-x64.zip",
-        "conflua-0.239.0-windows-x64-tauri.zip",
+    assert expected_desktop_asset_name("0.240.0", mac_arm64) == "conflua-0.240.0-macos-arm64.zip"
+    assert expected_desktop_asset_names("0.240.0", mac_arm64) == (
+        "conflua-0.240.0-macos-arm64.zip",
+        "conflua-0.240.0-macos-arm64-tauri.zip",
     )
-    assert (
-        expected_desktop_asset_name("0.239.0", mac_arm64) == "conflua-0.239.0-macos-arm64-tauri.zip"
-    )
-    assert expected_desktop_asset_names("0.239.0", mac_arm64) == (
-        "conflua-0.239.0-macos-arm64.zip",
-        "conflua-0.239.0-macos-arm64-tauri.zip",
-    )
-    assert (
-        expected_desktop_asset_name("0.239.0", mac_amd64) == "conflua-0.239.0-macos-amd64-tauri.zip"
-    )
-    assert expected_desktop_asset_names("0.239.0", mac_amd64) == (
-        "conflua-0.239.0-macos-amd64.zip",
-        "conflua-0.239.0-macos-amd64-tauri.zip",
+    assert expected_desktop_asset_name("0.240.0", mac_amd64) == "conflua-0.240.0-macos-amd64.zip"
+    assert expected_desktop_asset_names("0.240.0", mac_amd64) == (
+        "conflua-0.240.0-macos-amd64.zip",
+        "conflua-0.240.0-macos-amd64-tauri.zip",
     )
 
 

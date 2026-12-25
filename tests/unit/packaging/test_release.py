@@ -543,22 +543,24 @@ def test_client_sanitizes_token(release_mod: ModuleType) -> None:
     assert client.sanitize("failed with super-secret-token here") == "failed with *** here"
 
 
-def test_version_bump_files_and_expected_assets_include_tauri(release_mod: ModuleType) -> None:
+def test_version_bump_files_and_expected_assets_include_desktop_and_android(
+    release_mod: ModuleType,
+) -> None:
     assert "desktop/tauri.conf.json" in release_mod.VERSION_BUMP_FILES
     assert "desktop/Cargo.toml" in release_mod.VERSION_BUMP_FILES
     assert "desktop/Cargo.lock" in release_mod.VERSION_BUMP_FILES
-    assert release_mod.expected_release_asset_names("v0.229.0") == (
-        "conflua-0.229.0-windows-x64-tauri-setup.exe",
-        "conflua-0.229.0-windows-x64-tauri-setup.exe.sha256",
-        "conflua-0.229.0-windows-x64-tauri-setup.exe.sig",
+    assert release_mod.expected_release_asset_names("v0.240.0") == (
+        "conflua-0.240.0-windows-x64-setup.exe",
+        "conflua-0.240.0-windows-x64-setup.exe.sha256",
+        "conflua-0.240.0-windows-x64-setup.exe.sig",
         "latest.json",
         "latest.json.sha256",
-        "conflua-0.229.0-windows-x64-tauri.zip",
-        "conflua-0.229.0-windows-x64-tauri.zip.sha256",
-        "conflua-0.229.0-macos-amd64-tauri.zip",
-        "conflua-0.229.0-macos-amd64-tauri.zip.sha256",
-        "conflua-0.229.0-macos-arm64-tauri.zip",
-        "conflua-0.229.0-macos-arm64-tauri.zip.sha256",
-        "conflua-0.229.0-android.apk",
-        "conflua-0.229.0-android.apk.sha256",
+        "conflua-0.240.0-windows-x64.zip",
+        "conflua-0.240.0-windows-x64.zip.sha256",
+        "conflua-0.240.0-macos-amd64.zip",
+        "conflua-0.240.0-macos-amd64.zip.sha256",
+        "conflua-0.240.0-macos-arm64.zip",
+        "conflua-0.240.0-macos-arm64.zip.sha256",
+        "conflua-0.240.0-android.apk",
+        "conflua-0.240.0-android.apk.sha256",
     )

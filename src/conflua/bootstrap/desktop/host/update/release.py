@@ -30,7 +30,7 @@ def expected_desktop_asset_name(
     version: str,
     target: DesktopPlatformTarget,
 ) -> str:
-    return f"conflua-{version}-{target.suffix}-tauri.zip"
+    return f"conflua-{version}-{target.suffix}.zip"
 
 
 def expected_desktop_asset_names(
@@ -39,8 +39,8 @@ def expected_desktop_asset_names(
 ) -> tuple[str, ...]:
     """Return candidate ZIP asset names in priority order (plain name first, `-tauri` fallback)."""
     return (
-        f"conflua-{version}-{target.suffix}.zip",
         expected_desktop_asset_name(version, target),
+        f"conflua-{version}-{target.suffix}-tauri.zip",
     )
 
 

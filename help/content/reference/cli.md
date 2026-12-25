@@ -4,12 +4,12 @@
 
 ## 桌面版入口 {#desktop-entry}
 
-从 [GitHub Releases](https://github.com/leoninew/conflua/releases/latest) 下载对应平台安装包（Windows 使用 NSIS 安装器，macOS 解压 `-tauri.zip`，详见 [下载与安装](../getting-started/install.md)）：
+从 [GitHub Releases](https://github.com/leoninew/conflua/releases/latest) 下载对应平台安装包（Windows 提供 NSIS 安装器与便携 `.zip`，macOS 解压 `.zip`，详见 [下载与安装](../getting-started/install.md)）：
 
 | 平台 | 启动桌面应用 | CLI 可执行文件 |
 | --- | --- | --- |
-| Windows x64 | 安装后运行 `conflua.exe`（保持同级 `conflua-cli.exe` 与 `_internal/` 完整；需 Microsoft Edge WebView2 Runtime）。 | 安装目录中的 `conflua-cli.exe` |
-| macOS | 选择 `macos-arm64-tauri`（Apple Silicon）或 `macos-amd64-tauri`（Intel），打开 `Conflua.app`。 | `Conflua.app/Contents/Resources/backend/conflua-cli`（使用实际绝对路径） |
+| Windows x64 | 安装或解压后运行 `conflua.exe`（保持同级 `conflua-cli.exe` 与 `_internal/` 完整；需 Microsoft Edge WebView2 Runtime）。 | 安装或解压目录中的 `conflua-cli.exe` |
+| macOS | 选择 `macos-arm64`（Apple Silicon）或 `macos-amd64`（Intel），打开 `Conflua.app`。 | `Conflua.app/Contents/Resources/backend/conflua-cli`（使用实际绝对路径） |
 
 > 从旧版 `v0.228.0` / `v0.237.1` PyWebView 自动跨壳升级后，Windows CLI 由 `conflua.com` 换为 `conflua-cli.exe`，macOS CLI 由 `Contents/MacOS/conflua` 调整为 `Contents/Resources/backend/conflua-cli`。
 

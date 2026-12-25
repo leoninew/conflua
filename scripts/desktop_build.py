@@ -1617,7 +1617,7 @@ def build_tauri_bundle(
     source_installer = _locate_nsis_installer(bundle_dir)
     release_dist = repo_root / "dist"
     release_dist.mkdir(parents=True, exist_ok=True)
-    installer_name = f"conflua-{version}-windows-x64-tauri-setup.exe"
+    installer_name = f"conflua-{version}-windows-x64-setup.exe"
     installer_dest = release_dist / installer_name
     shutil.copy2(source_installer, installer_dest)
     installer_sha256 = write_sha256_file(installer_dest)
@@ -2256,7 +2256,7 @@ def main() -> None:
         smoke_tauri_sidecar(cli_executable, package.parent)
         print("Packaged Tauri CLI, stdio MCP, and sidecar handshake smoke checks passed")
         return
-    artifact_name = f"conflua-{version}-{system}-{architecture}-tauri"
+    artifact_name = f"conflua-{version}-{system}-{architecture}"
     archive_dir = ROOT / "dist"
     archive_dir.mkdir(parents=True, exist_ok=True)
     archive = archive_dir / f"{artifact_name}.zip"

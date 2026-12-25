@@ -212,17 +212,17 @@ def read_package_version(repo_root: Path = REPO_ROOT) -> str:
 def expected_release_asset_names(version: str) -> tuple[str, ...]:
     clean = version.removeprefix("v")
     return (
-        f"conflua-{clean}-windows-x64-tauri-setup.exe",
-        f"conflua-{clean}-windows-x64-tauri-setup.exe.sha256",
-        f"conflua-{clean}-windows-x64-tauri-setup.exe.sig",
+        f"conflua-{clean}-windows-x64-setup.exe",
+        f"conflua-{clean}-windows-x64-setup.exe.sha256",
+        f"conflua-{clean}-windows-x64-setup.exe.sig",
         "latest.json",
         "latest.json.sha256",
-        f"conflua-{clean}-windows-x64-tauri.zip",
-        f"conflua-{clean}-windows-x64-tauri.zip.sha256",
-        f"conflua-{clean}-macos-amd64-tauri.zip",
-        f"conflua-{clean}-macos-amd64-tauri.zip.sha256",
-        f"conflua-{clean}-macos-arm64-tauri.zip",
-        f"conflua-{clean}-macos-arm64-tauri.zip.sha256",
+        f"conflua-{clean}-windows-x64.zip",
+        f"conflua-{clean}-windows-x64.zip.sha256",
+        f"conflua-{clean}-macos-amd64.zip",
+        f"conflua-{clean}-macos-amd64.zip.sha256",
+        f"conflua-{clean}-macos-arm64.zip",
+        f"conflua-{clean}-macos-arm64.zip.sha256",
         f"conflua-{clean}-android.apk",
         f"conflua-{clean}-android.apk.sha256",
     )

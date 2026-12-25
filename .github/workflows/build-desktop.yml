@@ -126,7 +126,7 @@ jobs:
           test -d "$PACKAGE_PATH"
           test -s "$PACKAGE_PATH/conflua.exe"
           test -s "$PACKAGE_PATH/conflua-cli.exe"
-          test "$ARTIFACT_NAME" = "conflua-$version-windows-x64-tauri"
+          test "$ARTIFACT_NAME" = "conflua-$version-windows-x64"
           test -s "$ARCHIVE_PATH"
           test -s "$SHA256_PATH"
           (cd "$(dirname "$SHA256_PATH")" && sha256sum -c "$(basename "$SHA256_PATH")")
@@ -181,7 +181,7 @@ jobs:
         if: env.RELEASE_TAG != ''
         uses: actions/upload-artifact@v4
         with:
-          name: conflua-windows-x64-tauri-updater
+          name: conflua-windows-x64-updater
           path: |
             ${{ steps.tauri_bundle.outputs.installer }}
             ${{ steps.tauri_bundle.outputs.installer_sha256 }}
@@ -206,7 +206,7 @@ jobs:
         if: env.RELEASE_TAG == ''
         uses: actions/upload-artifact@v4
         with:
-          name: windows-tauri-${{ steps.tauri_binary.outputs.artifact_name }}
+          name: windows-${{ steps.tauri_binary.outputs.artifact_name }}
           path: |
             ${{ steps.tauri_binary.outputs.archive }}
             ${{ steps.tauri_binary.outputs.sha256 }}
@@ -378,7 +378,7 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.architecture }}
         run: |
           version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
-          test "$ARTIFACT_NAME" = "conflua-$version-macos-$EXPECTED_ARCH-tauri"
+          test "$ARTIFACT_NAME" = "conflua-$version-macos-$EXPECTED_ARCH"
           test -s "$ARCHIVE_PATH"
           test -s "$SHA256_PATH"
 
@@ -397,7 +397,7 @@ jobs:
         if: env.RELEASE_TAG == ''
         uses: actions/upload-artifact@v4
         with:
-          name: macos-tauri-${{ steps.tauri_binary.outputs.artifact_name }}
+          name: macos-${{ steps.tauri_binary.outputs.artifact_name }}
           path: |
             ${{ steps.tauri_binary.outputs.archive }}
             ${{ steps.tauri_binary.outputs.sha256 }}
@@ -428,17 +428,17 @@ jobs:
           set -euo pipefail
           version="${RELEASE_TAG#v}"
           release_files=(
-            "dist/conflua-$version-windows-x64-tauri-setup.exe"
-            "dist/conflua-$version-windows-x64-tauri-setup.exe.sha256"
-            "dist/conflua-$version-windows-x64-tauri-setup.exe.sig"
+            "dist/conflua-$version-windows-x64-setup.exe"
+            "dist/conflua-$version-windows-x64-setup.exe.sha256"
+            "dist/conflua-$version-windows-x64-setup.exe.sig"
             "dist/latest.json"
             "dist/latest.json.sha256"
-            "dist/conflua-$version-windows-x64-tauri.zip"
-            "dist/conflua-$version-windows-x64-tauri.zip.sha256"
-            "dist/conflua-$version-macos-amd64-tauri.zip"
-            "dist/conflua-$version-macos-amd64-tauri.zip.sha256"
-            "dist/conflua-$version-macos-arm64-tauri.zip"
-            "dist/conflua-$version-macos-arm64-tauri.zip.sha256"
+            "dist/conflua-$version-windows-x64.zip"
+            "dist/conflua-$version-windows-x64.zip.sha256"
+            "dist/conflua-$version-macos-amd64.zip"
+            "dist/conflua-$version-macos-amd64.zip.sha256"
+            "dist/conflua-$version-macos-arm64.zip"
+            "dist/conflua-$version-macos-arm64.zip.sha256"
           )
           for artifact in "${release_files[@]}"; do
             test -s "$artifact"

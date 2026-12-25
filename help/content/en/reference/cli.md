@@ -4,12 +4,12 @@ Use the Conflua CLI to manage Projects (named `room` in CLI/API), channels, memb
 
 ## Desktop Binaries {#desktop-entry}
 
-Download the matching package from [GitHub Releases](https://github.com/leoninew/conflua/releases/latest) (Windows uses the NSIS installer; macOS uses `-tauri.zip` — see [Download & Install](../getting-started/install.md)):
+Download the matching package from [GitHub Releases](https://github.com/leoninew/conflua/releases/latest) (Windows offers an NSIS installer and portable `.zip`; macOS uses `.zip` — see [Download & Install](../getting-started/install.md)):
 
 | Platform | Launch Desktop App | CLI Executable |
 | --- | --- | --- |
-| Windows x64 | Run `conflua.exe` from the install folder (keep `conflua-cli.exe` and `_internal/` alongside it; requires WebView2 Runtime). | `conflua-cli.exe` in the install folder |
-| macOS | Choose `macos-arm64-tauri` (Apple Silicon) or `macos-amd64-tauri` (Intel) and open `Conflua.app`. | `Conflua.app/Contents/Resources/backend/conflua-cli` (use full path) |
+| Windows x64 | Run `conflua.exe` from the install or portable folder (keep `conflua-cli.exe` and `_internal/` alongside it; requires WebView2 Runtime). | `conflua-cli.exe` in the app folder |
+| macOS | Choose `macos-arm64` (Apple Silicon) or `macos-amd64` (Intel) and open `Conflua.app`. | `Conflua.app/Contents/Resources/backend/conflua-cli` (use full path) |
 
 > After auto-upgrading from legacy `v0.228.0` / `v0.237.1` PyWebView builds, the Windows CLI changes from `conflua.com` to `conflua-cli.exe`, and the macOS CLI moves from `Contents/MacOS/conflua` to `Contents/Resources/backend/conflua-cli`.
 

@@ -6,11 +6,11 @@
 
 ## 发行形态与目录布局
 
-macOS（`amd64` / `arm64`）仅发布 **Tauri 2** 正式版（GitHub Release 已停止发布 PyWebView 版；为保障存量 `v0.228.0` / `v0.237.1` 客户端自动升级，产物继续保留 `-tauri` 后缀与 `.sha256`）：
+macOS（`amd64` / `arm64`）仅发布 **Tauri 2** 正式版（GitHub Release 已停止发布 PyWebView 版，且已在 `v0.239.2` 过渡版发布后统一移除 `-tauri` 资产名后缀）：
 
 | 维度 | 说明 |
 | --- | --- |
-| Release 资产（4 项必填） | `conflua-<ver>-macos-amd64-tauri.zip` + `.sha256`、`conflua-<ver>-macos-arm64-tauri.zip` + `.sha256`（按架构原生构建，非 universal2） |
+| Release 资产（4 项必填） | `conflua-<ver>-macos-amd64.zip` + `.sha256`、`conflua-<ver>-macos-arm64.zip` + `.sha256`（按架构原生构建，非 universal2） |
 | 本地构建输出 | `dist/Conflua.app` |
 | `.app` 目录布局 | `Contents/MacOS/conflua`（Rust 外壳）、`Contents/Resources/backend/conflua-cli` + `_internal/`、`Contents/Resources/conflua-macos.icns`、`Contents/Info.plist` |
 | 命令行 / MCP 入口 | `Conflua.app/Contents/Resources/backend/conflua-cli` |
@@ -27,10 +27,10 @@ macOS（`amd64` / `arm64`）仅发布 **Tauri 2** 正式版（GitHub Release 已
 
 ## `.app` 组装、运行差异与签名说明
 
-- **`.app` 组装结构**：`make desktop-build` 先运行前端构建、PyInstaller（`packaging/tauri/backend.spec`）与 `cargo build --release`，再组装 `dist/Conflua.app`（`Contents/MacOS/conflua`、`Contents/Resources/backend/{conflua-cli,_internal}`、`Contents/Resources/conflua-macos.icns`、`Contents/Info.plist`），并通过 `/usr/bin/lipo -archs` 同时核验 Rust 外壳与 `conflua-cli` 的目标架构，由内而外执行代码签名与严格校验，最后用 `ditto` 打包为版本化 `-tauri.zip` 与 `.sha256`。
+- **`.app` 组装结构**：`make desktop-build` 先运行前端构建、PyInstaller（`packaging/tauri/backend.spec`）与 `cargo build --release`，再组装 `dist/Conflua.app`（`Contents/MacOS/conflua`、`Contents/Resources/backend/{conflua-cli,_internal}`、`Contents/Resources/conflua-macos.icns`、`Contents/Info.plist`），并通过 `/usr/bin/lipo -archs` 同时核验 Rust 外壳与 `conflua-cli` 的目标架构，由内而外执行代码签名与严格校验，最后用 `ditto` 打包为版本化 `.zip` 与 `.sha256`。
 - **进程生命周期**：macOS 无 Windows Job Object，优雅退出时由外壳发送 `POST /local/desktop/shutdown` 并关闭 sidecar stdin；若外壳异常崩溃，sidecar 的 1 秒 `--parent-pid` 看门狗会自动回收退出。sidecar 启动期保留 `hydrate_macos_shell_environment` 以补齐 Finder 启动时的 PATH 与环境。
-- **从旧版（`v0.228.0` / `v0.237.1`）自动跨壳升级**：
-  - 存量 PyWebView 客户端检测到纯 Tauri Release（保留 `-tauri.zip` 与 `.sha256`）后会自动完成整包替换升级。
+- **从旧版（`v0.228.0` / `v0.237.1`）跨壳升级**：
+  - `v0.239.2` 为最后一个保留 `-tauri.zip` 后缀的过渡版，已升级至 `v0.239.2` 的 macOS 客户端会通过双匹配自动升级至当前无后缀 `.zip`；仍停留在 `v0.228.0` / `v0.237.1` 的旧版请先升级到 `v0.239.2` 或手动下载最新 `.zip` 覆盖 `Conflua.app`。
   - `~/.conflua/` 核心数据（项目、频道、消息、任务、设备身份与偏好设置）完整保留；因 WKWebView 使用独立存储容器，浏览器 `localStorage` 内的轻量前端态（界面缩放、消息提醒开关、未发草稿）会重置一次。
   - 命令行 / MCP 可执行路径由旧版 `Conflua.app/Contents/MacOS/conflua` 调整为 `Conflua.app/Contents/Resources/backend/conflua-cli`。
 - **`desktop_update` 原地替换**：在 macOS 上从 `Contents/Resources/backend/conflua-cli` 向上识别外层 `Conflua.app`（同步保留 App Translocation 与目录可写性检测），下载校验后整包替换 `Conflua.app` 并重新拉起。
