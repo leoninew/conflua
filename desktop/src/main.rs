@@ -27,7 +27,10 @@ use protocol::{
     build_exit_request_script, build_init_script, CloseBehavior, ReadyPayload,
     DEFAULT_STARTUP_TIMEOUT_SECONDS,
 };
-use sidecar::{resolve_sidecar_command, ReadyOutcome, RuntimeSidecarEvent, SidecarHandle};
+use sidecar::{
+    detach_cwd_from_install_dir, resolve_sidecar_command, ReadyOutcome, RuntimeSidecarEvent,
+    SidecarHandle,
+};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -480,6 +483,7 @@ fn main() {
         &current_exe,
     );
     let override_cmd = std::env::var("CONFLUA_DESKTOP_HOST_CMD").ok();
+    detach_cwd_from_install_dir(&current_exe, override_cmd.as_deref());
     let spec = match resolve_sidecar_command(
         override_cmd.as_deref(),
         &current_exe,

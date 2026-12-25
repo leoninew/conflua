@@ -1478,6 +1478,10 @@ export default {
       "Download interrupted before completion. Check your network or proxy and try again.",
     errorVerificationFailed:
       "Package integrity verification failed. Retry or download from GitHub Releases.",
+    errorInstallDirLocked:
+      "Could not replace the installation folder because it is in use by another app (such as an editor or terminal). Close it and check for updates again.",
+    errorInstallFailed:
+      "Failed to apply the update and rolled back to the current version. Please retry or check updater.log.",
     errorUnsupportedPlatform: "In-app updates are not supported on this platform.",
     errorGeneric: "Failed to check or download the update. Please try again later.",
   },

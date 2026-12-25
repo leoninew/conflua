@@ -125,6 +125,102 @@ fn resolve_packaged_sidecar_path_for(
     Ok(dir.join(binary))
 }
 
+fn resolve_install_root(current_exe: &Path) -> Option<PathBuf> {
+    for ancestor in current_exe.ancestors() {
+        if ancestor
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+        {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    current_exe.parent().map(Path::to_path_buf)
+}
+
+fn normalized_components(path: &Path) -> Vec<String> {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    let raw = resolved.to_string_lossy();
+    #[cfg(windows)]
+    let cleaned = PathBuf::from(raw.strip_prefix(r"\\?\").unwrap_or(&raw));
+    #[cfg(not(windows))]
+    let cleaned = resolved;
+
+    cleaned
+        .components()
+        .map(|comp| {
+            let text = comp.as_os_str().to_string_lossy();
+            #[cfg(windows)]
+            {
+                text.to_ascii_lowercase()
+            }
+            #[cfg(not(windows))]
+            {
+                text.into_owned()
+            }
+        })
+        .collect()
+}
+
+fn is_path_within(candidate: &Path, root: &Path) -> bool {
+    let cand_parts = normalized_components(candidate);
+    let root_parts = normalized_components(root);
+    !root_parts.is_empty()
+        && cand_parts.len() >= root_parts.len()
+        && cand_parts[..root_parts.len()] == root_parts[..]
+}
+
+/// Resolve a safe working directory outside the packaged installation directory so neither
+/// the Tauri shell nor detached agent / MCP subprocesses hold an install-dir CWD lock during
+/// portable in-place updates. Development overrides (`CONFLUA_DESKTOP_HOST_CMD`) preserve CWD.
+pub fn resolve_safe_working_dir(
+    current_cwd: &Path,
+    current_exe: &Path,
+    override_cmd: Option<&str>,
+    fallback_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    if override_cmd
+        .map(str::trim)
+        .is_some_and(|raw| !raw.is_empty())
+    {
+        return None;
+    }
+    let install_root = resolve_install_root(current_exe)?;
+    if !is_path_within(current_cwd, &install_root) {
+        return None;
+    }
+    fallback_dirs
+        .iter()
+        .find(|dir| dir.is_dir() && !is_path_within(dir, &install_root))
+        .cloned()
+}
+
+/// Switch the current process working directory away from the packaged install directory
+/// before spawning the sidecar or initializing WebView2.
+pub fn detach_cwd_from_install_dir(current_exe: &Path, override_cmd: Option<&str>) {
+    let Ok(current_cwd) = std::env::current_dir() else {
+        return;
+    };
+    let mut fallbacks = Vec::new();
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    if let Some(ref home_dir) = home {
+        let conflua_home = home_dir.join(".conflua");
+        if conflua_home.is_dir() {
+            fallbacks.push(conflua_home);
+        }
+        fallbacks.push(home_dir.clone());
+    }
+    fallbacks.push(std::env::temp_dir());
+    if let Some(safe_dir) =
+        resolve_safe_working_dir(&current_cwd, current_exe, override_cmd, &fallbacks)
+    {
+        let _ = std::env::set_current_dir(safe_dir);
+    }
+}
+
 fn is_macos_app_bundle_macos_dir(dir: &Path) -> bool {
     let is_macos_dir = dir
         .file_name()
@@ -589,5 +685,69 @@ mod tests {
             resolve_packaged_sidecar_path_for(&win_exe, false, true).unwrap(),
             win_dir.join("conflua-cli.exe")
         );
+    }
+
+    #[test]
+    fn detaches_packaged_working_dir_outside_install_root_only() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("conflua-cwd-test-{}-{nanos}", std::process::id()));
+        let install_dir = root.join("portable").join("conflua");
+        let nested_dir = install_dir.join("_internal");
+        let safe_home = root.join("home");
+        let outside_dir = root.join("workspace");
+        std::fs::create_dir_all(&nested_dir).expect("create nested dir");
+        std::fs::create_dir_all(&safe_home).expect("create safe home");
+        std::fs::create_dir_all(&outside_dir).expect("create outside dir");
+
+        let exe_path = install_dir.join("conflua.exe");
+        let fallbacks = vec![nested_dir.clone(), safe_home.clone()];
+
+        // Packaged app launched from install dir or nested dir switches to safe fallback.
+        assert_eq!(
+            resolve_safe_working_dir(&install_dir, &exe_path, None, &fallbacks),
+            Some(safe_home.clone())
+        );
+        assert_eq!(
+            resolve_safe_working_dir(&nested_dir, &exe_path, None, &fallbacks),
+            Some(safe_home.clone())
+        );
+
+        // Dev override preserves CWD so repo commands (e.g. `uv run`) stay in repo root.
+        assert_eq!(
+            resolve_safe_working_dir(
+                &install_dir,
+                &exe_path,
+                Some("uv run conflua desktop-host"),
+                &fallbacks
+            ),
+            None
+        );
+
+        // Already outside install dir -> unchanged.
+        assert_eq!(
+            resolve_safe_working_dir(&outside_dir, &exe_path, None, &fallbacks),
+            None
+        );
+
+        // macOS .app bundle ancestor is treated as install root.
+        let app_bundle = root.join("Conflua.app");
+        let app_macos = app_bundle.join("Contents").join("MacOS");
+        std::fs::create_dir_all(&app_macos).expect("create .app MacOS dir");
+        let app_exe = app_macos.join("conflua");
+        let app_fallbacks = vec![app_macos.clone(), safe_home.clone()];
+        assert_eq!(
+            resolve_safe_working_dir(&app_bundle, &app_exe, None, &app_fallbacks),
+            Some(safe_home.clone())
+        );
+        assert_eq!(
+            resolve_safe_working_dir(&app_macos, &app_exe, None, &app_fallbacks),
+            Some(safe_home)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

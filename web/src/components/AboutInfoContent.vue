@@ -173,6 +173,10 @@
         return t("appUpdate.errorDownloadInterrupted");
       case "verification_failed":
         return t("appUpdate.errorVerificationFailed");
+      case "install_dir_locked":
+        return t("appUpdate.errorInstallDirLocked");
+      case "install_failed":
+        return t("appUpdate.errorInstallFailed");
       case "unsupported_platform":
         return t("appUpdate.errorUnsupportedPlatform");
       default:

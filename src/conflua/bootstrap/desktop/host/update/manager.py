@@ -21,8 +21,10 @@ from conflua.bootstrap.desktop.host.update.archive import (
 from conflua.bootstrap.desktop.host.update.installer import (
     InstallCapability,
     _open_file_location,
+    clear_last_update_error,
     detect_install_capability,
     launch_external_updater,
+    read_last_update_error,
 )
 from conflua.bootstrap.desktop.host.update.release import (
     DesktopPlatformTarget,
@@ -81,6 +83,19 @@ class DesktopUpdateManager:
         self._closed = False
         self._cancel_event = threading.Event()
         self._state = DesktopUpdateState()
+        self._load_persisted_apply_error()
+
+    def _load_persisted_apply_error(self) -> None:
+        persisted = read_last_update_error(
+            self._updates_root,
+            current_version=self._current_version,
+        )
+        if persisted is not None:
+            self._state.apply_persisted_error(
+                error_code=persisted.error_code,
+                error_message=persisted.message,
+                failed_at=persisted.failed_at,
+            )
 
     def attach_event_sink(self, sink: DesktopUiEventSink | None) -> None:
         with self._lock:
@@ -117,11 +132,16 @@ class DesktopUpdateManager:
                     "unsupported_platform",
                     "Current desktop platform is not supported for updates.",
                 )
-            elif not manual and self._state.within_cooldown(
-                now_ms=self._now_ms(), cooldown_seconds=CHECK_COOLDOWN_SECONDS
+            elif not manual and (
+                self._state.persisted_apply_error
+                or self._state.within_cooldown(
+                    now_ms=self._now_ms(), cooldown_seconds=CHECK_COOLDOWN_SECONDS
+                )
             ):
                 return self._snapshot_locked()
             else:
+                if manual:
+                    clear_last_update_error(self._updates_root)
                 generation = self._state.begin_check()
                 snapshot = self._snapshot_locked()
                 worker = self._new_daemon(

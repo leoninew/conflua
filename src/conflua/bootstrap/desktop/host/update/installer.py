@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import threading
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from conflua.bootstrap.desktop.host.update.release import DesktopPlatformTarget
+from conflua.bootstrap.desktop.host.update.release import (
+    DesktopPlatformTarget,
+    is_newer_version,
+)
+
+LAST_UPDATE_ERROR_FILENAME = "last-update-error.json"
+_PERSISTED_APPLY_ERROR_CODES = frozenset({"install_dir_locked", "install_failed"})
 
 _PYINSTALLER_ENV_KEYS = frozenset(
     {
@@ -32,6 +40,94 @@ class InstallCapability:
     can_apply_in_place: bool
     install_root: Path | None
     reason: str | None = None
+
+
+@dataclass(frozen=True)
+class PersistedApplyError:
+    version: str
+    error_code: str
+    message: str
+    install_dir: str | None = None
+    log_path: str | None = None
+    failed_at: int | None = None
+
+
+def clear_last_update_error(updates_root: Path) -> bool:
+    marker = updates_root / LAST_UPDATE_ERROR_FILENAME
+    existed = marker.is_file()
+    with suppress(OSError):
+        marker.unlink(missing_ok=True)
+    return existed
+
+
+def read_last_update_error(
+    updates_root: Path,
+    *,
+    current_version: str,
+) -> PersistedApplyError | None:
+    marker = updates_root / LAST_UPDATE_ERROR_FILENAME
+    if not marker.is_file():
+        return None
+    try:
+        payload = json.loads(marker.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        clear_last_update_error(updates_root)
+        return None
+    if not isinstance(payload, dict):
+        clear_last_update_error(updates_root)
+        return None
+    raw_version = payload.get("version")
+    raw_code = payload.get("errorCode")
+    raw_message = payload.get("message")
+    if (
+        not isinstance(raw_version, str)
+        or not raw_version.strip()
+        or not isinstance(raw_code, str)
+        or raw_code.strip() not in _PERSISTED_APPLY_ERROR_CODES
+        or not isinstance(raw_message, str)
+    ):
+        clear_last_update_error(updates_root)
+        return None
+    version = raw_version.strip()
+    if not is_newer_version(version, current_version):
+        clear_last_update_error(updates_root)
+        return None
+    raw_install_dir = payload.get("installDir")
+    raw_log_path = payload.get("logPath")
+    raw_failed_at = payload.get("failedAt")
+    failed_at = (
+        raw_failed_at
+        if isinstance(raw_failed_at, int) and not isinstance(raw_failed_at, bool)
+        else None
+    )
+    return PersistedApplyError(
+        version=version,
+        error_code=raw_code.strip(),
+        message=raw_message.strip() or "Failed to apply desktop update.",
+        install_dir=raw_install_dir.strip() if isinstance(raw_install_dir, str) else None,
+        log_path=raw_log_path.strip() if isinstance(raw_log_path, str) else None,
+        failed_at=failed_at,
+    )
+
+
+def _is_path_within(candidate: Path, root: Path) -> bool:
+    cand_norm = os.path.normcase(str(candidate.resolve()))
+    root_norm = os.path.normcase(str(root.resolve()))
+    try:
+        return os.path.commonpath([cand_norm, root_norm]) == root_norm
+    except ValueError:
+        return False
+
+
+def _resolve_launch_work_dir(
+    install_dir: Path,
+    preferred: Path | None,
+    fallback: Path,
+) -> Path:
+    for candidate in (preferred, fallback, install_dir.parent):
+        if candidate is not None and not _is_path_within(candidate, install_dir):
+            return candidate.resolve()
+    return install_dir.parent.resolve()
 
 
 def _is_directory_writable(directory: Path) -> bool:
@@ -141,25 +237,46 @@ def build_windows_updater_script(
     staged_dir: Path,
     updates_dir: Path,
     log_file: Path,
+    version: str = "",
     stage_parent_dir: Path | None = None,
+    launch_work_dir: Path | None = None,
+    error_file: Path | None = None,
     extra_wait_pids: Sequence[int] = (),
 ) -> str:
     wait_pids = _normalize_wait_pids(old_pid, extra_wait_pids)
     wait_pids_expr = ", ".join(str(pid) for pid in wait_pids)
-    install_str = _ps_quote(str(install_dir.resolve()))
+    resolved_install = install_dir.resolve()
+    resolved_updates = updates_dir.resolve()
+    resolved_launch = _resolve_launch_work_dir(
+        resolved_install,
+        launch_work_dir,
+        resolved_updates.parent,
+    )
+    resolved_error = (
+        error_file.resolve()
+        if error_file is not None
+        else (resolved_updates.parent / LAST_UPDATE_ERROR_FILENAME).resolve()
+    )
+    install_str = _ps_quote(str(resolved_install))
     staged_str = _ps_quote(str(staged_dir.resolve()))
-    updates_str = _ps_quote(str(updates_dir.resolve()))
+    updates_str = _ps_quote(str(resolved_updates))
     stage_parent_str = _ps_quote(str(stage_parent_dir.resolve())) if stage_parent_dir else "''"
+    launch_work_str = _ps_quote(str(resolved_launch))
+    error_file_str = _ps_quote(str(resolved_error))
+    version_str = _ps_quote(version.strip())
     log_str = _ps_quote(str(log_file.resolve()))
     return "\n".join(
         [
             "$ErrorActionPreference = 'Stop'",
             f"$OldPid = {old_pid}",
             f"$WaitPids = @({wait_pids_expr})",
+            f"$TargetVersion = {version_str}",
             f"$InstallDir = {install_str}",
             f"$StagedDir = {staged_str}",
             f"$UpdatesDir = {updates_str}",
             f"$StageParentDir = {stage_parent_str}",
+            f"$LaunchWorkDir = {launch_work_str}",
+            f"$ErrorFile = {error_file_str}",
             f"$LogFile = {log_str}",
             "$BackupDir = \"$InstallDir.bak-$(Get-Date -Format 'yyyyMMddHHmmss')\"",
             "$TempStageDir = $null",
@@ -173,9 +290,39 @@ def build_windows_updater_script(
             '    Add-Content -LiteralPath $LogFile -Value "[$ts] $Message" -Encoding UTF8',
             "  } catch {}",
             "}",
+            "function Write-UpdateError([string]$Code, [string]$Message) {",
+            "  try {",
+            "    if (-not $ErrorFile) { return }",
+            "    $dir = Split-Path -Parent $ErrorFile",
+            "    if ($dir -and !(Test-Path -LiteralPath $dir)) {",
+            "      New-Item -ItemType Directory -Path $dir -Force | Out-Null",
+            "    }",
+            "    $payload = @{",
+            "      version = $TargetVersion",
+            "      errorCode = $Code",
+            "      message = $Message",
+            "      installDir = $InstallDir",
+            "      logPath = $LogFile",
+            "      failedAt = [int64][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()",
+            "    } | ConvertTo-Json -Compress",
+            "    $utf8 = [System.Text.UTF8Encoding]::new($false)",
+            "    [System.IO.File]::WriteAllText($ErrorFile, $payload, $utf8)",
+            "  } catch {}",
+            "}",
+            "function Clear-UpdateError {",
+            "  try {",
+            "    if ($ErrorFile -and (Test-Path -LiteralPath $ErrorFile)) {",
+            "      Remove-Item -LiteralPath $ErrorFile -Force -EA SilentlyContinue",
+            "    }",
+            "  } catch {}",
+            "}",
             "function Start-ConfluaExe([string]$ExePath, [string]$WorkDir) {",
             "  if (Test-Path -LiteralPath $ExePath) {",
-            "    Start-Process -FilePath $ExePath -WorkingDirectory $WorkDir",
+            "    $effectiveWorkDir = $WorkDir",
+            "    if (-not $effectiveWorkDir -or -not (Test-Path -LiteralPath $effectiveWorkDir)) {",
+            "      $effectiveWorkDir = Split-Path -Parent $ExePath",
+            "    }",
+            "    Start-Process -FilePath $ExePath -WorkingDirectory $effectiveWorkDir",
             "  }",
             "}",
             "function Remove-SafeTree([string]$TargetPath) {",
@@ -221,7 +368,9 @@ def build_windows_updater_script(
             "  } catch {}",
             "  if (-not (Test-Path -LiteralPath $StagedDir)) {",
             '    Write-Log "Staged update directory missing: $StagedDir; relaunching current"',
-            "    Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $InstallDir",
+            '    $missingMsg = "Staged update directory missing: $StagedDir"',
+            "    Write-UpdateError 'install_failed' $missingMsg",
+            "    Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $LaunchWorkDir",
             "    exit 1",
             "  }",
             "  $preparedDir = $StagedDir",
@@ -247,39 +396,56 @@ def build_windows_updater_script(
             "    }",
             "  }",
             "  if (-not $movedBackup) {",
+            "    try {",
+            "      $prefix = $InstallDir.TrimEnd('\\') + '\\'",
+            "      $lockers = @(Get-CimInstance Win32_Process | Where-Object {",
+            "        $ep = $_.ExecutablePath",
+            "        $ep -and $ep.StartsWith(",
+            "          $prefix, [System.StringComparison]::OrdinalIgnoreCase)",
+            '      } | ForEach-Object { "$($_.Name)(PID=$($_.ProcessId))" })',
+            "      if ($lockers.Count -gt 0) {",
+            "        Write-Log \"Processes running from install dir: $($lockers -join ', ')\"",
+            "      }",
+            "    } catch {}",
             '    Write-Log "Failed to move install dir ($lastMoveError); relaunching current"',
+            "    Write-UpdateError 'install_dir_locked' $lastMoveError",
             "    Remove-SafeTree $TempStageDir",
             "    Remove-SafeTree $StageParentDir",
-            "    Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $InstallDir",
+            "    Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $LaunchWorkDir",
             "    exit 1",
             "  }",
             "  try {",
             "    [System.IO.Directory]::Move($preparedDir, $InstallDir)",
             "  } catch {",
-            '    Write-Log "Failed to place new version: $($_.Exception.Message); rolling back"',
+            "    $placeErr = $_.Exception.Message",
+            '    Write-Log "Failed to place new version: $placeErr; rolling back"',
+            "    Write-UpdateError 'install_failed' $placeErr",
             "    Remove-SafeTree $TempStageDir",
             "    Remove-SafeTree $StageParentDir",
             "    Restore-Backup $BackupDir $InstallDir",
-            "    Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $InstallDir",
+            "    Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $LaunchWorkDir",
             "    exit 1",
             "  }",
+            "  Clear-UpdateError",
             "  $newExe = Join-Path $InstallDir 'conflua.exe'",
             '  Write-Log "Launching updated Conflua: $newExe"',
-            "  Start-ConfluaExe $newExe $InstallDir",
+            "  Start-ConfluaExe $newExe $LaunchWorkDir",
             "  Start-Sleep -Seconds 2",
             "  Remove-SafeTree $BackupDir",
             "  Remove-SafeTree $StageParentDir",
             "  Remove-SafeTree $UpdatesDir",
             '  Write-Log "Updater finished successfully"',
             "} catch {",
-            '  Write-Log "Unexpected updater failure: $($_.Exception.Message)"',
+            "  $unexpectedErr = $_.Exception.Message",
+            '  Write-Log "Unexpected updater failure: $unexpectedErr"',
+            "  Write-UpdateError 'install_failed' $unexpectedErr",
             "  Remove-SafeTree $TempStageDir",
             "  $hasInstall = Test-Path -LiteralPath $InstallDir",
             "  $hasBackup = Test-Path -LiteralPath $BackupDir",
             "  if ((-not $hasInstall) -and $hasBackup) {",
             "    Restore-Backup $BackupDir $InstallDir",
             "  }",
-            "  Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $InstallDir",
+            "  Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $LaunchWorkDir",
             "  exit 1",
             "}",
             "",
@@ -294,11 +460,19 @@ def build_macos_updater_script(
     staged_app: Path,
     updates_dir: Path,
     log_file: Path,
+    version: str = "",
     stage_parent_dir: Path | None = None,
+    error_file: Path | None = None,
     extra_wait_pids: Sequence[int] = (),
 ) -> str:
     wait_pids = _normalize_wait_pids(old_pid, extra_wait_pids)
     wait_pids_expr = " ".join(str(pid) for pid in wait_pids)
+    resolved_updates = updates_dir.resolve()
+    resolved_error = (
+        error_file.resolve()
+        if error_file is not None
+        else (resolved_updates.parent / LAST_UPDATE_ERROR_FILENAME).resolve()
+    )
     stage_parent_str = _sh_quote(str(stage_parent_dir.resolve())) if stage_parent_dir else "''"
     return "\n".join(
         [
@@ -306,14 +480,27 @@ def build_macos_updater_script(
             "set -eu",
             f"OLD_PID={old_pid}",
             f'WAIT_PIDS="{wait_pids_expr}"',
+            f"TARGET_VERSION={_sh_quote(version.strip())}",
             f"INSTALL_APP={_sh_quote(str(install_app.resolve()))}",
             f"STAGED_APP={_sh_quote(str(staged_app.resolve()))}",
-            f"UPDATES_DIR={_sh_quote(str(updates_dir.resolve()))}",
+            f"UPDATES_DIR={_sh_quote(str(resolved_updates))}",
             f"STAGE_PARENT_DIR={stage_parent_str}",
+            f"ERROR_FILE={_sh_quote(str(resolved_error))}",
             f"LOG_FILE={_sh_quote(str(log_file.resolve()))}",
             'BACKUP_APP="${INSTALL_APP}.bak-$(date +%Y%m%d%H%M%S)"',
             'mkdir -p "$(dirname "$LOG_FILE")"',
             'log() { printf "[%s] %s\\n" "$(date "+%Y-%m-%d %H:%M:%S")" "$1" >> "$LOG_FILE"; }',
+            'json_escape() { printf "%s" "$1" | sed \'s/\\\\/\\\\\\\\/g; s/"/\\\\"/g\'; }',
+            "write_error() {",
+            '  mkdir -p "$(dirname "$ERROR_FILE")" 2>/dev/null || true',
+            '  ts_ms="$(($(date +%s) * 1000))"',
+            '  fmt=\'{"version":"%s","errorCode":"%s","message":"%s",\'',
+            '  fmt="${fmt}"\'"installDir":"%s","logPath":"%s","failedAt":%s}\\n\'',
+            '  printf "$fmt" \\',
+            '    "$(json_escape "$TARGET_VERSION")" "$(json_escape "$1")" "$(json_escape "$2")" \\',
+            '    "$(json_escape "$INSTALL_APP")" "$(json_escape "$LOG_FILE")" "$ts_ms" \\',
+            '    > "$ERROR_FILE" 2>/dev/null || true',
+            "}",
             'log "Updater started for PIDs=$WAIT_PIDS app=$INSTALL_APP"',
             "i=0",
             'while [ "$i" -lt 240 ]; do',
@@ -327,15 +514,18 @@ def build_macos_updater_script(
             "done",
             'if ! mv "$INSTALL_APP" "$BACKUP_APP"; then',
             '  log "Failed to backup existing app; relaunching current app"',
+            '  write_error "install_dir_locked" "Failed to move existing application bundle"',
             '  /usr/bin/open -n "$INSTALL_APP" || true',
             "  exit 1",
             "fi",
             'if ! mv "$STAGED_APP" "$INSTALL_APP"; then',
             '  log "Failed to place new app; rolling back"',
+            '  write_error "install_failed" "Failed to move staged application bundle into place"',
             '  mv "$BACKUP_APP" "$INSTALL_APP" || true',
             '  /usr/bin/open -n "$INSTALL_APP" || true',
             "  exit 1",
             "fi",
+            'rm -f "$ERROR_FILE" 2>/dev/null || true',
             '/usr/bin/xattr -dr com.apple.quarantine "$INSTALL_APP" 2>/dev/null || true',
             'log "Launching updated app: $INSTALL_APP"',
             '/usr/bin/open -n "$INSTALL_APP" || true',
@@ -363,18 +553,28 @@ def launch_external_updater(
     extra_wait_pids: Sequence[int] = (),
 ) -> None:
     updates_root.mkdir(parents=True, exist_ok=True)
+    clear_last_update_error(updates_root)
+    error_file = updates_root / LAST_UPDATE_ERROR_FILENAME
     old_pid = os.getpid()
     updater_env = _sanitized_updater_env()
 
     if target.system == "windows":
         script_path = updates_root / f"apply-update-{version}.ps1"
+        launch_work_dir = _resolve_launch_work_dir(
+            install_root,
+            updates_root.parent,
+            updates_root,
+        )
         script_text = build_windows_updater_script(
             old_pid=old_pid,
             install_dir=install_root,
             staged_dir=staged_root,
             updates_dir=version_dir,
             log_file=log_file,
+            version=version,
             stage_parent_dir=stage_parent_dir,
+            launch_work_dir=launch_work_dir,
+            error_file=error_file,
             extra_wait_pids=extra_wait_pids,
         )
         script_path.write_text(script_text, encoding="utf-8-sig")
@@ -408,7 +608,9 @@ def launch_external_updater(
         staged_app=staged_root,
         updates_dir=version_dir,
         log_file=log_file,
+        version=version,
         stage_parent_dir=stage_parent_dir,
+        error_file=error_file,
         extra_wait_pids=extra_wait_pids,
     )
     script_path.write_text(script_text, encoding="utf-8")

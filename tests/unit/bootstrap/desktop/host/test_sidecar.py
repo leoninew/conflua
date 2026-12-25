@@ -648,3 +648,69 @@ def test_desktop_host_updater_mode_tauri_disables_python_update_manager(
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_detach_cwd_from_install_dir_moves_only_frozen_sidecar_inside_install_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import conflua.bootstrap.desktop.host.sidecar as sidecar_mod
+
+    install_dir = tmp_path / "portable" / "conflua"
+    nested_dir = install_dir / "_internal"
+    user_root = tmp_path / "user-home" / ".conflua"
+    outside_dir = tmp_path / "workspace"
+    nested_dir.mkdir(parents=True)
+    outside_dir.mkdir(parents=True)
+    fake_exe = install_dir / "conflua-cli.exe"
+
+    chdirs: list[Path] = []
+    monkeypatch.setattr(os, "chdir", lambda target: chdirs.append(Path(target)))
+
+    # Non-frozen dev mode never changes CWD
+    assert (
+        sidecar_mod._detach_cwd_from_install_dir(
+            user_root, frozen=False, executable=fake_exe, cwd=install_dir
+        )
+        is None
+    )
+    assert chdirs == []
+
+    # Frozen mode outside install_dir keeps CWD unchanged
+    assert (
+        sidecar_mod._detach_cwd_from_install_dir(
+            user_root, frozen=True, executable=fake_exe, cwd=outside_dir
+        )
+        is None
+    )
+    assert chdirs == []
+
+    # Frozen mode inside install_dir or subdirectory detaches to user_root
+    moved = sidecar_mod._detach_cwd_from_install_dir(
+        user_root, frozen=True, executable=fake_exe, cwd=nested_dir
+    )
+    assert moved == user_root.resolve()
+    assert user_root.is_dir()
+    assert chdirs == [user_root.resolve()]
+
+    # User root placed inside install_dir is skipped rather than chdir'ing inside install_dir
+    chdirs.clear()
+    assert (
+        sidecar_mod._detach_cwd_from_install_dir(
+            install_dir / "data", frozen=True, executable=fake_exe, cwd=install_dir
+        )
+        is None
+    )
+    assert chdirs == []
+
+    # macOS .app ancestor is treated as install root
+    app_bundle = tmp_path / "Conflua.app"
+    backend_dir = app_bundle / "Contents" / "Resources" / "backend"
+    backend_dir.mkdir(parents=True)
+    mac_moved = sidecar_mod._detach_cwd_from_install_dir(
+        user_root,
+        frozen=True,
+        executable=backend_dir / "conflua-cli",
+        cwd=app_bundle,
+    )
+    assert mac_moved == user_root.resolve()
+    assert chdirs == [user_root.resolve()]

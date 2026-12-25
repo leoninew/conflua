@@ -1,6 +1,6 @@
 # Plan / 计划：windows-zip-autoupdate
 
-最后修改时间: 2026-12-25 09:35:00
+最后修改时间: 2026-12-25 15:05:00
 
 ## Review status / 审查状态
 
@@ -8,7 +8,7 @@ Accepted
 
 ## Intent basis / 意图依据
 
-- 意图：[20261225-windows-zip-autoupdate.md](../intent/20261225-windows-zip-autoupdate.md)（`Accepted`，验收 `A01`–`A05`）。
+- 意图：[20261225-windows-zip-autoupdate.md](../intent/20261225-windows-zip-autoupdate.md)（`Accepted`，验收 `A01`–`A07`）。
 - 工作区与基线：主工作区仓库根目录 `D:/SourceCodes/mywork/conflua`，分支 `develop`，起始基线 `d160d4b5`。
 
 ## Technical decisions / 技术设计与决策
@@ -38,6 +38,14 @@ Accepted
 - **C04（文档与测试同步）**：
   - 遵循 `testing-policy` 更新 `test_update.py`、`test_desktop_build.py`、`test_desktop_restart.py`、`test_release.py`（清理已失效的“不支持 Windows 便携 ZIP”旧断言，补充 Windows 便携更新端到端状态机、双匹配优先级与回退、ZIP 布局校验、PowerShell 脚本生成、NSIS 目录防误判、Windows 打包归档与 13 项资产单测）。
   - 同步更新 `docs/guide/{windows-desktop,macos-desktop,releases}.md`、`desktop/README.md` 与 `help/content/{,en/}{getting-started/install,reference/settings-updates}.md`。
+- **C05（防 CWD 泄漏：外壳、sidecar 与更新脚本工作目录解耦，对应 `A06`）**：
+  - `desktop/src/sidecar.rs` & `desktop/src/main.rs`：新增 `resolve_safe_working_dir(current_cwd, current_exe, override_cmd, fallback_dirs)`；当未设 `CONFLUA_DESKTOP_HOST_CMD`（非开发态）且当前工作目录位于可执行文件安装目录（Windows 为 `exe.parent()`，macOS `.app` 为外层 `.app` bundle）内时，在拉起 sidecar 前调用 `std::env::set_current_dir` 切至安装目录外的安全目录（优先用户主目录，回退系统临时目录），确保外壳、WebView2 与 sidecar 均不持有安装目录 CWD 句柄。
+  - `src/conflua/bootstrap/desktop/host/sidecar.py`：在 `run_desktop_host()` 启动早期（冻结态 `sys.frozen`）增加二次兜底 `_detach_cwd_from_install_dir(active_user_root)`，若当前 `cwd` 仍位于安装目录内且 `active_user_root` 在安装目录外，则创建并 `os.chdir(active_user_root)`，确保所有托管智能体（`codex`/`agy`/`claude`/`grok`）与 MCP 子进程不再继承安装目录句柄。
+  - `src/conflua/bootstrap/desktop/host/update/installer.py`：`build_windows_updater_script()` 新增 `launch_work_dir`（默认取 `updates_dir.parent`，由 `launch_external_updater` 传入 `updates_root.parent` 即 `~/.conflua`，若其位于安装目录内则回退父级/主目录），所有 `Start-ConfluaExe` 调用均传入 `$LaunchWorkDir` 而非 `$InstallDir`。
+- **C06（外部更新替换失败落盘与重启后 UI 反馈，对应 `A07`）**：
+  - `src/conflua/bootstrap/desktop/host/update/installer.py`：定义 `LAST_UPDATE_ERROR_FILENAME = "last-update-error.json"` 与 `PersistedApplyError`，提供 `read_last_update_error(updates_root, current_version=...)`（自动清理损坏、缺字段或 `version <= current_version` 的陈旧标记）与 `clear_last_update_error(updates_root)`。Windows PowerShell 与 macOS shell 外部更新脚本在替换安装目录失败时写入 `errorCode="install_dir_locked"`、在暂存缺失/新目录换入/未预期异常时写入 `errorCode="install_failed"`（UTF-8 无 BOM JSON，含 `version`/`errorCode`/`message`/`installDir`/`logPath`/`failedAt`；Windows 失败时额外向 `updater.log` 记录仍在运行的同目录 `conflua*.exe` 进程辅助排障），替换成功并拉起新版前删除该文件。
+  - `src/conflua/bootstrap/desktop/host/update/{state,manager,__init__}.py`：`DesktopUpdateManager` 初始化时自动读取有效失败标记并置 `status="error"`（带 `persisted_apply_error=True`）；自动静默检查（`manual=False`）遇到未确认的持久安装失败时直接返回当前错误快照、不吞掉提示；用户显式点击「检查更新」（`manual=True`）或发起新安装时清除标记并恢复正常检查（自动命中已缓存的本地 ZIP，无需重下）。
+  - `web/src/components/AboutInfoContent.vue` & `web/src/i18n/{zh-CN,en}.ts`：在 `mapUpdateErrorMessage()` 增加 `install_dir_locked` 与 `install_failed` 映射，补充中英明确提示文案。
 
 ## Implementation steps / 实施步骤
 
@@ -46,6 +54,9 @@ Accepted
 3. **指南与帮助文档**：更新 `docs/guide/{windows-desktop,macos-desktop,releases}.md`、`desktop/README.md` 与 `help/content/{,en/}{getting-started/install,reference/settings-updates}.md`。
 4. **单元测试与门禁**：更新 4 份测试文件，运行全仓 `make check`、`make test`、帮助文档构建及本机 Windows 打包验证。
 5. **验证与收口**：创建 `docs/verification/20261225-windows-zip-autoupdate.md` 记录真实命令、结果与风险，并在频道汇报。
+6. **追加实施 T01（工作目录隔离）**：实现 `desktop/src/{sidecar.rs,main.rs}`、`src/conflua/bootstrap/desktop/host/sidecar.py` 与 `installer.py` 的 CWD 解耦，补充 Rust 与 Python 单测。
+7. **追加实施 T02（失败落盘与前端反馈）**：实现 `installer.py` / `state.py` / `manager.py` 的 `last-update-error.json` 读写清理与 `manual=False` 防吞错，以及 `AboutInfoContent.vue` + 中英 i18n 文案与前后端单测。
+8. **追加验收 T03（三端门禁与实机脚本复验）**：运行 Python（`mypy`/`ruff`/`pytest`）、Rust（`cargo fmt`/`clippy`/`test`）、Web（`typecheck`/`lint`/`format`/`vitest`）及 PowerShell 5.1 实机锁文件写入 `last-update-error.json` 演练，更新 `docs/verification/20261225-windows-zip-autoupdate.md` 并在频道收口汇报。
 
 ## Checks and review / 检查与审查记录
 

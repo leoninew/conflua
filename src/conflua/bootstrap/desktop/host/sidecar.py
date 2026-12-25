@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 import threading
 from collections.abc import Callable, Mapping
@@ -251,6 +252,53 @@ def _start_stdin_watcher(
     return thread
 
 
+def _is_path_within(candidate: Path, root: Path) -> bool:
+    cand_norm = os.path.normcase(str(candidate.resolve()))
+    root_norm = os.path.normcase(str(root.resolve()))
+    try:
+        return os.path.commonpath([cand_norm, root_norm]) == root_norm
+    except ValueError:
+        return False
+
+
+def _resolve_frozen_install_root(executable: Path) -> Path:
+    resolved = executable.resolve()
+    for parent in resolved.parents:
+        if parent.suffix.lower() == ".app":
+            return parent
+    return resolved.parent
+
+
+def _detach_cwd_from_install_dir(
+    user_root: Path,
+    *,
+    frozen: bool | None = None,
+    executable: Path | None = None,
+    cwd: Path | None = None,
+) -> Path | None:
+    """Move frozen desktop host CWD outside its install folder so child agents never lock it."""
+    is_frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    if not is_frozen:
+        return None
+    try:
+        install_root = _resolve_frozen_install_root(executable or Path(sys.executable))
+        current_cwd = (cwd or Path.cwd()).resolve()
+    except OSError:
+        return None
+    if not _is_path_within(current_cwd, install_root):
+        return None
+    target = user_root.resolve()
+    if _is_path_within(target, install_root):
+        return None
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        os.chdir(target)
+        return target
+    except OSError:
+        logger.debug("Unable to detach desktop host CWD from install dir", exc_info=True)
+        return None
+
+
 def run_desktop_host(
     *,
     shell: str,
@@ -280,6 +328,7 @@ def run_desktop_host(
     active_controller = controller or SidecarController()
     active_user_root = (user_root or user_data_root()).resolve()
     configure_logging_fn(active_user_root)
+    _detach_cwd_from_install_dir(active_user_root)
     active_stdin = sys.stdin if stdin is None else stdin
 
     try:

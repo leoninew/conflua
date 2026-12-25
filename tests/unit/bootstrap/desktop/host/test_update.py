@@ -1147,6 +1147,12 @@ def test_windows_updater_script_and_launch_external_updater(
     assert "[System.IO.Directory]::Move($preparedDir, $InstallDir)" in script
     assert "Move-Item" not in script
     assert "Start-ConfluaExe" in script
+    assert "Start-ConfluaExe $newExe $LaunchWorkDir" in script
+    assert "Start-ConfluaExe (Join-Path $InstallDir 'conflua.exe') $LaunchWorkDir" in script
+    assert "Start-ConfluaExe $newExe $InstallDir" not in script
+    assert "Write-UpdateError 'install_dir_locked'" in script
+    assert "Write-UpdateError 'install_failed'" in script
+    assert "Clear-UpdateError" in script
     assert "Copying staged package across volumes" in script
 
     recorded: dict[str, Any] = {}
@@ -1647,3 +1653,100 @@ def test_desktop_update_truncated_download_classifies_as_download_interrupted_an
 
     assert mismatch_mgr.get_state()["errorCode"] == "verification_failed"
     assert any("error_code=verification_failed" in record.getMessage() for record in caplog.records)
+
+
+def test_persisted_apply_error_roundtrip_and_manager_recovery(tmp_path: Path) -> None:
+    user_root = tmp_path / "user-apply-err"
+    updates_root = user_root / "updates"
+    updates_root.mkdir(parents=True)
+    marker_path = updates_root / installer_mod.LAST_UPDATE_ERROR_FILENAME
+
+    # Corrupt JSON and already-upgraded versions are auto-cleaned
+    marker_path.write_text("{broken", encoding="utf-8")
+    assert installer_mod.read_last_update_error(updates_root, current_version="0.238.2") is None
+    assert not marker_path.exists()
+
+    marker_path.write_text(
+        json.dumps(
+            {
+                "version": "0.238.2",
+                "errorCode": "install_dir_locked",
+                "message": "Access denied",
+                "failedAt": 1766645698000,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert installer_mod.read_last_update_error(updates_root, current_version="0.238.2") is None
+    assert not marker_path.exists()
+
+    # Valid marker for a newer version is loaded on startup and kept by auto check(manual=False)
+    archive_bytes = _make_windows_tauri_zip(tmp_path / "win-cached.zip")
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    asset_name = "conflua-0.239.2-windows-x64.zip"
+    cached_dir = updates_root / "0.239.2"
+    cached_dir.mkdir(parents=True)
+    (cached_dir / asset_name).write_bytes(archive_bytes)
+
+    marker_path.write_text(
+        json.dumps(
+            {
+                "version": "0.239.2",
+                "errorCode": "install_dir_locked",
+                "message": "Access to the path is denied.",
+                "installDir": str(tmp_path / "conflua"),
+                "logPath": str(user_root / "logs" / "updater.log"),
+                "failedAt": 1766645698000,
+            }
+        ),
+        encoding="utf-8-sig",
+    )
+    release_payload = {
+        "tag_name": "v0.239.2",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": asset_name,
+                "browser_download_url": (
+                    f"https://github.com/leoninew/conflua/releases/download/v0.239.2/{asset_name}"
+                ),
+                "size": len(archive_bytes),
+                "digest": f"sha256:{archive_sha}",
+            }
+        ],
+    }
+    github_calls = 0
+
+    def opener(request: urllib.request.Request, timeout: float) -> _FakeHttpResponse:
+        nonlocal github_calls
+        del timeout
+        github_calls += 1
+        assert request.full_url.endswith("/releases/latest")
+        return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+
+    manager = DesktopUpdateManager(
+        user_root=user_root,
+        current_version="0.238.2",
+        target=DesktopPlatformTarget(system="windows", architecture="x64"),
+        install_capability=InstallCapability(True, tmp_path / "conflua"),
+        url_opener=opener,
+    )
+    initial = manager.get_state()
+    assert initial["status"] == "error"
+    assert initial["errorCode"] == "install_dir_locked"
+    assert initial["errorMessage"] == "Access to the path is denied."
+
+    # Startup silent check must NOT swallow the persisted failure
+    silent = manager.check_for_update(manual=False)
+    assert silent["status"] == "error"
+    assert silent["errorCode"] == "install_dir_locked"
+    assert github_calls == 0
+    assert marker_path.is_file()
+
+    # Manual check clears the persisted marker and reuses cached archive -> ready_to_install
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
+    assert github_calls == 1
+    assert not marker_path.exists()
+    assert manager.get_state()["latestVersion"] == "0.239.2"

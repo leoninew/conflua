@@ -46,6 +46,7 @@ class DesktopUpdateState:
     error_message: str | None = None
     checked_at: int | None = None
     generation: int = 0
+    persisted_apply_error: bool = False
 
     def snapshot(self, *, current_version: str, can_apply_in_place: bool) -> dict[str, Any]:
         candidate = self.candidate
@@ -86,11 +87,25 @@ class DesktopUpdateState:
         self.error_code = error_code
         self.error_message = error_message
 
+    def apply_persisted_error(
+        self,
+        *,
+        error_code: str,
+        error_message: str,
+        failed_at: int | None = None,
+    ) -> None:
+        self.status = "error"
+        self.error_code = error_code
+        self.error_message = error_message
+        self.checked_at = failed_at
+        self.persisted_apply_error = True
+
     def begin_check(self) -> int:
         self.generation += 1
         self.status = "checking"
         self.error_code = None
         self.error_message = None
+        self.persisted_apply_error = False
         return self.generation
 
     def begin_download(self, candidate: ReleaseAssetCandidate) -> int:
@@ -101,6 +116,7 @@ class DesktopUpdateState:
         self.progress = 0 if candidate.asset_size else None
         self.error_code = None
         self.error_message = None
+        self.persisted_apply_error = False
         return self.generation
 
     def cancel_download(self) -> None:
@@ -210,6 +226,7 @@ class DesktopUpdateState:
         self.status = "installing"
         self.error_code = None
         self.error_message = None
+        self.persisted_apply_error = False
         return None
 
     def clear_downloaded_if(self, path: Path) -> None:

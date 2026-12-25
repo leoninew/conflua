@@ -115,4 +115,29 @@ describe("AboutInfoContent update error rendering", () => {
     expect(html).toContain("安装包完整性校验失败，请重试或前往 GitHub Releases 下载。");
     expect(html).toContain("重试");
   });
+
+  it("renders dedicated copy for install_dir_locked and install_failed without download retry", async () => {
+    const lockedZh = await renderAbout(makeErrorSnapshot("install_dir_locked", null), "zh-CN");
+    expect(lockedZh).toContain(
+      "无法替换当前安装目录（目录可能正被编辑器、终端或其他进程占用），请关闭占用程序后重新检查更新。",
+    );
+    expect(lockedZh).toContain("检查更新");
+    expect(lockedZh).not.toContain(">重试<");
+
+    const lockedEn = await renderAbout(makeErrorSnapshot("install_dir_locked", null), "en");
+    expect(lockedEn).toContain(
+      "Could not replace the installation folder because it is in use by another app (such as an editor or terminal). Close it and check for updates again.",
+    );
+    expect(lockedEn).toContain("Check for updates");
+
+    const failedZh = await renderAbout(makeErrorSnapshot("install_failed", null), "zh-CN");
+    expect(failedZh).toContain(
+      "应用更新安装失败，已自动回退到当前版本，请重试或查看 updater.log。",
+    );
+
+    const failedEn = await renderAbout(makeErrorSnapshot("install_failed", null), "en");
+    expect(failedEn).toContain(
+      "Failed to apply the update and rolled back to the current version. Please retry or check updater.log.",
+    );
+  });
 });

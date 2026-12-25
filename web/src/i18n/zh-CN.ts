@@ -1380,6 +1380,9 @@ export default {
     errorNetwork: "无法连接 GitHub，请检查网络或代理后重试。",
     errorDownloadInterrupted: "下载中断，安装包未下载完整，请检查网络或代理后重试。",
     errorVerificationFailed: "安装包完整性校验失败，请重试或前往 GitHub Releases 下载。",
+    errorInstallDirLocked:
+      "无法替换当前安装目录（目录可能正被编辑器、终端或其他进程占用），请关闭占用程序后重新检查更新。",
+    errorInstallFailed: "应用更新安装失败，已自动回退到当前版本，请重试或查看 updater.log。",
     errorUnsupportedPlatform: "当前平台暂不支持应用内更新。",
     errorGeneric: "更新检查或下载失败，请稍后重试。",
   },
