@@ -10,7 +10,7 @@
     {
       "name": "conflua",
       "path": "./plugins/conflua",
-      "version": "0.238.2",
+      "version": "0.239.2",
       "description": "Coordinate work through Conflua channels, lead multi-role delivery, and use Flow, Check, and Commit to plan, verify, and ship changes.",
       "author": {
         "name": "Conflua contributors"

@@ -2,13 +2,22 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-25
+
+- Restored Windows x64 portable ZIP packages with in-place auto-updates and dual-name matching: brought back `conflua-<ver>-windows-x64-tauri.zip` and `.sha256` packaging and release publishing (expanding required release assets to 13 while preserving `-tauri` names for `v0.237.1` compatibility); enabled in-place Windows portable ZIP upgrades reusing resumable downloads, strict `.sha256` and pure-Tauri layout validation, and NSIS `uninstall.exe` isolation, and replaced PowerShell `Move-Item` with atomic Win32 `Directory.Move` (cleaning staged directories on failure) so locked files never leave installations partially moved; enabled plain-`.zip`-first with `-tauri.zip` fallback matching on both Windows and macOS updaters without downgrading on untrusted URLs.
+- Added PostgreSQL keepalives and background dispatch recovery: enabled libpq TCP keepalives plus idle-in-transaction and statement timeouts by default to recover from half-open connections after sleep or network drops; added periodic dispatch-lock verification with automatic reacquire/recovery, bounded runner shutdown waits, and slow-poll warnings to prevent silent dispatch stalls.
+
+Commits: `10cbae9b`, `4d644518`, `36a38844`.
+
 ## 2026-12-24
 
 - Retired PyWebView and switched to a pure Tauri 2 desktop edition: removed the PyWebView backend, legacy GUI entry point, web adapter, `pywebview` optional dependency, and legacy packaging specs; reclaimed `make desktop-dev`, `desktop-build`, `desktop-bundle`, `desktop-smoke`, and `desktop-restart` directly for Tauri 2, switched the initial-theme script to `window.__confluaDesktopShell`, and aligned all bilingual guides, help pages, and migration docs to pure Tauri.
 - Switched Windows releases to signed per-user NSIS installers with the native Tauri updater: enabled production minisign verification with `latest.json`, dropped PyWebView and Windows portable ZIPs, and converged official releases to 11 required assets (Windows NSIS installer + `.sha256` + `.sig` + `latest.json` + `.sha256`, macOS `amd64`/`arm64` `-tauri.zip` + `.sha256`, and Android `.apk` + `.sha256`); retained `-tauri` asset names and `.sha256` checksums so existing `v0.228.0` / `v0.237.1` users upgrade seamlessly, while preserving Windows `portable-migration.json` cleanup notices and macOS `.app` in-place replacement.
 - Hardened in-app update download resilience and error reporting: the desktop updater now detects premature stream EOF and automatically retries via bounded HTTP `Range` resume or full-download fallback while logging failures at the boundary; desktop, Tauri updater, Web About panel, Android, and Mobile Hub now separate transfer interruptions and network errors from package integrity verification failures and expose direct Retry download actions whenever a target release is known.
+- Unified `debug`/`release` profiles and cross-platform signing policy, and simplified `make desktop`: converged runtime and build profile primitives to `debug` and `release` (matching `.env.debug` and `.env.release` while keeping frozen `app` and custom profiles), removed Android `variant` indirection, enforced explicit signing paths across Windows, macOS, and Android (removing implicit file scans, keeping local fallback while enforcing strict CI secrets), rotated the Windows Tauri updater public key, and renamed `make desktop-dev` to `make desktop`.
+- Fixed external `target="_blank"` links in the desktop shell: disabled `tauri-plugin-opener` JS click interception so external new-window links flow through `on_new_window` and open in the system browser while keeping minimal dynamic capability grants without exposing opener IPC commands, and added failure logging.
 
-Commits: `a2ba5412`, `11fe53ca`.
+Commits: `a2ba5412`, `11fe53ca`, `a1ea9bfe`, `f6f61f5b`, `d160d4b5`.
 
 ## 2026-12-23
 

@@ -2,13 +2,22 @@
 
 按 Git 提交日期整理。每条聚焦项目能力与行为变化，具体提交以短哈希附后；实现细节、测试与发布流水线不单列。
 
+## 2026-12-25
+
+- 补回 Windows x64 便携 ZIP 制品、支持原地自动升级并上线双匹配：恢复 `conflua-<ver>-windows-x64-tauri.zip` 与 `.sha256` 构建及发布（正式 Release 必填资产更新为 13 项，继续保留 `-tauri` 命名保障 `v0.237.1` 旧版兼容）；为 Windows 便携 ZIP 启用应用内原地自动升级（复用断点续传下载、强制 `.sha256` 与纯 Tauri 布局校验，自动隔离含 `uninstall.exe` 的 NSIS 安装目录），并将外部 PowerShell 备份、换入与回滚切换为 Win32 原子目录移动（`Directory.Move`）且在失败时清理暂存目录，避免文件锁导致目录半损；Windows 与 macOS 更新器统一启用无后缀 `.zip` 优先、`-tauri.zip` 回退双匹配（首选 URL 不可信时不降级），为后续移除 `-tauri` 后缀做好过渡铺垫。
+- 增强 PostgreSQL 连接保活与后台派发自愈能力：默认启用 PostgreSQL libpq TCP keepalive 及空闲事务/语句超时，避免系统休眠或网络中断产生半开连接挂死；为消息派发循环补充周期性锁核验与自动重抢/恢复，并约束后台 runner 关闭等待、记录慢轮询告警，防止派发静默停滞。
+
+对应提交：`10cbae9b`、`4d644518`、`36a38844`。
+
 ## 2026-12-24
 
 - 正式切换为纯 Tauri 2 桌面版并彻底退役 PyWebView：全面移除 PyWebView 后端、独立 GUI 入口、前端适配器、`pywebview` 可选依赖及旧打包配置；`make desktop-dev` / `desktop-build` / `desktop-bundle` / `desktop-smoke` / `desktop-restart` 全部直接收回给 Tauri 2，首屏防闪烁脚本同步切换至 `window.__confluaDesktopShell`，中英双语文档与帮助手册全面收敛为纯 Tauri 口径。
 - Windows 切换为签名按用户安装 NSIS 安装包与 Tauri 原生更新器：启用生产 minisign 签名校验与 `latest.json` 更新清单，停止发布 PyWebView 与 Windows 便携 ZIP，正式 Release 收敛为 11 项全必填资产（Windows NSIS 安装包 + `.sha256` + `.sig` + `latest.json` + `.sha256`、macOS `amd64`/`arm64` `-tauri.zip` + `.sha256`、Android `.apk` + `.sha256`）；继续保留 `-tauri` 资产命名与 `.sha256` 保障存量 `v0.228.0` / `v0.237.1` 用户自动跨壳升级不断链，并保留 Windows `portable-migration.json` 旧便携目录首次启动清理提示与 macOS `.app` 原地替换能力。
 - 增强应用内更新下载断流容错与错误反馈：桌面端更新器支持检测响应流提前截断并自动执行有限次 HTTP `Range` 断点续传与完整重下回退，同时在边界记录下载失败告警日志；跨桌面端、Tauri 原生更新器、Web「关于」面板、Android 与 Mobile Hub 将传输中断与网络异常同安装包完整性校验失败严格区分，并在已知目标版本时直接提供「重试」下载入口。
+- 统一 `debug` / `release` 运行配置与三端签名策略，并简化 `make desktop` 入口：将运行与构建默认 profile 收敛为 `debug` / `release`（对应 `.env.debug` / `.env.release`，保留冻结态 `app` 与自定义 profile），移除 Android `variant` 中间层并直接按 `debug`/`release` 构建；统一 Windows、macOS、Android 显式签名路径策略（移除隐式目录扫描，本地缺密钥按需回退、CI 全量严格校验不回退），轮换 Windows Tauri 更新公钥，并将 `make desktop-dev` 简化为 `make desktop`。
+- 修复桌面端外部 `target="_blank"` 链接无法在系统浏览器打开的问题：关闭 `tauri-plugin-opener` 前端点击拦截，使外部新窗链接直达外壳 `on_new_window` 并在保持最小动态权限（不向页面暴露 opener IPC）的前提下交由系统默认浏览器打开，同时记录外链打开失败日志。
 
-对应提交：`a2ba5412`、`11fe53ca`。
+对应提交：`a2ba5412`、`11fe53ca`、`a1ea9bfe`、`f6f61f5b`、`d160d4b5`。
 
 ## 2026-12-23
 

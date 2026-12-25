@@ -523,7 +523,7 @@ dependencies = [
 
 [[package]]
 name = "conflua-desktop"
-version = "0.238.2"
+version = "0.239.2"
 dependencies = [
  "serde",
  "serde_json",
