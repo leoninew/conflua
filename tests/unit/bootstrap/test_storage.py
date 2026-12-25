@@ -39,6 +39,7 @@ def test_open_database_uses_sqlite_migration_entry(
         url=expected_url,
         sqlite_busy_timeout_ms=30000,
         postgresql_lock_timeout_seconds=30,
+        postgresql_statement_timeout_seconds=60,
     )
     assert "Database migration started backend=sqlite" in caplog.text
     assert "Database migration completed backend=sqlite" in caplog.text
@@ -70,6 +71,7 @@ def test_open_database_sqlite_auto_migrate_false_skips_migration(
         schema_check=check_database_revision,
         sqlite_busy_timeout_ms=30000,
         postgresql_lock_timeout_seconds=30,
+        postgresql_statement_timeout_seconds=60,
     )
 
 
@@ -93,6 +95,7 @@ def test_open_database_sqlite_memory_preserves_existing_behavior(
         schema_check=check_database_revision,
         sqlite_busy_timeout_ms=30000,
         postgresql_lock_timeout_seconds=30,
+        postgresql_statement_timeout_seconds=60,
     )
 
 
@@ -214,6 +217,8 @@ def test_open_database_postgresql_auto_migrate_runs_migrations_before_revision_c
     settings = DatabaseSettings(
         url=SecretStr("postgresql+psycopg://role:secret_pass@localhost:5432/conflua"),
         postgresql_lock_timeout_seconds=12,
+        postgresql_statement_timeout_seconds=90,
+        postgresql_idle_in_transaction_timeout_seconds=120,
     )
     with caplog.at_level(logging.INFO, logger=persistence_dependencies.logger.name):
         result = storage.open_database(settings)
@@ -224,6 +229,7 @@ def test_open_database_postgresql_auto_migrate_runs_migrations_before_revision_c
             settings.sqlalchemy_url(),
             connect_timeout=5,
             pool_recycle_seconds=1800,
+            idle_in_transaction_timeout_seconds=120,
             schema="public",
         ),
         call.run_migrations(connection, lock_timeout_seconds=12, schema="public"),
@@ -231,6 +237,7 @@ def test_open_database_postgresql_auto_migrate_runs_migrations_before_revision_c
             engine=engine,
             schema_check=check_database_revision,
             postgresql_lock_timeout_seconds=12,
+            postgresql_statement_timeout_seconds=90,
             postgresql_schema="public",
         ),
     ]
@@ -289,12 +296,14 @@ def test_open_database_postgresql_auto_migrate_false_checks_revision_only(
         settings.sqlalchemy_url(),
         connect_timeout=5,
         pool_recycle_seconds=1800,
+        idle_in_transaction_timeout_seconds=60,
         schema="public",
     )
     database_cls.assert_called_once_with(
         engine=engine,
         schema_check=check_database_revision,
         postgresql_lock_timeout_seconds=30,
+        postgresql_statement_timeout_seconds=60,
         postgresql_schema="public",
     )
 
@@ -363,11 +372,13 @@ def test_open_and_migrate_database_postgresql_forwards_custom_schema(
         settings.sqlalchemy_url(),
         connect_timeout=5,
         pool_recycle_seconds=1800,
+        idle_in_transaction_timeout_seconds=60,
         schema="tenant_c",
     )
     run_pg.assert_called_once_with(connection, lock_timeout_seconds=30, schema="tenant_c")
     db_kwargs = database_cls.call_args.kwargs
     assert db_kwargs["postgresql_schema"] == "tenant_c"
+    assert db_kwargs["postgresql_statement_timeout_seconds"] == 60
     db_kwargs["schema_check"](connection)
     check_mock.assert_called_once_with(connection, schema="tenant_c")
 
@@ -378,6 +389,7 @@ def test_open_and_migrate_database_postgresql_forwards_custom_schema(
         settings.sqlalchemy_url(),
         connect_timeout=5,
         pool_recycle_seconds=1800,
+        idle_in_transaction_timeout_seconds=60,
         schema="tenant_c",
     )
     run_pg.assert_called_once_with(connection, lock_timeout_seconds=30, schema="tenant_c")

@@ -79,6 +79,8 @@ class DatabaseSettings(BaseModel):
     pool_recycle_seconds: int = Field(default=1800, ge=60, le=86400)
     sqlite_busy_timeout_ms: int = Field(default=30000, ge=1000, le=300000)
     postgresql_lock_timeout_seconds: int = Field(default=30, ge=1, le=300)
+    postgresql_statement_timeout_seconds: int = Field(default=60, ge=1, le=600)
+    postgresql_idle_in_transaction_timeout_seconds: int = Field(default=60, ge=5, le=600)
     postgresql_schema: str = "public"
     tsid_node: int = Field(default=0, ge=0, le=1023)
 

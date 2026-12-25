@@ -24,6 +24,7 @@ def test_dispatch_fairness_remains_bounded_without_real_waits(
     coordinator.claim_activation_work.return_value = None
     lock = Mock(spec=SubmitterLock)
     lock.acquire.return_value = True
+    lock.verify.return_value = True
     coordinator.claim_delivery.return_value = (
         None if mode == "only-observe" else Mock(spec=ClaimedDelivery)
     )
@@ -102,6 +103,7 @@ def test_due_first_activation_checks_cannot_starve_submissions_or_observations(
     coordinator = Mock(spec=DeliveryService)
     lock = Mock(spec=SubmitterLock)
     lock.acquire.return_value = True
+    lock.verify.return_value = True
     work = Mock(spec=ClaimedDelivery)
     work.delivery = Mock(target_session_id="pending")
     unsaved = Mock(spec=ClaimedDelivery)
@@ -192,6 +194,7 @@ def test_due_observations_survive_full_capacity_until_a_slot_is_released(
     ]
     lock = Mock(spec=SubmitterLock)
     lock.acquire.return_value = True
+    lock.verify.return_value = True
     pool = MagicMock()
     pool.__enter__.return_value = pool
     runner = DeliveryRunner(coordinator, lock, logging.getLogger("tests.runner"), 1)
@@ -237,6 +240,7 @@ def test_session_stays_owned_until_activation_or_original_result_save_finishes(
     coordinator.claim_activation_work.return_value = None
     lock = Mock(spec=SubmitterLock)
     lock.acquire.return_value = True
+    lock.verify.return_value = True
     coordinator.unconfirmed_inputs.return_value = {}
     first = Mock(spec=ClaimedDelivery)
     first.delivery = Mock(target_session_id="target")
@@ -423,3 +427,213 @@ def test_create_delivery_runner_selects_lock_by_database_dialect(tmp_path: Path)
         dispatch_target=tmp_path / "conflua",
     )
     assert isinstance(sqlite_runner.lock, SubmitterLock)
+
+
+def test_submitter_lock_verify_reflects_open_handle(tmp_path: Path) -> None:
+    lock = SubmitterLock(tmp_path / "conflua")
+    assert lock.verify() is False
+    assert lock.acquire() is True
+    try:
+        assert lock.verify() is True
+    finally:
+        lock.release()
+    assert lock.verify() is False
+
+
+def test_postgres_dispatch_lock_verify_checks_connection_and_cleans_up_on_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    logger = logging.getLogger("tests.pg_lock_verify")
+    raw_connection = MagicMock()
+    autocommit_connection = raw_connection.execution_options.return_value
+    autocommit_connection.execute.side_effect = [
+        Mock(scalar=Mock(return_value=True)),
+        Mock(),
+        OperationalError("SELECT 1", {}, _FakeDriverError("secret_dsn=postgres://u:p@h/db")),
+    ]
+    engine = MagicMock()
+    engine.connect.return_value = raw_connection
+    lock = PostgresDispatchLock(engine, "tenant_v", logger=logger)
+
+    assert lock.verify() is False
+    assert lock.acquire() is True
+    assert lock.verify() is True
+    verify_call = autocommit_connection.execute.call_args_list[1]
+    assert str(verify_call.args[0]) == "SELECT 1"
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        assert lock.verify() is False
+    assert lock._connection is None
+    autocommit_connection.close.assert_called_once_with()
+    assert "secret_dsn" not in caplog.text
+    assert "schema=tenant_v error=OperationalError sqlstate=57P01" in caplog.text
+
+    lock.release()
+    autocommit_connection.close.assert_called_once_with()
+
+
+def test_delivery_runner_verifies_lock_and_recovers_after_lock_loss(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    logger = logging.getLogger("tests.runner_lock_loss")
+    coordinator = Mock(spec=DeliveryService)
+    coordinator.unconfirmed_inputs.return_value = {}
+    coordinator.claim_activation_work.return_value = None
+    coordinator.claim_delivery.return_value = None
+    lock = Mock(spec=SubmitterLock)
+    lock.acquire.return_value = True
+    lock.verify.side_effect = [False, True]
+    pool = MagicMock()
+    pool.__enter__.return_value = pool
+    runner = DeliveryRunner(coordinator, lock, logger, 1, lock_verify_interval=10.0)
+    stop = Mock()
+    runner.stop = stop
+    now = 0.0
+    ticks = 0
+
+    def advance(timeout: float) -> None:
+        nonlocal now, ticks
+        ticks += 1
+        now += 5.0
+
+    stop.is_set.side_effect = lambda: ticks >= 6
+    stop.wait.side_effect = advance
+    monkeypatch.setattr(
+        "conflua.infrastructure.dispatch.delivery.ThreadPoolExecutor", lambda **_: pool
+    )
+    monkeypatch.setattr("conflua.infrastructure.dispatch.delivery.monotonic", lambda: now)
+
+    with caplog.at_level(logging.INFO, logger=logger.name):
+        runner._run()
+
+    assert lock.acquire.call_count == 2
+    assert lock.verify.call_count == 2
+    assert lock.release.call_count == 2
+    assert coordinator.recover.call_count == 2
+    assert "lost dispatch lock" in caplog.text
+    assert "reacquired dispatch lock" in caplog.text
+
+
+def test_delivery_runner_retries_after_transient_recover_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    logger = logging.getLogger("tests.runner_recover_retry")
+    coordinator = Mock(spec=DeliveryService)
+    coordinator.recover.side_effect = [RuntimeError("transient db blip"), None]
+    coordinator.unconfirmed_inputs.return_value = {}
+    coordinator.claim_activation_work.return_value = None
+    coordinator.claim_delivery.return_value = None
+    lock = Mock(spec=SubmitterLock)
+    lock.acquire.return_value = True
+    lock.verify.return_value = True
+    pool = MagicMock()
+    pool.__enter__.return_value = pool
+    runner = DeliveryRunner(coordinator, lock, logger, 1)
+    stop = Mock()
+    runner.stop = stop
+    waits: list[float] = []
+    recovered_once = False
+
+    def advance(timeout: float) -> None:
+        nonlocal recovered_once
+        waits.append(timeout)
+        if coordinator.recover.call_count >= 2:
+            recovered_once = True
+
+    stop.is_set.side_effect = lambda: recovered_once
+    stop.wait.side_effect = advance
+    monkeypatch.setattr(
+        "conflua.infrastructure.dispatch.delivery.ThreadPoolExecutor", lambda **_: pool
+    )
+    monkeypatch.setattr("conflua.infrastructure.dispatch.delivery.monotonic", lambda: 0.0)
+
+    with caplog.at_level(logging.ERROR, logger=logger.name):
+        runner._run()
+
+    assert coordinator.recover.call_count == 2
+    assert lock.acquire.call_count == 2
+    assert lock.release.call_count == 2
+    assert 0.5 in waits
+    assert "Unable to recover deliveries" in caplog.text
+
+
+def test_delivery_runner_warns_on_slow_poll_stages(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    logger = logging.getLogger("tests.runner_slow_poll")
+    coordinator = Mock(spec=DeliveryService)
+    now = 0.0
+
+    def slow_unconfirmed() -> dict[str, set[str]]:
+        nonlocal now
+        now += 12.5
+        return {}
+
+    def slow_activation(_: frozenset[str]) -> ActivationWork | None:
+        nonlocal now
+        now += 12.5
+        return None
+
+    def slow_delivery(_: frozenset[str]) -> ClaimedDelivery | None:
+        nonlocal now
+        now += 12.5
+        return None
+
+    coordinator.unconfirmed_inputs.side_effect = slow_unconfirmed
+    coordinator.claim_activation_work.side_effect = slow_activation
+    coordinator.claim_delivery.side_effect = slow_delivery
+    lock = Mock(spec=SubmitterLock)
+    lock.acquire.return_value = True
+    lock.verify.return_value = True
+    pool = MagicMock()
+    pool.__enter__.return_value = pool
+    runner = DeliveryRunner(coordinator, lock, logger, 1, slow_poll_warning_seconds=10.0)
+    stop = Mock()
+    runner.stop = stop
+    ticks = 0
+
+    def advance(timeout: float) -> None:
+        nonlocal ticks
+        ticks += 1
+
+    stop.is_set.side_effect = lambda: ticks >= 1
+    stop.wait.side_effect = advance
+    monkeypatch.setattr(
+        "conflua.infrastructure.dispatch.delivery.ThreadPoolExecutor", lambda **_: pool
+    )
+    monkeypatch.setattr("conflua.infrastructure.dispatch.delivery.monotonic", lambda: now)
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        runner._run()
+
+    assert "stage=unconfirmed_inputs duration_ms=12500.0" in caplog.text
+    assert "stage=claim_activation_work duration_ms=12500.0" in caplog.text
+    assert "stage=claim_delivery duration_ms=12500.0" in caplog.text
+
+
+def test_delivery_runner_close_times_out_with_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    logger = logging.getLogger("tests.runner_close_timeout")
+    runner = DeliveryRunner(
+        Mock(spec=DeliveryService),
+        Mock(spec=SubmitterLock),
+        logger,
+        1,
+        close_timeout=1.5,
+    )
+    fake_thread = Mock()
+    fake_thread.name = "conflua-dispatch"
+    fake_thread.is_alive.return_value = True
+    runner.thread = fake_thread
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        runner.close()
+
+    assert runner.stop.is_set() is True
+    fake_thread.join.assert_called_once_with(timeout=1.5)
+    assert "conflua-dispatch" in caplog.text
+    assert "1.5" in caplog.text

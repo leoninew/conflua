@@ -12,9 +12,25 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_CONNECT_TIMEOUT = 5
 _POOL_RECYCLE_SECONDS = 1800
+_DEFAULT_KEEPALIVES = 1
+_DEFAULT_KEEPALIVES_IDLE = 30
+_DEFAULT_KEEPALIVES_INTERVAL = 10
+_DEFAULT_KEEPALIVES_COUNT = 3
+_DEFAULT_KEEPALIVE_OPTIONS: tuple[tuple[str, int], ...] = (
+    ("keepalives_idle", _DEFAULT_KEEPALIVES_IDLE),
+    ("keepalives_interval", _DEFAULT_KEEPALIVES_INTERVAL),
+    ("keepalives_count", _DEFAULT_KEEPALIVES_COUNT),
+)
+_DEFAULT_TCP_USER_TIMEOUT_MS = 30000
+_DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS = 60
 _DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 30000
 POSTGRESQL_SCHEMA = "public"
 _POSTGRESQL_SCHEMA_PATTERN = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_IDLE_IN_TRANSACTION_OPTION_PATTERN = re.compile(
+    r"(?:^|\s)(?:-c\s*|--)"
+    r"idle_in_transaction_session_timeout\s*=",
+    re.IGNORECASE,
+)
 
 
 def validate_postgresql_schema(schema: str) -> str:
@@ -95,6 +111,7 @@ def create_postgresql_engine(
     *,
     connect_timeout: int = _DEFAULT_CONNECT_TIMEOUT,
     pool_recycle_seconds: int = _POOL_RECYCLE_SECONDS,
+    idle_in_transaction_timeout_seconds: int = _DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS,
     schema: str = POSTGRESQL_SCHEMA,
 ) -> Engine:
     validated_schema = validate_postgresql_schema(schema)
@@ -107,10 +124,24 @@ def create_postgresql_engine(
         if not isinstance(value, str):
             raise ValueError(f"database.url must specify {key} at most once")
         connect_args[key] = value
-    options = str(connect_args.get("options", ""))
-    connect_args["options"] = f"{options} -c search_path={validated_schema}".strip()
+    options = str(connect_args.get("options", "")).strip()
+    option_parts = [options] if options else []
+    if not _IDLE_IN_TRANSACTION_OPTION_PATTERN.search(options):
+        option_parts.append(
+            f"-c idle_in_transaction_session_timeout={int(idle_in_transaction_timeout_seconds)}s"
+        )
+    option_parts.append(f"-c search_path={validated_schema}")
+    connect_args["options"] = " ".join(option_parts)
     if "connect_timeout" not in url.query:
         connect_args["connect_timeout"] = connect_timeout
+    if "keepalives" not in url.query:
+        connect_args["keepalives"] = _DEFAULT_KEEPALIVES
+    if url.query.get("keepalives") != "0":
+        for key, default in _DEFAULT_KEEPALIVE_OPTIONS:
+            if key not in url.query:
+                connect_args[key] = default
+    if "tcp_user_timeout" not in url.query:
+        connect_args["tcp_user_timeout"] = _DEFAULT_TCP_USER_TIMEOUT_MS
     try:
         engine = create_engine(
             url.difference_update_query(private_options),

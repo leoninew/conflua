@@ -13,6 +13,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import OperationalError
 
 from conflua.infrastructure.persistence import migrations
+from conflua.infrastructure.persistence.orm import database as orm_database
 from conflua.infrastructure.persistence.orm import dialect as orm_dialect
 from conflua.infrastructure.persistence.orm.expressions import (
     AuditTimestamp,
@@ -22,6 +23,7 @@ from conflua.infrastructure.persistence.orm.expressions import (
 )
 from conflua.infrastructure.persistence.orm.transaction import (
     POSTGRESQL_LOCK_TIMEOUT_SQL,
+    POSTGRESQL_STATEMENT_TIMEOUT_SQL,
     POSTGRESQL_WRITE_LOCK,
     POSTGRESQL_WRITE_LOCK_SQL,
     configure_transaction,
@@ -122,7 +124,15 @@ def test_create_postgresql_engine_configures_pool_and_checks_server_version(
     assert passed_kwargs["hide_parameters"] is True
     assert passed_kwargs["connect_args"] == {
         "connect_timeout": 5,
-        "options": "-c statement_timeout=5000 -c search_path=public",
+        "keepalives": 1,
+        "keepalives_idle": 30,
+        "keepalives_interval": 10,
+        "keepalives_count": 3,
+        "tcp_user_timeout": 30000,
+        "options": (
+            "-c statement_timeout=5000 -c idle_in_transaction_session_timeout=60s "
+            "-c search_path=public"
+        ),
     }
 
     for unknown_version in (None, "16.1"):
@@ -152,6 +162,95 @@ def test_create_postgresql_engine_keeps_configured_connect_timeout(
     assert "connect_timeout" not in create_engine_mock.call_args.kwargs["connect_args"]
 
 
+def test_create_postgresql_engine_keepalive_url_overrides_and_disable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_engine_mock = Mock(side_effect=lambda *args, **kwargs: _probe_engine((16, 0)))
+    monkeypatch.setattr(orm_dialect, "create_engine", create_engine_mock)
+
+    orm_dialect.create_postgresql_engine(make_url("postgresql+psycopg://role@host/db?keepalives=0"))
+    passed_url = create_engine_mock.call_args.args[0]
+    connect_args = create_engine_mock.call_args.kwargs["connect_args"]
+    assert dict(passed_url.query) == {"keepalives": "0"}
+    assert not any(key.startswith("keepalives") for key in connect_args)
+    assert connect_args["tcp_user_timeout"] == 30000
+
+    orm_dialect.create_postgresql_engine(
+        make_url("postgresql+psycopg://role@host/db?keepalives_idle=15&tcp_user_timeout=10000")
+    )
+    passed_url = create_engine_mock.call_args.args[0]
+    connect_args = create_engine_mock.call_args.kwargs["connect_args"]
+    assert dict(passed_url.query) == {
+        "keepalives_idle": "15",
+        "tcp_user_timeout": "10000",
+    }
+    assert connect_args["keepalives"] == 1
+    assert "keepalives_idle" not in connect_args
+    assert connect_args["keepalives_interval"] == 10
+    assert connect_args["keepalives_count"] == 3
+    assert "tcp_user_timeout" not in connect_args
+
+    orm_dialect.create_postgresql_engine(
+        make_url(
+            "postgresql+psycopg://role@host/db"
+            "?keepalives=1&keepalives_idle=15&keepalives_interval=5"
+            "&keepalives_count=4&tcp_user_timeout=12000"
+        )
+    )
+    connect_args = create_engine_mock.call_args.kwargs["connect_args"]
+    assert not any(
+        key in connect_args
+        for key in (
+            "keepalives",
+            "keepalives_idle",
+            "keepalives_interval",
+            "keepalives_count",
+            "tcp_user_timeout",
+        )
+    )
+
+
+def test_create_postgresql_engine_idle_in_transaction_timeout_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_engine_mock = Mock(side_effect=lambda *args, **kwargs: _probe_engine((16, 0)))
+    monkeypatch.setattr(orm_dialect, "create_engine", create_engine_mock)
+
+    orm_dialect.create_postgresql_engine(
+        make_url("postgresql+psycopg://role@host/db"),
+        idle_in_transaction_timeout_seconds=120,
+    )
+    assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
+        "-c idle_in_transaction_session_timeout=120s -c search_path=public"
+    )
+
+    for explicit_option in (
+        "-c idle_in_transaction_session_timeout=0",
+        "-cidle_in_transaction_session_timeout=30s",
+        "--idle_in_transaction_session_timeout=45000",
+        "-c IDLE_IN_TRANSACTION_SESSION_TIMEOUT=90s",
+    ):
+        orm_dialect.create_postgresql_engine(
+            make_url(f"postgresql+psycopg://role@host/db?options={explicit_option}"),
+            idle_in_transaction_timeout_seconds=120,
+        )
+        assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
+            f"{explicit_option} -c search_path=public"
+        )
+
+    for unrelated_option in (
+        "-c app.idle_in_transaction_session_timeout=1",
+        "-c my_idle_in_transaction_session_timeout=1",
+    ):
+        orm_dialect.create_postgresql_engine(
+            make_url(f"postgresql+psycopg://role@host/db?options={unrelated_option}"),
+            idle_in_transaction_timeout_seconds=45,
+        )
+        assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
+            f"{unrelated_option} -c idle_in_transaction_session_timeout=45s -c search_path=public"
+        )
+
+
 def test_configure_transaction_applies_postgresql_lock_and_isolation() -> None:
     write_session = MagicMock()
     write_conn = write_session.connection.return_value
@@ -160,7 +259,15 @@ def test_configure_transaction_applies_postgresql_lock_and_isolation() -> None:
     write_session.connection.assert_called_once_with(
         execution_options={"isolation_level": "READ COMMITTED", "postgresql_readonly": False}
     )
-    write_conn.exec_driver_sql.assert_called_once_with(POSTGRESQL_LOCK_TIMEOUT_SQL)
+    assert write_conn.exec_driver_sql.call_args_list == [
+        call(POSTGRESQL_STATEMENT_TIMEOUT_SQL),
+        call(POSTGRESQL_LOCK_TIMEOUT_SQL),
+    ]
+    assert [name for name, *_ in write_conn.mock_calls] == [
+        "exec_driver_sql",
+        "exec_driver_sql",
+        "execute",
+    ]
     lock_call = write_conn.execute.call_args
     assert "pg_advisory_xact_lock" in str(lock_call.args[0])
     assert lock_call.args[1] == {"lock_key": POSTGRESQL_WRITE_LOCK}
@@ -172,8 +279,61 @@ def test_configure_transaction_applies_postgresql_lock_and_isolation() -> None:
     read_session.connection.assert_called_once_with(
         execution_options={"isolation_level": "REPEATABLE READ", "postgresql_readonly": True}
     )
-    read_conn.exec_driver_sql.assert_not_called()
+    read_conn.exec_driver_sql.assert_called_once_with(POSTGRESQL_STATEMENT_TIMEOUT_SQL)
     read_conn.execute.assert_not_called()
+
+    custom_session = MagicMock()
+    custom_conn = custom_session.connection.return_value
+    configure_transaction(
+        custom_session,
+        "postgresql",
+        write=True,
+        postgresql_lock_timeout_seconds=15,
+        postgresql_statement_timeout_seconds=90,
+    )
+    assert custom_conn.exec_driver_sql.call_args_list == [
+        call("SET LOCAL statement_timeout = '90s'"),
+        call("SET LOCAL lock_timeout = '15s'"),
+    ]
+
+
+def test_database_forwards_postgresql_statement_timeout_to_configure_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = MagicMock()
+    engine.dialect.name = "postgresql"
+    configure_mock = Mock()
+    monkeypatch.setattr(orm_database, "configure_transaction", configure_mock)
+    db = orm_database.Database(
+        engine=engine,
+        postgresql_lock_timeout_seconds=12,
+        postgresql_statement_timeout_seconds=75,
+        postgresql_schema="tenant_a",
+    )
+
+    with db.read():
+        pass
+    with db.write():
+        pass
+
+    assert configure_mock.call_args_list == [
+        call(
+            configure_mock.call_args_list[0].args[0],
+            "postgresql",
+            write=False,
+            postgresql_lock_timeout_seconds=12,
+            postgresql_statement_timeout_seconds=75,
+            postgresql_schema="tenant_a",
+        ),
+        call(
+            configure_mock.call_args_list[1].args[0],
+            "postgresql",
+            write=True,
+            postgresql_lock_timeout_seconds=12,
+            postgresql_statement_timeout_seconds=75,
+            postgresql_schema="tenant_a",
+        ),
+    ]
 
 
 def test_dialect_expressions_and_iso_datetime_compile_for_sqlite_and_postgresql() -> None:
@@ -383,7 +543,7 @@ def test_postgresql_schema_validation_engine_options_and_lock_keys(
         schema="tenant_alpha",
     )
     assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
-        "-c search_path=tenant_alpha"
+        "-c idle_in_transaction_session_timeout=60s -c search_path=tenant_alpha"
     )
 
     with pytest.raises(ValueError, match="postgresql_schema"):

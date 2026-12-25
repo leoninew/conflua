@@ -25,6 +25,8 @@ database:
   pool_recycle_seconds: 1800
   sqlite_busy_timeout_ms: 30000
   postgresql_lock_timeout_seconds: 30
+  postgresql_statement_timeout_seconds: 60
+  postgresql_idle_in_transaction_timeout_seconds: 60
   postgresql_schema: public
   tsid_node: 0
 

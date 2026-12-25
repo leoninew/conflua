@@ -28,10 +28,12 @@ class Database:
         schema_check: Callable[[Connection], None] | None = None,
         sqlite_busy_timeout_ms: int = 30000,
         postgresql_lock_timeout_seconds: int = 30,
+        postgresql_statement_timeout_seconds: int = 60,
         postgresql_schema: str = POSTGRESQL_SCHEMA,
     ) -> None:
         self.path = path.expanduser().resolve() if path is not None else None
         self._postgresql_lock_timeout_seconds = postgresql_lock_timeout_seconds
+        self._postgresql_statement_timeout_seconds = postgresql_statement_timeout_seconds
         self.postgresql_schema = validate_postgresql_schema(postgresql_schema)
         if engine is None:
             if self.path is not None:
@@ -66,6 +68,7 @@ class Database:
                 self.engine.dialect.name,
                 write=write,
                 postgresql_lock_timeout_seconds=self._postgresql_lock_timeout_seconds,
+                postgresql_statement_timeout_seconds=self._postgresql_statement_timeout_seconds,
                 postgresql_schema=self.postgresql_schema,
             )
         except BaseException:

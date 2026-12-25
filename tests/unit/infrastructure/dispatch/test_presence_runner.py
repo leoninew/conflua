@@ -77,3 +77,22 @@ def test_first_scan_retries_then_ticks_light_and_coalesces_full_requests(
         runner.close()
     assert modes == [True, True, False, True]
     members.refresh_session_presence.assert_not_called()
+
+
+def test_presence_runner_close_times_out_with_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    logger = logging.getLogger("tests.presence_close_timeout")
+    runner = MemberPresenceRunner(Mock(spec=MemberService), logger, close_timeout=2.0)
+    fake_thread = Mock()
+    fake_thread.name = "conflua-member-presence"
+    fake_thread.is_alive.return_value = True
+    runner.thread = fake_thread
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        runner.close()
+
+    assert runner.stop.is_set() is True
+    fake_thread.join.assert_called_once_with(timeout=2.0)
+    assert "conflua-member-presence" in caplog.text
+    assert "2.0" in caplog.text

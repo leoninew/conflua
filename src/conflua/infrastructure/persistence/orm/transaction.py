@@ -12,6 +12,7 @@ from conflua.infrastructure.persistence.orm.dialect import (
 
 POSTGRESQL_WRITE_LOCK = int.from_bytes(b"conflua\0", byteorder="big")
 POSTGRESQL_LOCK_TIMEOUT_SQL = "SET LOCAL lock_timeout = '30s'"
+POSTGRESQL_STATEMENT_TIMEOUT_SQL = "SET LOCAL statement_timeout = '60s'"
 POSTGRESQL_WRITE_LOCK_SQL = f"SELECT pg_advisory_xact_lock({POSTGRESQL_WRITE_LOCK})"
 
 
@@ -58,6 +59,7 @@ def configure_transaction(
     *,
     write: bool,
     postgresql_lock_timeout_seconds: int = 30,
+    postgresql_statement_timeout_seconds: int = 60,
     postgresql_schema: str = POSTGRESQL_SCHEMA,
 ) -> None:
     if dialect == "postgresql":
@@ -67,6 +69,12 @@ def configure_transaction(
                 "postgresql_readonly": not write,
             }
         )
+        statement_timeout_sql = (
+            POSTGRESQL_STATEMENT_TIMEOUT_SQL
+            if postgresql_statement_timeout_seconds == 60
+            else f"SET LOCAL statement_timeout = '{int(postgresql_statement_timeout_seconds)}s'"
+        )
+        connection.exec_driver_sql(statement_timeout_sql)
         if write:
             acquire_postgresql_write_lock(
                 connection,

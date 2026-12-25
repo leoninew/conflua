@@ -7,11 +7,16 @@ from conflua.application.members.service import MemberService
 
 class MemberPresenceRunner:
     def __init__(
-        self, members: MemberService, logger: logging.Logger, interval: float = 30
+        self,
+        members: MemberService,
+        logger: logging.Logger,
+        interval: float = 30,
+        close_timeout: float = 5.0,
     ) -> None:
         self.members = members
         self.logger = logger
         self.interval = interval
+        self.close_timeout = close_timeout
         self.stop = Event()
         self.condition = Condition()
         self.pending: set[str] = set()
@@ -25,7 +30,13 @@ class MemberPresenceRunner:
         with self.condition:
             self.stop.set()
             self.condition.notify()
-        self.thread.join()
+        self.thread.join(timeout=self.close_timeout)
+        if self.thread.is_alive():
+            self.logger.warning(
+                "Member presence thread did not exit within timeout thread=%s timeout_seconds=%s",
+                self.thread.name,
+                self.close_timeout,
+            )
 
     def request_refresh(self, session_id: str) -> None:
         with self.condition:

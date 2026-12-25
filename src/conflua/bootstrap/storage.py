@@ -70,6 +70,10 @@ def open_database(settings: DatabaseSettings) -> Database:
         auto_migrate=settings.auto_migrate,
         sqlite_busy_timeout_ms=settings.sqlite_busy_timeout_ms,
         postgresql_lock_timeout_seconds=settings.postgresql_lock_timeout_seconds,
+        postgresql_statement_timeout_seconds=settings.postgresql_statement_timeout_seconds,
+        postgresql_idle_in_transaction_timeout_seconds=(
+            settings.postgresql_idle_in_transaction_timeout_seconds
+        ),
         postgresql_schema=settings.postgresql_schema,
         connect_timeout=settings.connect_timeout,
         pool_recycle_seconds=settings.pool_recycle_seconds,
@@ -84,6 +88,9 @@ def migrate_database(settings: DatabaseSettings) -> DatabaseMigrationResult:
         url,
         sqlite_busy_timeout_ms=settings.sqlite_busy_timeout_ms,
         postgresql_lock_timeout_seconds=settings.postgresql_lock_timeout_seconds,
+        postgresql_idle_in_transaction_timeout_seconds=(
+            settings.postgresql_idle_in_transaction_timeout_seconds
+        ),
         postgresql_schema=settings.postgresql_schema,
         connect_timeout=settings.connect_timeout,
         pool_recycle_seconds=settings.pool_recycle_seconds,

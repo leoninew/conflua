@@ -381,6 +381,76 @@ def test_database_tsid_node_rejects_out_of_range_values(
         load_settings(tmp_path, default_config=CONFIG_FILE)
 
 
+def test_database_postgresql_timeout_defaults_and_environment_overrides(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CONFLUA_DATABASE__POSTGRESQL_STATEMENT_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv(
+        "CONFLUA_DATABASE__POSTGRESQL_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", raising=False
+    )
+    defaults = DatabaseSettings()
+    assert defaults.postgresql_statement_timeout_seconds == 60
+    assert defaults.postgresql_idle_in_transaction_timeout_seconds == 60
+    loaded = load_settings(tmp_path, default_config=CONFIG_FILE).database
+    assert loaded.postgresql_statement_timeout_seconds == 60
+    assert loaded.postgresql_idle_in_transaction_timeout_seconds == 60
+
+    for raw, expected in [("1", 1), ("600", 600)]:
+        monkeypatch.setenv("CONFLUA_DATABASE__POSTGRESQL_STATEMENT_TIMEOUT_SECONDS", raw)
+        load_settings.cache_clear()
+        assert (
+            load_settings(
+                tmp_path, default_config=CONFIG_FILE
+            ).database.postgresql_statement_timeout_seconds
+            == expected
+        )
+
+    for raw, expected in [("5", 5), ("600", 600)]:
+        monkeypatch.setenv("CONFLUA_DATABASE__POSTGRESQL_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", raw)
+        load_settings.cache_clear()
+        assert (
+            load_settings(
+                tmp_path, default_config=CONFIG_FILE
+            ).database.postgresql_idle_in_transaction_timeout_seconds
+            == expected
+        )
+
+
+@pytest.mark.parametrize(
+    ("env_key", "field_match", "raw_value"),
+    [
+        ("CONFLUA_DATABASE__POSTGRESQL_STATEMENT_TIMEOUT_SECONDS", "statement_timeout", "0"),
+        ("CONFLUA_DATABASE__POSTGRESQL_STATEMENT_TIMEOUT_SECONDS", "statement_timeout", "601"),
+        (
+            "CONFLUA_DATABASE__POSTGRESQL_STATEMENT_TIMEOUT_SECONDS",
+            "statement_timeout",
+            "invalid",
+        ),
+        (
+            "CONFLUA_DATABASE__POSTGRESQL_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS",
+            "idle_in_transaction_timeout",
+            "4",
+        ),
+        (
+            "CONFLUA_DATABASE__POSTGRESQL_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS",
+            "idle_in_transaction_timeout",
+            "601",
+        ),
+        (
+            "CONFLUA_DATABASE__POSTGRESQL_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS",
+            "idle_in_transaction_timeout",
+            "invalid",
+        ),
+    ],
+)
+def test_database_postgresql_timeout_rejects_out_of_range_values(
+    tmp_path: Path, monkeypatch: MonkeyPatch, env_key: str, field_match: str, raw_value: str
+) -> None:
+    monkeypatch.setenv(env_key, raw_value)
+    with pytest.raises(ValueError, match=field_match):
+        load_settings(tmp_path, default_config=CONFIG_FILE)
+
+
 def test_images_settings_defaults_blank_normalization_and_app_config_mapping(
     tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:

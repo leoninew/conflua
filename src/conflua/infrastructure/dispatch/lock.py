@@ -16,6 +16,7 @@ from conflua.infrastructure.persistence.orm.transaction import postgresql_dispat
 
 class DispatchLock(Protocol):
     def acquire(self) -> bool: ...
+    def verify(self) -> bool: ...
     def release(self) -> None: ...
 
 
@@ -44,6 +45,9 @@ class SubmitterLock:
             return False
         self.file = stream
         return True
+
+    def verify(self) -> bool:
+        return self.file is not None
 
     def release(self) -> None:
         if self.file is not None:
@@ -110,6 +114,26 @@ class PostgresDispatchLock:
             _safe_close(connection, self._logger, self.schema)
             return False
         self._connection = connection
+        return True
+
+    def verify(self) -> bool:
+        connection = self._connection
+        if connection is None:
+            return False
+        try:
+            connection.execute(text("SELECT 1"))
+        except (SQLAlchemyError, OSError) as exc:
+            self._connection = None
+            reason = type(exc).__name__
+            sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+            self._logger.warning(
+                "PostgreSQL dispatch lock verify failed schema=%s error=%s sqlstate=%s",
+                self.schema,
+                reason,
+                sqlstate,
+            )
+            _safe_close(connection, self._logger, self.schema)
+            return False
         return True
 
     def release(self) -> None:

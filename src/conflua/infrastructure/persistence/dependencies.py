@@ -53,6 +53,7 @@ def create_database(
     url: URL | None = None,
     sqlite_busy_timeout_ms: int = 30000,
     postgresql_lock_timeout_seconds: int = 30,
+    postgresql_statement_timeout_seconds: int = 60,
 ) -> Database:
     run_migrations(path, url=url)
     return Database(
@@ -61,6 +62,7 @@ def create_database(
         schema_check=check_database_revision,
         sqlite_busy_timeout_ms=sqlite_busy_timeout_ms,
         postgresql_lock_timeout_seconds=postgresql_lock_timeout_seconds,
+        postgresql_statement_timeout_seconds=postgresql_statement_timeout_seconds,
     )
 
 
@@ -76,6 +78,8 @@ def open_database_from_url(
     auto_migrate: bool = True,
     sqlite_busy_timeout_ms: int = 30000,
     postgresql_lock_timeout_seconds: int = 30,
+    postgresql_statement_timeout_seconds: int = 60,
+    postgresql_idle_in_transaction_timeout_seconds: int = 60,
     postgresql_schema: str = POSTGRESQL_SCHEMA,
     connect_timeout: int = 10,
     pool_recycle_seconds: int = 1800,
@@ -92,6 +96,7 @@ def open_database_from_url(
                     url=resolved_url,
                     sqlite_busy_timeout_ms=sqlite_busy_timeout_ms,
                     postgresql_lock_timeout_seconds=postgresql_lock_timeout_seconds,
+                    postgresql_statement_timeout_seconds=postgresql_statement_timeout_seconds,
                 )
                 logger.info("Database migration completed backend=%s", backend)
                 return database
@@ -101,12 +106,14 @@ def open_database_from_url(
                 schema_check=check_database_revision,
                 sqlite_busy_timeout_ms=sqlite_busy_timeout_ms,
                 postgresql_lock_timeout_seconds=postgresql_lock_timeout_seconds,
+                postgresql_statement_timeout_seconds=postgresql_statement_timeout_seconds,
             )
         return Database(
             url=url,
             schema_check=check_database_revision,
             sqlite_busy_timeout_ms=sqlite_busy_timeout_ms,
             postgresql_lock_timeout_seconds=postgresql_lock_timeout_seconds,
+            postgresql_statement_timeout_seconds=postgresql_statement_timeout_seconds,
         )
 
     schema = (
@@ -119,6 +126,7 @@ def open_database_from_url(
             url,
             connect_timeout=connect_timeout,
             pool_recycle_seconds=pool_recycle_seconds,
+            idle_in_transaction_timeout_seconds=postgresql_idle_in_transaction_timeout_seconds,
             schema=schema,
         )
         if backend == "postgresql"
@@ -141,6 +149,7 @@ def open_database_from_url(
         engine=engine,
         schema_check=_postgresql_schema_check(schema),
         postgresql_lock_timeout_seconds=postgresql_lock_timeout_seconds,
+        postgresql_statement_timeout_seconds=postgresql_statement_timeout_seconds,
         postgresql_schema=schema,
     )
 
@@ -150,6 +159,7 @@ def migrate_database_from_url(
     *,
     sqlite_busy_timeout_ms: int = 30000,
     postgresql_lock_timeout_seconds: int = 30,
+    postgresql_idle_in_transaction_timeout_seconds: int = 60,
     postgresql_schema: str = POSTGRESQL_SCHEMA,
     connect_timeout: int = 10,
     pool_recycle_seconds: int = 1800,
@@ -179,6 +189,7 @@ def migrate_database_from_url(
             url,
             connect_timeout=connect_timeout,
             pool_recycle_seconds=pool_recycle_seconds,
+            idle_in_transaction_timeout_seconds=postgresql_idle_in_transaction_timeout_seconds,
             schema=schema,
         )
         if backend == "postgresql"
