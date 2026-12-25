@@ -1142,9 +1142,12 @@ def test_windows_updater_script_and_launch_external_updater(
     assert "Join-Path $InstallDir 'conflua-cli.exe'" in script
     assert "conflua.com" not in script
     assert "_internal\\conflua-cli.exe" not in script
+    assert "function Move-DirectoryWithRetry(" in script
+    assert "[System.IO.Directory]::Move($FromDir, $ToDir)" in script
     assert "Restore-Backup" in script
-    assert "[System.IO.Directory]::Move($InstallDir, $BackupDir)" in script
-    assert "[System.IO.Directory]::Move($preparedDir, $InstallDir)" in script
+    assert "Move-DirectoryWithRetry $FromDir $ToDir 25 400" in script
+    assert "Move-DirectoryWithRetry $InstallDir $BackupDir 25 400" in script
+    assert "Move-DirectoryWithRetry $preparedDir $InstallDir 30 500" in script
     assert "Move-Item" not in script
     assert "Start-ConfluaExe" in script
     assert "Start-ConfluaExe $newExe $LaunchWorkDir" in script
