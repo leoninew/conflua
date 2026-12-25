@@ -553,6 +553,8 @@ def test_version_bump_files_and_expected_assets_include_tauri(release_mod: Modul
         "conflua-0.229.0-windows-x64-tauri-setup.exe.sig",
         "latest.json",
         "latest.json.sha256",
+        "conflua-0.229.0-windows-x64-tauri.zip",
+        "conflua-0.229.0-windows-x64-tauri.zip.sha256",
         "conflua-0.229.0-macos-amd64-tauri.zip",
         "conflua-0.229.0-macos-amd64-tauri.zip.sha256",
         "conflua-0.229.0-macos-arm64-tauri.zip",

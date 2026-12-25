@@ -217,6 +217,8 @@ def expected_release_asset_names(version: str) -> tuple[str, ...]:
         f"conflua-{clean}-windows-x64-tauri-setup.exe.sig",
         "latest.json",
         "latest.json.sha256",
+        f"conflua-{clean}-windows-x64-tauri.zip",
+        f"conflua-{clean}-windows-x64-tauri.zip.sha256",
         f"conflua-{clean}-macos-amd64-tauri.zip",
         f"conflua-{clean}-macos-amd64-tauri.zip.sha256",
         f"conflua-{clean}-macos-arm64-tauri.zip",

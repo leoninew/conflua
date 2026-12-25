@@ -513,12 +513,10 @@ def rebuild_and_restart(
             finalize_label = (
                 "Validating package and running smoke checks (scripts/desktop_build.py --smoke)..."
             )
-        elif system == "darwin":
+        else:
             finalize_label = (
                 "Validating package and archiving release ZIP (scripts/desktop_build.py)..."
             )
-        else:
-            finalize_label = "Validating package (scripts/desktop_build.py)..."
         run_checked(finalize_label, finalize_cmd, cwd=repo_root, env=env, logger=logger)
 
         if args.no_restart:

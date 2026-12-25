@@ -34,7 +34,7 @@ Conflua uses a **local-host + multi-client access** architecture:
 
 ## Quick Start
 
-1. Download the Windows NSIS installer (`-tauri-setup.exe`), macOS app archive (`-tauri.zip`), or Android APK from [GitHub Releases](https://github.com/leoninew/conflua/releases/latest).
+1. Download the Windows NSIS installer (`-tauri-setup.exe`) or portable archive (`-tauri.zip`), macOS app archive (`-tauri.zip`), or Android APK from [GitHub Releases](https://github.com/leoninew/conflua/releases/latest).
 2. Install and sign in to the agent CLIs you want to use (Conflua Desktop syncs its plugin and MCP automatically on launch).
 3. Follow [5-Minute First Agent Team](https://leoninew.github.io/conflua/en/guide/quickstart.html) to run your first workflow, or see [Multi-PC Control](https://leoninew.github.io/conflua/en/multi-device/multi-pc.html) and [Mobile (Android & PWA)](https://leoninew.github.io/conflua/en/multi-device/mobile.html) to connect multiple machines.
 

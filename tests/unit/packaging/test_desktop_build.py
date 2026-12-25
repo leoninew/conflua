@@ -484,15 +484,15 @@ def test_isolated_package_smokes_windows_tauri_cli_mcp_and_sidecar(
     smoke_sidecar.assert_called_once_with(cli, package.parent)
 
 
-def test_main_windows_build_outputs_package_without_release_zip(
+def test_main_windows_build_archives_tauri_zip_and_sha256(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    package = create_package(tmp_path / "dist", "windows", version="0.238.0")
+    package = create_package(tmp_path / "dist", "windows", version="0.239.0")
     output_file = tmp_path / "github_output.txt"
     monkeypatch.setenv("GITHUB_OUTPUT", str(output_file))
     monkeypatch.setattr(binary, "ROOT", tmp_path)
     monkeypatch.setattr(binary, "package_target", lambda: ("windows", "x64"))
-    monkeypatch.setattr(binary, "project_version", lambda: "0.238.0")
+    monkeypatch.setattr(binary, "project_version", lambda: "0.239.0")
     monkeypatch.setattr(binary, "build_tauri_package", Mock(return_value=package))
     monkeypatch.setattr(binary, "validate_pyz_hygiene", Mock())
     monkeypatch.setattr(binary, "smoke_cli", Mock())
@@ -500,8 +500,21 @@ def test_main_windows_build_outputs_package_without_release_zip(
 
     binary.main()
 
-    assert list((tmp_path / "dist").glob("*.zip")) == []
-    assert output_file.read_text(encoding="utf-8") == f"package={package.as_posix()}\n"
+    expected_archive = tmp_path / "dist" / "conflua-0.239.0-windows-x64-tauri.zip"
+    expected_sha = tmp_path / "dist" / "conflua-0.239.0-windows-x64-tauri.zip.sha256"
+    assert expected_archive.is_file()
+    assert expected_sha.is_file()
+    with ZipFile(expected_archive, "r") as zf:
+        names = set(zf.namelist())
+    assert "conflua/conflua.exe" in names
+    assert "conflua/conflua-cli.exe" in names
+    assert any(name.startswith("conflua/_internal/") for name in names)
+    assert output_file.read_text(encoding="utf-8") == (
+        f"package={package.as_posix()}\n"
+        f"artifact_name=conflua-0.239.0-windows-x64-tauri\n"
+        f"archive={expected_archive.as_posix()}\n"
+        f"sha256={expected_sha.as_posix()}\n"
+    )
 
 
 def test_main_macos_build_archives_tauri_zip_and_sha256(
@@ -539,6 +552,7 @@ def test_main_macos_build_archives_tauri_zip_and_sha256(
     assert expected_archive.is_file()
     assert expected_sha.is_file()
     assert output_file.read_text(encoding="utf-8") == (
+        f"package={package.as_posix()}\n"
         f"artifact_name=conflua-0.238.0-macos-arm64-tauri\n"
         f"archive={expected_archive.as_posix()}\n"
         f"sha256={expected_sha.as_posix()}\n"

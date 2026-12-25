@@ -30,12 +30,14 @@ from conflua.bootstrap.desktop.host.update import (
     IncompleteDownloadError,
     InstallCapability,
     build_macos_updater_script,
+    build_windows_updater_script,
     detect_current_install_dir,
     detect_desktop_target,
     detect_install_capability,
     dismiss_portable_migration_marker,
     download_archive_stream,
     expected_desktop_asset_name,
+    expected_desktop_asset_names,
     extract_desktop_archive,
     extract_desktop_release_candidate,
     is_newer_version,
@@ -91,6 +93,21 @@ def _make_legacy_macos_zip(path: Path) -> bytes:
     return path.read_bytes()
 
 
+def _make_windows_tauri_zip(path: Path) -> bytes:
+    with ZipFile(path, "w") as zf:
+        zf.writestr("conflua/conflua.exe", b"pe-shell")
+        zf.writestr("conflua/conflua-cli.exe", b"pe-cli")
+        zf.writestr("conflua/_internal/resources/config/conflua.yaml", b"profile: app\n")
+    return path.read_bytes()
+
+
+def _make_legacy_windows_zip(path: Path) -> bytes:
+    with ZipFile(path, "w") as zf:
+        zf.writestr("conflua/conflua.exe", b"pe-shell")
+        zf.writestr("conflua/_internal/conflua-cli.exe", b"pe-cli")
+    return path.read_bytes()
+
+
 def _wait_until(predicate: Any, timeout: float = 3.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -112,7 +129,7 @@ def _stub_macos_ditto_if_needed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("conflua.bootstrap.desktop.host.update.archive.subprocess.run", fake_ditto)
 
 
-def test_removed_legacy_pywebview_and_windows_updater_symbols() -> None:
+def test_removed_legacy_pywebview_and_nsis_bridge_symbols() -> None:
     for symbol in (
         "ShellEdition",
         "AssetKind",
@@ -120,7 +137,6 @@ def test_removed_legacy_pywebview_and_windows_updater_symbols() -> None:
         "expected_desktop_nsis_asset_name",
         "validate_nsis_installer",
         "write_portable_migration_marker",
-        "build_windows_updater_script",
         "build_windows_nsis_bridge_script",
         "launch_windows_nsis_bridge",
     ):
@@ -156,7 +172,14 @@ def test_semver_sha256_and_trusted_github_url_helpers() -> None:
     assert not is_trusted_github_url("https://example.com/conflua.zip")
 
 
-def test_detect_desktop_target_only_returns_macos_tauri_targets() -> None:
+def test_detect_desktop_target_and_expected_asset_names() -> None:
+    assert detect_desktop_target(platform_name="win32", machine_name="AMD64") == (
+        DesktopPlatformTarget(system="windows", architecture="x64")
+    )
+    assert detect_desktop_target(platform_name="win32", machine_name="x86_64") == (
+        DesktopPlatformTarget(system="windows", architecture="x64")
+    )
+    assert detect_desktop_target(platform_name="win32", machine_name="ARM64") is None
     assert detect_desktop_target(platform_name="darwin", machine_name="arm64") == (
         DesktopPlatformTarget(system="macos", architecture="arm64")
     )
@@ -166,24 +189,37 @@ def test_detect_desktop_target_only_returns_macos_tauri_targets() -> None:
     assert detect_desktop_target(platform_name="darwin", machine_name="x86_64") == (
         DesktopPlatformTarget(system="macos", architecture="amd64")
     )
-    assert detect_desktop_target(platform_name="win32", machine_name="AMD64") is None
     assert detect_desktop_target(platform_name="linux", machine_name="x86_64") is None
 
+    win_x64 = DesktopPlatformTarget(system="windows", architecture="x64")
+    mac_arm64 = DesktopPlatformTarget(system="macos", architecture="arm64")
+    mac_amd64 = DesktopPlatformTarget(system="macos", architecture="amd64")
+
     assert (
-        expected_desktop_asset_name(
-            "0.238.0", DesktopPlatformTarget(system="macos", architecture="arm64")
-        )
-        == "conflua-0.238.0-macos-arm64-tauri.zip"
+        expected_desktop_asset_name("0.239.0", win_x64) == "conflua-0.239.0-windows-x64-tauri.zip"
+    )
+    assert expected_desktop_asset_names("0.239.0", win_x64) == (
+        "conflua-0.239.0-windows-x64.zip",
+        "conflua-0.239.0-windows-x64-tauri.zip",
     )
     assert (
-        expected_desktop_asset_name(
-            "0.238.0", DesktopPlatformTarget(system="macos", architecture="amd64")
-        )
-        == "conflua-0.238.0-macos-amd64-tauri.zip"
+        expected_desktop_asset_name("0.239.0", mac_arm64) == "conflua-0.239.0-macos-arm64-tauri.zip"
+    )
+    assert expected_desktop_asset_names("0.239.0", mac_arm64) == (
+        "conflua-0.239.0-macos-arm64.zip",
+        "conflua-0.239.0-macos-arm64-tauri.zip",
+    )
+    assert (
+        expected_desktop_asset_name("0.239.0", mac_amd64) == "conflua-0.239.0-macos-amd64-tauri.zip"
+    )
+    assert expected_desktop_asset_names("0.239.0", mac_amd64) == (
+        "conflua-0.239.0-macos-amd64.zip",
+        "conflua-0.239.0-macos-amd64-tauri.zip",
     )
 
 
-def test_extract_and_select_release_matches_only_macos_tauri_assets() -> None:
+def test_extract_and_select_release_supports_dual_matching_for_windows_and_macos() -> None:
+    win_x64 = DesktopPlatformTarget(system="windows", architecture="x64")
     arm64 = DesktopPlatformTarget(system="macos", architecture="arm64")
     amd64 = DesktopPlatformTarget(system="macos", architecture="amd64")
     digest = "b" * 64
@@ -196,10 +232,8 @@ def test_extract_and_select_release_matches_only_macos_tauri_assets() -> None:
             "prerelease": False,
             "assets": [
                 {
-                    "name": "conflua-0.242.0-macos-arm64-tauri.zip",
-                    "browser_download_url": (
-                        f"{base_url}/v0.242.0/conflua-0.242.0-macos-arm64-tauri.zip"
-                    ),
+                    "name": "conflua-0.242.0-macos-arm64.zip",
+                    "browser_download_url": f"{base_url}/v0.242.0/conflua-0.242.0-macos-arm64.zip",
                     "size": 100,
                 }
             ],
@@ -210,10 +244,8 @@ def test_extract_and_select_release_matches_only_macos_tauri_assets() -> None:
             "prerelease": True,
             "assets": [
                 {
-                    "name": "conflua-0.241.0-macos-arm64-tauri.zip",
-                    "browser_download_url": (
-                        f"{base_url}/v0.241.0/conflua-0.241.0-macos-arm64-tauri.zip"
-                    ),
+                    "name": "conflua-0.241.0-windows-x64.zip",
+                    "browser_download_url": f"{base_url}/v0.241.0/conflua-0.241.0-windows-x64.zip",
                     "size": 100,
                 }
             ],
@@ -224,63 +256,62 @@ def test_extract_and_select_release_matches_only_macos_tauri_assets() -> None:
             "prerelease": False,
             "assets": [
                 {
-                    "name": "conflua-0.240.0-macos-arm64.zip",
+                    "name": "conflua-0.240.0-windows-x64-tauri-setup.exe",
                     "browser_download_url": (
-                        f"{base_url}/v0.240.0/conflua-0.240.0-macos-arm64.zip"
-                    ),
-                    "size": 100,
-                },
-                {
-                    "name": "conflua-0.240.0-macos-arm64-tauri-setup.exe",
-                    "browser_download_url": (
-                        f"{base_url}/v0.240.0/conflua-0.240.0-macos-arm64-tauri-setup.exe"
+                        f"{base_url}/v0.240.0/conflua-0.240.0-windows-x64-tauri-setup.exe"
                     ),
                     "size": 200,
+                },
+                {
+                    "name": "conflua-0.240.0-macos-arm64.zip",
+                    "browser_download_url": "https://evil.example/conflua-0.240.0-macos-arm64.zip",
+                    "size": 100,
                 },
             ],
         },
         {
             "tag_name": "v0.239.0",
+            "name": "Conflua v0.239.0",
             "draft": False,
             "prerelease": False,
+            "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.239.0",
+            "body": "Transitional -tauri release",
+            "published_at": "2026-12-25T08:00:00Z",
             "assets": [
+                {
+                    "name": "conflua-0.239.0-windows-x64-tauri.zip",
+                    "browser_download_url": (
+                        f"{base_url}/v0.239.0/conflua-0.239.0-windows-x64-tauri.zip"
+                    ),
+                    "size": 250,
+                    "digest": f"sha256:{digest}",
+                },
+                {
+                    "name": "conflua-0.239.0-windows-x64-tauri.zip.sha256",
+                    "browser_download_url": (
+                        f"{base_url}/v0.239.0/conflua-0.239.0-windows-x64-tauri.zip.sha256"
+                    ),
+                    "size": 96,
+                },
+                {
+                    "name": "conflua-0.239.0-macos-amd64-tauri.zip",
+                    "browser_download_url": (
+                        f"{base_url}/v0.239.0/conflua-0.239.0-macos-amd64-tauri.zip"
+                    ),
+                    "size": 200,
+                },
                 {
                     "name": "conflua-0.239.0-macos-arm64-tauri.zip",
                     "browser_download_url": (
-                        "https://evil.example/conflua-0.239.0-macos-arm64-tauri.zip"
-                    ),
-                    "size": 200,
-                },
-            ],
-        },
-        {
-            "tag_name": "v0.238.0",
-            "name": "Conflua v0.238.0",
-            "draft": False,
-            "prerelease": False,
-            "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.238.0",
-            "body": "macOS Tauri update notes",
-            "published_at": "2026-12-24T08:00:00Z",
-            "assets": [
-                {
-                    "name": "conflua-0.238.0-macos-amd64-tauri.zip",
-                    "browser_download_url": (
-                        f"{base_url}/v0.238.0/conflua-0.238.0-macos-amd64-tauri.zip"
-                    ),
-                    "size": 200,
-                },
-                {
-                    "name": "conflua-0.238.0-macos-arm64-tauri.zip",
-                    "browser_download_url": (
-                        f"{base_url}/v0.238.0/conflua-0.238.0-macos-arm64-tauri.zip"
+                        f"{base_url}/v0.239.0/conflua-0.239.0-macos-arm64-tauri.zip"
                     ),
                     "size": 300,
                     "digest": f"sha256:{digest}",
                 },
                 {
-                    "name": "conflua-0.238.0-macos-arm64-tauri.zip.sha256",
+                    "name": "conflua-0.239.0-macos-arm64-tauri.zip.sha256",
                     "browser_download_url": (
-                        f"{base_url}/v0.238.0/conflua-0.238.0-macos-arm64-tauri.zip.sha256"
+                        f"{base_url}/v0.239.0/conflua-0.239.0-macos-arm64-tauri.zip.sha256"
                     ),
                     "size": 96,
                 },
@@ -288,19 +319,116 @@ def test_extract_and_select_release_matches_only_macos_tauri_assets() -> None:
         },
     ]
 
-    candidate = select_desktop_release_from_list(releases, arm64)
-    assert candidate is not None
-    assert candidate.version == "0.238.0"
-    assert candidate.asset_name == "conflua-0.238.0-macos-arm64-tauri.zip"
-    assert candidate.expected_sha256 == digest
-    assert candidate.sha256_url is not None
+    # Falls back to -tauri.zip when non-suffixed ZIP is absent
+    win_cand = select_desktop_release_from_list(releases, win_x64)
+    assert win_cand is not None
+    assert win_cand.version == "0.239.0"
+    assert win_cand.asset_name == "conflua-0.239.0-windows-x64-tauri.zip"
+    assert win_cand.expected_sha256 == digest
+    assert win_cand.sha256_url is not None
+    assert win_cand.sha256_url.endswith("conflua-0.239.0-windows-x64-tauri.zip.sha256")
+    assert extract_desktop_release_candidate(releases[2], win_x64) is None
+
+    arm_cand = select_desktop_release_from_list(releases, arm64)
+    assert arm_cand is not None
+    assert arm_cand.version == "0.239.0"
+    assert arm_cand.asset_name == "conflua-0.239.0-macos-arm64-tauri.zip"
+    assert arm_cand.expected_sha256 == digest
+    assert arm_cand.sha256_url is not None
     assert extract_desktop_release_candidate(releases[0], arm64) is None
     assert extract_desktop_release_candidate(releases[2], arm64) is None
-    assert extract_desktop_release_candidate(releases[3], arm64) is None
 
     amd64_cand = select_desktop_release_from_list(releases, amd64)
     assert amd64_cand is not None
-    assert amd64_cand.asset_name == "conflua-0.238.0-macos-amd64-tauri.zip"
+    assert amd64_cand.asset_name == "conflua-0.239.0-macos-amd64-tauri.zip"
+
+    # Prefers non-suffixed .zip over -tauri.zip when both or only non-suffixed exist
+    preferred_release = {
+        "tag_name": "v0.240.0",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "conflua-0.240.0-windows-x64-tauri.zip",
+                "browser_download_url": (
+                    f"{base_url}/v0.240.0/conflua-0.240.0-windows-x64-tauri.zip"
+                ),
+                "size": 111,
+            },
+            {
+                "name": "conflua-0.240.0-windows-x64.zip",
+                "browser_download_url": f"{base_url}/v0.240.0/conflua-0.240.0-windows-x64.zip",
+                "size": 222,
+            },
+            {
+                "name": "conflua-0.240.0-windows-x64.zip.sha256",
+                "browser_download_url": (
+                    f"{base_url}/v0.240.0/conflua-0.240.0-windows-x64.zip.sha256"
+                ),
+                "size": 96,
+            },
+            {
+                "name": "conflua-0.240.0-macos-arm64.zip",
+                "browser_download_url": f"{base_url}/v0.240.0/conflua-0.240.0-macos-arm64.zip",
+                "size": 333,
+            },
+            {
+                "name": "conflua-0.240.0-macos-arm64.zip.sha256",
+                "browser_download_url": (
+                    f"{base_url}/v0.240.0/conflua-0.240.0-macos-arm64.zip.sha256"
+                ),
+                "size": 96,
+            },
+        ],
+    }
+    win_pref = extract_desktop_release_candidate(preferred_release, win_x64)
+    assert win_pref is not None
+    assert win_pref.asset_name == "conflua-0.240.0-windows-x64.zip"
+    assert win_pref.asset_size == 222
+    assert win_pref.sha256_url is not None
+    assert win_pref.sha256_url.endswith("conflua-0.240.0-windows-x64.zip.sha256")
+
+    mac_pref = extract_desktop_release_candidate(preferred_release, arm64)
+    assert mac_pref is not None
+    assert mac_pref.asset_name == "conflua-0.240.0-macos-arm64.zip"
+    assert mac_pref.asset_size == 333
+    assert mac_pref.sha256_url is not None
+    assert mac_pref.sha256_url.endswith("conflua-0.240.0-macos-arm64.zip.sha256")
+
+    # Untrusted preferred URL must reject without downgrading to coexisting -tauri.zip
+    untrusted_preferred_release = {
+        "tag_name": "v0.240.1",
+        "draft": False,
+        "prerelease": False,
+        "assets": [
+            {
+                "name": "conflua-0.240.1-windows-x64.zip",
+                "browser_download_url": "https://evil.example/conflua-0.240.1-windows-x64.zip",
+                "size": 100,
+            },
+            {
+                "name": "conflua-0.240.1-windows-x64-tauri.zip",
+                "browser_download_url": (
+                    f"{base_url}/v0.240.1/conflua-0.240.1-windows-x64-tauri.zip"
+                ),
+                "size": 100,
+            },
+            {
+                "name": "conflua-0.240.1-macos-arm64.zip",
+                "browser_download_url": "https://evil.example/conflua-0.240.1-macos-arm64.zip",
+                "size": 100,
+            },
+            {
+                "name": "conflua-0.240.1-macos-arm64-tauri.zip",
+                "browser_download_url": (
+                    f"{base_url}/v0.240.1/conflua-0.240.1-macos-arm64-tauri.zip"
+                ),
+                "size": 100,
+            },
+        ],
+    }
+    assert extract_desktop_release_candidate(untrusted_preferred_release, win_x64) is None
+    assert extract_desktop_release_candidate(untrusted_preferred_release, arm64) is None
 
 
 def test_validate_and_extract_macos_tauri_archive(
@@ -346,17 +474,114 @@ def test_validate_and_extract_macos_tauri_archive(
         extract_desktop_archive(dir_sidecar_zip, tmp_path / "stage", mac_target)
 
 
-def test_detect_install_capability_macos_and_non_darwin(tmp_path: Path) -> None:
+def test_validate_and_extract_windows_tauri_archive(tmp_path: Path) -> None:
+    win_target = DesktopPlatformTarget(system="windows", architecture="x64")
+
+    valid_zip = tmp_path / "valid-windows-tauri.zip"
+    _make_windows_tauri_zip(valid_zip)
+    validate_desktop_archive(valid_zip, win_target)
+    extracted = extract_desktop_archive(valid_zip, tmp_path / "stage-valid", win_target)
+    assert extracted == tmp_path / "stage-valid" / "conflua"
+    assert (extracted / "conflua.exe").is_file()
+    assert (extracted / "conflua-cli.exe").is_file()
+    assert (extracted / "_internal").is_dir()
+
+    abs_zip = tmp_path / "abs-windows.zip"
+    with ZipFile(abs_zip, "w") as zf:
+        zf.writestr("C:/evil/conflua.exe", b"bad")
+    with pytest.raises(ArchiveVerificationError, match="Unsafe absolute path"):
+        validate_desktop_archive(abs_zip, win_target)
+
+    legacy_zip = tmp_path / "legacy-win.zip"
+    _make_legacy_windows_zip(legacy_zip)
+    with pytest.raises(ArchiveVerificationError, match="conflua/conflua-cli.exe"):
+        validate_desktop_archive(legacy_zip, win_target)
+
+    missing_internal = tmp_path / "missing-internal-win.zip"
+    with ZipFile(missing_internal, "w") as zf:
+        zf.writestr("conflua/conflua.exe", b"pe-shell")
+        zf.writestr("conflua/conflua-cli.exe", b"pe-cli")
+    with pytest.raises(ArchiveVerificationError, match="conflua/_internal/"):
+        validate_desktop_archive(missing_internal, win_target)
+
+    dir_sidecar_zip = tmp_path / "dir-sidecar-win.zip"
+    with ZipFile(dir_sidecar_zip, "w") as zf:
+        zf.writestr("conflua/conflua.exe", b"pe-shell")
+        zf.writestr("conflua/conflua-cli.exe/", b"")
+        zf.writestr("conflua/_internal/config.yaml", b"ok\n")
+    with pytest.raises(ArchiveVerificationError, match="missing sidecar"):
+        extract_desktop_archive(dir_sidecar_zip, tmp_path / "stage-dir", win_target)
+
+
+def test_detect_install_capability_windows_and_macos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     cap_not_frozen = detect_install_capability(frozen=False, executable=tmp_path / "python")
     assert cap_not_frozen.can_apply_in_place is False
     assert cap_not_frozen.reason == "not_frozen"
 
-    win_exe = tmp_path / "conflua" / "conflua-cli.exe"
-    win_exe.parent.mkdir(parents=True)
-    win_exe.write_bytes(b"exe")
-    win_cap = detect_install_capability(frozen=True, executable=win_exe, platform_name="win32")
-    assert win_cap.can_apply_in_place is False
-    assert win_cap.reason == "unsupported_platform"
+    # Windows unexpected layout (missing conflua.exe / _internal)
+    win_bad_dir = tmp_path / "win-incomplete"
+    win_bad_exe = win_bad_dir / "conflua-cli.exe"
+    win_bad_dir.mkdir(parents=True)
+    win_bad_exe.write_bytes(b"exe")
+    win_bad_cap = detect_install_capability(
+        frozen=True, executable=win_bad_exe, platform_name="win32"
+    )
+    assert win_bad_cap.can_apply_in_place is False
+    assert win_bad_cap.reason == "unexpected_layout"
+
+    # Windows portable Tauri layout (writable, no uninstall.exe)
+    win_portable_dir = tmp_path / "win-portable" / "conflua"
+    (win_portable_dir / "_internal").mkdir(parents=True)
+    (win_portable_dir / "conflua.exe").write_bytes(b"shell")
+    win_portable_cli = win_portable_dir / "conflua-cli.exe"
+    win_portable_cli.write_bytes(b"cli")
+    win_cap = detect_install_capability(
+        frozen=True, executable=win_portable_cli, platform_name="win32"
+    )
+    assert win_cap.can_apply_in_place is True
+    assert win_cap.install_root == win_portable_dir.resolve()
+
+    # Windows unwritable install dir or parent dir blocks in-place replacement
+    monkeypatch.setattr(
+        installer_mod,
+        "_is_directory_writable",
+        lambda path: path != win_portable_dir.resolve(),
+    )
+    win_ro_cap = detect_install_capability(
+        frozen=True, executable=win_portable_cli, platform_name="win32"
+    )
+    assert win_ro_cap.can_apply_in_place is False
+    assert win_ro_cap.reason == "install_dir_not_writable"
+
+    monkeypatch.setattr(
+        installer_mod,
+        "_is_directory_writable",
+        lambda path: path != win_portable_dir.resolve().parent,
+    )
+    win_parent_ro_cap = detect_install_capability(
+        frozen=True, executable=win_portable_cli, platform_name="win32"
+    )
+    assert win_parent_ro_cap.can_apply_in_place is False
+    assert win_parent_ro_cap.reason == "install_dir_not_writable"
+    monkeypatch.undo()
+
+    # Windows NSIS install layout (uninstall.exe / Uninstall.exe in dir or parent) refuses bridge
+    (win_portable_dir / "uninstall.exe").write_bytes(b"uninstaller")
+    win_nsis_cap = detect_install_capability(
+        frozen=True, executable=win_portable_cli, platform_name="win32"
+    )
+    assert win_nsis_cap.can_apply_in_place is False
+    assert win_nsis_cap.reason == "nsis_managed"
+    (win_portable_dir / "uninstall.exe").unlink()
+
+    (win_portable_dir.parent / "Uninstall.exe").write_bytes(b"uninstaller")
+    win_parent_nsis_cap = detect_install_capability(
+        frozen=True, executable=win_portable_cli, platform_name="win32"
+    )
+    assert win_parent_nsis_cap.can_apply_in_place is False
+    assert win_parent_nsis_cap.reason == "nsis_managed"
 
     apps_dir = tmp_path / "Applications"
     tauri_cli = apps_dir / "Conflua.app" / "Contents" / "Resources" / "backend" / "conflua-cli"
@@ -385,6 +610,12 @@ def test_detect_install_capability_macos_and_non_darwin(tmp_path: Path) -> None:
     assert trans_cap.can_apply_in_place is False
     assert trans_cap.reason == "macos_app_translocation"
     assert trans_cap.install_root == translocated_cli.parents[3].resolve()
+
+    linux_cap = detect_install_capability(
+        frozen=True, executable=tmp_path / "conflua", platform_name="linux"
+    )
+    assert linux_cap.can_apply_in_place is False
+    assert linux_cap.reason == "unsupported_platform"
 
 
 def test_desktop_update_manager_macos_tauri_check_download_verify_and_install(
@@ -490,6 +721,100 @@ def test_desktop_update_manager_macos_tauri_check_download_verify_and_install(
     staged_app = launched[0]["staged_root"]
     assert (staged_app / "Contents" / "MacOS" / "conflua").is_file()
     assert (staged_app / "Contents" / "Resources" / "backend" / "conflua-cli").is_file()
+
+    manager.cleanup_stale_downloads()
+    assert not launched[0]["stage_parent_dir"].exists()
+
+
+def test_desktop_update_manager_windows_zip_check_download_verify_and_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user_root = tmp_path / "user"
+    install_dir = tmp_path / "portable" / "conflua"
+    (install_dir / "_internal").mkdir(parents=True)
+    (install_dir / "conflua.exe").write_bytes(b"old-shell")
+    (install_dir / "conflua-cli.exe").write_bytes(b"old-cli")
+
+    archive_bytes = _make_windows_tauri_zip(tmp_path / "release-win.zip")
+    archive_sha = hashlib.sha256(archive_bytes).hexdigest()
+    asset_name = "conflua-0.239.0-windows-x64-tauri.zip"
+
+    release_payload = {
+        "tag_name": "v0.239.0",
+        "name": "Conflua v0.239.0",
+        "draft": False,
+        "prerelease": False,
+        "html_url": "https://github.com/leoninew/conflua/releases/tag/v0.239.0",
+        "body": "- Windows portable ZIP release",
+        "published_at": "2026-12-25T08:30:00Z",
+        "assets": [
+            {
+                "name": asset_name,
+                "browser_download_url": (
+                    f"https://github.com/leoninew/conflua/releases/download/v0.239.0/{asset_name}"
+                ),
+                "size": len(archive_bytes),
+            },
+            {
+                "name": f"{asset_name}.sha256",
+                "browser_download_url": (
+                    "https://github.com/leoninew/conflua/releases/download/"
+                    f"v0.239.0/{asset_name}.sha256"
+                ),
+                "size": 96,
+            },
+        ],
+    }
+
+    def fake_opener(request: urllib.request.Request, timeout: float) -> _FakeHttpResponse:
+        del timeout
+        if request.full_url.endswith("/releases/latest"):
+            return _FakeHttpResponse(json.dumps(release_payload).encode("utf-8"))
+        if request.full_url.endswith(".sha256"):
+            return _FakeHttpResponse(f"{archive_sha}  {asset_name}\n".encode())
+        if request.full_url.endswith(".zip"):
+            return _FakeHttpResponse(archive_bytes)
+        raise AssertionError(f"Unexpected URL: {request.full_url}")
+
+    exit_called = threading.Event()
+    launched: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        update_manager_mod,
+        "launch_external_updater",
+        lambda **kwargs: launched.append(kwargs),
+    )
+
+    target = DesktopPlatformTarget(system="windows", architecture="x64")
+    manager = DesktopUpdateManager(
+        user_root=user_root,
+        current_version="0.238.2",
+        target=target,
+        install_capability=InstallCapability(True, install_dir),
+        url_opener=fake_opener,
+        on_trigger_exit=exit_called.set,
+        shell_pid=65432,
+    )
+
+    manager.check_for_update(manual=True)
+    _wait_until(lambda: manager.get_state()["status"] == "available")
+    state = manager.get_state()
+    assert state["latestVersion"] == "0.239.0"
+    assert state["assetName"] == asset_name
+    assert state["canApplyInPlace"] is True
+
+    manager.download_update()
+    _wait_until(lambda: manager.get_state()["status"] == "ready_to_install")
+    install_state = manager.install_update()
+    assert install_state["status"] == "installing"
+    assert exit_called.wait(timeout=2.0)
+    assert len(launched) == 1
+    assert launched[0]["target"] == target
+    assert launched[0]["install_root"] == install_dir
+    assert launched[0]["extra_wait_pids"] == (65432,)
+    staged_dir = launched[0]["staged_root"]
+    assert (staged_dir / "conflua.exe").is_file()
+    assert (staged_dir / "conflua-cli.exe").is_file()
+    assert (staged_dir / "_internal").is_dir()
 
     manager.cleanup_stale_downloads()
     assert not launched[0]["stage_parent_dir"].exists()
@@ -799,6 +1124,67 @@ def test_macos_updater_script_and_launch_external_updater(
     assert script_path.name == "apply-update-0.238.0.sh"
     assert script_path.is_file()
     assert kwargs["start_new_session"] is True
+    assert kwargs["close_fds"] is True
+    assert "_MEIPASS2" not in kwargs["env"]
+    assert "PYTHONPATH" not in kwargs["env"]
+    assert kwargs["env"]["CONFLUA_TEST_KEEP"] == "keep-value"
+
+
+def test_windows_updater_script_and_launch_external_updater(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stage_parent = tmp_path / ".conflua-update-stage-0.239.0-99"
+    script = build_windows_updater_script(
+        old_pid=2100,
+        install_dir=tmp_path / "conflua",
+        staged_dir=stage_parent / "conflua",
+        updates_dir=tmp_path / "updates" / "0.239.0",
+        log_file=tmp_path / "logs" / "updater.log",
+        stage_parent_dir=stage_parent,
+        extra_wait_pids=(2200,),
+    )
+    assert "$OldPid = 2100" in script
+    assert "$WaitPids = @(2100, 2200)" in script
+    assert "Join-Path $InstallDir 'conflua-cli.exe'" in script
+    assert "conflua.com" not in script
+    assert "_internal\\conflua-cli.exe" not in script
+    assert "Restore-Backup" in script
+    assert "Start-ConfluaExe" in script
+    assert "Copying staged package across volumes" in script
+
+    recorded: dict[str, Any] = {}
+
+    def fake_popen(cmd: list[str], **kwargs: Any) -> Mock:
+        recorded["cmd"] = cmd
+        recorded["kwargs"] = kwargs
+        return Mock()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setenv("_MEIPASS2", r"C:\tmp\old-bundle")
+    monkeypatch.setenv("PYTHONPATH", r"C:\tmp\old-bundle\_internal")
+    monkeypatch.setenv("CONFLUA_TEST_KEEP", "keep-value")
+
+    updates_root = tmp_path / "updates"
+    installer_mod.launch_external_updater(
+        updates_root=updates_root,
+        log_file=tmp_path / "logs" / "updater.log",
+        version="0.239.0",
+        target=DesktopPlatformTarget(system="windows", architecture="x64"),
+        install_root=tmp_path / "conflua",
+        staged_root=stage_parent / "conflua",
+        version_dir=updates_root / "0.239.0",
+        stage_parent_dir=stage_parent,
+        extra_wait_pids=(2200,),
+    )
+
+    cmd = recorded["cmd"]
+    kwargs = recorded["kwargs"]
+    assert cmd[0].lower().endswith("powershell.exe")
+    assert "-File" in cmd
+    script_path = Path(cmd[cmd.index("-File") + 1])
+    assert script_path.name == "apply-update-0.239.0.ps1"
+    assert script_path.is_file()
+    assert script_path.read_bytes().startswith(b"\xef\xbb\xbf")
     assert kwargs["close_fds"] is True
     assert "_MEIPASS2" not in kwargs["env"]
     assert "PYTHONPATH" not in kwargs["env"]

@@ -114,13 +114,22 @@ jobs:
       - name: Smoke-test packaged Tauri CLI, MCP, and sidecar
         run: make desktop-smoke
 
-      - name: Verify Windows Tauri package directory
+      - name: Verify Windows Tauri package directory and ZIP artifact
         env:
           PACKAGE_PATH: ${{ steps.tauri_binary.outputs.package }}
+          ARTIFACT_NAME: ${{ steps.tauri_binary.outputs.artifact_name }}
+          ARCHIVE_PATH: ${{ steps.tauri_binary.outputs.archive }}
+          SHA256_PATH: ${{ steps.tauri_binary.outputs.sha256 }}
         run: |
+          set -euo pipefail
+          version="$(uv run --locked --no-sync python scripts/desktop_build.py --check-version)"
           test -d "$PACKAGE_PATH"
           test -s "$PACKAGE_PATH/conflua.exe"
           test -s "$PACKAGE_PATH/conflua-cli.exe"
+          test "$ARTIFACT_NAME" = "conflua-$version-windows-x64-tauri"
+          test -s "$ARCHIVE_PATH"
+          test -s "$SHA256_PATH"
+          (cd "$(dirname "$SHA256_PATH")" && sha256sum -c "$(basename "$SHA256_PATH")")
 
       - name: Verify Tauri updater signing secrets
         env:
@@ -179,6 +188,28 @@ jobs:
             ${{ steps.tauri_bundle.outputs.installer_sig }}
             ${{ steps.tauri_bundle.outputs.latest_json }}
             ${{ steps.tauri_bundle.outputs.latest_json_sha256 }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload Windows Tauri release ZIP artifact
+        if: env.RELEASE_TAG != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tauri_binary.outputs.artifact_name }}
+          path: |
+            ${{ steps.tauri_binary.outputs.archive }}
+            ${{ steps.tauri_binary.outputs.sha256 }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload Windows Tauri workflow ZIP artifact
+        if: env.RELEASE_TAG == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-tauri-${{ steps.tauri_binary.outputs.artifact_name }}
+          path: |
+            ${{ steps.tauri_binary.outputs.archive }}
+            ${{ steps.tauri_binary.outputs.sha256 }}
           if-no-files-found: error
           compression-level: 0
 
@@ -402,6 +433,8 @@ jobs:
             "dist/conflua-$version-windows-x64-tauri-setup.exe.sig"
             "dist/latest.json"
             "dist/latest.json.sha256"
+            "dist/conflua-$version-windows-x64-tauri.zip"
+            "dist/conflua-$version-windows-x64-tauri.zip.sha256"
             "dist/conflua-$version-macos-amd64-tauri.zip"
             "dist/conflua-$version-macos-amd64-tauri.zip.sha256"
             "dist/conflua-$version-macos-arm64-tauri.zip"

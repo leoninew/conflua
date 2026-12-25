@@ -6,7 +6,7 @@
 
 在目标平台运行 `make desktop-build`（Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 Python，均需 Rust 1.90+ 工具链）：
 
-- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe`、`conflua-cli.exe`、`_internal/`）并执行结构、PYZ 洁净与 CLI 冒烟校验（不再生成已取消的 Windows 便携 Release ZIP）；`make desktop-bundle` 自动合并 `.env.release`（终端环境变量优先），配置了 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时产出按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-tauri-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`，本地未配置私钥且未设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 时自动回退为未签名 NSIS（跳过 `.sig` 与 `latest.json`）。
+- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe`、`conflua-cli.exe`、`_internal/`），通过结构、PYZ 洁净与 CLI 冒烟校验后归档为便携包 `dist/conflua-<version>-windows-x64-tauri.zip` 及 `.sha256`；`make desktop-bundle` 自动合并 `.env.release`（终端环境变量优先），配置了 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时产出按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-tauri-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`，本地未配置私钥且未设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 时自动回退为未签名 NSIS（跳过 `.sig` 与 `latest.json`）。
 - **macOS `amd64` / `arm64`**：`make desktop-build` 组装并签名 `dist/Conflua.app`，通过架构、签名与冒烟校验后归档为 `dist/conflua-<version>-macos-amd64-tauri.zip` 或 `dist/conflua-<version>-macos-arm64-tauri.zip` 及对应 `.sha256`。
 - 包内布局、冒烟检查（`make desktop-smoke`）、本地重建重启（`make desktop-restart`）与运行要求见 [Windows 指南](windows-desktop.md) 和 [macOS 指南](macos-desktop.md)。
 
@@ -38,8 +38,8 @@ make version apply=1 ver=0.106.0
 - 先完成的构建 job 会为对应 tag 创建 **Draft** 状态的 GitHub Release 并上传该端产物与 `.sha256` 校验文件；
 - 后完成的构建 job（或后续重跑）检测到同 tag Release 已存在后，仅通过 `--clobber` 追加或覆盖资产，不改变发布状态；
 - 桌面端与 Android 应用内更新检查会自动忽略 `draft: true` 的草稿版本，因此任一端构建失败都不会产生面向用户的半成品 Release；
-- 确认桌面端与 Android **11 项必填资产**齐备后（`scripts/release.py github release` 自动校验全部 11 项；已取消 PyWebView ZIP 与 Windows 便携 ZIP）：
-  - **Windows x64（5 项）**：`conflua-<ver>-windows-x64-tauri-setup.exe`、`.sha256`、`.sig`、`latest.json`、`latest.json.sha256`
+- 确认桌面端与 Android **13 项必填资产**齐备后（`scripts/release.py github release` 自动校验全部 13 项；已取消 PyWebView ZIP）：
+  - **Windows x64（7 项）**：`conflua-<ver>-windows-x64-tauri-setup.exe`、`.sha256`、`.sig`、`latest.json`、`latest.json.sha256`、`conflua-<ver>-windows-x64-tauri.zip`、`.sha256`
   - **macOS `amd64`（2 项）**：`conflua-<ver>-macos-amd64-tauri.zip`、`.sha256`
   - **macOS `arm64`（2 项）**：`conflua-<ver>-macos-arm64-tauri.zip`、`.sha256`
   - **Android（2 项）**：`conflua-<ver>-android.apk`、`.sha256`
@@ -56,7 +56,7 @@ gh release edit vX.Y.Z --notes-file release-notes.md --draft=false
 [Build desktop](../../.github/workflows/build-desktop.yml) 包含 `build-windows-tauri`（`windows-latest`）、`build-macos-tauri`（`macos-15-intel` / `macos-15`）与 `release`（`needs: [build-windows-tauri, build-macos-tauri]`），已在全部三个平台完整执行 `make check` 与 `make test`（不再保留旧 PyWebView `build` job），支持三类触发：
 
 - `develop` 分支 `push` 与 PR：完成全部平台版本一致性校验、`make check`、`make test`、`make desktop-build` 与 `make desktop-smoke`；**GitHub CI 全量不回退**——`build-windows-tauri` 强制要求 `TAURI_SIGNING_PRIVATE_KEY`（并设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1`）构建并校验签名 NSIS 与 `latest.json`，`build-macos-tauri` 强制要求 `MACOS_SIGNING_CERT_P12_BASE64` 与 `MACOS_SIGNING_CERT_PASSWORD`（并设 `CONFLUA_MACOS_REQUIRE_SIGNED=1`）执行固定 `.p12` 签名，避免配置缺失拖到发版阶段才暴露（不创建 GitHub Release；同一分支并发推送自动取消旧运行）。
-- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全量签名构建与冒烟后，`build-windows-tauri` 上传 5 项 NSIS 更新资产，`build-macos-tauri` 上传 4 项 macOS `-tauri.zip` 与 `.sha256` 资产。`release` job 汇总校验并上传全部 9 项桌面资产至对应 GitHub Release（首次创建为 **Draft**，已存在则通过 `--clobber` 覆盖同名资产，不自动公开）。
+- `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全量签名构建与冒烟后，`build-windows-tauri` 上传 5 项 NSIS 更新资产与 2 项 Windows 便携 ZIP（`.zip` + `.sha256`），`build-macos-tauri` 上传 4 项 macOS `-tauri.zip` 与 `.sha256` 资产。`release` job 汇总校验并上传全部 11 项桌面资产至对应 GitHub Release（首次创建为 **Draft**，已存在则通过 `--clobber` 覆盖同名资产，不自动公开）。
 
 tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。
 
@@ -155,8 +155,8 @@ git push gitlab v0.23.1
 
 pipeline 依次执行：
 
-1. `package_windows` 检查版本，执行依赖安装、静态检查、单元测试、`make desktop-build`、`make desktop-smoke` 与 `make desktop-bundle`，将 NSIS 安装包及 `.sha256` 上传至 Generic Package Registry（pipeline artifact 一并保留 `.sig`、`latest.json` 与 `latest.json.sha256`）。
-2. `create_release` 在上传成功后创建该 tag 的 GitLab Release，添加 **Windows x64 Tauri NSIS installer** 与 **Windows x64 Tauri NSIS installer SHA-256** 下载链接。
+1. `package_windows` 检查版本，执行依赖安装、静态检查、单元测试、`make desktop-build`、`make desktop-smoke` 与 `make desktop-bundle`，将 NSIS 安装包、便携 ZIP 及各自 `.sha256` 上传至 Generic Package Registry（pipeline artifact 一并保留 `.sig`、`latest.json` 与 `latest.json.sha256`）。
+2. `create_release` 在上传成功后创建该 tag 的 GitLab Release，添加 **Windows x64 Tauri NSIS installer**、**Windows x64 Tauri portable ZIP** 及各自 SHA-256 下载链接。
 
 ## 下载与保留
 
@@ -165,6 +165,8 @@ Release 链接指向以下持久文件：
 ```text
 <GitLab API>/projects/<project-id>/packages/generic/conflua/<tag>/conflua-windows-x64-tauri-setup.exe
 <GitLab API>/projects/<project-id>/packages/generic/conflua/<tag>/conflua-windows-x64-tauri-setup.exe.sha256
+<GitLab API>/projects/<project-id>/packages/generic/conflua/<tag>/conflua-windows-x64-tauri.zip
+<GitLab API>/projects/<project-id>/packages/generic/conflua/<tag>/conflua-windows-x64-tauri.zip.sha256
 ```
 
 在项目的 Release 页面或 **Packages and registries → Package Registry** 下载。私有项目下载需要相应访问权限。Package Registry 的文件独立于 pipeline artifact；保留发布版本时，不要通过清理策略删除这些包。

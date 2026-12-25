@@ -4,19 +4,20 @@
 
 | 平台 | 下载文件 | 怎么用 |
 | --- | --- | --- |
-| **Windows x64** | `conflua-<version>-windows-x64-tauri-setup.exe` | 按用户安装 NSIS 安装包（免管理员权限，需 WebView2 Runtime），配 `.sha256` / `.sig` / `latest.json` 自动更新 |
+| **Windows x64** | `conflua-<version>-windows-x64-tauri-setup.exe` / `conflua-<version>-windows-x64-tauri.zip` | 推荐使用按用户安装 NSIS 安装包（免管理员权限，配 `.sig` / `latest.json` 自动更新）；亦提供免安装便携 `.zip`（配 `.sha256`，支持应用内原地自动更新） |
 | **macOS（Apple Silicon / Intel）** | `conflua-<version>-macos-arm64-tauri.zip` / `conflua-<version>-macos-amd64-tauri.zip` | 解压后把 `Conflua.app` 拖进应用程序打开（配 `.sha256`） |
 | **Android** | `conflua-<version>-android.apk` | 手机直接安装（配 `.sha256`），通过局域网或网关连电脑 |
 | **移动 Web / PWA** | 无需下载 | 手机浏览器打开电脑地址，添加到主屏幕即可 |
 
 ## Windows 桌面版
 
-Windows x64 统一采用 Tauri 2（Rust 外壳 + WebView2 + Python sidecar）按用户安装 NSIS 安装包（不再发布 PyWebView 版与 Windows 便携 ZIP）：
+Windows x64 统一采用 Tauri 2（Rust 外壳 + WebView2 + Python sidecar），提供**按用户安装 NSIS 安装包**（推荐）与**免安装便携 ZIP**两种正式包：
 
-1. 下载并运行 `conflua-<version>-windows-x64-tauri-setup.exe` 完成按用户安装（无需管理员权限；如系统提示缺少 WebView2 Runtime，按提示安装即可）。
-2. 安装目录内的 `conflua.exe` 依赖同级 `conflua-cli.exe` 与 `_internal/`，请勿将 `conflua.exe` 单独拷走。
-3. 命令行或 stdio MCP 入口为安装目录中的 `conflua-cli.exe`（可按需加入 `PATH`）。
-4. **从旧版（`v0.228.0` / `v0.237.1`）升级说明**：正式版继续保留 `-tauri` 资产名与 `.sha256`，旧版 PyWebView 与便携 ZIP 可自动升级至签名 NSIS 安装版。升级后旧便携目录原样保留，应用首次启动会提示手动清理（程序不会自动删除）；命令行入口由 `conflua.com` 换为 `conflua-cli.exe`（托管 MCP 会自动重同步，手工 CLI 脚本需同步调整）；`~/.conflua/` 数据自动沿用。
+1. **安装版（推荐）**：下载并运行 `conflua-<version>-windows-x64-tauri-setup.exe` 完成按用户安装（无需管理员权限；如系统提示缺少 WebView2 Runtime，按提示安装即可）。
+2. **便携版**：下载 `conflua-<version>-windows-x64-tauri.zip` 解压到可写目录后直接双击 `conflua.exe` 运行，支持应用内校验 `.sha256` 并自动原地覆盖升级。
+3. 目录内的 `conflua.exe` 依赖同级 `conflua-cli.exe` 与 `_internal/`，请勿将 `conflua.exe` 单独拷走。
+4. 命令行或 stdio MCP 入口为目录中的 `conflua-cli.exe`（可按需加入 `PATH`）。
+5. **从旧版（`v0.228.0` / `v0.237.1`）升级说明**：正式版继续保留 `-tauri` 资产名与 `.sha256`，旧版 PyWebView 与便携 ZIP 可自动升级至签名 NSIS 安装版。升级后旧便携目录原样保留，应用首次启动会提示手动清理（程序不会自动删除）；命令行入口由 `conflua.com` 换为 `conflua-cli.exe`（托管 MCP 会自动重同步，手工 CLI 脚本需同步调整）；`~/.conflua/` 数据自动沿用。
 
 ## macOS 桌面版
 

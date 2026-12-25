@@ -18,8 +18,8 @@ _SHA256_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
 
 @dataclass(frozen=True)
 class DesktopPlatformTarget:
-    system: Literal["macos"]
-    architecture: Literal["amd64", "arm64"]
+    system: Literal["windows", "macos"]
+    architecture: Literal["x64", "amd64", "arm64"]
 
     @property
     def suffix(self) -> str:
@@ -31,6 +31,17 @@ def expected_desktop_asset_name(
     target: DesktopPlatformTarget,
 ) -> str:
     return f"conflua-{version}-{target.suffix}-tauri.zip"
+
+
+def expected_desktop_asset_names(
+    version: str,
+    target: DesktopPlatformTarget,
+) -> tuple[str, ...]:
+    """Return candidate ZIP asset names in priority order (plain name first, `-tauri` fallback)."""
+    return (
+        f"conflua-{version}-{target.suffix}.zip",
+        expected_desktop_asset_name(version, target),
+    )
 
 
 @dataclass(frozen=True)
@@ -103,6 +114,8 @@ def detect_desktop_target(
 ) -> DesktopPlatformTarget | None:
     plat = (platform_name or sys.platform).lower()
     machine = (machine_name or platform.machine()).lower()
+    if plat == "win32" and machine in {"amd64", "x86_64"}:
+        return DesktopPlatformTarget(system="windows", architecture="x64")
     if plat == "darwin" and machine in {"x86_64", "amd64"}:
         return DesktopPlatformTarget(system="macos", architecture="amd64")
     if plat == "darwin" and machine in {"arm64", "aarch64"}:
@@ -145,9 +158,15 @@ def extract_desktop_release_candidate(
         if isinstance(item, dict) and isinstance(item.get("name"), str):
             assets_by_name[item["name"]] = item
 
-    expected_name = expected_desktop_asset_name(version, target)
-    matched_asset = assets_by_name.get(expected_name)
-    if matched_asset is None:
+    matched_name: str | None = None
+    matched_asset: dict[str, Any] | None = None
+    for candidate_name in expected_desktop_asset_names(version, target):
+        asset_item = assets_by_name.get(candidate_name)
+        if asset_item is not None:
+            matched_name = candidate_name
+            matched_asset = asset_item
+            break
+    if matched_asset is None or matched_name is None:
         return None
     candidate_url = matched_asset.get("browser_download_url")
     if not isinstance(candidate_url, str) or not is_trusted_github_url(candidate_url):
@@ -155,7 +174,7 @@ def extract_desktop_release_candidate(
     download_url = candidate_url.strip()
 
     sha_url: str | None = None
-    sha_item = assets_by_name.get(f"{expected_name}.sha256")
+    sha_item = assets_by_name.get(f"{matched_name}.sha256")
     if sha_item is not None:
         candidate_sha_url = sha_item.get("browser_download_url")
         if isinstance(candidate_sha_url, str) and is_trusted_github_url(candidate_sha_url):
@@ -184,7 +203,7 @@ def extract_desktop_release_candidate(
         release_url=release_url,
         release_notes=_trim_release_notes(release.get("body")),
         published_at=published_at,
-        asset_name=expected_name,
+        asset_name=matched_name,
         download_url=download_url,
         asset_size=asset_size,
         expected_sha256=parse_asset_digest(matched_asset.get("digest")),

@@ -15,7 +15,7 @@ macOS（`amd64` / `arm64`）仅发布 **Tauri 2** 正式版（GitHub Release 已
 | `.app` 目录布局 | `Contents/MacOS/conflua`（Rust 外壳）、`Contents/Resources/backend/conflua-cli` + `_internal/`、`Contents/Resources/conflua-macos.icns`、`Contents/Info.plist` |
 | 命令行 / MCP 入口 | `Conflua.app/Contents/Resources/backend/conflua-cli` |
 | 托盘、菜单与窗口行为 | 菜单栏托盘（`icon_as_template(false)` 保留彩色图标与橙色未读红点）+ macOS 原生应用菜单栏（`MacosAppMenu`）+ `RunEvent::Reopen` Dock 点击置前主窗口 |
-| 应用内更新 | `desktop_update` 匹配 `conflua-<ver>-macos-{amd64,arm64}-tauri.zip` + `.sha256`，自动识别外层 `Conflua.app` 并原地替换 |
+| 应用内更新 | `desktop_update` 双匹配 `conflua-<ver>-macos-{amd64,arm64}.zip`（优先）与 `conflua-<ver>-macos-{amd64,arm64}-tauri.zip`（回退）及对应 `.sha256`，自动识别外层 `Conflua.app` 并原地替换 |
 | 分发与签名状态 | 随 GitHub Draft Release 发布，GitHub CI 强制使用固定自签 `.p12` 临时钥匙串签名不回退；仅本地未配置证书且非严格模式时回退规范 `ad-hoc`，详见 [macos-signing-release.md](./macos-signing-release.md)；尚未接入 Apple Developer ID 公证与 DMG |
 
 ## 源码结构

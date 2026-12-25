@@ -57,7 +57,7 @@
 
 桌面端和 Android App 都会在启动后静默检查 [GitHub Releases](https://github.com/leoninew/conflua/releases) 的最新正式版（会自动跳过草稿和预发布版本），有新版时在菜单和「关于」里提示，也可以随时手动点「检查更新」：
 
-- **桌面端**：一键下载更新并自动做完整性/签名校验，下载完按提示重启即可完成升级（失败时保持旧版本可用或自动回滚）。正式版共发布 11 项必填资产（已停止发布 PyWebView 版与 Windows 便携 ZIP）：Windows x64 使用按用户安装的签名 NSIS 安装包（免管理员权限，经 `tauri-plugin-updater` + minisign 校验 `latest.json`），macOS（`amd64`/`arm64`）下载 `-tauri.zip` + `.sha256` 原地替换 `Conflua.app`。
+- **桌面端**：一键下载更新并自动做完整性/签名校验，下载完按提示重启即可完成升级（失败时保持旧版本可用或自动回滚）。正式版共发布 13 项必填资产（已停止发布 PyWebView 版）：Windows x64 同时提供按用户安装的签名 NSIS 安装包（免管理员权限，经 `tauri-plugin-updater` + minisign 校验 `latest.json`）与免安装便携 ZIP（下载 `.zip` + `.sha256` 原地替换目录），macOS（`amd64`/`arm64`）下载 `.zip` + `.sha256` 原地替换 `Conflua.app`。
   - **从旧版（`v0.228.0` / `v0.237.1`）自动跨壳升级**：正式版继续保留 `-tauri` 资产名与 `.sha256`，存量 PyWebView 与 Windows 便携 ZIP 可自动升级至纯 Tauri 2 版。Windows 旧便携目录原样保留并在首次启动时提示手动清理（程序不会自动删除），命令行入口由 `conflua.com` 变为 `conflua-cli.exe`（托管 MCP 会自动重同步，手工 CLI 脚本需同步调整）；macOS 保留 `~/.conflua/` 核心数据，WKWebView 独立 `localStorage` 内的界面缩放、消息提醒开关和未发草稿会重置一次，CLI 路径调整为 `Conflua.app/Contents/Resources/backend/conflua-cli`。
 - **Android**：下载新版签名 APK 并校验后拉起系统安装器覆盖升级；如果你手机上同时装了开发者调试版（`Conflua Debug`），正式版更新不会覆盖它。
 

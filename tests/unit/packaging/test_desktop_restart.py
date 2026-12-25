@@ -241,7 +241,7 @@ def test_rebuild_and_restart_delegates_to_tauri_build_on_windows(
     assert launch_mock.call_count == 0
     assert recorded_cmds == [
         (
-            "Validating package (scripts/desktop_build.py)...",
+            "Validating package and archiving release ZIP (scripts/desktop_build.py)...",
             [
                 "/tools/uv",
                 "run",

@@ -34,7 +34,7 @@ Conflua 采用「本地主机托管 + 多端按需接入」架构：
 
 ## 快速开始
 
-1. 从 [GitHub Releases](https://github.com/leoninew/conflua/releases/latest) 下载 Windows NSIS 安装包（`-tauri-setup.exe`）、macOS 应用包（`-tauri.zip`）或 Android APK。
+1. 从 [GitHub Releases](https://github.com/leoninew/conflua/releases/latest) 下载 Windows NSIS 安装包（`-tauri-setup.exe`）或便携包（`-tauri.zip`）、macOS 应用包（`-tauri.zip`）或 Android APK。
 2. 安装并登录你要用的智能体 CLI（桌面端启动时会自动同步 Conflua 插件和 MCP）。
 3. 按 [5 分钟组建第一个 Agent Team](https://leoninew.github.io/conflua/guide/quickstart.html) 建项目、拉成员并跑通第一轮协作；需要连多台电脑或手机，看 [多 PC 互联](https://leoninew.github.io/conflua/multi-device/multi-pc.html) 与 [手机端指南](https://leoninew.github.io/conflua/multi-device/mobile.html)。
 

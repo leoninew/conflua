@@ -49,7 +49,7 @@ help:
 	@printf "  make install [force=1]     Install editable Conflua CLI via uv\n"
 	@printf "  make uninstall             Uninstall CLI and remove Conflua plugin and marketplace registrations\n"
 	@printf "\nDesktop:\n"
-	@printf "  make desktop-build         Build and validate desktop package (Windows dist/conflua; macOS ZIP + SHA-256)\n"
+	@printf "  make desktop-build         Build and validate desktop package and release ZIP + SHA-256 (Windows dist/conflua; macOS dist/Conflua.app)\n"
 	@printf "  make desktop-bundle [unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
 	@printf "  make desktop-smoke         Validate an existing desktop package and run CLI + MCP + sidecar smoke checks\n"
 	@printf "  make desktop-restart [detach=1 fast=1 skip_web=1 delay=N] Stop dist processes, rebuild, and relaunch\n"

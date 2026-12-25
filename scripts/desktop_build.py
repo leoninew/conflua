@@ -2256,12 +2256,6 @@ def main() -> None:
         smoke_tauri_sidecar(cli_executable, package.parent)
         print("Packaged Tauri CLI, stdio MCP, and sidecar handshake smoke checks passed")
         return
-    if system != "macos":
-        if output_path := os.environ.get("GITHUB_OUTPUT"):
-            with Path(output_path).open("a", encoding="utf-8") as outputs:
-                outputs.write(f"package={package.as_posix()}\n")
-        print(package)
-        return
     artifact_name = f"conflua-{version}-{system}-{architecture}-tauri"
     archive_dir = ROOT / "dist"
     archive_dir.mkdir(parents=True, exist_ok=True)
@@ -2270,6 +2264,7 @@ def main() -> None:
     sha_file = write_sha256_file(archive)
     if output_path := os.environ.get("GITHUB_OUTPUT"):
         with Path(output_path).open("a", encoding="utf-8") as outputs:
+            outputs.write(f"package={package.as_posix()}\n")
             outputs.write(f"artifact_name={artifact_name}\narchive={archive.as_posix()}\n")
             outputs.write(f"sha256={sha_file.as_posix()}\n")
     print(archive)
