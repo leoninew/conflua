@@ -1,6 +1,6 @@
 # Verification / 验证：windows-zip-autoupdate
 
-最后修改时间: 2026-12-25 10:00:00
+最后修改时间: 2026-12-25 10:30:00
 
 ## Review status / 审查状态
 
@@ -13,6 +13,7 @@ Accepted
   - **构建、发布与 CI**（`scripts/{desktop_build,desktop_restart,release}.py`、`Makefile`、`.github/workflows/build-desktop.yml`、`.gitlab-ci.yml`）：Windows `make desktop-build` 同步产出 `dist/conflua/` 与 `dist/conflua-<ver>-windows-x64-tauri.zip` + `.sha256` 并输出完整 `GITHUB_OUTPUT`；GitHub Release 必填资产更新为 13 项（桌面 11 项 + Android 2 项）；GitLab CI 同步发布 Windows 便携 ZIP 与 `.sha256`。
   - **测试与文档**（`tests/unit/bootstrap/desktop/host/test_update.py`、`tests/unit/packaging/{test_desktop_build,test_desktop_restart,test_release}.py`、`docs/guide/{windows-desktop,macos-desktop,releases}.md`、`desktop/README.md`、`README.md`、`README.en.md`、`help/content/{,en/}{getting-started/install,reference/settings-updates}.md`）：全量同步。
   - **独立审查与 P2 吸收**：独立验收成员 `验收`（`antigravity / gemini-4-neon / xhigh`，`0SMRZPC6C09M3`）于频道 `0SMRFKZGG0AC3` `seq:23` 给出**通过（0 P0 / 0 P1 / 4 P2）**结论；主责已顺手吸收全部 4 条 P2 建议（`installer.py` 对齐 `desktop/src/updater.rs` 同步检测目录及父目录 `uninstall.exe`/`Uninstall.exe` 并在 `Restore-Backup` 异常分支补充 `Write-Log`；`test_update.py` 补齐“双匹配首选 URL 不可信不降级”、“Windows 安装目录/父目录不可写”及父目录 `Uninstall.exe` 断言；`README.md` / `README.en.md` 补提 Windows 便携包 `-tauri.zip`）并完成复验。
+  - **真机端到端模拟实测捕获并修复 P0 缺陷**：应用户要求于本机执行 5 场景真实打包 `.exe` 端到端模拟（隔离构建 `0.238.2` / `0.239.0` 便携包 + 独立 `identifier` 模拟 Tauri 外壳 + 进程级 `HTTPS_PROXY`/`SSL_CERT_FILE` 本地 mock GitHub Releases 服务，全程零修改生产代码、零触碰运行中 `dist/conflua/`）。实测在场景 4（文件锁回滚）捕获真实缺陷——Windows PowerShell `Move-Item -Force` 在目录内存在被锁文件时并非原子重命名，会先将 `conflua.exe`/`conflua-cli.exe` 移入 `.bak` 再抛错并导致后续重试将残留目录嵌套进 `.bak`，造成旧目录半损无法重拉起；已将 `installer.py` 中备份、换入与 `Restore-Backup` 全部切换为 Win32 原子操作 `[System.IO.Directory]::Move(...)`（并在失败退出前清理 `$StageParentDir`），同步加固 `test_update.py` 断言并复跑全部 5 场景 5/5 通过。
   - **边界遵守**：`desktop/` Rust 源码、`web/` 前端源码与 `mobile/` Android 源码零修改；未执行 `git commit` / `git push`。
   - **环境说明**：当前会话运行于本机正在使用的 `dist/conflua/` Conflua 实例内部，为避免覆盖运行中可执行文件，未直接覆写运行中的 `dist/conflua/`，而是以只读方式对真实 `dist/conflua/` 执行了 `detect_install_capability` + `archive_package`（临时目录产出 47 MB ZIP + `.sha256`）+ `validate_desktop_archive` 回环实测，并在隔离临时目录执行了真实 Windows PowerShell 5.1 AST 语法校验与端到端原子目录替换演练。
 
@@ -48,7 +49,8 @@ Accepted
 | 本机真实 `dist/conflua/` 只读归档 + `.sha256` + `validate_desktop_archive` 回环验证 | 通过（`REAL_DIST_ZIP_ROUNDTRIP_OK`，47,082,863 字节） |
 | `git diff --check` | 通过（0 空白错误） |
 | P2 吸收后复验（`mypy` / `ruff check` / `ruff format --check` / 核心 131 单测 / PowerShell AST 与实机换入 / `v0.237.1` 6 路兼容 / `git diff --check`） | 全部通过（10 source files 0 errors、`1331 files already formatted`、131 passed、`PS5_AST_OK`、`PS5_SWAP_EXEC_OK`、`V0237_COMPAT_6_OF_6_OK`） |
-| 真实 GitHub Actions `windows-latest` / `macos-*` runner 跑全量 CI 与跨版本便携 ZIP 实机重启升级 | 未运行（需代码提交推送并触发远程 CI / 真实 Release 后实测补闭环） |
+| 真机 5 场景端到端模拟（隔离 `0.238.2` → `0.239.0` 真实 `.exe` + 本地 HTTPS mock GitHub + 真实 PowerShell 脚本） | 捕获并修复 `Move-Item` 非原子锁文件破坏缺陷后，全量 5/5 通过：① `-tauri.zip` 截断流 HTTP Range 续传（`rangeResumeCount=1`）→ 双 PID 退出（`shellExitedCode=0`）→ 原地换入重启至 `0.239.0` 且清理 `.bak`/暂存；② 双匹配优先无后缀 `windows-x64.zip` 升级至 `0.239.0`；③ 真实 `dist/conflua-0.228.0-windows-x64.zip` 旧 PyWebView 包被 `verification_failed` 拦截；④ `_internal/` 文件锁下 `[System.IO.Directory]::Move` 原子失败、零文件受损、自动重新拉起旧版 `0.238.2`；⑤ 含 `uninstall.exe` 自动切 `updaterMode="tauri"` 且 GitHub 请求为 0；复验 `mypy` / `ruff` / `test_update.py` 全绿，临时模拟目录与进程已清空 |
+| 真实 GitHub Actions `windows-latest` / `macos-*` runner 跑全量 CI | 未运行（需代码提交推送并触发远程 CI 后闭环） |
 
 ## Risks and conclusion / 风险与结论
 

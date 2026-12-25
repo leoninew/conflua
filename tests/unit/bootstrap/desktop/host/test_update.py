@@ -1149,6 +1149,9 @@ def test_windows_updater_script_and_launch_external_updater(
     assert "conflua.com" not in script
     assert "_internal\\conflua-cli.exe" not in script
     assert "Restore-Backup" in script
+    assert "[System.IO.Directory]::Move($InstallDir, $BackupDir)" in script
+    assert "[System.IO.Directory]::Move($preparedDir, $InstallDir)" in script
+    assert "Move-Item" not in script
     assert "Start-ConfluaExe" in script
     assert "Copying staged package across volumes" in script
 
