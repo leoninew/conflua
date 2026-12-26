@@ -94,3 +94,34 @@ def test_client_user_name_update_and_clear(monkeypatch: pytest.MonkeyPatch) -> N
     request.assert_called_with("PATCH", "/api/preferences", body={"userName": ""})
     client.preferences_update(theme="dark")
     request.assert_called_with("PATCH", "/api/preferences", body={"theme": "dark"})
+
+
+def test_http_preferences_routes_expose_and_update_external_editor(tmp_path: Path) -> None:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from conflua.interfaces.http.preferences.routes import router
+
+    app = FastAPI()
+    service = PreferencesService(
+        "zh-CN", "system", FilePreferencesStore(tmp_path / "prefs.json"), "zh-CN"
+    )
+    app.state.preferences = service
+    app.include_router(router, prefix="/api")
+
+    with TestClient(app) as client:
+        get_res = client.get("/api/preferences")
+        assert get_res.status_code == 200
+        assert get_res.json()["externalEditor"] == "auto"
+        assert get_res.json()["externalEditorCommand"] == ""
+
+        patch_res = client.patch(
+            "/api/preferences",
+            json={"externalEditor": "vscode", "externalEditorCommand": "  code  "},
+        )
+        assert patch_res.status_code == 200
+        assert patch_res.json()["externalEditor"] == "vscode"
+        assert patch_res.json()["externalEditorCommand"] == "code"
+
+        bad_res = client.patch("/api/preferences", json={"externalEditor": "unknown"})
+        assert bad_res.status_code == 422

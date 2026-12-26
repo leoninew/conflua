@@ -6,7 +6,9 @@ import {
   getDesktopShellBridge,
   onDesktopShellReady,
   type DesktopShellBridge,
+  type DesktopWorkspaceEditorInput,
 } from "@/services/shell/desktopBridge";
+import type { ExternalEditorPreference } from "@/services/preferencesApi";
 
 export type DesktopCloseBehavior = "ask" | "minimize_to_tray" | "exit";
 
@@ -17,8 +19,17 @@ export interface DesktopShellState {
 }
 
 export type DesktopWorkspaceOpenResult = {
-  status: "ok" | "not_found" | "missing_path" | "unsupported" | "error";
+  status:
+    | "ok"
+    | "not_found"
+    | "missing_path"
+    | "invalid_request"
+    | "invalid_path"
+    | "unsupported"
+    | "error";
   code?: string;
+  editor?: string;
+  message?: string;
 };
 
 const VALID_CLOSE_BEHAVIORS: ReadonlySet<DesktopCloseBehavior> = new Set([
@@ -80,6 +91,8 @@ const VALID_WORKSPACE_OPEN_STATUSES: ReadonlySet<DesktopWorkspaceOpenResult["sta
   "ok",
   "not_found",
   "missing_path",
+  "invalid_request",
+  "invalid_path",
   "unsupported",
   "error",
 ]);
@@ -90,7 +103,12 @@ function parseWorkspaceOpenResult(value: unknown): DesktopWorkspaceOpenResult {
   }
   if (VALID_WORKSPACE_OPEN_STATUSES.has(value.status as DesktopWorkspaceOpenResult["status"])) {
     const status = value.status as DesktopWorkspaceOpenResult["status"];
-    return typeof value.code === "string" ? { status, code: value.code } : { status };
+    return {
+      status,
+      ...(typeof value.code === "string" ? { code: value.code } : {}),
+      ...(typeof value.editor === "string" ? { editor: value.editor } : {}),
+      ...(typeof value.message === "string" ? { message: value.message } : {}),
+    };
   }
   throw new Error("Unsupported workspace open status.");
 }
@@ -183,6 +201,44 @@ export async function openWorkspaceInTerminal(
     return { status: "unsupported" };
   }
   return parseWorkspaceOpenResult(await api.open_workspace_in_terminal(roomId, channelId ?? null));
+}
+
+/** Opens the local registered room/channel/root workspace (and optional file/line) in an external IDE. */
+export async function openWorkspaceInEditor(
+  payload: DesktopWorkspaceEditorInput,
+): Promise<DesktopWorkspaceOpenResult> {
+  if (!canOpenLocalDesktopWorkspace.value) {
+    return { status: "unsupported" };
+  }
+  const api = getDesktopApi();
+  if (typeof api?.open_workspace_in_editor !== "function") {
+    return { status: "unsupported", code: "editor_unavailable" };
+  }
+  return parseWorkspaceOpenResult(
+    await api.open_workspace_in_editor({
+      roomId: payload.roomId,
+      channelId: payload.channelId ?? null,
+      rootId: payload.rootId ?? null,
+      relativePath: payload.relativePath ?? null,
+      line: payload.line ?? null,
+      column: payload.column ?? null,
+    }),
+  );
+}
+
+export function formatExternalEditorLabel(editor: ExternalEditorPreference | undefined): string {
+  switch (editor) {
+    case "vscode":
+      return "VS Code";
+    case "cursor":
+      return "Cursor";
+    case "windsurf":
+      return "Windsurf";
+    case "custom":
+      return "IDE";
+    default:
+      return "IDE";
+  }
 }
 
 /** Connects the unread summary bus to the desktop tray icon bridge with deduplication. */

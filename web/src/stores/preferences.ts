@@ -30,6 +30,7 @@ import {
 import type {
   AgentPreferences,
   AgentPreferencesUpdate,
+  ExternalEditorPreference,
   LanguagePreference,
   Preferences,
   PreferencesUpdate,
@@ -173,6 +174,8 @@ export const usePreferencesStore = defineStore("preferences", () => {
   const resolvedLanguage = ref<ResolvedLanguage>(cachedAppearance.resolvedLanguage);
   const theme = ref<ThemePreference>(cachedAppearance.theme);
   const userName = ref("");
+  const externalEditor = ref<ExternalEditorPreference>("auto");
+  const externalEditorCommand = ref("");
   const agents = ref<AgentPreferences>(cloneDefaultAgents());
   const loading = ref(false);
   const saving = ref(false);
@@ -211,6 +214,8 @@ export const usePreferencesStore = defineStore("preferences", () => {
       return;
     }
     userName.value = preferences.userName ?? "";
+    externalEditor.value = preferences.externalEditor ?? "auto";
+    externalEditorCommand.value = preferences.externalEditorCommand ?? "";
     if (preferences.agents) {
       agents.value = {
         codex: {
@@ -374,6 +379,13 @@ export const usePreferencesStore = defineStore("preferences", () => {
     );
   }
 
+  async function saveExternalEditor(
+    next: { externalEditor?: ExternalEditorPreference; externalEditorCommand?: string },
+    options?: { local?: boolean },
+  ): Promise<boolean> {
+    return saveUpdate(next, options?.local ? { local: true } : undefined);
+  }
+
   async function saveAgents(
     next: AgentPreferencesUpdate,
     options?: { local?: boolean },
@@ -446,6 +458,8 @@ export const usePreferencesStore = defineStore("preferences", () => {
       theme.value = cached.theme;
     }
     userName.value = "";
+    externalEditor.value = "auto";
+    externalEditorCommand.value = "";
     agents.value = cloneDefaultAgents();
     loading.value = false;
     saving.value = false;
@@ -458,6 +472,8 @@ export const usePreferencesStore = defineStore("preferences", () => {
     resolvedLanguage,
     theme,
     userName,
+    externalEditor,
+    externalEditorCommand,
     agents,
     loading,
     saving,
@@ -468,6 +484,7 @@ export const usePreferencesStore = defineStore("preferences", () => {
     save,
     saveTheme,
     saveUserName,
+    saveExternalEditor,
     saveAgents,
     restartCodexForProxy,
     syncClientAppearance,

@@ -1,0 +1,777 @@
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, toValue, watch } from "vue";
+import type { MaybeRefOrGetter } from "vue";
+
+import {
+  fetchWorkspaceFile,
+  fetchWorkspaceGitChanges,
+  fetchWorkspaceGitDiff,
+  fetchWorkspaceRoots,
+  fetchWorkspaceTree,
+  searchWorkspaceFiles,
+} from "@/services/workspaceFilesApi";
+import type {
+  WorkspaceFileResponse,
+  WorkspaceGitDiffResponse,
+  WorkspaceRoot,
+  WorkspaceRootChanges,
+  WorkspaceSearchMatch,
+  WorkspaceTreeEntry,
+} from "@/services/workspaceFilesApi";
+import {
+  fileBaseName,
+  formatStatusLetter,
+  isMarkdownPath,
+  makeDirKey,
+  makeTabKey,
+  normalizeRelativePath,
+  shortRootBadge,
+} from "./workspacePaths";
+import type { WorkspaceTabViewKind } from "./workspacePaths";
+
+export type WorkspaceSidebarMode = "files" | "changes";
+
+export type WorkspaceTabTarget = {
+  line?: number;
+  column?: number;
+};
+
+export type WorkspaceTab = {
+  key: string;
+  rootId: string;
+  path: string;
+  viewKind: WorkspaceTabViewKind;
+  name: string;
+  target?: WorkspaceTabTarget;
+  loading: boolean;
+  error: unknown;
+  fileData: WorkspaceFileResponse | null;
+  diffData: WorkspaceGitDiffResponse | null;
+  requestSeq: number;
+};
+
+export type WorkspaceTreeNodeState = {
+  entries: WorkspaceTreeEntry[];
+  loading: boolean;
+  error: unknown;
+  truncated: boolean;
+  loaded: boolean;
+};
+
+export type WorkspaceOpenFileOptions = {
+  line?: number;
+  column?: number;
+  viewKind?: "preview" | "source";
+};
+
+export type WorkspaceExternalOpenPayload = {
+  rootId: string;
+  channelId: string | null;
+  path: string;
+  line?: number;
+  column?: number;
+};
+
+export type UseWorkspaceMultiRootOptions = {
+  roomId: MaybeRefOrGetter<string>;
+  activeChannelId?: MaybeRefOrGetter<string | null | undefined>;
+  searchDebounceMs?: number;
+  autoLoad?: boolean;
+};
+
+export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
+  const sidebarMode = ref<WorkspaceSidebarMode>("files");
+
+  const roots = ref<WorkspaceRoot[]>([]);
+  const rootsLoading = ref(false);
+  const rootsError = ref<unknown>(null);
+
+  const expandedRootIds = reactive(new Set<string>());
+  const expandedDirKeys = reactive(new Set<string>());
+  const treeCache = reactive(new Map<string, WorkspaceTreeNodeState>());
+
+  const searchQuery = ref("");
+  const searchMatches = ref<WorkspaceSearchMatch[]>([]);
+  const searchLoading = ref(false);
+  const searchError = ref<unknown>(null);
+  const searchTruncated = ref(false);
+
+  const rootChanges = ref<WorkspaceRootChanges[]>([]);
+  const totalChangeCount = ref(0);
+  const changesLoading = ref(false);
+  const changesError = ref<unknown>(null);
+  const expandedChangeRootIds = reactive(new Set<string>());
+
+  const tabs = ref<WorkspaceTab[]>([]);
+  const activeTabKey = ref<string | null>(null);
+
+  const activeRoomId = computed(() => toValue(options.roomId).trim());
+  const activeChannelId = computed(() => toValue(options.activeChannelId) ?? null);
+
+  let rootsRequestSeq = 0;
+  let changesRequestSeq = 0;
+  let searchRequestSeq = 0;
+  let searchTimer: ReturnType<typeof setTimeout> | null = null;
+  const activeAbortControllers = shallowRef(new Set<AbortController>());
+  const tabAbortControllers = new Map<string, AbortController>();
+  let rootsController: AbortController | null = null;
+  let changesController: AbortController | null = null;
+  let searchController: AbortController | null = null;
+  let disposed = false;
+
+  function trackController(controller: AbortController): AbortController {
+    activeAbortControllers.value.add(controller);
+    return controller;
+  }
+
+  function releaseController(controller: AbortController | null): void {
+    if (!controller) {
+      return;
+    }
+    activeAbortControllers.value.delete(controller);
+  }
+
+  function abortAll(): void {
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    for (const controller of activeAbortControllers.value) {
+      controller.abort();
+    }
+    activeAbortControllers.value.clear();
+    tabAbortControllers.clear();
+    rootsController = null;
+    changesController = null;
+    searchController = null;
+  }
+
+  const rootById = computed(() => {
+    const map = new Map<string, WorkspaceRoot>();
+    for (const root of roots.value) {
+      map.set(root.rootId, root);
+    }
+    return map;
+  });
+
+  const changesByRootId = computed(() => {
+    const map = new Map<string, WorkspaceRootChanges>();
+    for (const item of rootChanges.value) {
+      map.set(item.rootId, item);
+    }
+    return map;
+  });
+
+  const fileStatusByRootAndPath = computed(() => {
+    const outer = new Map<string, Map<string, string>>();
+    for (const item of rootChanges.value) {
+      const inner = new Map<string, string>();
+      for (const file of item.files) {
+        inner.set(normalizeRelativePath(file.path), formatStatusLetter(file.status));
+      }
+      outer.set(item.rootId, inner);
+    }
+    return outer;
+  });
+
+  const activeTab = computed<WorkspaceTab | null>(() => {
+    if (!activeTabKey.value) {
+      return null;
+    }
+    return tabs.value.find((tab) => tab.key === activeTabKey.value) ?? null;
+  });
+
+  const disambiguatedTabKeys = computed(() => {
+    const byName = new Map<string, Set<string>>();
+    for (const tab of tabs.value) {
+      const set = byName.get(tab.name) ?? new Set<string>();
+      set.add(tab.rootId);
+      byName.set(tab.name, set);
+    }
+    const keys = new Set<string>();
+    for (const tab of tabs.value) {
+      if ((byName.get(tab.name)?.size ?? 0) > 1) {
+        keys.add(tab.key);
+      }
+    }
+    return keys;
+  });
+
+  function needsRootDisambiguation(tab: WorkspaceTab): boolean {
+    return disambiguatedTabKeys.value.has(tab.key);
+  }
+
+  function getRootBadgeLabel(rootId: string, mainLabel = "Main"): string {
+    const root = rootById.value.get(rootId);
+    if (!root) {
+      const changeGroup = changesByRootId.value.get(rootId);
+      if (changeGroup) {
+        return shortRootBadge(
+          {
+            kind: changeGroup.kind,
+            label: changeGroup.rootLabel,
+            channelName: changeGroup.channelName,
+          },
+          mainLabel,
+        );
+      }
+      return rootId === "main" ? mainLabel : rootId;
+    }
+    return shortRootBadge(root, mainLabel);
+  }
+
+  function getFileStatus(rootId: string, path: string): string | null {
+    return fileStatusByRootAndPath.value.get(rootId)?.get(normalizeRelativePath(path)) ?? null;
+  }
+
+  function getTreeState(rootId: string, path = ""): WorkspaceTreeNodeState | undefined {
+    return treeCache.get(makeDirKey(rootId, path));
+  }
+
+  function resetState(): void {
+    abortAll();
+    roots.value = [];
+    rootsLoading.value = false;
+    rootsError.value = null;
+    expandedRootIds.clear();
+    expandedDirKeys.clear();
+    treeCache.clear();
+    searchQuery.value = "";
+    searchMatches.value = [];
+    searchLoading.value = false;
+    searchError.value = null;
+    searchTruncated.value = false;
+    rootChanges.value = [];
+    totalChangeCount.value = 0;
+    changesLoading.value = false;
+    changesError.value = null;
+    expandedChangeRootIds.clear();
+    tabs.value = [];
+    activeTabKey.value = null;
+  }
+
+  function ensureDefaultExpandedRoots(): void {
+    if (roots.value.length === 0) {
+      return;
+    }
+    const mainRoot = roots.value.find((r) => r.kind === "main") ?? roots.value[0];
+    if (mainRoot && !expandedRootIds.has(mainRoot.rootId)) {
+      expandedRootIds.add(mainRoot.rootId);
+    }
+    if (activeChannelId.value) {
+      const channelRoot = roots.value.find((r) => r.channelId === activeChannelId.value);
+      if (channelRoot) {
+        expandedRootIds.add(channelRoot.rootId);
+      }
+    }
+  }
+
+  async function loadDir(rootId: string, path = "", force = false): Promise<void> {
+    const roomId = activeRoomId.value;
+    if (!roomId) {
+      return;
+    }
+    const normalizedPath = normalizeRelativePath(path);
+    const key = makeDirKey(rootId, normalizedPath);
+    const existing = treeCache.get(key);
+    if (!force && existing && (existing.loaded || existing.loading)) {
+      return;
+    }
+    const node: WorkspaceTreeNodeState = existing ?? {
+      entries: [],
+      loading: false,
+      error: null,
+      truncated: false,
+      loaded: false,
+    };
+    node.loading = true;
+    node.error = null;
+    treeCache.set(key, node);
+
+    const controller = trackController(new AbortController());
+    try {
+      const result = await fetchWorkspaceTree(roomId, {
+        rootId,
+        path: normalizedPath,
+        signal: controller.signal,
+      });
+      if (disposed || activeRoomId.value !== roomId || controller.signal.aborted) {
+        return;
+      }
+      const current = treeCache.get(key);
+      if (current) {
+        current.entries = result.entries;
+        current.truncated = result.truncated;
+        current.loaded = true;
+        current.error = null;
+      }
+    } catch (error) {
+      if (disposed || controller.signal.aborted || activeRoomId.value !== roomId) {
+        return;
+      }
+      const current = treeCache.get(key);
+      if (current) {
+        current.error = error;
+      }
+    } finally {
+      releaseController(controller);
+      const current = treeCache.get(key);
+      if (current && !controller.signal.aborted) {
+        current.loading = false;
+      }
+    }
+  }
+
+  async function loadRoots(force = false): Promise<void> {
+    const roomId = activeRoomId.value;
+    if (!roomId) {
+      return;
+    }
+    if (!force && rootsLoading.value) {
+      return;
+    }
+    rootsController?.abort();
+    releaseController(rootsController);
+
+    const controller = trackController(new AbortController());
+    rootsController = controller;
+    const seq = ++rootsRequestSeq;
+    rootsLoading.value = true;
+    rootsError.value = null;
+
+    try {
+      const response = await fetchWorkspaceRoots(roomId, { signal: controller.signal });
+      if (disposed || seq !== rootsRequestSeq || activeRoomId.value !== roomId) {
+        return;
+      }
+      roots.value = response.roots;
+      ensureDefaultExpandedRoots();
+      const loadTasks: Promise<void>[] = [];
+      for (const rootId of expandedRootIds) {
+        if (response.roots.some((r) => r.rootId === rootId)) {
+          loadTasks.push(loadDir(rootId, "", force));
+        }
+      }
+      await Promise.all(loadTasks);
+    } catch (error) {
+      if (disposed || seq !== rootsRequestSeq || controller.signal.aborted) {
+        return;
+      }
+      rootsError.value = error;
+    } finally {
+      if (seq === rootsRequestSeq) {
+        rootsLoading.value = false;
+        releaseController(controller);
+        if (rootsController === controller) {
+          rootsController = null;
+        }
+      }
+    }
+  }
+
+  async function loadChanges(): Promise<void> {
+    const roomId = activeRoomId.value;
+    if (!roomId) {
+      return;
+    }
+    changesController?.abort();
+    releaseController(changesController);
+
+    const controller = trackController(new AbortController());
+    changesController = controller;
+    const seq = ++changesRequestSeq;
+    changesLoading.value = true;
+    changesError.value = null;
+
+    try {
+      const response = await fetchWorkspaceGitChanges(roomId, { signal: controller.signal });
+      if (disposed || seq !== changesRequestSeq || activeRoomId.value !== roomId) {
+        return;
+      }
+      rootChanges.value = response.roots;
+      totalChangeCount.value = response.totalCount;
+      for (const item of response.roots) {
+        if (!expandedChangeRootIds.has(item.rootId) && (item.files.length > 0 || !item.isGitRepo)) {
+          expandedChangeRootIds.add(item.rootId);
+        }
+      }
+    } catch (error) {
+      if (disposed || seq !== changesRequestSeq || controller.signal.aborted) {
+        return;
+      }
+      changesError.value = error;
+    } finally {
+      if (seq === changesRequestSeq) {
+        changesLoading.value = false;
+        releaseController(controller);
+        if (changesController === controller) {
+          changesController = null;
+        }
+      }
+    }
+  }
+
+  async function refreshAll(): Promise<void> {
+    await Promise.all([loadRoots(true), loadChanges()]);
+    const expandedDirs = Array.from(expandedDirKeys);
+    await Promise.all(
+      expandedDirs.map((dirKey) => {
+        const sep = dirKey.indexOf("\0");
+        if (sep < 0) {
+          return Promise.resolve();
+        }
+        return loadDir(dirKey.slice(0, sep), dirKey.slice(sep + 1), true);
+      }),
+    );
+  }
+
+  function setSidebarMode(mode: WorkspaceSidebarMode): void {
+    sidebarMode.value = mode;
+    if (mode === "changes" && rootChanges.value.length === 0 && !changesLoading.value) {
+      void loadChanges();
+    }
+  }
+
+  function toggleSidebarMode(): void {
+    setSidebarMode(sidebarMode.value === "files" ? "changes" : "files");
+  }
+
+  function toggleRoot(rootId: string): void {
+    if (expandedRootIds.has(rootId)) {
+      expandedRootIds.delete(rootId);
+      return;
+    }
+    expandedRootIds.add(rootId);
+    void loadDir(rootId, "", false);
+  }
+
+  function toggleDir(rootId: string, path: string): void {
+    const key = makeDirKey(rootId, path);
+    if (expandedDirKeys.has(key)) {
+      expandedDirKeys.delete(key);
+      return;
+    }
+    expandedDirKeys.add(key);
+    void loadDir(rootId, path, false);
+  }
+
+  function toggleChangeRoot(rootId: string): void {
+    if (expandedChangeRootIds.has(rootId)) {
+      expandedChangeRootIds.delete(rootId);
+      return;
+    }
+    expandedChangeRootIds.add(rootId);
+  }
+
+  async function runSearch(query: string, rootId?: string): Promise<void> {
+    const roomId = activeRoomId.value;
+    const trimmed = query.trim();
+    searchController?.abort();
+    releaseController(searchController);
+
+    if (!roomId || !trimmed) {
+      searchRequestSeq += 1;
+      searchMatches.value = [];
+      searchTruncated.value = false;
+      searchError.value = null;
+      searchLoading.value = false;
+      return;
+    }
+
+    const controller = trackController(new AbortController());
+    searchController = controller;
+    const seq = ++searchRequestSeq;
+    searchLoading.value = true;
+    searchError.value = null;
+
+    try {
+      const response = await searchWorkspaceFiles(roomId, {
+        query: trimmed,
+        rootId,
+        signal: controller.signal,
+      });
+      if (disposed || seq !== searchRequestSeq || activeRoomId.value !== roomId) {
+        return;
+      }
+      searchMatches.value = response.matches;
+      searchTruncated.value = response.truncated;
+    } catch (error) {
+      if (disposed || seq !== searchRequestSeq || controller.signal.aborted) {
+        return;
+      }
+      searchError.value = error;
+    } finally {
+      if (seq === searchRequestSeq) {
+        searchLoading.value = false;
+        releaseController(controller);
+        if (searchController === controller) {
+          searchController = null;
+        }
+      }
+    }
+  }
+
+  function setSearchQuery(value: string): void {
+    searchQuery.value = value;
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+      void runSearch("");
+      return;
+    }
+    const delay = options.searchDebounceMs ?? 180;
+    if (delay <= 0) {
+      void runSearch(trimmed);
+      return;
+    }
+    searchTimer = setTimeout(() => {
+      searchTimer = null;
+      void runSearch(trimmed);
+    }, delay);
+  }
+
+  function clearSearch(): void {
+    setSearchQuery("");
+  }
+
+  async function loadTabContent(tab: WorkspaceTab, force = false): Promise<void> {
+    const roomId = activeRoomId.value;
+    if (!roomId) {
+      return;
+    }
+    if (!force && (tab.viewKind === "diff" ? tab.diffData !== null : tab.fileData !== null)) {
+      return;
+    }
+    const previousController = tabAbortControllers.get(tab.key);
+    if (previousController) {
+      previousController.abort();
+      releaseController(previousController);
+    }
+
+    const controller = trackController(new AbortController());
+    tabAbortControllers.set(tab.key, controller);
+    const seq = ++tab.requestSeq;
+    tab.loading = true;
+    tab.error = null;
+
+    try {
+      if (tab.viewKind === "diff") {
+        const data = await fetchWorkspaceGitDiff(roomId, {
+          rootId: tab.rootId,
+          path: tab.path,
+          signal: controller.signal,
+        });
+        if (disposed || seq !== tab.requestSeq || activeRoomId.value !== roomId) {
+          return;
+        }
+        tab.diffData = data;
+      } else {
+        const data = await fetchWorkspaceFile(roomId, {
+          rootId: tab.rootId,
+          path: tab.path,
+          signal: controller.signal,
+        });
+        if (disposed || seq !== tab.requestSeq || activeRoomId.value !== roomId) {
+          return;
+        }
+        tab.fileData = data;
+      }
+    } catch (error) {
+      if (disposed || seq !== tab.requestSeq || controller.signal.aborted) {
+        return;
+      }
+      tab.error = error;
+    } finally {
+      if (seq === tab.requestSeq) {
+        tab.loading = false;
+        releaseController(controller);
+        if (tabAbortControllers.get(tab.key) === controller) {
+          tabAbortControllers.delete(tab.key);
+        }
+      }
+    }
+  }
+
+  function ensureAndActivateTab(
+    rootId: string,
+    rawPath: string,
+    viewKind: WorkspaceTabViewKind,
+    target?: WorkspaceTabTarget,
+  ): WorkspaceTab {
+    const path = normalizeRelativePath(rawPath);
+    const key = makeTabKey(rootId, path, viewKind);
+    let tab = tabs.value.find((item) => item.key === key);
+    if (!tab) {
+      tab = reactive({
+        key,
+        rootId,
+        path,
+        viewKind,
+        name: fileBaseName(path),
+        target,
+        loading: false,
+        error: null,
+        fileData: null,
+        diffData: null,
+        requestSeq: 0,
+      }) as WorkspaceTab;
+      tabs.value.push(tab);
+    } else if (target) {
+      tab.target = { ...target };
+    }
+    activeTabKey.value = key;
+    void loadTabContent(tab, false);
+    return tab;
+  }
+
+  function openFile(
+    rootId: string,
+    rawPath: string,
+    openOptions: WorkspaceOpenFileOptions = {},
+  ): WorkspaceTab {
+    const viewKind: WorkspaceTabViewKind =
+      openOptions.viewKind ??
+      (openOptions.line !== undefined ? "source" : isMarkdownPath(rawPath) ? "preview" : "source");
+    const target: WorkspaceTabTarget | undefined =
+      openOptions.line !== undefined || openOptions.column !== undefined
+        ? { line: openOptions.line, column: openOptions.column }
+        : undefined;
+    return ensureAndActivateTab(rootId, rawPath, viewKind, target);
+  }
+
+  function openMarkdownSource(tab: Pick<WorkspaceTab, "rootId" | "path">): WorkspaceTab {
+    return ensureAndActivateTab(tab.rootId, tab.path, "source");
+  }
+
+  function openMarkdownPreview(tab: Pick<WorkspaceTab, "rootId" | "path">): WorkspaceTab {
+    return ensureAndActivateTab(tab.rootId, tab.path, "preview");
+  }
+
+  function openDiff(rootId: string, rawPath: string): WorkspaceTab {
+    return ensureAndActivateTab(rootId, rawPath, "diff");
+  }
+
+  function selectTab(tabKey: string): void {
+    if (tabs.value.some((tab) => tab.key === tabKey)) {
+      activeTabKey.value = tabKey;
+    }
+  }
+
+  function closeTab(tabKey: string): void {
+    const index = tabs.value.findIndex((tab) => tab.key === tabKey);
+    if (index < 0) {
+      return;
+    }
+    const controller = tabAbortControllers.get(tabKey);
+    if (controller) {
+      controller.abort();
+      releaseController(controller);
+      tabAbortControllers.delete(tabKey);
+    }
+    tabs.value.splice(index, 1);
+    if (activeTabKey.value === tabKey) {
+      const next = tabs.value[index] ?? tabs.value[index - 1] ?? null;
+      activeTabKey.value = next ? next.key : null;
+    }
+  }
+
+  async function refreshTab(tabKey: string): Promise<void> {
+    const tab = tabs.value.find((item) => item.key === tabKey);
+    if (!tab) {
+      return;
+    }
+    await loadTabContent(tab, true);
+  }
+
+  function buildExternalOpenPayload(
+    tab: Pick<WorkspaceTab, "rootId" | "path" | "target">,
+  ): WorkspaceExternalOpenPayload {
+    const root = rootById.value.get(tab.rootId);
+    return {
+      rootId: tab.rootId,
+      channelId: root?.channelId ?? null,
+      path: tab.path,
+      ...(tab.target?.line !== undefined ? { line: tab.target.line } : {}),
+      ...(tab.target?.column !== undefined ? { column: tab.target.column } : {}),
+    };
+  }
+
+  watch(activeRoomId, (nextRoomId, prevRoomId) => {
+    if (nextRoomId === prevRoomId) {
+      return;
+    }
+    resetState();
+    if (nextRoomId && options.autoLoad !== false) {
+      void loadRoots(true);
+      void loadChanges();
+    }
+  });
+
+  watch(activeChannelId, () => {
+    ensureDefaultExpandedRoots();
+  });
+
+  if (options.autoLoad !== false && activeRoomId.value) {
+    void loadRoots(true);
+    void loadChanges();
+  }
+
+  onBeforeUnmount(() => {
+    disposed = true;
+    abortAll();
+  });
+
+  return {
+    sidebarMode,
+    roots,
+    rootsLoading,
+    rootsError,
+    expandedRootIds,
+    expandedDirKeys,
+    treeCache,
+    searchQuery,
+    searchMatches,
+    searchLoading,
+    searchError,
+    searchTruncated,
+    rootChanges,
+    totalChangeCount,
+    changesLoading,
+    changesError,
+    expandedChangeRootIds,
+    tabs,
+    activeTabKey,
+    activeTab,
+    rootById,
+    changesByRootId,
+    needsRootDisambiguation,
+    getRootBadgeLabel,
+    getFileStatus,
+    getTreeState,
+    loadRoots,
+    loadDir,
+    loadChanges,
+    refreshAll,
+    setSidebarMode,
+    toggleSidebarMode,
+    toggleRoot,
+    toggleDir,
+    toggleChangeRoot,
+    runSearch,
+    setSearchQuery,
+    clearSearch,
+    openFile,
+    openMarkdownSource,
+    openMarkdownPreview,
+    openDiff,
+    selectTab,
+    closeTab,
+    refreshTab,
+    buildExternalOpenPayload,
+    resetState,
+  };
+}
+
+export type WorkspaceMultiRootStore = ReturnType<typeof useWorkspaceMultiRoot>;

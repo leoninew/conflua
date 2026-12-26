@@ -28,6 +28,15 @@ export interface DesktopUpdateRemoteGatewayInput {
   enabled?: boolean;
 }
 
+export interface DesktopWorkspaceEditorInput {
+  roomId: string;
+  channelId?: string | null;
+  rootId?: string | null;
+  relativePath?: string | null;
+  line?: number | null;
+  column?: number | null;
+}
+
 export interface DesktopShellBridge {
   // Exit flow
   confirm_exit?: (closeSessions: boolean) => Promise<unknown> | unknown;
@@ -82,6 +91,7 @@ export interface DesktopShellBridge {
     roomId: string,
     channelId?: string | null,
   ) => Promise<unknown> | unknown;
+  open_workspace_in_editor?: (payload: DesktopWorkspaceEditorInput) => Promise<unknown> | unknown;
 }
 
 /** Returns the active Tauri desktop shell bridge implementation, if running in Tauri. */

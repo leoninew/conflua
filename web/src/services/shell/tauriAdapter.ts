@@ -4,6 +4,7 @@ import type {
   DesktopRemoteAccessConfigInput,
   DesktopShellBridge,
   DesktopUpdateRemoteGatewayInput,
+  DesktopWorkspaceEditorInput,
 } from "@/services/shell/desktopBridge";
 import { DESKTOP_TOKEN_HEADER } from "@/services/shell/desktopEvents";
 import {
@@ -400,6 +401,16 @@ const tauriDesktopBridge: DesktopShellBridge = {
     return desktopRequest("/workspace/terminal", "POST", {
       roomId,
       channelId: channelId ?? null,
+    });
+  },
+  open_workspace_in_editor(payload: DesktopWorkspaceEditorInput) {
+    return desktopRequest("/workspace/editor", "POST", {
+      roomId: payload.roomId,
+      channelId: payload.channelId ?? null,
+      rootId: payload.rootId ?? null,
+      relativePath: payload.relativePath ?? null,
+      line: payload.line ?? null,
+      column: payload.column ?? null,
     });
   },
 };

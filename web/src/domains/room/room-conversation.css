@@ -819,6 +819,28 @@
 .dark .message-code-block .code-tok-diff-hunk {
   color: #79c0ff;
 }
+.message-workspace-file-link {
+  display: inline;
+  padding: 1px 5px;
+  border: 1px solid hsl(var(--primary) / 0.22);
+  border-radius: var(--radius-xs);
+  background: hsl(var(--primary) / 0.08);
+  color: hsl(var(--primary));
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.message-workspace-file-link:hover {
+  border-color: hsl(var(--primary) / 0.45);
+  background: hsl(var(--primary) / 0.14);
+  text-decoration: underline;
+}
+.message-workspace-file-link:focus-visible {
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: 2px;
+}
 .message-content-shell {
   position: relative;
 }

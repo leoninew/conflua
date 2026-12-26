@@ -98,6 +98,17 @@ class _WorkspaceActionBody(BaseModel):
     channel_id: str | None = Field(default=None, alias="channelId")
 
 
+class _WorkspaceEditorBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    room_id: str = Field(alias="roomId", min_length=1)
+    channel_id: str | None = Field(default=None, alias="channelId")
+    root_id: str | None = Field(default=None, alias="rootId")
+    relative_path: str | None = Field(default=None, alias="relativePath")
+    line: int | None = Field(default=None, ge=1)
+    column: int | None = Field(default=None, ge=1)
+
+
 class _InitialDirectoryBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -309,6 +320,24 @@ class DesktopShellService:
     ) -> dict[str, Any]:
         return self._require_workspace_actions().open_in_terminal(room_id, channel_id)
 
+    def open_workspace_in_editor(
+        self,
+        room_id: str,
+        channel_id: str | None = None,
+        root_id: str | None = None,
+        relative_path: str | None = None,
+        line: int | None = None,
+        column: int | None = None,
+    ) -> dict[str, Any]:
+        return self._require_workspace_actions().open_in_editor(
+            room_id,
+            channel_id,
+            root_id=root_id,
+            relative_path=relative_path,
+            line=line,
+            column=column,
+        )
+
     def resolve_initial_directory(
         self, initial_path: str = "", *, resolve_command: bool = False
     ) -> dict[str, str]:
@@ -472,6 +501,21 @@ def create_local_desktop_router(
         try:
             return await run_in_threadpool(
                 service.open_workspace_in_terminal, body.room_id, body.channel_id
+            )
+        except Exception as exc:
+            raise _map_service_error(exc) from None
+
+    @router.post("/workspace/editor")
+    async def post_workspace_editor(body: _WorkspaceEditorBody) -> dict[str, Any]:
+        try:
+            return await run_in_threadpool(
+                service.open_workspace_in_editor,
+                body.room_id,
+                body.channel_id,
+                root_id=body.root_id,
+                relative_path=body.relative_path,
+                line=body.line,
+                column=body.column,
             )
         except Exception as exc:
             raise _map_service_error(exc) from None

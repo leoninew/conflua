@@ -130,6 +130,13 @@
                       >
                         <AppIcon name="terminal" />{{ t("desktopShell.openInTerminal") }}
                       </DropdownMenuItem>
+                      <DropdownMenuItem
+                        class="room-menu-action"
+                        :disabled="busy"
+                        @select="handleOpenChannelEditor(channel)"
+                      >
+                        <AppIcon name="external-link" />{{ t("externalEditor.openAction") }}
+                      </DropdownMenuItem>
                     </template>
                     <DropdownMenuItem
                       class="room-menu-action room-menu-danger"
@@ -168,6 +175,13 @@
                         @select="handleOpenChannelTerminal(channel)"
                       >
                         <AppIcon name="terminal" />{{ t("desktopShell.openInTerminal") }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        class="room-menu-action"
+                        :disabled="busy"
+                        @select="handleOpenChannelEditor(channel)"
+                      >
+                        <AppIcon name="external-link" />{{ t("externalEditor.openAction") }}
                       </DropdownMenuItem>
                     </template>
                     <DropdownMenuItem
@@ -214,6 +228,13 @@
                         @select="handleOpenChannelTerminal(channel)"
                       >
                         <AppIcon name="terminal" />{{ t("desktopShell.openInTerminal") }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        class="room-menu-action"
+                        :disabled="busy"
+                        @select="handleOpenChannelEditor(channel)"
+                      >
+                        <AppIcon name="external-link" />{{ t("externalEditor.openAction") }}
                       </DropdownMenuItem>
                     </template>
                     <DropdownMenuItem
@@ -711,6 +732,7 @@
   import type { Channel } from "@/services/channelApi";
   import {
     canOpenLocalDesktopWorkspace,
+    openWorkspaceInEditor,
     openWorkspaceInExplorer,
     openWorkspaceInTerminal,
     type DesktopWorkspaceOpenResult,
@@ -811,6 +833,10 @@
       toasts.error({ key: "desktopShell.openTerminalUnavailable" });
       return;
     }
+    if (result.status === "unsupported" && result.code === "editor_unavailable") {
+      toasts.error({ key: "externalEditor.unavailable" });
+      return;
+    }
     toasts.error({ key: "desktopShell.openFailed" });
   }
 
@@ -836,6 +862,12 @@
 
   function handleOpenChannelTerminal(channel: Channel): void {
     void openChannelWorkspace(channel, openWorkspaceInTerminal);
+  }
+
+  function handleOpenChannelEditor(channel: Channel): void {
+    void openChannelWorkspace(channel, (roomId, channelId) =>
+      openWorkspaceInEditor({ roomId, channelId: channelId ?? null }),
+    );
   }
   const memberStatusHint = computed(() =>
     props.member ? resolveMemberStatusHint(props.member, t) : undefined,

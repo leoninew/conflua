@@ -7,6 +7,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 type LanguagePreference = Literal["system", "zh-CN", "en"]
 type ResolvedLanguage = Literal["zh-CN", "en"]
 type ThemePreference = Literal["system", "light", "dark"]
+type ExternalEditorPreference = Literal["auto", "vscode", "cursor", "windsurf", "custom"]
 type CodexPermission = Literal["full-access", "workspace-write", "read-only"]
 type AntigravityPermission = Literal["full-access", "sandbox-auto", "accept-edits", "plan"]
 type GrokPermission = Literal["default", "full-access"]
@@ -23,6 +24,8 @@ DEFAULT_GROK_PERMISSION: GrokPermission = "full-access"
 DEFAULT_CLAUDE_PATH = "claude"
 DEFAULT_CLAUDE_PERMISSION: ClaudePermission = "full-access"
 GROK_COMMAND_ARGS = ("--no-auto-update", "agent", "--no-leader", "stdio")
+DEFAULT_EXTERNAL_EDITOR: ExternalEditorPreference = "auto"
+DEFAULT_EXTERNAL_EDITOR_COMMAND = ""
 
 
 def _validate_agent_path(value: str) -> str:
@@ -90,6 +93,18 @@ def _validate_user_name(value: str) -> str:
 
 
 _UserName = Annotated[str, AfterValidator(_validate_user_name)]
+
+
+def _validate_external_editor_command(value: str) -> str:
+    if any(ord(char) < 32 for char in value):
+        raise ValueError("External editor command contains invalid control characters")
+    stripped = value.strip()
+    if len(stripped) > 500:
+        raise ValueError("External editor command is too long")
+    return stripped
+
+
+_ExternalEditorCommand = Annotated[str, AfterValidator(_validate_external_editor_command)]
 
 
 class CodexAgentPreferences(BaseModel):
@@ -160,6 +175,12 @@ class Preferences(BaseModel):
     theme: ThemePreference
     user_name: _UserName = Field(default="", alias="userName")
     agents: AgentPreferences = Field(default_factory=AgentPreferences)
+    external_editor: ExternalEditorPreference = Field(
+        default=DEFAULT_EXTERNAL_EDITOR, alias="externalEditor"
+    )
+    external_editor_command: _ExternalEditorCommand = Field(
+        default=DEFAULT_EXTERNAL_EDITOR_COMMAND, alias="externalEditorCommand"
+    )
 
 
 class StoredCodexAgentPreferences(BaseModel):
@@ -250,6 +271,10 @@ class StoredPreferences(BaseModel):
     theme: ThemePreference | None = None
     user_name: _UserName | None = Field(default=None, alias="userName")
     agents: StoredAgentPreferences | None = None
+    external_editor: ExternalEditorPreference | None = Field(default=None, alias="externalEditor")
+    external_editor_command: _ExternalEditorCommand | None = Field(
+        default=None, alias="externalEditorCommand"
+    )
     remote_access: StoredRemoteAccessPreferences | None = Field(default=None, alias="remoteAccess")
 
 
@@ -345,6 +370,10 @@ class UpdatePreferences(BaseModel):
     theme: ThemePreference | None = None
     user_name: _UserName | None = Field(default=None, alias="userName")
     agents: UpdateAgentPreferences | None = None
+    external_editor: ExternalEditorPreference | None = Field(default=None, alias="externalEditor")
+    external_editor_command: _ExternalEditorCommand | None = Field(
+        default=None, alias="externalEditorCommand"
+    )
 
     @model_validator(mode="after")
     def require_update(self) -> Self:

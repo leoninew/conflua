@@ -17,6 +17,10 @@ const GENERAL_MAP: Record<string, { sectionId: string; elementId: string }> = {
   "#settings-alerts": { sectionId: "alerts", elementId: "settings-alerts" },
   "#settings-user-name": { sectionId: "user-name", elementId: "settings-user-name" },
   "#settings-desktop-shell": { sectionId: "desktop-shell", elementId: "settings-desktop-shell" },
+  "#settings-external-editor": {
+    sectionId: "external-editor",
+    elementId: "settings-external-editor",
+  },
   "#settings-about": { sectionId: "about", elementId: "settings-about" },
   "#settings-app-update": { sectionId: "about", elementId: "settings-about" },
 };

@@ -27,6 +27,8 @@ def update_preferences(
         theme=request.theme,
         user_name=request.user_name,
         agents=request.agents,
+        external_editor=request.external_editor,
+        external_editor_command=request.external_editor_command,
     )
     if request.agents is not None and agent_setup is not None:
         agent_setup.invalidate_cache()

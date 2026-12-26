@@ -9,6 +9,7 @@ from pydantic import ValidationError
 
 from conflua.application.dto.preferences import (
     StoredPreferences,
+    StoredRemoteAccessPreferences,
     UpdateClaudeAgentPreferences,
     UpdateGrokAgentPreferences,
     UpdatePreferences,
@@ -234,6 +235,8 @@ def test_legacy_language_file_keeps_theme_default(tmp_path: Path) -> None:
         "resolvedLanguage": "en",
         "userName": "",
         "theme": "system",
+        "externalEditor": "auto",
+        "externalEditorCommand": "",
         "agents": {
             "codex": {
                 "path": "codex",
@@ -445,3 +448,60 @@ def test_stored_remote_access_preferences_distinguishes_unset_and_explicit_lan_e
     enabled_remote = FilePreferencesStore(enabled_path).get_remote_access()
     assert enabled_remote is not None
     assert enabled_remote.lan_enabled is True
+
+
+def test_external_editor_preferences_defaults_persistence_and_validation(tmp_path: Path) -> None:
+    path = tmp_path / "preferences.json"
+    path.write_text('{"language":"zh-CN","theme":"dark"}', encoding="utf-8")
+    store = FilePreferencesStore(path)
+    service = PreferencesService("system", "system", store, "zh-CN")
+
+    # Legacy file without external editor keys falls back to defaults
+    initial = service.get()
+    assert initial.external_editor == "auto"
+    assert initial.external_editor_command == ""
+
+    # Update editor and custom command via UpdatePreferences alias validation
+    update = UpdatePreferences.model_validate(
+        {"externalEditor": "custom", "externalEditorCommand": "  /usr/local/bin/zed  "}
+    )
+    updated = service.update(
+        external_editor=update.external_editor,
+        external_editor_command=update.external_editor_command,
+    )
+    assert updated.external_editor == "custom"
+    assert updated.external_editor_command == "/usr/local/bin/zed"
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "language": "zh-CN",
+        "theme": "dark",
+        "externalEditor": "custom",
+        "externalEditorCommand": "/usr/local/bin/zed",
+    }
+
+    # Unrelated updates (theme / remoteAccess) preserve external editor fields
+    service.update(theme="light")
+    store.update_remote_access(StoredRemoteAccessPreferences(enabled=False))
+    reloaded = PreferencesService("system", "system", FilePreferencesStore(path), "zh-CN").get()
+    assert reloaded.external_editor == "custom"
+    assert reloaded.external_editor_command == "/usr/local/bin/zed"
+
+    # Switching editor and clearing command with whitespace removes command key cleanly
+    cleared = service.update(external_editor="cursor", external_editor_command="   ")
+    assert cleared.external_editor == "cursor"
+    assert cleared.external_editor_command == ""
+    persisted = json.loads(path.read_text(encoding="utf-8"))
+    assert persisted["externalEditor"] == "cursor"
+    assert "externalEditorCommand" not in persisted
+
+    # Validation rejects invalid editor enum, nulls, control chars, and overly long commands
+    for invalid in (
+        {"externalEditor": "vim"},
+        {"externalEditor": None},
+        {"externalEditorCommand": None},
+        {"externalEditorCommand": "code\x00--goto"},
+        {"externalEditorCommand": "code\n--goto"},
+        {"externalEditorCommand": "code\r--goto"},
+        {"externalEditorCommand": "x" * 501},
+    ):
+        with pytest.raises(ValidationError):
+            UpdatePreferences.model_validate(invalid)

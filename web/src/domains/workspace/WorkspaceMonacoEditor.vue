@@ -1,0 +1,216 @@
+<template>
+  <div class="ws-monaco-host">
+    <div v-if="loading" class="ws-monaco-overlay">
+      <LoaderCircle class="ws-spin" :size="16" aria-hidden="true" />
+      <span>{{ t("workspace.stage.loadingEditor") }}</span>
+    </div>
+    <div v-else-if="loadError" class="ws-monaco-overlay is-error">
+      <span>{{ t("workspace.stage.loadEditorError") }}</span>
+    </div>
+    <div ref="containerRef" class="ws-monaco-container" />
+  </div>
+</template>
+
+<script setup lang="ts">
+  import { LoaderCircle } from "@lucide/vue";
+  import type * as Monaco from "monaco-editor";
+  import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+
+  import { createReadOnlyEditorOptions, loadMonaco, observeMonacoTheme } from "./monacoLoader";
+  import type { MonacoModule } from "./monacoLoader";
+  import { useWorkspaceText } from "./workspaceI18n";
+
+  const props = withDefaults(
+    defineProps<{
+      content: string;
+      language?: string;
+      path?: string;
+      line?: number;
+      column?: number;
+    }>(),
+    {
+      language: "plaintext",
+      path: "",
+      line: undefined,
+      column: undefined,
+    },
+  );
+
+  const t = useWorkspaceText();
+  const containerRef = ref<HTMLElement | null>(null);
+  const loading = ref(true);
+  const loadError = ref<unknown>(null);
+
+  let monaco: MonacoModule | null = null;
+  let editor: Monaco.editor.IStandaloneCodeEditor | null = null;
+  let model: Monaco.editor.ITextModel | null = null;
+  let decorations: Monaco.editor.IEditorDecorationsCollection | null = null;
+  let stopThemeObserver: (() => void) | null = null;
+  let unmounted = false;
+
+  function applyLineTarget(line?: number, column?: number): void {
+    if (!editor || !monaco || !model) {
+      return;
+    }
+    if (!line || line < 1) {
+      decorations?.clear();
+      return;
+    }
+    const maxLine = Math.max(1, model.getLineCount());
+    const clampedLine = Math.min(Math.max(1, Math.floor(line)), maxLine);
+    const clampedColumn = Math.max(1, Math.floor(column ?? 1));
+    editor.setPosition({ lineNumber: clampedLine, column: clampedColumn });
+    editor.revealLineInCenter(clampedLine);
+    const range = new monaco.Range(clampedLine, 1, clampedLine, 1);
+    const next = [
+      {
+        range,
+        options: {
+          isWholeLine: true,
+          className: "ws-monaco-highlight-line",
+        },
+      },
+    ];
+    if (decorations) {
+      decorations.set(next);
+    } else {
+      decorations = editor.createDecorationsCollection(next);
+    }
+  }
+
+  function syncModel(): void {
+    if (!monaco || !editor) {
+      return;
+    }
+    const nextModel = monaco.editor.createModel(props.content, props.language || "plaintext");
+    const previous = model;
+    model = nextModel;
+    editor.setModel(nextModel);
+    previous?.dispose();
+    if (!props.line || props.line < 1) {
+      editor.setScrollTop(0);
+      editor.setScrollLeft(0);
+    }
+    applyLineTarget(props.line, props.column);
+  }
+
+  async function initEditor(): Promise<void> {
+    if (!containerRef.value) {
+      return;
+    }
+    loading.value = true;
+    loadError.value = null;
+    try {
+      const mod = await loadMonaco();
+      if (unmounted || !containerRef.value) {
+        return;
+      }
+      monaco = mod;
+      model = mod.editor.createModel(props.content, props.language || "plaintext");
+      editor = mod.editor.create(containerRef.value, {
+        ...createReadOnlyEditorOptions(),
+        model,
+      });
+      stopThemeObserver = observeMonacoTheme(mod);
+      applyLineTarget(props.line, props.column);
+    } catch (error) {
+      if (!unmounted) {
+        loadError.value = error;
+      }
+    } finally {
+      if (!unmounted) {
+        loading.value = false;
+      }
+    }
+  }
+
+  function revealLine(line: number, column = 1): void {
+    applyLineTarget(line, column);
+    editor?.focus();
+  }
+
+  function focus(): void {
+    editor?.focus();
+  }
+
+  watch(
+    () => [props.content, props.language, props.path] as const,
+    () => {
+      syncModel();
+    },
+  );
+
+  watch(
+    () => [props.line, props.column] as const,
+    ([line, column]) => {
+      applyLineTarget(line, column);
+    },
+  );
+
+  onMounted(() => {
+    void initEditor();
+  });
+
+  onBeforeUnmount(() => {
+    unmounted = true;
+    stopThemeObserver?.();
+    stopThemeObserver = null;
+    decorations?.clear();
+    decorations = null;
+    editor?.dispose();
+    editor = null;
+    model?.dispose();
+    model = null;
+  });
+
+  defineExpose({ revealLine, focus });
+</script>
+
+<style scoped>
+  .ws-monaco-host {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: hsl(var(--card));
+  }
+
+  .ws-monaco-container {
+    width: 100%;
+    height: 100%;
+  }
+
+  .ws-monaco-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    background: hsl(var(--card));
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+  }
+
+  .ws-monaco-overlay.is-error {
+    color: hsl(var(--destructive));
+  }
+
+  .ws-monaco-host :deep(.ws-monaco-highlight-line) {
+    background: hsl(var(--primary) / 0.14);
+  }
+
+  .ws-spin {
+    animation: ws-spin 800ms linear infinite;
+  }
+
+  @keyframes ws-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+</style>

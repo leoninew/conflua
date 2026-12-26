@@ -3,6 +3,7 @@ import { HTTP_TIMEOUT_MS, apiClient } from "@/services/api";
 
 export type LanguagePreference = "system" | ResolvedLanguage;
 export type ThemePreference = "system" | "light" | "dark";
+export type ExternalEditorPreference = "auto" | "vscode" | "cursor" | "windsurf" | "custom";
 export type CodexPermission = "full-access" | "workspace-write" | "read-only";
 export type AntigravityPermission = "full-access" | "sandbox-auto" | "accept-edits" | "plan";
 export type GrokPermission = "default" | "full-access";
@@ -48,6 +49,8 @@ export type Preferences = {
   language: LanguagePreference;
   resolvedLanguage: ResolvedLanguage;
   theme: ThemePreference;
+  externalEditor?: ExternalEditorPreference;
+  externalEditorCommand?: string;
   agents?: Omit<AgentPreferences, "grok" | "claude"> &
     Partial<Pick<AgentPreferences, "grok" | "claude">>;
 };
@@ -56,6 +59,8 @@ export type PreferencesUpdate = {
   userName?: string;
   language?: LanguagePreference;
   theme?: ThemePreference;
+  externalEditor?: ExternalEditorPreference;
+  externalEditorCommand?: string;
   agents?: AgentPreferencesUpdate;
 };
 

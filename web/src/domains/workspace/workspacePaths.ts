@@ -1,0 +1,249 @@
+import type { WorkspaceRoot, WorkspaceRootChanges } from "@/services/workspaceFilesApi";
+
+export type WorkspaceTabViewKind = "preview" | "source" | "diff";
+
+const MARKDOWN_EXTENSIONS = new Set([".md", ".mdx", ".markdown"]);
+
+const EXTENSION_LANGUAGE_MAP: Readonly<Record<string, string>> = {
+  ".ts": "typescript",
+  ".mts": "typescript",
+  ".cts": "typescript",
+  ".tsx": "typescript",
+  ".js": "javascript",
+  ".mjs": "javascript",
+  ".cjs": "javascript",
+  ".jsx": "javascript",
+  ".vue": "html",
+  ".html": "html",
+  ".htm": "html",
+  ".xml": "xml",
+  ".svg": "xml",
+  ".css": "css",
+  ".scss": "scss",
+  ".less": "less",
+  ".json": "json",
+  ".jsonc": "json",
+  ".yaml": "yaml",
+  ".yml": "yaml",
+  ".toml": "ini",
+  ".ini": "ini",
+  ".py": "python",
+  ".pyi": "python",
+  ".go": "go",
+  ".rs": "rust",
+  ".java": "java",
+  ".kt": "kotlin",
+  ".c": "c",
+  ".h": "c",
+  ".cpp": "cpp",
+  ".cc": "cpp",
+  ".cxx": "cpp",
+  ".hpp": "cpp",
+  ".cs": "csharp",
+  ".sql": "sql",
+  ".sh": "shell",
+  ".bash": "shell",
+  ".zsh": "shell",
+  ".ps1": "powershell",
+  ".psm1": "powershell",
+  ".md": "markdown",
+  ".mdx": "markdown",
+  ".markdown": "markdown",
+  ".txt": "plaintext",
+  ".log": "plaintext",
+};
+
+const HINT_ALIAS_MAP: Readonly<Record<string, string>> = {
+  ts: "typescript",
+  tsx: "typescript",
+  typescript: "typescript",
+  js: "javascript",
+  jsx: "javascript",
+  javascript: "javascript",
+  py: "python",
+  python: "python",
+  golang: "go",
+  go: "go",
+  rs: "rust",
+  rust: "rust",
+  sh: "shell",
+  bash: "shell",
+  zsh: "shell",
+  shell: "shell",
+  shellscript: "shell",
+  ps1: "powershell",
+  pwsh: "powershell",
+  powershell: "powershell",
+  yml: "yaml",
+  yaml: "yaml",
+  json: "json",
+  jsonc: "json",
+  html: "html",
+  htm: "html",
+  vue: "html",
+  xml: "xml",
+  svg: "xml",
+  css: "css",
+  scss: "scss",
+  less: "less",
+  sql: "sql",
+  md: "markdown",
+  markdown: "markdown",
+  plaintext: "plaintext",
+  text: "plaintext",
+};
+
+export function normalizeRelativePath(raw: string): string {
+  const normalized = raw
+    .replace(/\\/g, "/")
+    .replace(/^(?:\.\/)+/, "")
+    .replace(/^\/+/, "");
+  return normalized;
+}
+
+export function fileBaseName(path: string): string {
+  const normalized = normalizeRelativePath(path);
+  const slashIndex = normalized.lastIndexOf("/");
+  return slashIndex >= 0 ? normalized.slice(slashIndex + 1) : normalized;
+}
+
+export function fileParentDir(path: string): string {
+  const normalized = normalizeRelativePath(path);
+  const slashIndex = normalized.lastIndexOf("/");
+  return slashIndex >= 0 ? normalized.slice(0, slashIndex) : "";
+}
+
+export function fileExtension(path: string): string {
+  const name = fileBaseName(path).toLowerCase();
+  const dotIndex = name.lastIndexOf(".");
+  return dotIndex > 0 ? name.slice(dotIndex) : "";
+}
+
+export function isMarkdownPath(path: string): boolean {
+  return MARKDOWN_EXTENSIONS.has(fileExtension(path));
+}
+
+export function inferLanguageFromPath(path: string, hint?: string | null): string {
+  const normalizedHint = hint?.trim().toLowerCase();
+  if (normalizedHint) {
+    const mapped = HINT_ALIAS_MAP[normalizedHint];
+    if (mapped) {
+      return mapped;
+    }
+    if (Object.values(EXTENSION_LANGUAGE_MAP).includes(normalizedHint)) {
+      return normalizedHint;
+    }
+  }
+  const name = fileBaseName(path).toLowerCase();
+  if (name === "dockerfile" || name.startsWith("dockerfile.")) {
+    return "dockerfile";
+  }
+  if (name === "makefile" || name === "gnumakefile") {
+    return "plaintext";
+  }
+  return EXTENSION_LANGUAGE_MAP[fileExtension(path)] ?? "plaintext";
+}
+
+export function makeTabKey(rootId: string, path: string, viewKind: WorkspaceTabViewKind): string {
+  return `${rootId}\0${normalizeRelativePath(path)}\0${viewKind}`;
+}
+
+export function makeDirKey(rootId: string, path: string): string {
+  return `${rootId}\0${normalizeRelativePath(path)}`;
+}
+
+export function shortRootBadge(
+  root:
+    | Pick<WorkspaceRoot, "kind" | "label" | "channelName">
+    | { kind: string; label: string; channelName?: string | null },
+  mainFallbackLabel = "Main",
+): string {
+  if (root.kind === "main") {
+    return mainFallbackLabel;
+  }
+  const raw = (root.channelName || root.label || "").trim();
+  if (!raw) {
+    return "WT";
+  }
+  return raw.length > 14 ? `${raw.slice(0, 12)}…` : raw;
+}
+
+export function formatFileSize(bytes: number | null | undefined): string {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
+    return "0 B";
+  }
+  if (bytes < 1024) {
+    return `${Math.round(bytes)} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatStatusLetter(status: string): string {
+  const upper = status.trim().toUpperCase();
+  if (!upper) {
+    return "M";
+  }
+  if (upper === "?" || upper === "??" || upper === "UNTRACKED" || upper === "U") {
+    return "U";
+  }
+  if (upper.startsWith("A")) {
+    return "A";
+  }
+  if (upper.startsWith("D")) {
+    return "D";
+  }
+  if (upper.startsWith("R")) {
+    return "R";
+  }
+  if (upper.startsWith("C")) {
+    return "C";
+  }
+  if (upper.startsWith("M")) {
+    return "M";
+  }
+  return upper[0];
+}
+
+export function statusTone(
+  status: string,
+): "modified" | "added" | "deleted" | "renamed" | "untracked" {
+  const letter = formatStatusLetter(status);
+  if (letter === "A") {
+    return "added";
+  }
+  if (letter === "D") {
+    return "deleted";
+  }
+  if (letter === "R" || letter === "C") {
+    return "renamed";
+  }
+  if (letter === "U") {
+    return "untracked";
+  }
+  return "modified";
+}
+
+export function summarizeRootChanges(rootChanges: Pick<WorkspaceRootChanges, "files">): {
+  count: number;
+  insertions: number;
+  deletions: number;
+} {
+  let insertions = 0;
+  let deletions = 0;
+  for (const file of rootChanges.files) {
+    if (typeof file.insertions === "number" && Number.isFinite(file.insertions)) {
+      insertions += file.insertions;
+    }
+    if (typeof file.deletions === "number" && Number.isFinite(file.deletions)) {
+      deletions += file.deletions;
+    }
+  }
+  return {
+    count: rootChanges.files.length,
+    insertions,
+    deletions,
+  };
+}

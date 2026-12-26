@@ -1,0 +1,403 @@
+<template>
+  <div class="ws-markdown-scroll" @click="onContentClick">
+    <div v-if="!content.trim()" class="ws-markdown-empty">
+      {{ t("workspace.markdown.empty") }}
+    </div>
+    <!-- eslint-disable-next-line vue/no-v-html -->
+    <article v-else class="ws-markdown-body" v-html="renderedHtml" />
+  </div>
+</template>
+
+<script setup lang="ts">
+  import MarkdownIt from "markdown-it";
+  import { computed } from "vue";
+
+  import { highlightCodeHtml, normalizeCodeLanguage } from "@/domains/room/codeHighlight";
+  import { copyText } from "@/utils/clipboard";
+  import { useWorkspaceText } from "./workspaceI18n";
+
+  const props = defineProps<{
+    content: string;
+    path?: string;
+  }>();
+
+  const emit = defineEmits<{
+    (e: "navigate-link", href: string): void;
+  }>();
+
+  const t = useWorkspaceText();
+
+  const md = new MarkdownIt({
+    html: false,
+    breaks: false,
+    linkify: true,
+    typographer: false,
+  });
+
+  function isExternalHref(href: string): boolean {
+    return /^https?:\/\//i.test(href) || /^mailto:/i.test(href);
+  }
+
+  function isSafeHref(href: string): boolean {
+    const trimmed = href.trim().toLowerCase();
+    if (
+      trimmed.startsWith("javascript:") ||
+      trimmed.startsWith("data:") ||
+      trimmed.startsWith("vbscript:")
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  md.renderer.rules.link_open = (tokens, index, options, _env, self) => {
+    const token = tokens[index];
+    const rawHref = token.attrGet("href");
+    const href = typeof rawHref === "string" ? rawHref : "";
+    if (!isSafeHref(href)) {
+      token.attrSet("href", "#");
+    } else if (isExternalHref(href)) {
+      token.attrSet("target", "_blank");
+      token.attrSet("rel", "noopener noreferrer");
+    } else {
+      token.attrSet("data-ws-md-link", href);
+    }
+    return self.renderToken(tokens, index, options);
+  };
+
+  md.renderer.rules.fence = (tokens, index, options, env) => {
+    const token = tokens[index];
+    const envData = env as { copyLabel: string } | undefined;
+    const info = token.info ? md.utils.unescapeAll(token.info).trim() : "";
+    const rawLang = info ? info.split(/\s+/, 1)[0] : "";
+    const langName = normalizeCodeLanguage(rawLang);
+    const highlighted = highlightCodeHtml(token.content, langName, {
+      escapeHtml: md.utils.escapeHtml,
+    });
+    const escapedLang = md.utils.escapeHtml(langName || "text");
+    const copyLabel = md.utils.escapeHtml(envData?.copyLabel || "Copy");
+    const classPrefix = options.langPrefix ?? "language-";
+    const codeClass = langName ? ` class="${md.utils.escapeHtml(classPrefix + langName)}"` : "";
+    return (
+      `<div class="ws-md-code-block" data-code-lang="${escapedLang}">` +
+      `<div class="ws-md-code-header">` +
+      `<span class="ws-md-code-lang">${escapedLang}</span>` +
+      `<button type="button" class="ws-md-code-copy" data-ws-copy-code="true">${copyLabel}</button>` +
+      `</div>` +
+      `<pre><code${codeClass}>${highlighted}</code></pre>` +
+      `</div>\n`
+    );
+  };
+
+  const renderedHtml = computed(() =>
+    md.render(props.content, { copyLabel: t("workspace.markdown.copyCode") }),
+  );
+
+  async function onContentClick(event: MouseEvent): Promise<void> {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) {
+      return;
+    }
+
+    const copyBtn = target.closest<HTMLButtonElement>("button[data-ws-copy-code]");
+    if (copyBtn) {
+      const codeEl = copyBtn.closest(".ws-md-code-block")?.querySelector("pre > code");
+      if (codeEl) {
+        const text = codeEl.textContent ?? "";
+        await copyText(text);
+        const original = copyBtn.textContent;
+        copyBtn.dataset.copied = "true";
+        copyBtn.textContent = t("workspace.markdown.copiedCode");
+        setTimeout(() => {
+          copyBtn.dataset.copied = "false";
+          copyBtn.textContent = original || t("workspace.markdown.copyCode");
+        }, 1600);
+      }
+      return;
+    }
+
+    const link = target.closest<HTMLAnchorElement>("a[data-ws-md-link]");
+    if (link) {
+      const href = link.dataset.wsMdLink;
+      if (href && !href.startsWith("#")) {
+        event.preventDefault();
+        emit("navigate-link", href);
+      }
+    }
+  }
+</script>
+
+<style scoped>
+  .ws-markdown-scroll {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 28px 36px 48px;
+    background: hsl(var(--card));
+  }
+
+  .ws-markdown-empty {
+    max-width: 820px;
+    margin: 24px auto;
+    padding: 24px;
+    border: 1px dashed hsl(var(--border));
+    border-radius: var(--radius-md);
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-body);
+    text-align: center;
+  }
+
+  .ws-markdown-body {
+    max-width: 820px;
+    margin: 0 auto;
+    color: hsl(var(--foreground));
+    font-size: var(--font-size-body);
+    line-height: 1.7;
+    overflow-wrap: break-word;
+  }
+
+  .ws-markdown-body :deep(h1) {
+    margin: 0 0 16px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid hsl(var(--border));
+    font-size: 24px;
+    line-height: 1.3;
+    font-weight: 600;
+  }
+
+  .ws-markdown-body :deep(h2) {
+    margin: 26px 0 12px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid hsl(var(--border) / 0.65);
+    font-size: 18px;
+    line-height: 1.35;
+    font-weight: 600;
+  }
+
+  .ws-markdown-body :deep(h3) {
+    margin: 20px 0 8px;
+    font-size: 15px;
+    line-height: 1.4;
+    font-weight: 600;
+  }
+
+  .ws-markdown-body :deep(p) {
+    margin: 10px 0;
+  }
+
+  .ws-markdown-body :deep(ul),
+  .ws-markdown-body :deep(ol) {
+    margin: 10px 0;
+    padding-left: 24px;
+  }
+
+  .ws-markdown-body :deep(ul) {
+    list-style: disc;
+  }
+
+  .ws-markdown-body :deep(ol) {
+    list-style: decimal;
+  }
+
+  .ws-markdown-body :deep(li) {
+    margin: 4px 0;
+  }
+
+  .ws-markdown-body :deep(blockquote) {
+    margin: 14px 0;
+    padding: 10px 14px;
+    border-left: 3px solid hsl(var(--primary));
+    border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+    background: hsl(var(--primary) / 0.06);
+    color: hsl(var(--foreground) / 0.9);
+  }
+
+  .ws-markdown-body :deep(blockquote > p) {
+    margin: 0;
+  }
+
+  .ws-markdown-body :deep(a) {
+    color: hsl(var(--primary));
+    text-decoration: none;
+  }
+
+  .ws-markdown-body :deep(a:hover) {
+    text-decoration: underline;
+  }
+
+  .ws-markdown-body :deep(code) {
+    padding: 2px 5px;
+    border-radius: var(--radius-xs);
+    background: hsl(var(--muted));
+    font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+    font-size: 0.9em;
+  }
+
+  .ws-markdown-body :deep(table) {
+    width: 100%;
+    margin: 14px 0;
+    border-collapse: collapse;
+    font-size: var(--font-size-caption);
+    line-height: 1.5;
+  }
+
+  .ws-markdown-body :deep(th),
+  .ws-markdown-body :deep(td) {
+    padding: 8px 12px;
+    border: 1px solid hsl(var(--border));
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .ws-markdown-body :deep(th) {
+    background: hsl(var(--muted) / 0.65);
+    font-weight: 600;
+  }
+
+  .ws-markdown-body :deep(hr) {
+    margin: 22px 0;
+    border: 0;
+    border-top: 1px solid hsl(var(--border));
+  }
+
+  .ws-markdown-body :deep(.ws-md-code-block) {
+    margin: 14px 0;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-sm);
+    background: hsl(var(--background) / 0.65);
+    overflow: hidden;
+  }
+
+  .ws-markdown-body :deep(.ws-md-code-header) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 12px;
+    border-bottom: 1px solid hsl(var(--border) / 0.7);
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+  }
+
+  .ws-markdown-body :deep(.ws-md-code-lang) {
+    font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+    text-transform: lowercase;
+  }
+
+  .ws-markdown-body :deep(.ws-md-code-copy) {
+    border: 0;
+    background: transparent;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    padding: 0;
+  }
+
+  .ws-markdown-body :deep(.ws-md-code-copy:hover) {
+    color: hsl(var(--foreground));
+    text-decoration: underline;
+  }
+
+  .ws-markdown-body :deep(.ws-md-code-copy[data-copied="true"]) {
+    color: hsl(var(--success));
+  }
+
+  .ws-markdown-body :deep(.ws-md-code-block pre) {
+    margin: 0;
+    padding: 12px 14px;
+    overflow-x: auto;
+    background: transparent;
+    line-height: 1.55;
+  }
+
+  .ws-markdown-body :deep(.ws-md-code-block pre code) {
+    padding: 0;
+    background: transparent;
+    font-size: 13px;
+  }
+
+  .ws-markdown-body :deep(.code-tok-comment) {
+    color: #6a737d;
+    font-style: italic;
+  }
+
+  .ws-markdown-body :deep(.code-tok-string) {
+    color: #0a6e31;
+  }
+
+  .ws-markdown-body :deep(.code-tok-number) {
+    color: #0550ae;
+  }
+
+  .ws-markdown-body :deep(.code-tok-keyword) {
+    color: #2563eb;
+  }
+
+  .ws-markdown-body :deep(.code-tok-type) {
+    color: #7c3aed;
+  }
+
+  .ws-markdown-body :deep(.code-tok-property) {
+    color: #953800;
+  }
+
+  .ws-markdown-body :deep(.code-tok-flag) {
+    color: #0969da;
+  }
+
+  .ws-markdown-body :deep(.code-tok-diff-add) {
+    color: #116329;
+    background: rgba(46, 160, 67, 0.14);
+  }
+
+  .ws-markdown-body :deep(.code-tok-diff-del) {
+    color: #82071e;
+    background: rgba(248, 81, 73, 0.14);
+  }
+
+  .ws-markdown-body :deep(.code-tok-diff-hunk) {
+    color: #0550ae;
+    font-weight: 500;
+  }
+
+  :global(.dark) .ws-markdown-body :deep(.code-tok-comment) {
+    color: #8b949e;
+  }
+
+  :global(.dark) .ws-markdown-body :deep(.code-tok-string) {
+    color: #7ee787;
+  }
+
+  :global(.dark) .ws-markdown-body :deep(.code-tok-number) {
+    color: #79c0ff;
+  }
+
+  :global(.dark) .ws-markdown-body :deep(.code-tok-keyword) {
+    color: #ff7b72;
+  }
+
+  :global(.dark) .ws-markdown-body :deep(.code-tok-type) {
+    color: #d2a8ff;
+  }
+
+  :global(.dark) .ws-markdown-body :deep(.code-tok-property) {
+    color: #ffa657;
+  }
+
+  :global(.dark) .ws-markdown-body :deep(.code-tok-flag) {
+    color: #79c0ff;
+  }
+
+  :global(.dark) .ws-markdown-body :deep(.code-tok-diff-add) {
+    color: #7ee787;
+    background: rgba(46, 160, 67, 0.2);
+  }
+
+  :global(.dark) .ws-markdown-body :deep(.code-tok-diff-del) {
+    color: #ffa198;
+    background: rgba(248, 81, 73, 0.2);
+  }
+
+  :global(.dark) .ws-markdown-body :deep(.code-tok-diff-hunk) {
+    color: #79c0ff;
+  }
+</style>

@@ -20,6 +20,7 @@
         collapsible
       >
         <div v-if="isCollapsed" class="room-panel-rail">
+          <slot name="rail-switcher" />
           <DesktopPeerSwitcher v-if="desktopPeerAvailable" rail @mousedown.stop @touchstart.stop />
           <RemoteInstanceButton
             v-else-if="showRemoteHostButton"
@@ -77,13 +78,13 @@
         <slot />
       </SplitterPanel>
       <SplitterResizeHandle
-        v-if="!compact"
+        v-if="!compact && !filesMode"
         class="room-resize-handle"
         :aria-label="t('sidebar.resizeRight')"
         @keydown.capture="guardCollapsedResize($event, detailsPanel?.isCollapsed)"
       />
       <SplitterPanel
-        v-if="!compact"
+        v-if="!compact && !filesMode"
         id="room-details-panel"
         ref="detailsPanel"
         v-slot="{ isCollapsed }"
@@ -138,7 +139,7 @@
     <template v-else>
       <slot />
     </template>
-    <DialogRoot v-if="compact" :open="detailsOpen" @update:open="updateDetailsOpen">
+    <DialogRoot v-if="compact && !filesMode" :open="detailsOpen" @update:open="updateDetailsOpen">
       <DialogPortal>
         <DialogOverlay class="room-drawer-overlay" />
         <DialogContent
@@ -185,6 +186,7 @@
   const { available: desktopPeerAvailable } = useDesktopPeerSwitcher();
   const props = defineProps<{
     detailsOpen: boolean;
+    filesMode?: boolean;
   }>();
   const emit = defineEmits<{
     collapseDetails: [];
@@ -217,9 +219,11 @@
     desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("toggle-right-panel") : undefined,
   );
   const detailsVisible = computed(() =>
-    compact.value
-      ? props.detailsOpen
-      : !(detailsPanel.value?.isCollapsed ?? panelPreferences.collapsed.details),
+    props.filesMode
+      ? false
+      : compact.value
+        ? props.detailsOpen
+        : !(detailsPanel.value?.isCollapsed ?? panelPreferences.collapsed.details),
   );
   let previousDetailsFocus: HTMLElement | null = null;
   let changingViewport = false;
@@ -302,6 +306,15 @@
     }
   }
 
+  function expandNavigation(): void {
+    if (mobile.value) {
+      return;
+    }
+    if (navigationPanel.value?.isCollapsed) {
+      restoreNavigation();
+    }
+  }
+
   function toggleDetails(): void {
     if (mobile.value) {
       return;
@@ -318,6 +331,7 @@
   }
 
   defineExpose({
+    expandNavigation,
     toggleNavigation,
     toggleDetails,
   });

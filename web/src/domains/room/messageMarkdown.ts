@@ -6,6 +6,12 @@ import { skillIcon } from "@/domains/room/skillIcon";
 import { isDesktopShell, resolveRemoteApiUrl } from "@/services/remoteContext";
 import type { CapabilityReference, SkillReference } from "@/services/roomApi";
 
+export type WorkspaceFileReference = {
+  path: string;
+  line?: number;
+  column?: number;
+};
+
 type MessageEnvironment = {
   skills: Map<string, SkillReference>;
   skillDescriptions: ReadonlyMap<string, string>;
@@ -14,7 +20,173 @@ type MessageEnvironment = {
   highlightKeyword: string;
   copyCodeLabel: string;
   copyCodeAriaLabel: string;
+  enableWorkspaceFileLinks: boolean;
 };
+
+const KNOWN_FILE_EXTENSIONS = new Set([
+  "ts",
+  "mts",
+  "cts",
+  "tsx",
+  "js",
+  "mjs",
+  "cjs",
+  "jsx",
+  "vue",
+  "svelte",
+  "html",
+  "htm",
+  "xml",
+  "svg",
+  "css",
+  "scss",
+  "less",
+  "json",
+  "jsonc",
+  "yaml",
+  "yml",
+  "toml",
+  "ini",
+  "cfg",
+  "conf",
+  "env",
+  "py",
+  "pyi",
+  "go",
+  "rs",
+  "java",
+  "kt",
+  "kts",
+  "c",
+  "h",
+  "cpp",
+  "cc",
+  "cxx",
+  "hpp",
+  "cs",
+  "fs",
+  "rb",
+  "php",
+  "swift",
+  "sql",
+  "sh",
+  "bash",
+  "zsh",
+  "ps1",
+  "psm1",
+  "bat",
+  "cmd",
+  "md",
+  "mdx",
+  "markdown",
+  "txt",
+  "log",
+  "csv",
+  "lock",
+  "proto",
+  "graphql",
+  "gql",
+  "tf",
+]);
+
+const KNOWN_EXTENSIONLESS_NAMES = new Set([
+  "Makefile",
+  "Dockerfile",
+  "LICENSE",
+  "README",
+  "Procfile",
+  "Gemfile",
+]);
+
+const FORBIDDEN_PATH_CHARS = /[\0<>\"'`*|;=()\[\]{}$%!~@&,]/;
+const PROTOCOL_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
+const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:[\\/]/;
+
+export function parseWorkspaceFileReference(raw: string): WorkspaceFileReference | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 240 || /\s/.test(trimmed)) {
+    return null;
+  }
+  if (
+    PROTOCOL_PREFIX.test(trimmed) ||
+    trimmed.toLowerCase().startsWith("mailto:") ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    trimmed.startsWith("#") ||
+    trimmed.startsWith("-") ||
+    WINDOWS_DRIVE_PREFIX.test(trimmed) ||
+    FORBIDDEN_PATH_CHARS.test(trimmed)
+  ) {
+    return null;
+  }
+
+  let candidate = trimmed;
+  let line: number | undefined;
+  let column: number | undefined;
+
+  const hashLineMatch = /^([^#]+)#L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/i.exec(candidate);
+  if (hashLineMatch) {
+    candidate = hashLineMatch[1];
+    line = Number(hashLineMatch[2]);
+    if (hashLineMatch[3]) {
+      column = Number(hashLineMatch[3]);
+    }
+  } else {
+    const colonLineMatch = /^(.+?):(\d+)(?::(\d+))?$/.exec(candidate);
+    if (colonLineMatch) {
+      candidate = colonLineMatch[1];
+      line = Number(colonLineMatch[2]);
+      if (colonLineMatch[3]) {
+        column = Number(colonLineMatch[3]);
+      }
+    }
+  }
+
+  if (line !== undefined && (!Number.isInteger(line) || line < 1 || line > 1_000_000)) {
+    return null;
+  }
+  if (column !== undefined && (!Number.isInteger(column) || column < 1 || column > 100_000)) {
+    return null;
+  }
+
+  const normalized = candidate.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+  if (!normalized || normalized.endsWith("/") || normalized.includes(":")) {
+    return null;
+  }
+
+  const segments = normalized.split("/");
+  if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
+    return null;
+  }
+  if (segments[0] === ".git") {
+    return null;
+  }
+
+  const baseName = segments[segments.length - 1];
+  const hasSlash = segments.length > 1;
+  const dotIndex = baseName.lastIndexOf(".");
+  if (dotIndex > 0) {
+    const ext = baseName.slice(dotIndex + 1).toLowerCase();
+    if (!KNOWN_FILE_EXTENSIONS.has(ext) && !(hasSlash && /^[a-z0-9]{1,8}$/.test(ext))) {
+      return null;
+    }
+  } else if (!KNOWN_EXTENSIONLESS_NAMES.has(baseName)) {
+    return null;
+  }
+
+  return {
+    path: normalized,
+    ...(line !== undefined ? { line } : {}),
+    ...(column !== undefined ? { column } : {}),
+  };
+}
+
+function buildWorkspaceAttrs(ref: WorkspaceFileReference): string {
+  const pathAttr = `data-workspace-file-path="${markdown.utils.escapeHtml(ref.path)}"`;
+  const lineAttr = ref.line !== undefined ? ` data-workspace-file-line="${ref.line}"` : "";
+  const colAttr = ref.column !== undefined ? ` data-workspace-file-column="${ref.column}"` : "";
+  return `${pathAttr}${lineAttr}${colAttr}`;
+}
 
 const markdown = new MarkdownIt({ breaks: true });
 
@@ -43,10 +215,28 @@ function renderCodeContainer(
   );
 }
 
-markdown.renderer.rules.link_open = (tokens, index, options, _environment, renderer) => {
+markdown.renderer.rules.link_open = (tokens, index, options, environment, renderer) => {
+  const token = tokens[index];
+  const env = environment as MessageEnvironment | undefined;
+  const rawHref = token.attrGet("href");
+  const href = typeof rawHref === "string" ? rawHref : "";
+  if (env?.enableWorkspaceFileLinks) {
+    const fileRef = parseWorkspaceFileReference(href);
+    if (fileRef) {
+      token.attrJoin("class", "message-workspace-file-link");
+      token.attrSet("data-workspace-file-path", fileRef.path);
+      if (fileRef.line !== undefined) {
+        token.attrSet("data-workspace-file-line", String(fileRef.line));
+      }
+      if (fileRef.column !== undefined) {
+        token.attrSet("data-workspace-file-column", String(fileRef.column));
+      }
+      return renderer.renderToken(tokens, index, options);
+    }
+  }
   if (isDesktopShell()) {
-    tokens[index].attrSet("target", "_blank");
-    tokens[index].attrSet("rel", "noopener noreferrer");
+    token.attrSet("target", "_blank");
+    token.attrSet("rel", "noopener noreferrer");
   }
   return renderer.renderToken(tokens, index, options);
 };
@@ -103,6 +293,12 @@ markdown.renderer.rules.code_inline = (tokens, index, _options, environment, ren
     env?.highlightKeyword ?? "",
     markdown.utils.escapeHtml,
   );
+  if (env?.enableWorkspaceFileLinks) {
+    const fileRef = parseWorkspaceFileReference(token.content);
+    if (fileRef) {
+      return `<code class="message-workspace-file-link" role="button" tabindex="0" ${buildWorkspaceAttrs(fileRef)}>${content}</code>`;
+    }
+  }
   return `<code${renderer.renderAttrs(token)}>${content}</code>`;
 };
 markdown.renderer.rules.code_block = (tokens, index, _options, environment, renderer) => {
@@ -148,6 +344,7 @@ export function renderMessage(
     highlightKeyword?: string;
     copyCodeLabel?: string;
     copyCodeAriaLabel?: string;
+    enableWorkspaceFileLinks?: boolean;
   } = {},
 ): { html: string; remainingCapabilities: CapabilityReference[] } {
   const skills = new Map(
@@ -164,6 +361,7 @@ export function renderMessage(
     highlightKeyword: options.highlightKeyword?.trim() ?? "",
     copyCodeLabel,
     copyCodeAriaLabel: options.copyCodeAriaLabel ?? copyCodeLabel,
+    enableWorkspaceFileLinks: Boolean(options.enableWorkspaceFileLinks),
   };
   const html = markdown.render(content, environment);
   return {
