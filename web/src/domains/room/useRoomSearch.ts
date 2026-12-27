@@ -185,6 +185,7 @@ export function useRoomSearch(options: RoomSearchOptions) {
     const controller = new AbortController();
     searchController = controller;
     loading.value = true;
+    let shouldNotifyFilteredLoaded = false;
     try {
       const page = await fetchRoomMessages(
         roomId,
@@ -198,9 +199,7 @@ export function useRoomSearch(options: RoomSearchOptions) {
       results.value = mergeResultsDescending([], page.messages);
       hasMore.value = page.hasMore;
       nextBeforeSeq.value = page.nextBeforeSeq;
-      if (resolved.hasStructuredFilters) {
-        await options.onFilteredResultsLoaded?.();
-      }
+      shouldNotifyFilteredLoaded = resolved.hasStructuredFilters;
     } catch (caught) {
       if (
         version !== searchVersion ||
@@ -214,6 +213,9 @@ export function useRoomSearch(options: RoomSearchOptions) {
       if (version === searchVersion) {
         loading.value = false;
       }
+    }
+    if (shouldNotifyFilteredLoaded && version === searchVersion) {
+      await options.onFilteredResultsLoaded?.();
     }
   }
 

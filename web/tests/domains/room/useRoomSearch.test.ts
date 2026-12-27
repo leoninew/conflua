@@ -356,7 +356,10 @@ describe("useRoomSearch", () => {
   it("opens chat search, populates query without overwriting focus selection, and runs search via filterByQuery", async () => {
     const activeMainTab = ref<RoomMainTab>("tasks");
     const focusInput = vi.fn();
-    const onFilteredResultsLoaded = vi.fn();
+    let loadingStatesDuringNotify: boolean[] = [];
+    const onFilteredResultsLoaded = vi.fn(() => {
+      loadingStatesDuringNotify.push(search.loading.value);
+    });
     const onFocusFilteredMessage = vi.fn();
     const onJumpToMessage = vi.fn().mockResolvedValue(undefined);
     const members: Member[] = [
@@ -373,14 +376,34 @@ describe("useRoomSearch", () => {
         observedAt: null,
         deletedAt: null,
       },
+      {
+        id: "m-prod",
+        name: "产品",
+        kind: "agent",
+        initials: "产品",
+        presence: "available",
+        activity: "",
+        activitySource: "antigravity",
+        sessionId: null,
+        groupId: null,
+        observedAt: null,
+        deletedAt: null,
+      },
     ];
 
-    vi.mocked(fetchRoomMessages).mockResolvedValueOnce({
-      messages: [message(10, "older dev message"), message(15, "dev message")],
-      hasMore: false,
-      nextBeforeSeq: null,
-      hasNewer: false,
-    });
+    vi.mocked(fetchRoomMessages)
+      .mockResolvedValueOnce({
+        messages: [message(10, "older dev message"), message(15, "dev message")],
+        hasMore: false,
+        nextBeforeSeq: null,
+        hasNewer: false,
+      })
+      .mockResolvedValueOnce({
+        messages: [message(12, "dev to product"), message(20, "latest dev to product")],
+        hasMore: false,
+        nextBeforeSeq: null,
+        hasNewer: false,
+      });
 
     const scope = effectScope();
     const search = scope.run(() =>
@@ -401,6 +424,7 @@ describe("useRoomSearch", () => {
     )!;
 
     try {
+      loadingStatesDuringNotify = [];
       await search.filterByQuery("sender:开发");
 
       expect(activeMainTab.value).toBe("chat");
@@ -414,9 +438,24 @@ describe("useRoomSearch", () => {
       expect(search.filteredMessages.value.map((item) => item.seq)).toEqual([10, 15]);
       expect(focusInput).toHaveBeenCalledWith({ select: false });
       expect(onFilteredResultsLoaded).toHaveBeenCalledOnce();
+      expect(loadingStatesDuringNotify).toEqual([false]);
       expect(fetchRoomMessages).toHaveBeenCalledWith(
         "room-1",
         { senderIds: ["m-dev"], limit: 30 },
+        expect.any(AbortSignal),
+        "chan-1",
+      );
+
+      // Combined sender: + to: filter also clears loading before notifying so timeline can scroll to bottom
+      search.searchText.value = "sender:开发 to:产品";
+      await search.submitSearch();
+      expect(search.timelineFilterActive.value).toBe(true);
+      expect(search.filteredMessages.value.map((item) => item.seq)).toEqual([12, 20]);
+      expect(onFilteredResultsLoaded).toHaveBeenCalledTimes(2);
+      expect(loadingStatesDuringNotify).toEqual([false, false]);
+      expect(fetchRoomMessages).toHaveBeenLastCalledWith(
+        "room-1",
+        { senderIds: ["m-dev"], recipientIds: ["m-prod"], groupNames: ["产品"], limit: 30 },
         expect.any(AbortSignal),
         "chan-1",
       );

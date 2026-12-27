@@ -1042,7 +1042,9 @@
     onJumpToMessage: (message) => dataSync.jumpToMessageContext(message),
     onFilteredResultsLoaded: async () => {
       await nextTick();
-      timeline.value?.scrollToEnd();
+      if (search.timelineFilterActive.value && !search.loading.value) {
+        timeline.value?.scrollToEnd();
+      }
     },
     onFocusFilteredMessage: async (message) => {
       selectTimelineMessage(message.id);
