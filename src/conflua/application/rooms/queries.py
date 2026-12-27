@@ -1,5 +1,11 @@
 from conflua.application.dto.groups import MemberGroupNode, MemberTree
-from conflua.application.dto.messages import MessagePage, MessageQueuePage, MessageUpdatesQuery
+from conflua.application.dto.messages import (
+    MessagePage,
+    MessageQueuePage,
+    MessageSearchFilter,
+    MessageUpdatesQuery,
+    validate_message_search_filter,
+)
 from conflua.application.dto.rooms import (
     ChannelMessageHead,
     RoomActivity,
@@ -172,40 +178,84 @@ class RoomReader(RoomQueries):
         after_seq: int | None = None,
         around_seq: int | None = None,
         limit: int,
+        search_filter: MessageSearchFilter | None = None,
     ) -> MessagePage:
         _validate_cursor_args(before_seq, after_seq, around_seq)
+        validated_filter = (
+            validate_message_search_filter(search_filter) if search_filter is not None else None
+        )
+        active_filter = (
+            validated_filter
+            if validated_filter is not None and not validated_filter.is_empty()
+            else None
+        )
         room, channel = resolve_channel(repos, room_id, self.channel_id)
         if member_id is not None:
             active_member(repos.members.list_members(room.id, channel.id), member_id)
         if around_seq is not None:
-            raw, has_more, has_newer = repos.messages.select_around_window(
-                room.id,
-                channel.id,
-                around_seq=around_seq,
-                visible_to_member_id=member_id,
-                keyword=keyword,
-                limit=limit,
-            )
+            if active_filter is not None:
+                raw, has_more, has_newer = repos.messages.select_around_window(
+                    room.id,
+                    channel.id,
+                    around_seq=around_seq,
+                    visible_to_member_id=member_id,
+                    keyword=keyword,
+                    search_filter=active_filter,
+                    limit=limit,
+                )
+            else:
+                raw, has_more, has_newer = repos.messages.select_around_window(
+                    room.id,
+                    channel.id,
+                    around_seq=around_seq,
+                    visible_to_member_id=member_id,
+                    keyword=keyword,
+                    limit=limit,
+                )
         elif after_seq is not None:
-            raw, has_more, has_newer = repos.messages.select_window(
-                room.id,
-                channel.id,
-                visible_to_member_id=member_id,
-                keyword=keyword,
-                after_seq=after_seq,
-                forward=True,
-                limit=limit,
-            )
+            if active_filter is not None:
+                raw, has_more, has_newer = repos.messages.select_window(
+                    room.id,
+                    channel.id,
+                    visible_to_member_id=member_id,
+                    keyword=keyword,
+                    search_filter=active_filter,
+                    after_seq=after_seq,
+                    forward=True,
+                    limit=limit,
+                )
+            else:
+                raw, has_more, has_newer = repos.messages.select_window(
+                    room.id,
+                    channel.id,
+                    visible_to_member_id=member_id,
+                    keyword=keyword,
+                    after_seq=after_seq,
+                    forward=True,
+                    limit=limit,
+                )
         else:
-            raw, has_more, has_newer = repos.messages.select_window(
-                room.id,
-                channel.id,
-                visible_to_member_id=member_id,
-                keyword=keyword,
-                before_seq=before_seq,
-                forward=False,
-                limit=limit,
-            )
+            if active_filter is not None:
+                raw, has_more, has_newer = repos.messages.select_window(
+                    room.id,
+                    channel.id,
+                    visible_to_member_id=member_id,
+                    keyword=keyword,
+                    search_filter=active_filter,
+                    before_seq=before_seq,
+                    forward=False,
+                    limit=limit,
+                )
+            else:
+                raw, has_more, has_newer = repos.messages.select_window(
+                    room.id,
+                    channel.id,
+                    visible_to_member_id=member_id,
+                    keyword=keyword,
+                    before_seq=before_seq,
+                    forward=False,
+                    limit=limit,
+                )
         messages = enrich_messages(repos, room.id, channel.id, raw)
         return MessagePage(
             messages=messages,
@@ -221,18 +271,23 @@ class RoomReader(RoomQueries):
         *,
         member_id: str | None = None,
         keyword: str | None = None,
+        search_filter: MessageSearchFilter | None = None,
         before_seq: int | None = None,
         after_seq: int | None = None,
         around_seq: int | None = None,
         limit: int = 50,
     ) -> MessagePage:
         _validate_cursor_args(before_seq, after_seq, around_seq)
+        validated_filter = (
+            validate_message_search_filter(search_filter) if search_filter is not None else None
+        )
         with self.scope.read() as repos:
             return self._page_in_scope(
                 repos,
                 room_id,
                 member_id=member_id,
                 keyword=keyword,
+                search_filter=validated_filter,
                 before_seq=before_seq,
                 after_seq=after_seq,
                 around_seq=around_seq,

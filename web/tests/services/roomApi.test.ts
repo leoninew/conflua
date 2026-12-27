@@ -306,6 +306,34 @@ describe("room API", () => {
         signal,
       }),
     );
+    await fetchRoomMessages(
+      "room/one",
+      {
+        senderIds: ["m-1", "m-2"],
+        excludeSenderIds: ["m-3"],
+        recipientIds: ["m-4"],
+        groupIds: ["g-1"],
+        groupNames: ["核心组"],
+        terms: ["deploy", "failed"],
+        excludeTerms: ["noise"],
+        after: "2026-12-20T00:00:00.000Z",
+        before: "2026-12-26T00:00:00.000Z",
+        seqMin: 10,
+        seqMax: 50,
+        hasReply: true,
+        hasCode: false,
+        hasImage: true,
+        beforeSeq: 45,
+        limit: 30,
+      },
+      signal,
+      "channel-default",
+    );
+    const structuredCall = adapterMock.mock.calls.at(-1)?.[0];
+    expect(structuredCall?.params).toBeInstanceOf(URLSearchParams);
+    expect(apiClient.getUri(structuredCall)).toBe(
+      "/api/channel/channel-default/message?sender_id=m-1&sender_id=m-2&exclude_sender_id=m-3&recipient_id=m-4&group_id=g-1&group_name=%E6%A0%B8%E5%BF%83%E7%BB%84&term=deploy&term=failed&exclude_term=noise&after=2026-12-20T00%3A00%3A00.000Z&before=2026-12-26T00%3A00%3A00.000Z&seq_min=10&seq_max=50&has_reply=true&has_code=false&has_image=true&before_seq=45&limit=30",
+    );
     await fetchRoom("room/one", { aroundSeq: 42 }, signal, "channel-default");
     expect(adapterMock).toHaveBeenLastCalledWith(
       expect.objectContaining({

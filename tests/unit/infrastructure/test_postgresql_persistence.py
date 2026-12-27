@@ -19,7 +19,9 @@ from conflua.infrastructure.persistence.orm.expressions import (
     AuditTimestamp,
     insertion_order_column,
     literal_contains,
+    time_at_or_after,
     time_at_or_before,
+    time_before,
 )
 from conflua.infrastructure.persistence.orm.transaction import (
     POSTGRESQL_LOCK_TIMEOUT_SQL,
@@ -359,6 +361,14 @@ def test_dialect_expressions_and_iso_datetime_compile_for_sqlite_and_postgresql(
     assert "julianday(" in str(
         time_at_or_before(messages.c.observed_at, cutoff).compile(dialect=sq)
     )
+    assert ">=" in str(time_at_or_after(messages.c.observed_at, cutoff).compile(dialect=pg))
+    assert "julianday(" not in str(
+        time_at_or_after(messages.c.observed_at, cutoff).compile(dialect=pg)
+    )
+    assert "julianday(" in str(time_at_or_after(messages.c.observed_at, cutoff).compile(dialect=sq))
+    assert "<" in str(time_before(messages.c.observed_at, cutoff).compile(dialect=pg))
+    assert "julianday(" not in str(time_before(messages.c.observed_at, cutoff).compile(dialect=pg))
+    assert "julianday(" in str(time_before(messages.c.observed_at, cutoff).compile(dialect=sq))
 
     iso = ISODateTime()
     pg_type = iso.load_dialect_impl(pg)

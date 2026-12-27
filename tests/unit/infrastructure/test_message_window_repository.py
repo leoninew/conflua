@@ -1,18 +1,21 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy.engine import URL
 from sqlalchemy.orm import Session
 
+from conflua.application.dto.messages import MessageSearchFilter
 from conflua.infrastructure.persistence.orm.base import Base
 from conflua.infrastructure.persistence.orm.dialect import create_sqlite_engine
 from conflua.infrastructure.persistence.repositories import SQLAlchemyRepositories
 from conflua.infrastructure.persistence.repositories.messages import SQLAlchemyMessageRepository
 from conflua.infrastructure.persistence.schema.models import (
     ChannelRecord,
+    MemberGroupRecord,
     MemberRecord,
+    MessageGroupMentionRecord,
     MessageRecipientRecord,
     MessageRecord,
     RoomRecord,
@@ -30,6 +33,9 @@ def _message_repo(
     contents: dict[int, str] | None = None,
     publishers: dict[int, str] | None = None,
     recipients: dict[int, list[str]] | None = None,
+    group_mentions: dict[int, list[tuple[str, str]]] | None = None,
+    replies: dict[int, int] | None = None,
+    created_ats: dict[int, datetime] | None = None,
     deleted_seqs: set[int] | None = None,
 ) -> Iterator[SQLAlchemyMessageRepository]:
     engine = create_sqlite_engine(URL.create("sqlite", database=":memory:"))
@@ -72,9 +78,25 @@ def _message_repo(
                     )
                 )
             session.flush()
+            seen_groups: dict[str, str] = {}
+            for pairs in (group_mentions or {}).values():
+                for group_id, group_name in pairs:
+                    seen_groups.setdefault(group_id, group_name)
+            for group_id, group_name in seen_groups.items():
+                session.add(
+                    MemberGroupRecord(
+                        room_id=ROOM_ID,
+                        channel_id=CHANNEL_ID,
+                        id=group_id,
+                        name=group_name,
+                        parent_group_id=None,
+                    )
+                )
+            session.flush()
             for seq in seqs or []:
                 message_id = f"msg-{seq}"
                 is_deleted = seq in (deleted_seqs or set())
+                reply_target = (replies or {}).get(seq)
                 session.add(
                     MessageRecord(
                         room_id=ROOM_ID,
@@ -83,6 +105,8 @@ def _message_repo(
                         seq=seq,
                         publisher_id=(publishers or {}).get(seq, "alice"),
                         content=(contents or {}).get(seq, f"Message {seq}"),
+                        reply_to_message_id=f"msg-{reply_target}" if reply_target else None,
+                        created_at=(created_ats or {}).get(seq, NOW),
                         is_deleted=is_deleted,
                         deleted_at=NOW if is_deleted else None,
                     )
@@ -96,6 +120,18 @@ def _message_repo(
                             channel_id=CHANNEL_ID,
                             message_id=f"msg-{seq}",
                             member_id=member_id,
+                            position=position,
+                        )
+                    )
+            for seq, pairs in (group_mentions or {}).items():
+                for position, (group_id, group_name) in enumerate(pairs):
+                    session.add(
+                        MessageGroupMentionRecord(
+                            room_id=ROOM_ID,
+                            channel_id=CHANNEL_ID,
+                            message_id=f"msg-{seq}",
+                            group_id=group_id,
+                            group_name=group_name,
                             position=position,
                         )
                     )
@@ -258,3 +294,163 @@ def test_select_window_after_seq_forward_and_before_seq_compatibility() -> None:
         assert [m.seq for m in older] == [2, 3, 4]
         assert has_more is True
         assert has_newer is True
+
+
+def test_select_window_structured_search_filters() -> None:
+    day1 = datetime(2026, 12, 20, 8, 0, tzinfo=UTC)
+    day2 = datetime(2026, 12, 21, 8, 0, tzinfo=UTC)
+    day3 = datetime(2026, 12, 22, 8, 0, tzinfo=UTC)
+    with _message_repo(
+        [1, 2, 3, 4, 5, 6],
+        publishers={1: "alice", 2: "bob", 3: "carol", 4: "alice", 5: "bob", 6: "alice"},
+        recipients={1: ["bob"], 2: ["carol"], 3: ["alice"], 4: ["bob", "carol"], 5: ["alice"]},
+        group_mentions={
+            2: [("grp-dev", "DevTeam")],
+            5: [("grp-qa", "QA小组")],
+        },
+        replies={2: 1, 5: 3},
+        created_ats={
+            1: day1,
+            2: day1 + timedelta(hours=2),
+            3: day2,
+            4: day2 + timedelta(hours=3),
+            5: day3,
+            6: day3 + timedelta(hours=1),
+        },
+        contents={
+            1: "Deploy FAILED with 100%_error",
+            2: "Reply with code\n```py\nprint('ok')\n```",
+            3: "Plain note with image ![shot](/api/channel/ch-1/image/img-1)",
+            4: "deploy retry succeeded",
+            5: "QA check deploy failed again",
+            6: "Status update only",
+        },
+    ) as repo:
+        # Sender OR + exclude sender
+        rows, _, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(sender_ids=("alice", "carol")),
+            limit=10,
+        )
+        assert [m.seq for m in rows] == [1, 3, 4, 6]
+
+        rows, _, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(exclude_sender_ids=("alice",)),
+            limit=10,
+        )
+        assert [m.seq for m in rows] == [2, 3, 5]
+
+        # Recipient OR group name (case-insensitive) + exclusions
+        rows, _, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(
+                recipient_ids=("alice",),
+                group_names=("devteam",),
+            ),
+            limit=10,
+        )
+        assert [m.seq for m in rows] == [2, 3, 5]
+
+        rows, _, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(
+                exclude_recipient_ids=("bob",),
+                exclude_group_names=("qa小组",),
+            ),
+            limit=10,
+        )
+        assert [m.seq for m in rows] == [2, 3, 6]
+
+        # Multi-term AND (case-insensitive) + literal %/_ safety + exclude term
+        rows, _, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(
+                terms=("deploy", "failed"),
+                exclude_terms=("again",),
+            ),
+            limit=10,
+        )
+        assert [m.seq for m in rows] == [1]
+
+        rows, _, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(terms=("100%_ERROR",)),
+            limit=10,
+        )
+        assert [m.seq for m in rows] == [1]
+
+        # Date boundaries [after, before) + seq range
+        rows, _, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(created_after=day2, created_before=day3),
+            limit=10,
+        )
+        assert [m.seq for m in rows] == [3, 4]
+
+        rows, _, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(seq_min=2, seq_max=4),
+            limit=10,
+        )
+        assert [m.seq for m in rows] == [2, 3, 4]
+
+        # Content flags (reply / code / image) positive and negative
+        rows, _, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(has_reply=True, has_code=True),
+            limit=10,
+        )
+        assert [m.seq for m in rows] == [2]
+
+        rows, _, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(has_image=True),
+            limit=10,
+        )
+        assert [m.seq for m in rows] == [3]
+
+        rows, _, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(has_reply=False, has_image=False, has_code=False),
+            limit=10,
+        )
+        assert [m.seq for m in rows] == [1, 4, 6]
+
+        # Pagination with search_filter + legacy keyword unchanged
+        page1, has_more, _ = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(sender_ids=("alice",)),
+            limit=2,
+        )
+        assert [m.seq for m in page1] == [4, 6]
+        assert has_more is True
+
+        page2, has_more, has_newer = repo.select_window(
+            ROOM_ID,
+            CHANNEL_ID,
+            search_filter=MessageSearchFilter(sender_ids=("alice",)),
+            before_seq=4,
+            limit=2,
+        )
+        assert [m.seq for m in page2] == [1]
+        assert has_more is False
+        assert has_newer is True
+
+        # Legacy keyword stays literal substring (case-sensitive)
+        legacy_exact, _, _ = repo.select_window(ROOM_ID, CHANNEL_ID, keyword="FAILED", limit=10)
+        assert [m.seq for m in legacy_exact] == [1]
+        legacy_lower, _, _ = repo.select_window(ROOM_ID, CHANNEL_ID, keyword="failed", limit=10)
+        assert [m.seq for m in legacy_lower] == [5]

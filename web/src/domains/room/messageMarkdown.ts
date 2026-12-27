@@ -1,7 +1,11 @@
 import MarkdownIt from "markdown-it";
 import { highlightCodeHtml, normalizeCodeLanguage } from "@/domains/room/codeHighlight";
 import { skillAt } from "@/domains/room/inlineSkills";
-import { highlightEscapedText } from "@/domains/room/roomSearchHighlight";
+import {
+  highlightEscapedText,
+  normalizeHighlightTerms,
+  type HighlightKeywordInput,
+} from "@/domains/room/roomSearchHighlight";
 import { skillIcon } from "@/domains/room/skillIcon";
 import { isDesktopShell, resolveRemoteApiUrl } from "@/services/remoteContext";
 import type { CapabilityReference, SkillReference } from "@/services/roomApi";
@@ -11,7 +15,7 @@ type MessageEnvironment = {
   skillDescriptions: ReadonlyMap<string, string>;
   renderedSkills: Set<string>;
   imageFailureText: string;
-  highlightKeyword: string;
+  highlightKeyword: readonly string[];
   copyCodeLabel: string;
   copyCodeAriaLabel: string;
 };
@@ -145,7 +149,7 @@ export function renderMessage(
   options: {
     imageFailureText?: string;
     skillDescriptions?: ReadonlyMap<string, string>;
-    highlightKeyword?: string;
+    highlightKeyword?: HighlightKeywordInput;
     copyCodeLabel?: string;
     copyCodeAriaLabel?: string;
   } = {},
@@ -161,7 +165,7 @@ export function renderMessage(
     skillDescriptions: options.skillDescriptions ?? new Map(),
     renderedSkills: new Set(),
     imageFailureText: options.imageFailureText ?? "Image could not be loaded",
-    highlightKeyword: options.highlightKeyword?.trim() ?? "",
+    highlightKeyword: normalizeHighlightTerms(options.highlightKeyword),
     copyCodeLabel,
     copyCodeAriaLabel: options.copyCodeAriaLabel ?? copyCodeLabel,
   };

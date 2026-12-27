@@ -12,19 +12,52 @@ export type SearchSnippetOptions = {
   imagePlaceholder?: string;
 };
 
+export type HighlightKeywordInput = string | readonly string[] | undefined;
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function splitHighlightSegments(text: string, keyword: string): HighlightSegment[] {
+export function normalizeHighlightTerms(keyword: HighlightKeywordInput): string[] {
+  if (!keyword) {
+    return [];
+  }
+  const rawTerms = typeof keyword === "string" ? [keyword] : keyword;
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of rawTerms) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(trimmed);
+    }
+  }
+  return deduped.sort((left, right) => right.length - left.length);
+}
+
+function buildHighlightPattern(terms: readonly string[], flags: string): RegExp | null {
+  if (terms.length === 0) {
+    return null;
+  }
+  return new RegExp(terms.map(escapeRegExp).join("|"), flags);
+}
+
+export function splitHighlightSegments(
+  text: string,
+  keyword: HighlightKeywordInput,
+): HighlightSegment[] {
   if (!text) {
     return [];
   }
-  const needle = keyword.trim();
-  if (!needle) {
+  const terms = normalizeHighlightTerms(keyword);
+  const pattern = buildHighlightPattern(terms, "gi");
+  if (!pattern) {
     return [{ text, match: false }];
   }
-  const pattern = new RegExp(escapeRegExp(needle), "gi");
   const segments: HighlightSegment[] = [];
   let cursor = 0;
   for (const matched of text.matchAll(pattern)) {
@@ -64,7 +97,7 @@ export function normalizeSearchPreviewText(
 export function buildSearchSnippet(
   content: string,
   capabilities: readonly CapabilityReference[] = [],
-  keyword: string,
+  keyword: HighlightKeywordInput,
   options: SearchSnippetOptions = {},
 ): HighlightSegment[] {
   const maxLength = options.maxLength ?? 120;
@@ -73,15 +106,16 @@ export function buildSearchSnippet(
   if (!text) {
     return [];
   }
-  const needle = keyword.trim();
-  if (!needle) {
+  const terms = normalizeHighlightTerms(keyword);
+  if (terms.length === 0) {
     const excerpt = text.length > maxLength ? `${text.slice(0, maxLength)}…` : text;
     return [{ text: excerpt, match: false }];
   }
   if (text.length <= maxLength) {
-    return splitHighlightSegments(text, needle);
+    return splitHighlightSegments(text, terms);
   }
-  const match = new RegExp(escapeRegExp(needle), "i").exec(text);
+  const firstMatchPattern = buildHighlightPattern(terms, "i");
+  const match = firstMatchPattern?.exec(text);
   if (!match || match.index === undefined) {
     return [{ text: `${text.slice(0, maxLength)}…`, match: false }];
   }
@@ -96,19 +130,19 @@ export function buildSearchSnippet(
   const prefix = start > 0 ? "…" : "";
   const suffix = end < text.length ? "…" : "";
   const excerpt = `${prefix}${text.slice(start, end)}${suffix}`;
-  return splitHighlightSegments(excerpt, needle);
+  return splitHighlightSegments(excerpt, terms);
 }
 
 export function highlightEscapedText(
   text: string,
-  keyword: string,
+  keyword: HighlightKeywordInput,
   escapeHtml: (raw: string) => string,
 ): string {
-  const needle = keyword.trim();
-  if (!needle) {
+  const terms = normalizeHighlightTerms(keyword);
+  if (terms.length === 0) {
     return escapeHtml(text);
   }
-  return splitHighlightSegments(text, needle)
+  return splitHighlightSegments(text, terms)
     .map((segment) =>
       segment.match
         ? `<mark class="search-highlight">${escapeHtml(segment.text)}</mark>`

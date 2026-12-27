@@ -89,6 +89,7 @@
   const props = defineProps<{
     open: boolean;
     keyword: string;
+    highlightTerms?: readonly string[];
     results: RoomMessage[];
     members: Member[];
     loading: boolean;
@@ -117,9 +118,14 @@
         membersById.value.get(message.senderId),
         message.senderName || message.senderId,
       ),
-      segments: buildSearchSnippet(message.content, message.capabilities, props.keyword, {
-        imagePlaceholder: t("room.searchImagePlaceholder"),
-      }),
+      segments: buildSearchSnippet(
+        message.content,
+        message.capabilities,
+        props.highlightTerms ?? props.keyword,
+        {
+          imagePlaceholder: t("room.searchImagePlaceholder"),
+        },
+      ),
     })),
   );
 </script>

@@ -1,10 +1,17 @@
 import { computed, nextTick, onScopeDispose, ref, watch, type Ref } from "vue";
 
+import { resolveRoomSearchQuery } from "@/domains/room/roomSearchQuery";
 import type { RoomMainTab } from "@/domains/room/useRoomPanel";
 import type { MessageDescriptor } from "@/i18n";
 import { ApiClientError, describeApiError } from "@/services/api";
 import { useBackHandler } from "@/services/mobileBack";
-import { fetchRoomMessages, type MessageQuery, type RoomMessage } from "@/services/roomApi";
+import {
+  fetchRoomMessages,
+  type Member,
+  type MemberGroup,
+  type MessageQuery,
+  type RoomMessage,
+} from "@/services/roomApi";
 
 const SEARCH_PAGE_SIZE = 30;
 
@@ -14,6 +21,9 @@ export type RoomSearchOptions = {
   isArchivedChannel: Ref<boolean>;
   roomId: () => string | undefined;
   channelId: () => string | undefined;
+  members?: () => readonly Member[];
+  groups?: () => readonly MemberGroup[];
+  humanDisplayNames?: () => readonly string[];
   isBusy: () => boolean;
   focusInput: () => void;
   onRefreshRoom: () => Promise<void>;
@@ -37,6 +47,8 @@ function mergeResultsDescending(
 export function useRoomSearch(options: RoomSearchOptions) {
   const searchText = ref("");
   const keyword = ref("");
+  const highlightTerms = ref<string[]>([]);
+  const activeFilters = ref<MessageQuery | null>(null);
   const searchOpen = ref(false);
   const resultsOpen = ref(false);
   const results = ref<RoomMessage[]>([]);
@@ -69,6 +81,8 @@ export function useRoomSearch(options: RoomSearchOptions) {
 
   function clearResults(): void {
     cancelRequests();
+    highlightTerms.value = [];
+    activeFilters.value = null;
     results.value = [];
     error.value = null;
     hasMore.value = false;
@@ -137,19 +151,31 @@ export function useRoomSearch(options: RoomSearchOptions) {
       return;
     }
     cancelRequests();
-    const version = searchVersion;
-    const controller = new AbortController();
-    searchController = controller;
-    loading.value = true;
+    const resolved = resolveRoomSearchQuery(term, {
+      members: options.members?.() ?? [],
+      groups: options.groups?.() ?? [],
+      humanDisplayNames: options.humanDisplayNames?.() ?? [],
+    });
+    highlightTerms.value = resolved.highlightTerms;
     error.value = null;
     results.value = [];
     hasMore.value = false;
     nextBeforeSeq.value = null;
     activeResultId.value = undefined;
+    if (resolved.unsatisfiable) {
+      activeFilters.value = null;
+      return;
+    }
+    const queryFilters: MessageQuery = { ...resolved.filters };
+    activeFilters.value = queryFilters;
+    const version = searchVersion;
+    const controller = new AbortController();
+    searchController = controller;
+    loading.value = true;
     try {
       const page = await fetchRoomMessages(
         roomId,
-        { keyword: term, limit: SEARCH_PAGE_SIZE },
+        { ...queryFilters, limit: SEARCH_PAGE_SIZE },
         controller.signal,
         channelId,
       );
@@ -200,10 +226,12 @@ export function useRoomSearch(options: RoomSearchOptions) {
     const roomId = options.roomId();
     const channelId = options.channelId();
     const beforeSeq = nextBeforeSeq.value;
+    const filtersToUse = activeFilters.value;
     if (
       !roomId ||
       !channelId ||
       !keyword.value ||
+      !filtersToUse ||
       !hasMore.value ||
       !beforeSeq ||
       loading.value ||
@@ -219,7 +247,7 @@ export function useRoomSearch(options: RoomSearchOptions) {
     try {
       const page = await fetchRoomMessages(
         roomId,
-        { keyword: keyword.value, beforeSeq, limit: SEARCH_PAGE_SIZE },
+        { ...filtersToUse, beforeSeq, limit: SEARCH_PAGE_SIZE },
         controller.signal,
         channelId,
       );
@@ -313,6 +341,7 @@ export function useRoomSearch(options: RoomSearchOptions) {
   return {
     searchText,
     keyword,
+    highlightTerms,
     searchOpen,
     resultsOpen,
     searchExpanded,

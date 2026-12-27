@@ -119,5 +119,12 @@ describe("codeHighlight", () => {
     expect(html).toContain(
       '<span class="code-tok-string">&quot;&lt;script&gt;<mark class="search-highlight">token</mark>&lt;/script&gt;&quot;</span>',
     );
+
+    const multiHtml = highlightCodeHtml("const alpha = beta;", "ts", {
+      highlightKeyword: ["alpha", "beta"],
+      escapeHtml,
+    });
+    expect(multiHtml).toContain('<mark class="search-highlight">alpha</mark>');
+    expect(multiHtml).toContain('<mark class="search-highlight">beta</mark>');
   });
 });

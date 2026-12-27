@@ -114,6 +114,56 @@ def _postgresql_time_at_or_before(
 
 
 def time_at_or_before(
-    value: SQLColumnExpression[datetime | None], cutoff: datetime
+    value: SQLColumnExpression[datetime] | SQLColumnExpression[datetime | None], cutoff: datetime
 ) -> ColumnElement[bool]:
     return _TimeAtOrBefore(value, literal(cutoff, ISODateTime()))
+
+
+class _TimeAtOrAfter(FunctionElement[bool]):
+    type = Boolean()
+    inherit_cache = True
+
+
+@compiles(_TimeAtOrAfter, "sqlite")
+def _sqlite_time_at_or_after(
+    element: _TimeAtOrAfter, compiler: SQLCompiler, **kwargs: object
+) -> str:
+    value, cutoff = (compiler.process(argument, **kwargs) for argument in element.clauses)
+    return f"(julianday({value}) >= julianday({cutoff}))"
+
+
+@compiles(_TimeAtOrAfter, "postgresql")
+def _postgresql_time_at_or_after(
+    element: _TimeAtOrAfter, compiler: SQLCompiler, **kwargs: object
+) -> str:
+    value, cutoff = (compiler.process(argument, **kwargs) for argument in element.clauses)
+    return f"({value} >= {cutoff})"
+
+
+def time_at_or_after(
+    value: SQLColumnExpression[datetime] | SQLColumnExpression[datetime | None], cutoff: datetime
+) -> ColumnElement[bool]:
+    return _TimeAtOrAfter(value, literal(cutoff, ISODateTime()))
+
+
+class _TimeBefore(FunctionElement[bool]):
+    type = Boolean()
+    inherit_cache = True
+
+
+@compiles(_TimeBefore, "sqlite")
+def _sqlite_time_before(element: _TimeBefore, compiler: SQLCompiler, **kwargs: object) -> str:
+    value, cutoff = (compiler.process(argument, **kwargs) for argument in element.clauses)
+    return f"(julianday({value}) < julianday({cutoff}))"
+
+
+@compiles(_TimeBefore, "postgresql")
+def _postgresql_time_before(element: _TimeBefore, compiler: SQLCompiler, **kwargs: object) -> str:
+    value, cutoff = (compiler.process(argument, **kwargs) for argument in element.clauses)
+    return f"({value} < {cutoff})"
+
+
+def time_before(
+    value: SQLColumnExpression[datetime] | SQLColumnExpression[datetime | None], cutoff: datetime
+) -> ColumnElement[bool]:
+    return _TimeBefore(value, literal(cutoff, ISODateTime()))

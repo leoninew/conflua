@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 
 from conflua.application.context.queries import ContextReader
+from conflua.application.dto.messages import MessageSearchFilter
 from conflua.application.dto.rooms import RoomActivity, RoomSummary
 from conflua.application.rooms.queries import RoomReader
 from conflua.application.tasks.ports import TaskRepository
@@ -362,3 +363,50 @@ def test_room_reader_injects_repository_key_in_rooms_metadata_and_snapshot(
     snapshot = reader.for_channel("channel-default").snapshot("conflua")
     assert snapshot.room.repository_key == "github.com/preflite/conflua"
     assert resolver.resolve.call_count == 3
+
+
+def test_page_passes_validated_search_filter_and_rejects_invalid_bounds(
+    room_scope: MagicMock, repositories: Mock
+) -> None:
+    repositories.messages.select_window.return_value = ([_message(4)], False, False)
+    search_filter = MessageSearchFilter(
+        sender_ids=(" user ", "user"),
+        terms=("hello", "  "),
+        seq_min=2,
+        seq_max=6,
+    )
+
+    page = RoomReader(room_scope).page("conflua", search_filter=search_filter, limit=10)
+
+    assert [m.seq for m in page.messages] == [4]
+    repositories.messages.select_window.assert_called_once_with(
+        "conflua",
+        "channel-default",
+        visible_to_member_id=None,
+        keyword=None,
+        search_filter=MessageSearchFilter(
+            sender_ids=("user",),
+            terms=("hello",),
+            seq_min=2,
+            seq_max=6,
+        ),
+        before_seq=None,
+        forward=False,
+        limit=10,
+    )
+
+    with pytest.raises(RoomInputError, match="seq_min") as seq_exc:
+        RoomReader(room_scope).page(
+            "conflua", search_filter=MessageSearchFilter(seq_min=10, seq_max=2)
+        )
+    assert seq_exc.value.code == "validation_error"
+
+    with pytest.raises(RoomInputError, match="after") as time_exc:
+        RoomReader(room_scope).page(
+            "conflua",
+            search_filter=MessageSearchFilter(
+                created_after=datetime(2026, 12, 26, tzinfo=UTC),
+                created_before=datetime(2026, 12, 26, tzinfo=UTC),
+            ),
+        )
+    assert time_exc.value.code == "validation_error"

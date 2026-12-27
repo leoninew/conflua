@@ -6,6 +6,7 @@ from conflua.application.dto.groups import MemberTree
 from conflua.application.dto.messages import (
     MessagePage,
     MessageQueuePage,
+    MessageSearchFilter,
     MessageUpdatesQuery,
 )
 from conflua.application.dto.rooms import (
@@ -79,6 +80,7 @@ class RoomQueries(Protocol):
         *,
         member_id: str | None = None,
         keyword: str | None = None,
+        search_filter: MessageSearchFilter | None = None,
         before_seq: int | None = None,
         after_seq: int | None = None,
         around_seq: int | None = None,

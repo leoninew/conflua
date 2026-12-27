@@ -262,6 +262,23 @@ export type MessageQueueQuery = MessageQueueScope & {
 export type MessageQuery = {
   memberId?: string;
   keyword?: string;
+  senderIds?: readonly string[];
+  excludeSenderIds?: readonly string[];
+  recipientIds?: readonly string[];
+  excludeRecipientIds?: readonly string[];
+  groupIds?: readonly string[];
+  excludeGroupIds?: readonly string[];
+  groupNames?: readonly string[];
+  excludeGroupNames?: readonly string[];
+  terms?: readonly string[];
+  excludeTerms?: readonly string[];
+  after?: string;
+  before?: string;
+  seqMin?: number;
+  seqMax?: number;
+  hasReply?: boolean;
+  hasCode?: boolean;
+  hasImage?: boolean;
   beforeSeq?: number;
   afterSeq?: number;
   aroundSeq?: number;
@@ -446,15 +463,98 @@ export async function clearRoom(roomId: string, channelId: string): Promise<Clea
   return data;
 }
 
+function hasStructuredMessageFilters(query: MessageQuery): boolean {
+  return Boolean(
+    query.senderIds?.length ||
+    query.excludeSenderIds?.length ||
+    query.recipientIds?.length ||
+    query.excludeRecipientIds?.length ||
+    query.groupIds?.length ||
+    query.excludeGroupIds?.length ||
+    query.groupNames?.length ||
+    query.excludeGroupNames?.length ||
+    query.terms?.length ||
+    query.excludeTerms?.length ||
+    query.after !== undefined ||
+    query.before !== undefined ||
+    query.seqMin !== undefined ||
+    query.seqMax !== undefined ||
+    query.hasReply !== undefined ||
+    query.hasCode !== undefined ||
+    query.hasImage !== undefined,
+  );
+}
+
 function queryParams(query: MessageQuery) {
-  return {
-    member_id: query.memberId,
-    keyword: query.keyword,
-    before_seq: query.beforeSeq,
-    ...(query.afterSeq !== undefined ? { after_seq: query.afterSeq } : {}),
-    ...(query.aroundSeq !== undefined ? { around_seq: query.aroundSeq } : {}),
-    limit: query.limit,
+  if (!hasStructuredMessageFilters(query)) {
+    return {
+      member_id: query.memberId,
+      keyword: query.keyword,
+      before_seq: query.beforeSeq,
+      ...(query.afterSeq !== undefined ? { after_seq: query.afterSeq } : {}),
+      ...(query.aroundSeq !== undefined ? { around_seq: query.aroundSeq } : {}),
+      limit: query.limit,
+    };
+  }
+  const params = new URLSearchParams();
+  const appendList = (key: string, values: readonly string[] | undefined) => {
+    if (!values) {
+      return;
+    }
+    for (const value of values) {
+      params.append(key, value);
+    }
   };
+  if (query.memberId !== undefined) {
+    params.append("member_id", query.memberId);
+  }
+  if (query.keyword !== undefined) {
+    params.append("keyword", query.keyword);
+  }
+  appendList("sender_id", query.senderIds);
+  appendList("exclude_sender_id", query.excludeSenderIds);
+  appendList("recipient_id", query.recipientIds);
+  appendList("exclude_recipient_id", query.excludeRecipientIds);
+  appendList("group_id", query.groupIds);
+  appendList("exclude_group_id", query.excludeGroupIds);
+  appendList("group_name", query.groupNames);
+  appendList("exclude_group_name", query.excludeGroupNames);
+  appendList("term", query.terms);
+  appendList("exclude_term", query.excludeTerms);
+  if (query.after !== undefined) {
+    params.append("after", query.after);
+  }
+  if (query.before !== undefined) {
+    params.append("before", query.before);
+  }
+  if (query.seqMin !== undefined) {
+    params.append("seq_min", String(query.seqMin));
+  }
+  if (query.seqMax !== undefined) {
+    params.append("seq_max", String(query.seqMax));
+  }
+  if (query.hasReply !== undefined) {
+    params.append("has_reply", String(query.hasReply));
+  }
+  if (query.hasCode !== undefined) {
+    params.append("has_code", String(query.hasCode));
+  }
+  if (query.hasImage !== undefined) {
+    params.append("has_image", String(query.hasImage));
+  }
+  if (query.beforeSeq !== undefined) {
+    params.append("before_seq", String(query.beforeSeq));
+  }
+  if (query.afterSeq !== undefined) {
+    params.append("after_seq", String(query.afterSeq));
+  }
+  if (query.aroundSeq !== undefined) {
+    params.append("around_seq", String(query.aroundSeq));
+  }
+  if (query.limit !== undefined) {
+    params.append("limit", String(query.limit));
+  }
+  return params;
 }
 
 export async function fetchRoom(

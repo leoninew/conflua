@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol
 
-from conflua.application.dto.messages import MessageUpdatesQuery
+from conflua.application.dto.messages import MessageSearchFilter, MessageUpdatesQuery
 from conflua.domain.rooms.models import Message
 
 
@@ -28,6 +28,7 @@ class MessageRepository(Protocol):
         visible_to_member_id: str | None = None,
         message_id: str | None = None,
         keyword: str | None = None,
+        search_filter: MessageSearchFilter | None = None,
         before_seq: int | None = None,
         after_seq: int | None = None,
         message_ids: Sequence[str] | None = None,
@@ -42,6 +43,7 @@ class MessageRepository(Protocol):
         around_seq: int,
         visible_to_member_id: str | None = None,
         keyword: str | None = None,
+        search_filter: MessageSearchFilter | None = None,
         limit: int = 50,
     ) -> tuple[list[Message], bool, bool]: ...
     def mark_deleted(

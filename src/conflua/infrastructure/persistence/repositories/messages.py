@@ -1,13 +1,17 @@
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import Select, and_, false, func, or_, select, tuple_, update
+from sqlalchemy import Select, and_, false, func, literal, or_, select, tuple_, update
 from sqlalchemy.sql.elements import ColumnElement
 
-from conflua.application.dto.messages import MessageUpdatesQuery
+from conflua.application.dto.messages import MessageSearchFilter, MessageUpdatesQuery
 from conflua.domain.rooms.errors import RoomInputError
 from conflua.domain.rooms.models import Message, MessageGroupMention
-from conflua.infrastructure.persistence.orm.expressions import literal_contains
+from conflua.infrastructure.persistence.orm.expressions import (
+    literal_contains,
+    time_at_or_after,
+    time_before,
+)
 from conflua.infrastructure.persistence.orm.repository import SQLAlchemyRepository
 from conflua.infrastructure.persistence.schema.mappers import (
     message_from_model,
@@ -262,6 +266,119 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
         records = self.scalars(select(MessageRecord).where(*filters).order_by(MessageRecord.seq))
         return self._hydrate(room_id, channel_id, records)
 
+    @staticmethod
+    def _recipient_exists(member_ids: Sequence[str]) -> ColumnElement[bool]:
+        return (
+            select(MessageRecipientRecord.message_id)
+            .where(
+                MessageRecipientRecord.room_id == MessageRecord.room_id,
+                MessageRecipientRecord.channel_id == MessageRecord.channel_id,
+                MessageRecipientRecord.message_id == MessageRecord.id,
+                MessageRecipientRecord.member_id.in_(list(member_ids)),
+            )
+            .correlate(MessageRecord)
+            .exists()
+        )
+
+    @staticmethod
+    def _group_mention_exists(
+        group_ids: Sequence[str], group_names: Sequence[str]
+    ) -> ColumnElement[bool]:
+        group_predicates: list[ColumnElement[bool]] = []
+        if group_ids:
+            group_predicates.append(MessageGroupMentionRecord.group_id.in_(list(group_ids)))
+        if group_names:
+            group_predicates.append(
+                func.lower(MessageGroupMentionRecord.group_name).in_(
+                    [name.lower() for name in group_names]
+                )
+            )
+        return (
+            select(MessageGroupMentionRecord.message_id)
+            .where(
+                MessageGroupMentionRecord.room_id == MessageRecord.room_id,
+                MessageGroupMentionRecord.channel_id == MessageRecord.channel_id,
+                MessageGroupMentionRecord.message_id == MessageRecord.id,
+                or_(*group_predicates),
+            )
+            .correlate(MessageRecord)
+            .exists()
+        )
+
+    @classmethod
+    def _search_filter_criteria(
+        cls, search_filter: MessageSearchFilter
+    ) -> list[ColumnElement[bool]]:
+        criteria: list[ColumnElement[bool]] = []
+        if search_filter.sender_ids:
+            criteria.append(MessageRecord.publisher_id.in_(list(search_filter.sender_ids)))
+        if search_filter.exclude_sender_ids:
+            criteria.append(~MessageRecord.publisher_id.in_(list(search_filter.exclude_sender_ids)))
+
+        positive_targets: list[ColumnElement[bool]] = []
+        if search_filter.recipient_ids:
+            positive_targets.append(cls._recipient_exists(search_filter.recipient_ids))
+        if search_filter.group_ids or search_filter.group_names:
+            positive_targets.append(
+                cls._group_mention_exists(search_filter.group_ids, search_filter.group_names)
+            )
+        if positive_targets:
+            criteria.append(or_(*positive_targets))
+
+        if search_filter.exclude_recipient_ids:
+            criteria.append(~cls._recipient_exists(search_filter.exclude_recipient_ids))
+        if search_filter.exclude_group_ids or search_filter.exclude_group_names:
+            criteria.append(
+                ~cls._group_mention_exists(
+                    search_filter.exclude_group_ids, search_filter.exclude_group_names
+                )
+            )
+
+        for term in search_filter.terms:
+            criteria.append(
+                literal_contains(
+                    func.lower(MessageRecord.content.expression),
+                    func.lower(literal(term)),
+                )
+            )
+        for term in search_filter.exclude_terms:
+            criteria.append(
+                ~literal_contains(
+                    func.lower(MessageRecord.content.expression),
+                    func.lower(literal(term)),
+                )
+            )
+
+        if search_filter.created_after is not None:
+            criteria.append(time_at_or_after(MessageRecord.created_at, search_filter.created_after))
+        if search_filter.created_before is not None:
+            criteria.append(time_before(MessageRecord.created_at, search_filter.created_before))
+        if search_filter.seq_min is not None:
+            criteria.append(MessageRecord.seq >= search_filter.seq_min)
+        if search_filter.seq_max is not None:
+            criteria.append(MessageRecord.seq <= search_filter.seq_max)
+
+        if search_filter.has_reply is True:
+            criteria.append(MessageRecord.reply_to_message_id.is_not(None))
+        elif search_filter.has_reply is False:
+            criteria.append(MessageRecord.reply_to_message_id.is_(None))
+
+        if search_filter.has_code is True:
+            criteria.append(literal_contains(MessageRecord.content.expression, "```"))
+        elif search_filter.has_code is False:
+            criteria.append(~literal_contains(MessageRecord.content.expression, "```"))
+
+        image_expr = and_(
+            literal_contains(MessageRecord.content.expression, "!["),
+            literal_contains(MessageRecord.content.expression, "]("),
+        )
+        if search_filter.has_image is True:
+            criteria.append(image_expr)
+        elif search_filter.has_image is False:
+            criteria.append(~image_expr)
+
+        return criteria
+
     def _base_window_criteria(
         self,
         room_id: str,
@@ -270,6 +387,7 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
         visible_to_member_id: str | None = None,
         message_id: str | None = None,
         keyword: str | None = None,
+        search_filter: MessageSearchFilter | None = None,
         message_ids: Sequence[str] | None = None,
     ) -> list[ColumnElement[bool]]:
         criteria: list[ColumnElement[bool]] = [
@@ -286,6 +404,8 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
             criteria.append(MessageRecord.id.in_(list(message_ids)))
         if keyword and keyword.strip():
             criteria.append(literal_contains(MessageRecord.content.expression, keyword.strip()))
+        if search_filter is not None and not search_filter.is_empty():
+            criteria.extend(self._search_filter_criteria(search_filter))
         return criteria
 
     def select_window(
@@ -296,6 +416,7 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
         visible_to_member_id: str | None = None,
         message_id: str | None = None,
         keyword: str | None = None,
+        search_filter: MessageSearchFilter | None = None,
         before_seq: int | None = None,
         after_seq: int | None = None,
         message_ids: Sequence[str] | None = None,
@@ -310,6 +431,7 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
             visible_to_member_id=visible_to_member_id,
             message_id=message_id,
             keyword=keyword,
+            search_filter=search_filter,
             message_ids=message_ids,
         )
         base = and_(*criteria)
@@ -344,6 +466,7 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
         around_seq: int,
         visible_to_member_id: str | None = None,
         keyword: str | None = None,
+        search_filter: MessageSearchFilter | None = None,
         limit: int = 50,
     ) -> tuple[list[Message], bool, bool]:
         if limit <= 0:
@@ -354,6 +477,7 @@ class SQLAlchemyMessageRepository(SQLAlchemyRepository):
                 channel_id,
                 visible_to_member_id=visible_to_member_id,
                 keyword=keyword,
+                search_filter=search_filter,
             )
         )
         older_records = self.scalars(

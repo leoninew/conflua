@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -20,7 +20,10 @@ from conflua.infrastructure.persistence.orm.dialect import create_sqlite_engine
 from conflua.infrastructure.persistence.repositories import SQLAlchemyRepositories
 from conflua.infrastructure.persistence.schema.models import (
     ChannelRecord,
+    MemberGroupRecord,
     MemberRecord,
+    MessageGroupMentionRecord,
+    MessageRecipientRecord,
     MessageRecord,
     RoomRecord,
 )
@@ -214,3 +217,182 @@ def test_message_and_snapshot_routes_reject_mutually_exclusive_cursors() -> None
                 body = resp.json()
                 assert body["code"] == "validation_error"
                 assert "只能指定一个" in body["error"]
+
+
+def test_message_route_supports_structured_search_query_params_and_validation() -> None:
+    engine = create_sqlite_engine(URL.create("sqlite", database=":memory:"))
+    Base.metadata.create_all(engine)
+    try:
+        with Session(engine) as session:
+            session.add(
+                RoomRecord(
+                    id=ROOM_ID,
+                    name="Room 1",
+                    description="",
+                    workspace_path="d:/project",
+                    raw_workspace_path="d:/project",
+                )
+            )
+            session.flush()
+            session.add(
+                ChannelRecord(
+                    room_id=ROOM_ID,
+                    id=CHANNEL_ID,
+                    name="默认",
+                    is_default=True,
+                    status="active",
+                    workspace_kind="existing",
+                )
+            )
+            session.flush()
+            session.add_all(
+                [
+                    MemberRecord(
+                        room_id=ROOM_ID,
+                        channel_id=CHANNEL_ID,
+                        id="user-1",
+                        kind="human",
+                        name="用户",
+                        initials="用户",
+                        presence="available",
+                        activity="",
+                        activity_source="human",
+                    ),
+                    MemberRecord(
+                        room_id=ROOM_ID,
+                        channel_id=CHANNEL_ID,
+                        id="agent-1",
+                        kind="agent",
+                        name="开发",
+                        initials="开发",
+                        presence="available",
+                        activity="",
+                        activity_source="codex",
+                    ),
+                    MemberGroupRecord(
+                        room_id=ROOM_ID,
+                        channel_id=CHANNEL_ID,
+                        id="grp-1",
+                        name="核心组",
+                        parent_group_id=None,
+                    ),
+                ]
+            )
+            session.flush()
+            session.add_all(
+                [
+                    MessageRecord(
+                        room_id=ROOM_ID,
+                        channel_id=CHANNEL_ID,
+                        id="msg-1",
+                        seq=1,
+                        publisher_id="user-1",
+                        content="Deploy Alpha failed",
+                        created_at=NOW,
+                    ),
+                    MessageRecord(
+                        room_id=ROOM_ID,
+                        channel_id=CHANNEL_ID,
+                        id="msg-2",
+                        seq=2,
+                        publisher_id="agent-1",
+                        reply_to_message_id="msg-1",
+                        content="Fixed Alpha\n```ts\nconst x = 1;\n```",
+                        created_at=NOW + timedelta(days=1),
+                    ),
+                    MessageRecord(
+                        room_id=ROOM_ID,
+                        channel_id=CHANNEL_ID,
+                        id="msg-3",
+                        seq=3,
+                        publisher_id="agent-1",
+                        content="Screenshot ![ui](/api/channel/0SF45S15802YK/image/img-1)",
+                        created_at=NOW + timedelta(days=2),
+                    ),
+                ]
+            )
+            session.flush()
+            session.add_all(
+                [
+                    MessageRecipientRecord(
+                        room_id=ROOM_ID,
+                        channel_id=CHANNEL_ID,
+                        message_id="msg-1",
+                        member_id="agent-1",
+                        position=0,
+                    ),
+                    MessageGroupMentionRecord(
+                        room_id=ROOM_ID,
+                        channel_id=CHANNEL_ID,
+                        message_id="msg-2",
+                        group_id="grp-1",
+                        group_name="核心组",
+                        position=0,
+                    ),
+                ]
+            )
+            session.flush()
+
+            scope = _EngineScope(session)
+            reader = RoomReader(scope, channel_id=CHANNEL_ID)
+            app = FastAPI()
+            app.state.logger = logging.getLogger(__name__)
+            app.include_router(message_router, prefix="/api")
+            register_exception_handlers(app)
+            app.dependency_overrides[get_request_management_room_id] = lambda: ROOM_ID
+            app.dependency_overrides[get_management_room_queries] = lambda: reader
+
+            with TestClient(app) as client:
+                resp = client.get(
+                    f"/api/channel/{CHANNEL_ID}/message",
+                    params=[
+                        ("sender_id", "agent-1"),
+                        ("group_name", "核心组"),
+                        ("term", "alpha"),
+                        ("term", "fixed"),
+                        ("has_reply", "true"),
+                        ("has_code", "true"),
+                    ],
+                )
+                assert resp.status_code == 200
+                assert [item["seq"] for item in resp.json()["messages"]] == [2]
+
+                date_resp = client.get(
+                    f"/api/channel/{CHANNEL_ID}/message",
+                    params={
+                        "after": (NOW + timedelta(hours=12)).isoformat(),
+                        "before": (NOW + timedelta(days=1, hours=12)).isoformat(),
+                    },
+                )
+                assert date_resp.status_code == 200
+                assert [item["seq"] for item in date_resp.json()["messages"]] == [2]
+
+                img_resp = client.get(
+                    f"/api/channel/{CHANNEL_ID}/message",
+                    params={"has_image": "true", "seq_min": 2, "seq_max": 3},
+                )
+                assert img_resp.status_code == 200
+                assert [item["seq"] for item in img_resp.json()["messages"]] == [3]
+
+                bad_seq = client.get(
+                    f"/api/channel/{CHANNEL_ID}/message",
+                    params={"seq_min": 5, "seq_max": 2},
+                )
+                assert bad_seq.status_code == 422
+                assert bad_seq.json()["code"] == "validation_error"
+
+                bad_time = client.get(
+                    f"/api/channel/{CHANNEL_ID}/message",
+                    params={"after": NOW.isoformat(), "before": NOW.isoformat()},
+                )
+                assert bad_time.status_code == 422
+                assert bad_time.json()["code"] == "validation_error"
+
+                too_many = client.get(
+                    f"/api/channel/{CHANNEL_ID}/message",
+                    params=[("term", f"t{i}") for i in range(21)],
+                )
+                assert too_many.status_code == 422
+                assert too_many.json()["code"] == "validation_error"
+    finally:
+        engine.dispose()

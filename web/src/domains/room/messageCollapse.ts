@@ -1,3 +1,8 @@
+import {
+  normalizeHighlightTerms,
+  type HighlightKeywordInput,
+} from "@/domains/room/roomSearchHighlight";
+
 export const MESSAGE_COLLAPSE_LINE_THRESHOLD = 22;
 export const MESSAGE_COLLAPSE_CHAR_THRESHOLD = 1600;
 
@@ -16,9 +21,9 @@ export function countMessageLines(content: string): number {
 /** Determine whether a message body is long enough to support collapsing on the timeline. */
 export function isMessageCollapsible(
   content: string,
-  options?: { highlightKeyword?: string; forceExpanded?: boolean },
+  options?: { highlightKeyword?: HighlightKeywordInput; forceExpanded?: boolean },
 ): boolean {
-  if (options?.forceExpanded || options?.highlightKeyword?.trim()) {
+  if (options?.forceExpanded || normalizeHighlightTerms(options?.highlightKeyword).length > 0) {
     return false;
   }
   if (!content) {

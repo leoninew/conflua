@@ -62,4 +62,35 @@ describe("roomSearchHighlight", () => {
     );
     expect(rendered.html).not.toContain("<tag>");
   });
+
+  it("supports multi-term highlighting with longest-first priority and clean pure-filter snippets", () => {
+    expect(splitHighlightSegments("foo bar and foo", ["foo", "foo bar"])).toEqual([
+      { text: "foo bar", match: true },
+      { text: " and ", match: false },
+      { text: "foo", match: true },
+    ]);
+
+    const pureSnippet = buildSearchSnippet(`${"alpha ".repeat(30)}tail`, [], [], {
+      maxLength: 40,
+    });
+    expect(pureSnippet).toHaveLength(1);
+    expect(pureSnippet[0]!.match).toBe(false);
+    expect(pureSnippet[0]!.text.endsWith("…")).toBe(true);
+
+    const multiLongText = `${"prefix ".repeat(15)}beta appears before alpha${" suffix".repeat(15)}`;
+    const multiSnippet = buildSearchSnippet(multiLongText, [], ["alpha", "beta"], {
+      maxLength: 60,
+      contextBefore: 10,
+    });
+    expect(multiSnippet.some((segment) => segment.match && segment.text === "beta")).toBe(true);
+    expect(multiSnippet.some((segment) => segment.match && segment.text === "alpha")).toBe(true);
+
+    const rendered = renderMessage("Check alpha and <script>beta</script>", [], {
+      highlightKeyword: ["alpha", "beta"],
+    });
+    expect(rendered.html).toContain('<mark class="search-highlight">alpha</mark>');
+    expect(rendered.html).toContain(
+      '&lt;script&gt;<mark class="search-highlight">beta</mark>&lt;/script&gt;',
+    );
+  });
 });

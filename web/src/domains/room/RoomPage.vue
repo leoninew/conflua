@@ -141,6 +141,7 @@
           <RoomSearchPanel
             :open="search.resultsOpen.value"
             :keyword="search.keyword.value"
+            :highlight-terms="search.highlightTerms.value"
             :results="search.results.value"
             :members="orderedMembers"
             :loading="search.loading.value"
@@ -179,7 +180,7 @@
             :skill-descriptions="skillDescriptions"
             :selected-message-id="detailMessage?.id"
             :jump-target-message-id="dataSync.jumpTargetMessageId.value"
-            :highlight-keyword="search.keyword.value"
+            :highlight-keyword="search.highlightTerms.value"
             :loading="dataSync.loading.value && !dataSync.messagesCurrent.value"
             :skeleton-visible="skeletonVisible"
             :refreshing="dataSync.loading.value && dataSync.messagesCurrent.value"
@@ -478,6 +479,7 @@
   import { useNetworkStatus } from "@/services/networkStatus";
   import { fetchRoomSessions, type RoomMessage } from "@/services/roomApi";
   import { useChannelsStore } from "@/stores/channels";
+  import { usePreferencesStore } from "@/stores/preferences";
   import { useRoomsStore } from "@/stores/rooms";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDateTime } from "@/utils/time";
@@ -488,6 +490,7 @@
   const { t } = useI18n();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
+  const preferences = usePreferencesStore();
   const toasts = useToastsStore();
   const network = useNetworkStatus();
 
@@ -735,6 +738,9 @@
     isArchivedChannel,
     roomId: () => currentRoomId.value,
     channelId: () => currentChannelId.value,
+    members: () => snapshot.value?.members ?? [],
+    groups: () => orderedGroups.value,
+    humanDisplayNames: () => [preferences.userName, t("member.you")].filter(Boolean),
     isBusy: () =>
       dataSync.loading.value ||
       dataSync.refreshingSessions.value ||

@@ -287,6 +287,7 @@
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import { messageText } from "@/domains/room/inlineSkills";
   import { renderMessage } from "@/domains/room/messageMarkdown";
+  import type { HighlightKeywordInput } from "@/domains/room/roomSearchHighlight";
   import type { Member, RoomMessage, Session } from "@/services/roomApi";
   import { useSpeechPlayback } from "@/services/speechPlayback";
   import { useToastsStore } from "@/stores/toasts";
@@ -302,7 +303,7 @@
       sessions: Session[];
       skillDescriptions?: ReadonlyMap<string, string>;
       selectedMessageId?: string;
-      highlightKeyword?: string;
+      highlightKeyword?: HighlightKeywordInput;
       loading: boolean;
       skeletonVisible?: boolean;
       refreshing?: boolean;

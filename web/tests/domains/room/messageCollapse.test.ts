@@ -31,6 +31,9 @@ describe("messageCollapse", () => {
 
     expect(isMessageCollapsible(atLines, { highlightKeyword: "x" })).toBe(false);
     expect(isMessageCollapsible(atLines, { highlightKeyword: "   " })).toBe(true);
+    expect(isMessageCollapsible(atLines, { highlightKeyword: [] })).toBe(true);
+    expect(isMessageCollapsible(atLines, { highlightKeyword: ["  "] })).toBe(true);
+    expect(isMessageCollapsible(atLines, { highlightKeyword: ["hit"] })).toBe(false);
     expect(isMessageCollapsible(atChars, { forceExpanded: true })).toBe(false);
   });
 });

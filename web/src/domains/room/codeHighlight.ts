@@ -1,4 +1,7 @@
-import { highlightEscapedText } from "@/domains/room/roomSearchHighlight";
+import {
+  highlightEscapedText,
+  type HighlightKeywordInput,
+} from "@/domains/room/roomSearchHighlight";
 
 export type CodeTokenKind =
   | "plain"
@@ -14,7 +17,7 @@ export type CodeTokenKind =
   | "diff-hunk";
 
 export interface CodeHighlightOptions {
-  highlightKeyword?: string;
+  highlightKeyword?: HighlightKeywordInput;
   escapeHtml: (raw: string) => string;
 }
 
