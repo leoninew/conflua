@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import logging
+import sys
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
@@ -117,8 +118,18 @@ class NullTrayController:
         return None
 
 
-def _resolve_tray_icon_path(resources: Path) -> Path | None:
-    for filename in ("conflua.png", "conflua.ico"):
+def _resolve_tray_icon_path(
+    resources: Path,
+    *,
+    platform: str | None = None,
+) -> Path | None:
+    target_platform = sys.platform if platform is None else platform
+    candidates = (
+        ("conflua-macos.png", "conflua.png", "conflua.ico")
+        if target_platform == "darwin"
+        else ("conflua.png", "conflua-macos.png", "conflua.ico")
+    )
+    for filename in candidates:
         candidate = resources / "assets" / filename
         if candidate.is_file():
             return candidate
