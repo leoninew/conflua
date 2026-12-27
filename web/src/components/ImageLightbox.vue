@@ -135,6 +135,7 @@
             v-if="currentImage"
             :src="currentImage.src"
             :alt="currentImage.alt"
+            referrerpolicy="no-referrer"
             class="image-lightbox-img"
             :class="{ 'is-zoomed': zoom > 1, 'is-dragging': dragging }"
             :style="imageStyle"
@@ -219,11 +220,36 @@
   let pinchStartDistance = 0;
   let pinchStartZoom = 1;
 
+  function isSameOriginMediaSrc(src: string): boolean {
+    const trimmed = src.trim();
+    if (!trimmed) {
+      return false;
+    }
+    if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+      return true;
+    }
+    if (/^(?:data:|blob:)/i.test(trimmed)) {
+      return true;
+    }
+    try {
+      const currentOrigin = typeof window !== "undefined" ? window.location?.origin : undefined;
+      if (!currentOrigin) {
+        return false;
+      }
+      return new URL(trimmed, currentOrigin).origin === currentOrigin;
+    } catch {
+      return false;
+    }
+  }
+
   const currentImage = computed(() => props.images[currentIndex.value]);
-  const showAndroidMediaActions = computed(
-    () => Boolean(currentImage.value) && isAndroidShell() && canUseAndroidMediaActions(),
+  const isCurrentImageSameOrigin = computed(() =>
+    currentImage.value ? isSameOriginMediaSrc(currentImage.value.src) : false,
   );
-  const showBrowserDownload = computed(() => Boolean(currentImage.value) && !isAndroidShell());
+  const showAndroidMediaActions = computed(
+    () => isCurrentImageSameOrigin.value && isAndroidShell() && canUseAndroidMediaActions(),
+  );
+  const showBrowserDownload = computed(() => isCurrentImageSameOrigin.value && !isAndroidShell());
   const imageStyle = computed(() => ({
     transform: `translate3d(${offsetX.value}px, ${offsetY.value}px, 0) scale(${zoom.value})`,
   }));

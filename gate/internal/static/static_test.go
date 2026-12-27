@@ -48,6 +48,12 @@ func TestStaticServingSPARefresh404MissingAssetAndStrictCSP(t *testing.T) {
 		if strings.Contains(strings.Split(csp, "style-src")[0], "'unsafe-inline'") {
 			t.Fatalf("script-src must not allow unsafe-inline: %q", csp)
 		}
+		if !strings.Contains(csp, "img-src 'self' data: blob: https:") {
+			t.Fatalf("expected img-src to allow third-party https images without http/wildcard, got %q", csp)
+		}
+		if got := rec.Header().Get("Referrer-Policy"); got != "no-referrer" {
+			t.Fatalf("expected Referrer-Policy no-referrer, got %q", got)
+		}
 		if got := rec.Header().Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
 			t.Fatalf("expected CORP same-origin, got %q", got)
 		}

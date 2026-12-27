@@ -111,6 +111,9 @@ describe("messageMarkdown", () => {
       'src="/api/room/room-1/workspace/raw?root_id=channel%3Ach-wb&amp;path=docs%2Fassets%2Fdemo.png"',
     );
     expect(rendered.html).toContain('src="https://cdn.example.com/a.webp"');
+    expect(rendered.html).toMatch(
+      /<img[^>]*src="https:\/\/cdn\.example\.com\/a\.webp"[^>]*referrerpolicy="no-referrer"/,
+    );
     expect(rendered.html).toContain('src="/api/rooms/r1/images/img-1.png"');
     expect(rendered.html).not.toContain("outside.png&");
     expect(rendered.html).not.toContain("path=.git");

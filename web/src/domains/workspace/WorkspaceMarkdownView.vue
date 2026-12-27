@@ -98,6 +98,9 @@
     }
     if (/^https?:\/\//i.test(src) || src.startsWith("/api/")) {
       token.attrSet("src", resolveRemoteApiUrl(src));
+      if (/^https?:\/\//i.test(src)) {
+        token.attrSet("referrerpolicy", "no-referrer");
+      }
     } else if (
       /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(src) ||
       src.startsWith("/") ||

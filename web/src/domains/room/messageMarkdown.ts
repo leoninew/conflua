@@ -263,6 +263,9 @@ markdown.renderer.rules.image = (tokens, index, options, environment, renderer) 
       if (resolved !== src) {
         tokens[index].attrSet("src", resolved);
       }
+      if (/^https?:\/\//i.test(trimmed)) {
+        tokens[index].attrSet("referrerpolicy", "no-referrer");
+      }
     } else if (
       env?.workspaceImageContext &&
       !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) &&

@@ -141,8 +141,39 @@ describe("ImageLightbox media actions", () => {
     expect(androidHtml).toContain('aria-label="保存到相册"');
     expect(androidHtml).toContain('data-testid="lightbox-share-button"');
     expect(androidHtml).toContain('aria-label="系统分享"');
+    expect(androidHtml).toContain('referrerpolicy="no-referrer"');
     expect(androidHtml).not.toContain('data-testid="lightbox-download-button"');
     expect(androidHtml).not.toContain('aria-label="打开原图"');
+  });
+
+  it("hides same-origin-only save/share/download actions for third-party HTTPS images while keeping preview and original link", async () => {
+    const externalImages = [{ src: "https://cdn.example.com/diagram.png", alt: "diagram" }];
+
+    const webApp = createSSRApp({
+      render: () => h(ImageLightbox, { open: true, images: externalImages }),
+    });
+    webApp.use(createPinia());
+    webApp.use(createAppI18n("zh-CN"));
+    const webHtml = await renderToString(webApp);
+
+    expect(webHtml).toContain('src="https://cdn.example.com/diagram.png"');
+    expect(webHtml).toContain('referrerpolicy="no-referrer"');
+    expect(webHtml).toContain('aria-label="打开原图"');
+    expect(webHtml).not.toContain('data-testid="lightbox-download-button"');
+
+    mediaMocks.androidShell = true;
+    mediaMocks.mediaActionsSupported = true;
+    const androidApp = createSSRApp({
+      render: () => h(ImageLightbox, { open: true, images: externalImages }),
+    });
+    androidApp.use(createPinia());
+    androidApp.use(createAppI18n("zh-CN"));
+    const androidHtml = await renderToString(androidApp);
+
+    expect(androidHtml).toContain('src="https://cdn.example.com/diagram.png"');
+    expect(androidHtml).toContain('referrerpolicy="no-referrer"');
+    expect(androidHtml).not.toContain('data-testid="lightbox-save-button"');
+    expect(androidHtml).not.toContain('data-testid="lightbox-share-button"');
   });
 
   it("prevents re-entrant Android save/share calls and displays success/error toasts", async () => {

@@ -410,6 +410,9 @@ describe("workspace components and monaco config", () => {
       'src="/api/room/room-1/workspace/raw?root_id=channel%3Ach-wb&amp;path=docs%2Fassets%2Farch.png"',
     );
     expect(html).toContain('src="https://example.com/pic.webp"');
+    expect(html).toMatch(
+      /<img[^>]*src="https:\/\/example\.com\/pic\.webp"[^>]*referrerpolicy="no-referrer"/,
+    );
     expect(html).not.toContain('src="file:///C:/secret.png"');
     expect(html).not.toContain("../../../etc/a.png");
     vi.useRealTimers();
