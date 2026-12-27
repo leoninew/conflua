@@ -8,6 +8,7 @@ from threading import Lock
 from pydantic import ValidationError
 
 from conflua.application.dto.preferences import (
+    ExternalEditorPreference,
     LanguagePreference,
     StoredAgentPreferences,
     StoredAntigravityAgentPreferences,
@@ -39,6 +40,8 @@ class FilePreferencesStore:
         theme: ThemePreference | None = None,
         user_name: str | None = None,
         agents: UpdateAgentPreferences | None = None,
+        external_editor: ExternalEditorPreference | None = None,
+        external_editor_command: str | None = None,
     ) -> StoredPreferences:
         with self._lock:
             stored = self._load()
@@ -47,11 +50,22 @@ class FilePreferencesStore:
                 if user_name is not None
                 else stored.user_name
             )
+            validated_editor_command = (
+                StoredPreferences(
+                    externalEditorCommand=external_editor_command
+                ).external_editor_command
+                if external_editor_command is not None
+                else stored.external_editor_command
+            )
             merged = StoredPreferences(
                 language=language if language is not None else stored.language,
                 theme=theme if theme is not None else stored.theme,
                 userName=validated_name or None,
                 agents=_merge_agents(stored.agents, agents),
+                externalEditor=(
+                    external_editor if external_editor is not None else stored.external_editor
+                ),
+                externalEditorCommand=validated_editor_command or None,
                 remoteAccess=stored.remote_access,
             )
             self._save(merged)
@@ -71,6 +85,8 @@ class FilePreferencesStore:
                 theme=stored.theme,
                 userName=stored.user_name,
                 agents=stored.agents,
+                externalEditor=stored.external_editor,
+                externalEditorCommand=stored.external_editor_command,
                 remoteAccess=remote_access,
             )
             self._save(merged)

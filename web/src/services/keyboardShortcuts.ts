@@ -706,6 +706,25 @@ export function hasBlockingModalOpen(
   return doc.querySelector('[role="dialog"][data-state="open"]:not(.model-popover)') !== null;
 }
 
+export function isEventInMonacoEditor(
+  event: Pick<KeyboardEvent, "target">,
+  doc: Pick<Document, "activeElement"> | undefined = typeof document !== "undefined"
+    ? document
+    : undefined,
+): boolean {
+  const target = event.target;
+  if (typeof Element !== "undefined" && target instanceof Element) {
+    if (target.closest(".monaco-editor") !== null) {
+      return true;
+    }
+  }
+  const active = doc?.activeElement;
+  if (typeof Element !== "undefined" && active instanceof Element) {
+    return active.closest(".monaco-editor") !== null;
+  }
+  return false;
+}
+
 interface RegisteredShortcut {
   id: ShortcutId;
   handler: ShortcutHandler;
@@ -723,6 +742,7 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
   }
   const isMac = isMacPlatform();
   const modalOpen = hasBlockingModalOpen();
+  const inMonaco = isEventInMonacoEditor(event);
   const ordered = [...registrations].sort((a, b) => {
     const priorityDiff = (b.options.priority ?? 0) - (a.options.priority ?? 0);
     return priorityDiff !== 0 ? priorityDiff : b.order - a.order;
@@ -731,6 +751,9 @@ function handleGlobalKeydown(event: KeyboardEvent): void {
   for (const entry of ordered) {
     const combo = getEffectiveShortcutBinding(entry.id);
     if (!combo || !matchesShortcutEvent(event, combo, isMac)) {
+      continue;
+    }
+    if (inMonaco && combo.mod) {
       continue;
     }
     if (entry.options.enabled && !entry.options.enabled()) {

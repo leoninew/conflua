@@ -207,6 +207,8 @@
                   <div
                     class="message-content"
                     @click="onMessageContentClick"
+                    @keydown.enter="onMessageContentKeydown"
+                    @keydown.space="onMessageContentKeydown"
                     v-html="renderedContent"
                   ></div>
                   <button
@@ -317,6 +319,7 @@
       interruptingMemberIds?: readonly string[];
       resumingMemberIds?: readonly string[];
       closingSessionMemberIds?: readonly string[];
+      workspaceLinksEnabled?: boolean;
     }>(),
     {
       channelKey: undefined,
@@ -332,6 +335,7 @@
       interruptingMemberIds: () => [],
       resumingMemberIds: () => [],
       closingSessionMemberIds: () => [],
+      workspaceLinksEnabled: false,
     },
   );
   const emit = defineEmits<{
@@ -349,6 +353,7 @@
     loadOlder: [];
     loadNewer: [];
     latest: [];
+    openWorkspaceFile: [payload: { path: string; line?: number; column?: number }];
   }>();
 
   const timeline = ref<HTMLElement>();
@@ -469,6 +474,7 @@
         highlightKeyword: props.highlightKeyword,
         copyCodeLabel: t("timeline.copyCode"),
         copyCodeAriaLabel: t("timeline.copyCodeAria"),
+        enableWorkspaceFileLinks: props.workspaceLinksEnabled,
       });
       const collapsibleByContent = isMessageCollapsible(message.content, {
         highlightKeyword: props.highlightKeyword,
@@ -526,6 +532,36 @@
     }
   }
 
+  function tryEmitWorkspaceFileLink(event: Event): boolean {
+    const fileLink =
+      props.workspaceLinksEnabled && event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-workspace-file-path]")
+        : null;
+    if (!fileLink) {
+      return false;
+    }
+    const path = fileLink.dataset.workspaceFilePath;
+    if (!path) {
+      return false;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const rawLine = fileLink.dataset.workspaceFileLine;
+    const rawCol = fileLink.dataset.workspaceFileColumn;
+    const line = rawLine ? Number(rawLine) : undefined;
+    const column = rawCol ? Number(rawCol) : undefined;
+    emit("openWorkspaceFile", {
+      path,
+      ...(line && Number.isInteger(line) && line >= 1 ? { line } : {}),
+      ...(column && Number.isInteger(column) && column >= 1 ? { column } : {}),
+    });
+    return true;
+  }
+
+  function onMessageContentKeydown(event: KeyboardEvent): void {
+    tryEmitWorkspaceFileLink(event);
+  }
+
   function onMessageContentClick(event: MouseEvent): void {
     const copyButton =
       event.target instanceof Element
@@ -534,6 +570,9 @@
     if (copyButton) {
       event.stopPropagation();
       void copyCodeBlock(copyButton);
+      return;
+    }
+    if (tryEmitWorkspaceFileLink(event)) {
       return;
     }
     if (event.target instanceof HTMLImageElement && event.target.closest(".message-image-frame")) {

@@ -7,6 +7,7 @@ from unittest.mock import Mock
 from fastapi import FastAPI
 from pytest import MonkeyPatch
 
+from conflua.application.preferences.service import PreferencesService
 from conflua.bootstrap.desktop.host.shell_actions import DesktopWorkspaceActionService
 from conflua.domain.rooms.models import Channel, Room
 from conflua.infrastructure.persistence.dependencies import (
@@ -14,6 +15,7 @@ from conflua.infrastructure.persistence.dependencies import (
     create_database,
     create_repository_scope,
 )
+from conflua.infrastructure.preferences.store import FilePreferencesStore
 
 
 def _create_app_with_room(
@@ -186,5 +188,315 @@ def test_open_in_terminal_uses_cwd_and_shell_false_without_command_injection(
             "status": "unsupported",
             "code": "terminal_unavailable",
         }
+    finally:
+        db.close()
+
+
+def _attach_preferences(
+    app: FastAPI, tmp_path: Path, *, editor: str = "auto", command: str = ""
+) -> PreferencesService:
+    service = PreferencesService(
+        "zh-CN", "system", FilePreferencesStore(tmp_path / "prefs.json"), "zh-CN"
+    )
+    service.update(
+        external_editor=editor,  # type: ignore[arg-type]
+        external_editor_command=command,
+    )
+    app.state.preferences = service
+    return service
+
+
+def test_open_in_editor_multi_root_resolution_and_cross_room_rejection(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    room_dir = tmp_path / "room-main"
+    wt_dir = tmp_path / "room-wt"
+    other_dir = tmp_path / "other-room"
+    for directory in (room_dir, wt_dir, other_dir):
+        directory.mkdir()
+    (room_dir / "main.py").write_text("print('main')\n", encoding="utf-8")
+    (wt_dir / "wt.py").write_text("print('wt')\n", encoding="utf-8")
+
+    app, db = _create_app_with_room(tmp_path, room_dir=room_dir, worktree_dir=wt_dir)
+    scope = create_repository_scope(db)
+    with scope.write() as repos:
+        repos.rooms.insert(
+            Room(
+                id="room-2",
+                name="Other Room",
+                workspace_path=str(other_dir),
+                raw_workspace_path=str(other_dir),
+                description="",
+            )
+        )
+        repos.channels.insert(
+            Channel(
+                id="ch-other",
+                room_id="room-2",
+                name="other",
+                working_path=str(other_dir),
+                is_default=True,
+                workspace_kind="existing",
+            )
+        )
+    try:
+        service = DesktopWorkspaceActionService(app)
+        popen = Mock()
+        monkeypatch.setattr(subprocess, "Popen", popen)
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which",
+            lambda name: "/usr/bin/code" if name == "code" else None,
+        )
+
+        # Default (both None) -> room main workspace
+        assert service.open_in_editor("room-1") == {"status": "ok", "editor": "vscode"}
+        assert popen.call_args.args == (["/usr/bin/code", str(room_dir.resolve())],)
+        assert popen.call_args.kwargs["shell"] is False
+
+        # root_id="main" takes precedence over channel_id
+        popen.reset_mock()
+        assert service.open_in_editor(
+            "room-1", channel_id="ch-wt", root_id="main", relative_path="main.py", line=12, column=4
+        ) == {"status": "ok", "editor": "vscode"}
+        assert popen.call_args.args == (
+            [
+                "/usr/bin/code",
+                str(room_dir.resolve()),
+                "--goto",
+                f"{(room_dir / 'main.py').resolve()}:12:4",
+            ],
+        )
+
+        # root_id="channel:ch-wt" opens worktree root file with line only
+        popen.reset_mock()
+        assert service.open_in_editor(
+            "room-1", root_id="channel:ch-wt", relative_path="wt.py", line=7
+        ) == {"status": "ok", "editor": "vscode"}
+        assert popen.call_args.args == (
+            [
+                "/usr/bin/code",
+                str(wt_dir.resolve()),
+                "--goto",
+                f"{(wt_dir / 'wt.py').resolve()}:7",
+            ],
+        )
+
+        # channel_id without root_id resolves worktree root
+        popen.reset_mock()
+        assert service.open_in_editor("room-1", channel_id="ch-wt") == {
+            "status": "ok",
+            "editor": "vscode",
+        }
+        assert popen.call_args.args == (["/usr/bin/code", str(wt_dir.resolve())],)
+
+        # Cross-room channel_id or root_id rejected
+        assert service.open_in_editor("room-1", channel_id="ch-other") == {
+            "status": "not_found",
+            "code": "channel_not_found",
+        }
+        assert service.open_in_editor("room-1", root_id="channel:ch-other") == {
+            "status": "not_found",
+            "code": "channel_not_found",
+        }
+
+        # Invalid root_id formats and positions rejected
+        for bad_root in ("channel:", "extra:1", "unknown"):
+            assert service.open_in_editor("room-1", root_id=bad_root) == {
+                "status": "invalid_request",
+                "code": "invalid_root",
+            }
+        assert service.open_in_editor("room-1", line=0) == {
+            "status": "invalid_request",
+            "code": "invalid_position",
+        }
+        assert service.open_in_editor("room-1", column=-1) == {
+            "status": "invalid_request",
+            "code": "invalid_position",
+        }
+        assert service.open_in_editor("room-1", line=True) == {
+            "status": "invalid_request",
+            "code": "invalid_position",
+        }
+    finally:
+        db.close()
+
+
+def test_open_in_editor_rejects_path_sandbox_violations_and_symlink_escape(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    room_dir = tmp_path / "dir & calc.exe"
+    outside_dir = tmp_path / "outside"
+    room_dir.mkdir()
+    outside_dir.mkdir()
+    (outside_dir / "secret.txt").write_text("secret", encoding="utf-8")
+    (room_dir / "inside.py").write_text("ok = True\n", encoding="utf-8")
+
+    # Create a real directory link (junction on Windows without requiring admin, symlink elsewhere)
+    escape_link = room_dir / "link-out"
+    link_created = False
+    if sys.platform == "win32":
+        completed = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(escape_link), str(outside_dir)],
+            capture_output=True,
+            check=False,
+        )
+        link_created = completed.returncode == 0
+    else:
+        escape_link.symlink_to(outside_dir, target_is_directory=True)
+        link_created = True
+
+    app, db = _create_app_with_room(tmp_path, room_dir=room_dir)
+    try:
+        service = DesktopWorkspaceActionService(app)
+        popen = Mock()
+        monkeypatch.setattr(subprocess, "Popen", popen)
+        monkeypatch.setattr(
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which",
+            lambda name: "/usr/bin/code" if name in {"code", "code.cmd"} else None,
+        )
+
+        for bad_path in (
+            "inside.py\x00.txt",
+            "inside.py\n",
+            "/etc/passwd",
+            "\\Windows\\System32",
+            "\\\\server\\share\\file",
+            "C:\\Windows\\win.ini",
+            "D:relative.txt",
+            "../outside/secret.txt",
+            "sub/../../outside/secret.txt",
+            "sub\\..\\..\\outside\\secret.txt",
+        ):
+            assert service.open_in_editor("room-1", relative_path=bad_path) == {
+                "status": "invalid_path",
+                "code": "invalid_relative_path",
+            }, bad_path
+
+        if link_created:
+            assert service.open_in_editor("room-1", relative_path="link-out/secret.txt") == {
+                "status": "invalid_path",
+                "code": "path_escape",
+            }
+
+        assert service.open_in_editor("room-1", relative_path="missing.py") == {
+            "status": "missing_path",
+            "code": "file_not_found",
+        }
+        popen.assert_not_called()
+
+        # Valid file inside tricky directory with metacharacters executes with shell=False
+        assert service.open_in_editor("room-1", relative_path="inside.py") == {
+            "status": "ok",
+            "editor": "vscode",
+        }
+        assert popen.call_args.kwargs["shell"] is False
+        assert popen.call_args.kwargs["stdin"] is subprocess.DEVNULL
+        assert popen.call_args.kwargs["stdout"] is subprocess.DEVNULL
+        assert popen.call_args.kwargs["stderr"] is subprocess.DEVNULL
+        assert popen.call_args.args == (
+            [
+                "/usr/bin/code",
+                str(room_dir.resolve()),
+                "--goto",
+                str((room_dir / "inside.py").resolve()),
+            ],
+        )
+    finally:
+        db.close()
+
+
+def test_open_in_editor_auto_detection_custom_command_and_unavailable(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    room_dir = tmp_path / "workspace"
+    room_dir.mkdir()
+    target_file = room_dir / "app.ts"
+    target_file.write_text("export const x = 1;\n", encoding="utf-8")
+
+    # Create fake custom editor binary (path contains spaces)
+    custom_dir = tmp_path / "My Custom IDE"
+    custom_dir.mkdir()
+    custom_exe = custom_dir / "myide.exe"
+    custom_exe.write_text("", encoding="utf-8")
+
+    # Create fake Windows VS Code install path fallback
+    fake_local = tmp_path / "localappdata"
+    fake_code_exe = fake_local / "Programs" / "Microsoft VS Code" / "Code.exe"
+    fake_code_exe.parent.mkdir(parents=True)
+    fake_code_exe.write_text("", encoding="utf-8")
+
+    app, db = _create_app_with_room(tmp_path, room_dir=room_dir)
+    try:
+        service = DesktopWorkspaceActionService(app)
+        popen = Mock()
+        monkeypatch.setattr(subprocess, "Popen", popen)
+        monkeypatch.setattr(sys, "platform", "linux")
+
+        # auto falls back from code -> cursor
+        monkeypatch.setattr(
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which",
+            lambda name: "/usr/bin/cursor" if name == "cursor" else None,
+        )
+        assert service.open_in_editor("room-1", relative_path="app.ts", line=5) == {
+            "status": "ok",
+            "editor": "cursor",
+        }
+        assert popen.call_args.args == (
+            ["/usr/bin/cursor", str(room_dir.resolve()), "--goto", f"{target_file.resolve()}:5"],
+        )
+
+        # No editor found -> explicit unsupported error with hint message
+        monkeypatch.setattr(
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which", lambda _name: None
+        )
+        missing = service.open_in_editor("room-1")
+        assert missing["status"] == "unsupported"
+        assert missing["code"] == "editor_unavailable"
+        assert missing["editor"] == "auto"
+        assert missing["message"]
+
+        # Windows known install path fallback discovers Code.exe
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setenv("LOCALAPPDATA", str(fake_local))
+        monkeypatch.setenv("ProgramFiles", str(tmp_path / "empty-pf"))
+        monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path / "empty-pf86"))
+        assert service.open_in_editor("room-1") == {"status": "ok", "editor": "vscode"}
+        assert popen.call_args.args == ([str(fake_code_exe), str(room_dir.resolve())],)
+
+        # Explicit custom editor with spaces in path (non-VS Code family -> no --goto)
+        _attach_preferences(app, tmp_path, editor="custom", command=str(custom_exe))
+        assert service.open_in_editor("room-1", relative_path="app.ts", line=5) == {
+            "status": "ok",
+            "editor": "custom",
+        }
+        assert popen.call_args.args == ([str(custom_exe), str(target_file.resolve())],)
+        assert popen.call_args.kwargs["shell"] is False
+
+        # Empty custom command -> editor_unavailable
+        _attach_preferences(app, tmp_path, editor="custom", command="")
+        empty_custom = service.open_in_editor("room-1")
+        assert empty_custom["status"] == "unsupported"
+        assert empty_custom["code"] == "editor_unavailable"
+        assert empty_custom["editor"] == "custom"
+
+        # Missing custom executable -> editor_unavailable
+        _attach_preferences(app, tmp_path, editor="custom", command="nonexistent-ide-bin")
+        missing_custom = service.open_in_editor("room-1")
+        assert missing_custom["status"] == "unsupported"
+        assert missing_custom["code"] == "editor_unavailable"
+        assert "nonexistent-ide-bin" in missing_custom["message"]
+
+        # Explicit windsurf when only cursor exists -> editor_unavailable
+        _attach_preferences(app, tmp_path, editor="windsurf")
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which",
+            lambda name: "/usr/bin/cursor" if name == "cursor" else None,
+        )
+        ws_missing = service.open_in_editor("room-1")
+        assert ws_missing["status"] == "unsupported"
+        assert ws_missing["code"] == "editor_unavailable"
+        assert ws_missing["editor"] == "windsurf"
     finally:
         db.close()

@@ -57,6 +57,10 @@
             v-if="showDesktopShellCard"
             section-id="settings-desktop-shell"
           />
+          <ExternalEditorSettingsCard
+            v-if="showExternalEditorCard"
+            section-id="settings-external-editor"
+          />
           <AboutSettingsCard section-id="settings-about" />
         </div>
 
@@ -117,6 +121,7 @@
   import AppearanceSettingsCard from "@/domains/settings/AppearanceSettingsCard.vue";
   import AutoReadSettingsCard from "@/domains/settings/AutoReadSettingsCard.vue";
   import DesktopShellSettingsCard from "@/domains/settings/DesktopShellSettingsCard.vue";
+  import ExternalEditorSettingsCard from "@/domains/settings/ExternalEditorSettingsCard.vue";
   import LanguageSettingsCard from "@/domains/settings/LanguageSettingsCard.vue";
   import RemoteAuthSettingsCard from "@/domains/settings/RemoteAuthSettingsCard.vue";
   import RemoteGatewaysCard from "@/domains/settings/RemoteGatewaysCard.vue";
@@ -131,6 +136,7 @@
   } from "@/domains/settings/settingsScrollSpy";
   import UserNameSettingsCard from "@/domains/settings/UserNameSettingsCard.vue";
   import { isAndroidShell } from "@/services/capacitorShell";
+  import { canOpenLocalDesktopWorkspace } from "@/services/desktopShellUx";
   import { useRemoteAccessBridge } from "@/services/remoteAccessBridge";
   import { isDesktopShell } from "@/services/remoteContext";
   import { onDesktopShellReady } from "@/services/shell/desktopBridge";
@@ -156,6 +162,9 @@
   const showShortcutsCard = computed(() => !mobile.value && !isAndroidShell());
   const showDesktopShellCard = computed(
     () => (desktopShell.value || isDesktopShell()) && !mobile.value,
+  );
+  const showExternalEditorCard = computed(
+    () => canOpenLocalDesktopWorkspace.value && !mobile.value,
   );
   const pageRoot = useTemplateRef<HTMLElement>("pageRoot");
 
@@ -224,6 +233,9 @@
         { id: "user-name", label: "settings.userName", icon: "user" },
         ...(showDesktopShellCard.value
           ? [{ id: "desktop-shell", label: "desktopShell.navLabel", icon: "monitor" as const }]
+          : []),
+        ...(showExternalEditorCard.value
+          ? [{ id: "external-editor", label: "externalEditor.navLabel", icon: "wrench" as const }]
           : []),
         { id: "about", label: "appMenu.about", icon: "info" },
       ],

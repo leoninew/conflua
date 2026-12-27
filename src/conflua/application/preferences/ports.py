@@ -1,6 +1,7 @@
 from typing import Protocol
 
 from conflua.application.dto.preferences import (
+    ExternalEditorPreference,
     LanguagePreference,
     StoredPreferences,
     ThemePreference,
@@ -17,4 +18,6 @@ class PreferencesStore(Protocol):
         theme: ThemePreference | None = None,
         user_name: str | None = None,
         agents: UpdateAgentPreferences | None = None,
+        external_editor: ExternalEditorPreference | None = None,
+        external_editor_command: str | None = None,
     ) -> StoredPreferences: ...

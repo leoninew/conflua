@@ -8,12 +8,15 @@ from conflua.application.dto.preferences import (
     DEFAULT_CLAUDE_PATH,
     DEFAULT_CODEX_PATH,
     DEFAULT_CODEX_PERMISSION,
+    DEFAULT_EXTERNAL_EDITOR,
+    DEFAULT_EXTERNAL_EDITOR_COMMAND,
     DEFAULT_GROK_PATH,
     GROK_COMMAND_ARGS,
     AgentPreferences,
     AntigravityAgentPreferences,
     ClaudeAgentPreferences,
     CodexAgentPreferences,
+    ExternalEditorPreference,
     GrokAgentPreferences,
     LanguagePreference,
     Preferences,
@@ -103,9 +106,18 @@ class PreferencesService:
         theme: ThemePreference | None = None,
         user_name: str | None = None,
         agents: UpdateAgentPreferences | None = None,
+        external_editor: ExternalEditorPreference | None = None,
+        external_editor_command: str | None = None,
     ) -> Preferences:
         return self._resolve(
-            self.store.update(language=language, theme=theme, user_name=user_name, agents=agents)
+            self.store.update(
+                language=language,
+                theme=theme,
+                user_name=user_name,
+                agents=agents,
+                external_editor=external_editor,
+                external_editor_command=external_editor_command,
+            )
         )
 
     def codex_config(self) -> CodexRuntimeConfig:
@@ -213,4 +225,8 @@ class PreferencesService:
             theme=stored.theme or self.default_theme,
             userName=stored.user_name or "",
             agents=agents,
+            externalEditor=stored.external_editor or DEFAULT_EXTERNAL_EDITOR,
+            externalEditorCommand=(
+                stored.external_editor_command or DEFAULT_EXTERNAL_EDITOR_COMMAND
+            ),
         )

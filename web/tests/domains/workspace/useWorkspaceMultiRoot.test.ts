@@ -1,0 +1,227 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ref } from "vue";
+
+vi.mock("@/services/workspaceFilesApi", () => ({
+  fetchWorkspaceRoots: vi.fn(),
+  fetchWorkspaceTree: vi.fn(),
+  searchWorkspaceFiles: vi.fn(),
+  fetchWorkspaceFile: vi.fn(),
+  fetchWorkspaceGitChanges: vi.fn(),
+  fetchWorkspaceGitDiff: vi.fn(),
+}));
+
+import {
+  fetchWorkspaceFile,
+  fetchWorkspaceGitChanges,
+  fetchWorkspaceGitDiff,
+  fetchWorkspaceRoots,
+  fetchWorkspaceTree,
+  searchWorkspaceFiles,
+} from "@/services/workspaceFilesApi";
+import { useWorkspaceMultiRoot } from "@/domains/workspace/useWorkspaceMultiRoot";
+
+const mockedRoots = vi.mocked(fetchWorkspaceRoots);
+const mockedTree = vi.mocked(fetchWorkspaceTree);
+const mockedSearch = vi.mocked(searchWorkspaceFiles);
+const mockedFile = vi.mocked(fetchWorkspaceFile);
+const mockedChanges = vi.mocked(fetchWorkspaceGitChanges);
+const mockedDiff = vi.mocked(fetchWorkspaceGitDiff);
+
+describe("useWorkspaceMultiRoot", () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockedRoots.mockResolvedValue({
+      roomId: "room-1",
+      roots: [
+        {
+          rootId: "main",
+          kind: "main",
+          label: "conflua",
+          branch: "develop",
+          channelId: null,
+          channelName: null,
+          path: "D:/repo/conflua",
+          isGitRepo: true,
+        },
+        {
+          rootId: "channel:ch-wb",
+          kind: "worktree",
+          label: "conflua-wb",
+          branch: "conflua/file-workbench",
+          channelId: "ch-wb",
+          channelName: "file-wb",
+          path: "D:/repo/conflua-wb",
+          isGitRepo: true,
+        },
+      ],
+    });
+    mockedTree.mockResolvedValue({
+      rootId: "main",
+      rootPath: "D:/repo/conflua",
+      currentPath: "",
+      entries: [
+        {
+          name: "README.md",
+          path: "README.md",
+          kind: "file",
+          size: 100,
+          mtimeMs: 1,
+          hidden: false,
+          ignored: false,
+        },
+      ],
+      truncated: false,
+    });
+    mockedChanges.mockResolvedValue({
+      roomId: "room-1",
+      totalCount: 1,
+      roots: [
+        {
+          rootId: "channel:ch-wb",
+          rootLabel: "file-wb",
+          kind: "worktree",
+          channelId: "ch-wb",
+          channelName: "file-wb",
+          isGitRepo: true,
+          branch: "conflua/file-workbench",
+          headSha: "abc12345",
+          files: [{ path: "README.md", oldPath: null, status: "M", insertions: 5, deletions: 2 }],
+          truncated: false,
+        },
+      ],
+    });
+    mockedFile.mockImplementation(async (_roomId, opts) => ({
+      rootId: opts.rootId ?? "main",
+      path: opts.path,
+      content: `# ${opts.rootId}:${opts.path}\n`,
+      size: 20,
+      mtimeMs: 1,
+      isBinary: false,
+      truncated: false,
+      encoding: "utf-8",
+      lineEnding: "lf",
+      languageHint: "markdown",
+    }));
+    mockedDiff.mockImplementation(async (_roomId, opts) => ({
+      rootId: opts.rootId ?? "main",
+      path: opts.path,
+      oldPath: null,
+      status: "M",
+      languageHint: "markdown",
+      originalExists: true,
+      modifiedExists: true,
+      originalContent: "old",
+      modifiedContent: "new",
+      isBinary: false,
+      truncated: false,
+      unifiedDiff: "@@ -1 +1 @@\n-old\n+new\n",
+    }));
+    mockedSearch.mockResolvedValue({
+      query: "README",
+      matches: [
+        {
+          rootId: "main",
+          rootLabel: "conflua",
+          path: "README.md",
+          name: "README.md",
+          directory: "",
+        },
+      ],
+      truncated: false,
+    });
+  });
+
+  it("loads roots, expands main and active worktree channel, and maps git statuses", async () => {
+    const store = useWorkspaceMultiRoot({
+      roomId: "room-1",
+      activeChannelId: "ch-wb",
+      autoLoad: false,
+    });
+    await Promise.all([store.loadRoots(true), store.loadChanges()]);
+
+    expect(store.expandedRootIds.has("main")).toBe(true);
+    expect(store.expandedRootIds.has("channel:ch-wb")).toBe(true);
+    expect(store.getFileStatus("channel:ch-wb", "README.md")).toBe("M");
+    expect(store.getFileStatus("main", "README.md")).toBeNull();
+    expect(store.totalChangeCount.value).toBe(1);
+  });
+
+  it("opens markdown as preview by default, allows separate source tab, and disambiguates cross-root names", async () => {
+    const store = useWorkspaceMultiRoot({
+      roomId: "room-1",
+      autoLoad: false,
+      searchDebounceMs: 0,
+    });
+    await store.loadRoots(true);
+
+    const previewMain = store.openFile("main", "docs/plan.md");
+    expect(previewMain.viewKind).toBe("preview");
+    expect(store.needsRootDisambiguation(previewMain)).toBe(false);
+
+    const lineTargetMd = store.openFile("main", "docs/plan.md", { line: 42, column: 3 });
+    expect(lineTargetMd.viewKind).toBe("source");
+    expect(lineTargetMd.target).toEqual({ line: 42, column: 3 });
+    expect(lineTargetMd.key).not.toBe(previewMain.key);
+
+    const sourceMain = store.openMarkdownSource(previewMain);
+    expect(sourceMain.viewKind).toBe("source");
+    expect(sourceMain.key).toBe(lineTargetMd.key);
+    expect(store.tabs.value).toHaveLength(2);
+    expect(store.needsRootDisambiguation(previewMain)).toBe(false);
+
+    const previewWt = store.openFile("channel:ch-wb", "docs/plan.md");
+    expect(previewWt.viewKind).toBe("preview");
+    expect(store.needsRootDisambiguation(previewMain)).toBe(true);
+    expect(store.needsRootDisambiguation(previewWt)).toBe(true);
+
+    const diffWt = store.openDiff("channel:ch-wb", "docs/plan.md");
+    expect(diffWt.viewKind).toBe("diff");
+    await Promise.resolve();
+    expect(mockedDiff).toHaveBeenCalledWith(
+      "room-1",
+      expect.objectContaining({ rootId: "channel:ch-wb", path: "docs/plan.md" }),
+    );
+
+    const payload = store.buildExternalOpenPayload({
+      rootId: "channel:ch-wb",
+      path: "src/app.ts",
+      target: { line: 42, column: 3 },
+    });
+    expect(payload).toEqual({
+      rootId: "channel:ch-wb",
+      channelId: "ch-wb",
+      path: "src/app.ts",
+      line: 42,
+      column: 3,
+    });
+  });
+
+  it("closes active tab gracefully, runs cross-root search, and resets on room change", async () => {
+    const roomId = ref("room-1");
+    const store = useWorkspaceMultiRoot({ roomId, autoLoad: false, searchDebounceMs: 0 });
+    await store.loadRoots(true);
+
+    const tab1 = store.openFile("main", "a.ts", { line: 10 });
+    const tab2 = store.openFile("main", "b.ts");
+    expect(store.activeTabKey.value).toBe(tab2.key);
+
+    store.closeTab(tab2.key);
+    expect(store.activeTabKey.value).toBe(tab1.key);
+
+    await store.runSearch("README");
+    expect(store.searchMatches.value).toHaveLength(1);
+    expect(mockedSearch).toHaveBeenCalledWith(
+      "room-1",
+      expect.objectContaining({ query: "README" }),
+    );
+
+    store.toggleSidebarMode();
+    expect(store.sidebarMode.value).toBe("changes");
+
+    roomId.value = "room-2";
+    await Promise.resolve();
+    expect(store.tabs.value).toHaveLength(0);
+    expect(store.roots.value).toHaveLength(0);
+    expect(store.searchMatches.value).toHaveLength(0);
+  });
+});

@@ -64,6 +64,8 @@ class InMemoryPreferencesStore:
         theme: Any = None,
         user_name: Any = None,
         agents: UpdateAgentPreferences | None = None,
+        external_editor: Any = None,
+        external_editor_command: Any = None,
     ) -> StoredPreferences:
         current = self._stored.model_dump(by_alias=True, exclude_none=True)
         if language is not None:
@@ -72,6 +74,10 @@ class InMemoryPreferencesStore:
             current["theme"] = theme
         if user_name is not None:
             current["userName"] = user_name
+        if external_editor is not None:
+            current["externalEditor"] = external_editor
+        if external_editor_command is not None:
+            current["externalEditorCommand"] = external_editor_command
         if agents is not None:
             merged_agents = dict(current.get("agents", {}))
             for key, value in agents.model_dump(by_alias=True, exclude_none=True).items():

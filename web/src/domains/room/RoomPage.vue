@@ -21,26 +21,166 @@
     v-else
     ref="workbench"
     :details-open="drawerOpen"
+    :files-mode="!mobile && sidebarView === 'files'"
     @collapse-details="drawerOpen = false"
     @toggle-details="drawerOpen = !drawerOpen"
     @details-visibility-change="detailsVisible = $event"
   >
-    <template #sidebar="{ closeNavigation }">
-      <aside class="room-sidebar" :aria-label="t('room.navigation')">
-        <ChannelBar
-          v-model:channels="sortableChannels"
-          v-bind="channelBarProps"
-          v-on="bindChannelBarEvents(closeNavigation)"
-        />
-        <MemberPanel
-          :key="composerScope"
-          v-bind="memberPanelProps"
-          v-on="bindMemberPanelEvents(closeNavigation)"
-        />
-      </aside>
+    <template #rail-switcher>
+      <div v-if="!mobile" class="room-panel-rail-switcher" role="tablist">
+        <AppTooltip :text="t('workspace.tabs.channels')">
+          <button
+            type="button"
+            class="icon-button room-panel-rail-btn"
+            :class="{ 'is-active': sidebarView === 'channels' }"
+            role="tab"
+            :aria-selected="sidebarView === 'channels'"
+            :aria-label="t('workspace.tabs.channels')"
+            data-testid="room-rail-channels"
+            @click="sidebarView = 'channels'"
+          >
+            <AppIcon name="hash" />
+          </button>
+        </AppTooltip>
+        <AppTooltip
+          :text="
+            workspaceStore.totalChangeCount.value > 0
+              ? t('workspace.tabs.filesWithCount', { count: workspaceStore.totalChangeCount.value })
+              : t('workspace.tabs.files')
+          "
+        >
+          <button
+            type="button"
+            class="icon-button room-panel-rail-btn"
+            :class="{ 'is-active': sidebarView === 'files' }"
+            role="tab"
+            :aria-selected="sidebarView === 'files'"
+            :aria-label="t('workspace.tabs.files')"
+            data-testid="room-rail-files"
+            @click="sidebarView = 'files'"
+          >
+            <AppIcon name="folder-open" />
+          </button>
+        </AppTooltip>
+      </div>
     </template>
 
-    <section class="conversation-panel" :aria-label="t('room.title')">
+    <template #sidebar="{ closeNavigation }">
+      <WorkspaceMultiRootSidebar
+        v-if="!mobile && sidebarView === 'files'"
+        ref="workspaceSidebarRef"
+        :workspace="workspaceStore"
+        :active-channel-id="currentChannelId"
+        :show-external-ide-button="canOpenLocalDesktopWorkspace"
+        :external-ide-label="externalIdeButtonLabel"
+        @open-external-root="handleOpenWorkspaceExternalRoot"
+      >
+        <template #header-left>
+          <div class="sidebar-mode-tabs" role="tablist">
+            <button
+              type="button"
+              class="sidebar-mode-tab"
+              role="tab"
+              :aria-selected="false"
+              data-testid="sidebar-tab-channels"
+              @click="sidebarView = 'channels'"
+            >
+              <span>{{ t("workspace.tabs.channels") }}</span>
+            </button>
+            <button
+              type="button"
+              class="sidebar-mode-tab is-active"
+              role="tab"
+              :aria-selected="true"
+              data-testid="sidebar-tab-files"
+              @click="sidebarView = 'files'"
+            >
+              <span>{{ t("workspace.tabs.files") }}</span>
+              <span
+                v-if="workspaceStore.totalChangeCount.value > 0"
+                class="sidebar-mode-count"
+                data-testid="sidebar-files-count"
+              >
+                {{ workspaceStore.totalChangeCount.value }}
+              </span>
+            </button>
+          </div>
+        </template>
+      </WorkspaceMultiRootSidebar>
+      <div v-else class="room-sidebar-shell">
+        <header v-if="!mobile" class="sidebar-mode-header">
+          <div class="sidebar-mode-tabs" role="tablist">
+            <button
+              type="button"
+              class="sidebar-mode-tab is-active"
+              role="tab"
+              :aria-selected="true"
+              data-testid="sidebar-tab-channels"
+              @click="sidebarView = 'channels'"
+            >
+              <span>{{ t("workspace.tabs.channels") }}</span>
+            </button>
+            <button
+              type="button"
+              class="sidebar-mode-tab"
+              role="tab"
+              :aria-selected="false"
+              data-testid="sidebar-tab-files"
+              @click="sidebarView = 'files'"
+            >
+              <span>{{ t("workspace.tabs.files") }}</span>
+              <span
+                v-if="workspaceStore.totalChangeCount.value > 0"
+                class="sidebar-mode-count"
+                data-testid="sidebar-files-count"
+              >
+                {{ workspaceStore.totalChangeCount.value }}
+              </span>
+            </button>
+          </div>
+          <button
+            type="button"
+            class="icon-button"
+            :aria-label="t('channel.create')"
+            :title="t('channel.create')"
+            :disabled="channelBarProps.disabled"
+            @click="mutations.openChannelCreate()"
+          >
+            <AppIcon name="plus" />
+          </button>
+        </header>
+        <aside
+          class="room-sidebar"
+          :class="{ 'room-sidebar-has-switcher': !mobile }"
+          :aria-label="t('room.navigation')"
+        >
+          <ChannelBar
+            v-model:channels="sortableChannels"
+            v-bind="channelBarProps"
+            v-on="bindChannelBarEvents(closeNavigation)"
+          />
+          <MemberPanel
+            :key="composerScope"
+            v-bind="memberPanelProps"
+            v-on="bindMemberPanelEvents(closeNavigation)"
+          />
+        </aside>
+      </div>
+    </template>
+
+    <WorkspaceEditorStage
+      v-if="!mobile && sidebarView === 'files'"
+      :workspace="workspaceStore"
+      :show-external-ide-button="canOpenLocalDesktopWorkspace"
+      :external-ide-label="externalIdeButtonLabel"
+      @open-external="handleOpenWorkspaceExternal"
+    />
+
+    <section
+      v-show="mobile || sidebarView !== 'files'"
+      class="conversation-panel"
+      :aria-label="t('room.title')"
+    >
       <TabsRoot v-model="activeMainTab" class="conversation-messages">
         <RoomConversationHeader
           ref="conversationHeader"
@@ -194,7 +334,9 @@
             :interrupting-member-ids="interruptingMemberIds"
             :resuming-member-ids="resumingMemberIds"
             :closing-session-member-ids="closingSessionMemberIds"
+            :workspace-links-enabled="!mobile"
             @load-older="dataSync.loadOlder"
+            @open-workspace-file="handleOpenWorkspaceFile"
             @load-newer="dataSync.loadNewer"
             @latest="dataSync.loadLatest"
             @reply="quoteMessage"
@@ -415,11 +557,19 @@
 
 <script setup lang="ts">
   import { TabsContent, TabsRoot } from "reka-ui";
-  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+  import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
+  import AppTooltip from "@/components/AppTooltip.vue";
+  import {
+    WORKSPACE_TRANSLATE_KEY,
+    WorkspaceEditorStage,
+    WorkspaceMultiRootSidebar,
+    useWorkspaceMultiRoot,
+    type WorkspaceExternalOpenPayload,
+  } from "@/domains/workspace";
   import { usePullToRefresh, type PullToRefreshPhase } from "@/composables/usePullToRefresh";
   import ChannelBar from "@/domains/channel/ChannelBar.vue";
   import { draftScope } from "@/domains/channel/channelRoutes";
@@ -475,7 +625,17 @@
     subscribeAndroidShareReceived,
     type AndroidSharedPayload,
   } from "@/services/capacitorShell";
-  import { useKeyboardShortcut } from "@/services/keyboardShortcuts";
+  import {
+    hasBlockingModalOpen,
+    isMacPlatform,
+    isShortcutRecording,
+    useKeyboardShortcut,
+  } from "@/services/keyboardShortcuts";
+  import {
+    canOpenLocalDesktopWorkspace,
+    formatExternalEditorLabel,
+    openWorkspaceInEditor,
+  } from "@/services/desktopShellUx";
   import { useNetworkStatus } from "@/services/networkStatus";
   import { fetchRoomSessions, type RoomMessage } from "@/services/roomApi";
   import { useChannelsStore } from "@/stores/channels";
@@ -490,9 +650,11 @@
   const { t } = useI18n();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
-  const preferences = usePreferencesStore();
+  const preferencesStore = usePreferencesStore();
   const toasts = useToastsStore();
   const network = useNetworkStatus();
+
+  provide(WORKSPACE_TRANSLATE_KEY, (key, params) => (params ? t(key, params) : t(key)));
 
   const active = ref(true);
   const currentRoomId = ref<string>();
@@ -528,8 +690,25 @@
 
   const mobileQuery = window.matchMedia("(max-width: 720px)");
   const mobile = ref(mobileQuery.matches);
+  const sidebarView = ref<"channels" | "files">("channels");
+  const workspaceSidebarRef = ref<InstanceType<typeof WorkspaceMultiRootSidebar>>();
+  const workspaceStore = useWorkspaceMultiRoot({
+    roomId: () => (mobile.value ? "" : (currentRoomId.value ?? "")),
+    activeChannelId: () => currentChannelId.value,
+    autoLoad: true,
+  });
+  const externalIdeButtonLabel = computed(() => {
+    const editor = preferencesStore.externalEditor;
+    if (editor === "auto" || editor === "custom") {
+      return "";
+    }
+    return t("externalEditor.openIn", { editor: formatExternalEditorLabel(editor) });
+  });
   function syncMobileViewport(): void {
     mobile.value = mobileQuery.matches;
+    if (mobile.value && sidebarView.value === "files") {
+      sidebarView.value = "channels";
+    }
   }
 
   const archivedChannels = computed(() =>
@@ -740,7 +919,7 @@
     channelId: () => currentChannelId.value,
     members: () => snapshot.value?.members ?? [],
     groups: () => orderedGroups.value,
-    humanDisplayNames: () => [preferences.userName, t("member.you")].filter(Boolean),
+    humanDisplayNames: () => [preferencesStore.userName, t("member.you")].filter(Boolean),
     isBusy: () =>
       dataSync.loading.value ||
       dataSync.refreshingSessions.value ||
@@ -991,6 +1170,7 @@
   useKeyboardShortcut(
     "focus-composer",
     () => {
+      sidebarView.value = "channels";
       void composerFocus.focusEditorInChat();
     },
     {
@@ -1001,6 +1181,7 @@
   useKeyboardShortcut(
     "search-messages",
     () => {
+      sidebarView.value = "channels";
       void search.openSearch();
     },
     {
@@ -1019,6 +1200,7 @@
   useKeyboardShortcut(
     "switch-tab-chat",
     () => {
+      sidebarView.value = "channels";
       activeMainTab.value = "chat";
     },
     {
@@ -1029,12 +1211,140 @@
   useKeyboardShortcut(
     "switch-tab-tasks",
     () => {
+      sidebarView.value = "channels";
       activeMainTab.value = "tasks";
     },
     {
       enabled: workbenchShortcutsEnabled,
     },
   );
+
+  function resolveChannelWorkspaceRootId(): string {
+    const channelId = currentChannelId.value;
+    if (!channelId) {
+      return "main";
+    }
+    const candidate = `channel:${channelId}`;
+    if (workspaceStore.rootById.value.has(candidate)) {
+      return candidate;
+    }
+    return "main";
+  }
+
+  function handleOpenWorkspaceFile(payload: {
+    path: string;
+    line?: number;
+    column?: number;
+  }): void {
+    if (mobile.value) {
+      return;
+    }
+    sidebarView.value = "files";
+    const rootId = resolveChannelWorkspaceRootId();
+    workspaceStore.openFile(rootId, payload.path, {
+      line: payload.line,
+      column: payload.column,
+      ...(payload.line !== undefined ? { viewKind: "source" as const } : {}),
+    });
+  }
+
+  async function openExternalEditorTarget(payload: {
+    rootId: string;
+    channelId: string | null;
+    relativePath: string | null;
+    line?: number | null;
+    column?: number | null;
+  }): Promise<void> {
+    const roomId = currentRoomId.value;
+    if (!roomId || !canOpenLocalDesktopWorkspace.value) {
+      return;
+    }
+    try {
+      const result = await openWorkspaceInEditor({
+        roomId,
+        channelId: payload.channelId,
+        rootId: payload.rootId,
+        relativePath: payload.relativePath,
+        line: payload.line ?? null,
+        column: payload.column ?? null,
+      });
+      if (result.status === "ok") {
+        return;
+      }
+      if (result.status === "unsupported" && result.code === "editor_unavailable") {
+        toasts.error({ key: "externalEditor.unavailable" });
+        return;
+      }
+      if (result.status === "missing_path" || result.status === "not_found") {
+        toasts.error({ key: "desktopShell.openPathMissing" });
+        return;
+      }
+      toasts.error({ key: "desktopShell.openFailed" });
+    } catch {
+      toasts.error({ key: "desktopShell.openFailed" });
+    }
+  }
+
+  async function handleOpenWorkspaceExternal(payload: WorkspaceExternalOpenPayload): Promise<void> {
+    await openExternalEditorTarget({
+      rootId: payload.rootId,
+      channelId: payload.channelId,
+      relativePath: payload.path || null,
+      line: payload.line ?? null,
+      column: payload.column ?? null,
+    });
+  }
+
+  async function handleOpenWorkspaceExternalRoot(payload: {
+    rootId: string;
+    channelId: string | null;
+  }): Promise<void> {
+    await openExternalEditorTarget({
+      rootId: payload.rootId,
+      channelId: payload.channelId,
+      relativePath: null,
+    });
+  }
+
+  function handleWorkspaceShortcuts(event: KeyboardEvent): void {
+    if (
+      !workbenchShortcutsEnabled() ||
+      isShortcutRecording() ||
+      hasBlockingModalOpen() ||
+      event.isComposing ||
+      event.repeat
+    ) {
+      return;
+    }
+    const isMac = isMacPlatform();
+    const modPressed = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    if (
+      modPressed &&
+      !event.altKey &&
+      !event.shiftKey &&
+      (event.code === "KeyP" || event.key.toLowerCase() === "p")
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      workbench.value?.expandNavigation();
+      sidebarView.value = "files";
+      void nextTick(() => {
+        void workspaceSidebarRef.value?.focusSearch();
+      });
+      return;
+    }
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      (event.code === "Digit3" || event.key === "3")
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      sidebarView.value = "files";
+    }
+  }
 
   useKeyboardShortcut(
     "toggle-left-sidebar",
@@ -1252,6 +1562,7 @@
 
   onMounted(() => {
     mobileQuery.addEventListener("change", syncMobileViewport);
+    window.addEventListener("keydown", handleWorkspaceShortcuts);
     stopAndroidShareListener = subscribeAndroidShareReceived(checkIncomingAndroidShare);
     void loadAppConfig();
     void dataSync.initialize();
@@ -1260,6 +1571,7 @@
 
   onBeforeUnmount(() => {
     mobileQuery.removeEventListener("change", syncMobileViewport);
+    window.removeEventListener("keydown", handleWorkspaceShortcuts);
     stopAndroidShareListener?.();
     stopAndroidShareListener = undefined;
   });
@@ -1278,6 +1590,16 @@
 </script>
 
 <style scoped>
+  .room-sidebar-shell {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .room-sidebar-shell > .room-sidebar {
+    flex: 1 1 0;
+  }
   .archived-banner {
     flex-shrink: 0;
     min-width: 0;

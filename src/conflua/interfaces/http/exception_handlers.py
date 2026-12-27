@@ -43,6 +43,7 @@ from conflua.application.errors.members import (
 )
 from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
 from conflua.application.errors.ui_order import UiOrderReadError, UiOrderWriteError
+from conflua.application.workspace_files.errors import WorkspaceFilesError
 from conflua.domain.rooms.errors import (
     RoomConflictError,
     RoomInputError,
@@ -113,6 +114,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(SessionUnavailableError)(session_unavailable_handler)
     app.exception_handler(CapabilityUnavailableError)(session_unavailable_handler)
     app.exception_handler(DirectoryAccessError)(directory_access_exception_handler)
+    app.exception_handler(WorkspaceFilesError)(workspace_files_exception_handler)
     app.exception_handler(StarletteHTTPException)(http_exception_handler)
     app.exception_handler(RequestValidationError)(request_validation_exception_handler)
     for error_type in (RoomNotFoundError, RoomConflictError, RoomInputError):
@@ -164,6 +166,12 @@ async def ui_order_exception_handler(
 
 async def directory_access_exception_handler(
     request: Request, exc: DirectoryAccessError
+) -> JSONResponse:
+    return error_json_response(request, exc.status_code, str(exc), code=exc.code)
+
+
+async def workspace_files_exception_handler(
+    request: Request, exc: WorkspaceFilesError
 ) -> JSONResponse:
     return error_json_response(request, exc.status_code, str(exc), code=exc.code)
 

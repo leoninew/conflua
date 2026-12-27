@@ -18,6 +18,17 @@ from conflua.interfaces.http.local_peer_guard import is_local_peer_path
 from conflua.interfaces.http.transactions import RequestTransaction
 
 
+def is_workspace_files_path(path: str) -> bool:
+    prefix = "/api/room/"
+    if not path.startswith(prefix):
+        return False
+    remainder = path[len(prefix) :]
+    room_id, sep, rest = remainder.partition("/")
+    if not room_id or not sep:
+        return False
+    return rest == "workspace" or rest.startswith("workspace/")
+
+
 class RequestTransactionMiddleware:
     """Own the request's writes and finish them before sending its response."""
 
@@ -32,6 +43,7 @@ class RequestTransactionMiddleware:
         if (
             scope["type"] != "http"
             or is_local_peer_path(path)
+            or is_workspace_files_path(path)
             or path == "/api/preferences/agents"
             or path.startswith("/api/preferences/agents/")
             or path
@@ -81,7 +93,11 @@ class RequestLoggingMiddleware:
         logger = get_logger(request)
         logging_options = get_app_config(request).logging
         logger.info(logging_options.request_begin, request_id, request.method, path)
-        limit = 0 if is_local_peer_path(path) else logging_options.body_limit
+        limit = (
+            0
+            if (is_local_peer_path(path) or is_workspace_files_path(path))
+            else logging_options.body_limit
+        )
         log_request_body = limit > 0 and is_json_content_type(
             request.headers.get("content-type", "")
         )

@@ -52,6 +52,7 @@ _ALL_DESKTOP_ROUTES: list[tuple[str, str, dict[str, Any] | None]] = [
     ("POST", "/local/desktop/update/open-download", None),
     ("POST", "/local/desktop/workspace/explorer", {"roomId": "r1"}),
     ("POST", "/local/desktop/workspace/terminal", {"roomId": "r1", "channelId": "c1"}),
+    ("POST", "/local/desktop/workspace/editor", {"roomId": "r1", "rootId": "main"}),
     ("POST", "/local/desktop/dialog/initial-directory", {"initialPath": ""}),
     ("GET", "/local/desktop/tray/icon?unread=0", None),
     ("GET", "/local/desktop/events", None),
@@ -78,6 +79,7 @@ def _make_app(
     workspace_actions = Mock()
     workspace_actions.open_in_explorer.return_value = {"status": "ok", "path": str(tmp_path)}
     workspace_actions.open_in_terminal.return_value = {"status": "ok", "path": str(tmp_path)}
+    workspace_actions.open_in_editor.return_value = {"status": "ok", "editor": "vscode"}
 
     event_bus = SseDesktopEventBus(keepalive_seconds=0.5)
     app = FastAPI()
@@ -331,6 +333,46 @@ def test_local_desktop_routes_success_contracts(
             assert term_res.status_code == 200
             workspace_actions.open_in_terminal.assert_called_once_with("room-1", "ch-2")
 
+            editor_res = client.post(
+                "/local/desktop/workspace/editor",
+                json={
+                    "roomId": "room-1",
+                    "channelId": "ch-2",
+                    "rootId": "channel:ch-2",
+                    "relativePath": "src/main.py",
+                    "line": 42,
+                    "column": 8,
+                },
+                headers=_AUTH_HEADERS,
+            )
+            assert editor_res.status_code == 200
+            assert editor_res.json() == {"status": "ok", "editor": "vscode"}
+            workspace_actions.open_in_editor.assert_called_once_with(
+                "room-1",
+                "ch-2",
+                root_id="channel:ch-2",
+                relative_path="src/main.py",
+                line=42,
+                column=8,
+            )
+
+            assert (
+                client.post(
+                    "/local/desktop/workspace/editor",
+                    json={"roomId": "room-1", "line": 0},
+                    headers=_AUTH_HEADERS,
+                ).status_code
+                == 422
+            )
+            assert (
+                client.post(
+                    "/local/desktop/workspace/editor",
+                    json={"roomId": "room-1", "extra": True},
+                    headers=_AUTH_HEADERS,
+                ).status_code
+                == 422
+            )
+
             # Initial directory
             dir_res = client.post(
                 "/local/desktop/dialog/initial-directory",
@@ -386,6 +428,14 @@ def test_local_desktop_routes_return_503_when_dependencies_unavailable() -> None
             assert (
                 client.post(
                     "/local/desktop/workspace/explorer",
+                    json={"roomId": "r1"},
+                    headers=_AUTH_HEADERS,
+                ).status_code
+                == 503
+            )
+            assert (
+                client.post(
+                    "/local/desktop/workspace/editor",
                     json={"roomId": "r1"},
                     headers=_AUTH_HEADERS,
                 ).status_code

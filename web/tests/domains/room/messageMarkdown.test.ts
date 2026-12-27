@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { renderMessage } from "@/domains/room/messageMarkdown";
+import { parseWorkspaceFileReference, renderMessage } from "@/domains/room/messageMarkdown";
 
 describe("messageMarkdown", () => {
   it("wraps fenced code blocks with language header and copy button", () => {
@@ -42,5 +42,46 @@ describe("messageMarkdown", () => {
 
     expect(rendered.html).toContain('aria-label="&quot;Copy&quot;"');
     expect(rendered.html).toContain('<span class="message-code-copy-label">&lt;Copy&gt;</span>');
+  });
+
+  it("parses safe workspace-relative paths and rejects URLs, traversal, and commands", () => {
+    expect(parseWorkspaceFileReference("docs/plan/20261225-workspace-file-workbench.md")).toEqual({
+      path: "docs/plan/20261225-workspace-file-workbench.md",
+    });
+    expect(parseWorkspaceFileReference("src/conflua/middleware.py:42")).toEqual({
+      path: "src/conflua/middleware.py",
+      line: 42,
+    });
+    expect(parseWorkspaceFileReference("src/conflua/middleware.py:42:7")).toEqual({
+      path: "src/conflua/middleware.py",
+      line: 42,
+      column: 7,
+    });
+    expect(parseWorkspaceFileReference("web/src/App.vue#L10-L20")).toEqual({
+      path: "web/src/App.vue",
+      line: 10,
+    });
+    expect(parseWorkspaceFileReference("./Makefile")).toEqual({ path: "Makefile" });
+
+    expect(parseWorkspaceFileReference("https://example.com/a.ts")).toBeNull();
+    expect(parseWorkspaceFileReference("mailto:a@b.com")).toBeNull();
+    expect(parseWorkspaceFileReference("../secret.env")).toBeNull();
+    expect(parseWorkspaceFileReference(".git/config")).toBeNull();
+    expect(parseWorkspaceFileReference("/etc/passwd")).toBeNull();
+    expect(parseWorkspaceFileReference("C:/Windows/win.ini")).toBeNull();
+    expect(parseWorkspaceFileReference("pnpm run test")).toBeNull();
+
+    const enabled = renderMessage("See `src/foo.py:12` and [plan](docs/a.md#L5)", [], {
+      enableWorkspaceFileLinks: true,
+    });
+    expect(enabled.html).toContain('data-workspace-file-path="src/foo.py"');
+    expect(enabled.html).toContain('data-workspace-file-line="12"');
+    expect(enabled.html).toContain('data-workspace-file-path="docs/a.md"');
+    expect(enabled.html).toContain('data-workspace-file-line="5"');
+
+    const disabled = renderMessage("See `src/foo.py:12`", [], {
+      enableWorkspaceFileLinks: false,
+    });
+    expect(disabled.html).not.toContain("data-workspace-file-path");
   });
 });

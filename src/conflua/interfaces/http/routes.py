@@ -23,6 +23,7 @@ from conflua.interfaces.http.sessions.routes import router as session_router
 from conflua.interfaces.http.tasks.routes import router as task_router
 from conflua.interfaces.http.terminal.routes import router as terminal_router
 from conflua.interfaces.http.ui_order.routes import router as ui_order_router
+from conflua.interfaces.http.workspace_files.routes import router as workspace_files_router
 
 
 async def reject_nul_in_connection_parameters(connection: HTTPConnection) -> None:
@@ -57,3 +58,4 @@ api_router.include_router(session_router)
 api_router.include_router(room_events_router)
 api_router.include_router(terminal_router)
 api_router.include_router(filesystem_router)
+api_router.include_router(workspace_files_router)
