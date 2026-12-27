@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createSSRApp, h } from "vue";
 import { renderToString } from "vue/server-renderer";
 
+import WorkspaceDiffView from "@/domains/workspace/WorkspaceDiffView.vue";
 import WorkspaceEditorStage from "@/domains/workspace/WorkspaceEditorStage.vue";
 import WorkspaceMarkdownView from "@/domains/workspace/WorkspaceMarkdownView.vue";
 import WorkspaceMultiRootSidebar from "@/domains/workspace/WorkspaceMultiRootSidebar.vue";
@@ -425,15 +426,133 @@ describe("workspace components and monaco config", () => {
     expect(editorOpts.readOnly).toBe(true);
     expect(editorOpts.domReadOnly).toBe(false);
     expect(editorOpts.theme).toBe("conflua-light");
+    expect(editorOpts.fontSize).toBe(13);
+    expect(editorOpts.lineHeight).toBe(21);
+    expect(editorOpts.folding).toBe(true);
+    expect(editorOpts.contextmenu).toBe(true);
+    expect(editorOpts.wordWrap).toBe("off");
+    expect(editorOpts.scrollbar?.verticalScrollbarSize).toBe(10);
+
+    const mobileEditorOpts = createReadOnlyEditorOptions("dark", {
+      mobile: true,
+      wordWrap: "on",
+    });
+    expect(mobileEditorOpts.readOnly).toBe(true);
+    expect(mobileEditorOpts.domReadOnly).toBe(true);
+    expect(mobileEditorOpts.theme).toBe("conflua-dark");
+    expect(mobileEditorOpts.fontSize).toBe(12);
+    expect(mobileEditorOpts.lineHeight).toBe(20);
+    expect(mobileEditorOpts.lineNumbersMinChars).toBe(3);
+    expect(mobileEditorOpts.glyphMargin).toBe(false);
+    expect(mobileEditorOpts.folding).toBe(false);
+    expect(mobileEditorOpts.overviewRulerLanes).toBe(0);
+    expect(mobileEditorOpts.hideCursorInOverviewRuler).toBe(true);
+    expect(mobileEditorOpts.contextmenu).toBe(false);
+    expect(mobileEditorOpts.wordWrap).toBe("on");
+    expect(mobileEditorOpts.padding).toEqual({ top: 8, bottom: 16 });
+    expect(mobileEditorOpts.scrollbar).toEqual({
+      verticalScrollbarSize: 6,
+      horizontalScrollbarSize: 6,
+    });
 
     const diffOpts = createReadOnlyDiffOptions("dark", false);
     expect(diffOpts.readOnly).toBe(true);
     expect(diffOpts.originalEditable).toBe(false);
     expect(diffOpts.domReadOnly).toBe(false);
     expect(diffOpts.renderSideBySide).toBe(false);
+    expect(diffOpts.enableSplitViewResizing).toBe(true);
+    expect(diffOpts.renderOverviewRuler).toBe(true);
     expect(diffOpts.theme).toBe("conflua-dark");
+    expect(diffOpts.wordWrap).toBe("off");
+
+    const pcSideBySideDiffOpts = createReadOnlyDiffOptions("light", true);
+    expect(pcSideBySideDiffOpts.renderSideBySide).toBe(true);
+    expect(pcSideBySideDiffOpts.renderOverviewRuler).toBe(true);
+    expect(pcSideBySideDiffOpts.fontSize).toBe(13);
+    expect(pcSideBySideDiffOpts.folding).toBe(true);
+
+    const mobileDiffOpts = createReadOnlyDiffOptions("dark", true, {
+      mobile: true,
+      wordWrap: "on",
+    });
+    expect(mobileDiffOpts.readOnly).toBe(true);
+    expect(mobileDiffOpts.originalEditable).toBe(false);
+    expect(mobileDiffOpts.domReadOnly).toBe(true);
+    expect(mobileDiffOpts.renderSideBySide).toBe(false);
+    expect(mobileDiffOpts.enableSplitViewResizing).toBe(false);
+    expect(mobileDiffOpts.hideUnchangedRegions).toEqual({ enabled: true });
+    expect(mobileDiffOpts.fontSize).toBe(12);
+    expect(mobileDiffOpts.lineHeight).toBe(20);
+    expect(mobileDiffOpts.lineNumbersMinChars).toBe(3);
+    expect(mobileDiffOpts.glyphMargin).toBe(false);
+    expect(mobileDiffOpts.folding).toBe(false);
+    expect(mobileDiffOpts.overviewRulerLanes).toBe(0);
+    expect(mobileDiffOpts.hideCursorInOverviewRuler).toBe(true);
+    expect(mobileDiffOpts.renderOverviewRuler).toBe(false);
+    expect(mobileDiffOpts.contextmenu).toBe(false);
+    expect(mobileDiffOpts.wordWrap).toBe("on");
+    expect(mobileDiffOpts.padding).toEqual({ top: 8, bottom: 16 });
+    expect(mobileDiffOpts.scrollbar).toEqual({
+      verticalScrollbarSize: 6,
+      horizontalScrollbarSize: 6,
+    });
 
     expect(WORKSPACE_I18N_KEYS.length).toBeGreaterThan(30);
     expect(WORKSPACE_I18N_KEYS.every((key) => key.startsWith("workspace."))).toBe(true);
+  });
+
+  it("hides dual-pane diff header in mobile mode even when renderSideBySide is true", async () => {
+    const pcHtml = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(WorkspaceDiffView, {
+            originalContent: "const a = 1;\n",
+            modifiedContent: "const a = 2;\n",
+            path: "src/app.ts",
+            renderSideBySide: true,
+          }),
+      }),
+    );
+    expect(pcHtml).toContain("ws-diff-panes-header");
+
+    const mobileHtml = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(WorkspaceDiffView, {
+            originalContent: "const a = 1;\n",
+            modifiedContent: "const a = 2;\n",
+            path: "src/app.ts",
+            renderSideBySide: true,
+            mobile: true,
+            wordWrap: true,
+          }),
+      }),
+    );
+    expect(mobileHtml).not.toContain("ws-diff-panes-header");
+  });
+
+  it("applies mobile class on WorkspaceMarkdownView only when mobile prop is true", async () => {
+    const pcHtml = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(WorkspaceMarkdownView, {
+            content: "| A | B |\n| - | - |\n| 1 | 2 |",
+          }),
+      }),
+    );
+    expect(pcHtml).not.toContain("is-mobile");
+    expect(pcHtml).toContain("<table>");
+
+    const mobileHtml = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(WorkspaceMarkdownView, {
+            content: "| A | B |\n| - | - |\n| 1 | 2 |",
+            mobile: true,
+          }),
+      }),
+    );
+    expect(mobileHtml).toContain("is-mobile");
+    expect(mobileHtml).toContain("<table>");
   });
 });

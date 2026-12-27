@@ -1,6 +1,6 @@
 <template>
   <div class="ws-diff-host">
-    <div v-if="renderSideBySide" class="ws-diff-panes-header">
+    <div v-if="effectiveRenderSideBySide" class="ws-diff-panes-header">
       <div class="ws-diff-pane-label">
         <span>{{ originalHeading }}</span>
         <span v-if="displayFileLabel" class="ws-diff-pane-file">{{ displayFileLabel }}</span>
@@ -43,6 +43,8 @@
       headSha?: string | null;
       rootLabel?: string;
       renderSideBySide?: boolean;
+      mobile?: boolean;
+      wordWrap?: boolean;
     }>(),
     {
       language: "plaintext",
@@ -50,8 +52,12 @@
       headSha: null,
       rootLabel: "",
       renderSideBySide: true,
+      mobile: false,
+      wordWrap: false,
     },
   );
+
+  const effectiveRenderSideBySide = computed(() => (props.mobile ? false : props.renderSideBySide));
 
   const emit = defineEmits<{
     (e: "hunk-change", payload: { current: number; total: number }): void;
@@ -151,6 +157,38 @@
     refreshLineChanges();
   }
 
+  function buildDiffViewOptions() {
+    return createReadOnlyDiffOptions(undefined, effectiveRenderSideBySide.value, {
+      mobile: props.mobile,
+      wordWrap: props.wordWrap ? "on" : "off",
+    });
+  }
+
+  function applyDiffViewOptions(): void {
+    if (!diffEditor) {
+      return;
+    }
+    const next = buildDiffViewOptions();
+    diffEditor.updateOptions({
+      renderSideBySide: effectiveRenderSideBySide.value,
+      domReadOnly: next.domReadOnly,
+      enableSplitViewResizing: next.enableSplitViewResizing,
+      hideUnchangedRegions: next.hideUnchangedRegions ?? { enabled: false },
+      fontSize: next.fontSize,
+      lineHeight: next.lineHeight,
+      lineNumbersMinChars: next.lineNumbersMinChars,
+      glyphMargin: next.glyphMargin,
+      folding: next.folding,
+      overviewRulerLanes: next.overviewRulerLanes,
+      hideCursorInOverviewRuler: next.hideCursorInOverviewRuler,
+      renderOverviewRuler: next.renderOverviewRuler ?? true,
+      contextmenu: next.contextmenu,
+      wordWrap: next.wordWrap,
+      padding: next.padding,
+      scrollbar: next.scrollbar,
+    });
+  }
+
   async function initDiffEditor(): Promise<void> {
     if (!containerRef.value) {
       return;
@@ -166,10 +204,7 @@
       const lang = props.language || "plaintext";
       originalModel = mod.editor.createModel(props.originalContent, lang);
       modifiedModel = mod.editor.createModel(props.modifiedContent, lang);
-      diffEditor = mod.editor.createDiffEditor(
-        containerRef.value,
-        createReadOnlyDiffOptions(undefined, props.renderSideBySide),
-      );
+      diffEditor = mod.editor.createDiffEditor(containerRef.value, buildDiffViewOptions());
       diffEditor.setModel({ original: originalModel, modified: modifiedModel });
       updateListener = diffEditor.onDidUpdateDiff(() => {
         refreshLineChanges();
@@ -195,9 +230,9 @@
   );
 
   watch(
-    () => props.renderSideBySide,
-    (value) => {
-      diffEditor?.updateOptions({ renderSideBySide: value });
+    () => [props.renderSideBySide, props.mobile, props.wordWrap] as const,
+    () => {
+      applyDiffViewOptions();
     },
   );
 

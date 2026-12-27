@@ -468,7 +468,7 @@ describe("room panel", () => {
   });
 
   it("normalizes mobile-only main tabs back to chat when expanding to desktop viewport", () => {
-    for (const tab of ["channels", "members"] as const) {
+    for (const tab of ["channels", "members", "files"] as const) {
       expect(isMobileOnlyMainTab(tab)).toBe(true);
       expect(normalizeMainTabForViewport(tab, true)).toBe(tab);
       expect(normalizeMainTabForViewport(tab, false)).toBe("chat");
@@ -481,7 +481,7 @@ describe("room panel", () => {
   });
 
   it("opens the members tab after creating a channel on mobile while preserving desktop tabs", () => {
-    for (const tab of ["channels", "members", "chat", "tasks"] as const) {
+    for (const tab of ["channels", "members", "chat", "tasks", "files"] as const) {
       expect(createdChannelMainTab(tab, true)).toBe("members");
       expect(createdChannelMainTab(tab, false)).toBe(tab);
     }
@@ -504,7 +504,7 @@ describe("room panel", () => {
   });
 
   it("validates main tab names and resolves viewport defaults and normalization", () => {
-    for (const tab of ["channels", "members", "chat", "tasks"] as const) {
+    for (const tab of ["channels", "members", "chat", "tasks", "files"] as const) {
       expect(isRoomMainTab(tab)).toBe(true);
     }
     for (const invalid of ["", "unknown", "details", 123, null, undefined, {}, ["chat"]]) {
@@ -523,8 +523,10 @@ describe("room panel", () => {
     // Mobile-only tabs stay intact on mobile and normalize to chat on desktop
     expect(resolveRoomMainTab("channels", true)).toBe("channels");
     expect(resolveRoomMainTab("members", true)).toBe("members");
+    expect(resolveRoomMainTab("files", true)).toBe("files");
     expect(resolveRoomMainTab("channels", false)).toBe("chat");
     expect(resolveRoomMainTab("members", false)).toBe("chat");
+    expect(resolveRoomMainTab("files", false)).toBe("chat");
 
     // Shared tabs restore identically on both viewports
     expect(resolveRoomMainTab("chat", true)).toBe("chat");

@@ -338,7 +338,7 @@
             :interrupting-member-ids="interruptingMemberIds"
             :resuming-member-ids="resumingMemberIds"
             :closing-session-member-ids="closingSessionMemberIds"
-            :workspace-links-enabled="!mobile"
+            :workspace-links-enabled="true"
             :workspace-image-context="messageWorkspaceImageContext"
             @load-older="handleTimelineLoadOlder"
             @open-workspace-file="handleOpenWorkspaceFile"
@@ -444,6 +444,15 @@
             @edit="tasks.editTask"
             @delete="tasks.confirmTaskDelete"
             @update-status="tasks.changeTaskStatus"
+          />
+        </TabsContent>
+        <TabsContent v-if="mobile" value="files" class="conversation-tab-content">
+          <MobileWorkspaceBrowser
+            :workspace="workspaceStore"
+            :active-channel-id="currentChannelId"
+            :active="active && mobile && activeMainTab === 'files' && !mobileViewerOpen"
+            @open-file="handleMobileOpenFile"
+            @open-diff="handleMobileOpenDiff"
           />
         </TabsContent>
       </TabsRoot>
@@ -560,6 +569,12 @@
     @interrupt-member="interruptMember"
     @message-terminal-member="messageTerminalMember"
   />
+  <MobileWorkspaceViewer
+    :open="active && mobile && mobileViewerOpen"
+    :workspace="workspaceStore"
+    :initial-entry="mobileViewerEntry"
+    @close="closeMobileViewer"
+  />
 </template>
 
 <script setup lang="ts">
@@ -571,10 +586,14 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import {
+    MobileWorkspaceBrowser,
+    MobileWorkspaceViewer,
     WORKSPACE_TRANSLATE_KEY,
     WorkspaceEditorStage,
     WorkspaceMultiRootSidebar,
+    isPreviewablePath,
     useWorkspaceMultiRoot,
+    type MobileViewerEntry,
     type WorkspaceExternalOpenPayload,
   } from "@/domains/workspace";
   import { usePullToRefresh, type PullToRefreshPhase } from "@/composables/usePullToRefresh";
@@ -714,9 +733,18 @@
   const mobileQuery = window.matchMedia("(max-width: 720px)");
   const mobile = ref(mobileQuery.matches);
   const sidebarView = ref<"channels" | "files">("channels");
+  const mobileWorkspaceActivatedRoomId = ref("");
+  const mobileViewerOpen = ref(false);
+  const mobileViewerEntry = ref<MobileViewerEntry | null>(null);
   const workspaceSidebarRef = ref<InstanceType<typeof WorkspaceMultiRootSidebar>>();
   const workspaceStore = useWorkspaceMultiRoot({
-    roomId: () => (mobile.value ? "" : (currentRoomId.value ?? "")),
+    roomId: () => {
+      const roomId = currentRoomId.value ?? "";
+      if (!mobile.value) {
+        return roomId;
+      }
+      return roomId && mobileWorkspaceActivatedRoomId.value === roomId ? roomId : "";
+    },
     activeChannelId: () => currentChannelId.value,
     autoLoad: true,
   });
@@ -727,10 +755,17 @@
     }
     return t("externalEditor.openIn", { editor: formatExternalEditorLabel(editor) });
   });
+  function closeMobileViewer(): void {
+    mobileViewerOpen.value = false;
+    mobileViewerEntry.value = null;
+  }
   function syncMobileViewport(): void {
     mobile.value = mobileQuery.matches;
     if (mobile.value && sidebarView.value === "files") {
       sidebarView.value = "channels";
+    }
+    if (!mobile.value && mobileViewerOpen.value) {
+      closeMobileViewer();
     }
   }
 
@@ -801,6 +836,27 @@
     detailsTab,
     queueScope,
   } = roomPanel;
+
+  watch(
+    currentRoomId,
+    (nextRoomId, prevRoomId) => {
+      if (nextRoomId !== prevRoomId) {
+        mobileWorkspaceActivatedRoomId.value = "";
+        closeMobileViewer();
+      }
+    },
+    { flush: "sync" },
+  );
+
+  watch(
+    [mobile, activeMainTab, currentRoomId],
+    ([isMobile, tab, roomId]) => {
+      if (isMobile && tab === "files" && roomId) {
+        mobileWorkspaceActivatedRoomId.value = roomId;
+      }
+    },
+    { immediate: true, flush: "sync" },
+  );
 
   const selectedDirectoryId = computed(() =>
     typeof selectedGroupId.value === "string" ? selectedGroupId.value : undefined,
@@ -1023,10 +1079,12 @@
       messageDelete.reset();
     },
     onBeforeOpenChannel: () => {
+      closeMobileViewer();
       mutations.resetChannelScopedState();
       messageDelete.reset();
     },
     onPauseReads: () => {
+      closeMobileViewer();
       mutations.abortSessionReads();
       capabilities.pause();
     },
@@ -1324,12 +1382,62 @@
     return "main";
   }
 
+  function resolveMobileWorkspaceRootId(): string {
+    const channel = currentChannel.value;
+    if (channel?.status === "active" && channel.workspaceKind === "worktree" && channel.id) {
+      return `channel:${channel.id}`;
+    }
+    return "main";
+  }
+
+  function openMobileViewer(entry: MobileViewerEntry): void {
+    const roomId = currentRoomId.value;
+    if (!roomId) {
+      return;
+    }
+    mobileWorkspaceActivatedRoomId.value = roomId;
+    mobileViewerEntry.value = entry;
+    mobileViewerOpen.value = true;
+  }
+
+  function handleMobileOpenFile(payload: { rootId: string; path: string }): void {
+    openMobileViewer({
+      rootId: payload.rootId,
+      path: payload.path,
+      viewKind: isPreviewablePath(payload.path) ? "preview" : "source",
+      source: "browser",
+    });
+  }
+
+  function handleMobileOpenDiff(payload: { rootId: string; path: string }): void {
+    openMobileViewer({
+      rootId: payload.rootId,
+      path: payload.path,
+      viewKind: "diff",
+      source: "browser",
+    });
+  }
+
   function handleOpenWorkspaceFile(payload: {
     path: string;
     line?: number;
     column?: number;
   }): void {
     if (mobile.value) {
+      const viewKind =
+        payload.line !== undefined
+          ? "source"
+          : isPreviewablePath(payload.path)
+            ? "preview"
+            : "source";
+      openMobileViewer({
+        rootId: resolveMobileWorkspaceRootId(),
+        path: payload.path,
+        viewKind,
+        ...(payload.line !== undefined ? { line: payload.line } : {}),
+        ...(payload.column !== undefined ? { column: payload.column } : {}),
+        source: "chat",
+      });
       return;
     }
     sidebarView.value = "files";
@@ -1596,9 +1704,12 @@
 
     applyingSharedDraft = true;
     try {
-      if (mobile.value && activeMainTab.value !== "chat") {
-        activeMainTab.value = "chat";
-        await nextTick();
+      if (mobile.value) {
+        closeMobileViewer();
+        if (activeMainTab.value !== "chat") {
+          activeMainTab.value = "chat";
+          await nextTick();
+        }
       }
       const latest = pendingSharedPayload.value;
       if (!latest || isArchivedChannel.value || !composer.value) {

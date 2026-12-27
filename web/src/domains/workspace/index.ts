@@ -5,6 +5,9 @@ export { default as WorkspaceChangesList } from "./WorkspaceChangesList.vue";
 export { default as WorkspaceMarkdownView } from "./WorkspaceMarkdownView.vue";
 export { default as WorkspaceMonacoEditor } from "./WorkspaceMonacoEditor.vue";
 export { default as WorkspaceDiffView } from "./WorkspaceDiffView.vue";
+export { default as MobileWorkspaceBrowser } from "./MobileWorkspaceBrowser.vue";
+export { default as MobileWorkspaceViewer } from "./MobileWorkspaceViewer.vue";
+export type { MobileViewerEntry } from "./MobileWorkspaceViewer.vue";
 
 export { useWorkspaceMultiRoot } from "./useWorkspaceMultiRoot";
 export type {
@@ -60,4 +63,4 @@ export {
   resolveMonacoThemeName,
   setMonacoLoaderForTest,
 } from "./monacoLoader";
-export type { MonacoModule, MonacoThemeName } from "./monacoLoader";
+export type { MonacoModule, MonacoReadOnlyViewOptions, MonacoThemeName } from "./monacoLoader";

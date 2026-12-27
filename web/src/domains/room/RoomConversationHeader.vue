@@ -33,6 +33,9 @@
           {{ t("tasks.panel") }}
         </TabsTrigger>
       </AppTooltip>
+      <TabsTrigger v-if="mobile" value="files" class="conversation-tab">
+        {{ t("workspace.tabs.files") }}
+      </TabsTrigger>
     </TabsList>
     <div
       v-if="activeMainTab === 'chat' && searchExpanded"

@@ -27,12 +27,16 @@
       path?: string;
       line?: number;
       column?: number;
+      mobile?: boolean;
+      wordWrap?: boolean;
     }>(),
     {
       language: "plaintext",
       path: "",
       line: undefined,
       column: undefined,
+      mobile: false,
+      wordWrap: false,
     },
   );
 
@@ -94,6 +98,34 @@
     applyLineTarget(props.line, props.column);
   }
 
+  function buildViewOptions() {
+    return createReadOnlyEditorOptions(undefined, {
+      mobile: props.mobile,
+      wordWrap: props.wordWrap ? "on" : "off",
+    });
+  }
+
+  function applyViewOptions(): void {
+    if (!editor) {
+      return;
+    }
+    const next = buildViewOptions();
+    editor.updateOptions({
+      domReadOnly: next.domReadOnly,
+      fontSize: next.fontSize,
+      lineHeight: next.lineHeight,
+      lineNumbersMinChars: next.lineNumbersMinChars,
+      glyphMargin: next.glyphMargin,
+      folding: next.folding,
+      overviewRulerLanes: next.overviewRulerLanes,
+      hideCursorInOverviewRuler: next.hideCursorInOverviewRuler,
+      contextmenu: next.contextmenu,
+      wordWrap: next.wordWrap,
+      padding: next.padding,
+      scrollbar: next.scrollbar,
+    });
+  }
+
   async function initEditor(): Promise<void> {
     if (!containerRef.value) {
       return;
@@ -108,7 +140,7 @@
       monaco = mod;
       model = mod.editor.createModel(props.content, props.language || "plaintext");
       editor = mod.editor.create(containerRef.value, {
-        ...createReadOnlyEditorOptions(),
+        ...buildViewOptions(),
         model,
       });
       stopThemeObserver = observeMonacoTheme(mod);
@@ -144,6 +176,13 @@
     () => [props.line, props.column] as const,
     ([line, column]) => {
       applyLineTarget(line, column);
+    },
+  );
+
+  watch(
+    () => [props.mobile, props.wordWrap] as const,
+    () => {
+      applyViewOptions();
     },
   );
 

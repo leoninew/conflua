@@ -6,6 +6,11 @@ import type { ResolvedTheme } from "@/theme";
 export type MonacoModule = typeof Monaco;
 export type MonacoThemeName = "conflua-light" | "conflua-dark";
 
+export type MonacoReadOnlyViewOptions = {
+  mobile?: boolean;
+  wordWrap?: "on" | "off";
+};
+
 type MonacoLoaderFn = () => Promise<MonacoModule>;
 
 let cachedModule: MonacoModule | null = null;
@@ -137,7 +142,42 @@ export async function loadMonaco(): Promise<MonacoModule> {
 
 export function createReadOnlyEditorOptions(
   theme: ResolvedTheme = readDocumentResolvedTheme(),
+  options?: MonacoReadOnlyViewOptions,
 ): Monaco.editor.IStandaloneEditorConstructionOptions {
+  const mobile = options?.mobile === true;
+  const wordWrap = options?.wordWrap ?? "off";
+  if (mobile) {
+    return {
+      readOnly: true,
+      domReadOnly: true,
+      theme: resolveMonacoThemeName(theme),
+      automaticLayout: true,
+      scrollBeyondLastLine: false,
+      minimap: { enabled: false },
+      glyphMargin: false,
+      folding: false,
+      overviewRulerLanes: 0,
+      hideCursorInOverviewRuler: true,
+      lineNumbers: "on",
+      lineNumbersMinChars: 3,
+      renderLineHighlight: "line",
+      fontSize: 12,
+      lineHeight: 20,
+      fontFamily: "Cascadia Mono, Cascadia Code, Consolas, Liberation Mono, monospace",
+      fontLigatures: false,
+      wordWrap,
+      contextmenu: false,
+      find: {
+        addExtraSpaceOnTop: false,
+        seedSearchStringFromSelection: "selection",
+      },
+      padding: { top: 8, bottom: 16 },
+      scrollbar: {
+        verticalScrollbarSize: 6,
+        horizontalScrollbarSize: 6,
+      },
+    };
+  }
   return {
     readOnly: true,
     domReadOnly: false,
@@ -152,7 +192,7 @@ export function createReadOnlyEditorOptions(
     lineHeight: 21,
     fontFamily: "Cascadia Mono, Cascadia Code, Consolas, Liberation Mono, monospace",
     fontLigatures: false,
-    wordWrap: "off",
+    wordWrap,
     contextmenu: true,
     find: {
       addExtraSpaceOnTop: false,
@@ -169,7 +209,45 @@ export function createReadOnlyEditorOptions(
 export function createReadOnlyDiffOptions(
   theme: ResolvedTheme = readDocumentResolvedTheme(),
   renderSideBySide = true,
+  options?: MonacoReadOnlyViewOptions,
 ): Monaco.editor.IStandaloneDiffEditorConstructionOptions {
+  const mobile = options?.mobile === true;
+  const wordWrap = options?.wordWrap ?? "off";
+  if (mobile) {
+    return {
+      readOnly: true,
+      originalEditable: false,
+      domReadOnly: true,
+      theme: resolveMonacoThemeName(theme),
+      renderSideBySide: false,
+      enableSplitViewResizing: false,
+      hideUnchangedRegions: { enabled: true },
+      automaticLayout: true,
+      scrollBeyondLastLine: false,
+      minimap: { enabled: false },
+      glyphMargin: false,
+      folding: false,
+      overviewRulerLanes: 0,
+      hideCursorInOverviewRuler: true,
+      renderOverviewRuler: false,
+      lineNumbers: "on",
+      lineNumbersMinChars: 3,
+      fontSize: 12,
+      lineHeight: 20,
+      fontFamily: "Cascadia Mono, Cascadia Code, Consolas, Liberation Mono, monospace",
+      fontLigatures: false,
+      wordWrap,
+      contextmenu: false,
+      renderIndicators: true,
+      diffCodeLens: false,
+      ignoreTrimWhitespace: false,
+      padding: { top: 8, bottom: 16 },
+      scrollbar: {
+        verticalScrollbarSize: 6,
+        horizontalScrollbarSize: 6,
+      },
+    };
+  }
   return {
     readOnly: true,
     originalEditable: false,
@@ -181,11 +259,13 @@ export function createReadOnlyDiffOptions(
     scrollBeyondLastLine: false,
     minimap: { enabled: false },
     folding: true,
+    renderOverviewRuler: true,
     lineNumbers: "on",
     fontSize: 13,
     lineHeight: 21,
     fontFamily: "Cascadia Mono, Cascadia Code, Consolas, Liberation Mono, monospace",
     fontLigatures: false,
+    wordWrap,
     renderIndicators: true,
     diffCodeLens: false,
     ignoreTrimWhitespace: false,

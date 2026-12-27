@@ -6,14 +6,20 @@ import type { JSONStorage } from "@/services/storage";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import type { Task } from "@/services/taskApi";
 
-export type RoomMainTab = "channels" | "members" | "chat" | "tasks";
+export type RoomMainTab = "channels" | "members" | "chat" | "tasks" | "files";
 
 export function isRoomMainTab(value: unknown): value is RoomMainTab {
-  return value === "channels" || value === "members" || value === "chat" || value === "tasks";
+  return (
+    value === "channels" ||
+    value === "members" ||
+    value === "chat" ||
+    value === "tasks" ||
+    value === "files"
+  );
 }
 
 export function isMobileOnlyMainTab(tab: RoomMainTab): boolean {
-  return tab === "channels" || tab === "members";
+  return tab === "channels" || tab === "members" || tab === "files";
 }
 
 export function normalizeMainTabForViewport(tab: RoomMainTab, mobile: boolean): RoomMainTab {

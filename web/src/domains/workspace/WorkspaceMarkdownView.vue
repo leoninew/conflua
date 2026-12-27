@@ -1,5 +1,5 @@
 <template>
-  <div class="ws-markdown-scroll" @click="onContentClick">
+  <div class="ws-markdown-scroll" :class="{ 'is-mobile': mobile }" @click="onContentClick">
     <div v-if="!content.trim()" class="ws-markdown-empty">
       {{ t("workspace.markdown.empty") }}
     </div>
@@ -19,12 +19,21 @@
   import { useWorkspaceText } from "./workspaceI18n";
   import { isImagePath, resolveRelativeAssetPath } from "./workspacePaths";
 
-  const props = defineProps<{
-    content: string;
-    path?: string;
-    roomId?: string;
-    rootId?: string;
-  }>();
+  const props = withDefaults(
+    defineProps<{
+      content: string;
+      path?: string;
+      roomId?: string;
+      rootId?: string;
+      mobile?: boolean;
+    }>(),
+    {
+      path: undefined,
+      roomId: undefined,
+      rootId: undefined,
+      mobile: false,
+    },
+  );
 
   type MarkdownRenderEnv = {
     copyLabel: string;
@@ -35,6 +44,7 @@
 
   const emit = defineEmits<{
     (e: "navigate-link", href: string): void;
+    (e: "preview-image", payload: { src: string; alt: string }): void;
   }>();
 
   const t = useWorkspaceText();
@@ -174,6 +184,23 @@
         event.preventDefault();
         emit("navigate-link", href);
       }
+      return;
+    }
+
+    const img = target.closest<HTMLImageElement>("img");
+    if (img) {
+      const parentAnchor = img.closest("a[href]");
+      if (parentAnchor) {
+        return;
+      }
+      const src = (img.getAttribute("src") ?? "").trim();
+      if (src) {
+        event.preventDefault();
+        emit("preview-image", {
+          src,
+          alt: (img.getAttribute("alt") ?? "").trim(),
+        });
+      }
     }
   }
 </script>
@@ -186,6 +213,22 @@
     overflow-y: auto;
     padding: 28px 36px 48px;
     background: hsl(var(--card));
+  }
+
+  .ws-markdown-scroll.is-mobile {
+    padding: 16px 14px 32px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ws-markdown-scroll.is-mobile .ws-markdown-body :deep(table) {
+    display: block;
+    overflow-x: auto;
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .ws-markdown-scroll.is-mobile .ws-markdown-body :deep(img) {
+    cursor: zoom-in;
   }
 
   .ws-markdown-empty {
