@@ -595,6 +595,7 @@ export default {
     filterGroup: "Select group: {name}",
     manageMember: "Manage member: {name}",
     sendMessage: "Send message",
+    filterMessages: "Filter messages",
     manageGroup: "Manage group: {name}",
     expandGroup: "Expand group: {name}",
     collapseGroup: "Collapse group: {name}",

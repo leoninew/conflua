@@ -42,6 +42,7 @@ export type RoomSidebarBindingsOptions = {
   selectMember: (memberId: string) => Promise<void>;
   selectGroup: (group: MemberGroup | null) => Promise<void>;
   messageMember: (member: Member) => Promise<void>;
+  filterMemberMessages?: (member: Member) => Promise<void>;
   messageGroup: (group: MemberGroup) => Promise<void>;
 };
 
@@ -148,6 +149,9 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
         mutations.openMemberSetup(group?.id),
       ),
       messageMember: closeAfter((member: Member) => void options.messageMember(member)),
+      filterMemberMessages: closeAfter(
+        (member: Member) => void options.filterMemberMessages?.(member),
+      ),
       messageGroup: closeAfter((group: MemberGroup) => void options.messageGroup(group)),
     };
   }

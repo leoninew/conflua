@@ -82,6 +82,7 @@
                       :resuming-member-ids="resumingMemberIds"
                       :closing-session-member-ids="closingSessionMemberIds"
                       @message-member="$emit('messageMember', $event)"
+                      @filter-member-messages="$emit('filterMemberMessages', $event)"
                       @open-terminal="$emit('openTerminal', $event)"
                       @interrupt-member="$emit('interruptMember', $event)"
                       @resume-member="$emit('resumeMember', $event)"
@@ -110,6 +111,7 @@
                         :resuming-member-ids="resumingMemberIds"
                         :closing-session-member-ids="closingSessionMemberIds"
                         @message-member="$emit('messageMember', $event)"
+                        @filter-member-messages="$emit('filterMemberMessages', $event)"
                         @open-terminal="$emit('openTerminal', $event)"
                         @interrupt-member="$emit('interruptMember', $event)"
                         @resume-member="$emit('resumeMember', $event)"
@@ -344,6 +346,7 @@
     reference: [messageId: string];
     select: [messageId: string];
     messageMember: [member: Member];
+    filterMemberMessages: [member: Member];
     openTerminal: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];

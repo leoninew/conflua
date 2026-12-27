@@ -294,14 +294,19 @@
     }
   }
 
-  function focusSearchInput(): void {
+  function focusSearchInput(options?: { select?: boolean }): void {
     const input = searchForm.value?.querySelector<HTMLInputElement>("input[type='search']");
     if (!input) {
       return;
     }
     input.focus();
     if (input.value) {
-      input.select();
+      if (options?.select === false) {
+        const end = input.value.length;
+        input.setSelectionRange?.(end, end);
+      } else {
+        input.select();
+      }
     }
   }
 

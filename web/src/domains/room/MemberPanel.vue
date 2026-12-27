@@ -20,9 +20,10 @@
       </button>
     </template>
     <div class="sidebar-list sidebar-member-list">
-      <button
+      <div
         v-if="humanMember"
-        type="button"
+        role="button"
+        tabindex="0"
         class="sidebar-tree-item sidebar-human-node"
         :class="{ 'is-active': selectedMemberId === humanMember.id }"
         :aria-label="
@@ -32,11 +33,62 @@
         "
         :aria-pressed="selectedMemberId === humanMember.id"
         @click="$emit('select', humanMember.id)"
+        @keydown.enter.self.prevent="$emit('select', humanMember.id)"
+        @keydown.space.self.prevent="$emit('select', humanMember.id)"
       >
         <span class="sidebar-tree-row">
           <MemberIdentity :member="humanMember" />
+          <span v-if="!readonly" class="sidebar-member-controls">
+            <DropdownMenuRoot
+              :modal="false"
+              :open="openMenuKey === memberNodeKey(humanMember.id)"
+              @update:open="setRowMenuOpen(memberNodeKey(humanMember.id), $event)"
+            >
+              <DropdownMenuTrigger as-child>
+                <button
+                  type="button"
+                  class="sidebar-member-action-button sidebar-member-more-button"
+                  :aria-label="
+                    t('sidebar.manageMember', {
+                      name: displayMemberName(humanMember, humanMember.id),
+                    })
+                  "
+                  :title="
+                    t('sidebar.manageMember', {
+                      name: displayMemberName(humanMember, humanMember.id),
+                    })
+                  "
+                  @click.stop
+                >
+                  <AppIcon name="more" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuPortal>
+                <DropdownMenuContent
+                  class="room-switcher-menu"
+                  :aria-label="
+                    t('sidebar.manageMember', {
+                      name: displayMemberName(humanMember, humanMember.id),
+                    })
+                  "
+                  side="bottom"
+                  align="end"
+                  :side-offset="4"
+                  :collision-padding="12"
+                  @close-auto-focus="handleMenuCloseAutoFocus"
+                >
+                  <DropdownMenuItem
+                    class="room-menu-action"
+                    @select="handleFilterMemberMessages(humanMember)"
+                  >
+                    <AppIcon name="search" />{{ t("sidebar.filterMessages") }}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenuRoot>
+          </span>
         </span>
-      </button>
+      </div>
       <TooltipProvider :delay-duration="200" :skip-delay-duration="0">
         <TreeRoot
           v-slot="{ flattenItems }"
@@ -303,6 +355,12 @@
                           <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
                         </DropdownMenuItem>
                         <DropdownMenuItem
+                          class="room-menu-action"
+                          @select="handleFilterMemberMessages(item.value.member)"
+                        >
+                          <AppIcon name="search" />{{ t("sidebar.filterMessages") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
                           v-if="tapOpensMenu"
                           class="room-menu-action"
                           @select="handleViewMemberDetails(item.value.member)"
@@ -415,6 +473,7 @@
     addMemberToGroup: [group: MemberGroup | null];
     select: [memberId: string];
     messageMember: [member: Member];
+    filterMemberMessages: [member: Member];
     messageGroup: [group: MemberGroup];
     reorder: [treeOrder: string[]];
     moveMemberGroup: [memberId: string, groupId: string | null];
@@ -538,6 +597,11 @@
   function handleMessageMember(member: Member): void {
     skipMenuCloseAutoFocus = true;
     emit("messageMember", member);
+  }
+
+  function handleFilterMemberMessages(member: Member): void {
+    skipMenuCloseAutoFocus = true;
+    emit("filterMemberMessages", member);
   }
 
   function handleViewMemberDetails(member: Member): void {

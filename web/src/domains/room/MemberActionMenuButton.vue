@@ -45,6 +45,12 @@
           <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
         </DropdownMenuItem>
         <DropdownMenuItem
+          class="room-menu-action"
+          @select="handleFilterMemberMessages(interactiveMember)"
+        >
+          <AppIcon name="search" />{{ t("sidebar.filterMessages") }}
+        </DropdownMenuItem>
+        <DropdownMenuItem
           v-for="action in rowActions"
           :key="action.key"
           class="room-menu-action"
@@ -128,6 +134,7 @@
 
   const emit = defineEmits<{
     messageMember: [member: Member];
+    filterMemberMessages: [member: Member];
     openTerminal: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];
@@ -173,6 +180,11 @@
   function handleMessageMember(member: Member): void {
     skipMenuCloseAutoFocus = true;
     emit("messageMember", member);
+  }
+
+  function handleFilterMemberMessages(member: Member): void {
+    skipMenuCloseAutoFocus = true;
+    emit("filterMemberMessages", member);
   }
 
   function triggerRowAction(key: MemberRowActionKey, member: Member): void {

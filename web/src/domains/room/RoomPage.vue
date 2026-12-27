@@ -274,7 +274,15 @@
             @load-more="search.loadMoreResults"
             @view-context="search.viewContext"
           />
-          <div v-if="dataSync.loadError.value" class="room-alert" role="alert">
+          <div
+            v-if="search.timelineFilterActive.value && search.error.value"
+            class="room-alert"
+            role="alert"
+          >
+            <span>{{ translateMessage(search.error.value) }}</span>
+            <button type="button" @click="search.submitSearch()">{{ t("common.retry") }}</button>
+          </div>
+          <div v-else-if="dataSync.loadError.value" class="room-alert" role="alert">
             <span>{{ translateMessage(dataSync.loadError.value) }}</span>
             <button type="button" @click="dataSync.loadRoom()">{{ t("common.retry") }}</button>
           </div>
@@ -287,24 +295,40 @@
           />
           <MessageTimeline
             ref="timeline"
-            :channel-key="requestScope"
+            :channel-key="timelineChannelKey"
             :readonly="isArchivedChannel"
-            :messages="dataSync.messagesCurrent.value ? visibleMessages : []"
-            :has-more="snapshot.hasMore"
-            :has-newer="snapshot.hasNewer"
-            :loading-older="dataSync.loadingOlder.value"
-            :loading-newer="dataSync.loadingNewer.value"
-            :unavailable="dataSync.loadError.value !== null && !dataSync.messagesCurrent.value"
+            :messages="timelineMessages"
+            :has-more="search.timelineFilterActive.value ? search.hasMore.value : snapshot.hasMore"
+            :has-newer="search.timelineFilterActive.value ? false : snapshot.hasNewer"
+            :loading-older="
+              search.timelineFilterActive.value
+                ? search.loadingMore.value
+                : dataSync.loadingOlder.value
+            "
+            :loading-newer="search.timelineFilterActive.value ? false : dataSync.loadingNewer.value"
+            :unavailable="
+              search.timelineFilterActive.value
+                ? false
+                : dataSync.loadError.value !== null && !dataSync.messagesCurrent.value
+            "
             :members="orderedMembers"
             :sessions="snapshot.sessions"
             :skill-descriptions="skillDescriptions"
             :selected-message-id="detailMessage?.id"
             :jump-target-message-id="dataSync.jumpTargetMessageId.value"
             :highlight-keyword="search.highlightTerms.value"
-            :loading="dataSync.loading.value && !dataSync.messagesCurrent.value"
+            :loading="
+              search.timelineFilterActive.value
+                ? search.loading.value
+                : dataSync.loading.value && !dataSync.messagesCurrent.value
+            "
             :skeleton-visible="skeletonVisible"
-            :refreshing="dataSync.loading.value && dataSync.messagesCurrent.value"
-            :searching="false"
+            :refreshing="
+              search.timelineFilterActive.value
+                ? false
+                : dataSync.loading.value && dataSync.messagesCurrent.value
+            "
+            :searching="search.timelineFilterActive.value"
             :busy="
               sending ||
               mutations.saving.value ||
@@ -315,15 +339,16 @@
             :resuming-member-ids="resumingMemberIds"
             :closing-session-member-ids="closingSessionMemberIds"
             :workspace-links-enabled="!mobile"
-            @load-older="dataSync.loadOlder"
+            @load-older="handleTimelineLoadOlder"
             @open-workspace-file="handleOpenWorkspaceFile"
             @load-newer="dataSync.loadNewer"
             @latest="dataSync.loadLatest"
             @reply="quoteMessage"
             @copy-link="interactions.copyMessageLink"
             @reference="dataSync.showReference"
-            @select="selectMessage"
+            @select="selectTimelineMessage"
             @message-member="messageMember"
+            @filter-member-messages="filterMemberMessages"
             @open-terminal="openMemberTerminal"
             @interrupt-member="interruptMember"
             @resume-member="resumeMember"
@@ -479,6 +504,7 @@
         @edit-member="mutations.editMember"
         @open-terminal="openMemberTerminal"
         @message-member="messageMember"
+        @filter-member-messages="filterMemberMessages"
         @interrupt-member="interruptMember"
         @resume-member="resumeMember"
         @close-member-session="closeMemberSession"
@@ -561,7 +587,9 @@
   import MessageTimeline from "@/domains/room/MessageTimeline.vue";
   import { createComposerRouting } from "@/domains/room/composerRecipients";
   import { createMessagePublication } from "@/domains/room/messagePublication";
+  import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { resolveChannelDisplayWorkingPath } from "@/domains/room/projectDisplay";
+  import { buildSenderSearchQuery } from "@/domains/room/roomSearchQuery";
   import { resolveSkillTargetRuntimes } from "@/domains/room/skillTargetRuntimes";
   import RoomComposer from "@/domains/room/RoomComposer.vue";
   import RoomConnectionBanner from "@/domains/room/RoomConnectionBanner.vue";
@@ -617,7 +645,7 @@
     openWorkspaceInEditor,
   } from "@/services/desktopShellUx";
   import { useNetworkStatus } from "@/services/networkStatus";
-  import { fetchRoomSessions, type RoomMessage } from "@/services/roomApi";
+  import { fetchRoomSessions, type Member, type RoomMessage } from "@/services/roomApi";
   import { useChannelsStore } from "@/stores/channels";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useRoomsStore } from "@/stores/rooms";
@@ -628,6 +656,7 @@
 
   const props = defineProps<{ roomId?: string; channelId?: string }>();
   const { t } = useI18n();
+  const displayMemberName = useMemberDisplayName();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
   const preferencesStore = usePreferencesStore();
@@ -905,10 +934,46 @@
       dataSync.refreshingSessions.value ||
       sending.value ||
       mutations.clearing.value,
-    focusInput: () => conversationHeader.value?.focusSearchInput(),
+    focusInput: (focusOptions) => conversationHeader.value?.focusSearchInput(focusOptions),
     onRefreshRoom: () => dataSync.refreshRoom(),
     onJumpToMessage: (message) => dataSync.jumpToMessageContext(message),
+    onFilteredResultsLoaded: async () => {
+      await nextTick();
+      timeline.value?.scrollToEnd();
+    },
+    onFocusFilteredMessage: async (message) => {
+      selectTimelineMessage(message.id);
+      await nextTick();
+      timeline.value?.scrollToMessage(message.id);
+    },
   });
+
+  const timelineMessages = computed(() =>
+    search.timelineFilterActive.value
+      ? search.filteredMessages.value
+      : dataSync.messagesCurrent.value
+        ? visibleMessages.value
+        : [],
+  );
+  const timelineChannelKey = computed(() =>
+    search.timelineFilterActive.value && requestScope.value
+      ? `${requestScope.value}:filter:${search.keyword.value}`
+      : requestScope.value,
+  );
+
+  watch(
+    () => search.timelineFilterActive.value,
+    (activeFilter, wasActiveFilter) => {
+      if (
+        wasActiveFilter &&
+        !activeFilter &&
+        !search.viewingContext.value &&
+        !snapshot.value?.hasNewer
+      ) {
+        void nextTick(() => timeline.value?.scrollToEnd());
+      }
+    },
+  );
 
   const dataSync = useRoomDataSync({
     getProps: () => props,
@@ -1088,6 +1153,39 @@
     sendMessage,
   } = interactions;
 
+  function selectTimelineMessage(messageId: string): void {
+    if (search.timelineFilterActive.value) {
+      const matched = search.filteredMessages.value.find((item) => item.id === messageId);
+      if (matched) {
+        roomPanel.selectMessage(matched);
+        composer.value?.selectSenderIfEmpty(matched.senderId);
+        return;
+      }
+    }
+    selectMessage(messageId);
+  }
+
+  async function handleTimelineLoadOlder(): Promise<void> {
+    if (!search.timelineFilterActive.value) {
+      await dataSync.loadOlder();
+      return;
+    }
+    timeline.value?.rememberScroll();
+    await search.loadMoreResults();
+    await nextTick();
+    timeline.value?.restoreScroll();
+  }
+
+  async function filterMemberMessages(member: Member): Promise<void> {
+    const query = buildSenderSearchQuery(displayMemberName(member, member.id));
+    if (!query) {
+      return;
+    }
+    sidebarView.value = "channels";
+    drawerOpen.value = false;
+    await search.filterByQuery(query);
+  }
+
   function selectDetailChannel(targetChannelId: string): void {
     drawerOpen.value = false;
     if (mobile.value) {
@@ -1133,6 +1231,7 @@
       selectMember,
       selectGroup,
       messageMember,
+      filterMemberMessages,
       messageGroup,
     });
 

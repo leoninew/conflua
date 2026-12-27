@@ -668,4 +668,75 @@ describe("MessageDetails member activity terminology", () => {
       expect(onOpenTerminal).toHaveBeenCalledWith(member);
     },
   );
+
+  it("exposes Filter messages in member details menu for active agents, human members, and archived channels", async () => {
+    const agent: Member = {
+      id: "m-agent",
+      sessionId: "s-agent",
+      kind: "agent",
+      groupId: null,
+      name: "开发",
+      initials: "开",
+      presence: "available",
+      activity: "空闲",
+      activitySource: "codex",
+      observedAt: null,
+      deletedAt: null,
+    };
+    const human: Member = {
+      id: "m-human",
+      sessionId: null,
+      kind: "human",
+      groupId: null,
+      name: "用户",
+      initials: "用",
+      presence: "available",
+      activity: "",
+      activitySource: "human",
+      observedAt: null,
+      deletedAt: null,
+    };
+
+    for (const { target, readonly, expectedLabels } of [
+      {
+        target: agent,
+        readonly: false,
+        expectedLabels: ["发消息", "过滤消息", "查看活动", "编辑", "关闭会话", "删除"],
+      },
+      {
+        target: human,
+        readonly: false,
+        expectedLabels: ["过滤消息"],
+      },
+      {
+        target: agent,
+        readonly: true,
+        expectedLabels: ["过滤消息"],
+      },
+    ]) {
+      capturedItems.length = 0;
+      const onFilterMemberMessages = vi.fn();
+      const app = createSSRApp({
+        render: () =>
+          h(MessageDetails, {
+            readonly,
+            roomId: "room-1",
+            channelId: "ch-1",
+            member: target,
+            members: [human, agent],
+            sessions: [],
+            onFilterMemberMessages,
+          }),
+      });
+      app.use(createPinia());
+      app.use(createAppI18n("zh-CN"));
+      await renderToString(app);
+
+      expect(capturedItems.map((item) => item.label)).toEqual(expectedLabels);
+      const filterItem = capturedItems.find((item) => item.label === "过滤消息");
+      filterItem?.onSelect?.();
+      expect(onFilterMemberMessages).toHaveBeenCalledOnce();
+      expect(onFilterMemberMessages).toHaveBeenCalledWith(target);
+    }
+  });
 });

@@ -25,9 +25,11 @@ export type RoomSearchOptions = {
   groups?: () => readonly MemberGroup[];
   humanDisplayNames?: () => readonly string[];
   isBusy: () => boolean;
-  focusInput: () => void;
+  focusInput: (options?: { select?: boolean }) => void;
   onRefreshRoom: () => Promise<void>;
   onJumpToMessage: (message: RoomMessage) => Promise<void>;
+  onFilteredResultsLoaded?: () => Promise<void> | void;
+  onFocusFilteredMessage?: (message: RoomMessage) => Promise<void> | void;
 };
 
 function mergeResultsDescending(
@@ -49,6 +51,8 @@ export function useRoomSearch(options: RoomSearchOptions) {
   const keyword = ref("");
   const highlightTerms = ref<string[]>([]);
   const activeFilters = ref<MessageQuery | null>(null);
+  const hasStructuredFilters = ref(false);
+  const viewingContext = ref(false);
   const searchOpen = ref(false);
   const resultsOpen = ref(false);
   const results = ref<RoomMessage[]>([]);
@@ -63,6 +67,10 @@ export function useRoomSearch(options: RoomSearchOptions) {
   let searchVersion = 0;
 
   const searchExpanded = computed(() => searchOpen.value || Boolean(keyword.value));
+  const timelineFilterActive = computed(
+    () => Boolean(keyword.value) && hasStructuredFilters.value && !viewingContext.value,
+  );
+  const filteredMessages = computed(() => [...results.value].reverse());
   const activeResultIndex = computed(() =>
     activeResultId.value ? results.value.findIndex((item) => item.id === activeResultId.value) : -1,
   );
@@ -83,6 +91,8 @@ export function useRoomSearch(options: RoomSearchOptions) {
     cancelRequests();
     highlightTerms.value = [];
     activeFilters.value = null;
+    hasStructuredFilters.value = false;
+    viewingContext.value = false;
     results.value = [];
     error.value = null;
     hasMore.value = false;
@@ -103,7 +113,7 @@ export function useRoomSearch(options: RoomSearchOptions) {
       options.activeMainTab.value = "chat";
     }
     searchOpen.value = true;
-    if (keyword.value) {
+    if (keyword.value && !timelineFilterActive.value) {
       resultsOpen.value = true;
     }
     await nextTick();
@@ -157,6 +167,9 @@ export function useRoomSearch(options: RoomSearchOptions) {
       humanDisplayNames: options.humanDisplayNames?.() ?? [],
     });
     highlightTerms.value = resolved.highlightTerms;
+    hasStructuredFilters.value = resolved.hasStructuredFilters;
+    viewingContext.value = false;
+    resultsOpen.value = !resolved.hasStructuredFilters;
     error.value = null;
     results.value = [];
     hasMore.value = false;
@@ -185,6 +198,9 @@ export function useRoomSearch(options: RoomSearchOptions) {
       results.value = mergeResultsDescending([], page.messages);
       hasMore.value = page.hasMore;
       nextBeforeSeq.value = page.nextBeforeSeq;
+      if (resolved.hasStructuredFilters) {
+        await options.onFilteredResultsLoaded?.();
+      }
     } catch (caught) {
       if (
         version !== searchVersion ||
@@ -218,7 +234,25 @@ export function useRoomSearch(options: RoomSearchOptions) {
       return;
     }
     keyword.value = trimmed;
-    resultsOpen.value = true;
+    await runSearch(trimmed);
+  }
+
+  async function filterByQuery(query: string): Promise<void> {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      return;
+    }
+    if (options.activeMainTab.value !== "chat") {
+      options.activeMainTab.value = "chat";
+    }
+    searchOpen.value = true;
+    searchText.value = trimmed;
+    keyword.value = trimmed;
+    await nextTick();
+    options.focusInput({ select: false });
+    if (options.isBusy()) {
+      return;
+    }
     await runSearch(trimmed);
   }
 
@@ -275,6 +309,7 @@ export function useRoomSearch(options: RoomSearchOptions) {
 
   async function viewContext(message: RoomMessage): Promise<void> {
     activeResultId.value = message.id;
+    viewingContext.value = true;
     resultsOpen.value = false;
     await options.onJumpToMessage(message);
   }
@@ -287,9 +322,15 @@ export function useRoomSearch(options: RoomSearchOptions) {
     const current = activeResultIndex.value;
     const nextIndex = current < 0 ? (delta > 0 ? 0 : total - 1) : (current + delta + total) % total;
     const target = results.value[nextIndex];
-    if (target) {
-      await viewContext(target);
+    if (!target) {
+      return;
     }
+    if (timelineFilterActive.value && options.onFocusFilteredMessage) {
+      activeResultId.value = target.id;
+      await options.onFocusFilteredMessage(target);
+      return;
+    }
+    await viewContext(target);
   }
 
   const canStepOnEnter = computed(
@@ -342,6 +383,10 @@ export function useRoomSearch(options: RoomSearchOptions) {
     searchText,
     keyword,
     highlightTerms,
+    hasStructuredFilters,
+    viewingContext,
+    timelineFilterActive,
+    filteredMessages,
     searchOpen,
     resultsOpen,
     searchExpanded,
@@ -361,6 +406,7 @@ export function useRoomSearch(options: RoomSearchOptions) {
     handleSearchFocusOutOutside,
     closeSearch,
     submitSearch,
+    filterByQuery,
     submitOrStepSearch,
     canStepOnEnter,
     loadMoreResults,

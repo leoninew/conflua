@@ -108,6 +108,7 @@ describe("MemberActionMenuButton", () => {
   it("renders sidebar-equivalent actions for an active agent and emits each action", async () => {
     const member = makeMember();
     const onMessageMember = vi.fn();
+    const onFilterMemberMessages = vi.fn();
     const onOpenTerminal = vi.fn();
     const onEditMember = vi.fn();
     const onCloseMemberSession = vi.fn();
@@ -120,6 +121,7 @@ describe("MemberActionMenuButton", () => {
           actionMember: member,
           appearance: "author",
           onMessageMember,
+          onFilterMemberMessages,
           onOpenTerminal,
           onEditMember,
           onCloseMemberSession,
@@ -133,6 +135,7 @@ describe("MemberActionMenuButton", () => {
     expect(html).not.toContain(" disabled");
     expect(capturedItems.map((item) => item.label)).toEqual([
       "Send message",
+      "Filter messages",
       "View activity",
       "Edit",
       "Close session",
@@ -149,6 +152,8 @@ describe("MemberActionMenuButton", () => {
     capturedItems[2]?.onSelect?.();
     capturedItems[3]?.onSelect?.();
     capturedItems[4]?.onSelect?.();
+    capturedItems[5]?.onSelect?.();
+    expect(onFilterMemberMessages).toHaveBeenCalledWith(member);
     expect(onOpenTerminal).toHaveBeenCalledWith(member);
     expect(onEditMember).toHaveBeenCalledWith(member);
     expect(onCloseMemberSession).toHaveBeenCalledWith(member);
@@ -174,10 +179,11 @@ describe("MemberActionMenuButton", () => {
     await renderToString(busyApp);
     expect(capturedItems.map((item) => item.label)).toEqual([
       "Send message",
+      "Filter messages",
       "View activity",
       "Interrupt",
     ]);
-    capturedItems[2]?.onSelect?.();
+    capturedItems[3]?.onSelect?.();
     expect(onInterruptMember).toHaveBeenCalledWith(busyAgent);
 
     capturedItems.length = 0;
@@ -194,11 +200,12 @@ describe("MemberActionMenuButton", () => {
     await renderToString(offlineApp);
     expect(capturedItems.map((item) => item.label)).toEqual([
       "Send message",
+      "Filter messages",
       "Resume",
       "Edit",
       "Delete",
     ]);
-    capturedItems[1]?.onSelect?.();
+    capturedItems[2]?.onSelect?.();
     expect(onResumeMember).toHaveBeenCalledWith(offlineAgent);
   });
 
@@ -228,6 +235,7 @@ describe("MemberActionMenuButton", () => {
     const sender = makeMember({ id: "m-agent", name: "Sender Agent" });
     const recipient = makeMember({ id: "m-peer", name: "Peer Agent", presence: "busy" });
     const onMessageMember = vi.fn();
+    const onFilterMemberMessages = vi.fn();
     const onOpenTerminal = vi.fn();
     const onInterruptMember = vi.fn();
 
@@ -243,6 +251,7 @@ describe("MemberActionMenuButton", () => {
           hasNewer: false,
           loadingOlder: false,
           onMessageMember,
+          onFilterMemberMessages,
           onOpenTerminal,
           onInterruptMember,
         }),
@@ -251,22 +260,26 @@ describe("MemberActionMenuButton", () => {
     app.use(createAppI18n("en"));
     await renderToString(app);
 
-    // 5 items for available sender + 3 items for busy recipient
+    // 6 items for available sender + 4 items for busy recipient
     expect(capturedItems.map((item) => item.label)).toEqual([
       "Send message",
+      "Filter messages",
       "View activity",
       "Edit",
       "Close session",
       "Delete",
       "Send message",
+      "Filter messages",
       "View activity",
       "Interrupt",
     ]);
 
     capturedItems[0]?.onSelect?.();
-    capturedItems[6]?.onSelect?.();
-    capturedItems[7]?.onSelect?.();
+    capturedItems[1]?.onSelect?.();
+    capturedItems[8]?.onSelect?.();
+    capturedItems[9]?.onSelect?.();
     expect(onMessageMember).toHaveBeenCalledWith(sender);
+    expect(onFilterMemberMessages).toHaveBeenCalledWith(sender);
     expect(onOpenTerminal).toHaveBeenCalledWith(recipient);
     expect(onInterruptMember).toHaveBeenCalledWith(recipient);
   });

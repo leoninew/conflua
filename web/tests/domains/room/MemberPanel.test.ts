@@ -85,6 +85,7 @@ async function renderMemberPanel(
     allOffline?: boolean;
     onViewMemberDetails?: ReturnType<typeof vi.fn>;
     onCloseMemberSessions?: ReturnType<typeof vi.fn>;
+    onFilterMemberMessages?: ReturnType<typeof vi.fn>;
   } = {},
 ): Promise<string> {
   capturedTreeItems.length = 0;
@@ -113,6 +114,7 @@ async function renderMemberPanel(
         batchClosingSessions: options.batchClosingSessions ?? false,
         onViewMemberDetails: options.onViewMemberDetails,
         onCloseMemberSessions: options.onCloseMemberSessions,
+        onFilterMemberMessages: options.onFilterMemberMessages,
       }),
   });
   app.use(createPinia());
@@ -171,6 +173,7 @@ describe("MemberPanel member node click behavior", () => {
       item.menuLabel?.includes("前端 Worker"),
     );
     expect(frontendMenuItems.some((item) => item.label === "发消息")).toBe(true);
+    expect(frontendMenuItems.some((item) => item.label === "过滤消息")).toBe(true);
     expect(frontendMenuItems.some((item) => item.label === "查看详情")).toBe(false);
     expect(capturedMenuOpenStates.every((open) => !open)).toBe(true);
 
@@ -254,5 +257,26 @@ describe("MemberPanel folder batch session close menu", () => {
     rootMenuItems = capturedMenuItems.filter((item) => item.menuLabel?.includes("全部"));
     expect(rootMenuItems[1]!.label).toBe("关闭所有会话");
     expect(rootMenuItems[1]!.disabled).toBe(true);
+  });
+
+  it("exposes Filter messages in both human and agent member menus and emits filterMemberMessages", async () => {
+    const onFilterMemberMessages = vi.fn();
+    await renderMemberPanel({ onFilterMemberMessages });
+
+    const humanFilter = capturedMenuItems.find(
+      (item) => item.menuLabel?.includes("用户") && item.label === "过滤消息",
+    );
+    const agentFilter = capturedMenuItems.find(
+      (item) => item.menuLabel?.includes("前端 Worker") && item.label === "过滤消息",
+    );
+    expect(humanFilter).toBeDefined();
+    expect(agentFilter).toBeDefined();
+
+    humanFilter!.onSelect?.();
+    agentFilter!.onSelect?.();
+
+    expect(onFilterMemberMessages).toHaveBeenCalledTimes(2);
+    expect(onFilterMemberMessages.mock.calls[0]?.[0]).toMatchObject({ kind: "human" });
+    expect(onFilterMemberMessages.mock.calls[1]?.[0]).toMatchObject({ id: "frontend-worker" });
   });
 });

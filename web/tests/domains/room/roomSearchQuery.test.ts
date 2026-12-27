@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { parseRoomSearchQuery, resolveRoomSearchQuery } from "@/domains/room/roomSearchQuery";
+import {
+  buildSenderSearchQuery,
+  parseRoomSearchQuery,
+  resolveRoomSearchQuery,
+} from "@/domains/room/roomSearchQuery";
 import type { Member, MemberGroup } from "@/services/roomApi";
 
 function member(overrides: Partial<Member> & Pick<Member, "id" | "name">): Member {
@@ -118,8 +122,12 @@ describe("roomSearchQuery", () => {
     // Pure filter query leaves highlightTerms empty
     const pureFilter = resolveRoomSearchQuery("sender:me", { members });
     expect(pureFilter.unsatisfiable).toBe(false);
+    expect(pureFilter.hasStructuredFilters).toBe(true);
     expect(pureFilter.filters).toEqual({ senderIds: ["u-human"] });
     expect(pureFilter.highlightTerms).toEqual([]);
+
+    const plainText = resolveRoomSearchQuery("普通 关键词", { members });
+    expect(plainText.hasStructuredFilters).toBe(false);
   });
 
   it("marks contradictory or unmatched positive sender queries unsatisfiable without penalizing unmatched negative sender", () => {
@@ -143,5 +151,31 @@ describe("roomSearchQuery", () => {
     expect(negatedMissing.unsatisfiable).toBe(false);
     expect(negatedMissing.filters).toEqual({ terms: ["报错"] });
     expect(negatedMissing.highlightTerms).toEqual(["报错"]);
+  });
+
+  it("formats sender filter queries safely and round-trips spaced or special member names", () => {
+    expect(buildSenderSearchQuery("产品")).toBe("sender:产品");
+    expect(buildSenderSearchQuery("前端 Worker")).toBe('sender:"前端 Worker"');
+    expect(buildSenderSearchQuery('bot:"a"\\b')).toBe('sender:"bot:\\"a\\"\\\\b"');
+    expect(buildSenderSearchQuery("   ")).toBe("");
+
+    const members: Member[] = [
+      member({ id: "u-1", name: "用户", kind: "human" }),
+      member({ id: "m-1", name: "前端 Worker" }),
+      member({ id: "m-2", name: 'bot:"a"\\b' }),
+    ];
+
+    expect(
+      resolveRoomSearchQuery(buildSenderSearchQuery("前端 Worker"), { members }).filters,
+    ).toEqual({ senderIds: ["m-1"] });
+    expect(
+      resolveRoomSearchQuery(buildSenderSearchQuery('bot:"a"\\b'), { members }).filters,
+    ).toEqual({ senderIds: ["m-2"] });
+    expect(
+      resolveRoomSearchQuery(buildSenderSearchQuery("Leon Wang"), {
+        members,
+        humanDisplayNames: ["Leon Wang"],
+      }).filters,
+    ).toEqual({ senderIds: ["u-1"] });
   });
 });

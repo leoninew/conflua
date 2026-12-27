@@ -12,6 +12,7 @@ function createBindingsHarness() {
   const member = snapshot.members[0]!;
   const group: MemberGroup = { id: "group-1", name: "研发组", parentGroupId: null };
   const messageMember = vi.fn(async () => {});
+  const filterMemberMessages = vi.fn(async () => {});
   const messageGroup = vi.fn(async () => {});
   const closeMemberSession = vi.fn(async () => {});
   const closeMemberSessions = vi.fn(async () => {});
@@ -76,6 +77,7 @@ function createBindingsHarness() {
     selectMember: vi.fn(async () => {}),
     selectGroup: vi.fn(async () => {}),
     messageMember,
+    filterMemberMessages,
     messageGroup,
   });
 
@@ -84,6 +86,7 @@ function createBindingsHarness() {
     member,
     group,
     messageMember,
+    filterMemberMessages,
     messageGroup,
     closeMemberSession,
     closeMemberSessions,
@@ -98,6 +101,7 @@ describe("useRoomSidebarBindings", () => {
       member,
       group,
       messageMember,
+      filterMemberMessages,
       messageGroup,
       closeMemberSession,
       closeMemberSessions,
@@ -109,26 +113,30 @@ describe("useRoomSidebarBindings", () => {
 
     const desktopEvents = bindings.bindMemberPanelEvents(closeNavigation);
     desktopEvents.messageMember(member);
+    desktopEvents.filterMemberMessages(member);
     desktopEvents.messageGroup(group);
     desktopEvents.closeSession(member);
     desktopEvents.closeMemberSessions([member]);
     desktopEvents.resumeMembers([member]);
 
     expect(messageMember).toHaveBeenCalledWith(member);
+    expect(filterMemberMessages).toHaveBeenCalledWith(member);
     expect(messageGroup).toHaveBeenCalledWith(group);
     expect(closeMemberSession).toHaveBeenCalledWith(member);
     expect(closeMemberSessions).toHaveBeenCalledWith([member]);
     expect(resumeMembers).toHaveBeenCalledWith([member]);
-    expect(closeNavigation).toHaveBeenCalledTimes(2);
+    expect(closeNavigation).toHaveBeenCalledTimes(3);
 
     const mobileEvents = bindings.bindMemberPanelEvents();
     mobileEvents.messageMember(member);
+    mobileEvents.filterMemberMessages(member);
     mobileEvents.messageGroup(group);
     mobileEvents.closeSession(member);
     mobileEvents.closeMemberSessions([member]);
     mobileEvents.resumeMembers([member]);
 
     expect(messageMember).toHaveBeenCalledTimes(2);
+    expect(filterMemberMessages).toHaveBeenCalledTimes(2);
     expect(messageGroup).toHaveBeenCalledTimes(2);
     expect(closeMemberSession).toHaveBeenCalledTimes(2);
     expect(closeMemberSessions).toHaveBeenCalledTimes(2);

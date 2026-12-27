@@ -576,6 +576,7 @@ export default {
     filterGroup: "选中分组：{name}",
     manageMember: "管理成员：{name}",
     sendMessage: "发消息",
+    filterMessages: "过滤消息",
     manageGroup: "管理分组：{name}",
     expandGroup: "展开分组：{name}",
     collapseGroup: "折叠分组：{name}",

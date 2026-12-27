@@ -352,4 +352,92 @@ describe("useRoomSearch", () => {
       scope.stop();
     }
   });
+
+  it("opens chat search, populates query without overwriting focus selection, and runs search via filterByQuery", async () => {
+    const activeMainTab = ref<RoomMainTab>("tasks");
+    const focusInput = vi.fn();
+    const onFilteredResultsLoaded = vi.fn();
+    const onFocusFilteredMessage = vi.fn();
+    const onJumpToMessage = vi.fn().mockResolvedValue(undefined);
+    const members: Member[] = [
+      {
+        id: "m-dev",
+        name: "开发",
+        kind: "agent",
+        initials: "开发",
+        presence: "available",
+        activity: "",
+        activitySource: "codex",
+        sessionId: null,
+        groupId: null,
+        observedAt: null,
+        deletedAt: null,
+      },
+    ];
+
+    vi.mocked(fetchRoomMessages).mockResolvedValueOnce({
+      messages: [message(10, "older dev message"), message(15, "dev message")],
+      hasMore: false,
+      nextBeforeSeq: null,
+      hasNewer: false,
+    });
+
+    const scope = effectScope();
+    const search = scope.run(() =>
+      useRoomSearch({
+        active: ref(true),
+        activeMainTab,
+        isArchivedChannel: ref(false),
+        roomId: () => "room-1",
+        channelId: () => "chan-1",
+        members: () => members,
+        isBusy: () => false,
+        focusInput,
+        onRefreshRoom: vi.fn().mockResolvedValue(undefined),
+        onJumpToMessage,
+        onFilteredResultsLoaded,
+        onFocusFilteredMessage,
+      }),
+    )!;
+
+    try {
+      await search.filterByQuery("sender:开发");
+
+      expect(activeMainTab.value).toBe("chat");
+      expect(search.searchExpanded.value).toBe(true);
+      expect(search.searchText.value).toBe("sender:开发");
+      expect(search.keyword.value).toBe("sender:开发");
+      expect(search.highlightTerms.value).toEqual([]);
+      expect(search.timelineFilterActive.value).toBe(true);
+      expect(search.resultsOpen.value).toBe(false);
+      expect(search.results.value.map((item) => item.seq)).toEqual([15, 10]);
+      expect(search.filteredMessages.value.map((item) => item.seq)).toEqual([10, 15]);
+      expect(focusInput).toHaveBeenCalledWith({ select: false });
+      expect(onFilteredResultsLoaded).toHaveBeenCalledOnce();
+      expect(fetchRoomMessages).toHaveBeenCalledWith(
+        "room-1",
+        { senderIds: ["m-dev"], limit: 30 },
+        expect.any(AbortSignal),
+        "chan-1",
+      );
+
+      // Stepping stays inside filtered timeline mode without jumping to unfiltered context
+      await search.stepResult(1);
+      expect(search.timelineFilterActive.value).toBe(true);
+      expect(onFocusFilteredMessage).toHaveBeenCalledWith(search.results.value[0]);
+      expect(onJumpToMessage).not.toHaveBeenCalled();
+
+      // Explicitly clicking "View context" exits filtered timeline into surrounding context
+      await search.viewContext(search.results.value[1]!);
+      expect(search.timelineFilterActive.value).toBe(false);
+      expect(onJumpToMessage).toHaveBeenCalledWith(search.results.value[1]);
+
+      // Closing search cleanly clears filtered timeline state
+      search.closeSearch();
+      expect(search.timelineFilterActive.value).toBe(false);
+      expect(search.filteredMessages.value).toEqual([]);
+    } finally {
+      scope.stop();
+    }
+  });
 });

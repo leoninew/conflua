@@ -322,7 +322,7 @@
           <div class="detail-section-header">
             <h3>{{ detailLabel }}</h3>
             <DropdownMenuRoot
-              v-if="!readonly && member.kind === 'agent' && !member.deletedAt"
+              v-if="!member.deletedAt"
               :modal="false"
               @update:open="handleMemberMenuOpenChange"
             >
@@ -331,8 +331,10 @@
                   type="button"
                   class="icon-button detail-more-button"
                   :disabled="busy"
-                  :aria-label="t('sidebar.manageMember', { name: member.name })"
-                  :title="t('sidebar.manageMember', { name: member.name })"
+                  :aria-label="
+                    t('sidebar.manageMember', { name: displayMemberName(member, member.id) })
+                  "
+                  :title="t('sidebar.manageMember', { name: displayMemberName(member, member.id) })"
                 >
                   <AppIcon name="more" />
                 </button>
@@ -340,28 +342,42 @@
               <DropdownMenuPortal>
                 <DropdownMenuContent
                   class="room-switcher-menu"
-                  :aria-label="t('sidebar.manageMember', { name: member.name })"
+                  :aria-label="
+                    t('sidebar.manageMember', { name: displayMemberName(member, member.id) })
+                  "
                   side="bottom"
                   align="end"
                   :side-offset="4"
                   :collision-padding="12"
                   @close-auto-focus="handleMemberMenuCloseAutoFocus"
                 >
-                  <DropdownMenuItem class="room-menu-action" @select="handleMessageMember(member)">
+                  <DropdownMenuItem
+                    v-if="!readonly && member.kind === 'agent'"
+                    class="room-menu-action"
+                    @select="handleMessageMember(member)"
+                  >
                     <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
                   </DropdownMenuItem>
                   <DropdownMenuItem
-                    v-for="action in memberActions"
-                    :key="action.key"
                     class="room-menu-action"
-                    :class="{ 'room-menu-danger': action.tone === 'destructive' }"
-                    :disabled="action.disabled"
-                    @select="action.onClick"
+                    @select="handleFilterMemberMessages(member)"
                   >
-                    <AppSpinner v-if="action.loading" />
-                    <AppIcon v-else :name="action.icon" />
-                    <span>{{ action.label }}</span>
+                    <AppIcon name="search" />{{ t("sidebar.filterMessages") }}
                   </DropdownMenuItem>
+                  <template v-if="!readonly && member.kind === 'agent'">
+                    <DropdownMenuItem
+                      v-for="action in memberActions"
+                      :key="action.key"
+                      class="room-menu-action"
+                      :class="{ 'room-menu-danger': action.tone === 'destructive' }"
+                      :disabled="action.disabled"
+                      @select="action.onClick"
+                    >
+                      <AppSpinner v-if="action.loading" />
+                      <AppIcon v-else :name="action.icon" />
+                      <span>{{ action.label }}</span>
+                    </DropdownMenuItem>
+                  </template>
                 </DropdownMenuContent>
               </DropdownMenuPortal>
             </DropdownMenuRoot>
@@ -704,6 +720,7 @@
   import MemberRecipientButton from "@/domains/room/MemberRecipientButton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { useI18n } from "vue-i18n";
+  import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import {
     memberSessionJoinedChannels,
     memberSessionName,
@@ -790,6 +807,7 @@
     },
   );
   const { t, te } = useI18n();
+  const displayMemberName = useMemberDisplayName();
   const effectiveDetailsTab = computed(() => (props.readonly ? "details" : props.detailsTab));
   const toasts = useToastsStore();
   const mobileQuery =
@@ -922,6 +940,7 @@
     editMember: [member: Member];
     openTerminal: [member: Member];
     messageMember: [member: Member];
+    filterMemberMessages: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];
     closeMemberSession: [member: Member];
@@ -957,6 +976,11 @@
   function handleMessageMember(target: Member): void {
     skipMemberMenuCloseAutoFocus = true;
     emit("messageMember", target);
+  }
+
+  function handleFilterMemberMessages(target: Member): void {
+    skipMemberMenuCloseAutoFocus = true;
+    emit("filterMemberMessages", target);
   }
 
   function handleMessageGroup(target: MemberGroup): void {

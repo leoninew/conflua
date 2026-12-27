@@ -49,6 +49,7 @@ export type ResolvedRoomSearchQuery = {
   parsed: ParsedRoomSearchQuery;
   filters: MessageSearchFilters;
   highlightTerms: string[];
+  hasStructuredFilters: boolean;
   unsatisfiable: boolean;
 };
 
@@ -483,6 +484,34 @@ function matchGroupIds(value: string, groups: readonly MemberGroup[]): string[] 
   return matched;
 }
 
+export function hasStructuredSearchOperators(parsed: ParsedRoomSearchQuery): boolean {
+  return Boolean(
+    parsed.senders.length ||
+    parsed.excludeSenders.length ||
+    parsed.recipients.length ||
+    parsed.excludeRecipients.length ||
+    parsed.after !== null ||
+    parsed.before !== null ||
+    parsed.seqMin !== null ||
+    parsed.seqMax !== null ||
+    parsed.hasReply !== null ||
+    parsed.hasCode !== null ||
+    parsed.hasImage !== null,
+  );
+}
+
+export function buildSenderSearchQuery(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    return "";
+  }
+  if (/[\s"\\:]/.test(trimmed)) {
+    const escaped = trimmed.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    return `sender:"${escaped}"`;
+  }
+  return `sender:${trimmed}`;
+}
+
 export function resolveRoomSearchQuery(
   rawQuery: string,
   context: RoomSearchResolveContext = {},
@@ -605,6 +634,7 @@ export function resolveRoomSearchQuery(
     parsed,
     filters,
     highlightTerms: [...parsed.terms],
+    hasStructuredFilters: hasStructuredSearchOperators(parsed),
     unsatisfiable,
   };
 }
