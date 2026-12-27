@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, type SetupContext } from "vue";
+import { createSSRApp, defineComponent, h, type SetupContext } from "vue";
 import { renderToString } from "vue/server-renderer";
+
+const tooltipRootProps: Array<{ ignoreNonKeyboardFocus: boolean }> = [];
 
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -10,7 +12,17 @@ vi.mock("reka-ui", async (importOriginal) => {
   return {
     ...actual,
     TooltipProvider: passthrough,
-    TooltipRoot: passthrough,
+    TooltipRoot: defineComponent({
+      name: "TooltipRoot",
+      props: {
+        open: { type: Boolean, default: undefined },
+        ignoreNonKeyboardFocus: { type: Boolean, default: false },
+      },
+      setup(props, { slots }) {
+        tooltipRootProps.push({ ignoreNonKeyboardFocus: props.ignoreNonKeyboardFocus });
+        return () => slots.default?.();
+      },
+    }),
     TooltipTrigger: passthrough,
     TooltipPortal: passthrough,
     TooltipContent: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
@@ -23,7 +35,21 @@ import AppTooltip from "@/components/AppTooltip.vue";
 
 describe("AppTooltip", () => {
   afterEach(() => {
+    tooltipRootProps.length = 0;
     vi.clearAllMocks();
+  });
+
+  it("ignores non-keyboard focus so programmatic focus restoration does not open the tooltip", async () => {
+    const app = createSSRApp({
+      render: () =>
+        h(
+          AppTooltip,
+          { text: "Switch project", shortcut: ["Ctrl", "K"] },
+          { default: () => h("button", { type: "button" }, "Open") },
+        ),
+    });
+    await renderToString(app);
+    expect(tooltipRootProps).toEqual([{ ignoreNonKeyboardFocus: true }]);
   });
 
   it("renders plain text without shortcut chips when shortcut is omitted or cancelled", async () => {

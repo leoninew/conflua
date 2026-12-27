@@ -1,6 +1,6 @@
 <template>
   <TooltipProvider v-if="text || shortcutKeys.length > 0 || slots.content" :delay-duration="200">
-    <TooltipRoot v-model:open="open">
+    <TooltipRoot v-model:open="open" ignore-non-keyboard-focus>
       <TooltipTrigger as-child><slot /></TooltipTrigger>
       <TooltipPortal>
         <div class="app-tooltip-layer">
