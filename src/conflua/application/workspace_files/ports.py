@@ -8,7 +8,11 @@ from conflua.application.workspace_files.dto import (
     WorkspaceSearchResponse,
     WorkspaceTreeResponse,
 )
-from conflua.application.workspace_files.models import GitWorktreeInfo, WorkspaceRoot
+from conflua.application.workspace_files.models import (
+    GitWorktreeInfo,
+    WorkspaceRawImage,
+    WorkspaceRoot,
+)
 
 
 class WorkspaceFileReader(Protocol):
@@ -37,6 +41,14 @@ class WorkspaceFileReader(Protocol):
         *,
         max_bytes: int,
     ) -> WorkspaceFileResponse: ...
+
+    def read_raw_image(
+        self,
+        root: WorkspaceRoot,
+        path: str,
+        *,
+        max_bytes: int,
+    ) -> WorkspaceRawImage: ...
 
 
 class WorkspaceGitReader(Protocol):

@@ -1,6 +1,7 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Query
+from fastapi.responses import FileResponse
 
 from conflua.application.workspace_files.dto import (
     WorkspaceFileResponse,
@@ -76,6 +77,27 @@ def read_workspace_file(
     path: Annotated[NulFreeText, Query(max_length=2000)] = "",
 ) -> WorkspaceFileResponse:
     return service.read_file(roots, root_id=root_id, path=path)
+
+
+@router.get("/raw")
+def read_workspace_raw_image(
+    roots: RoomWorkspaceRootsDependency,
+    service: WorkspaceFilesServiceDependency,
+    root_id: Annotated[NulFreeText, Query(max_length=128)] = "main",
+    path: Annotated[NulFreeText, Query(max_length=2000)] = "",
+) -> FileResponse:
+    image = service.read_raw_image(roots, root_id=root_id, path=path)
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-cache",
+    }
+    if image.media_type == "image/svg+xml":
+        headers["Content-Security-Policy"] = "sandbox"
+    return FileResponse(
+        image.path,
+        media_type=image.media_type,
+        headers=headers,
+    )
 
 
 @router.get("/git/changes", response_model=WorkspaceGitChangesResponse)

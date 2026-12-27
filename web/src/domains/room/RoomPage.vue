@@ -339,6 +339,7 @@
             :resuming-member-ids="resumingMemberIds"
             :closing-session-member-ids="closingSessionMemberIds"
             :workspace-links-enabled="!mobile"
+            :workspace-image-context="messageWorkspaceImageContext"
             @load-older="handleTimelineLoadOlder"
             @open-workspace-file="handleOpenWorkspaceFile"
             @load-newer="dataSync.loadNewer"
@@ -586,6 +587,7 @@
   import MessageQueue from "@/domains/room/MessageQueue.vue";
   import MessageTimeline from "@/domains/room/MessageTimeline.vue";
   import { createComposerRouting } from "@/domains/room/composerRecipients";
+  import type { WorkspaceImageContext } from "@/domains/room/messageMarkdown";
   import { createMessagePublication } from "@/domains/room/messagePublication";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { resolveChannelDisplayWorkingPath } from "@/domains/room/projectDisplay";
@@ -689,6 +691,18 @@
   const currentRoom = computed(
     () => snapshot.value?.room ?? roomsStore.rooms.find((room) => room.id === currentRoomId.value),
   );
+  const messageWorkspaceImageContext = computed<WorkspaceImageContext | undefined>(() => {
+    const roomId = currentRoomId.value;
+    if (!roomId) {
+      return undefined;
+    }
+    const channel = currentChannel.value;
+    const rootId =
+      channel?.status === "active" && channel.workspaceKind === "worktree" && channel.id
+        ? `channel:${channel.id}`
+        : "main";
+    return { roomId, rootId };
+  });
   const editingMemberWorkingPath = computed(() =>
     resolveChannelDisplayWorkingPath({
       room: currentRoom.value,

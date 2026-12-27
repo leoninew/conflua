@@ -23,12 +23,14 @@ from conflua.application.workspace_files.dto import (
 from conflua.application.workspace_files.errors import WorkspaceFilesError
 from conflua.application.workspace_files.models import (
     GitWorktreeInfo,
+    WorkspaceRawImage,
     WorkspaceRoot,
     make_git_worktree_root_id,
 )
 from conflua.application.workspace_files.service import WorkspaceFilesService
 from conflua.domain.rooms.errors import RoomNotFoundError
 from conflua.domain.rooms.models import Channel, Room
+from conflua.infrastructure.workspace_files.local_files import LocalWorkspaceFileReader
 from conflua.interfaces.http.exception_handlers import register_exception_handlers
 from conflua.interfaces.http.middleware import (
     RequestTransactionMiddleware,
@@ -166,6 +168,14 @@ class _RecordingFileReader:
             language_hint="markdown",
         )
 
+    def read_raw_image(
+        self, root: WorkspaceRoot, path: str, *, max_bytes: int
+    ) -> WorkspaceRawImage:
+        self._events.append("fs_raw")
+        return LocalWorkspaceFileReader(is_windows=False).read_raw_image(
+            root, path, max_bytes=max_bytes
+        )
+
 
 class _RecordingGitReader:
     def __init__(
@@ -227,6 +237,7 @@ def _create_client(
     events: list[str],
     *,
     extra_worktrees: Sequence[GitWorktreeInfo] = (),
+    max_raw_image_bytes: int | None = None,
 ) -> tuple[TestClient, WorkspaceFilesService]:
     main_path = (tmp_path / "main").as_posix()
     wt_path = (tmp_path / "wt").as_posix()
@@ -260,9 +271,17 @@ def _create_client(
             created_at=NOW,
         ),
     ]
-    service = WorkspaceFilesService(
-        _RecordingFileReader(events),
-        _RecordingGitReader(events, git_worktrees=extra_worktrees),
+    service = (
+        WorkspaceFilesService(
+            _RecordingFileReader(events),
+            _RecordingGitReader(events, git_worktrees=extra_worktrees),
+            max_raw_image_bytes=max_raw_image_bytes,
+        )
+        if max_raw_image_bytes is not None
+        else WorkspaceFilesService(
+            _RecordingFileReader(events),
+            _RecordingGitReader(events, git_worktrees=extra_worktrees),
+        )
     )
     app = FastAPI()
     register_exception_handlers(app)
@@ -528,3 +547,91 @@ def test_workspace_routes_enforce_read_only_and_security_errors(tmp_path: Path) 
         )
         assert bad_limit.status_code == 422
         assert bad_limit.json()["code"] == "validation_error"
+
+
+def test_workspace_raw_image_route_headers_limits_and_security(tmp_path: Path) -> None:
+    main_dir = tmp_path / "main"
+    (main_dir / "assets").mkdir(parents=True)
+    (main_dir / ".git").mkdir()
+    png_bytes = b"\x89PNG\r\n\x1a\npayload"
+    svg_bytes = b'<svg xmlns="http://www.w3.org/2000/svg"><circle r="2"/></svg>'
+    (main_dir / "assets" / "shot.png").write_bytes(png_bytes)
+    (main_dir / "assets" / "logo.svg").write_bytes(svg_bytes)
+    (main_dir / "assets" / "huge.png").write_bytes(b"\x89PNG" + b"x" * 200)
+    (main_dir / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (main_dir / ".git" / "logo.png").write_bytes(png_bytes)
+
+    events: list[str] = []
+    client, _service = _create_client(tmp_path, events, max_raw_image_bytes=100)
+
+    with client:
+        png_resp = client.get(
+            f"/api/room/{ROOM_ID}/workspace/raw",
+            params={"root_id": "main", "path": "assets/shot.png"},
+        )
+        assert png_resp.status_code == 200
+        assert png_resp.content == png_bytes
+        assert png_resp.headers["content-type"] == "image/png"
+        assert png_resp.headers["x-content-type-options"] == "nosniff"
+        assert png_resp.headers["cache-control"] == "private, no-cache"
+        assert "content-security-policy" not in png_resp.headers
+        assert events == ["db_enter", "db_exit", "git_worktrees", "fs_raw"]
+
+        events.clear()
+        svg_resp = client.get(
+            f"/api/room/{ROOM_ID}/workspace/raw",
+            params={"root_id": "main", "path": "assets/logo.svg"},
+        )
+        assert svg_resp.status_code == 200
+        assert svg_resp.content == svg_bytes
+        assert svg_resp.headers["content-type"] == "image/svg+xml"
+        assert svg_resp.headers["x-content-type-options"] == "nosniff"
+        assert svg_resp.headers["cache-control"] == "private, no-cache"
+        assert svg_resp.headers["content-security-policy"] == "sandbox"
+        assert events == ["db_enter", "db_exit", "git_worktrees", "fs_raw"]
+
+        unsupported = client.get(
+            f"/api/room/{ROOM_ID}/workspace/raw",
+            params={"root_id": "main", "path": "app.py"},
+        )
+        assert unsupported.status_code == 415
+        assert unsupported.json()["code"] == "workspace_unsupported_media_type"
+
+        too_large = client.get(
+            f"/api/room/{ROOM_ID}/workspace/raw",
+            params={"root_id": "main", "path": "assets/huge.png"},
+        )
+        assert too_large.status_code == 413
+        assert too_large.json()["code"] == "workspace_file_too_large"
+
+        not_a_file = client.get(
+            f"/api/room/{ROOM_ID}/workspace/raw",
+            params={"root_id": "main", "path": "assets"},
+        )
+        assert not_a_file.status_code == 422
+        assert not_a_file.json()["code"] == "workspace_not_a_file"
+
+        missing = client.get(
+            f"/api/room/{ROOM_ID}/workspace/raw",
+            params={"root_id": "main", "path": "assets/missing.png"},
+        )
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "workspace_file_not_found"
+
+        forbidden = client.get(
+            f"/api/room/{ROOM_ID}/workspace/raw",
+            params={"root_id": "main", "path": ".git/logo.png"},
+        )
+        assert forbidden.status_code == 403
+        assert forbidden.json()["code"] == "workspace_path_forbidden"
+
+        traversal = client.get(
+            f"/api/room/{ROOM_ID}/workspace/raw",
+            params={"root_id": "main", "path": "../outside.png"},
+        )
+        assert traversal.status_code == 422
+        assert traversal.json()["code"] == "workspace_path_invalid"
+
+        put_resp = client.put(f"/api/room/{ROOM_ID}/workspace/raw")
+        assert put_resp.status_code == 405
+        assert "GET" in put_resp.headers.get("allow", "")

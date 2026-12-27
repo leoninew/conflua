@@ -71,6 +71,9 @@ export const WORKSPACE_DEFAULT_MESSAGES = {
     "This file is larger than the read-only text limit ({size}). Open it in an external IDE to inspect the full content.",
   "workspace.stage.diffBinaryHint": "Binary file diff cannot be displayed inline.",
   "workspace.stage.diffTruncatedHint": "Diff content exceeded size limit and was truncated.",
+  "workspace.stage.imageLoadError": "Failed to load image preview.",
+  "workspace.stage.imageLoadErrorHint":
+    "The image may be unavailable or exceed the preview limit. Try refreshing or opening it externally.",
   "workspace.stage.statusPreview": "Markdown preview · Read-only",
   "workspace.stage.statusSource": "Monaco · Read-only",
   "workspace.stage.statusDiff": "Monaco DiffEditor · Read-only",

@@ -15,7 +15,11 @@ from conflua.application.workspace_files.dto import (
     WorkspaceTreeResponse,
 )
 from conflua.application.workspace_files.errors import WorkspaceFilesError
-from conflua.application.workspace_files.models import WorkspaceEntryKind, WorkspaceRoot
+from conflua.application.workspace_files.models import (
+    WorkspaceEntryKind,
+    WorkspaceRawImage,
+    WorkspaceRoot,
+)
 from conflua.application.workspace_files.path_policy import (
     BINARY_SNIFF_BYTES,
     DEFAULT_SEARCH_MAX_NODES,
@@ -24,6 +28,7 @@ from conflua.application.workspace_files.path_policy import (
     infer_language_hint,
     is_ignored_dir_name,
     is_within_root,
+    raw_image_media_type,
     resolve_sandboxed_path,
 )
 
@@ -396,3 +401,57 @@ class LocalWorkspaceFileReader:
             line_ending=detect_line_ending(content),
             language_hint=language_hint,
         )
+
+    def read_raw_image(
+        self,
+        root: WorkspaceRoot,
+        path: str,
+        *,
+        max_bytes: int,
+    ) -> WorkspaceRawImage:
+        _root_resolved, target, rel_path = resolve_sandboxed_path(
+            root.path,
+            path,
+            allow_empty=False,
+            allow_missing=False,
+        )
+        try:
+            file_stat = target.stat()
+        except PermissionError as exc:
+            raise WorkspaceFilesError(
+                "File permission denied",
+                code="workspace_permission_denied",
+                status_code=403,
+            ) from exc
+        except OSError as exc:
+            raise WorkspaceFilesError(
+                "File cannot be accessed",
+                code="workspace_io_error",
+                status_code=422,
+            ) from exc
+
+        if not stat.S_ISREG(file_stat.st_mode):
+            raise WorkspaceFilesError(
+                "Target path is not a regular file",
+                code="workspace_not_a_file",
+                status_code=422,
+            )
+
+        media_type = raw_image_media_type(rel_path)
+        resolved_media_type = raw_image_media_type(target.name)
+        if media_type is None or resolved_media_type is None:
+            raise WorkspaceFilesError(
+                "Unsupported image media type",
+                code="workspace_unsupported_media_type",
+                status_code=415,
+            )
+
+        size = int(file_stat.st_size)
+        if size > max_bytes:
+            raise WorkspaceFilesError(
+                "Workspace image exceeds size limit",
+                code="workspace_file_too_large",
+                status_code=413,
+            )
+
+        return WorkspaceRawImage(path=target, media_type=resolved_media_type, size=size)

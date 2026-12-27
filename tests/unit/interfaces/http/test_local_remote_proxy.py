@@ -18,7 +18,7 @@ from websockets.http11 import Response as HandshakeResponse
 
 from conflua.application.dto.remote_peers import CreatePeerRequest, RemotePeerTarget
 from conflua.bootstrap.remote_access import mount_remote_peers
-from conflua.infrastructure.remote_access.peer_proxy import RemotePeerProxy
+from conflua.infrastructure.remote_access.peer_proxy import RemotePeerProxy, relay_headers
 from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 
 
@@ -430,3 +430,54 @@ def test_websocket_gzip_401_revokes_only_matching_credentials(tmp_path: Path, st
         finally:
             client.portal.call(server.close)
             client.portal.call(server.wait_closed)
+
+
+def test_proxy_relays_workspace_raw_security_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relayed = dict(
+        relay_headers(
+            [
+                (b"Content-Type", b"image/svg+xml"),
+                (b"Cache-Control", b"private, no-cache"),
+                (b"X-Content-Type-Options", b"nosniff"),
+                (b"Content-Security-Policy", b"sandbox"),
+                (b"Set-Cookie", b"secret=blocked"),
+            ],
+            response=True,
+        )
+    )
+    assert relayed == {
+        b"content-type": b"image/svg+xml",
+        b"cache-control": b"private, no-cache",
+        b"x-content-type-options": b"nosniff",
+        b"content-security-policy": b"sandbox",
+    }
+
+    target = authorize(tmp_path, CreatePeerRequest("lan", "http://pc.local"))
+
+    def upstream(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={
+                "Content-Type": "image/svg+xml",
+                "Cache-Control": "private, no-cache",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+                "Set-Cookie": "secret=blocked",
+            },
+            stream=httpx.ByteStream(b"<svg/>"),
+        )
+
+    app = application(tmp_path, httpx.MockTransport(upstream), monkeypatch)
+    with TestClient(app) as client:
+        response = client.get(
+            f"/local/remote-proxy/{target.target_id}/api/room/r1/workspace/raw?root_id=main&path=a.svg"
+        )
+        assert response.status_code == 200
+        assert response.content == b"<svg/>"
+        assert response.headers["content-type"] == "image/svg+xml"
+        assert response.headers["cache-control"] == "no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert "sandbox" in response.headers["content-security-policy"]
+        assert "set-cookie" not in response.headers

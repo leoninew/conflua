@@ -1647,6 +1647,8 @@ export default {
       truncatedHint: "该文件超出只读文本预览上限（{size}），请在外部 IDE 中打开查看完整内容。",
       diffBinaryHint: "二进制文件暂不支持在线差异对比。",
       diffTruncatedHint: "差异内容超出体积上限，已截断。",
+      imageLoadError: "图片预览加载失败。",
+      imageLoadErrorHint: "图片可能无法读取或超出预览上限，可尝试刷新或在外部应用中打开。",
       statusPreview: "Markdown 预览 Tab · 只读",
       statusSource: "Monaco · 只读",
       statusDiff: "Monaco DiffEditor · 只读",

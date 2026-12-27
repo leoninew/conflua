@@ -2,6 +2,7 @@ import axios from "axios";
 import type { RawAxiosHeaders } from "axios";
 
 import { ApiClientError, apiClient } from "@/services/api";
+import { resolveRemoteApiUrl } from "@/services/remoteContext";
 
 export type WorkspaceRootKind = "main" | "worktree" | "extra";
 
@@ -353,6 +354,31 @@ function ensureContract<T>(
     });
   }
   return data;
+}
+
+export function buildWorkspaceRawUrl(
+  roomId: string,
+  rootId: string,
+  path: string,
+  cacheBust?: number | string | null,
+): string {
+  const trimmedRoom = roomId.trim();
+  const trimmedPath = path.trim();
+  if (!trimmedRoom || !trimmedPath) {
+    return "";
+  }
+  const params = new URLSearchParams({
+    root_id: rootId.trim() || "main",
+    path: trimmedPath,
+  });
+  if (cacheBust !== undefined && cacheBust !== null) {
+    const token = String(cacheBust).trim();
+    if (token) {
+      params.set("v", token);
+    }
+  }
+  const raw = `/api/room/${encodeURIComponent(trimmedRoom)}/workspace/raw?${params.toString()}`;
+  return resolveRemoteApiUrl(raw);
 }
 
 export async function fetchWorkspaceRoots(

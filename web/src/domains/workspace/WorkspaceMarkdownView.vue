@@ -13,13 +13,25 @@
   import { computed } from "vue";
 
   import { highlightCodeHtml, normalizeCodeLanguage } from "@/domains/room/codeHighlight";
+  import { resolveRemoteApiUrl } from "@/services/remoteContext";
+  import { buildWorkspaceRawUrl } from "@/services/workspaceFilesApi";
   import { copyText } from "@/utils/clipboard";
   import { useWorkspaceText } from "./workspaceI18n";
+  import { isImagePath, resolveRelativeAssetPath } from "./workspacePaths";
 
   const props = defineProps<{
     content: string;
     path?: string;
+    roomId?: string;
+    rootId?: string;
   }>();
+
+  type MarkdownRenderEnv = {
+    copyLabel: string;
+    basePath: string;
+    roomId: string;
+    rootId: string;
+  };
 
   const emit = defineEmits<{
     (e: "navigate-link", href: string): void;
@@ -65,9 +77,43 @@
     return self.renderToken(tokens, index, options);
   };
 
+  const defaultImageRule = md.renderer.rules.image;
+  md.renderer.rules.image = (tokens, index, options, env, self) => {
+    const token = tokens[index];
+    const envData = env as MarkdownRenderEnv | undefined;
+    const rawSrc = token.attrGet("src");
+    const src = typeof rawSrc === "string" ? rawSrc.trim() : "";
+    if (!src) {
+      return "";
+    }
+    if (/^https?:\/\//i.test(src) || src.startsWith("/api/")) {
+      token.attrSet("src", resolveRemoteApiUrl(src));
+    } else if (
+      /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(src) ||
+      src.startsWith("/") ||
+      src.startsWith("\\")
+    ) {
+      token.attrSet("src", "");
+    } else if (envData?.roomId && envData?.rootId) {
+      const resolved = resolveRelativeAssetPath(envData.basePath, src);
+      if (resolved && isImagePath(resolved)) {
+        token.attrSet("src", buildWorkspaceRawUrl(envData.roomId, envData.rootId, resolved));
+      } else {
+        token.attrSet("src", "");
+      }
+    } else {
+      token.attrSet("src", "");
+    }
+    token.attrSet("loading", "lazy");
+    token.attrSet("decoding", "async");
+    return defaultImageRule
+      ? defaultImageRule(tokens, index, options, env, self)
+      : self.renderToken(tokens, index, options);
+  };
+
   md.renderer.rules.fence = (tokens, index, options, env) => {
     const token = tokens[index];
-    const envData = env as { copyLabel: string } | undefined;
+    const envData = env as MarkdownRenderEnv | undefined;
     const info = token.info ? md.utils.unescapeAll(token.info).trim() : "";
     const rawLang = info ? info.split(/\s+/, 1)[0] : "";
     const langName = normalizeCodeLanguage(rawLang);
@@ -90,7 +136,12 @@
   };
 
   const renderedHtml = computed(() =>
-    md.render(props.content, { copyLabel: t("workspace.markdown.copyCode") }),
+    md.render(props.content, {
+      copyLabel: t("workspace.markdown.copyCode"),
+      basePath: props.path ?? "",
+      roomId: props.roomId?.trim() ?? "",
+      rootId: props.rootId?.trim() ?? "",
+    } satisfies MarkdownRenderEnv),
   );
 
   async function onContentClick(event: MouseEvent): Promise<void> {
@@ -224,6 +275,14 @@
 
   .ws-markdown-body :deep(a:hover) {
     text-decoration: underline;
+  }
+
+  .ws-markdown-body :deep(img) {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 12px 0;
+    border-radius: var(--radius-sm);
   }
 
   .ws-markdown-body :deep(code) {

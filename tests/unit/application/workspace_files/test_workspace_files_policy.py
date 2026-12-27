@@ -20,6 +20,7 @@ from conflua.application.workspace_files.dto import (
 from conflua.application.workspace_files.errors import WorkspaceFilesError
 from conflua.application.workspace_files.models import (
     GitWorktreeInfo,
+    WorkspaceRawImage,
     WorkspaceRoot,
     build_workspace_roots,
     is_valid_git_worktree_root_id,
@@ -27,10 +28,12 @@ from conflua.application.workspace_files.models import (
     resolve_workspace_root,
 )
 from conflua.application.workspace_files.path_policy import (
+    delivery_raster_image_media_type,
     detect_binary,
     detect_line_ending,
     infer_language_hint,
     normalize_relative_path,
+    raw_image_media_type,
     resolve_sandboxed_path,
 )
 from conflua.application.workspace_files.service import WorkspaceFilesService
@@ -319,6 +322,26 @@ def test_detect_binary_line_ending_and_language_hint() -> None:
     assert infer_language_hint(".env.local") == "dotenv"
     assert infer_language_hint("notes.unknownext") == "plaintext"
 
+    assert raw_image_media_type("assets/a.PNG") == "image/png"
+    assert raw_image_media_type("a.jpg") == "image/jpeg"
+    assert raw_image_media_type("a.jpeg") == "image/jpeg"
+    assert raw_image_media_type("a.gif") == "image/gif"
+    assert raw_image_media_type("a.webp") == "image/webp"
+    assert raw_image_media_type("a.svg") == "image/svg+xml"
+    assert raw_image_media_type("a.ico") == "image/x-icon"
+    assert raw_image_media_type("a.bmp") == "image/bmp"
+    assert raw_image_media_type("a.avif") == "image/avif"
+    for non_img in ("app.py", ".env", "index.html", "bundle.js", "README.md"):
+        assert raw_image_media_type(non_img) is None
+
+    assert delivery_raster_image_media_type("shot.png") == "image/png"
+    assert delivery_raster_image_media_type("shot.JPG") == "image/jpeg"
+    assert delivery_raster_image_media_type("shot.jpeg") == "image/jpeg"
+    assert delivery_raster_image_media_type("shot.webp") == "image/webp"
+    assert delivery_raster_image_media_type("shot.gif") == "image/gif"
+    for excluded in ("logo.svg", "fav.ico", "pic.bmp", "pic.avif", "app.py"):
+        assert delivery_raster_image_media_type(excluded) is None
+
 
 class _FakeFileReader:
     def __init__(self) -> None:
@@ -372,6 +395,11 @@ class _FakeFileReader:
             line_ending="none",
             language_hint="plaintext",
         )
+
+    def read_raw_image(
+        self, root: WorkspaceRoot, path: str, *, max_bytes: int
+    ) -> WorkspaceRawImage:
+        return WorkspaceRawImage(path=Path(root.path) / path, media_type="image/png", size=16)
 
 
 class _FakeGitReader:

@@ -1,8 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import { parseWorkspaceFileReference, renderMessage } from "@/domains/room/messageMarkdown";
+import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
+import { desktopPeer } from "../../fixtures/desktopPeer";
 
 describe("messageMarkdown", () => {
+  afterEach(() => {
+    resetRemoteContextForTest();
+  });
   it("wraps fenced code blocks with language header and copy button", () => {
     const rendered = renderMessage("```typescript\nconst ok = true;\n```", [], {
       copyCodeLabel: "复制",
@@ -83,5 +88,40 @@ describe("messageMarkdown", () => {
       enableWorkspaceFileLinks: false,
     });
     expect(disabled.html).not.toContain("data-workspace-file-path");
+  });
+
+  it("rewrites workspace-relative images in messages to workspace/raw across local and remote targets", () => {
+    const rendered = renderMessage(
+      [
+        "![shot](docs/assets/demo.png)",
+        "![ext](https://cdn.example.com/a.webp)",
+        "![uploaded](/api/rooms/r1/images/img-1.png)",
+        "![escape](../outside.png)",
+        "![git](.git/logo.png)",
+        "![notimg](docs/plan.md)",
+      ].join("\n"),
+      [],
+      {
+        workspaceImageContext: { roomId: "room-1", rootId: "channel:ch-wb" },
+      },
+    );
+
+    expect(rendered.html).toContain('class="message-image-frame"');
+    expect(rendered.html).toContain(
+      'src="/api/room/room-1/workspace/raw?root_id=channel%3Ach-wb&amp;path=docs%2Fassets%2Fdemo.png"',
+    );
+    expect(rendered.html).toContain('src="https://cdn.example.com/a.webp"');
+    expect(rendered.html).toContain('src="/api/rooms/r1/images/img-1.png"');
+    expect(rendered.html).not.toContain("outside.png&");
+    expect(rendered.html).not.toContain("path=.git");
+    expect(rendered.html).not.toContain("path=docs%2Fplan.md");
+
+    selectDesktopPeer(desktopPeer({ targetId: "peer-1" }));
+    const proxied = renderMessage("![shot](./img/screen.jpg)", [], {
+      workspaceImageContext: { roomId: "room-1", rootId: "main" },
+    });
+    expect(proxied.html).toContain(
+      'src="/local/remote-proxy/peer-1/api/room/room-1/workspace/raw?root_id=main&amp;path=img%2Fscreen.jpg"',
+    );
   });
 });

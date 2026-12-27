@@ -297,13 +297,106 @@ describe("workspace components and monaco config", () => {
     expect(deletedDiffHtml).toMatch(/disabled\b[^>]*data-testid="ws-diff-view-source"/);
   });
 
-  it("renders WorkspaceMarkdownView safely with syntax highlighting", async () => {
+  it("renders inline image preview for raster images and preview/source toggle for svg files", async () => {
+    const store = createPopulatedStore();
+    store.tabs.value = [
+      {
+        key: "main\0assets/logo.png\0source",
+        rootId: "main",
+        path: "assets/logo.png",
+        viewKind: "source",
+        name: "logo.png",
+        loading: false,
+        error: null,
+        fileData: {
+          rootId: "main",
+          path: "assets/logo.png",
+          content: "",
+          size: 4096,
+          mtimeMs: 1700001234,
+          isBinary: true,
+          truncated: false,
+          encoding: "binary",
+          lineEnding: "none",
+          languageHint: "plaintext",
+        },
+        diffData: null,
+        requestSeq: 1,
+      },
+    ];
+    store.activeTabKey.value = "main\0assets/logo.png\0source";
+
+    const pngHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(pngHtml).toContain('data-testid="ws-image-preview"');
+    expect(pngHtml).toContain(
+      "/api/room/room-1/workspace/raw?root_id=main&amp;path=assets%2Flogo.png&amp;v=1700001234",
+    );
+    expect(pngHtml).toContain("PNG");
+    expect(pngHtml).toContain("4.0 KB");
+    expect(pngHtml).not.toContain("Cannot preview this file as text");
+    expect(pngHtml).not.toContain('data-testid="ws-view-source"');
+
+    const svgTab = store.openFile("channel:ch-wb", "assets/icon.svg");
+    expect(svgTab.viewKind).toBe("preview");
+    svgTab.loading = false;
+    svgTab.fileData = {
+      rootId: "channel:ch-wb",
+      path: "assets/icon.svg",
+      content: "<svg></svg>",
+      size: 120,
+      mtimeMs: 99,
+      isBinary: false,
+      truncated: false,
+      encoding: "utf-8",
+      lineEnding: "lf",
+      languageHint: "xml",
+    };
+
+    const svgPreviewHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(svgPreviewHtml).toContain('data-testid="ws-image-preview"');
+    expect(svgPreviewHtml).toContain(
+      "/api/room/room-1/workspace/raw?root_id=channel%3Ach-wb&amp;path=assets%2Ficon.svg&amp;v=99",
+    );
+    expect(svgPreviewHtml).toContain('data-testid="ws-view-source"');
+    expect(svgPreviewHtml).toContain("SVG");
+
+    const svgSourceTab = store.openMarkdownSource(svgTab);
+    svgSourceTab.loading = false;
+    svgSourceTab.fileData = svgTab.fileData;
+    const svgSourceHtml = await renderToString(
+      createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
+    );
+    expect(svgSourceHtml).toContain('data-testid="ws-open-preview"');
+    expect(svgSourceHtml).not.toContain('data-testid="ws-image-preview"');
+  });
+
+  it("renders WorkspaceMarkdownView safely with syntax highlighting and relative workspace images", async () => {
     vi.useFakeTimers();
     const html = await renderToString(
       createSSRApp({
         render: () =>
           h(WorkspaceMarkdownView, {
-            content: "# Hello\n\n<script>alert(1)</script>\n\n```ts\nconst x = 1;\n```",
+            path: "docs/guide/intro.md",
+            roomId: "room-1",
+            rootId: "channel:ch-wb",
+            content: [
+              "# Hello",
+              "",
+              "<script>alert(1)</script>",
+              "",
+              "![arch](../assets/arch.png)",
+              "![ext](https://example.com/pic.webp)",
+              "![bad](file:///C:/secret.png)",
+              "![escape](../../../etc/a.png)",
+              "",
+              "```ts",
+              "const x = 1;",
+              "```",
+            ].join("\n"),
           }),
       }),
     );
@@ -312,6 +405,12 @@ describe("workspace components and monaco config", () => {
     expect(html).toContain("&lt;script&gt;");
     expect(html).toContain('class="code-tok-keyword"');
     expect(html).toContain('data-ws-copy-code="true"');
+    expect(html).toContain(
+      'src="/api/room/room-1/workspace/raw?root_id=channel%3Ach-wb&amp;path=docs%2Fassets%2Farch.png"',
+    );
+    expect(html).toContain('src="https://example.com/pic.webp"');
+    expect(html).not.toContain('src="file:///C:/secret.png"');
+    expect(html).not.toContain("../../../etc/a.png");
     vi.useRealTimers();
   });
 

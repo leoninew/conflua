@@ -7,9 +7,13 @@ import {
   formatLanguageLabel,
   formatStatusLetter,
   inferLanguageFromPath,
+  isImagePath,
   isMarkdownPath,
+  isPreviewablePath,
+  isSvgPath,
   makeTabKey,
   normalizeRelativePath,
+  resolveRelativeAssetPath,
   shortRootBadge,
   statusTone,
   summarizeRootChanges,
@@ -43,6 +47,55 @@ describe("workspacePaths", () => {
     expect(formatLanguageLabel("alembic.ini", "ini")).toBe("INI");
     expect(formatLanguageLabel("src/app.ts", "typescript")).toBe("TypeScript");
     expect(formatLanguageLabel("README.txt")).toBe("Plain Text");
+    expect(formatLanguageLabel("assets/logo.png")).toBe("PNG");
+    expect(formatLanguageLabel("assets/photo.jpg")).toBe("JPEG");
+    expect(formatLanguageLabel("assets/photo.jpeg")).toBe("JPEG");
+    expect(formatLanguageLabel("assets/anim.gif")).toBe("GIF");
+    expect(formatLanguageLabel("assets/hero.webp")).toBe("WebP");
+    expect(formatLanguageLabel("assets/icon.svg", "xml")).toBe("SVG");
+    expect(formatLanguageLabel("assets/favicon.ico")).toBe("ICO");
+    expect(formatLanguageLabel("assets/raw.bmp")).toBe("BMP");
+    expect(formatLanguageLabel("assets/next.avif")).toBe("AVIF");
+  });
+
+  it("detects whitelisted image paths, svg paths, and resolves safe relative asset paths", () => {
+    for (const ext of ["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "avif"]) {
+      expect(isImagePath(`assets/demo.${ext}`), ext).toBe(true);
+    }
+    expect(isImagePath("assets/DEMO.PNG")).toBe(true);
+    expect(isImagePath("docs/readme.md")).toBe(false);
+    expect(isImagePath("assets/archive.zip")).toBe(false);
+
+    expect(isSvgPath("assets/icon.svg")).toBe(true);
+    expect(isSvgPath("assets/logo.png")).toBe(false);
+
+    expect(isPreviewablePath("docs/plan.md")).toBe(true);
+    expect(isPreviewablePath("assets/icon.svg")).toBe(true);
+    expect(isPreviewablePath("assets/logo.png")).toBe(false);
+    expect(isPreviewablePath("src/app.ts")).toBe(false);
+
+    expect(resolveRelativeAssetPath("docs/plan/spec.md", "./img/arch.png#top?v=1")).toBe(
+      "docs/plan/img/arch.png",
+    );
+    expect(resolveRelativeAssetPath("docs/plan/spec.md", "../assets/my%20pic.webp")).toBe(
+      "docs/assets/my pic.webp",
+    );
+    expect(resolveRelativeAssetPath("", "screenshots/home.jpg")).toBe("screenshots/home.jpg");
+    expect(resolveRelativeAssetPath("docs/a.md", "img/100%bad.png")).toBe("docs/img/100%bad.png");
+
+    expect(resolveRelativeAssetPath("docs/a.md", "https://example.com/a.png")).toBeNull();
+    expect(resolveRelativeAssetPath("docs/a.md", "http://example.com/a.png")).toBeNull();
+    expect(resolveRelativeAssetPath("docs/a.md", "mailto:test@example.com")).toBeNull();
+    expect(resolveRelativeAssetPath("docs/a.md", "javascript:alert(1)")).toBeNull();
+    expect(resolveRelativeAssetPath("docs/a.md", "data:image/png;base64,AAA")).toBeNull();
+    expect(resolveRelativeAssetPath("docs/a.md", "vbscript:msgbox(1)")).toBeNull();
+    expect(resolveRelativeAssetPath("docs/a.md", "file:///C:/secret.png")).toBeNull();
+    expect(resolveRelativeAssetPath("docs/a.md", "/etc/passwd")).toBeNull();
+    expect(resolveRelativeAssetPath("docs/a.md", "C:/Windows/a.png")).toBeNull();
+    expect(resolveRelativeAssetPath("docs/a.md", "\\\\server\\share\\a.png")).toBeNull();
+    expect(resolveRelativeAssetPath("docs/a.md", "../../outside.png")).toBeNull();
+    expect(resolveRelativeAssetPath("", ".git/logo.png")).toBeNull();
+    expect(resolveRelativeAssetPath("docs/a.md", "#only-hash")).toBeNull();
   });
 
   it("creates distinct tab keys per (rootId, path, viewKind)", () => {

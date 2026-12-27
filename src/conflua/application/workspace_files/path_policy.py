@@ -8,6 +8,7 @@ from conflua.application.workspace_files.errors import WorkspaceFilesError
 from conflua.application.workspace_files.models import WorkspaceLineEnding
 
 DEFAULT_FILE_MAX_BYTES = 2 * 1024 * 1024
+DEFAULT_RAW_IMAGE_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_TREE_LIMIT = 500
 MAX_TREE_LIMIT = 2000
 DEFAULT_SEARCH_LIMIT = 100
@@ -119,6 +120,39 @@ _EXTENSION_LANGUAGE_MAP: dict[str, str] = {
     ".log": "plaintext",
     ".txt": "plaintext",
 }
+
+
+RAW_IMAGE_MEDIA_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".bmp": "image/bmp",
+    ".avif": "image/avif",
+}
+
+DELIVERY_RASTER_IMAGE_MEDIA_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+
+
+def raw_image_media_type(relative_path: str) -> str | None:
+    """Return the whitelisted MIME type for a workspace raw image, or None if unsupported."""
+    suffix = PurePosixPath(relative_path).suffix.casefold()
+    return RAW_IMAGE_MEDIA_TYPES.get(suffix)
+
+
+def delivery_raster_image_media_type(relative_path: str) -> str | None:
+    """Return the whitelisted MIME type for a local multimodal raster image, or None."""
+    suffix = PurePosixPath(relative_path).suffix.casefold()
+    return DELIVERY_RASTER_IMAGE_MEDIA_TYPES.get(suffix)
 
 
 def is_ignored_dir_name(name: str) -> bool:

@@ -1759,6 +1759,9 @@ export default {
         "This file is larger than the read-only text limit ({size}). Open it in an external IDE to inspect the full content.",
       diffBinaryHint: "Binary file diff cannot be displayed inline.",
       diffTruncatedHint: "Diff content exceeded size limit and was truncated.",
+      imageLoadError: "Failed to load image preview.",
+      imageLoadErrorHint:
+        "The image may be unavailable or exceed the preview limit. Try refreshing or opening it externally.",
       statusPreview: "Markdown preview · Read-only",
       statusSource: "Monaco · Read-only",
       statusDiff: "Monaco DiffEditor · Read-only",

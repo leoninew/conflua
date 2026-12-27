@@ -1,6 +1,7 @@
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import MagicMock, Mock, call
 
 import pytest
@@ -11,6 +12,7 @@ from conflua.application.delivery.service import DeliveryService
 from conflua.application.dto.delivery import (
     ActivationWork,
     ClaimedDelivery,
+    DeliveryImage,
     DirectReceipt,
     InputPage,
     QueuedInput,
@@ -593,3 +595,30 @@ def test_non_queue_runtime_skips_activation_and_external_observation(
     queue_driver.read_queue_page.assert_not_called()
     queue_driver.read_input_page.assert_not_called()
     delivery_repo.confirm_input.assert_not_called()
+
+
+def test_submit_attaches_workspace_relative_raster_images_without_rewriting_content(
+    tmp_path: Path,
+    work: ClaimedDelivery,
+    delivery_scope: MagicMock,
+    queue_driver: Mock,
+) -> None:
+    (tmp_path / "docs").mkdir()
+    shot = tmp_path / "docs" / "screen.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+    (tmp_path / "docs" / "vector.svg").write_text("<svg/>", encoding="utf-8")
+
+    raw_content = "Check ![screen](docs/screen.png) and ![svg](docs/vector.svg)"
+    local_work = replace(
+        work,
+        working_path=tmp_path.as_posix(),
+        message=work.message.model_copy(update={"content": raw_content}),
+    )
+    service = DeliveryService(delivery_scope, queue_driver, logging.getLogger("tests.delivery"))
+    assert service.submit(local_work) is None
+
+    submitted_request = queue_driver.submit.call_args.args[2]
+    assert raw_content in submitted_request.text
+    assert submitted_request.images == (
+        DeliveryImage(path=shot.resolve().as_posix(), media_type="image/png"),
+    )

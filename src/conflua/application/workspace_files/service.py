@@ -11,12 +11,14 @@ from conflua.application.workspace_files.dto import (
 )
 from conflua.application.workspace_files.models import (
     GitWorktreeInfo,
+    WorkspaceRawImage,
     WorkspaceRoot,
     resolve_workspace_root,
 )
 from conflua.application.workspace_files.path_policy import (
     DEFAULT_FILE_MAX_BYTES,
     DEFAULT_GIT_MAX_FILES,
+    DEFAULT_RAW_IMAGE_MAX_BYTES,
     DEFAULT_SEARCH_LIMIT,
     DEFAULT_SEARCH_TIMEOUT_SECONDS,
     DEFAULT_TREE_LIMIT,
@@ -34,6 +36,7 @@ class WorkspaceFilesService:
         git_reader: WorkspaceGitReader,
         *,
         max_file_bytes: int = DEFAULT_FILE_MAX_BYTES,
+        max_raw_image_bytes: int = DEFAULT_RAW_IMAGE_MAX_BYTES,
         search_timeout_seconds: float = DEFAULT_SEARCH_TIMEOUT_SECONDS,
         max_git_files: int = DEFAULT_GIT_MAX_FILES,
         max_unified_diff_chars: int = DEFAULT_UNIFIED_DIFF_MAX_CHARS,
@@ -41,6 +44,7 @@ class WorkspaceFilesService:
         self._file_reader = file_reader
         self._git_reader = git_reader
         self._max_file_bytes = max_file_bytes
+        self._max_raw_image_bytes = max_raw_image_bytes
         self._search_timeout_seconds = search_timeout_seconds
         self._max_git_files = max_git_files
         self._max_unified_diff_chars = max_unified_diff_chars
@@ -118,6 +122,20 @@ class WorkspaceFilesService:
             root,
             path,
             max_bytes=self._max_file_bytes,
+        )
+
+    def read_raw_image(
+        self,
+        roots: Sequence[WorkspaceRoot],
+        *,
+        root_id: str = "main",
+        path: str,
+    ) -> WorkspaceRawImage:
+        root = resolve_workspace_root(roots, root_id)
+        return self._file_reader.read_raw_image(
+            root,
+            path,
+            max_bytes=self._max_raw_image_bytes,
         )
 
     def git_changes(

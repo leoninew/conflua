@@ -255,7 +255,11 @@ class DeliveryService(DeliveryCoordinator):
         )
         body_template = text_output.text(work.room_id, work.message.content)
         content = message_text(body_template, work.message.capabilities)
-        images = text_output.delivery_images(work.room_id, work.message.content)
+        images = text_output.delivery_images(
+            work.room_id,
+            work.message.content,
+            workspace_path=work.working_path,
+        )
         metadata_line = (
             f"channelId:{work.channel_id} messageSeq:{work.message.seq} "
             f"sender:{sender} recipient:{recipient}"

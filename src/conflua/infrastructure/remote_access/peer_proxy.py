@@ -45,11 +45,14 @@ _RESPONSE_HEADERS = {
     b"content-disposition",
     b"content-range",
     b"accept-ranges",
+    b"cache-control",
     b"etag",
     b"last-modified",
     b"retry-after",
     b"allow",
     b"x-request-id",
+    b"x-content-type-options",
+    b"content-security-policy",
 }
 
 

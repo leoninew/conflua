@@ -2,7 +2,7 @@ import hashlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from conflua.application.workspace_files.errors import WorkspaceFilesError
@@ -25,6 +25,15 @@ class GitWorktreeInfo:
 
     path: str
     branch: str | None = None
+
+
+@dataclass(frozen=True)
+class WorkspaceRawImage:
+    """Resolved read-only workspace image file ready for streaming."""
+
+    path: Path
+    media_type: str
+    size: int
 
 
 @dataclass(frozen=True)

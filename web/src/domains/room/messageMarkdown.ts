@@ -7,13 +7,20 @@ import {
   type HighlightKeywordInput,
 } from "@/domains/room/roomSearchHighlight";
 import { skillIcon } from "@/domains/room/skillIcon";
+import { isImagePath, resolveRelativeAssetPath } from "@/domains/workspace/workspacePaths";
 import { isDesktopShell, resolveRemoteApiUrl } from "@/services/remoteContext";
 import type { CapabilityReference, SkillReference } from "@/services/roomApi";
+import { buildWorkspaceRawUrl } from "@/services/workspaceFilesApi";
 
 export type WorkspaceFileReference = {
   path: string;
   line?: number;
   column?: number;
+};
+
+export type WorkspaceImageContext = {
+  roomId: string;
+  rootId: string;
 };
 
 type MessageEnvironment = {
@@ -25,6 +32,7 @@ type MessageEnvironment = {
   copyCodeLabel: string;
   copyCodeAriaLabel: string;
   enableWorkspaceFileLinks: boolean;
+  workspaceImageContext?: WorkspaceImageContext;
 };
 
 const KNOWN_FILE_EXTENSIONS = new Set([
@@ -246,20 +254,38 @@ markdown.renderer.rules.link_open = (tokens, index, options, environment, render
 };
 const renderImage = markdown.renderer.rules.image!;
 markdown.renderer.rules.image = (tokens, index, options, environment, renderer) => {
+  const env = environment as MessageEnvironment | undefined;
   const src = tokens[index].attrGet("src");
   if (typeof src === "string") {
-    const resolved = resolveRemoteApiUrl(src);
-    if (resolved !== src) {
-      tokens[index].attrSet("src", resolved);
+    const trimmed = src.trim();
+    if (trimmed.startsWith("/api/") || /^https?:\/\//i.test(trimmed)) {
+      const resolved = resolveRemoteApiUrl(trimmed);
+      if (resolved !== src) {
+        tokens[index].attrSet("src", resolved);
+      }
+    } else if (
+      env?.workspaceImageContext &&
+      !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) &&
+      !trimmed.startsWith("/") &&
+      !trimmed.startsWith("\\")
+    ) {
+      const relativePath = resolveRelativeAssetPath("", trimmed);
+      if (relativePath && isImagePath(relativePath)) {
+        const rawUrl = buildWorkspaceRawUrl(
+          env.workspaceImageContext.roomId,
+          env.workspaceImageContext.rootId,
+          relativePath,
+        );
+        if (rawUrl) {
+          tokens[index].attrSet("src", rawUrl);
+        }
+      }
     }
   }
   tokens[index].attrSet("loading", "lazy");
   tokens[index].attrSet("decoding", "async");
   const image = renderImage(tokens, index, options, environment, renderer);
-  const failure = markdown.utils.escapeHtml(
-    (environment as MessageEnvironment | undefined)?.imageFailureText ??
-      "Image could not be loaded",
-  );
+  const failure = markdown.utils.escapeHtml(env?.imageFailureText ?? "Image could not be loaded");
   return `<span class="message-image-frame">${image}<span class="message-image-failure" hidden>${failure}</span></span>`;
 };
 markdown.inline.ruler.before("link", "skill_reference", (state, silent) => {
@@ -349,6 +375,7 @@ export function renderMessage(
     copyCodeLabel?: string;
     copyCodeAriaLabel?: string;
     enableWorkspaceFileLinks?: boolean;
+    workspaceImageContext?: WorkspaceImageContext;
   } = {},
 ): { html: string; remainingCapabilities: CapabilityReference[] } {
   const skills = new Map(
@@ -366,6 +393,7 @@ export function renderMessage(
     copyCodeLabel,
     copyCodeAriaLabel: options.copyCodeAriaLabel ?? copyCodeLabel,
     enableWorkspaceFileLinks: Boolean(options.enableWorkspaceFileLinks),
+    workspaceImageContext: options.workspaceImageContext,
   };
   const html = markdown.render(content, environment);
   return {

@@ -67,7 +67,7 @@
         </button>
 
         <button
-          v-else-if="activeTab.viewKind === 'source' && isMarkdownPath(activeTab.path)"
+          v-else-if="activeTab.viewKind === 'source' && isPreviewablePath(activeTab.path)"
           type="button"
           class="ws-icon-action"
           :title="t('workspace.stage.openPreview')"
@@ -263,7 +263,42 @@
         </template>
 
         <template v-else-if="activeTab.fileData">
-          <div v-if="activeTab.fileData.isBinary" class="ws-guard-card">
+          <div v-if="isInlineImagePreview" class="ws-image-stage" data-testid="ws-image-preview">
+            <div v-if="imageLoadError || !activeImageUrl" class="ws-guard-card">
+              <FileWarning :size="22" aria-hidden="true" />
+              <p class="ws-guard-title">{{ t("workspace.stage.imageLoadError") }}</p>
+              <p class="ws-guard-hint">{{ t("workspace.stage.imageLoadErrorHint") }}</p>
+              <div class="ws-guard-actions">
+                <button
+                  type="button"
+                  class="ws-state-btn"
+                  @click="workspace.refreshTab(activeTab.key)"
+                >
+                  {{ t("workspace.sidebar.retry") }}
+                </button>
+                <button
+                  v-if="showExternalIdeButton"
+                  type="button"
+                  class="ws-state-btn"
+                  @click="emitOpenExternal(activeTab)"
+                >
+                  <ExternalLink :size="13" aria-hidden="true" />
+                  <span>{{ externalIdeLabel || t("workspace.stage.openExternalIde") }}</span>
+                </button>
+              </div>
+            </div>
+            <div v-else class="ws-image-frame">
+              <img
+                :src="activeImageUrl"
+                :alt="activeTab.name"
+                class="ws-image-preview"
+                @load="onImageLoad"
+                @error="onImageError"
+              />
+            </div>
+          </div>
+
+          <div v-else-if="activeTab.fileData.isBinary" class="ws-guard-card">
             <FileWarning :size="22" aria-hidden="true" />
             <p class="ws-guard-title">{{ t("workspace.stage.binaryTitle") }}</p>
             <p class="ws-guard-hint">
@@ -310,6 +345,8 @@
             :key="activeTab.key"
             :content="activeTab.fileData.content"
             :path="activeTab.path"
+            :room-id="workspace.roomId.value"
+            :root-id="activeTab.rootId"
             @navigate-link="onMarkdownLinkNavigate"
           />
 
@@ -338,6 +375,13 @@
                 })
               }}
             </span>
+          </template>
+          <template v-else-if="isInlineImagePreview && activeTab.fileData">
+            <template v-if="imageNaturalSize">
+              <span>{{ imageNaturalSize.width }} × {{ imageNaturalSize.height }}</span>
+              <span class="ws-status-sep">·</span>
+            </template>
+            <span>{{ formatFileSize(activeTab.fileData.size) }}</span>
           </template>
           <template v-else-if="activeTab.fileData">
             <span>{{ activeTab.fileData.encoding.toUpperCase() }}</span>
@@ -378,6 +422,7 @@
   } from "@lucide/vue";
   import { computed, ref, watch } from "vue";
 
+  import { buildWorkspaceRawUrl } from "@/services/workspaceFilesApi";
   import type {
     WorkspaceExternalOpenPayload,
     WorkspaceMultiRootStore,
@@ -392,7 +437,9 @@
     formatFileSize,
     formatLanguageLabel,
     inferLanguageFromPath,
-    isMarkdownPath,
+    isImagePath,
+    isPreviewablePath,
+    isSvgPath,
     normalizeRelativePath,
   } from "./workspacePaths";
 
@@ -417,8 +464,35 @@
   const hunkCurrent = ref(0);
   const hunkTotal = ref(0);
   const diffViewRef = ref<InstanceType<typeof WorkspaceDiffView> | null>(null);
+  const imageNaturalSize = ref<{ width: number; height: number } | null>(null);
+  const imageLoadError = ref(false);
 
   const activeTab = computed(() => props.workspace.activeTab.value);
+
+  const isInlineImagePreview = computed(() => {
+    const tab = activeTab.value;
+    if (!tab || tab.viewKind === "diff" || !isImagePath(tab.path)) {
+      return false;
+    }
+    return !(isSvgPath(tab.path) && tab.viewKind === "source");
+  });
+
+  const activeImageUrl = computed(() => {
+    const tab = activeTab.value;
+    if (!tab || !isInlineImagePreview.value) {
+      return "";
+    }
+    const mtime = tab.fileData?.mtimeMs;
+    const cacheBust =
+      mtime !== null && mtime !== undefined
+        ? tab.requestSeq > 1
+          ? `${mtime}-${tab.requestSeq}`
+          : mtime
+        : tab.requestSeq > 1
+          ? tab.requestSeq
+          : undefined;
+    return buildWorkspaceRawUrl(props.workspace.roomId.value, tab.rootId, tab.path, cacheBust);
+  });
 
   const activeHeadSha = computed(() => {
     if (!activeTab.value) {
@@ -478,6 +552,19 @@
     hunkTotal.value = payload.total;
   }
 
+  function onImageLoad(event: Event): void {
+    const img = event.target;
+    imageLoadError.value = false;
+    if (img instanceof HTMLImageElement && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      imageNaturalSize.value = { width: img.naturalWidth, height: img.naturalHeight };
+    }
+  }
+
+  function onImageError(): void {
+    imageLoadError.value = true;
+    imageNaturalSize.value = null;
+  }
+
   function emitOpenExternal(tab: WorkspaceTab): void {
     const payload = props.workspace.buildExternalOpenPayload(tab);
     if (tab.viewKind === "diff" && tab.diffData && !tab.diffData.modifiedExists) {
@@ -522,10 +609,12 @@
   }
 
   watch(
-    () => activeTab.value?.key,
+    () => [activeTab.value?.key, activeImageUrl.value] as const,
     () => {
       hunkCurrent.value = 0;
       hunkTotal.value = 0;
+      imageNaturalSize.value = null;
+      imageLoadError.value = false;
     },
   );
 </script>
@@ -859,6 +948,56 @@
     margin: 0;
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
+  }
+
+  .ws-guard-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .ws-image-stage {
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: 0;
+    padding: 24px;
+    overflow: auto;
+    background: hsl(var(--background) / 0.35);
+  }
+
+  .ws-image-frame {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    max-width: 100%;
+    max-height: 100%;
+    padding: 12px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-md);
+    background-color: hsl(var(--card));
+    background-image:
+      linear-gradient(45deg, hsl(var(--muted) / 0.75) 25%, transparent 25%),
+      linear-gradient(-45deg, hsl(var(--muted) / 0.75) 25%, transparent 25%),
+      linear-gradient(45deg, transparent 75%, hsl(var(--muted) / 0.75) 75%),
+      linear-gradient(-45deg, transparent 75%, hsl(var(--muted) / 0.75) 75%);
+    background-size: 16px 16px;
+    background-position:
+      0 0,
+      0 8px,
+      8px -8px,
+      -8px 0;
+  }
+
+  .ws-image-preview {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100vh - 220px);
+    object-fit: contain;
   }
 
   .ws-state-btn {

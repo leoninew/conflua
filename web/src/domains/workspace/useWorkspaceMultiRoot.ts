@@ -20,7 +20,7 @@ import type {
 import {
   fileBaseName,
   formatStatusLetter,
-  isMarkdownPath,
+  isPreviewablePath,
   makeDirKey,
   makeTabKey,
   normalizeRelativePath,
@@ -633,7 +633,11 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
   ): WorkspaceTab {
     const viewKind: WorkspaceTabViewKind =
       openOptions.viewKind ??
-      (openOptions.line !== undefined ? "source" : isMarkdownPath(rawPath) ? "preview" : "source");
+      (openOptions.line !== undefined
+        ? "source"
+        : isPreviewablePath(rawPath)
+          ? "preview"
+          : "source");
     const target: WorkspaceTabTarget | undefined =
       openOptions.line !== undefined || openOptions.column !== undefined
         ? { line: openOptions.line, column: openOptions.column }
@@ -724,6 +728,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
   });
 
   return {
+    roomId: activeRoomId,
     sidebarMode,
     roots,
     rootsLoading,

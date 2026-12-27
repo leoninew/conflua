@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiClientError, apiClient } from "@/services/api";
 import {
+  buildWorkspaceRawUrl,
   fetchWorkspaceFile,
   fetchWorkspaceGitChanges,
   fetchWorkspaceGitDiff,
@@ -247,6 +248,22 @@ describe("workspaceFilesApi", () => {
     await expect(fetchWorkspaceRoots("room/a")).resolves.toEqual(ROOTS_FIXTURE);
     expect(transport.mock.calls[0][0].url).toBe(
       "/local/remote-proxy/peer-remote-1/api/room/room%2Fa/workspace/roots",
+    );
+  });
+
+  it("builds workspace raw image URLs with optional cache busting and remote proxy routing", () => {
+    expect(buildWorkspaceRawUrl("room-1", "main", "docs/img/arch.png")).toBe(
+      "/api/room/room-1/workspace/raw?root_id=main&path=docs%2Fimg%2Farch.png",
+    );
+    expect(buildWorkspaceRawUrl("room-1", "channel:ch-wb", "a.svg", 1700000001)).toBe(
+      "/api/room/room-1/workspace/raw?root_id=channel%3Ach-wb&path=a.svg&v=1700000001",
+    );
+    expect(buildWorkspaceRawUrl("", "main", "a.png")).toBe("");
+    expect(buildWorkspaceRawUrl("room-1", "main", "  ")).toBe("");
+
+    selectDesktopPeer(desktopPeer({ targetId: "peer-remote-1" }));
+    expect(buildWorkspaceRawUrl("room-1", "main", "assets/logo.png", 42)).toBe(
+      "/local/remote-proxy/peer-remote-1/api/room/room-1/workspace/raw?root_id=main&path=assets%2Flogo.png&v=42",
     );
   });
 

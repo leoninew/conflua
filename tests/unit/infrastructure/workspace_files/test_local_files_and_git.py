@@ -180,6 +180,65 @@ def test_local_file_reader_read_file_limits_and_binary(tmp_path: Path) -> None:
     assert dir_exc.value.code == "workspace_not_a_file"
 
 
+def test_local_file_reader_read_raw_image_security_and_limits(tmp_path: Path) -> None:
+    (tmp_path / "assets").mkdir()
+    (tmp_path / ".git").mkdir()
+    png_file = tmp_path / "assets" / "shot.PNG"
+    png_file.write_bytes(b"\x89PNG\r\n\x1a\n1234")
+    svg_file = tmp_path / "assets" / "logo.svg"
+    svg_file.write_text("<svg xmlns='http://www.w3.org/2000/svg'/>", encoding="utf-8")
+    big_png = tmp_path / "assets" / "huge.png"
+    big_png.write_bytes(b"\x89PNG" + b"0" * 128)
+    py_file = tmp_path / "app.py"
+    py_file.write_text("print(1)\n", encoding="utf-8")
+    html_file = tmp_path / "page.html"
+    html_file.write_text("<script>alert(1)</script>", encoding="utf-8")
+    (tmp_path / ".git" / "logo.png").write_bytes(b"\x89PNG")
+
+    reader = LocalWorkspaceFileReader(is_windows=False)
+    root = _root("main", tmp_path)
+
+    resolved_png = reader.read_raw_image(root, "assets/shot.PNG", max_bytes=1024)
+    assert resolved_png.path == png_file.resolve()
+    assert resolved_png.media_type == "image/png"
+    assert resolved_png.size == 12
+
+    resolved_svg = reader.read_raw_image(root, "assets/logo.svg", max_bytes=1024)
+    assert resolved_svg.path == svg_file.resolve()
+    assert resolved_svg.media_type == "image/svg+xml"
+
+    for unsupported in ("app.py", "page.html"):
+        with pytest.raises(WorkspaceFilesError) as media_exc:
+            reader.read_raw_image(root, unsupported, max_bytes=1024)
+        assert media_exc.value.status_code == 415
+        assert media_exc.value.code == "workspace_unsupported_media_type"
+
+    with pytest.raises(WorkspaceFilesError) as large_exc:
+        reader.read_raw_image(root, "assets/huge.png", max_bytes=64)
+    assert large_exc.value.status_code == 413
+    assert large_exc.value.code == "workspace_file_too_large"
+
+    with pytest.raises(WorkspaceFilesError) as dir_exc:
+        reader.read_raw_image(root, "assets", max_bytes=1024)
+    assert dir_exc.value.status_code == 422
+    assert dir_exc.value.code == "workspace_not_a_file"
+
+    with pytest.raises(WorkspaceFilesError) as missing_exc:
+        reader.read_raw_image(root, "assets/missing.png", max_bytes=1024)
+    assert missing_exc.value.status_code == 404
+    assert missing_exc.value.code == "workspace_file_not_found"
+
+    with pytest.raises(WorkspaceFilesError) as git_exc:
+        reader.read_raw_image(root, ".git/logo.png", max_bytes=1024)
+    assert git_exc.value.status_code == 403
+    assert git_exc.value.code == "workspace_path_forbidden"
+
+    with pytest.raises(WorkspaceFilesError) as traversal_exc:
+        reader.read_raw_image(root, "../escape.png", max_bytes=1024)
+    assert traversal_exc.value.status_code == 422
+    assert traversal_exc.value.code == "workspace_path_invalid"
+
+
 def test_parse_porcelain_z_and_numstat_z_deduplicates_head_relative() -> None:
     porcelain = (
         b"MM src/app.py\x00"

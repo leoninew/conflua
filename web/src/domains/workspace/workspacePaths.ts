@@ -4,6 +4,30 @@ export type WorkspaceTabViewKind = "preview" | "source" | "diff";
 
 const MARKDOWN_EXTENSIONS = new Set([".md", ".mdx", ".markdown"]);
 
+const IMAGE_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".svg",
+  ".ico",
+  ".bmp",
+  ".avif",
+]);
+
+const IMAGE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  ".png": "PNG",
+  ".jpg": "JPEG",
+  ".jpeg": "JPEG",
+  ".gif": "GIF",
+  ".webp": "WebP",
+  ".svg": "SVG",
+  ".ico": "ICO",
+  ".bmp": "BMP",
+  ".avif": "AVIF",
+};
+
 const EXTENSION_LANGUAGE_MAP: Readonly<Record<string, string>> = {
   ".ts": "typescript",
   ".mts": "typescript",
@@ -123,6 +147,80 @@ export function isMarkdownPath(path: string): boolean {
   return MARKDOWN_EXTENSIONS.has(fileExtension(path));
 }
 
+export function isImagePath(path: string): boolean {
+  return IMAGE_EXTENSIONS.has(fileExtension(path));
+}
+
+export function isSvgPath(path: string): boolean {
+  return fileExtension(path) === ".svg";
+}
+
+export function isPreviewablePath(path: string): boolean {
+  return isMarkdownPath(path) || isSvgPath(path);
+}
+
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) < 32) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveRelativeAssetPath(baseFilePath: string, rawHref: string): string | null {
+  const trimmed = rawHref.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const withoutHash = trimmed.split("#", 1)[0];
+  const withoutQuery = withoutHash.split("?", 1)[0].trim();
+  if (!withoutQuery) {
+    return null;
+  }
+
+  let decoded = withoutQuery;
+  try {
+    decoded = decodeURIComponent(withoutQuery);
+  } catch {
+    decoded = withoutQuery;
+  }
+
+  if (
+    !decoded ||
+    hasControlChars(decoded) ||
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(decoded) ||
+    decoded.startsWith("/") ||
+    decoded.startsWith("\\")
+  ) {
+    return null;
+  }
+
+  const normalizedHref = decoded.replace(/\\/g, "/");
+  const baseDir = fileParentDir(baseFilePath);
+  const joined = baseDir ? `${baseDir}/${normalizedHref}` : normalizedHref;
+  const segments: string[] = [];
+
+  for (const part of joined.split("/")) {
+    if (!part || part === ".") {
+      continue;
+    }
+    if (part === "..") {
+      if (segments.length === 0) {
+        return null;
+      }
+      segments.pop();
+    } else {
+      segments.push(part);
+    }
+  }
+
+  if (segments.length === 0 || segments.some((segment) => segment.toLowerCase() === ".git")) {
+    return null;
+  }
+  return segments.join("/");
+}
+
 export function inferLanguageFromPath(path: string, hint?: string | null): string {
   const normalizedHint = hint?.trim().toLowerCase();
   if (normalizedHint) {
@@ -178,6 +276,10 @@ const LANGUAGE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
 export function formatLanguageLabel(path: string, hint?: string | null): string {
   const name = fileBaseName(path).toLowerCase();
   const ext = fileExtension(path);
+  const imageLabel = IMAGE_DISPLAY_NAMES[ext];
+  if (imageLabel) {
+    return imageLabel;
+  }
   if (ext === ".vue") {
     return "Vue";
   }

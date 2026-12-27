@@ -290,7 +290,7 @@
   import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import { messageText } from "@/domains/room/inlineSkills";
-  import { renderMessage } from "@/domains/room/messageMarkdown";
+  import { renderMessage, type WorkspaceImageContext } from "@/domains/room/messageMarkdown";
   import type { HighlightKeywordInput } from "@/domains/room/roomSearchHighlight";
   import type { Member, RoomMessage, Session } from "@/services/roomApi";
   import { useSpeechPlayback } from "@/services/speechPlayback";
@@ -322,6 +322,7 @@
       resumingMemberIds?: readonly string[];
       closingSessionMemberIds?: readonly string[];
       workspaceLinksEnabled?: boolean;
+      workspaceImageContext?: WorkspaceImageContext;
     }>(),
     {
       channelKey: undefined,
@@ -338,6 +339,7 @@
       resumingMemberIds: () => [],
       closingSessionMemberIds: () => [],
       workspaceLinksEnabled: false,
+      workspaceImageContext: undefined,
     },
   );
   const emit = defineEmits<{
@@ -478,6 +480,7 @@
         copyCodeLabel: t("timeline.copyCode"),
         copyCodeAriaLabel: t("timeline.copyCodeAria"),
         enableWorkspaceFileLinks: props.workspaceLinksEnabled,
+        workspaceImageContext: props.workspaceImageContext,
       });
       const collapsibleByContent = isMessageCollapsible(message.content, {
         highlightKeyword: props.highlightKeyword,
