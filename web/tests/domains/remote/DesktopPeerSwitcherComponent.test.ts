@@ -74,7 +74,12 @@ vi.mock("reka-ui", async (importOriginal) => {
       contentPropsList.push({ ...props, ...attrs });
       return slots.default?.();
     },
-    DropdownMenuSeparator: () => h("hr"),
+    DropdownMenuGroup: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
+      h("div", { role: "group", ...attrs }, slots.default?.()),
+    DropdownMenuLabel: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
+      h("div", { ...attrs }, slots.default?.()),
+    DropdownMenuSeparator: (_props: Record<string, unknown>, { attrs }: SetupContext) =>
+      h("hr", { ...attrs }),
     DropdownMenuItem: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
       h("div", { role: "menuitem", ...attrs }, slots.default?.()),
   };
@@ -410,7 +415,7 @@ describe("DesktopPeerSwitcher component", () => {
     sidebarApp.unmount();
   });
 
-  it("renders multi-endpoint devices as flat items with LAN first and offline text status", async () => {
+  it("frames device groups in lightweight cards without a separator below local and orders LAN first", async () => {
     const router = await makeRouter();
     mockTargets.value = [
       desktopPeer({
@@ -427,10 +432,18 @@ describe("DesktopPeerSwitcher component", () => {
         baseUrl: "http://10.126.126.5:9082",
         serverDeviceId: "studio-01",
       }),
+      desktopPeer({
+        targetId: "peer-office",
+        label: "Office Mac",
+        mode: "gate",
+        baseUrl: "https://office.preflite.cn",
+        serverDeviceId: "office-01",
+      }),
     ];
     mockLiveStatuses.value = {
       "peer-lan": "online",
       "peer-gate": "offline",
+      "peer-office": "online",
     };
 
     const app = createSSRApp({
@@ -441,7 +454,18 @@ describe("DesktopPeerSwitcher component", () => {
     app.use(createAppI18n("zh-CN"));
     const html = await renderToString(app);
 
-    expect(html.match(/peer-menu-single/g)).toHaveLength(2);
+    // Only one separator exists (above the footer actions), never between local and remote devices
+    expect(html.match(/<hr\b/g)).toHaveLength(1);
+    expect(html.indexOf("peer-menu-local-card")).toBeGreaterThan(html.indexOf("peer-menu-list"));
+    expect(html.indexOf("peer-menu-local-card")).toBeLessThan(html.indexOf("peer-device-group"));
+    expect(html.indexOf("peer-device-group")).toBeLessThan(html.indexOf("<hr"));
+    expect(html.indexOf("<hr")).toBeLessThan(html.indexOf("peer-menu-footer"));
+
+    // Local, multi-endpoint host, and single-endpoint host each render in a lightweight card
+    expect(html.match(/peer-menu-card/g)).toHaveLength(3);
+    expect(html.match(/peer-device-group-header/g)).toHaveLength(1);
+    expect(html.match(/peer-menu-endpoint(?=["\s])/g)).toHaveLength(2);
+    expect(html.match(/peer-menu-single/g)).toHaveLength(1);
     expect(html.indexOf("10.126.126.5:9082")).toBeLessThan(html.indexOf("conflua.preflite.cn"));
     expect(html).toContain('data-status="offline"');
     expect(html).toContain("离线");
