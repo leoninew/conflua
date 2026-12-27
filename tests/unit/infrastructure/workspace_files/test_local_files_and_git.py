@@ -6,12 +6,13 @@ from pathlib import Path
 import pytest
 
 from conflua.application.workspace_files.errors import WorkspaceFilesError
-from conflua.application.workspace_files.models import WorkspaceRoot
+from conflua.application.workspace_files.models import GitWorktreeInfo, WorkspaceRoot
 from conflua.infrastructure.workspace_files.local_files import LocalWorkspaceFileReader
 from conflua.infrastructure.workspace_files.local_git import (
     LocalWorkspaceGitReader,
     parse_numstat_z,
     parse_porcelain_z,
+    parse_worktree_list_porcelain,
 )
 
 
@@ -32,29 +33,54 @@ def test_local_file_reader_tree_sorting_hidden_ignored_and_limit(tmp_path: Path)
     (tmp_path / "alpha.py").write_text("a", encoding="utf-8")
     (tmp_path / "src").mkdir()
     (tmp_path / "node_modules").mkdir()
+    (tmp_path / ".github").mkdir()
     (tmp_path / ".git").mkdir()
     (tmp_path / ".git" / "config").write_text("secret", encoding="utf-8")
     (tmp_path / ".env").write_text("KEY=1", encoding="utf-8")
+    (tmp_path / ".env.local").write_text("KEY=2", encoding="utf-8")
 
     reader = LocalWorkspaceFileReader(is_windows=False)
     root = _root("main", tmp_path)
 
-    default_tree = reader.list_tree(root, "", include_hidden=False, limit=50)
-    assert [(e.name, e.kind, e.ignored) for e in default_tree.entries] == [
+    hidden_included = reader.list_tree(root, "", include_hidden=True, limit=50)
+    assert hidden_included.truncated is False
+    assert [(e.name, e.kind, e.hidden, e.ignored) for e in hidden_included.entries] == [
+        (".github", "dir", True, False),
+        ("node_modules", "dir", False, True),
+        ("src", "dir", False, False),
+        (".env", "file", True, False),
+        (".env.local", "file", True, False),
+        ("alpha.py", "file", False, False),
+        ("zeta.txt", "file", False, False),
+    ]
+    assert all(e.name.casefold() != ".git" for e in hidden_included.entries)
+
+    limited_tree = reader.list_tree(root, "", include_hidden=True, limit=3)
+    assert limited_tree.truncated is True
+    assert [(e.name, e.hidden, e.ignored) for e in limited_tree.entries] == [
+        (".github", True, False),
+        ("node_modules", False, True),
+        ("src", False, False),
+    ]
+
+    hidden_excluded = reader.list_tree(root, "", include_hidden=False, limit=50)
+    assert [(e.name, e.kind, e.ignored) for e in hidden_excluded.entries] == [
         ("node_modules", "dir", True),
         ("src", "dir", False),
         ("alpha.py", "file", False),
         ("zeta.txt", "file", False),
     ]
-    assert default_tree.truncated is False
+    assert hidden_excluded.truncated is False
 
-    hidden_tree = reader.list_tree(root, "", include_hidden=True, limit=3)
-    assert hidden_tree.truncated is True
-    assert [(e.name, e.hidden, e.ignored) for e in hidden_tree.entries] == [
-        (".git", True, True),
-        ("node_modules", False, True),
-        ("src", False, False),
-    ]
+    # Linked worktree uses a `.git` pointer file; exclude it even when include_hidden=True
+    wt_dir = tmp_path / "linked-wt"
+    wt_dir.mkdir()
+    (wt_dir / ".git").write_text("gitdir: ../main/.git/worktrees/linked-wt\n", encoding="utf-8")
+    (wt_dir / ".env.local").write_text("WT=1", encoding="utf-8")
+    wt_tree = reader.list_tree(
+        _root("worktree:0123456789ab", wt_dir), "", include_hidden=True, limit=50
+    )
+    assert [e.name for e in wt_tree.entries] == [".env.local"]
 
     with pytest.raises(WorkspaceFilesError) as git_exc:
         reader.list_tree(root, ".git", include_hidden=True, limit=50)
@@ -77,10 +103,15 @@ def test_local_file_reader_search_multi_root_ignores_and_bounds(tmp_path: Path) 
     (main / "src" / "router.py").write_text("r", encoding="utf-8")
     (main / "node_modules" / "pkg" / "router.js").write_text("x", encoding="utf-8")
     (main / ".git" / "router").write_text("x", encoding="utf-8")
+    (wt / ".git").write_text("gitdir: ../main/.git/worktrees/wt\n", encoding="utf-8")
+    (wt / ".gitignore").write_text("*.pyc\n", encoding="utf-8")
     (wt / "src" / "router_wt.py").write_text("w", encoding="utf-8")
 
     reader = LocalWorkspaceFileReader(is_windows=False)
     roots = [_root("main", main, label="main"), _root("channel:0CH1", wt, label="wt")]
+
+    git_search = reader.search_paths(roots, "git", limit=10, timeout_seconds=2.0)
+    assert [(m.root_id, m.path) for m in git_search.matches] == [("channel:0CH1", ".gitignore")]
 
     result = reader.search_paths(roots, "router", limit=10, timeout_seconds=2.0)
     assert result.truncated is False
@@ -296,3 +327,110 @@ def test_local_git_reader_changes_diff_timeout_and_non_git(
     non_git = reader.changes(root, max_files=100)
     assert non_git.is_git_repo is False
     assert non_git.files == []
+
+
+def test_parse_worktree_list_porcelain_filters_and_parses_blocks(tmp_path: Path) -> None:
+    main_dir = tmp_path / "main-repo"
+    linked_dir = tmp_path / "wt with spaces"
+    detached_dir = tmp_path / "wt-detached"
+    bare_dir = tmp_path / "repo.git"
+    prunable_dir = tmp_path / "wt-prunable"
+    missing_dir = tmp_path / "does-not-exist"
+    not_a_dir = tmp_path / "plain-file.txt"
+    for directory in (main_dir, linked_dir, detached_dir, bare_dir, prunable_dir):
+        directory.mkdir()
+    not_a_dir.write_text("file", encoding="utf-8")
+
+    porcelain = "\n".join(
+        [
+            f"worktree {main_dir.as_posix()}",
+            "HEAD 1111111111111111111111111111111111111111",
+            "branch refs/heads/develop",
+            "",
+            f"worktree {linked_dir.as_posix()}",
+            "HEAD 2222222222222222222222222222222222222222",
+            "branch refs/heads/conflua/file-workbench",
+            "",
+            f"worktree {detached_dir.as_posix()}",
+            "HEAD 3333333333333333333333333333333333333333",
+            "detached",
+            "",
+            f"worktree {bare_dir.as_posix()}",
+            "bare",
+            "",
+            f"worktree {prunable_dir.as_posix()}",
+            "HEAD 4444444444444444444444444444444444444444",
+            "branch refs/heads/stale",
+            "prunable gitdir file points to non-existent location",
+            "",
+            f"worktree {missing_dir.as_posix()}",
+            "HEAD 5555555555555555555555555555555555555555",
+            "branch refs/heads/missing",
+            "",
+            f"worktree {not_a_dir.as_posix()}",
+            "HEAD 6666666666666666666666666666666666666666",
+            "branch refs/heads/notdir",
+            "",
+        ]
+    ).encode("utf-8")
+
+    parsed = parse_worktree_list_porcelain(porcelain)
+    assert parsed == [
+        GitWorktreeInfo(path=main_dir.as_posix(), branch="develop"),
+        GitWorktreeInfo(path=linked_dir.as_posix(), branch="conflua/file-workbench"),
+        GitWorktreeInfo(path=detached_dir.as_posix(), branch=None),
+    ]
+
+
+def test_local_git_reader_list_worktrees_and_degradation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main_dir = tmp_path / "main"
+    linked_dir = tmp_path / "linked-wt"
+    main_dir.mkdir()
+    linked_dir.mkdir()
+
+    def fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        assert env.get("GIT_OPTIONAL_LOCKS") == "0"
+        assert env.get("GIT_TERMINAL_PROMPT") == "0"
+        assert kwargs.get("stdin") is subprocess.DEVNULL
+        assert kwargs.get("shell", False) is False
+        args = cmd[3:]
+        if args == ["rev-parse", "--is-inside-work-tree"]:
+            return subprocess.CompletedProcess(cmd, 0, b"true\n", b"")
+        if args == ["worktree", "list", "--porcelain"]:
+            payload = (
+                f"worktree {main_dir.as_posix()}\n"
+                "HEAD aaa\n"
+                "branch refs/heads/develop\n\n"
+                f"worktree {linked_dir.as_posix()}\n"
+                "HEAD bbb\n"
+                "branch refs/heads/feat/linked\n"
+            ).encode()
+            return subprocess.CompletedProcess(cmd, 0, payload, b"")
+        return subprocess.CompletedProcess(cmd, 1, b"", b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    reader = LocalWorkspaceGitReader(timeout_seconds=5.0)
+    assert reader.list_worktrees(main_dir.as_posix()) == [
+        GitWorktreeInfo(path=main_dir.as_posix(), branch="develop"),
+        GitWorktreeInfo(path=linked_dir.as_posix(), branch="feat/linked"),
+    ]
+
+    # Timeout degrades gracefully to empty list
+    def timeout_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if cmd[3:] == ["rev-parse", "--is-inside-work-tree"]:
+            return subprocess.CompletedProcess(cmd, 0, b"true\n", b"")
+        raise subprocess.TimeoutExpired(cmd, timeout=5.0)
+
+    monkeypatch.setattr(subprocess, "run", timeout_run)
+    assert reader.list_worktrees(main_dir.as_posix()) == []
+
+    # Non-git repo / missing git degrades gracefully to empty list
+    def missing_git(_cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", missing_git)
+    assert reader.list_worktrees(main_dir.as_posix()) == []

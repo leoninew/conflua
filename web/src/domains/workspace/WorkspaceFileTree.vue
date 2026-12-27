@@ -28,12 +28,9 @@
           />
           <Folder v-else class="ws-root-icon" :size="14" aria-hidden="true" />
           <span class="ws-root-label" :title="root.path">{{ root.label }}</span>
-          <span class="ws-root-badge" :data-kind="root.kind">
-            {{
-              root.kind === "main"
-                ? t("workspace.sidebar.rootMainBadge")
-                : t("workspace.sidebar.rootWorktreeBadge")
-            }}
+          <span v-if="root.branch" class="ws-root-branch" :title="root.branch">
+            <GitBranch :size="12" aria-hidden="true" />
+            <span class="ws-root-branch-text">{{ root.branch }}</span>
           </span>
         </button>
 
@@ -48,16 +45,6 @@
         >
           <ExternalLink :size="13" aria-hidden="true" />
         </button>
-      </div>
-
-      <div v-if="root.branch || rootChangeCount(root.rootId) > 0" class="ws-root-meta">
-        <span v-if="root.branch" class="ws-root-branch" :title="root.branch">
-          <GitBranch :size="12" aria-hidden="true" />
-          <span class="ws-root-branch-text">{{ root.branch }}</span>
-        </span>
-        <span v-if="rootChangeCount(root.rootId) > 0" class="ws-root-changes">
-          {{ t("workspace.sidebar.rootChangesCount", { count: rootChangeCount(root.rootId) }) }}
-        </span>
       </div>
 
       <div v-if="isRootExpanded(root.rootId)" class="ws-tree-children" role="group">
@@ -113,10 +100,6 @@
 
   function isRootExpanded(rootId: string): boolean {
     return props.workspace.expandedRootIds.has(rootId);
-  }
-
-  function rootChangeCount(rootId: string): number {
-    return props.workspace.changesByRootId.value.get(rootId)?.files.length ?? 0;
   }
 </script>
 
@@ -225,55 +208,28 @@
     white-space: nowrap;
   }
 
-  .ws-root-badge {
-    flex-shrink: 0;
-    padding: 0 5px;
-    border: 1px solid hsl(var(--border));
-    border-radius: var(--radius-xs);
-    background: hsl(var(--muted) / 0.7);
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: 1.5;
-    font-weight: 500;
-    letter-spacing: 0.02em;
-  }
-
-  .ws-root-badge[data-kind="worktree"] {
-    border-color: hsl(var(--primary) / 0.25);
-    background: hsl(var(--primary) / 0.08);
-    color: hsl(var(--primary));
-  }
-
-  .ws-root-meta {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    min-width: 0;
-    padding: 0 8px 4px 26px;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-variant-numeric: tabular-nums;
-  }
-
   .ws-root-branch {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 3px;
+    flex: 0 1 auto;
     min-width: 0;
+    max-width: 48%;
+    margin-left: auto;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    line-height: var(--line-height-micro);
+    font-weight: 400;
+  }
+
+  .ws-root-branch svg {
+    flex-shrink: 0;
   }
 
   .ws-root-branch-text {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .ws-root-changes {
-    flex-shrink: 0;
-    color: hsl(var(--primary));
-    font-weight: 500;
   }
 
   .ws-tree-children {

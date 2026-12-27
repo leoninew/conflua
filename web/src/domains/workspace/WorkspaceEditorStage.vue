@@ -1,7 +1,7 @@
 <template>
   <section class="ws-stage" :aria-label="t('workspace.sidebar.title')">
-    <header class="ws-tab-bar" role="tablist">
-      <div class="ws-tab-strip">
+    <header class="ws-tab-bar">
+      <div class="ws-tab-strip" role="tablist">
         <div
           v-for="tab in workspace.tabs.value"
           :key="tab.key"
@@ -11,6 +11,7 @@
           :aria-selected="tab.key === workspace.activeTabKey.value"
           :data-tab-key="tab.key"
           :data-view-kind="tab.viewKind"
+          :title="tab.path"
           tabindex="0"
           @click="workspace.selectTab(tab.key)"
           @auxclick.middle.prevent="workspace.closeTab(tab.key)"
@@ -51,24 +52,62 @@
           </button>
         </div>
       </div>
+
+      <div v-if="activeTab" class="ws-tab-actions">
+        <button
+          v-if="activeTab.viewKind === 'preview'"
+          type="button"
+          class="ws-icon-action"
+          :title="t('workspace.stage.viewSource')"
+          :aria-label="t('workspace.stage.viewSource')"
+          data-testid="ws-view-source"
+          @click="workspace.openMarkdownSource(activeTab)"
+        >
+          <Code2 :size="14" aria-hidden="true" />
+        </button>
+
+        <button
+          v-else-if="activeTab.viewKind === 'source' && isMarkdownPath(activeTab.path)"
+          type="button"
+          class="ws-icon-action"
+          :title="t('workspace.stage.openPreview')"
+          :aria-label="t('workspace.stage.openPreview')"
+          data-testid="ws-open-preview"
+          @click="workspace.openMarkdownPreview(activeTab)"
+        >
+          <Eye :size="14" aria-hidden="true" />
+        </button>
+
+        <button
+          type="button"
+          class="ws-icon-action"
+          :disabled="activeTab.loading"
+          :title="t('workspace.stage.refresh')"
+          :aria-label="t('workspace.stage.refresh')"
+          data-testid="ws-stage-refresh"
+          @click="workspace.refreshTab(activeTab.key)"
+        >
+          <RefreshCw :class="{ 'ws-spin': activeTab.loading }" :size="14" aria-hidden="true" />
+        </button>
+
+        <button
+          v-if="showExternalIdeButton"
+          type="button"
+          class="ws-icon-action"
+          :title="externalIdeLabel || t('workspace.stage.openExternalIde')"
+          :aria-label="externalIdeLabel || t('workspace.stage.openExternalIde')"
+          data-testid="ws-open-external"
+          @click="emitOpenExternal(activeTab)"
+        >
+          <ExternalLink :size="14" aria-hidden="true" />
+        </button>
+      </div>
     </header>
 
     <template v-if="activeTab">
-      <div class="ws-sub-bar">
+      <div v-if="activeTab.viewKind === 'diff'" class="ws-sub-bar">
         <div class="ws-sub-bar-left">
-          <span class="ws-root-chip" :data-kind="activeRootKind">
-            {{ activeRootChipText }}
-          </span>
-          <span class="ws-breadcrumb" :title="activeTab.path">{{ activeTab.path }}</span>
-
-          <span v-if="activeTab.viewKind === 'preview'" class="ws-meta-pill">
-            {{ t("workspace.stage.markdownBadge") }}
-          </span>
-          <span v-else-if="activeTab.viewKind === 'source'" class="ws-meta-pill is-lock">
-            <Lock :size="11" aria-hidden="true" />
-            <span>{{ t("workspace.stage.readonlyBadge") }}</span>
-          </span>
-          <span v-else-if="activeDiffStats" class="ws-diff-stats">
+          <span v-if="activeDiffStats" class="ws-diff-stats">
             <span v-if="activeDiffStats.insertions > 0" class="ws-stat-pill is-add">
               +{{ activeDiffStats.insertions }}
             </span>
@@ -79,119 +118,70 @@
         </div>
 
         <div class="ws-sub-bar-right">
-          <template v-if="activeTab.viewKind === 'preview'">
+          <div class="ws-diff-mode-toggle" role="group">
             <button
               type="button"
-              class="ws-action-btn"
-              data-testid="ws-view-source"
-              @click="workspace.openMarkdownSource(activeTab)"
+              class="ws-diff-mode-btn"
+              :class="{ 'is-active': diffSideBySide }"
+              :aria-pressed="diffSideBySide"
+              data-testid="ws-diff-side-by-side"
+              @click="diffSideBySide = true"
             >
-              <Code2 :size="13" aria-hidden="true" />
-              <span>{{ t("workspace.stage.viewSource") }}</span>
+              {{ t("workspace.stage.diffSideBySide") }}
             </button>
-          </template>
-
-          <template v-else-if="activeTab.viewKind === 'source'">
-            <button
-              v-if="isMarkdownPath(activeTab.path)"
-              type="button"
-              class="ws-action-btn"
-              data-testid="ws-open-preview"
-              @click="workspace.openMarkdownPreview(activeTab)"
-            >
-              <Eye :size="13" aria-hidden="true" />
-              <span>{{ t("workspace.stage.openPreview") }}</span>
-            </button>
-          </template>
-
-          <template v-else-if="activeTab.viewKind === 'diff'">
-            <div class="ws-diff-mode-toggle" role="group">
-              <button
-                type="button"
-                class="ws-diff-mode-btn"
-                :class="{ 'is-active': diffSideBySide }"
-                :aria-pressed="diffSideBySide"
-                data-testid="ws-diff-side-by-side"
-                @click="diffSideBySide = true"
-              >
-                {{ t("workspace.stage.diffSideBySide") }}
-              </button>
-              <button
-                type="button"
-                class="ws-diff-mode-btn"
-                :class="{ 'is-active': !diffSideBySide }"
-                :aria-pressed="!diffSideBySide"
-                data-testid="ws-diff-inline"
-                @click="diffSideBySide = false"
-              >
-                {{ t("workspace.stage.diffInline") }}
-              </button>
-            </div>
-
-            <div class="ws-diff-nav">
-              <button
-                type="button"
-                class="ws-icon-action"
-                :disabled="hunkTotal === 0"
-                :title="t('workspace.stage.diffPrevChange')"
-                :aria-label="t('workspace.stage.diffPrevChange')"
-                @click="diffViewRef?.previousChange()"
-              >
-                <ChevronUp :size="14" aria-hidden="true" />
-              </button>
-              <span class="ws-hunk-counter">
-                {{
-                  t("workspace.stage.diffHunkCounter", {
-                    current: hunkCurrent,
-                    total: hunkTotal,
-                  })
-                }}
-              </span>
-              <button
-                type="button"
-                class="ws-icon-action"
-                :disabled="hunkTotal === 0"
-                :title="t('workspace.stage.diffNextChange')"
-                :aria-label="t('workspace.stage.diffNextChange')"
-                @click="diffViewRef?.nextChange()"
-              >
-                <ChevronDown :size="14" aria-hidden="true" />
-              </button>
-            </div>
-
             <button
               type="button"
-              class="ws-action-btn"
-              :disabled="activeTab.diffData?.modifiedExists === false"
-              data-testid="ws-diff-view-source"
-              @click="workspace.openFile(activeTab.rootId, activeTab.path, { viewKind: 'source' })"
+              class="ws-diff-mode-btn"
+              :class="{ 'is-active': !diffSideBySide }"
+              :aria-pressed="!diffSideBySide"
+              data-testid="ws-diff-inline"
+              @click="diffSideBySide = false"
             >
-              <FileText :size="13" aria-hidden="true" />
-              <span>{{ t("workspace.stage.viewSourceFile") }}</span>
+              {{ t("workspace.stage.diffInline") }}
             </button>
-          </template>
+          </div>
+
+          <div class="ws-diff-nav">
+            <button
+              type="button"
+              class="ws-icon-action"
+              :disabled="hunkTotal === 0"
+              :title="t('workspace.stage.diffPrevChange')"
+              :aria-label="t('workspace.stage.diffPrevChange')"
+              @click="diffViewRef?.previousChange()"
+            >
+              <ChevronUp :size="14" aria-hidden="true" />
+            </button>
+            <span class="ws-hunk-counter">
+              {{
+                t("workspace.stage.diffHunkCounter", {
+                  current: hunkCurrent,
+                  total: hunkTotal,
+                })
+              }}
+            </span>
+            <button
+              type="button"
+              class="ws-icon-action"
+              :disabled="hunkTotal === 0"
+              :title="t('workspace.stage.diffNextChange')"
+              :aria-label="t('workspace.stage.diffNextChange')"
+              @click="diffViewRef?.nextChange()"
+            >
+              <ChevronDown :size="14" aria-hidden="true" />
+            </button>
+          </div>
 
           <button
             type="button"
             class="ws-icon-action"
-            :disabled="activeTab.loading"
-            :title="t('workspace.stage.refresh')"
-            :aria-label="t('workspace.stage.refresh')"
-            data-testid="ws-stage-refresh"
-            @click="workspace.refreshTab(activeTab.key)"
+            :disabled="activeTab.diffData?.modifiedExists === false"
+            :title="t('workspace.stage.viewSourceFile')"
+            :aria-label="t('workspace.stage.viewSourceFile')"
+            data-testid="ws-diff-view-source"
+            @click="workspace.openFile(activeTab.rootId, activeTab.path, { viewKind: 'source' })"
           >
-            <RefreshCw :class="{ 'ws-spin': activeTab.loading }" :size="14" aria-hidden="true" />
-          </button>
-
-          <button
-            v-if="showExternalIdeButton"
-            type="button"
-            class="ws-action-btn"
-            data-testid="ws-open-external"
-            @click="emitOpenExternal(activeTab)"
-          >
-            <ExternalLink :size="13" aria-hidden="true" />
-            <span>{{ externalIdeLabel || t("workspace.stage.openExternalIde") }}</span>
+            <FileText :size="14" aria-hidden="true" />
           </button>
         </div>
       </div>
@@ -335,16 +325,8 @@
       </div>
 
       <footer class="ws-status-bar">
-        <div class="ws-status-left">
-          <span>{{ statusSummary }}</span>
-          <span class="ws-status-sep">·</span>
-          <span>
-            {{
-              t("workspace.stage.statusRoot", {
-                root: activeRootLabel,
-              })
-            }}
-          </span>
+        <div class="ws-status-left" data-testid="ws-status-language">
+          <span>{{ activeLanguageLabel }}</span>
         </div>
         <div class="ws-status-right">
           <template v-if="activeTab.viewKind === 'diff'">
@@ -391,7 +373,6 @@
     FileText,
     FileWarning,
     LoaderCircle,
-    Lock,
     RefreshCw,
     X,
   } from "@lucide/vue";
@@ -409,6 +390,7 @@
   import {
     fileParentDir,
     formatFileSize,
+    formatLanguageLabel,
     inferLanguageFromPath,
     isMarkdownPath,
     normalizeRelativePath,
@@ -437,36 +419,6 @@
   const diffViewRef = ref<InstanceType<typeof WorkspaceDiffView> | null>(null);
 
   const activeTab = computed(() => props.workspace.activeTab.value);
-
-  const activeRoot = computed(() =>
-    activeTab.value ? props.workspace.rootById.value.get(activeTab.value.rootId) : undefined,
-  );
-
-  const activeRootKind = computed(() => activeRoot.value?.kind ?? "main");
-
-  const activeRootLabel = computed(() => {
-    if (!activeTab.value) {
-      return "";
-    }
-    return (
-      activeRoot.value?.label ||
-      props.workspace.getRootBadgeLabel(
-        activeTab.value.rootId,
-        t("workspace.sidebar.rootMainBadge"),
-      )
-    );
-  });
-
-  const activeRootChipText = computed(() => {
-    if (!activeTab.value) {
-      return "";
-    }
-    const mainBadge = t("workspace.sidebar.rootMainBadge");
-    if (activeRootKind.value === "worktree") {
-      return `${t("workspace.sidebar.rootWorktreeBadge")} · ${props.workspace.getRootBadgeLabel(activeTab.value.rootId, mainBadge)}`;
-    }
-    return mainBadge;
-  });
 
   const activeHeadSha = computed(() => {
     if (!activeTab.value) {
@@ -502,18 +454,13 @@
     };
   });
 
-  const statusSummary = computed(() => {
+  const activeLanguageLabel = computed(() => {
     const tab = activeTab.value;
     if (!tab) {
       return "";
     }
-    if (tab.viewKind === "preview") {
-      return t("workspace.stage.statusPreview");
-    }
-    if (tab.viewKind === "diff") {
-      return t("workspace.stage.statusDiff");
-    }
-    return t("workspace.stage.statusSource");
+    const hint = tab.viewKind === "diff" ? tab.diffData?.languageHint : tab.fileData?.languageHint;
+    return formatLanguageLabel(tab.path, hint);
   });
 
   function tabLabel(tab: WorkspaceTab): string {
@@ -603,18 +550,29 @@
     height: 50px;
     border-bottom: 1px solid hsl(var(--border));
     background: hsl(var(--card));
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .ws-tab-bar::-webkit-scrollbar {
-    display: none;
+    overflow: hidden;
   }
 
   .ws-tab-strip {
     display: flex;
     align-items: stretch;
+    flex: 1 1 0;
     min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .ws-tab-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ws-tab-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    padding: 0 12px;
+    background: hsl(var(--card));
   }
 
   .ws-tab {
@@ -717,48 +675,6 @@
     min-width: 0;
   }
 
-  .ws-root-chip {
-    flex-shrink: 0;
-    padding: 1px 6px;
-    border: 1px solid hsl(var(--border));
-    border-radius: var(--radius-xs);
-    background: hsl(var(--muted));
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: 1.45;
-    font-weight: 500;
-  }
-
-  .ws-root-chip[data-kind="worktree"] {
-    border-color: hsl(var(--primary) / 0.25);
-    background: hsl(var(--primary) / 0.1);
-    color: hsl(var(--primary));
-  }
-
-  .ws-breadcrumb {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: hsl(var(--foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 500;
-  }
-
-  .ws-meta-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-shrink: 0;
-    padding: 1px 6px;
-    border-radius: var(--radius-xs);
-    background: hsl(var(--muted));
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: 1.45;
-  }
-
   .ws-diff-stats {
     display: inline-flex;
     align-items: center;
@@ -790,26 +706,6 @@
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
-  }
-
-  .ws-action-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 28px;
-    padding: 0 9px;
-    border: 1px solid hsl(var(--border));
-    border-radius: var(--radius-xs);
-    background: hsl(var(--card));
-    color: hsl(var(--foreground));
-    font-size: var(--font-size-caption);
-    line-height: 1;
-    font-weight: 500;
-    white-space: nowrap;
-  }
-
-  .ws-action-btn:hover:not(:disabled) {
-    background: hsl(var(--muted));
   }
 
   .ws-icon-action {

@@ -4,9 +4,6 @@
       <div class="ws-sidebar-header-left">
         <slot name="header-left">
           <span class="ws-sidebar-title">{{ t("workspace.sidebar.title") }}</span>
-          <span v-if="workspace.totalChangeCount.value > 0" class="ws-sidebar-change-badge">
-            {{ workspace.totalChangeCount.value }}
-          </span>
         </slot>
       </div>
 
@@ -274,22 +271,6 @@
     line-height: var(--line-height-body);
     font-weight: 600;
     white-space: nowrap;
-  }
-
-  .ws-sidebar-change-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 5px;
-    border-radius: var(--radius-xs);
-    background: hsl(var(--primary) / 0.12);
-    color: hsl(var(--primary));
-    font-size: var(--font-size-micro);
-    line-height: 1;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
   }
 
   .ws-sidebar-header-actions {

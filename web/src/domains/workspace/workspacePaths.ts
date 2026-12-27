@@ -144,6 +144,56 @@ export function inferLanguageFromPath(path: string, hint?: string | null): strin
   return EXTENSION_LANGUAGE_MAP[fileExtension(path)] ?? "plaintext";
 }
 
+const LANGUAGE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  typescript: "TypeScript",
+  javascript: "JavaScript",
+  python: "Python",
+  markdown: "Markdown",
+  json: "JSON",
+  yaml: "YAML",
+  html: "HTML",
+  css: "CSS",
+  scss: "SCSS",
+  less: "Less",
+  xml: "XML",
+  sql: "SQL",
+  ini: "INI",
+  toml: "TOML",
+  dotenv: "ENV",
+  go: "Go",
+  rust: "Rust",
+  java: "Java",
+  kotlin: "Kotlin",
+  c: "C",
+  cpp: "C++",
+  csharp: "C#",
+  shell: "Shell",
+  powershell: "PowerShell",
+  bat: "Batch",
+  dockerfile: "Dockerfile",
+  makefile: "Makefile",
+  plaintext: "Plain Text",
+};
+
+export function formatLanguageLabel(path: string, hint?: string | null): string {
+  const name = fileBaseName(path).toLowerCase();
+  const ext = fileExtension(path);
+  if (ext === ".vue") {
+    return "Vue";
+  }
+  if (ext === ".toml") {
+    return "TOML";
+  }
+  if (name === ".env" || name.startsWith(".env.")) {
+    return "ENV";
+  }
+  if (name === "makefile" || name === "gnumakefile") {
+    return "Makefile";
+  }
+  const lang = inferLanguageFromPath(path, hint);
+  return LANGUAGE_DISPLAY_NAMES[lang] ?? lang.charAt(0).toUpperCase() + lang.slice(1);
+}
+
 export function makeTabKey(rootId: string, path: string, viewKind: WorkspaceTabViewKind): string {
   return `${rootId}\0${normalizeRelativePath(path)}\0${viewKind}`;
 }

@@ -10,6 +10,7 @@ from conflua.application.workspace_files.dto import (
     WorkspaceTreeResponse,
 )
 from conflua.application.workspace_files.models import (
+    GitWorktreeInfo,
     WorkspaceRoot,
     resolve_workspace_root,
 )
@@ -44,10 +45,16 @@ class WorkspaceFilesService:
         self._max_git_files = max_git_files
         self._max_unified_diff_chars = max_unified_diff_chars
 
+    def discover_git_worktrees(self, root_path: str) -> list[GitWorktreeInfo]:
+        return self._git_reader.list_worktrees(root_path)
+
     def list_roots(self, room_id: str, roots: Sequence[WorkspaceRoot]) -> WorkspaceRootsResponse:
         items: list[WorkspaceRootItem] = []
         for root in roots:
-            is_git_repo, branch = self._git_reader.probe_root(root.path)
+            if root.is_git_repo:
+                is_git_repo, branch = True, root.branch
+            else:
+                is_git_repo, branch = self._git_reader.probe_root(root.path)
             items.append(
                 WorkspaceRootItem(
                     root_id=root.root_id,
@@ -68,7 +75,7 @@ class WorkspaceFilesService:
         *,
         root_id: str = "main",
         path: str = "",
-        include_hidden: bool = False,
+        include_hidden: bool = True,
         limit: int = DEFAULT_TREE_LIMIT,
     ) -> WorkspaceTreeResponse:
         root = resolve_workspace_root(roots, root_id)

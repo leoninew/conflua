@@ -42,13 +42,7 @@
             <AppIcon name="hash" />
           </button>
         </AppTooltip>
-        <AppTooltip
-          :text="
-            workspaceStore.totalChangeCount.value > 0
-              ? t('workspace.tabs.filesWithCount', { count: workspaceStore.totalChangeCount.value })
-              : t('workspace.tabs.files')
-          "
-        >
+        <AppTooltip :text="t('workspace.tabs.files')">
           <button
             type="button"
             class="icon-button room-panel-rail-btn"
@@ -96,13 +90,6 @@
               @click="sidebarView = 'files'"
             >
               <span>{{ t("workspace.tabs.files") }}</span>
-              <span
-                v-if="workspaceStore.totalChangeCount.value > 0"
-                class="sidebar-mode-count"
-                data-testid="sidebar-files-count"
-              >
-                {{ workspaceStore.totalChangeCount.value }}
-              </span>
             </button>
           </div>
         </template>
@@ -129,13 +116,6 @@
               @click="sidebarView = 'files'"
             >
               <span>{{ t("workspace.tabs.files") }}</span>
-              <span
-                v-if="workspaceStore.totalChangeCount.value > 0"
-                class="sidebar-mode-count"
-                data-testid="sidebar-files-count"
-              >
-                {{ workspaceStore.totalChangeCount.value }}
-              </span>
             </button>
           </div>
           <button

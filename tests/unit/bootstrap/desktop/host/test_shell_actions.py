@@ -8,6 +8,8 @@ from fastapi import FastAPI
 from pytest import MonkeyPatch
 
 from conflua.application.preferences.service import PreferencesService
+from conflua.application.workspace_files.models import GitWorktreeInfo, make_git_worktree_root_id
+from conflua.application.workspace_files.ports import WorkspaceGitReader
 from conflua.bootstrap.desktop.host.shell_actions import DesktopWorkspaceActionService
 from conflua.domain.rooms.models import Channel, Room
 from conflua.infrastructure.persistence.dependencies import (
@@ -498,5 +500,90 @@ def test_open_in_editor_auto_detection_custom_command_and_unavailable(
         assert ws_missing["status"] == "unsupported"
         assert ws_missing["code"] == "editor_unavailable"
         assert ws_missing["editor"] == "windsurf"
+    finally:
+        db.close()
+
+
+def test_open_in_editor_supports_whitelisted_git_worktree_and_rejects_forged(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    room_dir = tmp_path / "room-main"
+    linked_wt_dir = tmp_path / "room-linked-wt"
+    other_wt_dir = tmp_path / "other-linked-wt"
+    for directory in (room_dir, linked_wt_dir, other_wt_dir):
+        directory.mkdir()
+    (linked_wt_dir / "linked.py").write_text("x = 1\n", encoding="utf-8")
+
+    app, db = _create_app_with_room(tmp_path, room_dir=room_dir)
+    try:
+        git_reader = Mock(spec=WorkspaceGitReader)
+        git_reader.list_worktrees.side_effect = lambda path: (
+            [
+                GitWorktreeInfo(path=str(room_dir), branch="develop"),
+                GitWorktreeInfo(path=str(linked_wt_dir), branch="feat/linked"),
+            ]
+            if Path(path).resolve() == room_dir.resolve()
+            else []
+        )
+        service = DesktopWorkspaceActionService(app, git_reader=git_reader)
+        popen = Mock()
+        monkeypatch.setattr(subprocess, "Popen", popen)
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which",
+            lambda name: "/usr/bin/code" if name == "code" else None,
+        )
+
+        linked_root_id = make_git_worktree_root_id(str(linked_wt_dir))
+        assert service.open_in_editor(
+            "room-1",
+            root_id=linked_root_id,
+            relative_path="linked.py",
+            line=3,
+        ) == {"status": "ok", "editor": "vscode"}
+        assert popen.call_args.args == (
+            [
+                "/usr/bin/code",
+                str(linked_wt_dir.resolve()),
+                "--goto",
+                f"{(linked_wt_dir / 'linked.py').resolve()}:3",
+            ],
+        )
+        assert popen.call_args.kwargs["cwd"] == str(linked_wt_dir.resolve())
+        assert popen.call_args.kwargs["shell"] is False
+
+        # Forged hash not belonging to room-1's git worktrees is rejected
+        popen.reset_mock()
+        assert service.open_in_editor("room-1", root_id="worktree:deadbeef0000") == {
+            "status": "not_found",
+            "code": "workspace_root_not_found",
+        }
+        # Worktree from another repository / not in room-1's whitelist is rejected
+        other_root_id = make_git_worktree_root_id(str(other_wt_dir))
+        assert service.open_in_editor("room-1", root_id=other_root_id) == {
+            "status": "not_found",
+            "code": "workspace_root_not_found",
+        }
+        # Malformed worktree root_id formats are rejected
+        for bad_worktree_id in (
+            "worktree:",
+            "worktree:short",
+            "worktree:DEADBEEF0000",
+            "worktree:../outside",
+        ):
+            assert service.open_in_editor("room-1", root_id=bad_worktree_id) == {
+                "status": "invalid_request",
+                "code": "invalid_root",
+            }
+        # Path traversal inside valid worktree root is still blocked
+        assert service.open_in_editor(
+            "room-1",
+            root_id=linked_root_id,
+            relative_path="../room-main/secret.py",
+        ) == {
+            "status": "invalid_path",
+            "code": "invalid_relative_path",
+        }
+        popen.assert_not_called()
     finally:
         db.close()

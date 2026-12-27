@@ -4,6 +4,7 @@ import difflib
 import os
 import stat
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,7 +14,11 @@ from conflua.application.workspace_files.dto import (
     WorkspaceGitRootChanges,
 )
 from conflua.application.workspace_files.errors import WorkspaceFilesError
-from conflua.application.workspace_files.models import WorkspaceGitFileStatus, WorkspaceRoot
+from conflua.application.workspace_files.models import (
+    GitWorktreeInfo,
+    WorkspaceGitFileStatus,
+    WorkspaceRoot,
+)
 from conflua.application.workspace_files.path_policy import (
     BINARY_SNIFF_BYTES,
     DEFAULT_GIT_TIMEOUT_SECONDS,
@@ -181,6 +186,65 @@ def _build_unified_diff(
     return "".join(chunks), truncated
 
 
+def _is_existing_directory(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+def parse_worktree_list_porcelain(
+    payload: bytes,
+    *,
+    is_dir: Callable[[Path], bool] = _is_existing_directory,
+) -> list[GitWorktreeInfo]:
+    """Parse `git worktree list --porcelain`, keeping existing non-bare/non-prunable worktrees."""
+    text = payload.decode("utf-8", errors="replace")
+    worktrees: list[GitWorktreeInfo] = []
+    current_path: str | None = None
+    current_branch: str | None = None
+    is_bare = False
+    is_prunable = False
+
+    def _flush() -> None:
+        nonlocal current_path, current_branch, is_bare, is_prunable
+        if current_path and not is_bare and not is_prunable and is_dir(Path(current_path)):
+            worktrees.append(GitWorktreeInfo(path=current_path, branch=current_branch))
+        current_path = None
+        current_branch = None
+        is_bare = False
+        is_prunable = False
+
+    for line in text.splitlines():
+        if not line.strip():
+            _flush()
+            continue
+        if line.startswith("worktree "):
+            if current_path is not None:
+                _flush()
+            candidate = line[len("worktree ") :]
+            current_path = candidate if candidate.strip() else None
+            continue
+        if current_path is None:
+            continue
+        if line == "bare":
+            is_bare = True
+        elif line == "prunable" or line.startswith("prunable "):
+            is_prunable = True
+        elif line == "detached":
+            current_branch = None
+        elif line.startswith("branch "):
+            ref = line[len("branch ") :].strip()
+            if ref.startswith("refs/heads/"):
+                branch_name = ref.removeprefix("refs/heads/").strip()
+                current_branch = branch_name or None
+            else:
+                current_branch = None
+
+    _flush()
+    return worktrees
+
+
 class LocalWorkspaceGitReader:
     """Read-only Git subprocess adapter with bounded timeout and no optional locks."""
 
@@ -251,6 +315,17 @@ class LocalWorkspaceGitReader:
         if not self._is_git_repo(root_path):
             return False, None
         return True, self._read_branch(root_path)
+
+    def list_worktrees(self, root_path: str) -> list[GitWorktreeInfo]:
+        if not self._is_git_repo(root_path):
+            return []
+        try:
+            result = self._run_git(root_path, "worktree", "list", "--porcelain")
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+        if result.returncode != 0:
+            return []
+        return parse_worktree_list_porcelain(result.stdout)
 
     def changes(
         self,

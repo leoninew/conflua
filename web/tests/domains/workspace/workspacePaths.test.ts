@@ -4,6 +4,7 @@ import {
   fileBaseName,
   fileParentDir,
   formatFileSize,
+  formatLanguageLabel,
   formatStatusLetter,
   inferLanguageFromPath,
   isMarkdownPath,
@@ -34,6 +35,14 @@ describe("workspacePaths", () => {
     expect(inferLanguageFromPath("script.unknown", "py")).toBe("python");
     expect(inferLanguageFromPath("Dockerfile")).toBe("dockerfile");
     expect(inferLanguageFromPath("README.txt")).toBe("plaintext");
+
+    expect(formatLanguageLabel("docs/plan.md", "markdown")).toBe("Markdown");
+    expect(formatLanguageLabel("src/View.vue", "html")).toBe("Vue");
+    expect(formatLanguageLabel(".env.local", "dotenv")).toBe("ENV");
+    expect(formatLanguageLabel("pyproject.toml", "toml")).toBe("TOML");
+    expect(formatLanguageLabel("alembic.ini", "ini")).toBe("INI");
+    expect(formatLanguageLabel("src/app.ts", "typescript")).toBe("TypeScript");
+    expect(formatLanguageLabel("README.txt")).toBe("Plain Text");
   });
 
   it("creates distinct tab keys per (rootId, path, viewKind)", () => {

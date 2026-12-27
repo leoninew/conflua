@@ -21,7 +21,11 @@ from conflua.application.workspace_files.dto import (
     WorkspaceTreeResponse,
 )
 from conflua.application.workspace_files.errors import WorkspaceFilesError
-from conflua.application.workspace_files.models import WorkspaceRoot
+from conflua.application.workspace_files.models import (
+    GitWorktreeInfo,
+    WorkspaceRoot,
+    make_git_worktree_root_id,
+)
 from conflua.application.workspace_files.service import WorkspaceFilesService
 from conflua.domain.rooms.errors import RoomNotFoundError
 from conflua.domain.rooms.models import Channel, Room
@@ -78,26 +82,42 @@ class _SpyScope:
 class _RecordingFileReader:
     def __init__(self, events: list[str]) -> None:
         self._events = events
+        self.last_include_hidden: bool | None = None
 
     def list_tree(
         self, root: WorkspaceRoot, path: str, *, include_hidden: bool, limit: int
     ) -> WorkspaceTreeResponse:
         self._events.append("fs_tree")
+        self.last_include_hidden = include_hidden
+        entries = [
+            WorkspaceTreeEntry(
+                name="README.md",
+                path="README.md",
+                kind="file",
+                size=42,
+                mtime_ms=1000,
+                hidden=False,
+                ignored=False,
+            )
+        ]
+        if include_hidden:
+            entries.insert(
+                0,
+                WorkspaceTreeEntry(
+                    name=".env.local",
+                    path=".env.local",
+                    kind="file",
+                    size=12,
+                    mtime_ms=1000,
+                    hidden=True,
+                    ignored=False,
+                ),
+            )
         return WorkspaceTreeResponse(
             root_id=root.root_id,
             root_path=root.path,
             current_path=path,
-            entries=[
-                WorkspaceTreeEntry(
-                    name="README.md",
-                    path="README.md",
-                    kind="file",
-                    size=42,
-                    mtime_ms=1000,
-                    hidden=False,
-                    ignored=False,
-                )
-            ],
+            entries=entries,
             truncated=False,
         )
 
@@ -148,16 +168,27 @@ class _RecordingFileReader:
 
 
 class _RecordingGitReader:
-    def __init__(self, events: list[str]) -> None:
+    def __init__(
+        self,
+        events: list[str],
+        *,
+        git_worktrees: Sequence[GitWorktreeInfo] = (),
+    ) -> None:
         self._events = events
+        self._git_worktrees = list(git_worktrees)
 
     def probe_root(self, root_path: str) -> tuple[bool, str | None]:
         self._events.append("git_probe")
         return True, "develop" if root_path.endswith("main") else "conflua/wt"
 
+    def list_worktrees(self, root_path: str) -> list[GitWorktreeInfo]:
+        self._events.append("git_worktrees")
+        return list(self._git_worktrees)
+
     def changes(self, root: WorkspaceRoot, *, max_files: int) -> WorkspaceGitRootChanges:
         self._events.append("git_changes")
         files = [WorkspaceGitFileChange(path="src/app.py", status="M", insertions=3, deletions=1)]
+        branch = "develop" if root.root_id == "main" else (root.branch or "conflua/wt")
         return WorkspaceGitRootChanges(
             root_id=root.root_id,
             root_label=root.label,
@@ -165,7 +196,7 @@ class _RecordingGitReader:
             channel_id=root.channel_id,
             channel_name=root.channel_name,
             is_git_repo=True,
-            branch="develop" if root.root_id == "main" else "conflua/wt",
+            branch=branch,
             head_sha="abc1234",
             files=files,
             truncated=False,
@@ -191,7 +222,12 @@ class _RecordingGitReader:
         )
 
 
-def _create_client(tmp_path: Path, events: list[str]) -> tuple[TestClient, WorkspaceFilesService]:
+def _create_client(
+    tmp_path: Path,
+    events: list[str],
+    *,
+    extra_worktrees: Sequence[GitWorktreeInfo] = (),
+) -> tuple[TestClient, WorkspaceFilesService]:
     main_path = (tmp_path / "main").as_posix()
     wt_path = (tmp_path / "wt").as_posix()
     room = Room(
@@ -226,7 +262,7 @@ def _create_client(tmp_path: Path, events: list[str]) -> tuple[TestClient, Works
     ]
     service = WorkspaceFilesService(
         _RecordingFileReader(events),
-        _RecordingGitReader(events),
+        _RecordingGitReader(events, git_worktrees=extra_worktrees),
     )
     app = FastAPI()
     register_exception_handlers(app)
@@ -289,20 +325,33 @@ def test_workspace_routes_contract_and_db_transaction_released_before_io(tmp_pat
                 },
             ],
         }
-        assert events[:4] == ["db_enter", "db_exit", "git_probe", "git_probe"]
+        assert events[:5] == ["db_enter", "db_exit", "git_worktrees", "git_probe", "git_probe"]
 
         events.clear()
         tree_resp = client.get(f"/api/room/{ROOM_ID}/workspace/tree", params={"root_id": "main"})
         assert tree_resp.status_code == 200
         assert tree_resp.json()["rootId"] == "main"
+        assert [entry["name"] for entry in tree_resp.json()["entries"]] == [
+            ".env.local",
+            "README.md",
+        ]
         assert tree_resp.json()["entries"][0]["mtimeMs"] == 1000
-        assert events == ["db_enter", "db_exit", "fs_tree"]
+        assert events == ["db_enter", "db_exit", "git_worktrees", "fs_tree"]
+
+        events.clear()
+        hidden_off_resp = client.get(
+            f"/api/room/{ROOM_ID}/workspace/tree",
+            params={"root_id": "main", "include_hidden": "false"},
+        )
+        assert hidden_off_resp.status_code == 200
+        assert [entry["name"] for entry in hidden_off_resp.json()["entries"]] == ["README.md"]
+        assert events == ["db_enter", "db_exit", "git_worktrees", "fs_tree"]
 
         events.clear()
         search_resp = client.get(f"/api/room/{ROOM_ID}/workspace/search", params={"q": "read"})
         assert search_resp.status_code == 200
         assert len(search_resp.json()["matches"]) == 2
-        assert events == ["db_enter", "db_exit", "fs_search"]
+        assert events == ["db_enter", "db_exit", "git_worktrees", "fs_search"]
 
         events.clear()
         file_resp = client.get(
@@ -322,7 +371,7 @@ def test_workspace_routes_contract_and_db_transaction_released_before_io(tmp_pat
             "lineEnding": "lf",
             "languageHint": "markdown",
         }
-        assert events == ["db_enter", "db_exit", "fs_read"]
+        assert events == ["db_enter", "db_exit", "git_worktrees", "fs_read"]
 
         events.clear()
         changes_resp = client.get(f"/api/room/{ROOM_ID}/workspace/git/changes")
@@ -333,7 +382,7 @@ def test_workspace_routes_contract_and_db_transaction_released_before_io(tmp_pat
         assert [r["rootId"] for r in changes_body["roots"]] == ["main", "channel:0CH0000000002"]
         assert "staged" not in changes_body["roots"][0]
         assert "unstaged" not in changes_body["roots"][0]
-        assert events == ["db_enter", "db_exit", "git_changes", "git_changes"]
+        assert events == ["db_enter", "db_exit", "git_worktrees", "git_changes", "git_changes"]
 
         events.clear()
         diff_resp = client.get(
@@ -344,7 +393,97 @@ def test_workspace_routes_contract_and_db_transaction_released_before_io(tmp_pat
         assert diff_resp.json()["originalContent"] == "a = 1\n"
         assert diff_resp.json()["modifiedContent"] == "a = 2\n"
         assert diff_resp.json()["unifiedDiff"].startswith("--- a/src/app.py")
-        assert events == ["db_enter", "db_exit", "git_diff"]
+        assert events == ["db_enter", "db_exit", "git_worktrees", "git_diff"]
+
+
+def test_workspace_routes_support_discovered_git_worktree_roots_outside_db_tx(
+    tmp_path: Path,
+) -> None:
+    events: list[str] = []
+    linked_path = (tmp_path / "linked-wb").as_posix()
+    linked_root_id = make_git_worktree_root_id(linked_path)
+    extra_worktrees = [
+        GitWorktreeInfo(path=(tmp_path / "main").as_posix(), branch="develop"),
+        GitWorktreeInfo(path=(tmp_path / "wt").as_posix(), branch="conflua/wt"),
+        GitWorktreeInfo(path=linked_path, branch="conflua/file-workbench"),
+    ]
+    client, _service = _create_client(tmp_path, events, extra_worktrees=extra_worktrees)
+
+    with client:
+        roots_resp = client.get(f"/api/room/{ROOM_ID}/workspace/roots")
+        assert roots_resp.status_code == 200
+        roots = roots_resp.json()["roots"]
+        assert [item["rootId"] for item in roots] == [
+            "main",
+            "channel:0CH0000000002",
+            linked_root_id,
+        ]
+        assert roots[2] == {
+            "rootId": linked_root_id,
+            "kind": "worktree",
+            "label": "linked-wb",
+            "branch": "conflua/file-workbench",
+            "channelId": None,
+            "channelName": None,
+            "path": linked_path,
+            "isGitRepo": True,
+        }
+        assert events[:3] == ["db_enter", "db_exit", "git_worktrees"]
+
+        events.clear()
+        tree_resp = client.get(
+            f"/api/room/{ROOM_ID}/workspace/tree",
+            params={"root_id": linked_root_id},
+        )
+        assert tree_resp.status_code == 200
+        assert tree_resp.json()["rootId"] == linked_root_id
+        assert events == ["db_enter", "db_exit", "git_worktrees", "fs_tree"]
+
+        events.clear()
+        search_resp = client.get(
+            f"/api/room/{ROOM_ID}/workspace/search",
+            params={"q": "read", "root_id": linked_root_id},
+        )
+        assert search_resp.status_code == 200
+        assert [m["rootId"] for m in search_resp.json()["matches"]] == [linked_root_id]
+        assert events == ["db_enter", "db_exit", "git_worktrees", "fs_search"]
+
+        events.clear()
+        file_resp = client.get(
+            f"/api/room/{ROOM_ID}/workspace/file",
+            params={"root_id": linked_root_id, "path": "README.md"},
+        )
+        assert file_resp.status_code == 200
+        assert file_resp.json()["rootId"] == linked_root_id
+        assert events == ["db_enter", "db_exit", "git_worktrees", "fs_read"]
+
+        events.clear()
+        changes_resp = client.get(
+            f"/api/room/{ROOM_ID}/workspace/git/changes",
+            params={"root_id": linked_root_id},
+        )
+        assert changes_resp.status_code == 200
+        changes_body = changes_resp.json()
+        assert changes_body["totalCount"] == 1
+        assert [r["rootId"] for r in changes_body["roots"]] == [linked_root_id]
+        assert changes_body["roots"][0]["branch"] == "conflua/file-workbench"
+        assert events == ["db_enter", "db_exit", "git_worktrees", "git_changes"]
+
+        events.clear()
+        diff_resp = client.get(
+            f"/api/room/{ROOM_ID}/workspace/git/diff",
+            params={"root_id": linked_root_id, "path": "src/app.py"},
+        )
+        assert diff_resp.status_code == 200
+        assert diff_resp.json()["rootId"] == linked_root_id
+        assert events == ["db_enter", "db_exit", "git_worktrees", "git_diff"]
+
+        forged_resp = client.get(
+            f"/api/room/{ROOM_ID}/workspace/tree",
+            params={"root_id": "worktree:deadbeef0000"},
+        )
+        assert forged_resp.status_code == 404
+        assert forged_resp.json()["code"] == "workspace_root_not_found"
 
 
 def test_workspace_routes_enforce_read_only_and_security_errors(tmp_path: Path) -> None:

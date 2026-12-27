@@ -40,7 +40,7 @@ def list_workspace_tree(
     service: WorkspaceFilesServiceDependency,
     root_id: Annotated[NulFreeText, Query(max_length=128)] = "main",
     path: Annotated[NulFreeText, Query(max_length=2000)] = "",
-    include_hidden: Annotated[bool, Query()] = False,
+    include_hidden: Annotated[bool, Query()] = True,
     limit: Annotated[int, Query(ge=1, le=MAX_TREE_LIMIT)] = DEFAULT_TREE_LIMIT,
 ) -> WorkspaceTreeResponse:
     return service.tree(

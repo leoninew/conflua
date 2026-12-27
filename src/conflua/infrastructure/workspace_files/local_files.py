@@ -115,6 +115,8 @@ class LocalWorkspaceFileReader:
         try:
             with os.scandir(target) as iterator:
                 for item in iterator:
+                    if item.name.casefold() == ".git":
+                        continue
                     try:
                         lstat = item.stat(follow_symlinks=False)
                         is_dir = item.is_dir(follow_symlinks=False)
@@ -218,6 +220,9 @@ class LocalWorkspaceFileReader:
                     if visited_nodes > self._max_search_nodes or self._monotonic() >= deadline:
                         truncated = True
                         break
+
+                    if item.name.casefold() == ".git":
+                        continue
 
                     if _is_windows_reparse_or_symlink(item):
                         continue

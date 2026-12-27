@@ -18,9 +18,15 @@ from conflua.application.dto.preferences import (
 )
 from conflua.application.persistence import resolve_channel
 from conflua.application.preferences.service import PreferencesService
+from conflua.application.workspace_files.models import (
+    build_workspace_roots,
+    is_valid_git_worktree_root_id,
+)
+from conflua.application.workspace_files.ports import WorkspaceGitReader
 from conflua.bootstrap.desktop.host.server import DesktopAppServices
 from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
+from conflua.infrastructure.workspace_files.local_git import LocalWorkspaceGitReader
 
 logger = logging.getLogger("conflua.desktop")
 _LINUX_TERMINAL_CANDIDATES: tuple[str, ...] = (
@@ -127,8 +133,14 @@ def _build_editor_command(
 class DesktopWorkspaceActionService:
     """Open registered room/channel workspace directories safely without arbitrary paths."""
 
-    def __init__(self, app: FastAPI | None) -> None:
+    def __init__(
+        self,
+        app: FastAPI | None,
+        *,
+        git_reader: WorkspaceGitReader | None = None,
+    ) -> None:
         self._app = app
+        self._git_reader: WorkspaceGitReader = git_reader or LocalWorkspaceGitReader()
 
     def open_in_explorer(self, room_id: str, channel_id: str | None = None) -> dict[str, Any]:
         resolved, failure = self._resolve_workspace_directory(room_id, channel_id)
@@ -182,11 +194,18 @@ class DesktopWorkspaceActionService:
         if not _validate_position(line) or not _validate_position(column):
             return {"status": "invalid_request", "code": "invalid_position"}
 
-        effective_channel_id, root_failure = self._resolve_root_channel_id(channel_id, root_id)
+        effective_channel_id, git_worktree_root_id, root_failure = self._resolve_root_target(
+            channel_id, root_id
+        )
         if root_failure is not None:
             return root_failure
 
-        root_dir, dir_failure = self._resolve_workspace_directory(room_id, effective_channel_id)
+        if git_worktree_root_id is not None:
+            root_dir, dir_failure = self._resolve_git_worktree_directory(
+                room_id, git_worktree_root_id
+            )
+        else:
+            root_dir, dir_failure = self._resolve_workspace_directory(room_id, effective_channel_id)
         if dir_failure is not None:
             return dir_failure
         assert root_dir is not None
@@ -233,23 +252,27 @@ class DesktopWorkspaceActionService:
             return {"status": "error", "code": "open_failed"}
         return {"status": "ok", "editor": resolved_editor}
 
-    def _resolve_root_channel_id(
+    def _resolve_root_target(
         self, channel_id: str | None, root_id: str | None
-    ) -> tuple[str | None, dict[str, Any] | None]:
+    ) -> tuple[str | None, str | None, dict[str, Any] | None]:
         if root_id is not None:
             if not isinstance(root_id, str):
-                return None, {"status": "invalid_request", "code": "invalid_root"}
+                return None, None, {"status": "invalid_request", "code": "invalid_root"}
             clean_root_id = root_id.strip()
             if clean_root_id:
                 if clean_root_id == "main":
-                    return None, None
+                    return None, None, None
                 if clean_root_id.startswith("channel:"):
                     parsed = clean_root_id.removeprefix("channel:").strip()
                     if not parsed:
-                        return None, {"status": "invalid_request", "code": "invalid_root"}
-                    return parsed, None
-                return None, {"status": "invalid_request", "code": "invalid_root"}
-        return channel_id, None
+                        return None, None, {"status": "invalid_request", "code": "invalid_root"}
+                    return parsed, None, None
+                if clean_root_id.startswith("worktree:"):
+                    if not is_valid_git_worktree_root_id(clean_root_id):
+                        return None, None, {"status": "invalid_request", "code": "invalid_root"}
+                    return None, clean_root_id, None
+                return None, None, {"status": "invalid_request", "code": "invalid_root"}
+        return channel_id, None, None
 
     def _resolve_target_path(
         self, root_dir: Path, relative_path: str | None
@@ -467,6 +490,54 @@ class DesktopWorkspaceActionService:
 
         try:
             resolved = Path(raw_path.strip()).expanduser().resolve()
+            if not resolved.is_dir():
+                return None, {"status": "missing_path", "code": "workspace_path_not_found"}
+        except (OSError, RuntimeError, ValueError):
+            return None, {"status": "missing_path", "code": "workspace_path_not_found"}
+
+        return resolved, None
+
+    def _resolve_git_worktree_directory(
+        self, room_id: str, worktree_root_id: str
+    ) -> tuple[Path | None, dict[str, Any] | None]:
+        clean_room_id = room_id.strip() if isinstance(room_id, str) else ""
+        if not clean_room_id:
+            return None, {"status": "not_found", "code": "room_not_found"}
+
+        database = DesktopAppServices.from_app(self._app).database
+        if database is None:
+            return None, {"status": "error", "code": "database_unavailable"}
+
+        scope = create_repository_scope(database)
+        try:
+            with scope.read() as repos:
+                room = repos.rooms.room(clean_room_id)
+                channels = repos.channels.list_active(
+                    clean_room_id, workspace_path=room.workspace_path
+                )
+        except RoomNotFoundError as exc:
+            code = (
+                exc.code
+                if exc.code in {"room_not_found", "channel_not_found"}
+                else "room_not_found"
+            )
+            return None, {"status": "not_found", "code": code}
+
+        raw_main = room.workspace_path
+        if not raw_main or not raw_main.strip() or "\x00" in raw_main:
+            return None, {"status": "missing_path", "code": "workspace_path_not_found"}
+
+        worktrees = self._git_reader.list_worktrees(raw_main)
+        roots = build_workspace_roots(raw_main, channels, git_worktrees=worktrees)
+        matched = next((item for item in roots if item.root_id == worktree_root_id), None)
+        if matched is None:
+            return None, {"status": "not_found", "code": "workspace_root_not_found"}
+
+        if not matched.path or "\x00" in matched.path:
+            return None, {"status": "missing_path", "code": "workspace_path_not_found"}
+
+        try:
+            resolved = Path(matched.path).expanduser().resolve()
             if not resolved.is_dir():
                 return None, {"status": "missing_path", "code": "workspace_path_not_found"}
         except (OSError, RuntimeError, ValueError):

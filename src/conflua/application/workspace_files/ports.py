@@ -8,7 +8,7 @@ from conflua.application.workspace_files.dto import (
     WorkspaceSearchResponse,
     WorkspaceTreeResponse,
 )
-from conflua.application.workspace_files.models import WorkspaceRoot
+from conflua.application.workspace_files.models import GitWorktreeInfo, WorkspaceRoot
 
 
 class WorkspaceFileReader(Protocol):
@@ -41,6 +41,8 @@ class WorkspaceFileReader(Protocol):
 
 class WorkspaceGitReader(Protocol):
     def probe_root(self, root_path: str) -> tuple[bool, str | None]: ...
+
+    def list_worktrees(self, root_path: str) -> list[GitWorktreeInfo]: ...
 
     def changes(
         self,

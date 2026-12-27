@@ -120,7 +120,12 @@ describe("workspace components and monaco config", () => {
     expect(html).toContain('data-testid="ws-search-input"');
     expect(html).toContain("Ctrl");
     expect(html).toContain("Conflua");
+    expect(html).toContain("develop");
     expect(html).toContain("README.md");
+    expect(html).not.toContain("ws-sidebar-change-badge");
+    expect(html).not.toContain("ws-root-badge");
+    expect(html).not.toContain("ws-root-meta");
+    expect(html).not.toContain("ws-root-changes");
     expect(html).not.toContain("Staged");
     expect(html).not.toContain("Unstaged");
     expect(html).not.toContain("folder-plus");
@@ -210,11 +215,23 @@ describe("workspace components and monaco config", () => {
     );
 
     expect(html).toContain("Preview plan.md");
+    expect(html).toContain('title="docs/plan.md"');
     expect(html).toContain('data-testid="ws-tab-root-pill"');
     expect(html).toContain("file-wb");
+    expect(html).toContain("ws-tab-actions");
+    expect(html).toContain('title="View source"');
     expect(html).toContain('data-testid="ws-view-source"');
-    expect(html).toContain("VS Code");
+    expect(html).not.toContain(">View source<");
+    expect(html).toContain('title="VS Code"');
+    expect(html).toContain('data-testid="ws-open-external"');
+    expect(html).not.toContain(">VS Code<");
     expect(html).toContain("Plan Title");
+    expect(html).toMatch(/data-testid="ws-status-language"[^>]*><span[^>]*>Markdown<\/span>/);
+    expect(html).not.toContain("Root:");
+    expect(html).not.toContain("ws-sub-bar");
+    expect(html).not.toContain("ws-root-chip");
+    expect(html).not.toContain("ws-breadcrumb");
+    expect(html).not.toContain("ws-meta-pill");
     expect(html).not.toContain("Save");
 
     store.tabs.value[0].fileData = {
@@ -266,7 +283,17 @@ describe("workspace components and monaco config", () => {
     const deletedDiffHtml = await renderToString(
       createSSRApp({ render: () => h(WorkspaceEditorStage, { workspace: store }) }),
     );
+    expect(deletedDiffHtml).toMatch(
+      /data-testid="ws-status-language"[^>]*><span[^>]*>Python<\/span>/,
+    );
+    expect(deletedDiffHtml).not.toContain("Monaco DiffEditor");
+    expect(deletedDiffHtml).toContain("ws-sub-bar");
+    expect(deletedDiffHtml).toContain("ws-tab-actions");
+    expect(deletedDiffHtml).not.toContain("ws-root-chip");
+    expect(deletedDiffHtml).not.toContain("ws-breadcrumb");
+    expect(deletedDiffHtml).toContain('title="View source file"');
     expect(deletedDiffHtml).toContain('data-testid="ws-diff-view-source"');
+    expect(deletedDiffHtml).not.toContain(">View source file<");
     expect(deletedDiffHtml).toMatch(/disabled\b[^>]*data-testid="ws-diff-view-source"/);
   });
 

@@ -19,8 +19,11 @@ from conflua.application.workspace_files.dto import (
 )
 from conflua.application.workspace_files.errors import WorkspaceFilesError
 from conflua.application.workspace_files.models import (
+    GitWorktreeInfo,
     WorkspaceRoot,
     build_workspace_roots,
+    is_valid_git_worktree_root_id,
+    make_git_worktree_root_id,
     resolve_workspace_root,
 )
 from conflua.application.workspace_files.path_policy import (
@@ -109,6 +112,74 @@ def test_build_workspace_roots_deduplicates_main_worktrees_and_archived(tmp_path
             resolve_workspace_root(roots, invalid_id)
         assert exc_info.value.status_code == 404
         assert exc_info.value.code == "workspace_root_not_found"
+
+
+def test_build_workspace_roots_merges_git_worktrees_with_three_tier_dedup(tmp_path: Path) -> None:
+    main = tmp_path / "main-repo"
+    wt_channel = tmp_path / "wt-channel"
+    wt_external = tmp_path / "wt-external"
+    wt_detached = tmp_path / "wt-detached"
+    channels = [
+        _channel("0CH0000000001", "默认", str(main), is_default=True),
+        _channel(
+            "0CH0000000003",
+            "渠道工作树",
+            str(wt_channel),
+            workspace_kind="worktree",
+            branch="conflua/ch",
+        ),
+        _channel(
+            "0CH0000000004",
+            "已归档工作树",
+            str(wt_external),
+            status="archived",
+            workspace_kind="worktree",
+            branch="conflua/archived",
+        ),
+    ]
+    git_worktrees = [
+        GitWorktreeInfo(path=str(main), branch="develop"),
+        GitWorktreeInfo(path=str(wt_channel), branch="conflua/ch"),
+        GitWorktreeInfo(path=str(wt_external), branch="feat/external"),
+        GitWorktreeInfo(path=str(wt_external), branch="feat/external"),
+        GitWorktreeInfo(path=str(wt_detached), branch=None),
+        GitWorktreeInfo(path="   ", branch="ignored"),
+    ]
+
+    roots = build_workspace_roots(str(main), channels, git_worktrees=git_worktrees)
+    expected_ext_id = make_git_worktree_root_id(str(wt_external))
+    expected_det_id = make_git_worktree_root_id(str(wt_detached))
+
+    assert is_valid_git_worktree_root_id(expected_ext_id)
+    assert not is_valid_git_worktree_root_id("worktree:")
+    assert not is_valid_git_worktree_root_id("worktree:UPPERCASE123")
+    assert not is_valid_git_worktree_root_id("worktree:1234")
+    assert make_git_worktree_root_id(str(wt_external).replace("\\", "/")) == expected_ext_id
+
+    assert [item.root_id for item in roots] == [
+        "main",
+        "channel:0CH0000000003",
+        expected_ext_id,
+        expected_det_id,
+    ]
+    # Active channel keeps its channel:<id> metadata and is not duplicated by git worktree entry
+    assert roots[1].label == "渠道工作树"
+    assert roots[1].channel_id == "0CH0000000003"
+    # Unbound / archived-channel git worktree is discovered as worktree:<hash12>
+    assert roots[2].kind == "worktree"
+    assert roots[2].label == "wt-external"
+    assert roots[2].branch == "feat/external"
+    assert roots[2].channel_id is None
+    assert roots[2].channel_name is None
+    assert roots[2].is_git_repo is True
+    assert roots[3].branch is None
+    assert roots[3].is_git_repo is True
+
+    assert resolve_workspace_root(roots, expected_ext_id) == roots[2]
+    with pytest.raises(WorkspaceFilesError) as forged_exc:
+        resolve_workspace_root(roots, "worktree:deadbeef0000")
+    assert forged_exc.value.status_code == 404
+    assert forged_exc.value.code == "workspace_root_not_found"
 
 
 @pytest.mark.parametrize(
@@ -306,6 +377,9 @@ class _FakeFileReader:
 class _FakeGitReader:
     def probe_root(self, root_path: str) -> tuple[bool, str | None]:
         return (True, "develop") if root_path.endswith("main") else (False, None)
+
+    def list_worktrees(self, root_path: str) -> list[GitWorktreeInfo]:
+        return []
 
     def changes(self, root: WorkspaceRoot, *, max_files: int) -> WorkspaceGitRootChanges:
         files = (
