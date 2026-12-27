@@ -464,8 +464,13 @@ describe("DesktopPeerSwitcher component", () => {
     // Local, multi-endpoint host, and single-endpoint host each render in a lightweight card
     expect(html.match(/peer-menu-card/g)).toHaveLength(3);
     expect(html.match(/peer-device-group-header/g)).toHaveLength(1);
+    expect(html.match(/lucide-monitor-cloud/g)).toHaveLength(2);
+    expect(html).toMatch(
+      /class="peer-menu-name-row"[^>]*>[\s\S]*?lucide-monitor-cloud[\s\S]*?Office Mac/,
+    );
     expect(html.match(/peer-menu-endpoint(?=["\s])/g)).toHaveLength(2);
     expect(html.match(/peer-menu-single/g)).toHaveLength(1);
+    expect(html.match(/peer-menu-address-icon/g)).toHaveLength(1);
     expect(html.indexOf("10.126.126.5:9082")).toBeLessThan(html.indexOf("conflua.preflite.cn"));
     expect(html).toContain('data-status="offline"');
     expect(html).toContain("离线");

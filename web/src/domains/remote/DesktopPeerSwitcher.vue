@@ -111,10 +111,46 @@
                   :title="formatEndpointTooltip(group.endpoints[0])"
                   @select="connect(group.endpoints[0].target)"
                 >
-                  <AppIcon :name="group.endpoints[0].icon" class="peer-menu-icon" />
-                  <span class="peer-menu-content">
-                    <span class="peer-menu-name-row">
-                      <span class="peer-menu-label">{{ group.label }}</span>
+                  <span class="peer-menu-name-row">
+                    <AppIcon name="monitor-cloud" class="peer-menu-icon" />
+                    <span class="peer-menu-label">{{ group.label }}</span>
+                    <template v-if="!group.endpoints[0].address">
+                      <span
+                        v-if="group.endpoints[0].statusBadge"
+                        class="status-badge"
+                        :data-tone="peerStatusTone(group.endpoints[0].statusBadge)"
+                      >
+                        {{ t(`peers.${group.endpoints[0].statusBadge}`) }}
+                      </span>
+                      <span
+                        v-if="group.endpoints[0].liveStatus === 'checking'"
+                        class="device-live-status peer-live-status"
+                        data-status="checking"
+                        aria-busy="true"
+                        aria-hidden="true"
+                      >
+                        <AppSpinner class="device-status-spinner" />
+                      </span>
+                      <span
+                        v-else-if="group.endpoints[0].liveStatus === 'offline'"
+                        class="device-live-status peer-live-status"
+                        data-status="offline"
+                        :title="t('peers.liveStatus.offline')"
+                        aria-hidden="true"
+                      >
+                        <span class="device-live-status-label">
+                          {{ t("peers.liveStatus.offline") }}
+                        </span>
+                      </span>
+                    </template>
+                  </span>
+                  <span v-if="group.endpoints[0].address" class="peer-menu-address-row">
+                    <AppIcon
+                      :name="group.endpoints[0].icon"
+                      class="peer-menu-icon is-endpoint peer-menu-address-icon"
+                    />
+                    <span class="peer-menu-endpoint-main">
+                      <span class="peer-menu-address">{{ group.endpoints[0].address }}</span>
                       <span
                         v-if="group.endpoints[0].statusBadge"
                         class="status-badge"
@@ -123,28 +159,25 @@
                         {{ t(`peers.${group.endpoints[0].statusBadge}`) }}
                       </span>
                     </span>
-                    <span v-if="group.endpoints[0].address" class="peer-menu-address">
-                      {{ group.endpoints[0].address }}
+                    <span
+                      v-if="group.endpoints[0].liveStatus === 'checking'"
+                      class="device-live-status peer-live-status"
+                      data-status="checking"
+                      aria-busy="true"
+                      aria-hidden="true"
+                    >
+                      <AppSpinner class="device-status-spinner" />
                     </span>
-                  </span>
-                  <span
-                    v-if="group.endpoints[0].liveStatus === 'checking'"
-                    class="device-live-status peer-live-status"
-                    data-status="checking"
-                    aria-busy="true"
-                    aria-hidden="true"
-                  >
-                    <AppSpinner class="device-status-spinner" />
-                  </span>
-                  <span
-                    v-else-if="group.endpoints[0].liveStatus === 'offline'"
-                    class="device-live-status peer-live-status"
-                    data-status="offline"
-                    :title="t('peers.liveStatus.offline')"
-                    aria-hidden="true"
-                  >
-                    <span class="device-live-status-label">
-                      {{ t("peers.liveStatus.offline") }}
+                    <span
+                      v-else-if="group.endpoints[0].liveStatus === 'offline'"
+                      class="device-live-status peer-live-status"
+                      data-status="offline"
+                      :title="t('peers.liveStatus.offline')"
+                      aria-hidden="true"
+                    >
+                      <span class="device-live-status-label">
+                        {{ t("peers.liveStatus.offline") }}
+                      </span>
                     </span>
                   </span>
                 </DropdownMenuItem>
@@ -156,6 +189,7 @@
                 :aria-label="group.label"
               >
                 <DropdownMenuLabel class="peer-device-group-header" :title="group.label">
+                  <AppIcon name="monitor-cloud" class="peer-menu-icon" />
                   <span class="peer-menu-label">{{ group.label }}</span>
                 </DropdownMenuLabel>
                 <div class="peer-device-endpoints">
@@ -607,19 +641,15 @@
   :global(.desktop-peer-menu .peer-menu-card.is-active) {
     border-color: hsl(var(--primary) / 0.32);
   }
-  :global(.desktop-peer-menu .peer-device-group) {
-    padding: 3px;
-  }
   :global(.desktop-peer-menu .peer-device-group-header) {
     display: flex;
     align-items: center;
+    gap: 8px;
     min-width: 0;
-    padding: 3px 6px 2px;
+    padding: 5px 8px 3px;
     color: hsl(var(--foreground));
+    font-weight: 400;
     user-select: none;
-  }
-  :global(.desktop-peer-menu .peer-device-group-header .peer-menu-label) {
-    font-weight: 500;
   }
   :global(.desktop-peer-menu .peer-device-endpoints) {
     display: grid;
@@ -683,12 +713,15 @@
     height: 15px;
   }
   :global(.desktop-peer-menu .peer-menu-single) {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
     padding: 6px 8px;
   }
   :global(.desktop-peer-menu .peer-menu-endpoint) {
     min-height: 30px;
-    padding: 4px 6px;
-    gap: 7px;
+    padding: 4px 8px 4px 31px;
+    gap: 6px;
   }
   :global(.desktop-peer-menu .peer-menu-item:hover:not(.is-active)),
   :global(.desktop-peer-menu .peer-menu-item[data-highlighted]:not(.is-active)) {
@@ -731,16 +764,10 @@
   :global(.desktop-peer-menu .peer-menu-item.is-active .peer-menu-icon) {
     color: hsl(var(--primary));
   }
-  :global(.desktop-peer-menu .peer-menu-content) {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: grid;
-    gap: 1px;
-  }
   :global(.desktop-peer-menu .peer-menu-name-row) {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     min-width: 0;
   }
   :global(.desktop-peer-menu .peer-menu-label) {
@@ -752,13 +779,21 @@
     font-size: var(--font-size-body);
     line-height: 1.35;
   }
+  :global(.desktop-peer-menu .peer-menu-address-row) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding-left: 23px;
+  }
   :global(.desktop-peer-menu .peer-menu-address) {
+    flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: var(--font-size-caption);
-    line-height: 1.3;
+    line-height: 1.35;
     font-weight: 400;
     font-variant-numeric: tabular-nums;
     color: hsl(var(--muted-foreground));
