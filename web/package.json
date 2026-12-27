@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "vite --mode debug",
-    "build": "vue-tsc --build && vite build --mode release",
+    "build": "vue-tsc --build && node --max-old-space-size=4096 ./node_modules/vite/bin/vite.js build --mode release",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix --fix-type=problem,suggestion",
     "format": "prettier --check .",
