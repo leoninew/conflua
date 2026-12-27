@@ -347,7 +347,7 @@ describe("MobileWorkspaceViewer", () => {
 
   it("keeps all workspace.mobile.* keys symmetric across workspaceI18n, zh-CN, and en", () => {
     const mobileKeys = WORKSPACE_I18N_KEYS.filter((k) => k.startsWith("workspace.mobile."));
-    expect(mobileKeys.length).toBe(22);
+    expect(mobileKeys.length).toBe(20);
 
     const extractParams = (template: string) =>
       [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
@@ -448,11 +448,13 @@ describe("MobileWorkspaceViewer", () => {
     expect(mounted.workspace.tabs.value).toEqual([]);
     expect(mounted.state.fileData?.content).toBe("export const hello = 'world';\n");
 
-    // Toggle word wrap and copy content
+    // Toggle word wrap (indicated by top-right icon, not duplicated in bottom status bar) and copy content
     expect(mounted.state.wordWrap).toBe(false);
+    expect(mounted.state.statusBarRightItems).toEqual(["Ln 42", "只读"]);
     mounted.state.wordWrap = true;
     await nextTick();
     expect(mounted.state.wordWrap).toBe(true);
+    expect(mounted.state.statusBarRightItems).toEqual(["Ln 42", "只读"]);
 
     await mounted.state.handleCopyContent();
     expect(copyTextMock).toHaveBeenCalledWith("export const hello = 'world';\n");
@@ -578,6 +580,7 @@ describe("MobileWorkspaceViewer", () => {
     mounted.state.onHunkChange({ current: 1, total: 3 });
     expect(mounted.state.hunkCurrent).toBe(1);
     expect(mounted.state.hunkTotal).toBe(3);
+    expect(mounted.state.statusBarRightItems).toEqual(["差异 1 / 3", "只读"]);
 
     // Copy in diff mode uses unifiedDiff
     await mounted.state.handleCopyContent();

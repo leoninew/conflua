@@ -89,8 +89,6 @@ function createTestI18n() {
         },
         workspace: {
           mobile: {
-            allRoots: "All workspaces ({count})",
-            allRootsHint: "Search or review changes across all roots",
             rootPickerTitle: "Select workspace",
             openSearch: "Search files",
             closeSearch: "Close search",
@@ -268,6 +266,7 @@ describe("MobileWorkspaceBrowser", () => {
     expect(html).toContain("Conflua");
     expect(html).toContain("develop");
     expect(html).not.toContain('data-testid="mobile-ws-search-bar"');
+    expect(html).not.toContain('data-testid="mobile-ws-breadcrumb"');
 
     const searchIndex = html.indexOf('data-testid="mobile-ws-search-toggle"');
     const diffIndex = html.indexOf('data-testid="mobile-ws-toggle-changes"');
@@ -298,7 +297,7 @@ describe("MobileWorkspaceBrowser", () => {
     expect(html).not.toContain('data-testid="mobile-ws-root-trigger"');
   });
 
-  it("defaults to activeChannelId root when matching worktree exists", async () => {
+  it("always defaults to main workspace even when activeChannelId belongs to a worktree and omits all-roots option", async () => {
     const store = createPopulatedStore();
     const app = createSSRApp({
       render: () =>
@@ -311,12 +310,14 @@ describe("MobileWorkspaceBrowser", () => {
     app.use(createTestI18n());
     const html = await renderToString(app);
 
-    expect(html).toContain("conflua-file-wb");
-    expect(html).toContain("middleware.py");
-    expect(html).toContain("1.0 KB");
+    expect(html).toContain("Conflua");
+    expect(html).toContain("README.md");
+    expect(html).not.toContain("middleware.py");
+    expect(html).not.toContain('data-testid="mobile-ws-sheet-all-roots"');
+    expect(html).not.toContain('data-testid="mobile-ws-root-list"');
   });
 
-  it("renders changes mode flat list with +N/-M stats and non-git hint when filtered", async () => {
+  it("renders changes mode flat list with +N/-M stats and non-git hint when active root is non-git", async () => {
     const store = createPopulatedStore();
     store.sidebarMode.value = "changes";
 
@@ -332,11 +333,14 @@ describe("MobileWorkspaceBrowser", () => {
     expect(mainHtml).toContain("-2");
     expect(mainHtml).not.toContain("middleware.py");
 
+    const nonGitStore = createPopulatedStore();
+    nonGitStore.sidebarMode.value = "changes";
+    nonGitStore.roots.value = [nonGitStore.roots.value[2]!];
+    nonGitStore.rootChanges.value = [nonGitStore.rootChanges.value[2]!];
     const nonGitApp = createSSRApp({
       render: () =>
         h(MobileWorkspaceBrowser, {
-          workspace: store,
-          activeChannelId: "ch-docs",
+          workspace: nonGitStore,
           active: false,
         }),
     });
@@ -382,6 +386,71 @@ describe("MobileWorkspaceBrowser", () => {
     const html = await renderToString(app);
     // Search bar stays collapsed until user toggles search
     expect(html).not.toContain('data-testid="mobile-ws-search-bar"');
+  });
+
+  it("shows only a single loading indicator during initial tab activation and suppresses pull-to-refresh banner unless pulled", async () => {
+    // 1. Initial tab activation: rootsLoading + changesLoading both active, roots empty
+    const initialStore = useWorkspaceMultiRoot({ roomId: "room-1", autoLoad: false });
+    initialStore.rootsLoading.value = true;
+    initialStore.changesLoading.value = true;
+
+    const initialApp = createSSRApp({
+      render: () => h(MobileWorkspaceBrowser, { workspace: initialStore, active: true }),
+    });
+    initialApp.use(createTestI18n());
+    const initialHtml = await renderToString(initialApp);
+
+    expect(initialHtml).not.toContain("mwb-pull-indicator");
+    expect(initialHtml).not.toContain("Refreshing...");
+    expect(initialHtml).toContain("Loading workspace roots...");
+    expect(initialHtml.match(/\bmwb-spin\b/g) ?? []).toHaveLength(1);
+
+    // 2. Roots loaded, root directory still loading: only body tree spinner renders
+    const dirLoadingStore = createPopulatedStore();
+    dirLoadingStore.treeCache.set("main\0", {
+      entries: [],
+      loading: true,
+      error: null,
+      truncated: false,
+      loaded: false,
+    });
+    dirLoadingStore.changesLoading.value = true;
+
+    const dirApp = createSSRApp({
+      render: () => h(MobileWorkspaceBrowser, { workspace: dirLoadingStore, active: true }),
+    });
+    dirApp.use(createTestI18n());
+    const dirHtml = await renderToString(dirApp);
+
+    expect(dirHtml).not.toContain("mwb-pull-indicator");
+    expect(dirHtml).toContain("Loading directory...");
+    expect(dirHtml.match(/\bmwb-spin\b/g) ?? []).toHaveLength(1);
+
+    // 3. Directory already loaded while background git/changes is still loading: 0 spinners in files mode
+    const bgChangesStore = createPopulatedStore();
+    bgChangesStore.changesLoading.value = true;
+
+    const bgApp = createSSRApp({
+      render: () => h(MobileWorkspaceBrowser, { workspace: bgChangesStore, active: true }),
+    });
+    bgApp.use(createTestI18n());
+    const bgHtml = await renderToString(bgApp);
+
+    expect(bgHtml).not.toContain("mwb-pull-indicator");
+    expect(bgHtml.match(/\bmwb-spin\b/g) ?? []).toHaveLength(0);
+
+    // 4. Refreshing while content is already rendered: only toolbar RefreshCw spins (no pull banner)
+    const refreshStore = createPopulatedStore();
+    refreshStore.rootsLoading.value = true;
+
+    const refreshApp = createSSRApp({
+      render: () => h(MobileWorkspaceBrowser, { workspace: refreshStore, active: true }),
+    });
+    refreshApp.use(createTestI18n());
+    const refreshHtml = await renderToString(refreshApp);
+
+    expect(refreshHtml).not.toContain("mwb-pull-indicator");
+    expect(refreshHtml.match(/\bmwb-spin\b/g) ?? []).toHaveLength(1);
   });
 
   it("supports directory drill-down, search expansion, and active-gated back handling", async () => {
@@ -502,14 +571,22 @@ describe("MobileWorkspaceBrowser", () => {
     try {
       expect(exposed).not.toBeNull();
 
-      // P1-3 (1): drill into a subdir in worktree root, then switch activeChannelId -> main root resets dir to ""
+      // Switching to a worktree root, drilling into a subdir, and switching back to main resets dir to ""
+      exposed!.selectRoot("channel:ch-wb");
+      await nextTick();
       exposed!.navigateDir("src/conflua");
       await nextTick();
       loadDirSpy.mockClear();
-      activeChannelId.value = null;
+      exposed!.selectRoot("main");
       await nextTick();
       expect(loadDirSpy).toHaveBeenCalledWith("main", "", false);
       expect(handleMobileBack()).toBe(false);
+
+      // Selecting an unknown/all-roots sentinel is ignored so a concrete root stays selected
+      loadDirSpy.mockClear();
+      exposed!.selectRoot("__all__");
+      await nextTick();
+      expect(loadDirSpy).not.toHaveBeenCalled();
 
       // P1-3 (3): manually select non-expanded root at root dir and call refreshCurrent() -> explicit loadDir(..., "", true)
       loadDirSpy.mockClear();

@@ -1775,8 +1775,6 @@ export default {
       empty: "This Markdown file is empty.",
     },
     mobile: {
-      allRoots: "All roots ({count})",
-      allRootsHint: "Search or view changes across main and active worktrees",
       rootPickerTitle: "Select workspace",
       openSearch: "Search files",
       closeSearch: "Close search",
@@ -1787,8 +1785,6 @@ export default {
       fromChatLine: "From chat · Line {line}",
       wordWrapOn: "Enable word wrap",
       wordWrapOff: "Disable word wrap",
-      wordWrapStatusOn: "Wrap",
-      wordWrapStatusOff: "No wrap",
       copyContent: "Copy content",
       copiedContent: "Copied",
       binaryHint: "Binary file ({size}). Text preview is not available on mobile.",

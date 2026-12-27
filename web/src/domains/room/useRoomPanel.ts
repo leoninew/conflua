@@ -7,6 +7,72 @@ import { browserStorage, readJSON, writeJSON } from "@/services/storage";
 import type { Task } from "@/services/taskApi";
 
 export type RoomMainTab = "channels" | "members" | "chat" | "tasks" | "files";
+export type RoomSidebarView = "channels" | "files";
+
+export function isRoomSidebarView(value: unknown): value is RoomSidebarView {
+  return value === "channels" || value === "files";
+}
+
+export function resolveRoomSidebarView(stored: unknown, mobile: boolean): RoomSidebarView {
+  if (mobile) {
+    return "channels";
+  }
+  return isRoomSidebarView(stored) ? stored : "channels";
+}
+
+export function createRoomSidebarViewStorage(storage?: JSONStorage | null) {
+  function resolveStorage(): JSONStorage | null {
+    try {
+      return storage === undefined ? browserStorage() : storage;
+    } catch {
+      return null;
+    }
+  }
+
+  return {
+    load(roomId: string): RoomSidebarView | undefined {
+      const target = resolveStorage();
+      if (!target || !roomId) {
+        return undefined;
+      }
+      const key = roomCacheKey(roomId, "sidebar-view");
+      try {
+        const saved = readJSON<unknown>(target, key, undefined);
+        if (isRoomSidebarView(saved)) {
+          return saved;
+        }
+        if (saved !== undefined || target.getItem(key) !== null) {
+          target.removeItem(key);
+        }
+        return undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    save(roomId: string, view: RoomSidebarView): void {
+      const target = resolveStorage();
+      if (!target || !roomId || !isRoomSidebarView(view)) {
+        return;
+      }
+      try {
+        writeJSON(target, roomCacheKey(roomId, "sidebar-view"), view);
+      } catch {
+        // Keep the current session usable when browser storage is unavailable.
+      }
+    },
+    remove(roomId: string): void {
+      const target = resolveStorage();
+      if (!target || !roomId) {
+        return;
+      }
+      try {
+        target.removeItem(roomCacheKey(roomId, "sidebar-view"));
+      } catch {
+        // Keep the current session usable when browser storage is unavailable.
+      }
+    },
+  };
+}
 
 export function isRoomMainTab(value: unknown): value is RoomMainTab {
   return (

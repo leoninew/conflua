@@ -631,12 +631,6 @@
     return entry.viewKind === "source" && isPreviewablePath(entry.path);
   });
 
-  const wordWrapStatusLabel = computed(() =>
-    wordWrap.value
-      ? t("workspace.mobile.wordWrapStatusOn")
-      : t("workspace.mobile.wordWrapStatusOff"),
-  );
-
   const statusBarRightItems = computed<string[]>(() => {
     const entry = currentEntry.value;
     if (!entry) {
@@ -656,7 +650,6 @@
               total: hunkTotal.value,
             }),
           );
-          items.push(wordWrapStatusLabel.value);
         }
       } else if (fileData.value) {
         if (isInlineImagePreview.value) {
@@ -666,11 +659,8 @@
           items.push(formatFileSize(fileData.value.size));
         } else if (isGuardFile) {
           items.push(formatFileSize(fileData.value.size));
-        } else if (entry.viewKind === "source") {
-          if (entry.line) {
-            items.push(`Ln ${entry.line}`);
-          }
-          items.push(wordWrapStatusLabel.value);
+        } else if (entry.viewKind === "source" && entry.line) {
+          items.push(`Ln ${entry.line}`);
         }
       }
     }

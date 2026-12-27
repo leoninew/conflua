@@ -61,7 +61,11 @@
           data-testid="mobile-ws-refresh"
           @click="refreshCurrent"
         >
-          <RefreshCw :class="{ 'mwb-spin': isRefreshing }" :size="16" aria-hidden="true" />
+          <RefreshCw
+            :class="{ 'mwb-spin': showToolbarRefreshSpinner }"
+            :size="16"
+            aria-hidden="true"
+          />
         </button>
       </div>
     </header>
@@ -97,12 +101,11 @@
     </div>
 
     <div
-      v-if="!isChangesMode && !isShowingSearchResults && !isAllRootsSelected && activeRoot"
+      v-if="!isChangesMode && !isShowingSearchResults && activeRoot && currentDirPath"
       class="mwb-breadcrumb"
       data-testid="mobile-ws-breadcrumb"
     >
       <button
-        v-if="currentDirPath"
         type="button"
         class="mwb-breadcrumb-back"
         :aria-label="t('workspace.mobile.parentDir')"
@@ -116,7 +119,6 @@
         <button
           type="button"
           class="mwb-breadcrumb-seg"
-          :class="{ 'is-current': !currentDirPath }"
           data-testid="mobile-ws-crumb-root"
           @click="navigateDir('')"
         >
@@ -323,7 +325,10 @@
                     {{ match.directory || t("workspace.sidebar.rootDirectoryLabel") }}
                   </span>
                 </span>
-                <span v-if="hasMultipleRoots" class="mwb-root-pill">
+                <span
+                  v-if="hasMultipleRoots && match.rootId !== effectiveRootId"
+                  class="mwb-root-pill"
+                >
                   {{
                     workspace.getRootBadgeLabel(match.rootId, t("workspace.sidebar.rootMainBadge"))
                   }}
@@ -359,34 +364,6 @@
         <div v-else-if="workspace.roots.value.length === 0" class="mwb-state">
           <span>{{ t("workspace.sidebar.rootsEmpty") }}</span>
         </div>
-
-        <ul v-else-if="isAllRootsSelected" class="mwb-row-list" data-testid="mobile-ws-root-list">
-          <li v-for="root in workspace.roots.value" :key="root.rootId">
-            <button
-              type="button"
-              class="mwb-row is-dir"
-              data-testid="mobile-ws-root-list-row"
-              @click="selectRoot(root.rootId)"
-            >
-              <Folder class="mwb-row-icon is-folder" :size="17" aria-hidden="true" />
-              <span class="mwb-row-copy">
-                <span class="mwb-row-name">{{ root.label }}</span>
-                <span v-if="root.branch" class="mwb-row-sub mwb-row-branch">
-                  <GitBranch :size="11" aria-hidden="true" />
-                  <span>{{ root.branch }}</span>
-                </span>
-              </span>
-              <span class="mwb-kind-badge" :data-kind="root.kind">
-                {{
-                  root.kind === "main"
-                    ? t("workspace.sidebar.rootMainBadge")
-                    : t("workspace.sidebar.rootWorktreeBadge")
-                }}
-              </span>
-              <ChevronRight class="mwb-row-arrow" :size="15" aria-hidden="true" />
-            </button>
-          </li>
-        </ul>
 
         <div v-else-if="currentDirNode?.loading && !currentDirNode.loaded" class="mwb-state">
           <LoaderCircle class="mwb-spin" :size="16" aria-hidden="true" />
@@ -471,23 +448,6 @@
       @close="rootSheetOpen = false"
     >
       <div class="mwb-sheet-list" role="list">
-        <button
-          type="button"
-          class="mwb-sheet-item"
-          :class="{ 'is-selected': isAllRootsSelected }"
-          role="listitem"
-          data-testid="mobile-ws-sheet-all-roots"
-          @click="selectRoot(ALL_ROOTS_ID)"
-        >
-          <span class="mwb-sheet-item-copy">
-            <span class="mwb-sheet-item-title">
-              {{ t("workspace.mobile.allRoots", { count: workspace.roots.value.length }) }}
-            </span>
-            <span class="mwb-sheet-item-sub">{{ t("workspace.mobile.allRootsHint") }}</span>
-          </span>
-          <Check v-if="isAllRootsSelected" class="mwb-sheet-check" :size="16" aria-hidden="true" />
-        </button>
-
         <button
           v-for="root in workspace.roots.value"
           :key="root.rootId"
@@ -574,7 +534,6 @@
     summarizeRootChanges,
   } from "./workspacePaths";
 
-  const ALL_ROOTS_ID = "__all__";
   const SEARCH_DEBOUNCE_MS = 180;
 
   const CODE_EXTENSIONS = new Set([
@@ -636,6 +595,8 @@
   const rootSheetOpen = ref(false);
   const searchExpanded = ref(false);
   const localSearchQuery = ref("");
+  const pullRefreshing = ref(false);
+  const manualRefreshCount = ref(0);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
   const hasMultipleRoots = computed(() => props.workspace.roots.value.length > 1);
@@ -646,36 +607,22 @@
     if (roots.length === 0) {
       return "";
     }
-    if (manualRootId.value === ALL_ROOTS_ID && roots.length > 1) {
-      return ALL_ROOTS_ID;
-    }
     if (manualRootId.value && roots.some((r) => r.rootId === manualRootId.value)) {
       return manualRootId.value;
-    }
-    if (props.activeChannelId) {
-      const channelRoot = roots.find((r) => r.channelId === props.activeChannelId);
-      if (channelRoot) {
-        return channelRoot.rootId;
-      }
     }
     const mainRoot = roots.find((r) => r.kind === "main");
     return (mainRoot ?? roots[0]).rootId;
   });
 
-  const isAllRootsSelected = computed(() => effectiveRootId.value === ALL_ROOTS_ID);
-
   const activeRoot = computed(() =>
-    isAllRootsSelected.value || !effectiveRootId.value
-      ? null
-      : (props.workspace.rootById.value.get(effectiveRootId.value) ?? null),
+    effectiveRootId.value
+      ? (props.workspace.rootById.value.get(effectiveRootId.value) ?? null)
+      : null,
   );
 
-  const activeRootDisplayLabel = computed(() => {
-    if (isAllRootsSelected.value) {
-      return t("workspace.mobile.allRoots", { count: props.workspace.roots.value.length });
-    }
-    return activeRoot.value?.label || t("workspace.sidebar.title");
-  });
+  const activeRootDisplayLabel = computed(
+    () => activeRoot.value?.label || t("workspace.sidebar.title"),
+  );
 
   const activeRootBranch = computed(() => activeRoot.value?.branch ?? "");
 
@@ -693,19 +640,42 @@
     isChangesMode.value ? t("workspace.sidebar.toggleFiles") : t("workspace.sidebar.toggleChanges"),
   );
 
-  const isRefreshing = computed(
-    () =>
-      props.workspace.rootsLoading.value ||
-      props.workspace.changesLoading.value ||
-      Boolean(currentDirNode.value?.loading),
-  );
-
   const currentDirNode = computed(() => {
-    if (isAllRootsSelected.value || !effectiveRootId.value) {
+    if (!effectiveRootId.value) {
       return undefined;
     }
     return props.workspace.getTreeState(effectiveRootId.value, currentDirPath.value);
   });
+
+  const isBodyLoading = computed(() => {
+    if (isChangesMode.value) {
+      return props.workspace.changesLoading.value && props.workspace.rootChanges.value.length === 0;
+    }
+    if (isShowingSearchResults.value) {
+      return props.workspace.searchLoading.value;
+    }
+    if (props.workspace.rootsLoading.value && props.workspace.roots.value.length === 0) {
+      return true;
+    }
+    return Boolean(currentDirNode.value?.loading && !currentDirNode.value.loaded);
+  });
+
+  const isRefreshing = computed(() => {
+    if (manualRefreshCount.value > 0 || pullRefreshing.value) {
+      return true;
+    }
+    if (isChangesMode.value) {
+      return props.workspace.changesLoading.value || props.workspace.rootsLoading.value;
+    }
+    if (isShowingSearchResults.value) {
+      return props.workspace.searchLoading.value;
+    }
+    return props.workspace.rootsLoading.value || Boolean(currentDirNode.value?.loading);
+  });
+
+  const showToolbarRefreshSpinner = computed(
+    () => isRefreshing.value && !isBodyLoading.value && !pullRefreshing.value,
+  );
 
   const pathSegments = computed(() => {
     const normalized = normalizeRelativePath(currentDirPath.value);
@@ -725,7 +695,7 @@
 
   const filteredChangeGroups = computed(() => {
     const groups = props.workspace.rootChanges.value;
-    if (isAllRootsSelected.value || !effectiveRootId.value || !hasMultipleRoots.value) {
+    if (!effectiveRootId.value || !hasMultipleRoots.value) {
       return groups;
     }
     return groups.filter((group) => group.rootId === effectiveRootId.value);
@@ -741,10 +711,15 @@
 
   const pullToRefresh = usePullToRefresh({
     enabled: () => props.active,
-    refreshing: () => isRefreshing.value,
-    canPull: () => (scrollRef.value?.scrollTop ?? 0) <= 1,
+    refreshing: () => pullRefreshing.value,
+    canPull: () => !isRefreshing.value && (scrollRef.value?.scrollTop ?? 0) <= 1,
     onRefresh: async () => {
-      await refreshCurrent();
+      pullRefreshing.value = true;
+      try {
+        await refreshCurrent();
+      } finally {
+        pullRefreshing.value = false;
+      }
     },
   });
 
@@ -769,7 +744,7 @@
   }
 
   function entryStatus(path: string): string | null {
-    if (isAllRootsSelected.value || !effectiveRootId.value) {
+    if (!effectiveRootId.value) {
       return null;
     }
     return props.workspace.getFileStatus(effectiveRootId.value, path);
@@ -791,7 +766,7 @@
   }
 
   function searchScopeRootId(): string | undefined {
-    return isAllRootsSelected.value || !effectiveRootId.value ? undefined : effectiveRootId.value;
+    return effectiveRootId.value || undefined;
   }
 
   function triggerSearch(query: string): void {
@@ -852,7 +827,6 @@
       !props.active ||
       !props.workspace.roomId.value ||
       isChangesMode.value ||
-      isAllRootsSelected.value ||
       !effectiveRootId.value
     ) {
       return;
@@ -870,7 +844,7 @@
     const nextPath = normalizeRelativePath(rawPath);
     currentDirPath.value = nextPath;
     scrollToTop();
-    if (!isAllRootsSelected.value && effectiveRootId.value && props.workspace.roomId.value) {
+    if (effectiveRootId.value && props.workspace.roomId.value) {
       void props.workspace.loadDir(effectiveRootId.value, nextPath, false);
     }
   }
@@ -884,17 +858,17 @@
 
   function selectRoot(rootId: string): void {
     rootSheetOpen.value = false;
+    if (!props.workspace.roots.value.some((root) => root.rootId === rootId)) {
+      return;
+    }
     manualRootId.value = rootId;
     currentDirPath.value = "";
     scrollToTop();
     if (searchExpanded.value && localSearchQuery.value.trim()) {
-      void props.workspace.runSearch(
-        localSearchQuery.value.trim(),
-        rootId === ALL_ROOTS_ID ? undefined : rootId,
-      );
+      void props.workspace.runSearch(localSearchQuery.value.trim(), rootId);
       return;
     }
-    if (!isChangesMode.value && rootId !== ALL_ROOTS_ID && props.workspace.roomId.value) {
+    if (!isChangesMode.value && props.workspace.roomId.value) {
       void props.workspace.loadDir(rootId, "", false);
     }
   }
@@ -903,19 +877,23 @@
     if (!props.workspace.roomId.value) {
       return;
     }
-    const tasks: Promise<void>[] = [props.workspace.refreshAll()];
-    if (isShowingSearchResults.value) {
-      tasks.push(props.workspace.runSearch(localSearchQuery.value.trim(), searchScopeRootId()));
+    manualRefreshCount.value += 1;
+    try {
+      const tasks: Promise<void>[] = [props.workspace.refreshAll()];
+      if (isShowingSearchResults.value) {
+        tasks.push(props.workspace.runSearch(localSearchQuery.value.trim(), searchScopeRootId()));
+      }
+      if (
+        !isChangesMode.value &&
+        effectiveRootId.value &&
+        (currentDirPath.value !== "" || !props.workspace.expandedRootIds.has(effectiveRootId.value))
+      ) {
+        tasks.push(props.workspace.loadDir(effectiveRootId.value, currentDirPath.value, true));
+      }
+      await Promise.all(tasks);
+    } finally {
+      manualRefreshCount.value = Math.max(0, manualRefreshCount.value - 1);
     }
-    if (
-      !isChangesMode.value &&
-      !isAllRootsSelected.value &&
-      effectiveRootId.value &&
-      (currentDirPath.value !== "" || !props.workspace.expandedRootIds.has(effectiveRootId.value))
-    ) {
-      tasks.push(props.workspace.loadDir(effectiveRootId.value, currentDirPath.value, true));
-    }
-    await Promise.all(tasks);
   }
 
   useBackHandler(

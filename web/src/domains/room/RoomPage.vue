@@ -634,8 +634,11 @@
   import { useRoomInteractions } from "@/domains/room/useRoomInteractions";
   import {
     createRoomMainTabStorage,
+    createRoomSidebarViewStorage,
     defaultMainTabForViewport,
+    resolveRoomSidebarView,
     useRoomPanel,
+    type RoomSidebarView,
   } from "@/domains/room/useRoomPanel";
   import { useRoomResourceMutations } from "@/domains/room/useRoomResourceMutations";
   import { useRoomResourceOrder } from "@/domains/room/useRoomResourceOrder";
@@ -732,7 +735,18 @@
 
   const mobileQuery = window.matchMedia("(max-width: 720px)");
   const mobile = ref(mobileQuery.matches);
-  const sidebarView = ref<"channels" | "files">("channels");
+  const sidebarViewStorage = createRoomSidebarViewStorage();
+  let suspendSidebarViewPersist = false;
+  function withoutSidebarViewPersist(fn: () => void): void {
+    const previous = suspendSidebarViewPersist;
+    suspendSidebarViewPersist = true;
+    try {
+      fn();
+    } finally {
+      suspendSidebarViewPersist = previous;
+    }
+  }
+  const sidebarView = ref<RoomSidebarView>("channels");
   const mobileWorkspaceActivatedRoomId = ref("");
   const mobileViewerOpen = ref(false);
   const mobileViewerEntry = ref<MobileViewerEntry | null>(null);
@@ -762,7 +776,9 @@
   function syncMobileViewport(): void {
     mobile.value = mobileQuery.matches;
     if (mobile.value && sidebarView.value === "files") {
-      sidebarView.value = "channels";
+      withoutSidebarViewPersist(() => {
+        sidebarView.value = "channels";
+      });
     }
     if (!mobile.value && mobileViewerOpen.value) {
       closeMobileViewer();
@@ -843,7 +859,24 @@
       if (nextRoomId !== prevRoomId) {
         mobileWorkspaceActivatedRoomId.value = "";
         closeMobileViewer();
+        const nextSidebarView = nextRoomId
+          ? resolveRoomSidebarView(sidebarViewStorage.load(nextRoomId), mobile.value)
+          : "channels";
+        withoutSidebarViewPersist(() => {
+          sidebarView.value = nextSidebarView;
+        });
       }
+    },
+    { flush: "sync" },
+  );
+
+  watch(
+    sidebarView,
+    (view) => {
+      if (suspendSidebarViewPersist || mobile.value || !currentRoomId.value) {
+        return;
+      }
+      sidebarViewStorage.save(currentRoomId.value, view);
     },
     { flush: "sync" },
   );

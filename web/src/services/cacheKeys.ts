@@ -25,7 +25,8 @@ export type AppResource =
   | "member-model-filter"
   | "member-new-session";
 
-export type RoomResource = "channels" | "channels-order" | "selected-channel" | "main-tab";
+export type RoomResource =
+  "channels" | "channels-order" | "selected-channel" | "main-tab" | "sidebar-view";
 export type ChannelResource =
   | "draft"
   | "publication"

@@ -468,4 +468,44 @@ describe("mobile project entry tab on channel cache miss", () => {
 
     h.app.unmount();
   });
+
+  it("isolates the mobile files tab per room when switching between projects", async () => {
+    const ch1 = makeChannel({ id: "ch-1", isDefault: true });
+    const ch2 = makeChannel({ id: "ch-2", isDefault: true });
+    fetchChannelsMock.mockImplementation((roomId: string) =>
+      Promise.resolve(roomId === "room-1" ? [ch1] : [ch2]),
+    );
+    fetchRoomMock.mockImplementation((roomId: string) => Promise.resolve(makeSnapshot(roomId)));
+
+    local.setItem(roomCacheKey("room-1", "selected-channel"), JSON.stringify(ch1.id));
+    local.setItem(roomCacheKey("room-1", "main-tab"), JSON.stringify("chat"));
+    local.setItem(roomCacheKey("room-2", "selected-channel"), JSON.stringify(ch2.id));
+    local.setItem(roomCacheKey("room-2", "main-tab"), JSON.stringify("chat"));
+
+    const h = await setupHarness({ initialUrl: "/room/room-1", mobile: true });
+    await h.dataSync.initialize();
+    await flushAsync();
+    expect(h.roomPanel.mainTab.value).toBe("chat");
+
+    // Switch room-1 to files tab -> persisted only for room-1
+    h.roomPanel.mainTab.value = "files";
+    await flushAsync();
+    expect(local.getItem(roomCacheKey("room-1", "main-tab"))).toBe(JSON.stringify("files"));
+    expect(local.getItem(roomCacheKey("room-2", "main-tab"))).toBe(JSON.stringify("chat"));
+
+    // Switch to room-2 -> restores room-2's chat tab (not files)
+    await h.dataSync.openRoom("room-2");
+    await flushAsync();
+    expect(h.currentRoomId.value).toBe("room-2");
+    expect(h.roomPanel.mainTab.value).toBe("chat");
+    expect(local.getItem(roomCacheKey("room-2", "main-tab"))).toBe(JSON.stringify("chat"));
+
+    // Switch back to room-1 -> restores room-1's files tab
+    await h.dataSync.openRoom("room-1");
+    await flushAsync();
+    expect(h.currentRoomId.value).toBe("room-1");
+    expect(h.roomPanel.mainTab.value).toBe("files");
+
+    h.app.unmount();
+  });
 });

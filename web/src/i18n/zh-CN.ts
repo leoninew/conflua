@@ -1662,8 +1662,6 @@ export default {
       empty: "该 Markdown 文档暂无内容。",
     },
     mobile: {
-      allRoots: "全部工作区（{count}）",
-      allRootsHint: "跨主工作区与所有活跃 Worktree 搜索或查看变更",
       rootPickerTitle: "选择工作区",
       openSearch: "搜索文件",
       closeSearch: "收起搜索",
@@ -1674,8 +1672,6 @@ export default {
       fromChatLine: "来自聊天室 · 已定位至第 {line} 行",
       wordWrapOn: "开启自动换行",
       wordWrapOff: "关闭自动换行",
-      wordWrapStatusOn: "自动换行",
-      wordWrapStatusOff: "不换行",
       copyContent: "复制内容",
       copiedContent: "已复制",
       binaryHint: "二进制文件（{size}），移动端暂不支持文本预览。",

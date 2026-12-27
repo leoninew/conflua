@@ -5,11 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createdChannelMainTab,
   createRoomMainTabStorage,
+  createRoomSidebarViewStorage,
   defaultMainTabForViewport,
   isMobileOnlyMainTab,
   isRoomMainTab,
+  isRoomSidebarView,
   normalizeMainTabForViewport,
   resolveRoomMainTab,
+  resolveRoomSidebarView,
   useRoomPanel,
 } from "@/domains/room/useRoomPanel";
 import { roomCacheKey } from "@/services/cacheKeys";
@@ -655,5 +658,42 @@ describe("room main tab storage", () => {
     expect(storage.load("shared-room")).toBe("members");
     removeDeviceCacheStorage({ kind: "peer", id: "peer-a" });
     expect(storage.load("shared-room")).toBeUndefined();
+  });
+
+  it("isolates desktop sidebar-view per room and device and forces channels on mobile", () => {
+    const storage = createRoomSidebarViewStorage();
+    expect(isRoomSidebarView("channels")).toBe(true);
+    expect(isRoomSidebarView("files")).toBe(true);
+    expect(isRoomSidebarView("chat")).toBe(false);
+
+    storage.save("room-a", "files");
+    expect(storage.load("room-a")).toBe("files");
+    expect(storage.load("room-b")).toBeUndefined();
+
+    expect(resolveRoomSidebarView(storage.load("room-a"), false)).toBe("files");
+    expect(resolveRoomSidebarView(storage.load("room-b"), false)).toBe("channels");
+    expect(resolveRoomSidebarView(storage.load("room-a"), true)).toBe("channels");
+
+    // Corrupt value is purged
+    const keyCorrupt = roomCacheKey("room-corrupt", "sidebar-view");
+    local.setItem(keyCorrupt, JSON.stringify("invalid"));
+    expect(storage.load("room-corrupt")).toBeUndefined();
+    expect(local.getItem(keyCorrupt)).toBeNull();
+
+    // Device and room cleanup isolation
+    enableRemoteMode("pc-home-01");
+    storage.save("room-a", "files");
+    selectInstance("pc-work-02");
+    expect(storage.load("room-a")).toBeUndefined();
+    storage.save("room-a", "channels");
+
+    selectInstance("pc-home-01");
+    expect(storage.load("room-a")).toBe("files");
+    removeRoomCacheStorage("room-a");
+    expect(storage.load("room-a")).toBeUndefined();
+    selectInstance("pc-work-02");
+    expect(storage.load("room-a")).toBe("channels");
+    removeDeviceCacheStorage({ kind: "instance", id: "pc-work-02" });
+    expect(storage.load("room-a")).toBeUndefined();
   });
 });
