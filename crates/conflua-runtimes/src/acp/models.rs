@@ -23,6 +23,7 @@ impl From<AcpModelOption> for ModelInfo {
         Self {
             model_id: opt.model_id,
             name: opt.name,
+            description: String::new(),
             default_reasoning_effort: opt.default_reasoning_effort,
             supported_reasoning_efforts: opt.supported_reasoning_efforts,
             is_default: false,

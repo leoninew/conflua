@@ -1,8 +1,8 @@
 use serde_json::Value;
 
 use crate::traits::{
-    McpServerOption, ModelInfo, RuntimeError, RuntimeKind, RuntimeResult, SessionInfo,
-    SessionStatus, SkillOption,
+    CatalogIssue, McpServerOption, McpToolOption, ModelInfo, RuntimeError, RuntimeKind,
+    RuntimeResult, SessionInfo, SessionStatus, SkillOption,
 };
 
 pub const CODEX_SOURCE_KINDS: &[&str] = &[
@@ -209,9 +209,12 @@ pub fn parse_model_list(payload: &Value) -> Vec<ModelInfo> {
     };
     let mut out = Vec::new();
     for item in items {
+        if item.get("hidden").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
         let Some(model_id) = item
-            .get("id")
-            .or_else(|| item.get("model"))
+            .get("model")
+            .or_else(|| item.get("id"))
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -225,6 +228,11 @@ pub fn parse_model_list(payload: &Value) -> Vec<ModelInfo> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(model_id);
+        let description = item
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let default_reasoning_effort = item
             .get("defaultReasoningEffort")
             .and_then(Value::as_str)
@@ -249,6 +257,7 @@ pub fn parse_model_list(payload: &Value) -> Vec<ModelInfo> {
         out.push(ModelInfo {
             model_id: model_id.to_string(),
             name: name.to_string(),
+            description,
             default_reasoning_effort,
             supported_reasoning_efforts,
             is_default,
@@ -278,15 +287,87 @@ pub fn parse_mcp_catalog(payload: &Value) -> (Vec<McpServerOption>, Option<Strin
                 .get("authStatus")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            let disabled = matches!(
-                runtime_status.as_deref(),
-                Some("disabled" | "authenticationRequired")
-            ) || auth_status.as_deref() == Some("notLoggedIn");
-            let available = !disabled;
+            let mut errors = Vec::new();
+            let mut status = if auth_status.as_deref() == Some("notLoggedIn")
+                || runtime_status.as_deref() == Some("authenticationRequired")
+            {
+                errors.push(CatalogIssue {
+                    code: "mcp_authentication_required".into(),
+                    error: "MCP 服务器需要认证".into(),
+                });
+                "authentication_required"
+            } else if matches!(runtime_status.as_deref(), Some("connected" | "running")) {
+                "ready"
+            } else if matches!(runtime_status.as_deref(), Some("starting" | "notStarted")) {
+                "starting"
+            } else if runtime_status.is_none() {
+                errors.push(CatalogIssue {
+                    code: "mcp_status_unknown".into(),
+                    error: "未能核验目标会话的 MCP 状态".into(),
+                });
+                "unknown"
+            } else {
+                errors.push(CatalogIssue {
+                    code: "mcp_server_unavailable".into(),
+                    error: "MCP 服务器当前不可用".into(),
+                });
+                "unavailable"
+            };
+            if item.get("toolsError").is_some_and(|v| !v.is_null()) {
+                status = "unavailable";
+                errors.push(CatalogIssue {
+                    code: "mcp_tools_unavailable".into(),
+                    error: "MCP 工具目录读取失败".into(),
+                });
+            }
+            let tools = match item.get("tools") {
+                Some(Value::Object(map)) => map
+                    .values()
+                    .filter_map(|t| {
+                        let t_name = t.get("name").and_then(Value::as_str)?.trim();
+                        if t_name.is_empty() {
+                            return None;
+                        }
+                        let desc = t
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        Some(McpToolOption {
+                            name: t_name.to_string(),
+                            description: desc,
+                        })
+                    })
+                    .collect(),
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(|t| {
+                        let t_name = t.get("name").and_then(Value::as_str)?.trim();
+                        if t_name.is_empty() {
+                            return None;
+                        }
+                        let desc = t
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        Some(McpToolOption {
+                            name: t_name.to_string(),
+                            description: desc,
+                        })
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let available = status == "ready";
             out.push(McpServerOption {
+                kind: "mcp_server".into(),
                 id: format!("mcp:{name}"),
                 name: name.to_string(),
                 available,
+                status: status.to_string(),
+                tools,
+                errors,
                 runtime_status,
                 auth_status,
             });
@@ -343,17 +424,25 @@ pub fn parse_skill_list(payload: &Value) -> Vec<SkillOption> {
                 .get("pluginId")
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
+            let normalized_scope = if scope == "global" {
+                "user".to_string()
+            } else {
+                scope
+            };
+            let source = if plugin_id.is_some() {
+                "plugin".to_string()
+            } else {
+                normalized_scope.clone()
+            };
             out.push(SkillOption {
+                kind: "skill".into(),
                 id,
                 name: name.to_string(),
+                display_name: name.to_string(),
                 description,
                 enabled,
-                scope,
-                source: if plugin_id.is_some() {
-                    "plugin".to_string()
-                } else {
-                    "standalone".to_string()
-                },
+                scope: normalized_scope,
+                source,
                 plugin_id,
                 path,
             });

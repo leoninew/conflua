@@ -142,22 +142,76 @@ impl CodexAdapter {
         Ok(parse_skill_list(&payload))
     }
 
+    pub async fn read_thread(&self, thread_id: &str) -> RuntimeResult<SessionInfo> {
+        let client = self.ensure_client().await?;
+        let payload = client
+            .call(
+                "thread/read",
+                json!({
+                    "threadId": thread_id,
+                    "includeTurns": false
+                }),
+            )
+            .await?;
+        let thread = payload.get("thread").unwrap_or(&payload);
+        parse_session(thread, self.config.session_name_max_length, false)
+    }
+
+    pub async fn list_models_for_provider(
+        &self,
+        provider: Option<&str>,
+    ) -> RuntimeResult<Vec<ModelInfo>> {
+        let client = self.ensure_client().await?;
+        let mut all = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let mut params = json!({
+                "includeHidden": false,
+                "limit": 100,
+                "cursor": cursor,
+            });
+            if let Some(p) = provider.map(str::trim).filter(|s| !s.is_empty()) {
+                params["modelProvider"] = Value::String(p.to_string());
+            }
+            let payload = client.call("model/list", params).await?;
+            all.extend(parse_model_list(&payload));
+            let next = payload
+                .get("nextCursor")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            match next {
+                Some(c) if seen.insert(c.clone()) => cursor = Some(c),
+                _ => return Ok(all),
+            }
+        }
+    }
+
     pub async fn list_mcp_servers(&self, thread_id: &str) -> RuntimeResult<Vec<McpServerOption>> {
         let client = self.ensure_client().await?;
         let mut servers = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut include_thread_id = !thread_id.trim().is_empty();
         loop {
-            let payload = client
-                .call(
-                    "mcpServerStatus/list",
-                    json!({
-                        "threadId": thread_id,
-                        "cursor": cursor,
-                        "limit": 100,
-                        "detail": "toolsAndAuthOnly"
-                    }),
-                )
-                .await?;
+            let mut params = json!({
+                "cursor": cursor,
+                "limit": 100,
+                "detail": "toolsAndAuthOnly"
+            });
+            if include_thread_id {
+                params["threadId"] = Value::String(thread_id.to_string());
+            }
+            let payload = match client.call("mcpServerStatus/list", params).await {
+                Ok(p) => p,
+                Err(RuntimeError::RpcRejected { code: -32600, .. })
+                    if include_thread_id && cursor.is_none() =>
+                {
+                    include_thread_id = false;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
             let (page, next) = parse_mcp_catalog(&payload);
             servers.extend(page);
             match next {
@@ -165,6 +219,55 @@ impl CodexAdapter {
                 None => return Ok(servers),
             }
         }
+    }
+
+    pub async fn update_session_model_with_cwd(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+        model: Option<&str>,
+        reasoning_effort: Option<&str>,
+    ) -> RuntimeResult<SessionInfo> {
+        let client = self.ensure_client().await?;
+        let mut settings_params = json!({ "threadId": session_id });
+        if let Some(m) = model {
+            settings_params["model"] = Value::String(m.to_string());
+        }
+        if let Some(e) = reasoning_effort {
+            settings_params["effort"] = Value::String(e.to_string());
+        }
+        let res = match client
+            .call("thread/settings/update", settings_params.clone())
+            .await
+        {
+            Ok(val) => val,
+            Err(err) if is_thread_not_loaded_error(&err, session_id) => {
+                if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+                    let _ = self.resume_thread(session_id, dir).await?;
+                    client
+                        .call("thread/settings/update", settings_params)
+                        .await?
+                } else {
+                    return Err(err);
+                }
+            }
+            Err(RuntimeError::RpcRejected { code: -32601, .. }) => {
+                let mut fallback = json!({ "threadId": session_id });
+                if let Some(m) = model {
+                    fallback["model"] = Value::String(m.to_string());
+                }
+                if let Some(e) = reasoning_effort {
+                    fallback["reasoningEffort"] = Value::String(e.to_string());
+                }
+                client.call("thread/setModel", fallback).await?
+            }
+            Err(err) => return Err(err),
+        };
+        let thread = res.get("thread").unwrap_or(&res);
+        if let Ok(parsed) = parse_session(thread, self.config.session_name_max_length, false) {
+            return Ok(parsed);
+        }
+        self.read_thread(session_id).await
     }
 
     /// Resume a thread injecting the `conflua` MCP server and permission policy.
@@ -322,11 +425,7 @@ impl AgentRuntimeAdapter for CodexAdapter {
         &'a self,
         _session_id: Option<&'a str>,
     ) -> BoxFuture<'a, RuntimeResult<Vec<ModelInfo>>> {
-        Box::pin(async move {
-            let client = self.ensure_client().await?;
-            let payload = client.call("model/list", json!({})).await?;
-            Ok(parse_model_list(&payload))
-        })
+        Box::pin(async move { self.list_models_for_provider(None).await })
     }
 
     fn deliver<'a>(
@@ -373,17 +472,8 @@ impl AgentRuntimeAdapter for CodexAdapter {
         reasoning_effort: Option<&'a str>,
     ) -> BoxFuture<'a, RuntimeResult<SessionInfo>> {
         Box::pin(async move {
-            let client = self.ensure_client().await?;
-            let mut params = json!({ "threadId": session_id });
-            if let Some(m) = model {
-                params["model"] = Value::String(m.to_string());
-            }
-            if let Some(e) = reasoning_effort {
-                params["reasoningEffort"] = Value::String(e.to_string());
-            }
-            let res = client.call("thread/setModel", params).await?;
-            let thread = res.get("thread").unwrap_or(&res);
-            parse_session(thread, self.config.session_name_max_length, false)
+            self.update_session_model_with_cwd(session_id, None, model, reasoning_effort)
+                .await
         })
     }
 

@@ -105,12 +105,84 @@ impl SessionInfo {
 pub struct ModelInfo {
     pub model_id: String,
     pub name: String,
+    #[serde(default)]
+    pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_reasoning_effort: Option<String>,
     #[serde(default)]
     pub supported_reasoning_efforts: Vec<String>,
     #[serde(default)]
     pub is_default: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionModelOption {
+    pub id: String,
+    pub model: String,
+    pub display_name: String,
+    pub description: String,
+    #[serde(default)]
+    pub default_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub supported_reasoning_efforts: Vec<String>,
+}
+
+impl From<ModelInfo> for SessionModelOption {
+    fn from(info: ModelInfo) -> Self {
+        Self {
+            id: info.model_id.clone(),
+            model: info.model_id,
+            display_name: info.name,
+            description: info.description,
+            default_reasoning_effort: info.default_reasoning_effort,
+            supported_reasoning_efforts: info.supported_reasoning_efforts,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionModelCatalog {
+    pub session_id: String,
+    pub provider: String,
+    pub current_model: Option<String>,
+    pub current_model_display_name: Option<String>,
+    pub current_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub current_model_reasoning_efforts: Vec<String>,
+    pub models: Vec<SessionModelOption>,
+}
+
+pub fn filter_allowed_models(
+    options: &[SessionModelOption],
+    allowed: &[String],
+) -> Vec<SessionModelOption> {
+    if allowed.is_empty() {
+        return options.to_vec();
+    }
+    let mut out = Vec::new();
+    for model_name in allowed {
+        if let Some(opt) = options.iter().find(|o| &o.model == model_name) {
+            out.push(opt.clone());
+        }
+    }
+    out
+}
+
+pub fn apply_allowed_models_to_catalog(
+    mut catalog: SessionModelCatalog,
+    allowed: &[String],
+) -> SessionModelCatalog {
+    if let Some(current_model) = catalog.current_model.as_deref() {
+        if let Some(current_opt) = catalog.models.iter().find(|o| o.model == current_model) {
+            catalog.current_model_display_name = Some(current_opt.display_name.clone());
+            catalog.current_model_reasoning_efforts =
+                current_opt.supported_reasoning_efforts.clone();
+        }
+    }
+    catalog.models = filter_allowed_models(&catalog.models, allowed);
+    catalog
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,24 +195,32 @@ pub struct CapabilityRef {
     pub name: String,
 }
 
+fn default_skill_type() -> String {
+    "skill".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SkillOption {
+    #[serde(rename = "type", default = "default_skill_type")]
+    pub kind: String,
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub display_name: String,
     #[serde(default)]
     pub description: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    /// `"repo"` or `"global"`
+    /// `"repo"` or `"user"` (normalized from `"global"`)
     #[serde(default)]
     pub scope: String,
-    /// `"standalone"` or `"plugin"`
+    /// `"repo"`, `"user"`, `"plugin"`, `"system"`, or `"admin"`
     #[serde(default)]
     pub source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub plugin_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub path: Option<PathBuf>,
 }
 
@@ -150,13 +230,44 @@ fn default_true() -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CatalogIssue {
+    pub code: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolOption {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+fn default_mcp_server_type() -> String {
+    "mcp_server".to_string()
+}
+
+fn default_mcp_status() -> String {
+    "unknown".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct McpServerOption {
+    #[serde(rename = "type", default = "default_mcp_server_type")]
+    pub kind: String,
     pub id: String,
     pub name: String,
     pub available: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default = "default_mcp_status")]
+    pub status: String,
+    #[serde(default)]
+    pub tools: Vec<McpToolOption>,
+    #[serde(default)]
+    pub errors: Vec<CatalogIssue>,
+    #[serde(default, skip_serializing)]
     pub runtime_status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing)]
     pub auth_status: Option<String>,
 }
 
@@ -367,5 +478,46 @@ mod tests {
         assert_eq!(RuntimeKind::parse("codex"), Some(RuntimeKind::Codex));
         assert_eq!(RuntimeKind::parse("grok"), Some(RuntimeKind::Grok));
         assert_eq!(RuntimeKind::parse("unknown"), None);
+    }
+
+    #[test]
+    fn apply_allowed_models_preserves_current_model_metadata_when_filtered_out() {
+        let catalog = SessionModelCatalog {
+            session_id: "s-1".into(),
+            provider: "antigravity".into(),
+            current_model: Some("gemini-4-carbon".into()),
+            current_model_display_name: None,
+            current_reasoning_effort: Some("medium".into()),
+            current_model_reasoning_efforts: vec![],
+            models: vec![
+                SessionModelOption {
+                    id: "gemini-4-neon".into(),
+                    model: "gemini-4-neon".into(),
+                    display_name: "Gemini Neon".into(),
+                    description: String::new(),
+                    default_reasoning_effort: Some("high".into()),
+                    supported_reasoning_efforts: vec!["low".into(), "high".into()],
+                },
+                SessionModelOption {
+                    id: "gemini-4-carbon".into(),
+                    model: "gemini-4-carbon".into(),
+                    display_name: "Gemini Carbon".into(),
+                    description: String::new(),
+                    default_reasoning_effort: Some("medium".into()),
+                    supported_reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                },
+            ],
+        };
+        let filtered = apply_allowed_models_to_catalog(catalog, &["gemini-4-neon".into()]);
+        assert_eq!(
+            filtered.current_model_display_name.as_deref(),
+            Some("Gemini Carbon")
+        );
+        assert_eq!(
+            filtered.current_model_reasoning_efforts,
+            vec!["low", "medium", "high"]
+        );
+        assert_eq!(filtered.models.len(), 1);
+        assert_eq!(filtered.models[0].model, "gemini-4-neon");
     }
 }

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -58,6 +59,15 @@ pub trait AcpDialect: Send + Sync {
         model: Option<&'a str>,
         reasoning_effort: Option<&'a str>,
     ) -> BoxFuture<'a, RuntimeResult<AcpOpenState>>;
+
+    fn load_cli_models<'a>(
+        &'a self,
+        _command: &'a [String],
+        _timeout: Duration,
+        _env_overrides: Option<&'a BTreeMap<String, String>>,
+    ) -> BoxFuture<'a, RuntimeResult<Vec<AcpModelOption>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 pub async fn apply_config_option_mode(

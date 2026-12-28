@@ -55,7 +55,7 @@ pub struct AcpRuntimeAdapter<D: AcpDialect> {
     on_notification: Option<AcpNotificationHandler>,
 }
 
-impl<D: AcpDialect> AcpRuntimeAdapter<D> {
+impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
     pub fn new(dialect: D, config: AcpLaunchConfig) -> Self {
         Self {
             dialect,
@@ -126,7 +126,85 @@ impl<D: AcpDialect> AcpRuntimeAdapter<D> {
             .lock()
             .await
             .insert(session_id.to_string(), state.clone());
+        if !state.available_models.is_empty() {
+            let models: Vec<ModelInfo> = state
+                .available_models
+                .iter()
+                .cloned()
+                .map(ModelInfo::from)
+                .collect();
+            *self.model_cache.lock().await = Some(CachedModels {
+                fetched_at: Instant::now(),
+                models,
+            });
+        }
         Ok(state)
+    }
+
+    pub async fn session_model_state(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+    ) -> RuntimeResult<(Option<String>, Option<String>, Vec<ModelInfo>)> {
+        let existing = self.session_states.lock().await.get(session_id).cloned();
+        let state = match existing {
+            Some(st) => st,
+            None => {
+                let resolved_cwd = cwd.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
+                self.open_session(session_id, resolved_cwd).await?
+            }
+        };
+        let mut models: Vec<ModelInfo> = state
+            .available_models
+            .into_iter()
+            .map(ModelInfo::from)
+            .collect();
+        if models.is_empty() {
+            models = self.list_models(None).await?;
+        }
+        Ok((
+            state.current_model_id,
+            state.current_reasoning_effort,
+            models,
+        ))
+    }
+
+    pub async fn update_session_model_state(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+        model: Option<&str>,
+        reasoning_effort: Option<&str>,
+    ) -> RuntimeResult<(Option<String>, Option<String>, Vec<ModelInfo>)> {
+        let current = match self.session_states.lock().await.get(session_id).cloned() {
+            Some(st) => st,
+            None => {
+                let resolved_cwd = cwd.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
+                self.open_session(session_id, resolved_cwd).await?
+            }
+        };
+        let rpc = self.ensure_rpc().await?;
+        let updated = self
+            .dialect
+            .apply_model_and_effort(&rpc, session_id, current, model, reasoning_effort)
+            .await?;
+        self.session_states
+            .lock()
+            .await
+            .insert(session_id.to_string(), updated.clone());
+        let mut models: Vec<ModelInfo> = updated
+            .available_models
+            .into_iter()
+            .map(ModelInfo::from)
+            .collect();
+        if models.is_empty() {
+            models = self.list_models(None).await?;
+        }
+        Ok((
+            updated.current_model_id,
+            updated.current_reasoning_effort,
+            models,
+        ))
     }
 
     fn state_to_session_info(&self, session_id: &str, state: &AcpOpenState) -> SessionInfo {
@@ -214,11 +292,6 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
         session_id: Option<&'a str>,
     ) -> BoxFuture<'a, RuntimeResult<Vec<ModelInfo>>> {
         Box::pin(async move {
-            if let Some(cached) = self.model_cache.lock().await.as_ref() {
-                if cached.fetched_at.elapsed() < self.config.model_cache_ttl {
-                    return Ok(cached.models.clone());
-                }
-            }
             if let Some(sid) = session_id {
                 let state = self.session_states.lock().await.get(sid).cloned();
                 if let Some(st) = state {
@@ -236,29 +309,34 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
                     }
                 }
             }
-            let rpc = self.ensure_rpc().await?;
-            let resp = rpc.call("session/models", json!({})).await?;
-            let mut models = Vec::new();
-            if let Some(arr) = resp.get("models").and_then(Value::as_array) {
-                for item in arr {
-                    let Some(id) = item
-                        .get("modelId")
-                        .or_else(|| item.get("id"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    else {
-                        continue;
-                    };
-                    let name = item.get("name").and_then(Value::as_str).unwrap_or(id);
-                    models.push(ModelInfo {
-                        model_id: id.to_string(),
-                        name: name.to_string(),
-                        default_reasoning_effort: None,
-                        supported_reasoning_efforts: Vec::new(),
-                        is_default: false,
-                    });
+            if let Some(cached) = self.model_cache.lock().await.as_ref() {
+                if cached.fetched_at.elapsed() < self.config.model_cache_ttl {
+                    return Ok(cached.models.clone());
                 }
             }
+            {
+                let states = self.session_states.lock().await;
+                if let Some(st) = states.values().find(|s| !s.available_models.is_empty()) {
+                    let models: Vec<ModelInfo> = st
+                        .available_models
+                        .iter()
+                        .cloned()
+                        .map(ModelInfo::from)
+                        .collect();
+                    *self.model_cache.lock().await = Some(CachedModels {
+                        fetched_at: Instant::now(),
+                        models: models.clone(),
+                    });
+                    return Ok(models);
+                }
+            }
+            let proxy_env = https_proxy_overrides(&self.config.https_proxy);
+            let env_opt = (!proxy_env.is_empty()).then_some(&proxy_env);
+            let parsed = self
+                .dialect
+                .load_cli_models(&self.config.command, self.config.timeout, env_opt)
+                .await?;
+            let models: Vec<ModelInfo> = parsed.into_iter().map(ModelInfo::from).collect();
             *self.model_cache.lock().await = Some(CachedModels {
                 fetched_at: Instant::now(),
                 models: models.clone(),

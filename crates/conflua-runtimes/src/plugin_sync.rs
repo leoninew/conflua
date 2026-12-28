@@ -318,15 +318,24 @@ pub fn discover_skills_in_dir(
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs_f64());
-        let id = format!("{scope}:{source}:{name}");
+        let normalized_scope = if scope == "global" { "user" } else { scope };
+        let normalized_source = if source == "standalone" {
+            normalized_scope
+        } else {
+            source
+        };
+        let id = format!("skill:{normalized_scope}:{normalized_source}:{name}");
+        let display_name = name.clone();
         out.push(DiscoveredSkill {
             option: SkillOption {
+                kind: "skill".into(),
                 id,
                 name,
+                display_name,
                 description,
                 enabled: !disable_slash,
-                scope: scope.to_string(),
-                source: source.to_string(),
+                scope: normalized_scope.to_string(),
+                source: normalized_source.to_string(),
                 plugin_id: plugin_id.map(ToOwned::to_owned),
                 path: Some(skill_md),
             },
@@ -436,11 +445,13 @@ mod tests {
     fn live_alias_filtering_drops_plugin_bare_duplicate() {
         let disk = vec![DiscoveredSkill {
             option: SkillOption {
+                kind: "skill".into(),
                 id: "1".into(),
                 name: "conflua:conflua".into(),
+                display_name: "conflua:conflua".into(),
                 description: String::new(),
                 enabled: true,
-                scope: "global".into(),
+                scope: "user".into(),
                 source: "plugin".into(),
                 plugin_id: Some("conflua@conflua-local".into()),
                 path: None,
@@ -451,11 +462,13 @@ mod tests {
         }];
         let live = vec![DiscoveredSkill {
             option: SkillOption {
+                kind: "skill".into(),
                 id: "2".into(),
                 name: "conflua".into(),
+                display_name: "conflua".into(),
                 description: String::new(),
                 enabled: true,
-                scope: "global".into(),
+                scope: "user".into(),
                 source: "live".into(),
                 plugin_id: None,
                 path: None,

@@ -19,8 +19,10 @@ use crate::codex::{CodexAdapter, CodexConfig};
 use crate::plugin_sync::{deduplicate_skills, discover_skills_in_dir, workspace_skills_dir};
 use crate::terminal::{TerminalActivityEvent, TerminalHub, TerminalTurnStatus};
 use crate::traits::{
-    AgentRuntimeAdapter, DeliveryReceipt, DeliveryRequest, InterruptResult, McpServerOption,
-    ModelInfo, RuntimeError, RuntimeKind, RuntimeResult, SessionInfo, SessionStatus, SkillOption,
+    apply_allowed_models_to_catalog, filter_allowed_models, AgentRuntimeAdapter, CatalogIssue,
+    DeliveryReceipt, DeliveryRequest, InterruptResult, McpServerOption, McpToolOption, ModelInfo,
+    RuntimeError, RuntimeKind, RuntimeResult, SessionInfo, SessionModelCatalog, SessionModelOption,
+    SessionStatus, SkillOption,
 };
 
 pub fn runtime_to_domain(kind: RuntimeKind) -> AgentRuntime {
@@ -199,7 +201,25 @@ impl RuntimeManager {
     }
 
     fn grok_command(path: &str) -> Vec<String> {
-        vec![path.to_string(), "agent".into()]
+        vec![
+            path.to_string(),
+            "--no-auto-update".into(),
+            "agent".into(),
+            "--no-leader".into(),
+            "stdio".into(),
+        ]
+    }
+
+    pub fn allowed_models(&self, kind: RuntimeKind) -> Vec<String> {
+        let prefs = (self.prefs_fn)();
+        let agents = prefs.agents.unwrap_or_default();
+        let entry = match kind {
+            RuntimeKind::Codex => agents.codex,
+            RuntimeKind::Antigravity => agents.antigravity,
+            RuntimeKind::Grok => agents.grok,
+            RuntimeKind::Claude => agents.claude,
+        };
+        entry.and_then(|e| e.models).unwrap_or_default()
     }
 
     fn build_codex(&self, path: &str, perm: &str, proxy: &str) -> Arc<CodexAdapter> {
@@ -486,29 +506,274 @@ impl RuntimeManager {
             RuntimeKind::Antigravity => cached.agy.list_models(session_id).await,
             RuntimeKind::Grok => cached.grok.list_models(session_id).await,
             RuntimeKind::Claude => {
-                if let Some(sid) = session_id {
-                    let catalog = cached.claude.model_catalog(sid).await.map_err(|e| {
-                        RuntimeError::Disconnected {
-                            runtime: "claude".into(),
-                            message: e.to_string(),
-                        }
-                    })?;
-                    Ok(catalog
-                        .models
-                        .into_iter()
-                        .map(|m| ModelInfo {
-                            model_id: m.id,
-                            name: m.display_name,
-                            default_reasoning_effort: m.default_reasoning_effort,
-                            supported_reasoning_efforts: m.supported_reasoning_efforts,
-                            is_default: false,
-                        })
-                        .collect())
-                } else {
-                    Ok(Vec::new())
-                }
+                let raw_models =
+                    if let Some(sid) = session_id {
+                        cached
+                            .claude
+                            .model_catalog(sid)
+                            .await
+                            .map(|c| c.models)
+                            .map_err(|e| RuntimeError::Disconnected {
+                                runtime: "claude".into(),
+                                message: e.to_string(),
+                            })?
+                    } else {
+                        cached.claude.list_models().await.map_err(|e| {
+                            RuntimeError::Disconnected {
+                                runtime: "claude".into(),
+                                message: e.to_string(),
+                            }
+                        })?
+                    };
+                Ok(raw_models
+                    .into_iter()
+                    .map(|m| ModelInfo {
+                        model_id: m.model,
+                        name: m.display_name,
+                        description: m.description,
+                        default_reasoning_effort: m.default_reasoning_effort,
+                        supported_reasoning_efforts: m.supported_reasoning_efforts,
+                        is_default: false,
+                    })
+                    .collect())
             }
         }
+    }
+
+    pub async fn list_session_model_options(
+        &self,
+        kind: RuntimeKind,
+        include_all: bool,
+    ) -> RuntimeResult<Vec<SessionModelOption>> {
+        let options: Vec<SessionModelOption> = self
+            .list_models(kind, None)
+            .await?
+            .into_iter()
+            .map(SessionModelOption::from)
+            .collect();
+        if include_all {
+            Ok(options)
+        } else {
+            Ok(filter_allowed_models(&options, &self.allowed_models(kind)))
+        }
+    }
+
+    pub async fn model_catalog(
+        &self,
+        kind: RuntimeKind,
+        session_id: &str,
+        cwd: Option<&str>,
+        stored_model: Option<&str>,
+        stored_provider: Option<&str>,
+    ) -> RuntimeResult<SessionModelCatalog> {
+        self.remember_session_runtime(session_id, kind);
+        let cached = self.snapshot_adapters();
+        let catalog = match kind {
+            RuntimeKind::Antigravity => {
+                let (current_model, current_effort, models) =
+                    cached.agy.session_model_state(session_id, cwd).await?;
+                SessionModelCatalog {
+                    session_id: session_id.to_string(),
+                    provider: "antigravity".to_string(),
+                    current_model: current_model.or_else(|| stored_model.map(ToOwned::to_owned)),
+                    current_model_display_name: None,
+                    current_reasoning_effort: current_effort,
+                    current_model_reasoning_efforts: Vec::new(),
+                    models: models.into_iter().map(SessionModelOption::from).collect(),
+                }
+            }
+            RuntimeKind::Grok => {
+                let (current_model, current_effort, models) =
+                    cached.grok.session_model_state(session_id, cwd).await?;
+                SessionModelCatalog {
+                    session_id: session_id.to_string(),
+                    provider: "grok".to_string(),
+                    current_model: current_model.or_else(|| stored_model.map(ToOwned::to_owned)),
+                    current_model_display_name: None,
+                    current_reasoning_effort: current_effort,
+                    current_model_reasoning_efforts: Vec::new(),
+                    models: models.into_iter().map(SessionModelOption::from).collect(),
+                }
+            }
+            RuntimeKind::Codex => {
+                let thread_info = cached.codex.read_thread(session_id).await.ok();
+                let provider = thread_info
+                    .as_ref()
+                    .map(|t| t.provider.clone())
+                    .or_else(|| {
+                        stored_provider
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(ToOwned::to_owned)
+                    })
+                    .unwrap_or_else(|| "openai".to_string());
+                let mut models = cached
+                    .codex
+                    .list_models_for_provider(Some(&provider))
+                    .await?;
+                if models.is_empty() {
+                    models = cached.codex.list_models_for_provider(None).await?;
+                }
+                let current_model = thread_info
+                    .as_ref()
+                    .and_then(|t| t.model.clone())
+                    .or_else(|| stored_model.map(ToOwned::to_owned));
+                let current_effort = thread_info
+                    .as_ref()
+                    .and_then(|t| t.reasoning_effort.clone());
+                SessionModelCatalog {
+                    session_id: session_id.to_string(),
+                    provider,
+                    current_model,
+                    current_model_display_name: None,
+                    current_reasoning_effort: current_effort,
+                    current_model_reasoning_efforts: Vec::new(),
+                    models: models.into_iter().map(SessionModelOption::from).collect(),
+                }
+            }
+            RuntimeKind::Claude => {
+                let c = cached
+                    .claude
+                    .model_catalog_with_cwd(session_id, cwd)
+                    .await
+                    .map_err(|e| RuntimeError::Disconnected {
+                        runtime: "claude".into(),
+                        message: e.to_string(),
+                    })?;
+                SessionModelCatalog {
+                    session_id: c.session_id,
+                    provider: c.provider,
+                    current_model: c
+                        .current_model
+                        .or_else(|| stored_model.map(ToOwned::to_owned)),
+                    current_model_display_name: None,
+                    current_reasoning_effort: c.current_reasoning_effort,
+                    current_model_reasoning_efforts: Vec::new(),
+                    models: c
+                        .models
+                        .into_iter()
+                        .map(|m| SessionModelOption {
+                            id: m.id,
+                            model: m.model,
+                            display_name: m.display_name,
+                            description: m.description,
+                            default_reasoning_effort: m.default_reasoning_effort,
+                            supported_reasoning_efforts: m.supported_reasoning_efforts,
+                        })
+                        .collect(),
+                }
+            }
+        };
+        Ok(apply_allowed_models_to_catalog(
+            catalog,
+            &self.allowed_models(kind),
+        ))
+    }
+
+    pub async fn update_member_model_catalog(
+        &self,
+        kind: RuntimeKind,
+        session_id: &str,
+        cwd: Option<&str>,
+        model: Option<&str>,
+        reasoning_effort: Option<&str>,
+    ) -> RuntimeResult<SessionModelCatalog> {
+        self.remember_session_runtime(session_id, kind);
+        let cached = self.snapshot_adapters();
+        let catalog = match kind {
+            RuntimeKind::Antigravity => {
+                let (current_model, current_effort, models) = cached
+                    .agy
+                    .update_session_model_state(session_id, cwd, model, reasoning_effort)
+                    .await?;
+                SessionModelCatalog {
+                    session_id: session_id.to_string(),
+                    provider: "antigravity".to_string(),
+                    current_model,
+                    current_model_display_name: None,
+                    current_reasoning_effort: current_effort,
+                    current_model_reasoning_efforts: Vec::new(),
+                    models: models.into_iter().map(SessionModelOption::from).collect(),
+                }
+            }
+            RuntimeKind::Grok => {
+                let (current_model, current_effort, models) = cached
+                    .grok
+                    .update_session_model_state(session_id, cwd, model, reasoning_effort)
+                    .await?;
+                SessionModelCatalog {
+                    session_id: session_id.to_string(),
+                    provider: "grok".to_string(),
+                    current_model,
+                    current_model_display_name: None,
+                    current_reasoning_effort: current_effort,
+                    current_model_reasoning_efforts: Vec::new(),
+                    models: models.into_iter().map(SessionModelOption::from).collect(),
+                }
+            }
+            RuntimeKind::Codex => {
+                let updated = cached
+                    .codex
+                    .update_session_model_with_cwd(session_id, cwd, model, reasoning_effort)
+                    .await?;
+                let mut models = cached
+                    .codex
+                    .list_models_for_provider(Some(&updated.provider))
+                    .await?;
+                if models.is_empty() {
+                    models = cached.codex.list_models_for_provider(None).await?;
+                }
+                SessionModelCatalog {
+                    session_id: session_id.to_string(),
+                    provider: updated.provider,
+                    current_model: updated.model.or_else(|| model.map(ToOwned::to_owned)),
+                    current_model_display_name: None,
+                    current_reasoning_effort: updated
+                        .reasoning_effort
+                        .or_else(|| reasoning_effort.map(ToOwned::to_owned)),
+                    current_model_reasoning_efforts: Vec::new(),
+                    models: models.into_iter().map(SessionModelOption::from).collect(),
+                }
+            }
+            RuntimeKind::Claude => {
+                let target_model = model.ok_or_else(|| RuntimeError::Configuration {
+                    runtime: "claude".into(),
+                    message: "Model is required for Claude session update".into(),
+                })?;
+                let c = cached
+                    .claude
+                    .update_model(session_id, cwd, target_model, reasoning_effort)
+                    .await
+                    .map_err(|e| RuntimeError::Disconnected {
+                        runtime: "claude".into(),
+                        message: e.to_string(),
+                    })?;
+                SessionModelCatalog {
+                    session_id: c.session_id,
+                    provider: c.provider,
+                    current_model: c.current_model,
+                    current_model_display_name: None,
+                    current_reasoning_effort: c.current_reasoning_effort,
+                    current_model_reasoning_efforts: Vec::new(),
+                    models: c
+                        .models
+                        .into_iter()
+                        .map(|m| SessionModelOption {
+                            id: m.id,
+                            model: m.model,
+                            display_name: m.display_name,
+                            description: m.description,
+                            default_reasoning_effort: m.default_reasoning_effort,
+                            supported_reasoning_efforts: m.supported_reasoning_efforts,
+                        })
+                        .collect(),
+                }
+            }
+        };
+        Ok(apply_allowed_models_to_catalog(
+            catalog,
+            &self.allowed_models(kind),
+        ))
     }
 
     pub async fn create_session(
@@ -823,13 +1088,24 @@ impl RuntimeManager {
 
     pub async fn list_mcp_servers(&self, session_id: &str) -> RuntimeResult<Vec<McpServerOption>> {
         let kind = self.runtime_for_session(session_id);
+        self.list_mcp_servers_for_runtime(kind, session_id, None)
+            .await
+    }
+
+    pub async fn list_mcp_servers_for_runtime(
+        &self,
+        kind: RuntimeKind,
+        session_id: &str,
+        cwd: Option<&str>,
+    ) -> RuntimeResult<Vec<McpServerOption>> {
+        self.remember_session_runtime(session_id, kind);
         let cached = self.snapshot_adapters();
         match kind {
             RuntimeKind::Codex => cached.codex.list_mcp_servers(session_id).await,
             RuntimeKind::Claude => {
                 let servers = cached
                     .claude
-                    .list_mcp_servers(session_id)
+                    .list_mcp_servers_with_cwd(session_id, cwd)
                     .await
                     .map_err(|e| RuntimeError::Disconnected {
                         runtime: "claude".into(),
@@ -837,12 +1113,36 @@ impl RuntimeManager {
                     })?;
                 Ok(servers
                     .into_iter()
-                    .map(|s| McpServerOption {
-                        id: format!("mcp:{}", s.name),
-                        name: s.name,
-                        available: s.status == "connected" || s.status == "ok",
-                        runtime_status: Some(s.status),
-                        auth_status: None,
+                    .map(|s| {
+                        let errors = match s.status.as_str() {
+                            "authentication_required" => vec![CatalogIssue {
+                                code: "mcp_authentication_required".into(),
+                                error: "MCP 服务器需要认证".into(),
+                            }],
+                            "unavailable" => vec![CatalogIssue {
+                                code: "mcp_server_unavailable".into(),
+                                error: "MCP 服务器当前不可用".into(),
+                            }],
+                            _ => Vec::new(),
+                        };
+                        McpServerOption {
+                            kind: "mcp_server".into(),
+                            id: s.id,
+                            name: s.name,
+                            available: s.available,
+                            status: s.status.clone(),
+                            tools: s
+                                .tools
+                                .into_iter()
+                                .map(|t| McpToolOption {
+                                    name: t.name,
+                                    description: t.description,
+                                })
+                                .collect(),
+                            errors,
+                            runtime_status: Some(s.status),
+                            auth_status: None,
+                        }
                     })
                     .collect())
             }
@@ -856,6 +1156,12 @@ impl RuntimeManager {
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from);
         let mut all = Vec::new();
+        all.extend(discover_skills_in_dir(
+            &ws.join(".agents").join("skills"),
+            "repo",
+            "repo",
+            None,
+        ));
         for kind in [
             RuntimeKind::Codex,
             RuntimeKind::Antigravity,
@@ -863,20 +1169,38 @@ impl RuntimeManager {
             RuntimeKind::Claude,
         ] {
             let repo_dir = workspace_skills_dir(ws, kind);
-            all.extend(discover_skills_in_dir(
-                &repo_dir,
-                "repo",
-                "standalone",
-                None,
-            ));
+            all.extend(discover_skills_in_dir(&repo_dir, "repo", "repo", None));
             if let Some(ref h) = home {
                 let global_dir = workspace_skills_dir(h, kind);
-                all.extend(discover_skills_in_dir(
-                    &global_dir,
-                    "global",
-                    "standalone",
-                    None,
-                ));
+                all.extend(discover_skills_in_dir(&global_dir, "user", "user", None));
+            }
+        }
+        if let Some(ref h) = home {
+            all.extend(discover_skills_in_dir(
+                &h.join(".agents").join("skills"),
+                "user",
+                "user",
+                None,
+            ));
+            for plugin_root in [
+                h.join(".gemini").join("config").join("plugins"),
+                h.join(".claude").join("plugins"),
+            ] {
+                if let Ok(entries) = std::fs::read_dir(&plugin_root) {
+                    for entry in entries.flatten() {
+                        let plugin_path = entry.path();
+                        let skills_dir = plugin_path.join("skills");
+                        if skills_dir.is_dir() {
+                            let pid = entry.file_name().to_string_lossy().to_string();
+                            all.extend(discover_skills_in_dir(
+                                &skills_dir,
+                                "user",
+                                "plugin",
+                                Some(&pid),
+                            ));
+                        }
+                    }
+                }
             }
         }
         deduplicate_skills(all)

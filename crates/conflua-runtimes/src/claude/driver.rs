@@ -1,15 +1,18 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
 use super::errors::ClaudeError;
 use super::session::{
     ActivityCallback, ClaudeInterruptResult, ClaudeMcpServerOption, ClaudeModelCatalog,
-    ClaudeRuntimeConfig, ManagedClaudeSession, TerminalCallback,
+    ClaudeModelOption, ClaudeRuntimeConfig, ManagedClaudeSession, TerminalCallback,
 };
 use super::sessions_store::{ClaudeSessionInfo, ClaudeSessionStore};
+
+const CLAUDE_MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// High-level manager for native Claude Code sessions and local transcript store.
 pub struct ClaudeRuntimeAdapter {
@@ -17,6 +20,7 @@ pub struct ClaudeRuntimeAdapter {
     config: ClaudeRuntimeConfig,
     config_dir: Option<PathBuf>,
     workers: Mutex<HashMap<String, Arc<ManagedClaudeSession>>>,
+    model_cache: Mutex<Option<(Instant, Vec<ClaudeModelOption>)>>,
     activity_cb: Mutex<Option<ActivityCallback>>,
     terminal_cb: Mutex<Option<TerminalCallback>>,
 }
@@ -32,6 +36,7 @@ impl ClaudeRuntimeAdapter {
             config,
             config_dir,
             workers: Mutex::new(HashMap::new()),
+            model_cache: Mutex::new(None),
             activity_cb: Mutex::new(None),
             terminal_cb: Mutex::new(None),
         }
@@ -243,16 +248,87 @@ impl ClaudeRuntimeAdapter {
         }
     }
 
+    pub async fn list_models(&self) -> Result<Vec<ClaudeModelOption>, ClaudeError> {
+        if let Ok(map) = self.workers.lock() {
+            for worker in map.values() {
+                if worker.is_alive() && !worker.models.is_empty() {
+                    return Ok(worker.models.clone());
+                }
+            }
+        }
+        if let Ok(cache) = self.model_cache.lock() {
+            if let Some((fetched_at, models)) = cache.as_ref() {
+                if fetched_at.elapsed() < CLAUDE_MODEL_CACHE_TTL && !models.is_empty() {
+                    return Ok(models.clone());
+                }
+            }
+        }
+        let probe_cwd = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .display()
+            .to_string();
+        let probe_id = crate::agent_setup::types::new_uuid_v4().to_string();
+        let worker = ManagedClaudeSession::start(
+            probe_id,
+            probe_cwd,
+            &self.config,
+            &self.conflua_url,
+            false,
+            "probe".to_string(),
+            None,
+            None,
+            None,
+            Arc::new(|_| {}),
+            Arc::new(|_, _, _| {}),
+        )
+        .await?;
+        let models = worker.models.clone();
+        worker.close();
+        if !models.is_empty() {
+            if let Ok(mut cache) = self.model_cache.lock() {
+                *cache = Some((Instant::now(), models.clone()));
+            }
+        }
+        Ok(models)
+    }
+
     pub async fn model_catalog(&self, session_id: &str) -> Result<ClaudeModelCatalog, ClaudeError> {
-        let worker = self.ensure_worker(session_id, None, None, None).await?;
+        self.model_catalog_with_cwd(session_id, None).await
+    }
+
+    pub async fn model_catalog_with_cwd(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+    ) -> Result<ClaudeModelCatalog, ClaudeError> {
+        let worker = self.ensure_worker(session_id, cwd, None, None).await?;
         Ok(worker.catalog())
+    }
+
+    pub async fn update_model(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<ClaudeModelCatalog, ClaudeError> {
+        let worker = self.ensure_worker(session_id, cwd, None, None).await?;
+        worker.set_model(model, effort).await
     }
 
     pub async fn list_mcp_servers(
         &self,
         session_id: &str,
     ) -> Result<Vec<ClaudeMcpServerOption>, ClaudeError> {
-        let worker = self.ensure_worker(session_id, None, None, None).await?;
+        self.list_mcp_servers_with_cwd(session_id, None).await
+    }
+
+    pub async fn list_mcp_servers_with_cwd(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+    ) -> Result<Vec<ClaudeMcpServerOption>, ClaudeError> {
+        let worker = self.ensure_worker(session_id, cwd, None, None).await?;
         Ok(worker.mcp_catalog().await)
     }
 

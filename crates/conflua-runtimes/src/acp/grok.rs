@@ -1,8 +1,13 @@
+use std::collections::BTreeMap;
+use std::process::Stdio;
+use std::time::Duration;
+
 use serde_json::{json, Value};
 
 use crate::acp::dialect::{AcpDialect, AcpOpenState};
-use crate::acp::models::parse_config_options;
+use crate::acp::models::{parse_config_options, AcpModelOption};
 use crate::acp::rpc::AcpRpcClient;
+use crate::process::{child_environment, configure_tokio_process_group, resolve_executable_in_env};
 use crate::traits::{BoxFuture, RuntimeError, RuntimeKind, RuntimeResult};
 
 /// Grok Build ACP dialect implementation.
@@ -197,6 +202,72 @@ impl AcpDialect for GrokDialect {
                 }
             }
             Ok(state)
+        })
+    }
+
+    fn load_cli_models<'a>(
+        &'a self,
+        command: &'a [String],
+        timeout: Duration,
+        env_overrides: Option<&'a BTreeMap<String, String>>,
+    ) -> BoxFuture<'a, RuntimeResult<Vec<AcpModelOption>>> {
+        Box::pin(async move {
+            let Some(program) = command.first().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                return Err(RuntimeError::Configuration {
+                    runtime: "grok".into(),
+                    message: "Grok ACP command cannot be blank".into(),
+                });
+            };
+            let env = child_environment(env_overrides);
+            let resolved = resolve_executable_in_env(
+                program,
+                Some(conflua_domain::models::AgentRuntime::Grok),
+                &env,
+            );
+            let mut cmd = tokio::process::Command::new(&resolved);
+            cmd.args(["--no-auto-update", "models"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .envs(&env);
+            configure_tokio_process_group(&mut cmd);
+            let output = tokio::time::timeout(timeout, cmd.output())
+                .await
+                .map_err(|_| RuntimeError::Timeout {
+                    runtime: "grok".into(),
+                    operation: "models".into(),
+                })?
+                .map_err(|err| RuntimeError::Process {
+                    runtime: "grok".into(),
+                    message: format!("failed to spawn Grok models command {resolved:?}: {err}"),
+                })?;
+            if !output.status.success() {
+                let combined = format!(
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stderr),
+                    String::from_utf8_lossy(&output.stdout)
+                );
+                let msg = if Self::is_auth_failure_output(&combined) {
+                    "Grok Build 认证失败，请检查 CLI 登录状态".to_string()
+                } else {
+                    "Unable to list Grok Build models".to_string()
+                };
+                return Err(RuntimeError::Disconnected {
+                    runtime: "grok".into(),
+                    message: msg,
+                });
+            }
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let slugs = Self::parse_cli_models_output(&stdout)?;
+            Ok(slugs
+                .into_iter()
+                .map(|slug| AcpModelOption {
+                    name: slug.clone(),
+                    model_id: slug,
+                    default_reasoning_effort: None,
+                    supported_reasoning_efforts: Vec::new(),
+                })
+                .collect())
         })
     }
 }
