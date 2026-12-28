@@ -9,6 +9,7 @@ use conflua_domain::domain_error::DomainError;
 use conflua_domain::models::{
     Channel, ChannelStatus, Member, MemberKind, Presence, Room, WorkspaceKind,
 };
+use conflua_domain::read_cursors::UpdateReadCursors;
 use conflua_domain::tsid::new_tsid;
 use conflua_storage::MessageFilter;
 use serde::Deserialize;
@@ -976,27 +977,45 @@ async fn channel_message_heads(
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let rows = state
+    let (rows, has_active_agents) = state
         .storage
-        .list_channel_message_heads()
+        .list_channel_message_heads_summary()
         .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let attached = state
+        .read_cursors
+        .attach_seen_seqs(&rows)
         .map_err(|e| AppError::new(e, rid))?;
-    let heads: Vec<serde_json::Value> = rows
+    let heads: Vec<serde_json::Value> = attached
         .into_iter()
-        .map(|(room_id, channel_id, latest_seq)| {
+        .map(|head| {
             json!({
-                "roomId": room_id,
-                "channelId": channel_id,
-                "latestSeq": latest_seq,
+                "roomId": head.room_id,
+                "channelId": head.channel_id,
+                "latestSeq": head.latest_seq,
+                "seenSeq": head.seen_seq,
             })
         })
         .collect();
     let mut resp = Json(heads).into_response();
     resp.headers_mut().insert(
         axum::http::header::HeaderName::from_static("x-conflua-active-agents"),
-        axum::http::HeaderValue::from_static("0"),
+        axum::http::HeaderValue::from_static(if has_active_agents { "1" } else { "0" }),
     );
     Ok(resp)
+}
+
+async fn update_read_cursors(
+    State(state): State<AppState>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<UpdateReadCursors>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let updated = state
+        .read_cursors
+        .update(body)
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(updated).into_response())
 }
 
 async fn channel_skills(
@@ -1066,4 +1085,439 @@ pub fn router() -> Router<AppState> {
         )
         .route("/channel/{channel_id}/skills", get(channel_skills))
         .route("/channel/message-heads", get(channel_message_heads))
+        .route("/channel/read-cursors", patch(update_read_cursors))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::Request;
+    use conflua_domain::models::{Message, Session};
+    use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+    use serde_json::Value;
+    use tempfile::tempdir;
+    use tower::ServiceExt as _;
+
+    use crate::{build_app, AppConfig};
+
+    async fn read_json(resp: axum::response::Response) -> Value {
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn setup_app() -> (tempfile::TempDir, Storage, axum::Router) {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("http-read-cursors.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let cfg = AppConfig::new(dir.path().to_path_buf(), dir.path().join("static"));
+        let state = AppState::new(cfg, storage.clone()).unwrap();
+        let app = build_app(state);
+        (dir, storage, app)
+    }
+
+    #[tokio::test]
+    async fn message_heads_and_read_cursors_http_contract_end_to_end() {
+        let (dir, storage, app) = setup_app().await;
+        let now = Utc::now();
+
+        let room_id = "r_http_1".to_string();
+        let ch_a = "c_http_a".to_string();
+        let ch_b = "c_http_b".to_string();
+        let ch_c = "c_http_c".to_string();
+        let ch_archived = "c_http_archived".to_string();
+
+        storage
+            .insert_room(&Room {
+                id: room_id.clone(),
+                name: "HTTP Room".into(),
+                workspace_path: dir.path().to_string_lossy().to_string(),
+                raw_workspace_path: dir.path().to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+
+        for (cid, name, is_default, status) in [
+            (&ch_a, "默认", true, ChannelStatus::Active),
+            (&ch_b, "空频道", false, ChannelStatus::Active),
+            (&ch_archived, "已归档", false, ChannelStatus::Archived),
+        ] {
+            storage
+                .insert_channel(&Channel {
+                    id: cid.clone(),
+                    room_id: room_id.clone(),
+                    name: name.into(),
+                    description: String::new(),
+                    working_path: dir.path().to_string_lossy().to_string(),
+                    is_default,
+                    status,
+                    workspace_kind: WorkspaceKind::Existing,
+                    branch: None,
+                    base_branch: None,
+                    base_commit: None,
+                    created_at: Some(now),
+                    archived_at: if status == ChannelStatus::Archived {
+                        Some(now)
+                    } else {
+                        None
+                    },
+                })
+                .await
+                .unwrap();
+        }
+
+        storage
+            .upsert_session(
+                &room_id,
+                &Session {
+                    id: "sess-a".into(),
+                    name: "后端".into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+
+        storage
+            .insert_member(
+                &room_id,
+                &ch_a,
+                &Member {
+                    id: "human-a".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "用户".into(),
+                    initials: "用".into(),
+                    presence: Presence::Available,
+                    activity: String::new(),
+                    activity_source: String::new(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                &room_id,
+                &ch_a,
+                &Member {
+                    id: "agent-a".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-a".into()),
+                    group_id: None,
+                    name: "后端".into(),
+                    initials: "后".into(),
+                    presence: Presence::Available,
+                    activity: String::new(),
+                    activity_source: String::new(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let mk_msg = |id: &str, sender: &str| Message {
+            id: id.into(),
+            publication_id: None,
+            seq: 0,
+            sender_id: sender.into(),
+            sender_name: sender.into(),
+            content: "hello".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec![],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec![],
+            reply_to_message_id: None,
+            created_at: now,
+            deliveries: vec![],
+        };
+        // Agent msg seq=1, Human msg seq=2 -> latestSeq must stay 1
+        storage
+            .publish_message_atomic(&room_id, &ch_a, &mut mk_msg("m1", "agent-a"))
+            .await
+            .unwrap();
+        storage
+            .publish_message_atomic(&room_id, &ch_a, &mut mk_msg("m2", "human-a"))
+            .await
+            .unwrap();
+
+        let cursors_file = dir.path().join("read-cursors.json");
+        assert!(!cursors_file.exists());
+
+        // 1. First GET establishes baseline and returns real x-conflua-active-agents = "1"
+        let first = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/channel/message-heads")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(
+            first
+                .headers()
+                .get("x-conflua-active-agents")
+                .and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+        let first_body = read_json(first).await;
+        assert_eq!(
+            first_body,
+            json!([
+                {"roomId": room_id, "channelId": ch_a, "latestSeq": 1, "seenSeq": 1},
+                {"roomId": room_id, "channelId": ch_b, "latestSeq": 0, "seenSeq": 0},
+            ])
+        );
+        assert!(cursors_file.is_file());
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(&cursors_file).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            json!({
+                "version": 1,
+                "initialized": true,
+                "channels": { room_id.clone(): { ch_a.clone(): 1 } }
+            })
+        );
+
+        // 2. New agent message in ch_a + brand new channel ch_c with agent message
+        storage
+            .publish_message_atomic(&room_id, &ch_a, &mut mk_msg("m3", "agent-a"))
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: ch_c.clone(),
+                room_id: room_id.clone(),
+                name: "新频道".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: false,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now + chrono::Duration::seconds(1)),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                &room_id,
+                &ch_c,
+                &Member {
+                    id: "agent-c".into(),
+                    kind: MemberKind::Agent,
+                    session_id: None,
+                    group_id: None,
+                    name: "前端".into(),
+                    initials: "前".into(),
+                    presence: Presence::Offline,
+                    activity: String::new(),
+                    activity_source: String::new(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .publish_message_atomic(&room_id, &ch_c, &mut mk_msg("mc1", "agent-c"))
+            .await
+            .unwrap();
+
+        let second = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/channel/message-heads")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::OK);
+        assert_eq!(
+            read_json(second).await,
+            json!([
+                {"roomId": room_id, "channelId": ch_a, "latestSeq": 3, "seenSeq": 1},
+                {"roomId": room_id, "channelId": ch_b, "latestSeq": 0, "seenSeq": 0},
+                {"roomId": room_id, "channelId": ch_c, "latestSeq": 1, "seenSeq": 0},
+            ])
+        );
+
+        // 3. PATCH /api/channel/read-cursors merges monotonically and returns updated entries
+        let patch_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/channel/read-cursors")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "cursors": [
+                                {"roomId": room_id, "channelId": ch_a, "seenSeq": 3},
+                                {"room_id": room_id, "channel_id": ch_c, "seen_seq": 1},
+                                {"roomId": room_id, "channelId": ch_a, "seenSeq": 2},
+                            ]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(patch_resp.status(), StatusCode::OK);
+        assert_eq!(
+            read_json(patch_resp).await,
+            json!({
+                "updated": [
+                    {"roomId": room_id, "channelId": ch_a, "seenSeq": 3},
+                    {"roomId": room_id, "channelId": ch_c, "seenSeq": 1},
+                ]
+            })
+        );
+
+        // Lower value does not regress
+        let lower_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/api/channel/read-cursors")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "cursors": [{"roomId": room_id, "channelId": ch_a, "seenSeq": 1}]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(lower_resp.status(), StatusCode::OK);
+        assert_eq!(
+            read_json(lower_resp).await,
+            json!({"updated": [{"roomId": room_id, "channelId": ch_a, "seenSeq": 3}]})
+        );
+
+        // 4. PATCH /api/channel/{channel_id} still works with zero route conflict
+        let rename_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/channel/{ch_b}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"name": "重命名频道"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rename_resp.status(), StatusCode::OK);
+        assert_eq!(read_json(rename_resp).await["name"], "重命名频道");
+
+        // 5. Validation errors return 422 validation_error
+        for bad_body in [
+            json!({}),
+            json!({"cursors": []}),
+            json!({"cursors": [{"roomId": room_id, "channelId": ch_a, "seenSeq": true}]}),
+            json!({"cursors": [{"roomId": room_id, "channelId": ch_a, "seenSeq": -1}]}),
+            json!({"cursors": [{"roomId": room_id, "channelId": ch_a, "seenSeq": 1}], "extra": 1}),
+            json!({"cursors": [{"roomId": "bad\nroom", "channelId": ch_a, "seenSeq": 1}]}),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PATCH")
+                        .uri("/api/channel/read-cursors")
+                        .header("content-type", "application/json")
+                        .body(Body::from(bad_body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(read_json(resp).await["code"], "validation_error");
+        }
+
+        // 6. Corrupt file on disk degrades GET to latestSeq without overwriting
+        let corrupt_raw = "{broken-json";
+        std::fs::write(&cursors_file, corrupt_raw).unwrap();
+        let degraded = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/channel/message-heads")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(degraded.status(), StatusCode::OK);
+        assert_eq!(
+            read_json(degraded).await,
+            json!([
+                {"roomId": room_id, "channelId": ch_a, "latestSeq": 3, "seenSeq": 3},
+                {"roomId": room_id, "channelId": ch_b, "latestSeq": 0, "seenSeq": 0},
+                {"roomId": room_id, "channelId": ch_c, "latestSeq": 1, "seenSeq": 1},
+            ])
+        );
+        assert_eq!(std::fs::read_to_string(&cursors_file).unwrap(), corrupt_raw);
+
+        // 7. Save failure returns 503 read_cursors_save_failed
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+            let err_resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PATCH")
+                        .uri("/api/channel/read-cursors")
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            json!({
+                                "cursors": [{"roomId": room_id, "channelId": ch_a, "seenSeq": 99}]
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(err_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(
+                read_json(err_resp).await["code"],
+                "read_cursors_save_failed"
+            );
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        storage.pool().close().await;
+    }
 }

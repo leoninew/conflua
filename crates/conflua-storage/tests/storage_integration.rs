@@ -1062,3 +1062,366 @@ async fn pending_delivery_probe_atomic_claim_prevents_double_claim_and_completes
 
     storage.pool().close().await;
 }
+
+#[tokio::test]
+async fn channel_message_heads_summary_filters_active_excludes_human_and_reports_active_agents() {
+    let (_dir, storage) = setup_storage().await;
+    let base_time = Utc::now();
+
+    // Empty database -> empty heads, has_active_agents = false
+    let (empty_heads, empty_agents) = storage.list_channel_message_heads_summary().await.unwrap();
+    assert!(empty_heads.is_empty());
+    assert!(!empty_agents);
+
+    // Room 1 (active) + Room 2 (will be soft-deleted)
+    let room1_id = "0001_room_active".to_string();
+    let room2_id = "0002_room_deleted".to_string();
+    for (rid, ws) in [(&room1_id, "/tmp/ws-r1"), (&room2_id, "/tmp/ws-r2")] {
+        storage
+            .insert_room(&Room {
+                id: rid.clone(),
+                name: rid.clone(),
+                workspace_path: ws.into(),
+                raw_workspace_path: ws.into(),
+                description: String::new(),
+                created_at: Some(base_time),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    // Channels in room1: default (created later to test is_default DESC), active_empty (earlier),
+    // active_human_only, archived, and deleted.
+    let ch_default = "ch_default".to_string();
+    let ch_empty = "ch_empty".to_string();
+    let ch_human_only = "ch_human_only".to_string();
+    let ch_archived = "ch_archived".to_string();
+    let ch_deleted = "ch_deleted".to_string();
+    let ch_in_deleted_room = "ch_deleted_room".to_string();
+
+    for ch in [
+        Channel {
+            id: ch_empty.clone(),
+            room_id: room1_id.clone(),
+            name: "Empty".into(),
+            description: String::new(),
+            working_path: "/tmp/ws-r1".into(),
+            is_default: false,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(base_time),
+            archived_at: None,
+        },
+        Channel {
+            id: ch_human_only.clone(),
+            room_id: room1_id.clone(),
+            name: "HumanOnly".into(),
+            description: String::new(),
+            working_path: "/tmp/ws-r1".into(),
+            is_default: false,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(base_time + Duration::seconds(1)),
+            archived_at: None,
+        },
+        Channel {
+            id: ch_default.clone(),
+            room_id: room1_id.clone(),
+            name: "默认".into(),
+            description: String::new(),
+            working_path: "/tmp/ws-r1".into(),
+            is_default: true,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(base_time + Duration::seconds(10)),
+            archived_at: None,
+        },
+        Channel {
+            id: ch_archived.clone(),
+            room_id: room1_id.clone(),
+            name: "Archived".into(),
+            description: String::new(),
+            working_path: "/tmp/ws-r1".into(),
+            is_default: false,
+            status: ChannelStatus::Archived,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(base_time + Duration::seconds(2)),
+            archived_at: Some(base_time),
+        },
+        Channel {
+            id: ch_deleted.clone(),
+            room_id: room1_id.clone(),
+            name: "Deleted".into(),
+            description: String::new(),
+            working_path: "/tmp/ws-r1".into(),
+            is_default: false,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(base_time + Duration::seconds(3)),
+            archived_at: None,
+        },
+        Channel {
+            id: ch_in_deleted_room.clone(),
+            room_id: room2_id.clone(),
+            name: "默认".into(),
+            description: String::new(),
+            working_path: "/tmp/ws-r2".into(),
+            is_default: true,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(base_time),
+            archived_at: None,
+        },
+    ] {
+        storage.insert_channel(&ch).await.unwrap();
+    }
+
+    // Sessions for agents
+    for (rid, sid, presence) in [
+        (&room1_id, "sess-offline", Presence::Offline),
+        (&room1_id, "sess-archived", Presence::Available),
+        (&room1_id, "sess-active", Presence::Busy),
+        (&room2_id, "sess-deleted-room", Presence::Available),
+    ] {
+        storage
+            .upsert_session(
+                rid,
+                &Session {
+                    id: sid.into(),
+                    name: sid.into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    presence,
+                    observed_at: Some(base_time),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    // Members in ch_default: human + offline bound agent + unbound available agent
+    let mk_member = |id: &str, kind: MemberKind, sid: Option<&str>, presence: Presence| Member {
+        id: id.into(),
+        kind,
+        session_id: sid.map(str::to_string),
+        group_id: None,
+        name: id.into(),
+        initials: "M".into(),
+        presence,
+        activity: String::new(),
+        activity_source: String::new(),
+        observed_at: Some(base_time),
+        deleted_at: None,
+    };
+    storage
+        .insert_member(
+            &room1_id,
+            &ch_default,
+            &mk_member("human-def", MemberKind::Human, None, Presence::Available),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room1_id,
+            &ch_default,
+            &mk_member(
+                "agent-offline",
+                MemberKind::Agent,
+                Some("sess-offline"),
+                Presence::Offline,
+            ),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room1_id,
+            &ch_default,
+            &mk_member(
+                "agent-unbound",
+                MemberKind::Agent,
+                None,
+                Presence::Available,
+            ),
+        )
+        .await
+        .unwrap();
+
+    // Members in ch_human_only, ch_archived (available agent!), ch_deleted, ch_in_deleted_room
+    storage
+        .insert_member(
+            &room1_id,
+            &ch_human_only,
+            &mk_member("human-only", MemberKind::Human, None, Presence::Available),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room1_id,
+            &ch_archived,
+            &mk_member(
+                "agent-archived",
+                MemberKind::Agent,
+                Some("sess-archived"),
+                Presence::Available,
+            ),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room1_id,
+            &ch_deleted,
+            &mk_member("agent-del-ch", MemberKind::Agent, None, Presence::Available),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room2_id,
+            &ch_in_deleted_room,
+            &mk_member(
+                "agent-del-room",
+                MemberKind::Agent,
+                Some("sess-deleted-room"),
+                Presence::Available,
+            ),
+        )
+        .await
+        .unwrap();
+
+    let mk_msg = |id: &str, sender: &str| Message {
+        id: id.into(),
+        publication_id: None,
+        seq: 0,
+        sender_id: sender.into(),
+        sender_name: sender.into(),
+        content: format!("msg {id}"),
+        capabilities: vec![],
+        mentioned_member_ids: vec![],
+        mentioned_group_ids: vec![],
+        group_mentions: vec![],
+        recipient_ids: vec![],
+        reply_to_message_id: None,
+        created_at: base_time,
+        deliveries: vec![],
+    };
+
+    // ch_default: seq 1 human, seq 2 agent, seq 3 human, seq 4 agent (soft-deleted) -> latest_seq = 2
+    storage
+        .publish_message_atomic(&room1_id, &ch_default, &mut mk_msg("m1", "human-def"))
+        .await
+        .unwrap();
+    storage
+        .publish_message_atomic(&room1_id, &ch_default, &mut mk_msg("m2", "agent-offline"))
+        .await
+        .unwrap();
+    storage
+        .publish_message_atomic(&room1_id, &ch_default, &mut mk_msg("m3", "human-def"))
+        .await
+        .unwrap();
+    let mut m4 = mk_msg("m4", "agent-offline");
+    storage
+        .publish_message_atomic(&room1_id, &ch_default, &mut m4)
+        .await
+        .unwrap();
+    storage
+        .mark_message_deleted(&room1_id, &ch_default, "m4", base_time)
+        .await
+        .unwrap();
+
+    // ch_human_only: seq 1 human only -> latest_seq = 0
+    storage
+        .publish_message_atomic(&room1_id, &ch_human_only, &mut mk_msg("mh1", "human-only"))
+        .await
+        .unwrap();
+
+    // Archived channel, deleted channel, and deleted room also have agent messages
+    storage
+        .publish_message_atomic(
+            &room1_id,
+            &ch_archived,
+            &mut mk_msg("ma1", "agent-archived"),
+        )
+        .await
+        .unwrap();
+    storage
+        .publish_message_atomic(&room1_id, &ch_deleted, &mut mk_msg("md1", "agent-del-ch"))
+        .await
+        .unwrap();
+    storage
+        .publish_message_atomic(
+            &room2_id,
+            &ch_in_deleted_room,
+            &mut mk_msg("mr1", "agent-del-room"),
+        )
+        .await
+        .unwrap();
+
+    // Soft-delete ch_deleted and room2
+    storage
+        .delete_channel(&room1_id, &ch_deleted, base_time)
+        .await
+        .unwrap();
+    storage.delete_room(&room2_id, base_time).await.unwrap();
+
+    // Active channels returned in exact order: default first, then by created_at ASC;
+    // empty & human-only channels present with 0; archived/deleted excluded;
+    // has_active_agents is false because active agents in archived/deleted rooms don't count,
+    // offline/unbound agents don't count.
+    let (heads, has_active_agents) = storage.list_channel_message_heads_summary().await.unwrap();
+    assert_eq!(
+        heads,
+        vec![
+            (room1_id.clone(), ch_default.clone(), 2),
+            (room1_id.clone(), ch_empty.clone(), 0),
+            (room1_id.clone(), ch_human_only.clone(), 0),
+        ]
+    );
+    assert!(!has_active_agents);
+    assert_eq!(storage.list_channel_message_heads().await.unwrap(), heads);
+
+    // Add an active bound busy agent in active channel -> has_active_agents flips to true
+    storage
+        .insert_member(
+            &room1_id,
+            &ch_empty,
+            &mk_member(
+                "agent-busy",
+                MemberKind::Agent,
+                Some("sess-active"),
+                Presence::Busy,
+            ),
+        )
+        .await
+        .unwrap();
+    let (_heads_after, has_active_after) =
+        storage.list_channel_message_heads_summary().await.unwrap();
+    assert!(has_active_after);
+
+    storage.pool().close().await;
+}

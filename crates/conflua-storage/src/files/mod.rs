@@ -1,9 +1,13 @@
 pub mod images;
 pub mod preferences;
+pub mod read_cursors;
 pub mod ui_order;
 
 pub use images::{LocalImageStore, DEFAULT_MAX_IMAGE_BYTES};
 pub use preferences::PreferencesStore;
+pub use read_cursors::{
+    ChannelMessageHeadWithSeen, ReadCursorsLoadState, ReadCursorsSnapshot, ReadCursorsStore,
+};
 pub use ui_order::UiOrderStore;
 
 use std::fs::File;

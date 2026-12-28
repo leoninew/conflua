@@ -4,7 +4,7 @@ use std::sync::Arc;
 use conflua_desktop_host::DesktopHostService;
 use conflua_domain::VERSION;
 use conflua_remote::RemoteAccessManager;
-use conflua_storage::{LocalImageStore, PreferencesStore, Storage, UiOrderStore};
+use conflua_storage::{LocalImageStore, PreferencesStore, ReadCursorsStore, Storage, UiOrderStore};
 use conflua_workspace::WorkspaceFilesService;
 
 use crate::ports::{
@@ -42,6 +42,7 @@ pub struct AppState {
     pub storage: Storage,
     pub preferences: Arc<PreferencesStore>,
     pub ui_order: Arc<UiOrderStore>,
+    pub read_cursors: Arc<ReadCursorsStore>,
     pub images: Arc<LocalImageStore>,
     pub workspace: Arc<WorkspaceFilesService>,
     pub desktop: Option<Arc<DesktopHostService>>,
@@ -58,6 +59,7 @@ impl AppState {
     ) -> Result<Self, conflua_domain::domain_error::DomainError> {
         let prefs_path = config.user_root.join("preferences.json");
         let ui_order_path = config.user_root.join("ui-order.json");
+        let read_cursors_path = config.user_root.join("read-cursors.json");
         let images_root = config.user_root.join("data").join("rooms");
         let images = LocalImageStore::new(images_root, None, config.image_max_bytes)?;
         Ok(Self {
@@ -65,6 +67,7 @@ impl AppState {
             storage,
             preferences: Arc::new(PreferencesStore::new(prefs_path)),
             ui_order: Arc::new(UiOrderStore::new(ui_order_path)),
+            read_cursors: Arc::new(ReadCursorsStore::new(read_cursors_path)),
             images: Arc::new(images),
             workspace: Arc::new(WorkspaceFilesService::default()),
             desktop: None,

@@ -4,6 +4,7 @@ pub mod errors;
 pub mod markdown;
 pub mod models;
 pub mod preferences;
+pub mod read_cursors;
 pub mod sidecar;
 pub mod tsid;
 pub mod ui_order;

@@ -5,7 +5,10 @@ pub mod repo;
 pub mod sql_split;
 pub mod url;
 
-pub use files::{LocalImageStore, PreferencesStore, UiOrderStore};
+pub use files::{
+    ChannelMessageHeadWithSeen, LocalImageStore, PreferencesStore, ReadCursorsLoadState,
+    ReadCursorsSnapshot, ReadCursorsStore, UiOrderStore,
+};
 pub use migrations::{
     migrate_database_from_url, migrate_postgres, migrate_sqlite, MigrationResult,
     POSTGRESQL_MIGRATIONS, SQLITE_MIGRATIONS,

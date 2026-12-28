@@ -1852,34 +1852,123 @@ impl Storage {
     pub async fn list_channel_message_heads(
         &self,
     ) -> Result<Vec<(String, String, i64)>, DomainError> {
+        let (heads, _) = self.list_channel_message_heads_summary().await?;
+        Ok(heads)
+    }
+
+    pub async fn list_channel_message_heads_summary(
+        &self,
+    ) -> Result<(Vec<(String, String, i64)>, bool), DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let rows = sqlx::query(
-                    "SELECT room_id, channel_id, MAX(seq) AS latest_seq
-                     FROM messages WHERE is_deleted = 0
-                     GROUP BY room_id, channel_id",
+                    "SELECT c.room_id AS room_id, c.id AS channel_id, COALESCE(MAX(m.seq), 0) AS latest_seq
+                     FROM channels c
+                     INNER JOIN rooms r ON r.id = c.room_id AND r.is_deleted = 0
+                     LEFT JOIN messages m
+                       ON m.room_id = c.room_id
+                      AND m.channel_id = c.id
+                      AND m.is_deleted = 0
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM members hm
+                          WHERE hm.room_id = c.room_id
+                            AND hm.channel_id = c.id
+                            AND hm.kind = 'human'
+                            AND hm.is_deleted = 0
+                            AND hm.id = m.publisher_id
+                      )
+                     WHERE c.is_deleted = 0 AND c.status = 'active'
+                     GROUP BY c.room_id, c.id, c.is_default, c.created_at
+                     ORDER BY c.room_id ASC, c.is_default DESC, c.created_at ASC, c.id ASC",
                 )
                 .fetch_all(p)
                 .await
                 .map_err(map_sqlx_error)?;
-                Ok(rows
+                let heads: Vec<(String, String, i64)> = rows
                     .into_iter()
                     .map(|r| (r.get("room_id"), r.get("channel_id"), r.get("latest_seq")))
-                    .collect())
+                    .collect();
+                if heads.is_empty() {
+                    return Ok((heads, false));
+                }
+                let has_active_agents: i64 = sqlx::query_scalar(
+                    "SELECT EXISTS(
+                         SELECT 1
+                         FROM members m
+                         INNER JOIN channels c
+                           ON c.room_id = m.room_id
+                          AND c.id = m.channel_id
+                          AND c.is_deleted = 0
+                          AND c.status = 'active'
+                         INNER JOIN rooms r
+                           ON r.id = c.room_id
+                          AND r.is_deleted = 0
+                         WHERE m.kind = 'agent'
+                           AND m.is_deleted = 0
+                           AND m.session_id IS NOT NULL
+                           AND m.presence IN ('available', 'busy')
+                     )",
+                )
+                .fetch_one(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok((heads, has_active_agents != 0))
             }
             DbPool::Postgres(p) => {
                 let rows = sqlx::query(
-                    "SELECT room_id, channel_id, MAX(seq) AS latest_seq
-                     FROM messages WHERE NOT is_deleted
-                     GROUP BY room_id, channel_id",
+                    "SELECT c.room_id AS room_id, c.id AS channel_id, COALESCE(MAX(m.seq), 0::BIGINT) AS latest_seq
+                     FROM channels c
+                     INNER JOIN rooms r ON r.id = c.room_id AND NOT r.is_deleted
+                     LEFT JOIN messages m
+                       ON m.room_id = c.room_id
+                      AND m.channel_id = c.id
+                      AND NOT m.is_deleted
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM members hm
+                          WHERE hm.room_id = c.room_id
+                            AND hm.channel_id = c.id
+                            AND hm.kind = 'human'
+                            AND NOT hm.is_deleted
+                            AND hm.id = m.publisher_id
+                      )
+                     WHERE NOT c.is_deleted AND c.status = 'active'
+                     GROUP BY c.room_id, c.id, c.is_default, c.created_at
+                     ORDER BY c.room_id ASC, c.is_default DESC, c.created_at ASC, c.id ASC",
                 )
                 .fetch_all(p)
                 .await
                 .map_err(map_sqlx_error)?;
-                Ok(rows
+                let heads: Vec<(String, String, i64)> = rows
                     .into_iter()
                     .map(|r| (r.get("room_id"), r.get("channel_id"), r.get("latest_seq")))
-                    .collect())
+                    .collect();
+                if heads.is_empty() {
+                    return Ok((heads, false));
+                }
+                let has_active_agents: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(
+                         SELECT 1
+                         FROM members m
+                         INNER JOIN channels c
+                           ON c.room_id = m.room_id
+                          AND c.id = m.channel_id
+                          AND NOT c.is_deleted
+                          AND c.status = 'active'
+                         INNER JOIN rooms r
+                           ON r.id = c.room_id
+                          AND NOT r.is_deleted
+                         WHERE m.kind = 'agent'
+                           AND NOT m.is_deleted
+                           AND m.session_id IS NOT NULL
+                           AND m.presence IN ('available', 'busy')
+                     )",
+                )
+                .fetch_one(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok((heads, has_active_agents))
             }
         }
     }
