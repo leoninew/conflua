@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path as AxumPath, Query, Request, State};
+use axum::extract::ws::{CloseFrame, Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, FromRequestParts, Path as AxumPath, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -12,12 +14,14 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use conflua_desktop_host::{is_loopback_host, is_loopback_origin};
 use conflua_remote::{
-    active_lan_interfaces, pairing_url_for, AccessMode, AccessState, AddGatewayRequest,
-    CreatePeerRequest, DeviceGrant, LanInterface, PendingPairing, RemoteAccessError,
-    RemoteAccessManager, RemoteAccessSnapshot, RemotePeerTargetView, RemoteRequestContext,
-    SaveLanConfigRequest, SaveRemoteConfigRequest, TunnelOptions, UpdateGatewayRequest,
+    active_lan_interfaces, format_rfc3339_utc, pairing_url_for, AccessMode, AccessState,
+    AddGatewayRequest, CreatePeerRequest, DeviceGrant, LanInterface, PeerStatus, PeerWebSocket,
+    PeerWsFrame, PendingPairing, RemoteAccessError, RemoteAccessManager, RemoteAccessSnapshot,
+    RemotePeerTarget, RemotePeerTargetView, RemoteRequestContext, SaveLanConfigRequest,
+    SaveRemoteConfigRequest, TunnelOptions, UpdateGatewayRequest,
 };
 use conflua_storage::files::preferences::PreferencesStore;
+use futures_util::future::join_all;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -89,7 +93,20 @@ impl RemoteAccessHandle {
 
     /// Attach the fully assembled `axum::Router` for Gate tunnel & LAN dispatch, then start services.
     pub async fn attach_and_start(&self, router: Router) -> Result<(), RemoteAccessError> {
-        self.manager.attach_router(router, TunnelOptions::default());
+        self.attach_and_start_with_local_url(router, None).await
+    }
+
+    /// Attach `router` with an optional loopback base URL (e.g. `http://127.0.0.1:PORT`) for Gate WebSocket tunneling.
+    pub async fn attach_and_start_with_local_url(
+        &self,
+        router: Router,
+        local_url: Option<String>,
+    ) -> Result<(), RemoteAccessError> {
+        let opts = TunnelOptions {
+            local_ws_base_url: local_url,
+            ..TunnelOptions::default()
+        };
+        self.manager.attach_router(router, opts);
         if self.auto_enable_gate {
             let cfg = self.manager.get_config();
             if !cfg.enabled && !cfg.gate_url.is_empty() && !cfg.server_device_id.is_empty() {
@@ -697,6 +714,14 @@ async fn prepare_peer(
     .into_response()
 }
 
+fn peer_device_key(target: &RemotePeerTarget) -> String {
+    if !target.server_device_id.is_empty() {
+        format!("device:{}", target.server_device_id)
+    } else {
+        format!("target:{}", target.target_id)
+    }
+}
+
 async fn list_peer_projects(State(app_state): State<AppState>) -> Response {
     let Some(ref mgr) = app_state.remote_manager else {
         return Json(json!({
@@ -713,21 +738,143 @@ async fn list_peer_projects(State(app_state): State<AppState>) -> Response {
                     "id": r.id,
                     "name": r.name,
                     "workspacePath": r.workspace_path,
-                    "rawWorkspacePath": r.workspace_path,
-                    "repositoryKey": Value::Null,
+                    "rawWorkspacePath": r.raw_workspace_path,
+                    "repositoryKey": r.repository_key,
                 })
             })
             .collect::<Vec<_>>(),
         Err(_) => Vec::new(),
     };
     let cfg = mgr.get_config();
+    let raw_targets = mgr.list_peers().await.unwrap_or_default();
+    let mut grouped: BTreeMap<String, Vec<RemotePeerTarget>> = BTreeMap::new();
+    for target in raw_targets {
+        grouped
+            .entry(peer_device_key(&target))
+            .or_default()
+            .push(target);
+    }
+
+    let device_futs = grouped.into_iter().map(|(device_key, mut targets)| {
+        let mgr = mgr.clone();
+        async move {
+            targets.sort_by_key(|t| if t.mode == AccessMode::Lan { 0 } else { 1 });
+            let target_ids: Vec<String> = targets.iter().map(|t| t.target_id.clone()).collect();
+            let server_device_id = targets[0].server_device_id.clone();
+            let label = targets
+                .iter()
+                .find_map(|t| {
+                    let trimmed = t.label.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                })
+                .unwrap_or_else(|| server_device_id.clone());
+
+            let authorized: Vec<RemotePeerTarget> = targets
+                .iter()
+                .filter(|t| {
+                    t.status == PeerStatus::Authorized
+                        && t.grant_token.as_deref().is_some_and(|s| !s.is_empty())
+                })
+                .cloned()
+                .collect();
+
+            let probe_futs = authorized.into_iter().map(|target| {
+                let client = mgr.peer_client();
+                async move {
+                    let res = client.fetch_rooms(&target, None).await;
+                    (target, res)
+                }
+            });
+            let results = join_all(probe_futs).await;
+
+            let mut online_choice: Option<(String, Vec<Value>)> = None;
+            let mut offline_choice: Option<String> = None;
+            let mut revoked_targets: Vec<RemotePeerTarget> = Vec::new();
+            for (target, res) in results {
+                match res {
+                    Ok(peer_rooms) => {
+                        if online_choice.is_none() {
+                            let serialized: Vec<Value> = peer_rooms
+                                .into_iter()
+                                .map(|r| {
+                                    json!({
+                                        "id": r.id,
+                                        "name": r.name,
+                                        "workspacePath": r.workspace_path,
+                                        "rawWorkspacePath": r.raw_workspace_path,
+                                        "repositoryKey": r.repository_key,
+                                    })
+                                })
+                                .collect();
+                            online_choice = Some((target.target_id, serialized));
+                        }
+                    }
+                    Err(RemoteAccessError::Peer {
+                        status: 401,
+                        ref code,
+                    }) if code == "grant_revoked" || code == "grant_missing" => {
+                        revoked_targets.push(target);
+                    }
+                    Err(_) => {
+                        if offline_choice.is_none() {
+                            offline_choice = Some(target.target_id);
+                        }
+                    }
+                }
+            }
+            for target in revoked_targets {
+                let _ = mgr
+                    .save_peer_access(
+                        &target,
+                        &target.server_device_id,
+                        PeerStatus::Revoked,
+                        target.grant_id.as_deref(),
+                        None,
+                        None,
+                    )
+                    .await;
+            }
+
+            let (live_status, preferred_target_id, peer_rooms, synced_at) =
+                if let Some((tid, peer_rooms)) = online_choice {
+                    (
+                        "online",
+                        tid,
+                        peer_rooms,
+                        Some(format_rfc3339_utc(Utc::now())),
+                    )
+                } else if let Some(tid) = offline_choice {
+                    ("offline", tid, Vec::new(), None)
+                } else {
+                    (
+                        "unauthorized",
+                        targets[0].target_id.clone(),
+                        Vec::new(),
+                        None,
+                    )
+                };
+
+            json!({
+                "deviceKey": device_key,
+                "serverDeviceId": server_device_id,
+                "label": label,
+                "liveStatus": live_status,
+                "preferredTargetId": preferred_target_id,
+                "targetIds": target_ids,
+                "rooms": peer_rooms,
+                "syncedAt": synced_at,
+            })
+        }
+    });
+    let peers = join_all(device_futs).await;
+
     Json(json!({
         "localDevice": {
             "serverDeviceId": cfg.server_device_id,
             "label": local_hostname(),
             "rooms": rooms,
         },
-        "peers": [],
+        "peers": peers,
     }))
     .into_response()
 }
@@ -851,12 +998,149 @@ pub fn local_remote_peers_router(manager: RemoteAccessManager, app_state: AppSta
 
 // --- /local/remote-proxy/{target_id}/api/{*path} ---
 
-async fn proxy_peer_http(
+fn wire_close_code(code: u16) -> u16 {
+    if matches!(
+        code,
+        1000 | 1001 | 1002 | 1003 | 1007 | 1008 | 1009 | 1010 | 1011 | 1012 | 1013 | 1014
+    ) || (3000..5000).contains(&code)
+    {
+        code
+    } else {
+        1011
+    }
+}
+
+async fn pump_peer_websocket(
+    mut local: WebSocket,
+    mut upstream: PeerWebSocket,
+    mgr: RemoteAccessManager,
+    target: RemotePeerTarget,
+) {
+    loop {
+        tokio::select! {
+            from_local = local.recv() => {
+                match from_local {
+                    Some(Ok(AxumWsMessage::Text(text))) => {
+                        if upstream.send_text(text.to_string()).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(AxumWsMessage::Binary(bytes))) => {
+                        if upstream.send_binary(bytes.to_vec()).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(AxumWsMessage::Ping(bytes))) => {
+                        if local.send(AxumWsMessage::Pong(bytes)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(AxumWsMessage::Pong(_))) => {}
+                    Some(Ok(AxumWsMessage::Close(frame))) => {
+                        let (code, reason) = match frame {
+                            Some(f) => (wire_close_code(f.code), f.reason.to_string()),
+                            None => (1000, String::new()),
+                        };
+                        upstream.close(code, reason).await;
+                        break;
+                    }
+                    Some(Err(_)) | None => {
+                        upstream.close(1000, String::new()).await;
+                        break;
+                    }
+                }
+            }
+            from_peer = upstream.recv() => {
+                match from_peer {
+                    Some(Ok(PeerWsFrame::Text(text))) => {
+                        if local.send(AxumWsMessage::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(PeerWsFrame::Binary(bytes))) => {
+                        if local.send(AxumWsMessage::Binary(bytes.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(PeerWsFrame::Ping(bytes))) => {
+                        if upstream.send_pong(bytes).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(PeerWsFrame::Pong(_))) => {}
+                    Some(Ok(PeerWsFrame::Close { code, reason })) => {
+                        let clean_code = wire_close_code(code);
+                        if clean_code == 4401 {
+                            let _ = mgr
+                                .save_peer_access(
+                                    &target,
+                                    &target.server_device_id,
+                                    PeerStatus::Revoked,
+                                    target.grant_id.as_deref(),
+                                    None,
+                                    None,
+                                )
+                                .await;
+                        }
+                        let _ = local
+                            .send(AxumWsMessage::Close(Some(CloseFrame {
+                                code: clean_code,
+                                reason: reason.into(),
+                            })))
+                            .await;
+                        break;
+                    }
+                    Some(Err(_)) | None => {
+                        let _ = local
+                            .send(AxumWsMessage::Close(Some(CloseFrame {
+                                code: 1011,
+                                reason: "peer_disconnected".into(),
+                            })))
+                            .await;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn proxy_peer_route(
     State(mgr): State<RemoteAccessManager>,
     AxumPath((target_id, path)): AxumPath<(String, String)>,
     req: Request<Body>,
 ) -> Response {
-    let headers = req.headers();
+    let (mut parts, body) = req.into_parts();
+    let is_ws_upgrade = parts.method == Method::GET
+        && parts
+            .headers
+            .get(header::UPGRADE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+    if is_ws_upgrade {
+        if let Ok(ws_upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &mgr).await {
+            let target = match mgr.store().get_peer(&target_id).await {
+                Ok(t) => t,
+                Err(err) => return map_remote_error(err),
+            };
+            let Some(proxy) = mgr.peer_proxy() else {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({ "code": "peer_proxy_unavailable" })),
+                )
+                    .into_response();
+            };
+            let query = parts.uri.query().unwrap_or("").to_string();
+            return match proxy.connect_websocket(&target, &path, &query).await {
+                Ok(upstream) => ws_upgrade
+                    .on_upgrade(move |socket| pump_peer_websocket(socket, upstream, mgr, target))
+                    .into_response(),
+                Err(err) => map_remote_error(err),
+            };
+        }
+    }
+
+    let headers = &parts.headers;
     if headers.contains_key("service-worker") {
         return (
             StatusCode::FORBIDDEN,
@@ -884,16 +1168,16 @@ async fn proxy_peer_http(
         )
             .into_response();
     };
-    let method = req.method().clone();
+    let method = parts.method.clone();
     if !matches!(
         method,
         Method::GET | Method::HEAD | Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     ) {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
-    let query = req.uri().query().unwrap_or("").to_string();
-    let raw_headers: Vec<(String, String)> = req
-        .headers()
+    let query = parts.uri.query().unwrap_or("").to_string();
+    let raw_headers: Vec<(String, String)> = parts
+        .headers
         .iter()
         .filter_map(|(k, v)| {
             v.to_str()
@@ -901,7 +1185,7 @@ async fn proxy_peer_http(
                 .map(|s| (k.as_str().to_string(), s.to_string()))
         })
         .collect();
-    let body_bytes = match axum::body::to_bytes(req.into_body(), MAX_PROXY_BODY_BYTES).await {
+    let body_bytes = match axum::body::to_bytes(body, MAX_PROXY_BODY_BYTES).await {
         Ok(b) => b.to_vec(),
         Err(_) => {
             return (
@@ -917,15 +1201,18 @@ async fn proxy_peer_http(
     {
         Ok(proxied) => {
             let status = StatusCode::from_u16(proxied.status).unwrap_or(StatusCode::BAD_GATEWAY);
-            let mut resp = (status, proxied.body).into_response();
+            let mut builder = Response::builder().status(status);
             for (k, v) in proxied.headers {
                 if let (Ok(hn), Ok(hv)) = (
                     HeaderName::from_bytes(k.as_bytes()),
                     HeaderValue::from_str(&v),
                 ) {
-                    resp.headers_mut().append(hn, hv);
+                    builder = builder.header(hn, hv);
                 }
             }
+            let mut resp = builder
+                .body(Body::from(proxied.body))
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
             resp.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             resp.headers_mut().insert(
@@ -948,7 +1235,7 @@ async fn proxy_peer_http(
 
 pub fn local_remote_proxy_router(manager: RemoteAccessManager) -> Router {
     Router::new()
-        .route("/{target_id}/api/{*path}", any(proxy_peer_http))
+        .route("/{target_id}/api/{*path}", any(proxy_peer_route))
         .with_state(manager)
         .layer(middleware::from_fn(reject_remote_local_access))
 }

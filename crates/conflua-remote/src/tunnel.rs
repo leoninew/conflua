@@ -1,9 +1,9 @@
 use crate::crypto::format_rfc3339_utc;
 use crate::protocol::{
     build_access_result, build_auth_hello, build_device_auth_challenge_result,
-    build_device_auth_exchange_result, build_pair_decision, build_ping, build_pong,
-    build_stream_reset, decode_frame, decode_json_payload, FrameType, HEARTBEAT_INTERVAL_SECONDS,
-    HEARTBEAT_TIMEOUT_SECONDS, MAX_CHUNK_BYTES, MAX_CONCURRENT_STREAMS, STREAM_WINDOW_BYTES,
+    build_device_auth_exchange_result, build_pair_decision, build_ping, build_pong, decode_frame,
+    decode_json_payload, FrameType, HEARTBEAT_INTERVAL_SECONDS, HEARTBEAT_TIMEOUT_SECONDS,
+    MAX_CHUNK_BYTES, MAX_CONCURRENT_STREAMS, STREAM_WINDOW_BYTES,
 };
 use crate::stream_mux::{InProcessHttpHandler, StreamGrantVerifier, TunnelStreamMux};
 use crate::types::{
@@ -52,6 +52,7 @@ pub struct TunnelOptions {
     pub max_concurrent_streams: usize,
     pub stream_window_bytes: usize,
     pub max_chunk_bytes: usize,
+    pub local_ws_base_url: Option<String>,
 }
 
 impl Default for TunnelOptions {
@@ -64,6 +65,7 @@ impl Default for TunnelOptions {
             max_concurrent_streams: MAX_CONCURRENT_STREAMS,
             stream_window_bytes: STREAM_WINDOW_BYTES,
             max_chunk_bytes: MAX_CHUNK_BYTES,
+            local_ws_base_url: None,
         }
     }
 }
@@ -438,10 +440,11 @@ impl RemoteAccessTunnelClient {
                 }
             })
         };
-        let mux = TunnelStreamMux::with_limits(
+        let mux = TunnelStreamMux::with_limits_and_ws(
             Arc::clone(&self.inner.app),
             Arc::clone(&self.inner.hooks) as Arc<dyn StreamGrantVerifier>,
             send_frame,
+            self.inner.options.local_ws_base_url.clone(),
             self.inner.options.max_concurrent_streams,
             self.inner.options.stream_window_bytes,
             self.inner.options.max_chunk_bytes,
@@ -517,7 +520,6 @@ impl RemoteAccessTunnelClient {
         let reader_mux = mux.clone();
         let reader_hooks = Arc::clone(&self.inner.hooks);
         let reader_ctrl = control_tx.clone();
-        let reader_data = data_tx.clone();
         let reader_server_id = config.server_device_id.clone();
         let reader_gw_id = self.inner.gateway_id.clone();
         let reader_pong = Arc::clone(&pong_notify);
@@ -741,11 +743,13 @@ impl RemoteAccessTunnelClient {
                         reader_mux.cancel_stream(frame.stream_id, false, "", "");
                     }
                     FrameType::WsOpen => {
-                        let _ = reader_data.try_send(build_stream_reset(
-                            frame.stream_id,
-                            "unsupported",
-                            "WebSocket tunneling not yet enabled",
-                        ));
+                        reader_mux.open_ws_stream(&frame, &reader_server_id);
+                    }
+                    FrameType::WsMsg => {
+                        reader_mux.feed_ws_msg(&frame).await;
+                    }
+                    FrameType::WsClose => {
+                        reader_mux.feed_ws_close(&frame).await;
                     }
                     _ => {}
                 }

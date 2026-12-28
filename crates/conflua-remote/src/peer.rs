@@ -8,10 +8,16 @@ use crate::types::{
 };
 use axum::http::Method;
 use chrono::{DateTime, Utc};
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue as WsHeaderValue;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame as WsCloseFrame;
+use tokio_tungstenite::tungstenite::Message as TungsteniteMessage;
 use url::Url;
 
 pub const ERROR_BODY_LIMIT: usize = 16 * 1024;
@@ -719,6 +725,74 @@ impl RemotePeerClient {
 }
 
 #[derive(Debug, Clone)]
+pub enum PeerWsFrame {
+    Text(String),
+    Binary(Vec<u8>),
+    Ping(Vec<u8>),
+    Pong(Vec<u8>),
+    Close { code: u16, reason: String },
+}
+
+pub struct PeerWebSocket {
+    inner: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+}
+
+impl PeerWebSocket {
+    pub async fn send_text(&mut self, text: String) -> Result<(), String> {
+        self.inner
+            .send(TungsteniteMessage::Text(text.into()))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn send_binary(&mut self, data: Vec<u8>) -> Result<(), String> {
+        self.inner
+            .send(TungsteniteMessage::Binary(data.into()))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn send_pong(&mut self, data: Vec<u8>) -> Result<(), String> {
+        self.inner
+            .send(TungsteniteMessage::Pong(data.into()))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn close(&mut self, code: u16, reason: String) {
+        let frame = WsCloseFrame {
+            code: CloseCode::from(code),
+            reason: reason.into(),
+        };
+        let _ = self
+            .inner
+            .send(TungsteniteMessage::Close(Some(frame)))
+            .await;
+    }
+
+    pub async fn recv(&mut self) -> Option<Result<PeerWsFrame, String>> {
+        let item = self.inner.next().await?;
+        Some(match item {
+            Ok(TungsteniteMessage::Text(s)) => Ok(PeerWsFrame::Text(s.to_string())),
+            Ok(TungsteniteMessage::Binary(b)) => Ok(PeerWsFrame::Binary(b.to_vec())),
+            Ok(TungsteniteMessage::Ping(b)) => Ok(PeerWsFrame::Ping(b.to_vec())),
+            Ok(TungsteniteMessage::Pong(b)) => Ok(PeerWsFrame::Pong(b.to_vec())),
+            Ok(TungsteniteMessage::Close(frame)) => {
+                let (code, reason) = match frame {
+                    Some(f) => (u16::from(f.code), f.reason.to_string()),
+                    None => (1000, String::new()),
+                };
+                Ok(PeerWsFrame::Close { code, reason })
+            }
+            Ok(TungsteniteMessage::Frame(_)) => Ok(PeerWsFrame::Pong(Vec::new())),
+            Err(e) => Err(e.to_string()),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct ProxiedResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
@@ -817,5 +891,60 @@ impl RemotePeerProxy {
         query: &str,
     ) -> Result<Url, RemoteAccessError> {
         peer_url(target, path, query, true)
+    }
+
+    pub async fn connect_websocket(
+        &self,
+        target: &RemotePeerTarget,
+        path: &str,
+        query: &str,
+    ) -> Result<PeerWebSocket, RemoteAccessError> {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let url = self.websocket_url(target, path, query)?;
+        let cookie = credential_cookie(target)?;
+        let mut req = url
+            .as_str()
+            .into_client_request()
+            .map_err(|_| RemoteAccessError::peer(400, "invalid_proxy_path"))?;
+        let headers = req.headers_mut();
+        if let Ok(origin) = WsHeaderValue::from_str(&target.base_url) {
+            headers.insert("origin", origin);
+        }
+        if let Ok(ck) = WsHeaderValue::from_str(&cookie) {
+            headers.insert("cookie", ck);
+        }
+        if target.mode == AccessMode::Gate {
+            if let Ok(dev) = WsHeaderValue::from_str(&target.server_device_id) {
+                headers.insert("x-conflua-device", dev);
+            }
+        }
+        let connect_fut = tokio_tungstenite::connect_async(req);
+        match tokio::time::timeout(Duration::from_secs(10), connect_fut).await {
+            Ok(Ok((ws_stream, _))) => Ok(PeerWebSocket { inner: ws_stream }),
+            Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp))) => {
+                let status = resp.status().as_u16();
+                if status == 401 {
+                    let body = resp.body().as_deref().unwrap_or(&[]);
+                    if is_grant_error_body(body) {
+                        let _ = self
+                            .store
+                            .save_peer_access(
+                                target,
+                                &target.server_device_id,
+                                PeerStatus::Revoked,
+                                target.grant_id.as_deref(),
+                                None,
+                                None,
+                            )
+                            .await;
+                    }
+                    return Err(RemoteAccessError::peer(401, "peer_unauthorized"));
+                }
+                Err(RemoteAccessError::peer(502, "peer_handshake_failed"))
+            }
+            Ok(Err(_)) => Err(RemoteAccessError::peer(502, "peer_unavailable")),
+            Err(_) => Err(RemoteAccessError::peer(504, "peer_timeout")),
+        }
     }
 }

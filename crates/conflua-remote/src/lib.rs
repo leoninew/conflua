@@ -26,8 +26,8 @@ pub use lan::{
     LanPairingBroker, LanServiceHooks, SlidingWindowRateLimiter,
 };
 pub use peer::{
-    credential_cookie, is_grant_error_body, peer_url, relay_headers, ProxiedResponse,
-    RemotePeerClient, RemotePeerProxy,
+    credential_cookie, is_grant_error_body, peer_url, relay_headers, PeerWebSocket, PeerWsFrame,
+    ProxiedResponse, RemotePeerClient, RemotePeerProxy,
 };
 pub use protocol::{
     build_access_result, build_auth_hello, build_device_auth_challenge_result,

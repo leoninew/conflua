@@ -190,7 +190,10 @@ async fn main() {
     );
 
     let router = build_app(state);
-    if let Err(err) = remote_handle.attach_and_start(router.clone()).await {
+    if let Err(err) = remote_handle
+        .attach_and_start_with_local_url(router.clone(), Some(url.clone()))
+        .await
+    {
         tracing::warn!(error = %err, "failed to start remote access manager");
     }
     let app = router.into_make_service_with_connect_info::<SocketAddr>();
