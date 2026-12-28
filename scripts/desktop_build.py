@@ -1317,7 +1317,7 @@ def build_tauri_package(
     if target_system == "macos":
         app_bundle = resolved_dist / "Conflua.app"
         if copy_shell_binary:
-            shell_source = repo_root / "desktop" / "target" / "release" / "conflua"
+            shell_source = resolve_cargo_target_release_dir(repo_root) / "conflua"
             assemble_macos_tauri_app(
                 repo_root,
                 sidecar_dir=package_dir,
@@ -1339,12 +1339,23 @@ def build_tauri_package(
         return app_bundle
 
     if copy_shell_binary:
-        shell_source = repo_root / "desktop" / "target" / "release" / "conflua.exe"
+        shell_source = resolve_cargo_target_release_dir(repo_root) / "conflua.exe"
         if not shell_source.is_file():
             raise FileNotFoundError(f"Built Tauri shell binary not found: {shell_source}")
         package_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(shell_source, package_dir / "conflua.exe")
     return package_dir
+
+
+def resolve_cargo_target_release_dir(repo_root: Path) -> Path:
+    """Resolve Cargo's release target directory (workspace root when Cargo.toml exists)."""
+    workspace_target = repo_root / "target" / "release"
+    desktop_target = repo_root / "desktop" / "target" / "release"
+    if ((repo_root / "Cargo.toml").is_file() or workspace_target.is_dir()) and (
+        workspace_target.is_dir() or not desktop_target.is_dir()
+    ):
+        return workspace_target
+    return desktop_target
 
 
 def format_tauri_windows_sign_command(raw_command: str) -> str:
@@ -1613,7 +1624,7 @@ def build_tauri_bundle(
             process_env,
         )
 
-    bundle_dir = repo_root / "desktop" / "target" / "release" / "bundle"
+    bundle_dir = resolve_cargo_target_release_dir(repo_root) / "bundle"
     source_installer = _locate_nsis_installer(bundle_dir)
     release_dist = repo_root / "dist"
     release_dist.mkdir(parents=True, exist_ok=True)

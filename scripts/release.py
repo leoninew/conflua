@@ -76,7 +76,8 @@ VERSION_BUMP_FILES: tuple[str, ...] = (
     "mobile/android/app/build.gradle",
     "desktop/tauri.conf.json",
     "desktop/Cargo.toml",
-    "desktop/Cargo.lock",
+    "Cargo.toml",
+    "Cargo.lock",
 )
 OPTIONAL_RELEASE_NOTE_FILES: tuple[str, ...] = (
     "RELEASE.md",

@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "desktop",
+    "crates/conflua-domain",
+    "crates/conflua-storage",
+    "crates/conflua-cli",
+]
+
+[workspace.package]
+version = "0.239.2"
+edition = "2021"
+rust-version = "1.90"
+license = "Apache-2.0"
+authors = ["Conflua"]
+
+[workspace.dependencies]
+conflua-domain = { path = "crates/conflua-domain" }
+conflua-storage = { path = "crates/conflua-storage" }
+
+axum = "0.8"
+clap = { version = "4", features = ["derive", "env"] }
+dotenvy = "0.15"
+getrandom = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "sqlite", "postgres"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "net", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2"
+
+[profile.release]
+strip = "symbols"
+lto = "thin"

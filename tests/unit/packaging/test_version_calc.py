@@ -55,7 +55,14 @@ def version_files(tmp_path: Path) -> dict[Path, bytes]:
             b'serde = { version = "1", features = ["derive"] }\n'
             b'url = "2"\n'
         ),
-        tmp_path / "desktop/Cargo.lock": (
+        tmp_path / "Cargo.toml": (
+            b"[workspace]\n"
+            b'members = ["desktop", "crates/conflua-cli"]\n\n'
+            b"[workspace.package]\n"
+            b'version = "0.48.2"\n'
+            b'edition = "2021"\n'
+        ),
+        tmp_path / "Cargo.lock": (
             b"version = 4\n\n"
             b"[[package]]\n"
             b'name = "adler2"\n'
@@ -64,6 +71,9 @@ def version_files(tmp_path: Path) -> dict[Path, bytes]:
             b'name = "conflua-desktop"\n'
             b'version = "0.48.2"\n'
             b'dependencies = [\n "serde",\n]\n\n'
+            b"[[package]]\n"
+            b'name = "conflua-cli"\n'
+            b'version = "0.48.2"\n\n'
             b"[[package]]\n"
             b'name = "serde"\n'
             b'version = "1.0.219"\n'
@@ -128,11 +138,13 @@ def test_apply_updates_package_plugin_and_android_versions_without_touching_pypr
         elif path.name == "Cargo.toml":
             expected = original.replace(b'version = "0.48.2"', b'version = "0.48.3"')
             assert path.read_bytes() == expected
-            assert b'serde = { version = "1", features = ["derive"] }' in path.read_bytes()
         elif path.name == "Cargo.lock":
             expected = original.replace(
                 b'name = "conflua-desktop"\nversion = "0.48.2"',
                 b'name = "conflua-desktop"\nversion = "0.48.3"',
+            ).replace(
+                b'name = "conflua-cli"\nversion = "0.48.2"',
+                b'name = "conflua-cli"\nversion = "0.48.3"',
             )
             assert path.read_bytes() == expected
             assert b'name = "adler2"\nversion = "2.0.1"' in path.read_bytes()
@@ -186,7 +198,8 @@ def test_apply_version_is_idempotent_and_reports_unchanged(
     ) in second_out
     assert "unchanged desktop/tauri.conf.json -> version = '0.48.3'" in second_out
     assert "unchanged desktop/Cargo.toml -> version = '0.48.3'" in second_out
-    assert "unchanged desktop/Cargo.lock -> version = '0.48.3'" in second_out
+    assert "unchanged Cargo.toml -> version = '0.48.3'" in second_out
+    assert "unchanged Cargo.lock -> version = '0.48.3'" in second_out
     assert {path: path.read_bytes() for path in version_files} == snapshot
 
 
@@ -213,7 +226,7 @@ def test_prepare_desktop_version_updates_reject_missing_or_malformed_files(
         version_calc.apply_version(tmp_path, "0.48.3")
     cargo_toml.write_bytes(version_files[cargo_toml])
 
-    cargo_lock = tmp_path / "desktop/Cargo.lock"
+    cargo_lock = tmp_path / "Cargo.lock"
     cargo_lock.write_bytes(b'[[package]]\nname = "other"\nversion = "1.0.0"\n')
     with pytest.raises(RuntimeError, match="conflua-desktop"):
         version_calc.apply_version(tmp_path, "0.48.3")

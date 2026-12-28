@@ -1,0 +1,497 @@
+use serde::{Deserialize, Serialize};
+use sqlx::{PgPool, Row, SqlitePool};
+use tracing::info;
+
+use crate::pool::{
+    open_postgres_pool, open_sqlite_pool, DbBackend, DEFAULT_POSTGRES_MAX_CONNECTIONS,
+    DEFAULT_SQLITE_BUSY_TIMEOUT_MS, DEFAULT_SQLITE_MAX_CONNECTIONS,
+};
+use crate::sql_split::split_sql_statements;
+use crate::url::{validate_postgresql_schema, ParsedDatabaseUrl};
+use crate::StorageError;
+
+#[derive(Debug, Clone, Copy)]
+pub struct MigrationStep {
+    pub revision: &'static str,
+    pub down_revision: Option<&'static str>,
+    pub sql: &'static str,
+}
+
+/// SQLite migrations matching `migrations/sqlite/versions/*.py` revision IDs verbatim.
+pub const SQLITE_MIGRATIONS: &[MigrationStep] = &[
+    MigrationStep {
+        revision: "relax_session_runtime_20261129",
+        down_revision: None,
+        sql: include_str!("../../../migrations/sqlite/sql/0001_baseline/01_schema.up.sql"),
+    },
+    MigrationStep {
+        revision: "sqlite_channel_tasks_20261202",
+        down_revision: Some("relax_session_runtime_20261129"),
+        sql: include_str!("../../../migrations/sqlite/sql/0002_channel_tasks/01_tasks.up.sql"),
+    },
+    MigrationStep {
+        revision: "sqlite_task_timing_20261203",
+        down_revision: Some("sqlite_channel_tasks_20261202"),
+        sql: include_str!("../../../migrations/sqlite/sql/0003_task_timing/01_task_timing.up.sql"),
+    },
+    MigrationStep {
+        revision: "sqlite_channel_base_branch_20261215",
+        down_revision: Some("sqlite_task_timing_20261203"),
+        sql: include_str!(
+            "../../../migrations/sqlite/sql/0004_channel_base_branch/01_channel_base_branch.up.sql"
+        ),
+    },
+];
+
+/// PostgreSQL migrations matching `migrations/postgresql/versions/*.py` revision IDs verbatim.
+pub const POSTGRESQL_MIGRATIONS: &[MigrationStep] = &[
+    MigrationStep {
+        revision: "postgresql_baseline_20261201",
+        down_revision: None,
+        sql: include_str!("../../../migrations/postgresql/sql/0001_baseline/01_schema.up.sql"),
+    },
+    MigrationStep {
+        revision: "postgresql_tasks_20261202",
+        down_revision: Some("postgresql_baseline_20261201"),
+        sql: include_str!("../../../migrations/postgresql/sql/0002_channel_tasks/01_tasks.up.sql"),
+    },
+    MigrationStep {
+        revision: "postgresql_task_timing_20261203",
+        down_revision: Some("postgresql_tasks_20261202"),
+        sql: include_str!(
+            "../../../migrations/postgresql/sql/0003_task_timing/01_task_timing.up.sql"
+        ),
+    },
+    MigrationStep {
+        revision: "postgresql_channel_base_branch_20261215",
+        down_revision: Some("postgresql_task_timing_20261203"),
+        sql: include_str!(
+            "../../../migrations/postgresql/sql/0004_channel_base_branch/01_channel_base_branch.up.sql"
+        ),
+    },
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MigrationResult {
+    pub backend: String,
+    pub status: String,
+}
+
+impl MigrationResult {
+    pub fn migrated(backend: DbBackend) -> Self {
+        Self {
+            backend: backend.as_str().to_string(),
+            status: "migrated".to_string(),
+        }
+    }
+}
+
+fn pending_steps<'a>(
+    all: &'a [MigrationStep],
+    current_revision: Option<&str>,
+) -> Result<&'a [MigrationStep], StorageError> {
+    match current_revision {
+        None => Ok(all),
+        Some(rev) => {
+            let idx = all
+                .iter()
+                .position(|step| step.revision == rev)
+                .ok_or_else(|| {
+                    StorageError::MigrationFailed(format!(
+                        "Unknown database migration revision: {rev}"
+                    ))
+                })?;
+            Ok(&all[idx + 1..])
+        }
+    }
+}
+
+/// Apply pending SQLite migrations while maintaining `alembic_version`.
+pub async fn migrate_sqlite(pool: &SqlitePool) -> Result<MigrationResult, StorageError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS alembic_version (
+            version_num VARCHAR(255) NOT NULL,
+            CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
+        )",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+    let rows = sqlx::query("SELECT version_num FROM alembic_version")
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+    if rows.len() > 1 {
+        return Err(StorageError::MigrationFailed(
+            "Multiple rows found in alembic_version table".into(),
+        ));
+    }
+
+    let current_rev: Option<String> = rows
+        .first()
+        .map(|row| {
+            row.try_get::<String, _>("version_num")
+                .map_err(|err| StorageError::MigrationFailed(err.to_string()))
+        })
+        .transpose()?;
+
+    let steps = pending_steps(SQLITE_MIGRATIONS, current_rev.as_deref())?;
+    for step in steps {
+        info!(
+            revision = step.revision,
+            backend = "sqlite",
+            "applying migration"
+        );
+        for statement in split_sql_statements(step.sql) {
+            sqlx::query(&statement)
+                .execute(&mut *tx)
+                .await
+                .map_err(|err| {
+                    StorageError::MigrationFailed(format!(
+                        "SQLite migration {} failed: {err}",
+                        step.revision
+                    ))
+                })?;
+        }
+        sqlx::query("DELETE FROM alembic_version")
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+        sqlx::query("INSERT INTO alembic_version (version_num) VALUES (?)")
+            .bind(step.revision)
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+    Ok(MigrationResult::migrated(DbBackend::Sqlite))
+}
+
+/// Apply pending PostgreSQL migrations while maintaining `<schema>.alembic_version`.
+pub async fn migrate_postgres(
+    pool: &PgPool,
+    schema: &str,
+) -> Result<MigrationResult, StorageError> {
+    let valid_schema = validate_postgresql_schema(schema)?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+    sqlx::query(&format!("SET LOCAL search_path TO \"{valid_schema}\""))
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+    sqlx::query(&format!(
+        "CREATE TABLE IF NOT EXISTS \"{valid_schema}\".alembic_version (
+            version_num VARCHAR(255) NOT NULL,
+            CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num)
+        )"
+    ))
+    .execute(&mut *tx)
+    .await
+    .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+    let rows = sqlx::query(&format!(
+        "SELECT version_num FROM \"{valid_schema}\".alembic_version"
+    ))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+    if rows.len() > 1 {
+        return Err(StorageError::MigrationFailed(
+            "Multiple rows found in alembic_version table".into(),
+        ));
+    }
+
+    let current_rev: Option<String> = rows
+        .first()
+        .map(|row| {
+            row.try_get::<String, _>("version_num")
+                .map_err(|err| StorageError::MigrationFailed(err.to_string()))
+        })
+        .transpose()?;
+
+    let steps = pending_steps(POSTGRESQL_MIGRATIONS, current_rev.as_deref())?;
+    if !steps.is_empty() {
+        // Alembic creates version_num as varchar(32); revision 0004 is 39 chars long.
+        sqlx::query(&format!(
+            "ALTER TABLE \"{valid_schema}\".alembic_version ALTER COLUMN version_num TYPE varchar(255)"
+        ))
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+    }
+
+    for step in steps {
+        info!(
+            revision = step.revision,
+            backend = "postgresql",
+            "applying migration"
+        );
+        for statement in split_sql_statements(step.sql) {
+            sqlx::query(&statement)
+                .execute(&mut *tx)
+                .await
+                .map_err(|err| {
+                    StorageError::MigrationFailed(format!(
+                        "PostgreSQL migration {} failed: {err}",
+                        step.revision
+                    ))
+                })?;
+        }
+        sqlx::query(&format!("DELETE FROM \"{valid_schema}\".alembic_version"))
+            .execute(&mut *tx)
+            .await
+            .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+        sqlx::query(&format!(
+            "INSERT INTO \"{valid_schema}\".alembic_version (version_num) VALUES ($1)"
+        ))
+        .bind(step.revision)
+        .execute(&mut *tx)
+        .await
+        .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|err| StorageError::MigrationFailed(err.to_string()))?;
+
+    Ok(MigrationResult::migrated(DbBackend::Postgres))
+}
+
+/// Connect to the configured database URL and apply all pending SQL-first migrations.
+pub async fn migrate_database_from_url(
+    parsed: &ParsedDatabaseUrl,
+    sqlite_busy_timeout_ms: Option<u64>,
+    postgresql_schema: &str,
+    connect_timeout_secs: u64,
+) -> Result<MigrationResult, StorageError> {
+    let busy_timeout = sqlite_busy_timeout_ms.unwrap_or(DEFAULT_SQLITE_BUSY_TIMEOUT_MS);
+    match parsed {
+        ParsedDatabaseUrl::Sqlite { file_path, .. } => {
+            let pool = open_sqlite_pool(
+                file_path.as_deref(),
+                busy_timeout,
+                DEFAULT_SQLITE_MAX_CONNECTIONS,
+            )
+            .await
+            .map_err(|err| StorageError::MigrationFailed(parsed.redact(&err.to_string())))?;
+            let result = migrate_sqlite(&pool)
+                .await
+                .map_err(|err| StorageError::MigrationFailed(parsed.redact(&err.to_string())));
+            pool.close().await;
+            result
+        }
+        ParsedDatabaseUrl::Postgres { url, .. } => {
+            let pool =
+                open_postgres_pool(url, connect_timeout_secs, DEFAULT_POSTGRES_MAX_CONNECTIONS)
+                    .await
+                    .map_err(|err| {
+                        StorageError::MigrationFailed(parsed.redact(&err.to_string()))
+                    })?;
+            let result = migrate_postgres(&pool, postgresql_schema)
+                .await
+                .map_err(|err| StorageError::MigrationFailed(parsed.redact(&err.to_string())));
+            pool.close().await;
+            result
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn sqlite_fresh_migrate_and_idempotent_rerun() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("conflua.db");
+        let pool = open_sqlite_pool(Some(&db_path), DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 4)
+            .await
+            .unwrap();
+
+        // First run: creates schema from scratch
+        let first = migrate_sqlite(&pool).await.unwrap();
+        assert_eq!(first.backend, "sqlite");
+        assert_eq!(first.status, "migrated");
+
+        // Verify exact Alembic head revision
+        let rev: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rev, "sqlite_channel_base_branch_20261215");
+
+        // Verify PRAGMAs
+        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(foreign_keys, 1);
+        let busy_timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(busy_timeout, DEFAULT_SQLITE_BUSY_TIMEOUT_MS as i64);
+
+        // Verify expected columns from migrations 0002..0004
+        let task_cols: Vec<String> = sqlx::query("PRAGMA table_info(tasks)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+        assert!(task_cols.contains(&"started_at".to_string()));
+        assert!(task_cols.contains(&"finished_at".to_string()));
+
+        let channel_cols: Vec<String> = sqlx::query("PRAGMA table_info(channels)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+        assert!(channel_cols.contains(&"base_branch".to_string()));
+
+        // Second run: idempotent
+        let second = migrate_sqlite(&pool).await.unwrap();
+        assert_eq!(second.status, "migrated");
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM alembic_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_incremental_upgrade_from_0001_baseline() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("upgrade.db");
+        let pool = open_sqlite_pool(Some(&db_path), DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 2)
+            .await
+            .unwrap();
+
+        // Simulate existing database stamped at 0001_baseline
+        sqlx::query("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for stmt in split_sql_statements(SQLITE_MIGRATIONS[0].sql) {
+            sqlx::query(&stmt).execute(&pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO alembic_version (version_num) VALUES (?)")
+            .bind(SQLITE_MIGRATIONS[0].revision)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        migrate_sqlite(&pool).await.unwrap();
+
+        let rev: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rev, "sqlite_channel_base_branch_20261215");
+
+        let has_tasks: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tasks'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(has_tasks, 1);
+
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_unknown_revision_fails() {
+        let pool = open_sqlite_pool(None, DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 1)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO alembic_version (version_num) VALUES ('unknown_rev_999')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let err = migrate_sqlite(&pool).await.unwrap_err();
+        assert_eq!(err.code(), "migration_failed");
+        assert!(err.to_string().contains("unknown_rev_999"));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_wal_multi_task_concurrent_writes_succeed() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("concurrent.db");
+        let pool = open_sqlite_pool(Some(&db_path), DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 8)
+            .await
+            .unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+
+        let tasks_count = 16usize;
+        let writes_per_task = 25usize;
+        let mut handles = Vec::with_capacity(tasks_count);
+
+        for worker in 0..tasks_count {
+            let p = pool.clone();
+            handles.push(tokio::spawn(async move {
+                for seq in 0..writes_per_task {
+                    let id = format!("room-{worker}-{seq}");
+                    let ws = format!("/tmp/ws/{worker}/{seq}");
+                    sqlx::query(
+                        "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description)
+                         VALUES (?, ?, ?, ?, ?)",
+                    )
+                    .bind(&id)
+                    .bind(&ws)
+                    .bind(&ws)
+                    .bind(format!("Room {worker}-{seq}"))
+                    .bind("wal concurrency test")
+                    .execute(&p)
+                    .await
+                    .expect("concurrent WAL insert must succeed");
+                }
+            }));
+        }
+
+        for handle in handles {
+            handle.await.unwrap();
+        }
+
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rooms")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(total, (tasks_count * writes_per_task) as i64);
+
+        pool.close().await;
+    }
+}

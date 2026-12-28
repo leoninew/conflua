@@ -84,12 +84,12 @@ check:
 	cd web && $(PNPM) run typecheck
 	cd web && $(PNPM) run $(WEB_LINT_SCRIPT)
 	cd web && $(PNPM) run $(WEB_FORMAT_SCRIPT)
-	cd desktop && cargo fmt $(CARGO_FMT_ARGS) && cargo clippy --all-targets -- -D warnings
+	cargo fmt --all $(CARGO_FMT_ARGS) && cargo clippy --workspace --all-targets -- -D warnings
 
 test:
 	$(UV_RUN) pytest tests/unit scripts/test_agent.py
 	cd web && $(PNPM) run test
-	cd desktop && cargo test --locked
+	cargo test --workspace --locked
 
 # ---------------------------------------------------------------------------
 # Local Dev
