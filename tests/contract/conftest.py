@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -63,9 +64,17 @@ REQUIRED_WINDOW_KEYS = frozenset(
 DESKTOP_TOKEN_HEADER = "X-Conflua-Desktop-Token"
 MCP_PROTOCOL_VERSION = "2025-03-26"
 FULL_MCP_TOOL_COUNT = 55
+_AMBIENT_CONTEXT_ENV_KEYS = (
+    "CONFLUA_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "CONFLUA_CHANNEL_ID",
+    "CONFLUA_URL",
+    "CONFLUA_DATABASE__URL",
+)
 
 
-def _default_cli_command() -> tuple[str, ...]:
+def default_python_cli_command() -> tuple[str, ...]:
     bin_dir = Path(sys.executable).resolve().parent
     for name in ("conflua", "conflua.exe"):
         candidate = bin_dir / name
@@ -79,6 +88,41 @@ def _default_cli_command() -> tuple[str, ...]:
 
 def _parse_bool_env(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
+
+
+def _build_clean_env(home: Path, static_dir: Path) -> dict[str, str]:
+    env = dict(os.environ)
+    for key in _AMBIENT_CONTEXT_ENV_KEYS:
+        env.pop(key, None)
+    for key in list(env):
+        if key.startswith("CONFLUA_CONTRACT_"):
+            env.pop(key, None)
+    env["HOME"] = str(home)
+    env["USERPROFILE"] = str(home)
+    env["CONFLUA_PROFILE"] = ""
+    env["CONFLUA_SERVER__PORT"] = "0"
+    env["CONFLUA_REMOTE_ACCESS__ENABLED"] = "false"
+    env["CONFLUA_STATIC__DIRECTORY"] = str(static_dir)
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONUNBUFFERED"] = "1"
+    return env
+
+
+def _prepare_isolated_dirs(root: Path) -> tuple[Path, Path, Path, dict[str, str]]:
+    home = root / "home"
+    user_root = home / ".conflua"
+    static_dir = root / "static"
+    user_root.mkdir(parents=True, exist_ok=True)
+    static_dir.mkdir(parents=True, exist_ok=True)
+    (static_dir / "index.html").write_text(
+        "<!doctype html><html><body>contract</body></html>",
+        encoding="utf-8",
+    )
+    (user_root / ".env").write_text(
+        "CONFLUA_SERVER__PORT=0\nCONFLUA_REMOTE_ACCESS__ENABLED=false\n",
+        encoding="utf-8",
+    )
+    return home, user_root, static_dir, _build_clean_env(home, static_dir)
 
 
 @dataclass(frozen=True)
@@ -138,6 +182,57 @@ class IsolatedEnv:
 
     def with_overrides(self, **overrides: str) -> dict[str, str]:
         return {**self.env, **overrides}
+
+
+@dataclass(frozen=True)
+class LiveServer:
+    url: str
+    root: Path
+    user_root: Path
+    db_path: Path
+    desktop_token: str
+    base_env: dict[str, str]
+
+    def cli_env(self, **overrides: str) -> dict[str, str]:
+        env = {**self.base_env, "CONFLUA_URL": self.url}
+        for key, value in overrides.items():
+            env[key] = value
+        return env
+
+    def bind_test_session(
+        self,
+        *,
+        room_id: str,
+        channel_id: str,
+        member_id: str,
+        session_id: str,
+        name: str = "contract-session",
+        runtime: str = "codex",
+    ) -> None:
+        """Bind a synthetic session row directly in the isolated temp SQLite DB."""
+        with sqlite3.connect(self.db_path) as connection:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute(
+                """
+                INSERT INTO sessions (id, room_id, name, provider, runtime, presence)
+                VALUES (?, ?, ?, ?, ?, 'available')
+                """,
+                (session_id, room_id, name, runtime, runtime),
+            )
+            cursor = connection.execute(
+                """
+                UPDATE members
+                SET session_id = ?, presence = 'available'
+                WHERE room_id = ? AND channel_id = ? AND id = ?
+                """,
+                (session_id, room_id, channel_id, member_id),
+            )
+            if cursor.rowcount != 1:
+                raise AssertionError(
+                    f"Expected to bind 1 member row for member_id={member_id}, "
+                    f"got {cursor.rowcount}"
+                )
+            connection.commit()
 
 
 def read_json_line(
@@ -207,37 +302,20 @@ def terminate_process(process: subprocess.Popen[str]) -> None:
 @pytest.fixture(scope="session")
 def contract_target() -> ContractTarget:
     raw = os.environ.get("CONFLUA_CONTRACT_CMD", "").strip()
-    command = tuple(shlex.split(raw)) if raw else _default_cli_command()
+    command = tuple(shlex.split(raw)) if raw else default_python_cli_command()
     if not command:
         raise RuntimeError("CONFLUA_CONTRACT_CMD must not be empty")
     return ContractTarget(command=command, is_poc=_parse_bool_env("CONFLUA_CONTRACT_POC"))
 
 
+@pytest.fixture(scope="session")
+def python_reference_target() -> ContractTarget:
+    return ContractTarget(command=default_python_cli_command(), is_poc=False)
+
+
 @pytest.fixture
 def isolated_env(tmp_path: Path) -> Iterator[IsolatedEnv]:
-    home = tmp_path / "home"
-    user_root = home / ".conflua"
-    static_dir = tmp_path / "static"
-    user_root.mkdir(parents=True, exist_ok=True)
-    static_dir.mkdir(parents=True, exist_ok=True)
-    (static_dir / "index.html").write_text(
-        "<!doctype html><html><body>contract</body></html>",
-        encoding="utf-8",
-    )
-    (user_root / ".env").write_text(
-        "CONFLUA_SERVER__PORT=0\nCONFLUA_REMOTE_ACCESS__ENABLED=false\n",
-        encoding="utf-8",
-    )
-    env = dict(os.environ)
-    env["HOME"] = str(home)
-    env["USERPROFILE"] = str(home)
-    env["CONFLUA_PROFILE"] = ""
-    env["CONFLUA_SERVER__PORT"] = "0"
-    env["CONFLUA_REMOTE_ACCESS__ENABLED"] = "false"
-    env["CONFLUA_STATIC__DIRECTORY"] = str(static_dir)
-    env["PYTHONUTF8"] = "1"
-    env["PYTHONUNBUFFERED"] = "1"
-    env.pop("CONFLUA_DATABASE__URL", None)
+    home, user_root, static_dir, env = _prepare_isolated_dirs(tmp_path)
     yield IsolatedEnv(
         root=tmp_path,
         home=home,
@@ -246,3 +324,52 @@ def isolated_env(tmp_path: Path) -> Iterator[IsolatedEnv]:
         db_path=user_root / "data" / "conflua.db",
         env=env,
     )
+
+
+@pytest.fixture(scope="session")
+def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer]:
+    root = tmp_path_factory.mktemp("conflua-live-server")
+    _home, user_root, _static_dir, env = _prepare_isolated_dirs(root)
+    python_cli = default_python_cli_command()
+    process = subprocess.Popen(
+        [*python_cli, "desktop-host", "--shell", "tauri", "--parent-pid", str(os.getpid())],
+        env=env,
+        cwd=root,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        bufsize=1,
+    )
+    try:
+        ready = read_json_line(process, timeout=30.0, label="live server D02 ready")
+        if ready.get("event") != "ready":
+            raise AssertionError(f"Live server failed to reach ready: {ready!r}")
+        url = str(ready["url"])
+        token = str(ready["desktopToken"])
+        yield LiveServer(
+            url=url,
+            root=root,
+            user_root=user_root,
+            db_path=user_root / "data" / "conflua.db",
+            desktop_token=token,
+            base_env=env,
+        )
+        with contextlib.suppress(urllib.error.URLError, TimeoutError, OSError):
+            http_request(
+                f"{url}/local/desktop/shutdown",
+                method="POST",
+                headers={
+                    DESKTOP_TOKEN_HEADER: token,
+                    "Content-Type": "application/json",
+                },
+                body=b'{"notifyOffline":false}',
+                timeout=10.0,
+            )
+        with contextlib.suppress(TimeoutError, AssertionError, json.JSONDecodeError):
+            read_json_line(process, timeout=15.0, label="live server D02 stopped")
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=15.0)
+    finally:
+        terminate_process(process)

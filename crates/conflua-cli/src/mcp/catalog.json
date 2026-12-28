@@ -1,0 +1,2922 @@
+{
+  "capabilities": {
+    "prompts": {
+      "listChanged": false
+    },
+    "resources": {
+      "listChanged": false,
+      "subscribe": false
+    },
+    "tools": {
+      "listChanged": false
+    }
+  },
+  "instructions": "Use the conflua skill across Codex, Antigravity, Grok Build and Claude Code. Member identity is resolved from MCP session context (threadId, conversationId, ANTIGRAVITY_CONVERSATION_ID or CONFLUA_SESSION_ID); pass channel_id explicitly for channel tools. Ordinary assistant output is NOT visible in the room: call message_publish with a unique publication_id and explicit targets (mention 用户 to reply to the human). Delivered messages end with a blank line followed by channelId, messageSeq, sender, recipient and optional referMessageSeq. Use member_catalog/member_tree to inspect room, workingPath, self and peers, and channel_list to discover channels. Member, group, capability management and read-only message tools (member_add, member_tree, member_sessions, channel_skills, member_mcp, message_list, message_get, etc.) work cross-channel without joining the target channel first. However, member_add(session={kind: existing, ...}) and member_bind require session.cwd == channel.workingPath, and collaboration tools (message_publish, member_context, task_*) require joining the target channel. When creating a new use_worktree=true channel for a new task: NEVER bind your current session as existing and NEVER call message_publish into NEW_CH; instead call member_add(channel_id=NEW_CH, ..., session={kind: new, ...}) to create new member(s) in the worktree, then call message_publish(channel_id=OLD_CH, ...) in your current channel with a copyable handoff prompt for the user to paste and @ the new member in NEW_CH. Never blindly retry unknown writes or *_partial errors: inspect error.channelId (channel_get), publication_id (message_publication_get), session_get, member_tree, sessionCloseFailures or worktreeCleanupFailure first. Before deleting a worktree channel with remove_worktree=true, inspect channel_worktree_removal_preview first and only pass force_delete_branch=true with explicit user confirmation. Do not infer task completion from queued, received or an empty queue. Only pass clear_codex=true to queue_clear or confirmed=true to preferences_apply_codex_proxy when explicitly authorized by the user.",
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Archive a non-default channel and close unreferenced sessions by default.\n\n        Set close_session=false to preserve bound sessions.\n        ",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "close_session": {
+            "default": true,
+            "title": "Close Session",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "channel_archiveArguments"
+      },
+      "name": "channel_archive"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Clear the selected channel's messages and unavailable members.",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "channel_clearArguments"
+      },
+      "name": "channel_clear"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create a channel, optionally with a sibling worktree from a base branch or HEAD.\n\n        Automatically issues a channel ID when omitted; if the outcome is unknown, look up the\n        returned error.channelId with channel_get instead of creating again. Worktree channels use\n        a sibling directory (<parent>/<repo>-<slug>, branch conflua/<slug>) with optional English\n        worktree_name and optional base_branch (defaults to the room repo's current HEAD; missing\n        refs fail with worktree_base_branch_not_found instead of falling back): add members with\n        member_add(kind=\"new\") instead of existing sessions from another directory.\n        ",
+      "inputSchema": {
+        "properties": {
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "use_worktree": {
+            "default": false,
+            "title": "Use Worktree",
+            "type": "boolean"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "channel_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Channel Id"
+          },
+          "worktree_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Worktree Name"
+          },
+          "base_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Base Branch"
+          }
+        },
+        "required": [
+          "room_id",
+          "name"
+        ],
+        "type": "object",
+        "title": "channel_createArguments"
+      },
+      "name": "channel_create"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Delete a non-default channel and close unreferenced sessions by default.\n\n        Set close_session=false to preserve bound sessions. For worktree channels, pass\n        remove_worktree=true to remove a clean linked worktree directory (dirty worktrees are\n        rejected), delete_branch=true to delete a merged/unchanged branch, and\n        force_delete_branch=true only with explicit confirmation for unmerged branches.\n        On channel_delete_partial, the channel was deleted. Do not delete again: inspect\n        sessionCloseFailures (check unknown outcomes with session_get) and worktreeCleanupFailure\n        (stage, code, path, branch) to recover manually.\n        ",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "close_session": {
+            "default": true,
+            "title": "Close Session",
+            "type": "boolean"
+          },
+          "remove_worktree": {
+            "default": false,
+            "title": "Remove Worktree",
+            "type": "boolean"
+          },
+          "delete_branch": {
+            "default": false,
+            "title": "Delete Branch",
+            "type": "boolean"
+          },
+          "force_delete_branch": {
+            "default": false,
+            "title": "Force Delete Branch",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "channel_deleteArguments"
+      },
+      "name": "channel_delete"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Look up a channel without sending another create request.",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "channel_getArguments"
+      },
+      "name": "channel_get"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List channels in a room by status, optional name keyword, limit, and offset.",
+      "inputSchema": {
+        "properties": {
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/ChannelListStatus",
+            "default": "active"
+          },
+          "keyword": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keyword"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Limit"
+          },
+          "offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Offset"
+          }
+        },
+        "required": [
+          "room_id"
+        ],
+        "type": "object",
+        "$defs": {
+          "ChannelListStatus": {
+            "enum": [
+              "active",
+              "archived",
+              "all"
+            ],
+            "type": "string"
+          }
+        },
+        "title": "channel_listArguments"
+      },
+      "name": "channel_list"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List available skills for the target channel and runtime(s).",
+      "inputSchema": {
+        "properties": {
+          "force_reload": {
+            "default": false,
+            "title": "Force Reload",
+            "type": "boolean"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AgentRuntime"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "runtimes": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/AgentRuntime"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runtimes"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "$defs": {
+          "AgentRuntime": {
+            "enum": [
+              "codex",
+              "antigravity",
+              "grok",
+              "claude"
+            ],
+            "type": "string"
+          }
+        },
+        "title": "channel_skillsArguments"
+      },
+      "name": "channel_skills"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Restore an archived non-default channel to active status, optionally renaming it.\n\n        Refuses to restore worktree channels whose working directory no longer exists.\n        Does not automatically restart or resume previously bound agent sessions.\n        ",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "channel_unarchiveArguments"
+      },
+      "name": "channel_unarchive"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Update channel display metadata without changing its working directory.",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id",
+          "name"
+        ],
+        "type": "object",
+        "title": "channel_updateArguments"
+      },
+      "name": "channel_update"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Inspect worktree directory state, checked-out branch, and merge state before delete.",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "channel_worktree_removal_previewArguments"
+      },
+      "name": "channel_worktree_removal_preview"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "List local Codex waiting IDs and clientUserMessageId, without message content.\n\n        Requires a full session UUID; cwd optionally checks the exact local directory.\n        This is not the Conflua delivery queue. No Conflua context is required.\n        An empty result does not prove reception or task completion.\n        ",
+      "inputSchema": {
+        "properties": {
+          "session_id": {
+            "format": "uuid",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cwd"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object",
+        "title": "codex_queue_listArguments"
+      },
+      "name": "codex_queue_list"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Upload one local image and return its service URL and Markdown snippet.",
+      "inputSchema": {
+        "properties": {
+          "file_path": {
+            "title": "File Path",
+            "type": "string"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file_path",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "image_uploadArguments"
+      },
+      "name": "image_upload"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Add an agent member (Codex/Antigravity/Grok/Claude) or an unbound member.\n\n        Choose session={kind: new, model, runtime?, reasoningEffort?} or\n        {kind: existing, id, runtime?}. runtime defaults to codex. New sessions start in\n        the target channel workingPath; existing sessions must have cwd == target workingPath\n        and do not accept model or reasoningEffort. Works cross-channel without joining first.\n        ",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "discriminator": {
+                  "mapping": {
+                    "existing": "#/$defs/ExistingMemberSession",
+                    "new": "#/$defs/NewMemberSession"
+                  },
+                  "propertyName": "kind"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/ExistingMemberSession"
+                  },
+                  {
+                    "$ref": "#/$defs/NewMemberSession"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Group Id"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "channel_id"
+        ],
+        "type": "object",
+        "$defs": {
+          "AgentRuntime": {
+            "enum": [
+              "codex",
+              "antigravity",
+              "grok",
+              "claude"
+            ],
+            "type": "string"
+          },
+          "ExistingMemberSession": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "existing",
+                "title": "Kind",
+                "type": "string"
+              },
+              "id": {
+                "maxLength": 128,
+                "minLength": 1,
+                "title": "Id",
+                "type": "string"
+              },
+              "runtime": {
+                "$ref": "#/$defs/AgentRuntime",
+                "default": "codex"
+              }
+            },
+            "required": [
+              "kind",
+              "id"
+            ],
+            "title": "ExistingMemberSession",
+            "type": "object"
+          },
+          "NewMemberSession": {
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "new",
+                "title": "Kind",
+                "type": "string"
+              },
+              "model": {
+                "maxLength": 200,
+                "minLength": 1,
+                "title": "Model",
+                "type": "string"
+              },
+              "runtime": {
+                "$ref": "#/$defs/AgentRuntime",
+                "default": "codex"
+              },
+              "reasoningEffort": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Reasoningeffort"
+              }
+            },
+            "required": [
+              "kind",
+              "model"
+            ],
+            "title": "NewMemberSession",
+            "type": "object"
+          }
+        },
+        "title": "member_addArguments"
+      },
+      "name": "member_add"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Bind an unbound member to an existing usable session.",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "runtime": {
+            "$ref": "#/$defs/AgentRuntime",
+            "default": "codex"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_id",
+          "session_id",
+          "channel_id"
+        ],
+        "type": "object",
+        "$defs": {
+          "AgentRuntime": {
+            "enum": [
+              "codex",
+              "antigravity",
+              "grok",
+              "claude"
+            ],
+            "type": "string"
+          }
+        },
+        "title": "member_bindArguments"
+      },
+      "name": "member_bind"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Discover your room/project context, member identity and peers.",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_catalogArguments"
+      },
+      "name": "member_catalog"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Close an idle bound member's running session while keeping the member and binding.",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_id",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_close_sessionArguments"
+      },
+      "name": "member_close_session"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Read recent messages visible to you, optionally filtered by keyword, ID or seq.\n        Single-message lookup excludes other filters. Choose one cursor direction; limit 1..200.\n        Records provided messages, not read receipts.\n        ",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Id"
+          },
+          "message_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Seq"
+          },
+          "keyword": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keyword"
+          },
+          "before_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Before Seq"
+          },
+          "after_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "After Seq"
+          },
+          "limit": {
+            "default": 50,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_contextArguments"
+      },
+      "name": "member_context"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create a group; omit parent_group_id for a top-level group.",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "parent_group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Group Id"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_group_createArguments"
+      },
+      "name": "member_group_create"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Delete a group and its contents; set close_session=false to preserve bound sessions.",
+      "inputSchema": {
+        "properties": {
+          "group_id": {
+            "title": "Group Id",
+            "type": "string"
+          },
+          "confirm_contents": {
+            "default": true,
+            "title": "Confirm Contents",
+            "type": "boolean"
+          },
+          "close_session": {
+            "default": true,
+            "title": "Close Session",
+            "type": "boolean"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_group_deleteArguments"
+      },
+      "name": "member_group_delete"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Rename or move a group. Set move_to_root to clear its parent.",
+      "inputSchema": {
+        "properties": {
+          "group_id": {
+            "title": "Group Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "parent_group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Group Id"
+          },
+          "move_to_root": {
+            "default": false,
+            "title": "Move To Root",
+            "type": "boolean"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_id",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_group_updateArguments"
+      },
+      "name": "member_group_update"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Interrupt a running member turn; the server reports when it was not running.",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_id",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_interruptArguments"
+      },
+      "name": "member_interrupt"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List MCP servers exposed to the bound agent member.",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_id",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_mcpArguments"
+      },
+      "name": "member_mcp"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read the bound session's model catalog, current model and reasoning effort options.",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_id",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_modelArguments"
+      },
+      "name": "member_model"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Set the model and optional reasoning effort for subsequent turns.",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reasoning Effort"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_id",
+          "session_id",
+          "model",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_model_updateArguments"
+      },
+      "name": "member_model_update"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Remove a member and close its bound session by default; false preserves the session.\n\n        expected_session_id checks the binding without choosing a different close target.\n        A partial error includes the removed member, metadata and sessionClose outcome;\n        recover session closure separately instead of repeating member removal.\n        ",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "close_session": {
+            "default": true,
+            "title": "Close Session",
+            "type": "boolean"
+          },
+          "expected_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Session Id"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_id",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_removeArguments"
+      },
+      "name": "member_remove"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Resume a bound agent member's existing session without creating a new session.",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_id",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_resumeArguments"
+      },
+      "name": "member_resume"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Refresh session candidates for the channel's directory and their usability.",
+      "inputSchema": {
+        "properties": {
+          "runtime": {
+            "$ref": "#/$defs/AgentRuntime",
+            "default": "codex"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "$defs": {
+          "AgentRuntime": {
+            "enum": [
+              "codex",
+              "antigravity",
+              "grok",
+              "claude"
+            ],
+            "type": "string"
+          }
+        },
+        "title": "member_sessionsArguments"
+      },
+      "name": "member_sessions"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read the channel groups and their member assignments.",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_treeArguments"
+      },
+      "name": "member_tree"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Remove a member's session binding without deleting the member or session.",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_id",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_unbindArguments"
+      },
+      "name": "member_unbind"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Update a member's name or group, migrate it to another active same-directory channel,\n        and optionally rename its bound Codex session.\n\n        Member names cannot contain whitespace. clear_group removes the group. target_channel_id\n        migrates the member to another active channel in the same room and working directory\n        (clearing its group; cannot be combined with a non-empty group_id). Omit session_name to\n        keep the current session name. Antigravity session names are read-only. On\n        member_update_partial, member changes were saved. Check details.sessionRenameError to\n        handle the session rename separately.\n        ",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "title": "Member Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "group_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Group Id"
+          },
+          "clear_group": {
+            "default": false,
+            "title": "Clear Group",
+            "type": "boolean"
+          },
+          "session_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Name"
+          },
+          "target_channel_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Channel Id"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_id",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "member_updateArguments"
+      },
+      "name": "member_update"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read one saved message and its persisted per-member delivery history.",
+      "inputSchema": {
+        "properties": {
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Id"
+          },
+          "message_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Seq"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "message_getArguments"
+      },
+      "name": "message_get"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read messages; member_id matches sender or actual recipients.\n\n        keyword is a literal content substring;\n        before_seq is exclusive and limit is 1..200.\n        ",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Member Id"
+          },
+          "before_seq": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Before Seq"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 200,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "keyword": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Keyword"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "message_listArguments"
+      },
+      "name": "message_list"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Find your original saved publication without sending again.",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "publication_id": {
+            "title": "Publication Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id",
+          "publication_id"
+        ],
+        "type": "object",
+        "title": "message_publication_getArguments"
+      },
+      "name": "message_publication_get"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Publish as yourself to explicit members or groups discovered through member_tree.\n        Group targets include eligible members in every descendant group.\n        Optional capabilities attach skill or MCP server references discovered via\n        channel_skills or member_mcp.\n        Mention the human member named 用户 to reply to the user, even with no other Agent present.\n        Human recipients are shown in the room and never enter agent delivery queues.\n        Retain publication_id for lookup. References do not inherit targets. Saved is not received.\n        ",
+      "inputSchema": {
+        "properties": {
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          },
+          "publication_id": {
+            "title": "Publication Id",
+            "type": "string"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "mentioned_member_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mentioned Member Ids"
+          },
+          "reply_to_message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To Message Id"
+          },
+          "reply_to_message_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply To Message Seq"
+          },
+          "mentioned_group_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mentioned Group Ids"
+          },
+          "capabilities": {
+            "anyOf": [
+              {
+                "items": {
+                  "discriminator": {
+                    "mapping": {
+                      "mcp_server": "#/$defs/McpServerReference",
+                      "skill": "#/$defs/SkillReference"
+                    },
+                    "propertyName": "type"
+                  },
+                  "oneOf": [
+                    {
+                      "$ref": "#/$defs/SkillReference"
+                    },
+                    {
+                      "$ref": "#/$defs/McpServerReference"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Capabilities"
+          }
+        },
+        "required": [
+          "channel_id",
+          "publication_id",
+          "content"
+        ],
+        "type": "object",
+        "$defs": {
+          "McpServerReference": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.@-]*$",
+                "title": "Id",
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 256,
+                "minLength": 1,
+                "title": "Name",
+                "type": "string"
+              },
+              "type": {
+                "const": "mcp_server",
+                "default": "mcp_server",
+                "title": "Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "title": "McpServerReference",
+            "type": "object"
+          },
+          "SkillReference": {
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "maxLength": 256,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.@-]*$",
+                "title": "Id",
+                "type": "string"
+              },
+              "name": {
+                "maxLength": 256,
+                "minLength": 1,
+                "title": "Name",
+                "type": "string"
+              },
+              "type": {
+                "const": "skill",
+                "default": "skill",
+                "title": "Type",
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name"
+            ],
+            "title": "SkillReference",
+            "type": "object"
+          }
+        },
+        "title": "message_publishArguments"
+      },
+      "name": "message_publish"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Restart the default shared Codex daemon to apply the saved HTTPS_PROXY.\n\n        Only call with confirmed=True when explicitly authorized, as active Codex\n        sessions may be interrupted.\n        ",
+      "inputSchema": {
+        "properties": {
+          "confirmed": {
+            "default": false,
+            "title": "Confirmed",
+            "type": "boolean"
+          }
+        },
+        "type": "object",
+        "title": "preferences_apply_codex_proxyArguments"
+      },
+      "name": "preferences_apply_codex_proxy"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read global preferences, including agent paths, permissions, models and HTTPS_PROXY.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object",
+        "title": "preferences_getArguments"
+      },
+      "name": "preferences_get"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Update global preferences or agent settings.\n\n        Pass [] for models to allow all models, '' to clear user_name or inherit HTTPS_PROXY.\n        ",
+      "inputSchema": {
+        "properties": {
+          "language": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/LanguagePreference"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "theme": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemePreference"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "codex_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Codex Path"
+          },
+          "codex_permission": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/CodexPermission"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "antigravity_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Antigravity Path"
+          },
+          "antigravity_permission": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AntigravityPermission"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "codex_models": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Codex Models"
+          },
+          "antigravity_models": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Antigravity Models"
+          },
+          "codex_https_proxy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Codex Https Proxy"
+          },
+          "antigravity_https_proxy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Antigravity Https Proxy"
+          },
+          "grok_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Grok Path"
+          },
+          "grok_permission": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/GrokPermission"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "grok_models": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Grok Models"
+          },
+          "grok_https_proxy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Grok Https Proxy"
+          },
+          "claude_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Claude Path"
+          },
+          "claude_permission": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ClaudePermission"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "claude_models": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Claude Models"
+          },
+          "claude_https_proxy": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Claude Https Proxy"
+          },
+          "user_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Name"
+          }
+        },
+        "type": "object",
+        "$defs": {
+          "AntigravityPermission": {
+            "enum": [
+              "full-access",
+              "sandbox-auto",
+              "accept-edits",
+              "plan"
+            ],
+            "type": "string"
+          },
+          "ClaudePermission": {
+            "enum": [
+              "full-access",
+              "accept-edits",
+              "default"
+            ],
+            "type": "string"
+          },
+          "CodexPermission": {
+            "enum": [
+              "full-access",
+              "workspace-write",
+              "read-only"
+            ],
+            "type": "string"
+          },
+          "GrokPermission": {
+            "enum": [
+              "default",
+              "full-access"
+            ],
+            "type": "string"
+          },
+          "LanguagePreference": {
+            "enum": [
+              "system",
+              "zh-CN",
+              "en"
+            ],
+            "type": "string"
+          },
+          "ThemePreference": {
+            "enum": [
+              "system",
+              "light",
+              "dark"
+            ],
+            "type": "string"
+          }
+        },
+        "title": "preferences_updateArguments"
+      },
+      "name": "preferences_update"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Remove unfinished deliveries from every matching message, preserving history.\n\n        member_id matches sender or saved recipient and affects all unfinished Agent deliveries\n        on matching messages. Defaults to Conflua only. Set clear_codex=true to also delete waiting\n        Codex items identified by Conflua receipts in scope, including previously cleared records.\n        Does not interrupt running turns. An unknown outcome must not be retried blindly.\n        ",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Member Id"
+          },
+          "clear_codex": {
+            "default": false,
+            "title": "Clear Codex",
+            "type": "boolean"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "queue_clearArguments"
+      },
+      "name": "queue_clear"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Remove unfinished deliveries for one message while preserving its history.",
+      "inputSchema": {
+        "properties": {
+          "message_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Id"
+          },
+          "message_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Seq"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "queue_deleteArguments"
+      },
+      "name": "queue_delete"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read current active queue messages, newest first, paging toward older seq values.\n\n        A message is active when it has an undeleted pending, submitting or queued delivery.\n        member_id matches sender or saved recipient.\n        ",
+      "inputSchema": {
+        "properties": {
+          "member_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Member Id"
+          },
+          "before_seq": {
+            "anyOf": [
+              {
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Before Seq"
+          },
+          "limit": {
+            "default": 50,
+            "maximum": 200,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "queue_listArguments"
+      },
+      "name": "queue_list"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create a chatroom for an absolute workspace directory.",
+      "inputSchema": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "workspace_path": {
+            "title": "Workspace Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "workspace_path"
+        ],
+        "type": "object",
+        "title": "room_createArguments"
+      },
+      "name": "room_create"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Soft-delete a chatroom and close sessions with no other active room binding by default.\n\n        Set close_session=false to preserve bound sessions.\n        On room_delete_partial, the room was deleted. Use sessionCloseFailures to recover\n        each session separately, and check unknown outcomes with session_get.\n        ",
+      "inputSchema": {
+        "properties": {
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "close_session": {
+            "default": true,
+            "title": "Close Session",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "room_id"
+        ],
+        "type": "object",
+        "title": "room_deleteArguments"
+      },
+      "name": "room_delete"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List the available chatrooms.",
+      "inputSchema": {
+        "properties": {},
+        "type": "object",
+        "title": "room_listArguments"
+      },
+      "name": "room_list"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Update a chatroom name and optionally its managed workspace path.",
+      "inputSchema": {
+        "properties": {
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "workspace_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace Path"
+          }
+        },
+        "required": [
+          "room_id",
+          "name"
+        ],
+        "type": "object",
+        "title": "room_updateArguments"
+      },
+      "name": "room_update"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Inspect Git repository status, current branch, and candidate base branches for a room.",
+      "inputSchema": {
+        "properties": {
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id"
+        ],
+        "type": "object",
+        "title": "room_worktree_contextArguments"
+      },
+      "name": "room_worktree_context"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List all live member bindings across active channels.",
+      "inputSchema": {
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object",
+        "title": "session_bindingsArguments"
+      },
+      "name": "session_bindings"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Close one unbound agent session (Codex or Antigravity). Do not retry unknown.",
+      "inputSchema": {
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object",
+        "title": "session_closeArguments"
+      },
+      "name": "session_close"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false
+      },
+      "description": "Create a Codex or Antigravity session with model and optional reasoning effort.",
+      "inputSchema": {
+        "properties": {
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "runtime": {
+            "$ref": "#/$defs/AgentRuntime",
+            "default": "codex"
+          },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reasoning Effort"
+          }
+        },
+        "required": [
+          "cwd",
+          "model"
+        ],
+        "type": "object",
+        "$defs": {
+          "AgentRuntime": {
+            "enum": [
+              "codex",
+              "antigravity",
+              "grok",
+              "claude"
+            ],
+            "type": "string"
+          }
+        },
+        "title": "session_createArguments"
+      },
+      "name": "session_create"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true
+      },
+      "description": "Query one session's status, runtime, model and reasoningEffort without modifying it.",
+      "inputSchema": {
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "runtime": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AgentRuntime"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "type": "object",
+        "$defs": {
+          "AgentRuntime": {
+            "enum": [
+              "codex",
+              "antigravity",
+              "grok",
+              "claude"
+            ],
+            "type": "string"
+          }
+        },
+        "title": "session_getArguments"
+      },
+      "name": "session_get"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List allowed models and their reasoning efforts. Set include_all for the full list.",
+      "inputSchema": {
+        "properties": {
+          "runtime": {
+            "$ref": "#/$defs/AgentRuntime",
+            "default": "codex"
+          },
+          "include_all": {
+            "default": false,
+            "title": "Include All",
+            "type": "boolean"
+          }
+        },
+        "type": "object",
+        "$defs": {
+          "AgentRuntime": {
+            "enum": [
+              "codex",
+              "antigravity",
+              "grok",
+              "claude"
+            ],
+            "type": "string"
+          }
+        },
+        "title": "session_modelsArguments"
+      },
+      "name": "session_models"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Create a channel task with optional parent, ordered prerequisites and assignee.",
+      "inputSchema": {
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "todo",
+                  "in_progress",
+                  "blocked",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "parent_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Task Id"
+          },
+          "depends_on_task_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Depends On Task Ids"
+          },
+          "assignee_member_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assignee Member Id"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Note"
+          },
+          "source_message_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Message Seq"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "create_taskArguments"
+      },
+      "name": "task_create"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Delete one task by ID or seq. Its children move to the surviving parent.",
+      "inputSchema": {
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Id"
+          },
+          "task_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Seq"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "delete_taskArguments"
+      },
+      "name": "task_delete"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Read one task using exactly one of task_id and channel-local task_seq.",
+      "inputSchema": {
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Id"
+          },
+          "task_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Seq"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "get_taskArguments"
+      },
+      "name": "task_get"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "List channel tasks by seq, including closed tasks by default.",
+      "inputSchema": {
+        "properties": {
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "todo",
+                  "in_progress",
+                  "blocked",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "assignee_member_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assignee Member Id"
+          },
+          "parent_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Task Id"
+          },
+          "include_closed": {
+            "default": true,
+            "title": "Include Closed",
+            "type": "boolean"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "list_tasksArguments"
+      },
+      "name": "task_list"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Patch a task by ID or seq. Use clear_* to unset fields and [] to clear dependencies.",
+      "inputSchema": {
+        "properties": {
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Id"
+          },
+          "task_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Seq"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "todo",
+                  "in_progress",
+                  "blocked",
+                  "done",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "parent_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Task Id"
+          },
+          "depends_on_task_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Depends On Task Ids"
+          },
+          "assignee_member_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Assignee Member Id"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Note"
+          },
+          "source_message_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Message Seq"
+          },
+          "clear_parent": {
+            "default": false,
+            "title": "Clear Parent",
+            "type": "boolean"
+          },
+          "clear_assignee": {
+            "default": false,
+            "title": "Clear Assignee",
+            "type": "boolean"
+          },
+          "clear_description": {
+            "default": false,
+            "title": "Clear Description",
+            "type": "boolean"
+          },
+          "clear_note": {
+            "default": false,
+            "title": "Clear Note",
+            "type": "boolean"
+          },
+          "clear_source_message_seq": {
+            "default": false,
+            "title": "Clear Source Message Seq",
+            "type": "boolean"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "update_taskArguments"
+      },
+      "name": "task_update"
+    }
+  ]
+}

@@ -1,0 +1,672 @@
+use reqwest::Method;
+use serde_json::{json, Map, Value};
+
+use super::{
+    format_params, segment, ApiResult, ClientResult, ConfluaClient, ConfluaClientError,
+    HttpTimeoutProfile,
+};
+
+fn group_patch(
+    name: Option<&str>,
+    field: &str,
+    group_id: Option<&str>,
+    clear: bool,
+    extra: Option<Map<String, Value>>,
+) -> Result<Value, ConfluaClientError> {
+    if group_id.is_some() && clear {
+        return Err(ConfluaClientError::new(
+            2,
+            "conflicting_group_options",
+            "不能同时选择分组和清空分组",
+        ));
+    }
+    let mut body = extra.unwrap_or_default();
+    if let Some(n) = name {
+        body.insert("name".into(), json!(n));
+    }
+    if group_id.is_some() || clear {
+        body.insert(field.into(), json!(group_id));
+    }
+    if body.is_empty() {
+        return Err(ConfluaClientError::new(
+            2,
+            "update_fields_required",
+            "请指定要更新的字段",
+        ));
+    }
+    Ok(Value::Object(body))
+}
+
+impl ConfluaClient {
+    pub(crate) async fn resolve_member_id(
+        &self,
+        member_id: Option<&str>,
+    ) -> Result<String, ConfluaClientError> {
+        if let Some(id) = member_id {
+            return Ok(id.to_string());
+        }
+        let sid = self.session_id.as_deref().ok_or_else(|| {
+            ConfluaClientError::new(2, "session_required", "当前调用没有会话上下文")
+        })?;
+        let result = self
+            .request(
+                Method::GET,
+                &format!("{}/session/{}/member", self.channel_path()?, segment(sid)),
+                None,
+                None,
+                HttpTimeoutProfile::Fast,
+                None,
+            )
+            .await?;
+        let id = result
+            .data
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                ConfluaClientError::new(4, "invalid_response", "Conflua 未返回成员身份")
+                    .with_request_id(result.request_id)
+            })?;
+        Ok(id.to_string())
+    }
+
+    pub async fn member_mcp(&self, member_id: &str) -> ClientResult {
+        self.request(
+            Method::GET,
+            &format!("{}/mcp", self.member_path(member_id)?),
+            None,
+            None,
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_list(&self) -> ClientResult {
+        let result = self.channel_metadata().await?;
+        let members = Self::rows(&result, "members")?.clone();
+        Ok(ApiResult::new(Value::Array(members), result.request_id))
+    }
+
+    pub async fn member_sessions(&self, runtime: &str) -> ClientResult {
+        let params = format_params(vec![(
+            "runtime",
+            if runtime != "codex" {
+                Some(runtime.to_string())
+            } else {
+                None
+            },
+        )]);
+        let params_opt = if params.is_empty() {
+            None
+        } else {
+            Some(params.as_slice())
+        };
+        self.request(
+            Method::GET,
+            &format!("{}/session", self.channel_path()?),
+            params_opt,
+            None,
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_tree(&self) -> ClientResult {
+        self.request(
+            Method::GET,
+            &format!("{}/member/tree", self.channel_path()?),
+            None,
+            None,
+            HttpTimeoutProfile::Fast,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_group_create(
+        &self,
+        name: &str,
+        parent_group_id: Option<&str>,
+    ) -> ClientResult {
+        self.request(
+            Method::POST,
+            &format!("{}/member/group", self.channel_path()?),
+            None,
+            Some(&json!({ "name": name, "parentGroupId": parent_group_id })),
+            HttpTimeoutProfile::Fast,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_group_update(
+        &self,
+        group_id: &str,
+        name: Option<&str>,
+        parent_group_id: Option<&str>,
+        move_to_root: bool,
+    ) -> ClientResult {
+        let body = group_patch(name, "parentGroupId", parent_group_id, move_to_root, None)?;
+        self.request(
+            Method::PATCH,
+            &format!(
+                "{}/member/group/{}",
+                self.channel_path()?,
+                segment(group_id)
+            ),
+            None,
+            Some(&body),
+            HttpTimeoutProfile::Fast,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_group_delete(
+        &self,
+        group_id: &str,
+        confirm_contents: bool,
+        close_session: bool,
+    ) -> ClientResult {
+        let params = format_params(vec![
+            (
+                "confirm_contents",
+                if confirm_contents {
+                    Some("true".into())
+                } else {
+                    None
+                },
+            ),
+            (
+                "close_session",
+                if !close_session {
+                    Some("false".into())
+                } else {
+                    None
+                },
+            ),
+        ]);
+        let params_opt = if params.is_empty() {
+            None
+        } else {
+            Some(params.as_slice())
+        };
+        let profile = if close_session {
+            HttpTimeoutProfile::BatchRuntime
+        } else {
+            HttpTimeoutProfile::Fast
+        };
+        self.request(
+            Method::DELETE,
+            &format!(
+                "{}/member/group/{}",
+                self.channel_path()?,
+                segment(group_id)
+            ),
+            params_opt,
+            None,
+            profile,
+            None,
+        )
+        .await
+    }
+
+    pub async fn session_create(
+        &self,
+        cwd: &str,
+        model: &str,
+        runtime: &str,
+        reasoning_effort: Option<&str>,
+    ) -> ClientResult {
+        let mut body = Map::new();
+        body.insert("cwd".into(), json!(cwd));
+        body.insert("model".into(), json!(model));
+        if runtime != "codex" {
+            body.insert("runtime".into(), json!(runtime));
+        }
+        if let Some(effort) = reasoning_effort {
+            body.insert("reasoningEffort".into(), json!(effort));
+        }
+        match self
+            .request(
+                Method::POST,
+                "/api/session",
+                None,
+                Some(&Value::Object(body)),
+                HttpTimeoutProfile::Runtime,
+                None,
+            )
+            .await
+        {
+            Ok(res) => Ok(res),
+            Err(mut exc) => {
+                if exc.outcome() == Some("unknown") {
+                    exc.error
+                        .entry("recovery")
+                        .or_insert_with(|| json!("list_sessions"));
+                }
+                Err(exc)
+            }
+        }
+    }
+
+    pub async fn session_get(&self, session_id: &str, runtime: Option<&str>) -> ClientResult {
+        let params = format_params(vec![("runtime", runtime.map(ToOwned::to_owned))]);
+        let params_opt = if params.is_empty() {
+            None
+        } else {
+            Some(params.as_slice())
+        };
+        self.request(
+            Method::GET,
+            &format!("/api/session/{}", segment(session_id)),
+            params_opt,
+            None,
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn session_models(&self, runtime: &str, include_all: bool) -> ClientResult {
+        let params = format_params(vec![
+            (
+                "runtime",
+                if runtime != "codex" {
+                    Some(runtime.to_string())
+                } else {
+                    None
+                },
+            ),
+            (
+                "all",
+                if include_all {
+                    Some("true".into())
+                } else {
+                    None
+                },
+            ),
+        ]);
+        let params_opt = if params.is_empty() {
+            None
+        } else {
+            Some(params.as_slice())
+        };
+        self.request(
+            Method::GET,
+            "/api/session/models",
+            params_opt,
+            None,
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn session_rename(&self, session_id: &str, name: &str) -> ClientResult {
+        self.request(
+            Method::PATCH,
+            &format!("/api/session/{}", segment(session_id)),
+            None,
+            Some(&json!({ "name": name })),
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn session_close(&self, session_id: &str) -> ClientResult {
+        let result = match self
+            .request(
+                Method::POST,
+                &format!("/api/session/{}/close", segment(session_id)),
+                None,
+                None,
+                HttpTimeoutProfile::Runtime,
+                None,
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(mut exc) => {
+                exc.error
+                    .entry("sessionId")
+                    .or_insert_with(|| json!(session_id));
+                if exc.outcome() == Some("unknown") {
+                    exc.error
+                        .entry("recovery")
+                        .or_insert_with(|| json!("query_session"));
+                }
+                return Err(exc);
+            }
+        };
+
+        let valid = result.data.as_object().is_some_and(|obj| {
+            obj.get("sessionId").and_then(Value::as_str) == Some(session_id)
+                && obj.get("status").and_then(Value::as_str) == Some("closed")
+        });
+        if !valid {
+            let mut exc = ConfluaClientError::new(
+                4,
+                "invalid_response",
+                "未收到有效的关闭回执；请先查询原会话",
+            )
+            .with_request_id(result.request_id)
+            .with_outcome("unknown");
+            exc.error.insert("sessionId".into(), json!(session_id));
+            exc.error.insert("recovery".into(), json!("query_session"));
+            return Err(exc);
+        }
+        Ok(result)
+    }
+
+    pub async fn session_bindings(&self, session_id: &str) -> ClientResult {
+        self.request(
+            Method::GET,
+            &format!("/api/session/{}/bindings", segment(session_id)),
+            None,
+            None,
+            HttpTimeoutProfile::Fast,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_create(&self, name: &str, group_id: Option<&str>) -> ClientResult {
+        let mut body = Map::new();
+        body.insert("name".into(), json!(name));
+        if let Some(gid) = group_id {
+            body.insert("groupId".into(), json!(gid));
+        }
+        self.request(
+            Method::POST,
+            &format!("{}/member", self.channel_path()?),
+            None,
+            Some(&Value::Object(body)),
+            HttpTimeoutProfile::Fast,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_add(
+        &self,
+        name: &str,
+        session: Option<&Value>,
+        group_id: Option<&str>,
+    ) -> ClientResult {
+        let Some(sess) = session else {
+            return self.member_create(name, group_id).await;
+        };
+        let mut body = Map::new();
+        body.insert("name".into(), json!(name));
+        body.insert("session".into(), sess.clone());
+        if let Some(gid) = group_id {
+            body.insert("groupId".into(), json!(gid));
+        }
+        self.request(
+            Method::POST,
+            &format!("{}/member/add", self.channel_path()?),
+            None,
+            Some(&Value::Object(body)),
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_bind(
+        &self,
+        member_id: &str,
+        session_id: &str,
+        runtime: &str,
+    ) -> ClientResult {
+        let mut body = Map::new();
+        body.insert("sessionId".into(), json!(session_id));
+        if runtime != "codex" {
+            body.insert("runtime".into(), json!(runtime));
+        }
+        self.request(
+            Method::POST,
+            &format!("{}/bind", self.member_path(member_id)?),
+            None,
+            Some(&Value::Object(body)),
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_unbind(&self, member_id: &str) -> ClientResult {
+        self.request(
+            Method::POST,
+            &format!("{}/unbind", self.member_path(member_id)?),
+            None,
+            None,
+            HttpTimeoutProfile::Fast,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn member_update(
+        &self,
+        member_id: &str,
+        name: Option<&str>,
+        group_id: Option<&str>,
+        clear_group: bool,
+        session_name: Option<&str>,
+        target_channel_id: Option<&str>,
+    ) -> ClientResult {
+        let mut extra = Map::new();
+        if let Some(target) = target_channel_id {
+            let trimmed = target.trim();
+            if trimmed.is_empty() {
+                return Err(ConfluaClientError::new(
+                    2,
+                    "target_channel_invalid",
+                    "目标频道 ID 不能为空",
+                ));
+            }
+            if group_id.is_some() {
+                return Err(ConfluaClientError::new(
+                    2,
+                    "member_migrate_group_forbidden",
+                    "迁移成员时不能指定分组，迁移后将自动移出原分组",
+                ));
+            }
+            extra.insert("targetChannelId".into(), json!(trimmed));
+        }
+        if let Some(sname) = session_name {
+            extra.insert("sessionName".into(), json!(sname));
+        }
+        let body = group_patch(
+            name,
+            "groupId",
+            group_id,
+            clear_group,
+            if extra.is_empty() { None } else { Some(extra) },
+        )?;
+        let profile = if session_name.is_some() {
+            HttpTimeoutProfile::Runtime
+        } else {
+            HttpTimeoutProfile::Fast
+        };
+        self.request(
+            Method::PATCH,
+            &self.member_path(member_id)?,
+            None,
+            Some(&body),
+            profile,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_delete(&self, member_id: &str) -> ClientResult {
+        self.request(
+            Method::DELETE,
+            &self.member_path(member_id)?,
+            None,
+            None,
+            HttpTimeoutProfile::Fast,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_remove(
+        &self,
+        member_id: &str,
+        close_session: bool,
+        expected_session_id: Option<&str>,
+    ) -> ClientResult {
+        let mut body = Map::new();
+        body.insert("closeSession".into(), json!(close_session));
+        if let Some(expected) = expected_session_id {
+            body.insert("expectedSessionId".into(), json!(expected));
+        }
+        let profile = if close_session {
+            HttpTimeoutProfile::Runtime
+        } else {
+            HttpTimeoutProfile::Fast
+        };
+        self.request(
+            Method::POST,
+            &format!("{}/remove", self.member_path(member_id)?),
+            None,
+            Some(&Value::Object(body)),
+            profile,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_interrupt(&self, member_id: &str) -> ClientResult {
+        self.request(
+            Method::POST,
+            &format!("{}/interrupt", self.member_path(member_id)?),
+            None,
+            None,
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_resume(&self, member_id: &str) -> ClientResult {
+        self.request(
+            Method::POST,
+            &format!("{}/resume", self.member_path(member_id)?),
+            None,
+            None,
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_close_session(&self, member_id: &str) -> ClientResult {
+        self.request(
+            Method::POST,
+            &format!("{}/close-session", self.member_path(member_id)?),
+            None,
+            None,
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_model(&self, member_id: &str) -> ClientResult {
+        self.request(
+            Method::GET,
+            &format!("{}/model", self.member_path(member_id)?),
+            None,
+            None,
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_model_update(
+        &self,
+        member_id: &str,
+        session_id: &str,
+        model: &str,
+        reasoning_effort: Option<&str>,
+    ) -> ClientResult {
+        let mut body = Map::new();
+        body.insert("sessionId".into(), json!(session_id));
+        body.insert("model".into(), json!(model));
+        if let Some(effort) = reasoning_effort {
+            body.insert("reasoningEffort".into(), json!(effort));
+        }
+        self.request(
+            Method::PATCH,
+            &format!("{}/model", self.member_path(member_id)?),
+            None,
+            Some(&Value::Object(body)),
+            HttpTimeoutProfile::Runtime,
+            None,
+        )
+        .await
+    }
+
+    pub async fn member_catalog(&self, member_id: Option<&str>) -> ClientResult {
+        let resolved = self.resolve_member_id(member_id).await?;
+        self.request(
+            Method::GET,
+            &format!("{}/catalog", self.member_path(&resolved)?),
+            None,
+            None,
+            HttpTimeoutProfile::Fast,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn member_context(
+        &self,
+        member_id: Option<&str>,
+        message_id: Option<&str>,
+        keyword: Option<&str>,
+        before_seq: Option<i64>,
+        after_seq: Option<i64>,
+        limit: i64,
+        message_seq: Option<i64>,
+    ) -> ClientResult {
+        let resolved = self.resolve_member_id(member_id).await?;
+        let mut body = Map::new();
+        if let Some(v) = message_id {
+            body.insert("messageId".into(), json!(v));
+        }
+        if let Some(v) = message_seq {
+            body.insert("messageSeq".into(), json!(v));
+        }
+        if let Some(v) = keyword {
+            body.insert("keyword".into(), json!(v));
+        }
+        if let Some(v) = before_seq {
+            body.insert("beforeSeq".into(), json!(v));
+        }
+        if let Some(v) = after_seq {
+            body.insert("afterSeq".into(), json!(v));
+        }
+        body.insert("limit".into(), json!(limit));
+
+        self.request(
+            Method::POST,
+            &format!("{}/context", self.member_path(&resolved)?),
+            None,
+            Some(&Value::Object(body)),
+            HttpTimeoutProfile::Fast,
+            None,
+        )
+        .await
+    }
+}

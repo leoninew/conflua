@@ -1,22 +1,31 @@
+pub mod client;
+mod commands;
 mod desktop_host;
+pub mod local;
 mod mcp;
 mod migrate;
 
-use clap::{Parser, Subcommand, ValueEnum};
+pub use commands::OutputFormat;
+
+use clap::{Parser, Subcommand};
 use conflua_domain::cli_version_line;
 use tracing_subscriber::EnvFilter;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum OutputFormat {
-    Text,
-    Json,
-}
+use crate::client::{
+    default_session_id, resolve_base_url, ApiResult, ConfluaClient, ConfluaClientError,
+    DEFAULT_BASE_URL,
+};
+use crate::commands::{
+    agy, channel, codex, delivery, emit_failure, emit_success, image, member, message, preferences,
+    queue, room, session, task, worktree,
+};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "conflua",
-    about = "Conflua CLI (Rust PoC)",
+    about = "管理 Conflua 聊天室与智能体会话。",
     disable_version_flag = true,
+    disable_help_subcommand = true,
     propagate_version = false
 )]
 struct Cli {
@@ -24,7 +33,28 @@ struct Cli {
     #[arg(short = 'V', long = "version", global = true)]
     version: bool,
 
-    /// Output format (text or json).
+    /// 频道 ID；频道资源操作必须指定
+    #[arg(
+        id = "global_channel_id",
+        long = "channel-id",
+        env = "CONFLUA_CHANNEL_ID",
+        global = true
+    )]
+    channel_id: Option<String>,
+
+    /// 绑定会话 ID；CLI 默认依次读取 CODEX_THREAD_ID 和 ANTIGRAVITY_CONVERSATION_ID
+    #[arg(long = "session-id", env = "CONFLUA_SESSION_ID", global = true)]
+    session_id: Option<String>,
+
+    /// Conflua 服务地址
+    #[arg(long = "base-url", env = "CONFLUA_URL", global = true)]
+    base_url: Option<String>,
+
+    /// 单次 HTTP 请求超时秒数。默认按操作类型自动分档（15s/60s/120s），显式设置覆盖所有请求。
+    #[arg(long = "timeout", env = "CONFLUA_HTTP_TIMEOUT", global = true)]
+    timeout: Option<f64>,
+
+    /// 输出格式；仅显式选择 json 时输出 JSON
     #[arg(
         short = 'o',
         long = "output",
@@ -40,10 +70,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Run database schema migrations without connecting to the Conflua server.
-    Migrate,
-
-    /// Run the lightweight stdio MCP JSON-RPC 2.0 server.
+    /// 启动 stdio MCP 服务，连接同一 Conflua HTTP 服务
     Mcp,
 
     /// Run the windowless desktop host sidecar using the D02 JSON Lines protocol.
@@ -65,6 +92,48 @@ enum Commands {
         #[arg(long)]
         port: Option<u16>,
     },
+
+    /// 管理 Codex、Antigravity、Grok Build 和 Claude Code 的服务端会话。
+    Session(session::SessionArgs),
+
+    /// 查看与修改全局偏好及智能体运行时配置。
+    Preferences(preferences::PreferencesArgs),
+
+    /// 查询本机共享 Codex daemon 模型、会话与等待队列（不连接 Conflua 服务）。
+    Codex(codex::CodexArgs),
+
+    /// 查询本机 Antigravity CLI/ACP 会话与模型（不连接 Conflua 服务）。
+    Agy(agy::AgyArgs),
+
+    /// 按项目同级目录规范管理本机 Git worktree（不连接 Conflua 服务）。
+    Worktree(worktree::WorktreeArgs),
+
+    /// 执行数据库 schema 迁移（不连接 Conflua 服务）
+    Migrate,
+
+    /// 聊天室。
+    Room(room::RoomArgs),
+
+    /// 频道、工作目录与频道状态。
+    Channel(channel::ChannelArgs),
+
+    /// 成员和会话。
+    Member(member::MemberArgs),
+
+    /// 消息和发布。
+    Message(message::MessageArgs),
+
+    /// 频道任务。
+    Task(task::TaskArgs),
+
+    /// 查询和清空当前有效消息队列。
+    Queue(queue::QueueArgs),
+
+    /// 查询持久投递。
+    Delivery(delivery::DeliveryArgs),
+
+    /// 上传图片并定位图片读取地址。
+    Image(image::ImageArgs),
 }
 
 fn init_stderr_logging() {
@@ -76,6 +145,107 @@ fn init_stderr_logging() {
         .try_init();
 }
 
+fn build_client_with_default_session(
+    session_id: Option<String>,
+    base_url: Option<&str>,
+    timeout: Option<f64>,
+    channel_id: Option<String>,
+    validate_url: bool,
+    use_default_session: bool,
+) -> Result<ConfluaClient, ConfluaClientError> {
+    let resolved_session = if use_default_session {
+        session_id.or_else(default_session_id)
+    } else {
+        session_id
+    };
+    let resolved_base = resolve_base_url(base_url);
+    let resolved_base = if resolved_base.is_empty() {
+        DEFAULT_BASE_URL.to_string()
+    } else {
+        resolved_base
+    };
+    ConfluaClient::new(
+        resolved_base,
+        timeout,
+        resolved_session,
+        channel_id,
+        validate_url,
+    )
+}
+
+fn build_client(
+    session_id: Option<String>,
+    base_url: Option<&str>,
+    timeout: Option<f64>,
+    channel_id: Option<String>,
+    validate_url: bool,
+) -> Result<ConfluaClient, ConfluaClientError> {
+    build_client_with_default_session(
+        session_id,
+        base_url,
+        timeout,
+        channel_id,
+        validate_url,
+        true,
+    )
+}
+
+fn output_from_raw_args() -> OutputFormat {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if (arg == "-o" || arg == "--output") && i + 1 < args.len() {
+            if args[i + 1] == "json" {
+                return OutputFormat::Json;
+            }
+            if args[i + 1] == "text" {
+                return OutputFormat::Text;
+            }
+            i += 1;
+        } else if let Some(val) = arg.strip_prefix("--output=") {
+            if val == "json" {
+                return OutputFormat::Json;
+            }
+            if val == "text" {
+                return OutputFormat::Text;
+            }
+        }
+        i += 1;
+    }
+    OutputFormat::Text
+}
+
+fn finish_api(result: Result<ApiResult, ConfluaClientError>, output: OutputFormat) -> i32 {
+    match result {
+        Ok(res) => {
+            emit_success(&res, output);
+            0
+        }
+        Err(err) => {
+            emit_failure(&err, output);
+            err.exit_code
+        }
+    }
+}
+
+fn finish_opt_api(
+    result: Result<Option<ApiResult>, ConfluaClientError>,
+    output: OutputFormat,
+) -> i32 {
+    match result {
+        Ok(Some(res)) => {
+            emit_success(&res, output);
+            0
+        }
+        Ok(None) => 0,
+        Err(err) => {
+            emit_failure(&err, output);
+            err.exit_code
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     init_stderr_logging();
@@ -84,7 +254,15 @@ async fn main() {
         Ok(parsed) => parsed,
         Err(err) => {
             let exit_code = err.exit_code();
-            let _ = err.print();
+            let raw_args_empty = std::env::args_os().len() <= 1;
+            if exit_code == 2 && !raw_args_empty {
+                let output = output_from_raw_args();
+                let failure =
+                    ConfluaClientError::new(2, "invalid_arguments", err.to_string().trim());
+                emit_failure(&failure, output);
+            } else {
+                let _ = err.print();
+            }
             std::process::exit(exit_code);
         }
     };
@@ -94,6 +272,11 @@ async fn main() {
         return;
     }
 
+    let output = cli.output;
+    let client_session = cli.session_id;
+    let client_base = cli.base_url;
+    let client_timeout = cli.timeout;
+    let client_channel = cli.channel_id;
     let exit_code = match cli.command {
         None => {
             use clap::CommandFactory;
@@ -101,17 +284,140 @@ async fn main() {
             println!();
             0
         }
-        Some(Commands::Migrate) => migrate::run(cli.output).await,
-        Some(Commands::Mcp) => mcp::run().await,
+        Some(Commands::Migrate) => migrate::run(output).await,
+        Some(Commands::Mcp) => match build_client_with_default_session(
+            client_session,
+            client_base.as_deref(),
+            client_timeout,
+            client_channel,
+            true,
+            false,
+        ) {
+            Ok(client) => mcp::run(client).await,
+            Err(err) => {
+                emit_failure(&err, output);
+                err.exit_code
+            }
+        },
         Some(Commands::DesktopHost {
             shell,
             parent_pid,
             updater_mode,
             port,
         }) => desktop_host::run(&shell, parent_pid, &updater_mode, port).await,
+        Some(Commands::Codex(args)) => finish_opt_api(codex::run(args, output), output),
+        Some(Commands::Agy(args)) => finish_opt_api(agy::run(args, output), output),
+        Some(Commands::Worktree(args)) => finish_api(worktree::run(args), output),
+        Some(cmd) => match build_client(
+            client_session,
+            client_base.as_deref(),
+            client_timeout,
+            client_channel,
+            true,
+        ) {
+            Err(err) => {
+                emit_failure(&err, output);
+                err.exit_code
+            }
+            Ok(client) => match cmd {
+                Commands::Room(args) => finish_api(room::run(&client, args).await, output),
+                Commands::Channel(args) => finish_api(channel::run(&client, args).await, output),
+                Commands::Member(args) => finish_api(member::run(&client, args).await, output),
+                Commands::Message(args) => finish_api(message::run(&client, args).await, output),
+                Commands::Task(args) => finish_api(task::run(&client, args).await, output),
+                Commands::Queue(args) => finish_api(queue::run(&client, args).await, output),
+                Commands::Delivery(args) => finish_api(delivery::run(&client, args).await, output),
+                Commands::Image(args) => finish_api(image::run(&client, args).await, output),
+                Commands::Session(args) => finish_api(session::run(&client, args).await, output),
+                Commands::Preferences(args) => {
+                    finish_api(preferences::run(&client, args).await, output)
+                }
+                _ => unreachable!(),
+            },
+        },
     };
 
     if exit_code != 0 {
         std::process::exit(exit_code);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_command_tree_passes_clap_debug_assert() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn cli_parses_global_output_before_and_after_subcommand() {
+        let before = Cli::try_parse_from(["conflua", "-o", "json", "room", "list"]).unwrap();
+        assert_eq!(before.output, OutputFormat::Json);
+
+        let after = Cli::try_parse_from(["conflua", "room", "list", "-o", "json"]).unwrap();
+        assert_eq!(after.output, OutputFormat::Json);
+
+        let eq = Cli::try_parse_from(["conflua", "migrate", "--output=json"]).unwrap();
+        assert_eq!(eq.output, OutputFormat::Json);
+    }
+
+    #[test]
+    fn cli_parses_version_and_all_14_command_groups() {
+        assert!(
+            Cli::try_parse_from(["conflua", "--version"])
+                .unwrap()
+                .version
+        );
+        assert!(Cli::try_parse_from(["conflua", "-V"]).unwrap().version);
+
+        for argv in [
+            vec!["conflua", "room", "list"],
+            vec!["conflua", "channel", "list", "r1"],
+            vec!["conflua", "member", "tree", "--channel-id", "c1"],
+            vec!["conflua", "message", "list", "--channel-id", "c1"],
+            vec!["conflua", "task", "list", "--channel-id", "c1"],
+            vec!["conflua", "queue", "list", "--channel-id", "c1"],
+            vec!["conflua", "delivery", "list", "m1", "--channel-id", "c1"],
+            vec!["conflua", "image", "read", "img1", "--channel-id", "c1"],
+            vec!["conflua", "session", "models"],
+            vec!["conflua", "preferences", "get"],
+            vec!["conflua", "codex", "models"],
+            vec!["conflua", "agy", "models"],
+            vec!["conflua", "worktree", "create", "feat-1"],
+            vec!["conflua", "migrate"],
+            vec!["conflua", "mcp"],
+            vec!["conflua", "desktop-host", "--shell", "tauri"],
+        ] {
+            assert!(
+                Cli::try_parse_from(&argv).is_ok(),
+                "failed parsing {argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn cli_parses_subcommand_channel_id_and_capability_flags() {
+        let parsed = Cli::try_parse_from([
+            "conflua",
+            "message",
+            "publish",
+            "--channel-id",
+            "ch-9",
+            "--publication-id",
+            "pub-1",
+            "--content",
+            "hello",
+            "--mention",
+            "m1",
+            "--skill",
+            "flow=Flow Skill",
+            "--mcp-server",
+            "conflua",
+        ])
+        .unwrap();
+        assert!(matches!(parsed.command, Some(Commands::Message(_))));
     }
 }
