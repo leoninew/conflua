@@ -1,3 +1,4 @@
+use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -89,6 +90,7 @@ struct SnapshotQuery {
     member_id: Option<String>,
     keyword: Option<String>,
     before_seq: Option<i64>,
+    after_seq: Option<i64>,
     #[serde(default = "default_limit_50")]
     limit: i64,
 }
@@ -612,6 +614,113 @@ async fn channel_clear(
     .into_response())
 }
 
+async fn build_activity_fields(
+    state: &AppState,
+    room_id: &str,
+    channel_id: &str,
+) -> Result<(serde_json::Value, i64), DomainError> {
+    let statuses = state
+        .storage
+        .delivery_status_counts(room_id, channel_id)
+        .await?;
+    let total = state.storage.count_messages(room_id, channel_id).await?;
+    let event_id = state.storage.latest_event_id(room_id, channel_id).await?;
+    let summary = json!({
+        "totalMessages": total,
+        "queuedCount": statuses.get("queued").copied().unwrap_or(0),
+        "receivedCount": statuses.get("received").copied().unwrap_or(0),
+        "pendingCount": statuses.get("pending").copied().unwrap_or(0),
+        "submittingCount": statuses.get("submitting").copied().unwrap_or(0),
+        "rejectedCount": statuses.get("rejected").copied().unwrap_or(0),
+        "unknownCount": statuses.get("unknown").copied().unwrap_or(0),
+    });
+    Ok((summary, event_id))
+}
+
+async fn build_metadata_object(
+    state: &AppState,
+    ch: &Channel,
+) -> Result<serde_json::Map<String, serde_json::Value>, DomainError> {
+    let room = state.storage.get_room(&ch.room_id).await?;
+    let (summary, event_id) = build_activity_fields(state, &ch.room_id, &ch.id).await?;
+    let mut groups = state
+        .storage
+        .list_member_groups(&ch.room_id, &ch.id)
+        .await?;
+    groups.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    let group_nodes: Vec<serde_json::Value> = groups
+        .into_iter()
+        .map(|g| {
+            json!({
+                "id": g.id,
+                "name": g.name,
+                "parentGroupId": g.parent_group_id,
+            })
+        })
+        .collect();
+    let members = state
+        .storage
+        .list_members(&ch.room_id, &ch.id, true)
+        .await?;
+    let sessions = state.storage.list_sessions(&ch.room_id).await?;
+    let room_channels = state.storage.list_channels(&ch.room_id, None).await?;
+    let mut joined_by_session: std::collections::HashMap<String, Vec<serde_json::Value>> =
+        std::collections::HashMap::new();
+    for channel in &room_channels {
+        let ch_members = if channel.id == ch.id {
+            members
+                .iter()
+                .filter(|m| m.deleted_at.is_none())
+                .cloned()
+                .collect()
+        } else {
+            state
+                .storage
+                .list_members(&ch.room_id, &channel.id, false)
+                .await?
+        };
+        let mut seen_sessions = std::collections::HashSet::new();
+        for member in ch_members {
+            if let Some(sid) = member.session_id {
+                if seen_sessions.insert(sid.clone()) {
+                    joined_by_session.entry(sid).or_default().push(json!({
+                        "id": channel.id,
+                        "name": channel.name,
+                        "isDefault": channel.is_default,
+                        "workspaceKind": channel.workspace_kind,
+                    }));
+                }
+            }
+        }
+    }
+    let session_values: Vec<serde_json::Value> = sessions
+        .into_iter()
+        .map(|s| {
+            let joined = joined_by_session.remove(&s.id).unwrap_or_default();
+            let mut val = serde_json::to_value(&s).unwrap_or_else(|_| json!({}));
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("joinedChannels".into(), json!(joined));
+            }
+            val
+        })
+        .collect();
+
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "room".into(),
+        serde_json::to_value(room).unwrap_or(json!({})),
+    );
+    map.insert("groups".into(), json!(group_nodes));
+    map.insert(
+        "members".into(),
+        serde_json::to_value(members).unwrap_or(json!([])),
+    );
+    map.insert("sessions".into(), json!(session_values));
+    map.insert("summary".into(), summary);
+    map.insert("eventId".into(), json!(event_id));
+    Ok(map)
+}
+
 async fn channel_snapshot(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
@@ -624,7 +733,11 @@ async fn channel_snapshot(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let messages = state
+    let mut map = build_metadata_object(&state, &ch)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let limit = query.limit.clamp(1, 200);
+    let mut messages = state
         .storage
         .select_message_window(
             &ch.room_id,
@@ -633,29 +746,38 @@ async fn channel_snapshot(
                 member_id: query.member_id,
                 keyword: query.keyword,
                 before_seq: query.before_seq,
-                limit: query.limit,
+                after_seq: query.after_seq,
+                limit: (limit + 1).min(200),
                 ..Default::default()
             },
         )
         .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
-    let members = state
-        .storage
-        .list_members(&ch.room_id, &ch.id, false)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
-    let cursor = state
-        .storage
-        .latest_event_id(&ch.room_id, &ch.id)
-        .await
         .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(json!({
-        "channelId": ch.id,
-        "members": members,
-        "messages": messages,
-        "eventCursor": cursor,
-    }))
-    .into_response())
+    let has_more = messages.len() > limit as usize;
+    if has_more {
+        let excess = messages.len() - limit as usize;
+        messages.drain(..excess);
+    }
+    let next_before_seq = if has_more {
+        messages.first().map(|m| m.seq)
+    } else {
+        None
+    };
+
+    map.insert(
+        "messages".into(),
+        serde_json::to_value(&messages).unwrap_or(json!([])),
+    );
+    map.insert("hasMore".into(), json!(has_more));
+    map.insert("nextBeforeSeq".into(), json!(next_before_seq));
+    map.insert("hasNewer".into(), json!(false));
+    map.insert("nextAfterSeq".into(), serde_json::Value::Null);
+    map.insert("channelId".into(), json!(ch.id));
+    map.insert("workingPath".into(), json!(ch.working_path));
+    map.insert("status".into(), json!(ch.status));
+    map.insert("archivedAt".into(), json!(ch.archived_at));
+
+    Ok(Json(serde_json::Value::Object(map)).into_response())
 }
 
 async fn channel_metadata(
@@ -669,35 +791,10 @@ async fn channel_metadata(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let members = state
-        .storage
-        .list_members(&ch.room_id, &ch.id, true)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
-    let sessions = state
-        .storage
-        .list_sessions(&ch.room_id)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
-    let active_deliveries = state
-        .storage
-        .count_active_deliveries(&ch.room_id, &ch.id)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
-    let cursor = state
-        .storage
-        .latest_event_id(&ch.room_id, &ch.id)
+    let map = build_metadata_object(&state, &ch)
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(json!({
-        "roomId": ch.room_id,
-        "channelId": ch.id,
-        "members": members,
-        "sessions": sessions,
-        "activeDeliveries": active_deliveries,
-        "eventCursor": cursor,
-    }))
-    .into_response())
+    Ok(Json(serde_json::Value::Object(map)).into_response())
 }
 
 async fn channel_activity(
@@ -711,22 +808,62 @@ async fn channel_activity(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let cursor = state
-        .storage
-        .latest_event_id(&ch.room_id, &ch.id)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
-    let count = state
-        .storage
-        .count_messages(&ch.room_id, &ch.id)
+    let (summary, event_id) = build_activity_fields(&state, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid))?;
     Ok(Json(json!({
-        "channelId": ch.id,
-        "eventCursor": cursor,
-        "messageCount": count,
+        "summary": summary,
+        "eventId": event_id,
     }))
     .into_response())
+}
+
+async fn fetch_channel_events_page(
+    state: &AppState,
+    room_id: &str,
+    channel_id: &str,
+    after_event_id: i64,
+    limit: i64,
+) -> Result<(serde_json::Value, i64, bool, bool), DomainError> {
+    let limit = limit.clamp(1, 200);
+    let clear_after = state
+        .storage
+        .has_clear_event_after(room_id, channel_id, after_event_id)
+        .await?;
+    let missing_cursor = if after_event_id > 0 {
+        !state
+            .storage
+            .room_event_exists(room_id, after_event_id)
+            .await?
+    } else {
+        false
+    };
+    if clear_after || missing_cursor {
+        let latest = state.storage.latest_event_id(room_id, channel_id).await?;
+        let payload = json!({
+            "events": [],
+            "nextEventId": latest,
+            "hasMore": false,
+            "resyncRequired": true,
+        });
+        return Ok((payload, latest, false, true));
+    }
+    let mut rows = state
+        .storage
+        .list_room_events_after(room_id, channel_id, after_event_id, (limit + 1).min(200))
+        .await?;
+    let has_more = rows.len() > limit as usize;
+    if has_more {
+        rows.truncate(limit as usize);
+    }
+    let next_event_id = rows.last().map(|e| e.event_id).unwrap_or(after_event_id);
+    let payload = json!({
+        "events": rows,
+        "nextEventId": next_event_id,
+        "hasMore": has_more,
+        "resyncRequired": false,
+    });
+    Ok((payload, next_event_id, has_more, false))
 }
 
 async fn channel_events(
@@ -741,15 +878,125 @@ async fn channel_events(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let events = state
+    let (payload, _, _, _) = fetch_channel_events_page(
+        &state,
+        &ch.room_id,
+        &ch.id,
+        query.after_event_id,
+        query.limit,
+    )
+    .await
+    .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(payload).into_response())
+}
+
+async fn channel_event_stream(
+    State(state): State<AppState>,
+    Path(channel_id): Path<String>,
+    Query(query): Query<EventsQuery>,
+    ws: WebSocketUpgrade,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    if query.after_event_id < 0 {
+        return Err(AppError::new(
+            DomainError::invalid_input("invalid_cursor", "after_event_id must be >= 0"),
+            rid,
+        ));
+    }
+    let ch = state
         .storage
-        .list_room_events_after(&ch.room_id, &ch.id, query.after_event_id, query.limit)
+        .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(json!({
-        "events": events,
-    }))
-    .into_response())
+    let room_id = ch.room_id;
+    let ch_id = ch.id;
+    let initial_after = query.after_event_id;
+    let limit = query.limit.clamp(1, 200);
+    Ok(ws
+        .on_upgrade(move |socket| {
+            run_channel_event_stream(socket, state, room_id, ch_id, initial_after, limit)
+        })
+        .into_response())
+}
+
+async fn run_channel_event_stream(
+    mut socket: WebSocket,
+    state: AppState,
+    room_id: String,
+    channel_id: String,
+    mut after_event_id: i64,
+    limit: i64,
+) {
+    loop {
+        let (payload, next_event_id, has_more, resync_required) = match fetch_channel_events_page(
+            &state,
+            &room_id,
+            &channel_id,
+            after_event_id,
+            limit,
+        )
+        .await
+        {
+            Ok(page) => page,
+            Err(err) => {
+                tracing::warn!(room = %room_id, channel = %channel_id, error = %err, "room event stream query failed");
+                let _ = socket.send(WsMessage::Close(None)).await;
+                return;
+            }
+        };
+        let Ok(text) = serde_json::to_string(&payload) else {
+            let _ = socket.send(WsMessage::Close(None)).await;
+            return;
+        };
+        if socket.send(WsMessage::Text(text.into())).await.is_err() {
+            return;
+        }
+        if resync_required {
+            let _ = socket.send(WsMessage::Close(None)).await;
+            return;
+        }
+        after_event_id = next_event_id;
+        if !has_more {
+            match tokio::time::timeout(std::time::Duration::from_secs(1), socket.recv()).await {
+                Ok(Some(Ok(WsMessage::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => return,
+                Ok(Some(Ok(WsMessage::Ping(bytes)))) => {
+                    if socket.send(WsMessage::Pong(bytes)).await.is_err() {
+                        return;
+                    }
+                }
+                Ok(Some(Ok(_))) | Err(_) => {}
+            }
+        }
+    }
+}
+
+async fn channel_message_heads(
+    State(state): State<AppState>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let rows = state
+        .storage
+        .list_channel_message_heads()
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    let heads: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(room_id, channel_id, latest_seq)| {
+            json!({
+                "roomId": room_id,
+                "channelId": channel_id,
+                "latestSeq": latest_seq,
+            })
+        })
+        .collect();
+    let mut resp = Json(heads).into_response();
+    resp.headers_mut().insert(
+        axum::http::header::HeaderName::from_static("x-conflua-active-agents"),
+        axum::http::HeaderValue::from_static("0"),
+    );
+    Ok(resp)
 }
 
 async fn channel_skills(
@@ -812,6 +1059,10 @@ pub fn router() -> Router<AppState> {
         .route("/channel/{channel_id}/metadata", get(channel_metadata))
         .route("/channel/{channel_id}/activity", get(channel_activity))
         .route("/channel/{channel_id}/event", get(channel_events))
+        .route(
+            "/channel/{channel_id}/event/stream",
+            get(channel_event_stream),
+        )
         .route("/channel/{channel_id}/skills", get(channel_skills))
-        .route("/channel/message-heads", get(|| async { Json(json!([])) }))
+        .route("/channel/message-heads", get(channel_message_heads))
 }

@@ -105,6 +105,8 @@ async fn list_messages(
         "messages": rows,
         "hasMore": has_more,
         "nextBeforeSeq": if has_more { next_before_seq } else { None },
+        "hasNewer": false,
+        "nextAfterSeq": Value::Null,
     }))
     .into_response())
 }

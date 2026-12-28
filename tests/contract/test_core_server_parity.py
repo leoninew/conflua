@@ -395,7 +395,7 @@ def test_task_dag_cycle_detection_and_status_flow(core_server: LiveServer) -> No
 
 def test_sse_events_preferences_ui_order_and_image_upload(core_server: LiveServer) -> None:
     workspace = core_server.root / f"ws-misc-{uuid4().hex[:8]}"
-    _room_id, channel_id, _human_id = _create_room_and_channel(core_server, workspace)
+    room_id, channel_id, _human_id = _create_room_and_channel(core_server, workspace)
 
     # SSE connectivity on /local/desktop/events when desktop token is exposed
     if core_server.desktop_token:
@@ -409,9 +409,66 @@ def test_sse_events_preferences_ui_order_and_image_upload(core_server: LiveServe
             content_type = resp.headers.get("Content-Type", "")
             assert "text/event-stream" in content_type
 
+    # Channel snapshot, metadata, activity, and events contract parity
+    snapshot = _api_json(
+        core_server,
+        "GET",
+        f"/api/channel/{channel_id}/snapshot",
+        expected_status=200,
+    )
+    assert snapshot["channelId"] == channel_id
+    assert snapshot["room"]["id"] == room_id
+    assert isinstance(snapshot["members"], list)
+    assert isinstance(snapshot["sessions"], list)
+    assert isinstance(snapshot["groups"], list)
+    assert isinstance(snapshot["messages"], list)
+    assert isinstance(snapshot["summary"]["totalMessages"], int)
+    assert isinstance(snapshot["eventId"], int)
+    assert isinstance(snapshot["hasMore"], bool)
+    assert isinstance(snapshot["hasNewer"], bool)
+
+    metadata = _api_json(
+        core_server,
+        "GET",
+        f"/api/channel/{channel_id}/metadata",
+        expected_status=200,
+    )
+    assert metadata["room"]["id"] == room_id
+    assert isinstance(metadata["summary"]["totalMessages"], int)
+    assert isinstance(metadata["eventId"], int)
+
+    activity = _api_json(
+        core_server,
+        "GET",
+        f"/api/channel/{channel_id}/activity",
+        expected_status=200,
+    )
+    assert isinstance(activity["summary"]["totalMessages"], int)
+    assert isinstance(activity["eventId"], int)
+
+    events = _api_json(
+        core_server,
+        "GET",
+        f"/api/channel/{channel_id}/event?after_event_id=0",
+        expected_status=200,
+    )
+    assert isinstance(events["events"], list)
+    assert isinstance(events["nextEventId"], int)
+    assert isinstance(events["hasMore"], bool)
+    assert isinstance(events["resyncRequired"], bool)
+
     # Preferences read/write
     prefs = _api_json(core_server, "GET", "/api/preferences", expected_status=200)
+    assert prefs.get("resolvedLanguage") in {"zh-CN", "en"}
+    assert isinstance(prefs.get("userName"), str)
+    assert isinstance(prefs.get("externalEditor"), str) and prefs["externalEditor"]
+    assert isinstance(prefs.get("externalEditorCommand"), str)
     assert isinstance(prefs.get("agents"), dict)
+    for runtime_name in ("codex", "antigravity", "grok", "claude"):
+        agent_cfg = prefs["agents"][runtime_name]
+        assert isinstance(agent_cfg.get("path"), str) and agent_cfg["path"]
+        assert isinstance(agent_cfg.get("permission"), str) and agent_cfg["permission"]
+        assert isinstance(agent_cfg.get("models"), list)
     updated_prefs = _api_json(
         core_server,
         "PATCH",
@@ -420,6 +477,7 @@ def test_sse_events_preferences_ui_order_and_image_upload(core_server: LiveServe
         body={"theme": "dark"},
     )
     assert updated_prefs["theme"] == "dark"
+    assert updated_prefs.get("resolvedLanguage") in {"zh-CN", "en"}
 
     # UI order read/write
     ui_order = _api_json(core_server, "GET", "/api/ui-order", expected_status=200)

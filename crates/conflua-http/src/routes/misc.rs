@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use axum::extract::{Extension, Multipart, Path, Query, State};
 use axum::http::StatusCode;
@@ -6,7 +7,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use conflua_domain::domain_error::DomainError;
-use conflua_domain::preferences::{PreferencesPatch, StoredAgentsPreferences, StoredPreferences};
+use conflua_domain::preferences::{
+    AgentPreferences, PreferencesPatch, StoredAgentsPreferences, StoredPreferences,
+};
 use conflua_domain::ui_order::UpdateUiOrder;
 use conflua_workspace::{
     build_workspace_roots, WorkspaceChannelRef, WorkspaceRoot, DEFAULT_SEARCH_LIMIT,
@@ -22,27 +25,174 @@ use crate::state::AppState;
 
 // -------------------- Preferences --------------------
 
-fn preferences_response(prefs: &StoredPreferences) -> Value {
-    let agents = prefs.agents.clone().unwrap_or_default();
+fn language_from_locale_hint(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .replace('_', "-")
+        .to_ascii_lowercase();
+    if normalized.is_empty() || normalized == "c" || normalized == "posix" {
+        return None;
+    }
+    let primary = normalized.split('-').next().unwrap_or("");
+    if primary == "zh" {
+        Some("zh-CN")
+    } else {
+        Some("en")
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn first_apple_language(raw: &str) -> Option<&str> {
+    for line in raw.lines() {
+        let trimmed = line.trim().trim_end_matches(',');
+        if trimmed.is_empty() || trimmed == "(" || trimmed == ")" {
+            continue;
+        }
+        let value = trimmed.trim_matches('"').trim();
+        if !value.is_empty() {
+            return Some(value);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_system_language() -> Option<&'static str> {
+    let output = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleLanguages"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    first_apple_language(&text).and_then(language_from_locale_hint)
+}
+
+fn detect_system_language() -> &'static str {
+    static DETECTED: OnceLock<&'static str> = OnceLock::new();
+    DETECTED.get_or_init(|| {
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = std::env::var(var) {
+                if let Some(lang) = language_from_locale_hint(&val) {
+                    return lang;
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(lang) = detect_macos_system_language() {
+            return lang;
+        }
+        "en"
+    })
+}
+
+fn resolve_language_with_system(language: &str, system_language: &'static str) -> &'static str {
+    match language.trim() {
+        "zh-CN" => "zh-CN",
+        "en" => "en",
+        _ => system_language,
+    }
+}
+
+fn resolved_agent_response(
+    agent: Option<&AgentPreferences>,
+    default_path: &str,
+    default_permission: &str,
+) -> Value {
+    let path = agent
+        .and_then(|a| a.path.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_path);
+    let permission = agent
+        .and_then(|a| a.permission.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_permission);
+    let models = agent.and_then(|a| a.models.clone()).unwrap_or_default();
+    let https_proxy = agent.and_then(|a| a.https_proxy.as_deref()).unwrap_or("");
+    json!({
+        "path": path,
+        "permission": permission,
+        "models": models,
+        "HTTPS_PROXY": https_proxy,
+    })
+}
+
+fn preferences_response_with_system(
+    prefs: &StoredPreferences,
+    system_language: &'static str,
+) -> Value {
+    let language = match prefs.language.trim() {
+        "zh-CN" => "zh-CN",
+        "en" => "en",
+        _ => "system",
+    };
+    let resolved_language = resolve_language_with_system(language, system_language);
+    let theme = match prefs.theme.trim() {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "system",
+    };
+    let user_name = prefs.user_name.as_deref().unwrap_or("");
+    let external_editor = prefs
+        .external_editor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("auto");
+    let external_editor_command = prefs.external_editor_command.as_deref().unwrap_or("");
+    let agents = prefs.agents.as_ref();
     let mut map = serde_json::Map::new();
-    map.insert("language".into(), json!(prefs.language));
-    map.insert("theme".into(), json!(prefs.theme));
-    map.insert("userName".into(), json!(prefs.user_name));
-    map.insert("externalEditor".into(), json!(prefs.external_editor));
+    map.insert("language".into(), json!(language));
+    map.insert("resolvedLanguage".into(), json!(resolved_language));
+    map.insert("theme".into(), json!(theme));
+    map.insert("userName".into(), json!(user_name));
+    map.insert("externalEditor".into(), json!(external_editor));
     map.insert(
         "externalEditorCommand".into(),
-        json!(prefs.external_editor_command),
+        json!(external_editor_command),
     );
     map.insert(
         "agents".into(),
         json!({
-            "codex": agents.codex.unwrap_or_default(),
-            "antigravity": agents.antigravity.unwrap_or_default(),
-            "grok": agents.grok.unwrap_or_default(),
-            "claude": agents.claude.unwrap_or_default(),
+            "codex": resolved_agent_response(
+                agents.and_then(|a| a.codex.as_ref()),
+                "codex",
+                "full-access",
+            ),
+            "antigravity": resolved_agent_response(
+                agents.and_then(|a| a.antigravity.as_ref()),
+                "agy",
+                "full-access",
+            ),
+            "grok": resolved_agent_response(
+                agents.and_then(|a| a.grok.as_ref()),
+                "grok",
+                "full-access",
+            ),
+            "claude": resolved_agent_response(
+                agents.and_then(|a| a.claude.as_ref()),
+                "claude",
+                "full-access",
+            ),
         }),
     );
     Value::Object(map)
+}
+
+fn preferences_response(prefs: &StoredPreferences) -> Value {
+    preferences_response_with_system(prefs, detect_system_language())
 }
 
 #[derive(Debug, Deserialize)]
@@ -517,4 +667,71 @@ pub fn router() -> Router<AppState> {
             "/room/{room_id}/workspace/git/diff",
             get(workspace_git_diff),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_response_includes_resolved_language_and_defaults() {
+        let prefs = StoredPreferences::default();
+        let resp = preferences_response_with_system(&prefs, "zh-CN");
+        assert_eq!(resp["language"], "system");
+        assert_eq!(resp["resolvedLanguage"], "zh-CN");
+        assert_eq!(resp["theme"], "system");
+        assert_eq!(resp["userName"], "");
+        assert_eq!(resp["externalEditor"], "auto");
+        assert_eq!(resp["externalEditorCommand"], "");
+        assert_eq!(resp["agents"]["codex"]["path"], "codex");
+        assert_eq!(resp["agents"]["codex"]["permission"], "full-access");
+        assert_eq!(resp["agents"]["codex"]["models"], json!([]));
+        assert_eq!(resp["agents"]["codex"]["HTTPS_PROXY"], "");
+        assert_eq!(resp["agents"]["antigravity"]["path"], "agy");
+        assert_eq!(resp["agents"]["grok"]["path"], "grok");
+        assert_eq!(resp["agents"]["claude"]["path"], "claude");
+    }
+
+    #[test]
+    fn preferences_response_respects_explicit_language_and_agent_overrides() {
+        let mut prefs = StoredPreferences {
+            language: "en".into(),
+            theme: "light".into(),
+            ..Default::default()
+        };
+        prefs.agents = Some(StoredAgentsPreferences {
+            antigravity: Some(AgentPreferences {
+                https_proxy: Some("http://127.0.0.1:7890".into()),
+                models: Some(vec!["gemini-4-neon".into()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let resp = preferences_response_with_system(&prefs, "zh-CN");
+        assert_eq!(resp["language"], "en");
+        assert_eq!(resp["resolvedLanguage"], "en");
+        assert_eq!(resp["agents"]["antigravity"]["path"], "agy");
+        assert_eq!(resp["agents"]["antigravity"]["permission"], "full-access");
+        assert_eq!(
+            resp["agents"]["antigravity"]["HTTPS_PROXY"],
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            resp["agents"]["antigravity"]["models"],
+            json!(["gemini-4-neon"])
+        );
+    }
+
+    #[test]
+    fn locale_hint_parses_zh_and_en() {
+        assert_eq!(language_from_locale_hint("zh_CN.UTF-8"), Some("zh-CN"));
+        assert_eq!(language_from_locale_hint("zh-Hans-CN"), Some("zh-CN"));
+        assert_eq!(language_from_locale_hint("en_US.UTF-8"), Some("en"));
+        assert_eq!(language_from_locale_hint("C.UTF-8"), None);
+        assert_eq!(language_from_locale_hint("POSIX"), None);
+        assert_eq!(
+            first_apple_language("(\n    \"zh-Hans-CN\",\n    \"en-CN\"\n)"),
+            Some("zh-Hans-CN")
+        );
+    }
 }

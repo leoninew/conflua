@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::DomainError;
 use conflua_domain::models::{
@@ -973,6 +975,86 @@ impl Storage {
         }
     }
 
+    pub async fn delivery_status_counts(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+    ) -> Result<HashMap<String, i64>, DomainError> {
+        let mut counts = HashMap::new();
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let rows = sqlx::query(
+                    "SELECT status, COUNT(*) AS cnt FROM deliveries
+                     WHERE room_id = ? AND channel_id = ? AND is_deleted = 0
+                     GROUP BY status",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                for row in rows {
+                    let status: String = row.get("status");
+                    let cnt: i64 = row.get("cnt");
+                    counts.insert(status, cnt);
+                }
+            }
+            DbPool::Postgres(p) => {
+                let rows = sqlx::query(
+                    "SELECT status, COUNT(*) AS cnt FROM deliveries
+                     WHERE room_id = $1 AND channel_id = $2 AND NOT is_deleted
+                     GROUP BY status",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                for row in rows {
+                    let status: String = row.get("status");
+                    let cnt: i64 = row.get("cnt");
+                    counts.insert(status, cnt);
+                }
+            }
+        }
+        Ok(counts)
+    }
+
+    pub async fn list_channel_message_heads(
+        &self,
+    ) -> Result<Vec<(String, String, i64)>, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let rows = sqlx::query(
+                    "SELECT room_id, channel_id, MAX(seq) AS latest_seq
+                     FROM messages WHERE is_deleted = 0
+                     GROUP BY room_id, channel_id",
+                )
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| (r.get("room_id"), r.get("channel_id"), r.get("latest_seq")))
+                    .collect())
+            }
+            DbPool::Postgres(p) => {
+                let rows = sqlx::query(
+                    "SELECT room_id, channel_id, MAX(seq) AS latest_seq
+                     FROM messages WHERE NOT is_deleted
+                     GROUP BY room_id, channel_id",
+                )
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| (r.get("room_id"), r.get("channel_id"), r.get("latest_seq")))
+                    .collect())
+            }
+        }
+    }
+
     pub async fn cancel_unfinished_deliveries_for_message(
         &self,
         room_id: &str,
@@ -1144,6 +1226,65 @@ impl Storage {
             .map_err(map_sqlx_error)?,
         };
         Ok(max_id.unwrap_or(0))
+    }
+
+    pub async fn has_clear_event_after(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        after_event_id: i64,
+    ) -> Result<bool, DomainError> {
+        let exists: Option<i64> = match &self.pool {
+            DbPool::Sqlite(p) => sqlx::query_scalar(
+                "SELECT 1 FROM room_events
+                 WHERE room_id = ? AND channel_id = ? AND kind = 'clear' AND event_id > ?
+                 LIMIT 1",
+            )
+            .bind(room_id)
+            .bind(channel_id)
+            .bind(after_event_id)
+            .fetch_optional(p)
+            .await
+            .map_err(map_sqlx_error)?,
+            DbPool::Postgres(p) => sqlx::query_scalar(
+                "SELECT 1::BIGINT FROM room_events
+                 WHERE room_id = $1 AND channel_id = $2 AND kind = 'clear' AND event_id > $3
+                 LIMIT 1",
+            )
+            .bind(room_id)
+            .bind(channel_id)
+            .bind(after_event_id)
+            .fetch_optional(p)
+            .await
+            .map_err(map_sqlx_error)?,
+        };
+        Ok(exists.is_some())
+    }
+
+    pub async fn room_event_exists(
+        &self,
+        room_id: &str,
+        event_id: i64,
+    ) -> Result<bool, DomainError> {
+        let exists: Option<i64> = match &self.pool {
+            DbPool::Sqlite(p) => sqlx::query_scalar(
+                "SELECT 1 FROM room_events WHERE room_id = ? AND event_id = ? LIMIT 1",
+            )
+            .bind(room_id)
+            .bind(event_id)
+            .fetch_optional(p)
+            .await
+            .map_err(map_sqlx_error)?,
+            DbPool::Postgres(p) => sqlx::query_scalar(
+                "SELECT 1::BIGINT FROM room_events WHERE room_id = $1 AND event_id = $2 LIMIT 1",
+            )
+            .bind(room_id)
+            .bind(event_id)
+            .fetch_optional(p)
+            .await
+            .map_err(map_sqlx_error)?,
+        };
+        Ok(exists.is_some())
     }
 
     // -------------------- Member Context Queries --------------------

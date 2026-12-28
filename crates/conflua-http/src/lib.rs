@@ -74,10 +74,13 @@ pub fn build_app(state: AppState) -> Router {
     let static_dir = &state.config.static_dir;
     if static_dir.is_dir() {
         let index_file = static_dir.join("index.html");
-        let serve = ServeDir::new(static_dir).not_found_service(ServeFile::new(index_file));
+        let serve = ServeDir::new(static_dir).fallback(ServeFile::new(index_file));
         app = app
-            .nest_service("/static", serve.clone())
-            .fallback_service(serve);
+            .route(
+                "/",
+                get(|| async { axum::response::Redirect::temporary("/static/") }),
+            )
+            .nest_service("/static", serve);
     }
 
     app.layer(middleware::from_fn(request_id_middleware))
