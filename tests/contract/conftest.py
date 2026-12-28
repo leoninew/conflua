@@ -21,12 +21,13 @@ import pytest
 from conflua import __version__
 
 EXPECTED_VERSION = __version__
-EXPECTED_SQLITE_REVISION = "sqlite_channel_base_branch_20261215"
+EXPECTED_SQLITE_REVISION = "sqlite_dispatch_leases_20261228"
 EXPECTED_SQLITE_TABLES = frozenset(
     {
         "alembic_version",
         "channels",
         "deliveries",
+        "dispatch_leases",
         "member_context_messages",
         "member_context_queries",
         "member_groups",

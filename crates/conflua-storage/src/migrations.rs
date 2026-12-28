@@ -41,6 +41,13 @@ pub const SQLITE_MIGRATIONS: &[MigrationStep] = &[
             "../../../migrations/sqlite/sql/0004_channel_base_branch/01_channel_base_branch.up.sql"
         ),
     },
+    MigrationStep {
+        revision: "sqlite_dispatch_leases_20261228",
+        down_revision: Some("sqlite_channel_base_branch_20261215"),
+        sql: include_str!(
+            "../../../migrations/sqlite/sql/0005_dispatch_leases/01_dispatch_leases.up.sql"
+        ),
+    },
 ];
 
 /// PostgreSQL migrations matching `migrations/postgresql/versions/*.py` revision IDs verbatim.
@@ -67,6 +74,13 @@ pub const POSTGRESQL_MIGRATIONS: &[MigrationStep] = &[
         down_revision: Some("postgresql_task_timing_20261203"),
         sql: include_str!(
             "../../../migrations/postgresql/sql/0004_channel_base_branch/01_channel_base_branch.up.sql"
+        ),
+    },
+    MigrationStep {
+        revision: "postgresql_dispatch_leases_20261228",
+        down_revision: Some("postgresql_channel_base_branch_20261215"),
+        sql: include_str!(
+            "../../../migrations/postgresql/sql/0005_dispatch_leases/01_dispatch_leases.up.sql"
         ),
     },
 ];
@@ -335,7 +349,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_channel_base_branch_20261215");
+        assert_eq!(rev, "sqlite_dispatch_leases_20261228");
 
         // Verify PRAGMAs
         let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
@@ -373,6 +387,17 @@ mod tests {
             .map(|r| r.get::<String, _>("name"))
             .collect();
         assert!(channel_cols.contains(&"base_branch".to_string()));
+
+        let lease_cols: Vec<String> = sqlx::query("PRAGMA table_info(dispatch_leases)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+        assert!(lease_cols.contains(&"scope".to_string()));
+        assert!(lease_cols.contains(&"owner_id".to_string()));
+        assert!(lease_cols.contains(&"expires_at".to_string()));
 
         // Second run: idempotent
         let second = migrate_sqlite(&pool).await.unwrap();
@@ -414,7 +439,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_channel_base_branch_20261215");
+        assert_eq!(rev, "sqlite_dispatch_leases_20261228");
 
         let has_tasks: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tasks'",
@@ -423,6 +448,14 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(has_tasks, 1);
+
+        let has_leases: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='dispatch_leases'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(has_leases, 1);
 
         pool.close().await;
     }

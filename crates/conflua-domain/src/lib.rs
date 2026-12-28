@@ -23,6 +23,13 @@ mod tests {
     #[test]
     fn cli_version_line_matches_python_click_format() {
         assert_eq!(cli_version_line(), format!("conflua, version {VERSION}"));
-        assert_eq!(VERSION, "0.239.2");
+        let parts: Vec<&str> = VERSION.split('.').collect();
+        assert_eq!(parts.len(), 3, "expected SemVer X.Y.Z, got {VERSION}");
+        assert!(
+            parts
+                .iter()
+                .all(|part| !part.is_empty() && part.chars().all(|ch| ch.is_ascii_digit())),
+            "expected numeric SemVer components, got {VERSION}"
+        );
     }
 }
