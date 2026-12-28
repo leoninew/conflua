@@ -10,7 +10,9 @@ use tokio::process::{ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
-use crate::process::{child_environment, configure_tokio_process_group, ManagedProcess};
+use crate::process::{
+    child_environment, configure_tokio_process_group, resolve_executable_in_env, ManagedProcess,
+};
 use crate::traits::{RuntimeError, RuntimeResult};
 
 pub type CodexNotificationHandler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
@@ -45,12 +47,18 @@ impl CodexStdioClient {
                 message: "Codex command cannot be empty".into(),
             });
         };
-        let mut cmd = Command::new(program);
+        let env = child_environment(env_overrides);
+        let resolved_program = resolve_executable_in_env(
+            program,
+            Some(conflua_domain::models::AgentRuntime::Codex),
+            &env,
+        );
+        let mut cmd = Command::new(&resolved_program);
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .envs(child_environment(env_overrides));
+            .envs(&env);
         configure_tokio_process_group(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|err| RuntimeError::Process {

@@ -50,7 +50,7 @@ fn is_default_command_name(runtime: AgentRuntime, command_name: &str) -> bool {
 }
 
 fn current_env_map() -> BTreeMap<String, String> {
-    std::env::vars().collect()
+    crate::shell_env::cached_hydrated_env().clone()
 }
 
 fn home_from_env(env: &BTreeMap<String, String>) -> PathBuf {
@@ -424,11 +424,23 @@ pub fn parse_version_output(stdout: &str, stderr: &str) -> Option<String> {
 }
 
 pub fn probe_agent_version(resolved_path: &str, timeout_secs: f64) -> Option<String> {
+    let env = current_env_map();
+    probe_agent_version_with_env(resolved_path, timeout_secs, &env)
+}
+
+pub fn probe_agent_version_with_env(
+    resolved_path: &str,
+    timeout_secs: f64,
+    env: &BTreeMap<String, String>,
+) -> Option<String> {
     let mut cmd = Command::new(resolved_path);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .env_clear()
+        .envs(env)
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

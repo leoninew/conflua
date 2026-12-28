@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
-
-use crate::process::configure_process_group;
 
 const START_MARKER: &str = "__CONFLUA_ENV_START__";
 const END_MARKER: &str = "__CONFLUA_ENV_END__";
@@ -216,22 +216,47 @@ pub fn probe_login_shell_env(
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            .env_clear()
             .envs(probe_env);
         if let Some(dir) = cwd.filter(|d| d.is_dir()) {
             cmd.current_dir(dir);
         }
-        configure_process_group(&mut cmd);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Start a fresh session (`setsid`) like Python's `start_new_session=True`.
+            // Using `setpgid(0, 0)` alone leaves interactive shells (`zsh -lic`) attached
+            // to the parent's controlling terminal, where they stop on SIGTTOU and hang.
+            unsafe {
+                cmd.pre_exec(|| {
+                    extern "C" {
+                        fn setsid() -> i32;
+                    }
+                    let _ = setsid();
+                    Ok(())
+                });
+            }
+        }
 
         let Ok(mut child) = cmd.spawn() else {
             continue;
         };
         let pid = child.id();
+        let stdout_handle = child.stdout.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
         let deadline = std::time::Instant::now() + timeout;
+        let mut timed_out = false;
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => break,
                 Ok(None) => {
                     if std::time::Instant::now() >= deadline {
+                        timed_out = true;
                         crate::process::terminate_process_tree(pid, Duration::from_millis(100));
                         let _ = child.wait();
                         break;
@@ -241,10 +266,13 @@ pub fn probe_login_shell_env(
                 Err(_) => break,
             }
         }
-        let Ok(output) = child.wait_with_output() else {
+        let raw_stdout = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        if timed_out {
             continue;
-        };
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        }
+        let stdout = String::from_utf8_lossy(&raw_stdout);
         if let Some(parsed) = parse_marked_env(&stdout) {
             return Some(parsed);
         }
@@ -301,6 +329,12 @@ pub fn current_hydrated_env() -> BTreeMap<String, String> {
         }
     }
     env
+}
+
+/// Process-wide cached hydrated environment (probes the login shell at most once).
+pub fn cached_hydrated_env() -> &'static BTreeMap<String, String> {
+    static CACHED: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    CACHED.get_or_init(current_hydrated_env)
 }
 
 #[cfg(test)]

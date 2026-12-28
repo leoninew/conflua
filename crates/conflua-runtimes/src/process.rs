@@ -211,15 +211,43 @@ pub fn https_proxy_overrides(https_proxy: &str) -> BTreeMap<String, String> {
     out
 }
 
-/// Build a child process environment map merged with optional overrides.
+/// Build a child process environment map hydrated with the login shell environment and merged with optional overrides.
 pub fn child_environment(overrides: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    let mut env = crate::shell_env::cached_hydrated_env().clone();
     if let Some(extra) = overrides {
         for (k, v) in extra {
             env.insert(k.clone(), v.clone());
         }
     }
     env
+}
+
+/// Resolve an agent executable against the hydrated `PATH` and platform fallback locations.
+pub fn resolve_executable_in_env(
+    program: &str,
+    runtime: Option<conflua_domain::models::AgentRuntime>,
+    env: &BTreeMap<String, String>,
+) -> String {
+    let trimmed = program.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let platform = crate::agent_setup::detect_platform();
+    if let Some(found) = crate::agent_setup::which_in_env(trimmed, env, platform) {
+        return found;
+    }
+    if let Some(rt) = runtime {
+        if let Some(found) = crate::agent_setup::fallback_agent_executable(
+            rt,
+            Some(trimmed),
+            Some(platform),
+            None,
+            Some(env),
+        ) {
+            return found;
+        }
+    }
+    trimmed.to_string()
 }
 
 #[cfg(test)]

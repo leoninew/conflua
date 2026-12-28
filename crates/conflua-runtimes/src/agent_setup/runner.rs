@@ -15,7 +15,8 @@ use super::catalog::{
     build_install_guide, check_prerequisites, detect_platform, get_catalog_entry, get_platform_spec,
 };
 use super::locator::{
-    probe_agent_version, resolve_agent_executable, which_in_env, VERSION_PROBE_TIMEOUT_SECONDS,
+    probe_agent_version_with_env, resolve_agent_executable, which_in_env,
+    VERSION_PROBE_TIMEOUT_SECONDS,
 };
 use super::service::{AgentEnvironmentInspector, AgentInstallerRunner};
 use super::types::{
@@ -211,7 +212,7 @@ impl LocalAgentEnvironmentInspector {
     fn effective_env(&self) -> BTreeMap<String, String> {
         self.env
             .clone()
-            .unwrap_or_else(|| std::env::vars().collect())
+            .unwrap_or_else(|| crate::shell_env::cached_hydrated_env().clone())
     }
 }
 
@@ -259,7 +260,7 @@ impl AgentEnvironmentInspector for LocalAgentEnvironmentInspector {
             probe
                 .resolved_path
                 .as_deref()
-                .and_then(|p| probe_agent_version(p, self.version_timeout_secs))
+                .and_then(|p| probe_agent_version_with_env(p, self.version_timeout_secs, &env))
         } else {
             None
         };
@@ -309,7 +310,7 @@ impl LocalAgentInstaller {
     fn effective_env(&self) -> BTreeMap<String, String> {
         self.env
             .clone()
-            .unwrap_or_else(|| std::env::vars().collect())
+            .unwrap_or_else(|| crate::shell_env::cached_hydrated_env().clone())
     }
 
     fn run_command_with_logs(

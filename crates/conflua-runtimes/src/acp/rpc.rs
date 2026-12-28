@@ -10,7 +10,9 @@ use tokio::process::{ChildStdin, Command};
 use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
-use crate::process::{child_environment, configure_tokio_process_group, ManagedProcess};
+use crate::process::{
+    child_environment, configure_tokio_process_group, resolve_executable_in_env, ManagedProcess,
+};
 use crate::traits::{RuntimeError, RuntimeResult};
 
 pub type AcpNotificationHandler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
@@ -52,12 +54,19 @@ impl AcpRpcClient {
                 message: "ACP executable cannot be blank".into(),
             });
         }
-        let mut cmd = Command::new(program);
+        let env = child_environment(env_overrides);
+        let runtime_hint = match label.to_ascii_lowercase().as_str() {
+            "antigravity" | "agy" => Some(conflua_domain::models::AgentRuntime::Antigravity),
+            s if s.contains("grok") => Some(conflua_domain::models::AgentRuntime::Grok),
+            _ => None,
+        };
+        let resolved_program = resolve_executable_in_env(program, runtime_hint, &env);
+        let mut cmd = Command::new(&resolved_program);
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .envs(child_environment(env_overrides));
+            .envs(&env);
         configure_tokio_process_group(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|err| RuntimeError::Process {

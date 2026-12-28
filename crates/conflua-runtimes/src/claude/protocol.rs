@@ -28,16 +28,16 @@ pub fn resolve_claude_command(command: &[String]) -> Result<Vec<String>, ClaudeE
             "Claude command cannot be blank".to_string(),
         ));
     }
-    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let env = crate::shell_env::cached_hydrated_env();
     let platform = detect_platform();
     let first = command[0].trim();
-    let found = which_in_env(first, &env, platform).or_else(|| {
+    let found = which_in_env(first, env, platform).or_else(|| {
         fallback_agent_executable(
             AgentRuntime::Claude,
             Some(first),
             Some(platform),
             None,
-            Some(&env),
+            Some(env),
         )
     });
     let mut path = PathBuf::from(found.unwrap_or_else(|| first.to_string()));
@@ -95,10 +95,11 @@ impl ClaudeStreamClient {
         on_close: CloseHandler,
     ) -> Result<Self, ClaudeError> {
         let argv = resolve_claude_command(command)?;
+        let merged_env = crate::process::child_environment(Some(env_overrides));
         let mut cmd = Command::new(&argv[0]);
         cmd.args(&argv[1..])
             .current_dir(cwd)
-            .envs(env_overrides)
+            .envs(&merged_env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
