@@ -7,6 +7,13 @@
       <p role="alert">{{ translateMessage(dataSync.loadError.value) }}</p>
       <div class="room-initial-actions">
         <AppButton @click="dataSync.retry">{{ t("room.reload") }}</AppButton>
+        <AppButton
+          v-if="activePeer && peerSwitcher"
+          variant="secondary"
+          @click="returnToLocalDevice"
+        >
+          {{ t("settings.back") }}
+        </AppButton>
       </div>
     </template>
     <template v-else>
@@ -605,6 +612,7 @@
     type MobileViewerEntry,
     type WorkspaceExternalOpenPayload,
   } from "@/domains/workspace";
+  import { useOptionalDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import { usePullToRefresh, type PullToRefreshPhase } from "@/composables/usePullToRefresh";
   import ChannelBar from "@/domains/channel/ChannelBar.vue";
   import { draftScope } from "@/domains/channel/channelRoutes";
@@ -679,6 +687,7 @@
     openWorkspaceInEditor,
   } from "@/services/desktopShellUx";
   import { useNetworkStatus } from "@/services/networkStatus";
+  import { activePeer } from "@/services/remoteContext";
   import { fetchRoomSessions, type Member, type RoomMessage } from "@/services/roomApi";
   import { useChannelsStore } from "@/stores/channels";
   import { usePreferencesStore } from "@/stores/preferences";
@@ -696,6 +705,11 @@
   const preferencesStore = usePreferencesStore();
   const toasts = useToastsStore();
   const network = useNetworkStatus();
+  const peerSwitcher = useOptionalDesktopPeerSwitcher();
+
+  function returnToLocalDevice(): void {
+    peerSwitcher?.select(undefined);
+  }
 
   provide(WORKSPACE_TRANSLATE_KEY, (key, params) => (params ? t(key, params) : t(key)));
 
