@@ -79,6 +79,12 @@ impl LiveRuntimeAdapter {
 }
 
 impl RuntimeAdapterPort for LiveRuntimeAdapter {
+    fn remember_session_runtime(&self, session_id: &str, runtime: &str) {
+        if let Some(kind) = RuntimeKind::parse(runtime) {
+            self.manager.remember_session_runtime(session_id, kind);
+        }
+    }
+
     fn list_models<'a>(
         &'a self,
         runtime: &'a str,
@@ -92,6 +98,62 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .await
                 .map_err(map_runtime_error)?;
             Ok(json!({ "models": models }))
+        })
+    }
+
+    fn list_session_models<'a>(
+        &'a self,
+        runtime: &'a str,
+        include_all: bool,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async move {
+            let kind = parse_runtime(runtime)?;
+            let models = self
+                .manager
+                .list_session_model_options(kind, include_all)
+                .await
+                .map_err(map_runtime_error)?;
+            Ok(serde_json::to_value(models).unwrap_or_else(|_| json!([])))
+        })
+    }
+
+    fn member_model_catalog<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: &'a str,
+        cwd: &'a str,
+        stored_model: Option<&'a str>,
+        stored_provider: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async move {
+            let kind = parse_runtime(runtime)?;
+            let cwd_opt = (!cwd.trim().is_empty()).then_some(cwd);
+            let catalog = self
+                .manager
+                .model_catalog(kind, session_id, cwd_opt, stored_model, stored_provider)
+                .await
+                .map_err(map_runtime_error)?;
+            Ok(serde_json::to_value(catalog).unwrap_or_else(|_| json!({})))
+        })
+    }
+
+    fn update_member_model<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: &'a str,
+        cwd: &'a str,
+        model: Option<&'a str>,
+        reasoning_effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async move {
+            let kind = parse_runtime(runtime)?;
+            let cwd_opt = (!cwd.trim().is_empty()).then_some(cwd);
+            let catalog = self
+                .manager
+                .update_member_model_catalog(kind, session_id, cwd_opt, model, reasoning_effort)
+                .await
+                .map_err(map_runtime_error)?;
+            Ok(serde_json::to_value(catalog).unwrap_or_else(|_| json!({})))
         })
     }
 
@@ -199,6 +261,24 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
             let servers = self
                 .manager
                 .list_mcp_servers(session_id)
+                .await
+                .map_err(map_runtime_error)?;
+            Ok(json!({ "servers": servers }))
+        })
+    }
+
+    fn list_member_mcp_for_runtime<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: &'a str,
+        cwd: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async move {
+            let kind = parse_runtime(runtime)?;
+            let cwd_opt = (!cwd.trim().is_empty()).then_some(cwd);
+            let servers = self
+                .manager
+                .list_mcp_servers_for_runtime(kind, session_id, cwd_opt)
                 .await
                 .map_err(map_runtime_error)?;
             Ok(json!({ "servers": servers }))
@@ -327,6 +407,16 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                             } else {
                                 ch.working_path.clone()
                             };
+                            if let Ok(Some(sess)) = self
+                                .storage
+                                .find_session(&room.id, &d.target_session_id)
+                                .await
+                            {
+                                if let Some(kind) = RuntimeKind::parse(&sess.runtime) {
+                                    self.manager
+                                        .remember_session_runtime(&d.target_session_id, kind);
+                                }
+                            }
                             let now = Utc::now();
                             let mut claimed = d.clone();
                             claimed.status = DeliveryStatus::Submitting;

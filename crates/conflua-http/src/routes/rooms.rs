@@ -1022,9 +1022,10 @@ async fn channel_skills(
         .await
         .map_err(|e| AppError::new(e, rid))?;
     let skills = payload.get("skills").cloned().unwrap_or_else(|| json!([]));
+    let errors = payload.get("errors").cloned().unwrap_or_else(|| json!([]));
     Ok(Json(json!({
-        "channelId": ch.id,
         "skills": skills,
+        "errors": errors,
     }))
     .into_response())
 }

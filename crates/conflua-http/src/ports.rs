@@ -35,11 +35,75 @@ impl RemoteAccessPort for NoopRemoteAccessPort {
 
 /// Extension seam for Stage 4 (`conflua-runtimes`: Codex/Antigravity/Grok/Claude).
 pub trait RuntimeAdapterPort: Send + Sync {
+    fn remember_session_runtime(&self, _session_id: &str, _runtime: &str) {}
+
     fn list_models<'a>(
         &'a self,
         runtime: &'a str,
         session_id: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn list_session_models<'a>(
+        &'a self,
+        runtime: &'a str,
+        include_all: bool,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        let _ = include_all;
+        Box::pin(async move {
+            let val = self.list_models(runtime, None).await?;
+            Ok(val.get("models").cloned().unwrap_or_else(|| {
+                if val.is_array() {
+                    val
+                } else {
+                    json!([])
+                }
+            }))
+        })
+    }
+
+    fn member_model_catalog<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: &'a str,
+        _cwd: &'a str,
+        stored_model: Option<&'a str>,
+        stored_provider: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        let sid = session_id.to_string();
+        let provider = stored_provider.unwrap_or(runtime).to_string();
+        let current_model = stored_model.map(ToOwned::to_owned);
+        Box::pin(async move {
+            let val = self.list_models(runtime, Some(&sid)).await?;
+            let models = val.get("models").cloned().unwrap_or_else(|| {
+                if val.is_array() {
+                    val
+                } else {
+                    json!([])
+                }
+            });
+            Ok(json!({
+                "sessionId": sid,
+                "provider": provider,
+                "currentModel": current_model,
+                "currentModelDisplayName": Value::Null,
+                "currentReasoningEffort": Value::Null,
+                "currentModelReasoningEfforts": [],
+                "models": models,
+            }))
+        })
+    }
+
+    fn update_member_model<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: &'a str,
+        _cwd: &'a str,
+        model: Option<&'a str>,
+        reasoning_effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        let _ = runtime;
+        self.update_session_model(session_id, model, reasoning_effort)
+    }
 
     fn list_sessions<'a>(
         &'a self,
@@ -82,6 +146,16 @@ pub trait RuntimeAdapterPort: Send + Sync {
         &'a self,
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn list_member_mcp_for_runtime<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: &'a str,
+        _cwd: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        self.remember_session_runtime(session_id, runtime);
+        self.list_member_mcp(session_id)
+    }
 
     fn list_channel_skills<'a>(&'a self, cwd: &'a str)
         -> BoxFuture<'a, Result<Value, DomainError>>;
@@ -175,8 +249,12 @@ impl RuntimeAdapterPort for NoopRuntimeAdapterPort {
         Box::pin(async move {
             Ok(json!({
                 "sessionId": sid,
-                "model": m,
-                "reasoningEffort": e,
+                "provider": "codex",
+                "currentModel": m,
+                "currentModelDisplayName": Value::Null,
+                "currentReasoningEffort": e,
+                "currentModelReasoningEfforts": [],
+                "models": [],
             }))
         })
     }
