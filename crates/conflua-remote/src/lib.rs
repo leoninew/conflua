@@ -17,8 +17,8 @@ pub use crypto::{
     constant_time_eq, format_iso_utc, format_rfc3339_utc, generate_device_secret,
     generate_device_token, generate_ecdsa_p256_keypair, generate_grant_id,
     generate_server_device_id, hash_token, private_key_from_pkcs8_pem, private_key_to_pkcs8_pem,
-    public_key_fingerprint, public_key_matches_private_key, sign_payload,
-    verify_device_auth_signature, verify_pairing_proof, verify_signature,
+    public_key_fingerprint, public_key_matches_private_key, read_local_hostname, sanitize_hostname,
+    sign_payload, verify_device_auth_signature, verify_pairing_proof, verify_signature,
 };
 pub use device_identity::{DeviceIdentity, DeviceIdentityStore};
 pub use lan::{

@@ -361,12 +361,19 @@ pub async fn reject_remote_local_access(request: Request, next: Next) -> Respons
 }
 
 fn local_hostname() -> String {
-    std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "Conflua".to_string())
+    conflua_remote::read_local_hostname()
+}
+
+fn default_device_label() -> String {
+    let hostname = local_hostname();
+    let prefix = "Conflua Desktop";
+    if hostname.is_empty() {
+        return prefix.to_string();
+    }
+    format!("{prefix} from {hostname}")
+        .chars()
+        .take(128)
+        .collect()
 }
 
 // --- /local/remote-access/* ---
@@ -779,7 +786,7 @@ async fn create_peer_pairing(
     let label = body
         .map(|b| b.0.device_label.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| format!("Conflua Desktop from {}", local_hostname()));
+        .unwrap_or_else(default_device_label);
     let identity = mgr.store().device_identity_store().get_or_create(None).ok();
     match mgr
         .peer_client()

@@ -555,11 +555,12 @@ async fn handle_lan_access(State(state): State<LanGateState>, headers: HeaderMap
             }
         }
     };
-    let label = std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| server_device_id.clone());
+    let host = crate::crypto::read_local_hostname();
+    let label = if host.is_empty() {
+        server_device_id.clone()
+    } else {
+        host
+    };
     lan_json(
         json!({
             "mode": "lan",

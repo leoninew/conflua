@@ -103,14 +103,67 @@ pub fn generate_grant_id() -> String {
     format!("grant_{}", random_hex_32())
 }
 
+#[cfg(unix)]
+fn os_hostname() -> Option<String> {
+    extern "C" {
+        fn gethostname(name: *mut std::ffi::c_char, len: usize) -> std::ffi::c_int;
+    }
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is a valid writable buffer of length `buf.len()`.
+    let rc = unsafe { gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8(buf[..end].to_vec()).ok()
+}
+
+#[cfg(windows)]
+fn os_hostname() -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetComputerNameExW(name_type: u32, buffer: *mut u16, size: *mut u32) -> i32;
+    }
+    const COMPUTER_NAME_DNS_HOSTNAME: u32 = 1;
+    let mut len: u32 = 256;
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` has capacity `len` UTF-16 units and `len` is updated with characters written.
+    let ok = unsafe { GetComputerNameExW(COMPUTER_NAME_DNS_HOSTNAME, buf.as_mut_ptr(), &mut len) };
+    if ok != 0 {
+        return Some(String::from_utf16_lossy(&buf[..len as usize]));
+    }
+    std::env::var("COMPUTERNAME").ok()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn os_hostname() -> Option<String> {
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .ok()
+}
+
+/// Strip non-printable control characters and surrounding whitespace from a hostname.
+pub fn sanitize_hostname(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| !ch.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Read the OS host name using the platform syscall, returning an empty string on failure.
+pub fn read_local_hostname() -> String {
+    os_hostname()
+        .map(|s| sanitize_hostname(&s))
+        .unwrap_or_default()
+}
+
 pub fn normalize_server_device_prefix(hostname: Option<&str>) -> String {
     let detected;
     let raw = match hostname {
         Some(h) => h,
         None => {
-            detected = std::env::var("HOSTNAME")
-                .or_else(|_| std::env::var("COMPUTERNAME"))
-                .unwrap_or_default();
+            detected = read_local_hostname();
             &detected
         }
     };
@@ -359,4 +412,22 @@ pub fn verify_device_auth_signature(
         client_device_id,
     );
     verify_signature(public_key, msg.as_bytes(), signature)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_hostname_strips_control_chars_and_whitespace() {
+        assert_eq!(sanitize_hostname("  MacBookAir\n\0 "), "MacBookAir");
+        assert_eq!(sanitize_hostname(" \t\r\n "), "");
+    }
+
+    #[test]
+    fn read_local_hostname_reads_os_hostname() {
+        let host = read_local_hostname();
+        assert!(!host.is_empty());
+        assert_ne!(host, "Conflua");
+    }
 }
