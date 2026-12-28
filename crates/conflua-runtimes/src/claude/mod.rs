@@ -21,8 +21,6 @@ pub use terminal::ClaudeEventNormalizer;
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::sync::Arc;
-    use std::time::Duration;
 
     use serde_json::json;
     use tempfile::tempdir;
@@ -166,6 +164,8 @@ mod tests {
     #[tokio::test]
     async fn stub_claude_cli_roundtrip_tolerates_malformed_lines_and_unknown_fields() {
         use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use std::time::Duration;
 
         let dir = tempdir().unwrap();
         let stub = dir.path().join("fake-claude");

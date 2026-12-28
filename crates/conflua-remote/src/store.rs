@@ -18,7 +18,6 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 use sqlx::{Row, SqlitePool};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 pub const REMOTE_ACCESS_SCHEMA_VERSION: i64 = 2;
@@ -406,9 +405,8 @@ impl RemoteAccessStore {
         }
 
         let resolved = path.canonicalize().unwrap_or(path);
-        let url = format!("sqlite://{}?mode=rwc", resolved.display());
-        let opts = SqliteConnectOptions::from_str(&url)
-            .map_err(sqlx_err)?
+        let opts = SqliteConnectOptions::new()
+            .filename(&resolved)
             .create_if_missing(true)
             .foreign_keys(true)
             .journal_mode(SqliteJournalMode::Wal)
