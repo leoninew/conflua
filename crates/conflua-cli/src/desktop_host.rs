@@ -90,6 +90,51 @@ fn env_or_dotenv(key: &str, dotenv: &HashMap<String, String>) -> Option<String> 
         .filter(|s| !s.is_empty())
 }
 
+fn resolve_static_dir_with_exe(
+    dotenv: &HashMap<String, String>,
+    path_root: &Path,
+    exe_path: Option<&Path>,
+) -> PathBuf {
+    if let Some(explicit) = env_or_dotenv("CONFLUA_STATIC__DIRECTORY", dotenv) {
+        return PathBuf::from(explicit);
+    }
+    if let Some(exe) = exe_path {
+        if let Some(exe_dir) = exe.parent() {
+            let packaged = exe_dir
+                .join("_internal")
+                .join("resources")
+                .join("web")
+                .join("dist");
+            if packaged.join("index.html").is_file() {
+                return packaged;
+            }
+        }
+    }
+    path_root.join("web").join("dist")
+}
+
+fn resolve_bundled_tray_icon_path(exe_path: Option<&Path>) -> Option<PathBuf> {
+    let exe_dir = exe_path?.parent()?;
+    let assets_dir = exe_dir.join("_internal").join("resources").join("assets");
+    if !assets_dir.is_dir() {
+        return None;
+    }
+    let candidates: &[&str] = if cfg!(target_os = "macos") {
+        &["conflua-macos.png", "conflua.png"]
+    } else if cfg!(target_os = "windows") {
+        &["conflua.png", "conflua.ico"]
+    } else {
+        &["conflua.png", "conflua-macos.png"]
+    };
+    for name in candidates {
+        let p = assets_dir.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
 fn resolve_port(cli_port: Option<u16>, dotenv: &HashMap<String, String>) -> Result<u16, String> {
     if let Some(port) = cli_port {
         return Ok(port);
@@ -288,9 +333,9 @@ pub async fn run(
     let busy_timeout_ms: u64 = env_or_dotenv("CONFLUA_DATABASE__SQLITE_BUSY_TIMEOUT_MS", &dotenv)
         .and_then(|s| s.parse().ok())
         .unwrap_or(DEFAULT_SQLITE_BUSY_TIMEOUT_MS);
-    let static_dir = env_or_dotenv("CONFLUA_STATIC__DIRECTORY", &dotenv)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| path_root.join("web").join("dist"));
+    let current_exe = std::env::current_exe().ok();
+    let static_dir = resolve_static_dir_with_exe(&dotenv, &path_root, current_exe.as_deref());
+    let tray_icon_path = resolve_bundled_tray_icon_path(current_exe.as_deref());
 
     let pool = match init_database_pool(&db_url_raw, &path_root, &pg_schema, busy_timeout_ms).await
     {
@@ -382,6 +427,7 @@ pub async fn run(
             .event_bus(event_bus.clone())
             .language(language_provider)
             .background_color(Arc::new(|| DEFAULT_BACKGROUND_COLOR.to_string()))
+            .tray_icon_path(tray_icon_path)
             .tray_available(Some(true))
             .updater_mode(parsed_updater_mode)
             .user_root(paths.user_root.clone())
@@ -542,4 +588,56 @@ pub async fn run(
     }
 
     EXIT_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn resolve_static_dir_and_tray_icon_prefer_packaged_resources() {
+        let dir = tempdir().unwrap();
+        let exe_path = dir.path().join("backend").join("conflua-cli");
+        let packaged_web = dir
+            .path()
+            .join("backend")
+            .join("_internal")
+            .join("resources")
+            .join("web")
+            .join("dist");
+        let packaged_assets = dir
+            .path()
+            .join("backend")
+            .join("_internal")
+            .join("resources")
+            .join("assets");
+        std::fs::create_dir_all(&packaged_web).unwrap();
+        std::fs::create_dir_all(&packaged_assets).unwrap();
+        std::fs::write(packaged_web.join("index.html"), "<html></html>").unwrap();
+        std::fs::write(packaged_assets.join("conflua.png"), b"png").unwrap();
+        std::fs::write(packaged_assets.join("conflua-macos.png"), b"mac").unwrap();
+
+        let empty = HashMap::new();
+        assert_eq!(
+            resolve_static_dir_with_exe(&empty, dir.path(), Some(&exe_path)),
+            packaged_web
+        );
+
+        let mut override_env = HashMap::new();
+        override_env.insert("CONFLUA_STATIC__DIRECTORY".into(), "/custom/static".into());
+        assert_eq!(
+            resolve_static_dir_with_exe(&override_env, dir.path(), Some(&exe_path)),
+            PathBuf::from("/custom/static")
+        );
+
+        let fallback = dir.path().join("fallback_root");
+        assert_eq!(
+            resolve_static_dir_with_exe(&empty, &fallback, Some(&dir.path().join("no-exe"))),
+            fallback.join("web").join("dist")
+        );
+
+        let tray = resolve_bundled_tray_icon_path(Some(&exe_path)).expect("must find tray icon");
+        assert!(tray.starts_with(&packaged_assets));
+    }
 }

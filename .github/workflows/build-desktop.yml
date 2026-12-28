@@ -76,7 +76,7 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop -> target
+          workspaces: . -> target
 
       - name: Set up GNU Make
         shell: pwsh
@@ -287,7 +287,7 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desktop -> target
+          workspaces: . -> target
           key: macos-${{ matrix.architecture }}-tauri
 
       - name: Set up Corepack and pnpm
@@ -359,6 +359,17 @@ jobs:
           CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
           CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
         run: make desktop-build
+
+      - name: Verify zero dynamic OpenSSL linkage in packaged Rust sidecar
+        run: |
+          set -euo pipefail
+          cli_bin="dist/Conflua.app/Contents/Resources/backend/conflua-cli"
+          test -x "$cli_bin"
+          otool -L "$cli_bin"
+          if otool -L "$cli_bin" | grep -Eq 'lib(ssl|crypto)'; then
+            printf 'Unexpected dynamic OpenSSL linkage in %s\n' "$cli_bin" >&2
+            exit 1
+          fi
 
       - name: Smoke-test packaged macOS Tauri CLI, MCP, and sidecar
         env:

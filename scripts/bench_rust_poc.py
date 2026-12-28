@@ -350,7 +350,82 @@ def _format_ratio(py_val: float, rust_val: float) -> str:
     return f"{py_val / rust_val:.2f}x"
 
 
-def render_markdown(results: list[BackendBenchmark], *, warmup: int, runs: int) -> str:
+@dataclass(frozen=True)
+class BundleArtifact:
+    label: str
+    path: str
+    size_mib: float
+
+
+def _dir_size_mib(path: Path) -> float:
+    total = 0
+    for item in path.rglob("*"):
+        if item.is_symlink():
+            continue
+        if item.is_file():
+            total += item.stat().st_size
+    return round(total / MIB, 2)
+
+
+def _resolve_bundle_artifacts(
+    *,
+    macos_app: Path | None,
+    archive: Path | None,
+) -> list[BundleArtifact]:
+    artifacts: list[BundleArtifact] = []
+    repo_dist = Path(__file__).resolve().parents[1] / "dist"
+
+    resolved_app: Path | None = None
+    if macos_app is not None:
+        candidate = macos_app.resolve()
+        if not candidate.is_dir():
+            raise SystemExit(f"macOS app bundle not found: {candidate}")
+        resolved_app = candidate
+    else:
+        default_app = repo_dist / "Conflua.app"
+        if default_app.is_dir():
+            resolved_app = default_app.resolve()
+    if resolved_app is not None:
+        artifacts.append(
+            BundleArtifact(
+                label=f"macOS app bundle (`{resolved_app.name}`)",
+                path=str(resolved_app),
+                size_mib=_dir_size_mib(resolved_app),
+            )
+        )
+
+    resolved_archive: Path | None = None
+    if archive is not None:
+        candidate = archive.resolve()
+        if not candidate.is_file():
+            raise SystemExit(f"Archive not found: {candidate}")
+        resolved_archive = candidate
+    elif repo_dist.is_dir():
+        matches = sorted(
+            (p for p in repo_dist.glob("conflua-*-macos-*.zip") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if matches:
+            resolved_archive = matches[0].resolve()
+    if resolved_archive is not None:
+        artifacts.append(
+            BundleArtifact(
+                label=f"Desktop archive (`{resolved_archive.name}`)",
+                path=str(resolved_archive),
+                size_mib=round(resolved_archive.stat().st_size / MIB, 2),
+            )
+        )
+    return artifacts
+
+
+def render_markdown(
+    results: list[BackendBenchmark],
+    *,
+    warmup: int,
+    runs: int,
+    bundles: list[BundleArtifact] | None = None,
+) -> str:
     lines = [
         "### Conflua Backend Benchmark (isolated `/tmp` + temp `HOME`)",
         "",
@@ -405,6 +480,16 @@ def render_markdown(results: list[BackendBenchmark], *, warmup: int, runs: int) 
                 f"| {res.desktop_idle_rss_mib.max:.2f} |",
             ]
         )
+    if bundles:
+        lines.extend(
+            [
+                "",
+                "| Bundle Artifact | Size (MiB) |",
+                "| --- | ---: |",
+            ]
+        )
+        for item in bundles:
+            lines.append(f"| {item.label} | {item.size_mib:.2f} |")
     return "\n".join(lines)
 
 
@@ -423,6 +508,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--warmup", type=int, default=1, help="Warmup iterations per metric.")
     parser.add_argument("--runs", type=int, default=5, help="Measured iterations per metric.")
+    parser.add_argument(
+        "--macos-app",
+        type=Path,
+        default=None,
+        help="Optional path to packaged Conflua.app bundle (auto-detects dist/Conflua.app).",
+    )
+    parser.add_argument(
+        "--archive",
+        type=Path,
+        default=None,
+        help=(
+            "Optional path to packaged desktop ZIP archive "
+            "(auto-detects dist/conflua-*-macos-*.zip)."
+        ),
+    )
     parser.add_argument(
         "--json-out",
         type=Path,
@@ -462,10 +562,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
 
-    print(render_markdown(results, warmup=args.warmup, runs=args.runs))
+    bundles = _resolve_bundle_artifacts(macos_app=args.macos_app, archive=args.archive)
+    print(render_markdown(results, warmup=args.warmup, runs=args.runs, bundles=bundles))
 
     if args.json_out is not None:
-        payload = {
+        payload: dict[str, Any] = {
             "generatedAt": datetime.now(UTC).isoformat(),
             "platform": platform.platform(),
             "system": platform.system(),
@@ -475,6 +576,8 @@ def main(argv: list[str] | None = None) -> int:
             "runs": args.runs,
             "results": [asdict(item) for item in results],
         }
+        if bundles:
+            payload["bundleArtifacts"] = [asdict(item) for item in bundles]
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(
             json.dumps(payload, ensure_ascii=False, indent=2) + "\n",

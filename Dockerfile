@@ -13,32 +13,41 @@ COPY gate/protocol/v1/fixtures /src/gate/protocol/v1/fixtures
 COPY web/ ./
 RUN corepack pnpm build
 
-FROM python:3.12-slim
+FROM rust:1.90-slim AS rust-build
+WORKDIR /src
 
-ENV PATH="/app/.venv/bin:$PATH" \
-    PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PYTHONUTF8=1 \
-    CONFLUA_SERVER__HOST=0.0.0.0 \
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY desktop/Cargo.toml desktop/Cargo.toml
+COPY migrations ./migrations
+
+# Provide a stub lib for desktop workspace member resolution without compiling GUI deps.
+RUN mkdir -p desktop/src \
+    && printf 'fn main() {}\n' > desktop/src/main.rs \
+    && cargo build --release -p conflua-server --locked
+
+FROM debian:bookworm-slim
+
+ENV CONFLUA_SERVER__HOST=0.0.0.0 \
     CONFLUA_SERVER__PORT=80 \
     CONFLUA_STATIC__DIRECTORY=./static
 
 WORKDIR /app
 
-COPY pyproject.toml uv.lock README.md ./
-COPY src ./src
-COPY config ./config
-COPY alembic.ini ./alembic.ini
-COPY migrations ./migrations
-
-RUN python -m pip install --no-cache-dir --upgrade pip \
-    && python -m pip install --no-cache-dir uv==0.12.5 \
-    && uv sync --locked --no-dev --no-editable --extra postgres \
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y ca-certificates git \
+    && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 appuser \
     && install -d -o appuser -g appuser /app/logs /app/data
 
+COPY --from=rust-build /src/target/release/conflua-server /app/conflua-server
+COPY config ./config
 COPY --from=web-build /src/web/dist ./static
 
 USER appuser
 EXPOSE 80
-CMD ["python", "-m", "conflua.server"]
+CMD ["/app/conflua-server"]

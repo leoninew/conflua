@@ -30,6 +30,7 @@ from desktop_build import (
     build_macos_signing_env,
     build_tauri_package,
     describe_macos_signing_config,
+    resolve_desktop_sidecar,
     resolve_macos_signing_config,
     resolve_uv_executable,
 )
@@ -377,6 +378,8 @@ def _build_worker_args(args: argparse.Namespace, log_path: Path) -> list[str]:
         command.append("--skip-web-build")
     if args.no_restart:
         command.append("--no-restart")
+    if args.sidecar is not None:
+        command.extend(["--sidecar", args.sidecar])
     return command
 
 
@@ -498,16 +501,28 @@ def rebuild_and_restart(
         ) -> None:
             run_checked(label, command, cwd=cwd, env=step_env, logger=logger)
 
+        effective_sidecar = resolve_desktop_sidecar(args.sidecar, env=env)
+        logger.step(f"Backend sidecar mode: {effective_sidecar}")
         build_tauri_package(
             repo_root=repo_root,
             skip_web_build=args.skip_web_build,
+            sidecar=effective_sidecar,
             env=env,
             run_step=_run_logged_step,
             system="macos" if system == "darwin" else "windows",
             macos_signing=macos_signing,
         )
 
-        finalize_cmd = [uv, "run", "--locked", "--no-sync", "python", "scripts/desktop_build.py"]
+        finalize_cmd = [
+            uv,
+            "run",
+            "--locked",
+            "--no-sync",
+            "python",
+            "scripts/desktop_build.py",
+            "--sidecar",
+            effective_sidecar,
+        ]
         if args.fast:
             finalize_cmd.append("--smoke")
             finalize_label = (
@@ -555,6 +570,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--skip-web-build",
         action="store_true",
         help="Skip building `web/dist` and reuse existing frontend build output",
+    )
+    parser.add_argument(
+        "--sidecar",
+        choices=("rust", "python"),
+        default=None,
+        help="Backend sidecar implementation (default: rust, or CONFLUA_DESKTOP_SIDECAR)",
     )
     parser.add_argument(
         "--no-restart",

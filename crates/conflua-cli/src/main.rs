@@ -23,6 +23,7 @@ use crate::commands::{
 #[derive(Debug, Parser)]
 #[command(
     name = "conflua",
+    bin_name = "conflua",
     about = "管理 Conflua 聊天室与智能体会话。",
     disable_version_flag = true,
     disable_help_subcommand = true,

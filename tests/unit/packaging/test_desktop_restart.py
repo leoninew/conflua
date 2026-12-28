@@ -206,13 +206,19 @@ def test_rebuild_and_restart_delegates_to_tauri_build_on_windows(
         *,
         repo_root: Path,
         skip_web_build: bool,
+        sidecar: str | None = None,
         env: Mapping[str, str],
         run_step: Callable[[str, Sequence[str], Path, dict[str, str]], None],
         system: str | None = None,
         macos_signing: object = None,
     ) -> Path:
         build_calls.append(
-            {"repo_root": repo_root, "skip_web_build": skip_web_build, "system": system}
+            {
+                "repo_root": repo_root,
+                "skip_web_build": skip_web_build,
+                "sidecar": sidecar,
+                "system": system,
+            }
         )
         return repo_root / "dist" / "conflua"
 
@@ -237,7 +243,14 @@ def test_rebuild_and_restart_delegates_to_tauri_build_on_windows(
 
     assert rc == 0
     assert stop_mock.call_count == 1
-    assert build_calls == [{"repo_root": tmp_path, "skip_web_build": False, "system": "windows"}]
+    assert build_calls == [
+        {
+            "repo_root": tmp_path,
+            "skip_web_build": False,
+            "sidecar": "rust",
+            "system": "windows",
+        }
+    ]
     assert launch_mock.call_count == 0
     assert recorded_cmds == [
         (
@@ -249,6 +262,8 @@ def test_rebuild_and_restart_delegates_to_tauri_build_on_windows(
                 "--no-sync",
                 "python",
                 "scripts/desktop_build.py",
+                "--sidecar",
+                "rust",
             ],
         )
     ]
@@ -286,12 +301,14 @@ def test_rebuild_and_restart_macos_forwards_signing_env_without_secret_leak(
         *,
         repo_root: Path,
         skip_web_build: bool,
+        sidecar: str | None = None,
         env: Mapping[str, str],
         run_step: Callable[[str, Sequence[str], Path, dict[str, str]], None],
         system: str | None = None,
         macos_signing: object = None,
     ) -> Path:
         captured["env"] = dict(env)
+        captured["sidecar"] = sidecar
         captured["system"] = system
         captured["signing"] = macos_signing
         return repo_root / "dist" / "Conflua.app"
@@ -331,8 +348,11 @@ def test_rebuild_and_restart_macos_forwards_signing_env_without_secret_leak(
         "--no-sync",
         "python",
         "scripts/desktop_build.py",
+        "--sidecar",
+        "rust",
         "--smoke",
     ]
+    assert captured["sidecar"] == "rust"
     assert recorded_finalize[0][1]["CONFLUA_MACOS_REQUIRE_SIGNED"] == "1"
     log_text = log_path.read_text(encoding="utf-8")
     assert "macOS signing mode: p12" in log_text

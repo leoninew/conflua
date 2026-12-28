@@ -12,6 +12,7 @@ force ?=
 detach ?=
 fast ?=
 skip_web ?=
+sidecar ?= rust
 unsigned ?=
 delay ?=
 apply ?=
@@ -42,17 +43,17 @@ help:
 	@printf "\nLocal Dev:\n"
 	@printf "  make web [profile=debug]     Start the Vite development server on port 9080\n"
 	@printf "  make webapi [profile=debug]  Start the FastAPI development server on port 9081\n"
-	@printf "  make desktop [profile=debug] Build frontend and launch the Tauri desktop shell with source sidecar\n"
+	@printf "  make desktop [profile=debug sidecar=rust|python] Build frontend and launch Tauri desktop shell\n"
 	@printf "  make migrate [profile=debug] Upgrade the configured database schema\n"
 	@printf "  make doc                     Serve the bilingual help site at http://127.0.0.1:9083/conflua/\n"
 	@printf "\nLocal CLI:\n"
 	@printf "  make install [force=1]     Install editable Conflua CLI via uv\n"
 	@printf "  make uninstall             Uninstall CLI and remove Conflua plugin and marketplace registrations\n"
 	@printf "\nDesktop:\n"
-	@printf "  make desktop-build         Build and validate desktop package and release ZIP + SHA-256 (Windows dist/conflua; macOS dist/Conflua.app)\n"
-	@printf "  make desktop-bundle [unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
-	@printf "  make desktop-smoke         Validate an existing desktop package and run CLI + MCP + sidecar smoke checks\n"
-	@printf "  make desktop-restart [detach=1 fast=1 skip_web=1 delay=N] Stop dist processes, rebuild, and relaunch\n"
+	@printf "  make desktop-build [sidecar=rust|python] Build and validate desktop package and release ZIP + SHA-256\n"
+	@printf "  make desktop-bundle [sidecar=rust|python unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
+	@printf "  make desktop-smoke [sidecar=rust|python] Validate an existing desktop package and run CLI + MCP + sidecar smoke checks\n"
+	@printf "  make desktop-restart [sidecar=rust|python detach=1 fast=1 skip_web=1 delay=N] Stop dist processes, rebuild, and relaunch\n"
 	@printf "\nGate & Portal:\n"
 	@printf "  make gate-test             Run Go race tests and go vet for the public Gate proxy\n"
 	@printf "  make gate-build            Build the standalone Gate binary into build/\n"
@@ -105,7 +106,12 @@ webapi:
 
 desktop:
 	cd web && $(PNPM) build
+ifeq ($(sidecar),python)
 	CONFLUA_DESKTOP_HOST_CMD="$(UV) run --locked --no-sync conflua desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
+else
+	cargo build -p conflua-cli --locked
+	CONFLUA_DESKTOP_HOST_CMD="target/debug/conflua-cli desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
+endif
 
 migrate:
 	$(UV_RUN) python -m conflua.migrate
@@ -130,16 +136,17 @@ uninstall:
 # ---------------------------------------------------------------------------
 
 desktop-build:
-	$(UV_RUN) python scripts/desktop_build.py --build
+	$(UV_RUN) python scripts/desktop_build.py --build --sidecar $(sidecar)
 
 desktop-bundle:
-	$(UV_RUN) python scripts/desktop_build.py --bundle $(if $(filter 1 true yes,$(unsigned)),--unsigned-bundle,)
+	$(UV_RUN) python scripts/desktop_build.py --bundle --sidecar $(sidecar) $(if $(filter 1 true yes,$(unsigned)),--unsigned-bundle,)
 
 desktop-smoke:
-	$(UV_RUN) python scripts/desktop_build.py --smoke
+	$(UV_RUN) python scripts/desktop_build.py --smoke --sidecar $(sidecar)
 
 desktop-restart:
 	$(UV_RUN) python scripts/desktop_restart.py \
+		--sidecar $(sidecar) \
 		$(if $(filter 1 true yes,$(detach)),--detach,) \
 		$(if $(filter 1 true yes,$(fast)),--fast,) \
 		$(if $(filter 1 true yes,$(skip_web)),--skip-web-build,) \

@@ -182,6 +182,56 @@ pub fn workspace_skills_dir(workspace_path: &Path, runtime: RuntimeKind) -> Path
     }
 }
 
+/// Resolve the bundled `plugins/conflua` resources root (packaged `_internal/resources` first,
+/// then optional dev repository root fallback).
+pub fn resolve_bundled_resources_root(
+    exe_path: Option<&Path>,
+    repo_root: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(exe) = exe_path {
+        if let Some(exe_dir) = exe.parent() {
+            let packaged = exe_dir.join("_internal").join("resources");
+            if packaged.join("plugins").join("conflua").is_dir() {
+                return Some(packaged);
+            }
+        }
+    }
+    if let Some(root) = repo_root {
+        if root.join("plugins").join("conflua").is_dir() {
+            return Some(root.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Resolve the bundled `conflua` plugin directory (`plugins/conflua`).
+pub fn resolve_bundled_plugin_dir(
+    exe_path: Option<&Path>,
+    repo_root: Option<&Path>,
+) -> Option<PathBuf> {
+    resolve_bundled_resources_root(exe_path, repo_root)
+        .map(|root| root.join("plugins").join("conflua"))
+}
+
+/// Resolve bundled marketplace manifest files next to `plugins/conflua` when present.
+pub fn resolve_bundled_marketplace_manifests(
+    exe_path: Option<&Path>,
+    repo_root: Option<&Path>,
+) -> Vec<PathBuf> {
+    let Some(root) = resolve_bundled_resources_root(exe_path, repo_root) else {
+        return Vec::new();
+    };
+    [
+        root.join(".agents")
+            .join("plugins")
+            .join("marketplace.json"),
+        root.join(".claude-plugin").join("marketplace.json"),
+    ]
+    .into_iter()
+    .filter(|p| p.is_file())
+    .collect()
+}
+
 /// Parse YAML frontmatter fields (`name`, `description`, `version`, `disable-slash-command`).
 pub fn parse_skill_frontmatter(skill_md: &Path) -> (Option<String>, String, Option<String>, bool) {
     let Ok(meta) = fs::metadata(skill_md) else {
@@ -415,5 +465,44 @@ mod tests {
             is_bundled: false,
         }];
         assert!(filter_live_skill_aliases(&live, &disk).is_empty());
+    }
+
+    #[test]
+    fn resolves_bundled_plugin_and_marketplaces_from_packaged_or_repo_root() {
+        let dir = tempdir().unwrap();
+        let exe = dir.path().join("backend").join("conflua-cli");
+        let packaged_res = dir
+            .path()
+            .join("backend")
+            .join("_internal")
+            .join("resources");
+        let packaged_plugin = packaged_res.join("plugins").join("conflua");
+        fs::create_dir_all(&packaged_plugin).unwrap();
+        fs::create_dir_all(packaged_res.join(".agents").join("plugins")).unwrap();
+        fs::write(
+            packaged_res
+                .join(".agents")
+                .join("plugins")
+                .join("marketplace.json"),
+            "{}",
+        )
+        .unwrap();
+
+        let repo_root = dir.path().join("repo");
+        fs::create_dir_all(repo_root.join("plugins").join("conflua")).unwrap();
+
+        assert_eq!(
+            resolve_bundled_plugin_dir(Some(&exe), Some(&repo_root)),
+            Some(packaged_plugin)
+        );
+        let manifests = resolve_bundled_marketplace_manifests(Some(&exe), Some(&repo_root));
+        assert_eq!(manifests.len(), 1);
+        assert!(manifests[0].ends_with(".agents/plugins/marketplace.json"));
+
+        // Falls back to repo root when packaged resources are absent.
+        assert_eq!(
+            resolve_bundled_plugin_dir(Some(&dir.path().join("missing")), Some(&repo_root)),
+            Some(repo_root.join("plugins").join("conflua"))
+        );
     }
 }

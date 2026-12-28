@@ -12,7 +12,7 @@ macOS（`amd64` / `arm64`）仅发布 **Tauri 2** 正式版（GitHub Release 已
 | --- | --- |
 | Release 资产（4 项必填） | `conflua-<ver>-macos-amd64.zip` + `.sha256`、`conflua-<ver>-macos-arm64.zip` + `.sha256`（按架构原生构建，非 universal2） |
 | 本地构建输出 | `dist/Conflua.app` |
-| `.app` 目录布局 | `Contents/MacOS/conflua`（Rust 外壳）、`Contents/Resources/backend/conflua-cli` + `_internal/`、`Contents/Resources/conflua-macos.icns`、`Contents/Info.plist` |
+| `.app` 目录布局 | `Contents/MacOS/conflua`（Tauri Rust 外壳）、`Contents/Resources/backend/conflua-cli`（默认 Rust 后端 sidecar）+ `_internal/resources/`（前端与静态资源，兼容存量 Python 更新器布局校验）、`Contents/Resources/conflua-macos.icns`、`Contents/Info.plist` |
 | 命令行 / MCP 入口 | `Conflua.app/Contents/Resources/backend/conflua-cli` |
 | 托盘、菜单与窗口行为 | 菜单栏托盘（`icon_as_template(false)` 保留彩色图标与橙色未读红点）+ macOS 原生应用菜单栏（`MacosAppMenu`）+ `RunEvent::Reopen` Dock 点击置前主窗口 |
 | 应用内更新 | `desktop_update` 双匹配 `conflua-<ver>-macos-{amd64,arm64}.zip`（优先）与 `conflua-<ver>-macos-{amd64,arm64}-tauri.zip`（回退）及对应 `.sha256`，自动识别外层 `Conflua.app` 并原地替换 |
@@ -27,7 +27,7 @@ macOS（`amd64` / `arm64`）仅发布 **Tauri 2** 正式版（GitHub Release 已
 
 ## `.app` 组装、运行差异与签名说明
 
-- **`.app` 组装结构**：`make desktop-build` 先运行前端构建、PyInstaller（`packaging/tauri/backend.spec`）与 `cargo build --release`，再组装 `dist/Conflua.app`（`Contents/MacOS/conflua`、`Contents/Resources/backend/{conflua-cli,_internal}`、`Contents/Resources/conflua-macos.icns`、`Contents/Info.plist`），并通过 `/usr/bin/lipo -archs` 同时核验 Rust 外壳与 `conflua-cli` 的目标架构，由内而外执行代码签名与严格校验，最后用 `ditto` 打包为版本化 `.zip` 与 `.sha256`。
+- **`.app` 组装结构**：`make desktop-build` 默认使用 Rust 后端 sidecar（`conflua-cli`），先运行前端构建、Rust `cargo build --release -p conflua-cli` 与桌面外壳 `cargo build --release`，再组装 `dist/Conflua.app`（`Contents/MacOS/conflua`、`Contents/Resources/backend/{conflua-cli,_internal/resources}`、`Contents/Resources/conflua-macos.icns`、`Contents/Info.plist`），保留 `_internal/resources/` 目录以兼容存量 Python 桌面版的原地升级布局校验（无 Python 运行时与 wheels）。可通过 `make desktop-build sidecar=python`（或环境变量 `CONFLUA_DESKTOP_SIDECAR=python`）应急回退至 PyInstaller（`packaging/tauri/backend.spec`）。构建过程通过 `/usr/bin/lipo -archs` 同时核验 Rust 外壳与 `conflua-cli` 的目标架构，由内而外执行代码签名与严格校验，最后用 `ditto` 打包为版本化 `.zip` 与 `.sha256`。
 - **进程生命周期**：macOS 无 Windows Job Object，优雅退出时由外壳发送 `POST /local/desktop/shutdown` 并关闭 sidecar stdin；若外壳异常崩溃，sidecar 的 1 秒 `--parent-pid` 看门狗会自动回收退出。sidecar 启动期保留 `hydrate_macos_shell_environment` 以补齐 Finder 启动时的 PATH 与环境。
 - **从旧版（`v0.228.0` / `v0.237.1`）跨壳升级**：
   - `v0.239.2` 为最后一个保留 `-tauri.zip` 后缀的过渡版，已升级至 `v0.239.2` 的 macOS 客户端会通过双匹配自动升级至当前无后缀 `.zip`；仍停留在 `v0.228.0` / `v0.237.1` 的旧版请先升级到 `v0.239.2` 或手动下载最新 `.zip` 覆盖 `Conflua.app`。
@@ -41,7 +41,8 @@ macOS（`amd64` / `arm64`）仅发布 **Tauri 2** 正式版（GitHub Release 已
 ```bash
 # 需 Rust 1.90+ 工具链，在原生 x86_64 或 arm64 Python 环境下运行
 make desktop
-make desktop-build
+make desktop-build                  # 默认构建 Rust sidecar 版 dist/Conflua.app
+make desktop-build sidecar=python   # 应急回退至 PyInstaller Python sidecar（等价于 CONFLUA_DESKTOP_SIDECAR=python）
 make desktop-smoke
 make desktop-restart
 ```
