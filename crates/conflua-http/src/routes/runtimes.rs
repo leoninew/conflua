@@ -249,6 +249,7 @@ async fn handle_terminal_ws(
     mut socket: WebSocket,
     state: AppState,
     session_id: String,
+    runtime: String,
     stream_format: String,
 ) {
     let Some(hub) = state.runtime_adapter.terminal_hub() else {
@@ -267,6 +268,13 @@ async fn handle_terminal_ws(
         return;
     };
 
+    let normalized_runtime = match runtime.trim().to_ascii_lowercase().as_str() {
+        "antigravity" | "agy" => "antigravity",
+        "grok" => "grok",
+        "claude" | "claude-code" => "claude",
+        _ => "codex",
+    };
+
     if stream_format == "events" {
         let Ok(mut sub) = hub.subscribe_events(&session_id) else {
             let _ = socket
@@ -283,6 +291,17 @@ async fn handle_terminal_ws(
             let _ = socket.close().await;
             return;
         };
+        let ready = json!({
+            "type": "ready",
+            "protocol": "events",
+            "runtime": normalized_runtime,
+            "sessionId": session_id,
+            "hasHistory": !sub.initial_events.is_empty(),
+        })
+        .to_string();
+        if socket.send(WsMessage::Text(ready.into())).await.is_err() {
+            return;
+        }
         for frame in build_snapshot_frames(&sub.initial_events) {
             if socket.send(WsMessage::Text(frame.into())).await.is_err() {
                 return;
@@ -298,8 +317,21 @@ async fn handle_terminal_ws(
                     }
                 }
                 msg = socket.recv() => {
-                    if msg.is_none() || matches!(msg, Some(Ok(WsMessage::Close(_)) | Err(_))) {
-                        break;
+                    match msg {
+                        Some(Ok(WsMessage::Text(text))) => {
+                            if let Ok(ctrl) = serde_json::from_str::<serde_json::Value>(&text) {
+                                if ctrl.get("type").and_then(|v| v.as_str()) == Some("ping") {
+                                    if let Some(nonce) = ctrl.get("nonce").and_then(|v| v.as_str()) {
+                                        let pong = json!({ "type": "pong", "nonce": nonce }).to_string();
+                                        if socket.send(WsMessage::Text(pong.into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some(Ok(WsMessage::Close(_))) | Some(Err(_)) | None => break,
+                        _ => {}
                     }
                 }
             }
@@ -320,6 +352,17 @@ async fn handle_terminal_ws(
             let _ = socket.close().await;
             return;
         };
+        let ready = json!({
+            "type": "ready",
+            "protocol": "ansi",
+            "runtime": normalized_runtime,
+            "sessionId": session_id,
+            "hasHistory": !sub.initial_bytes.is_empty(),
+        })
+        .to_string();
+        if socket.send(WsMessage::Text(ready.into())).await.is_err() {
+            return;
+        }
         if !sub.initial_bytes.is_empty()
             && socket
                 .send(WsMessage::Binary(sub.initial_bytes.clone().into()))
@@ -337,8 +380,21 @@ async fn handle_terminal_ws(
                     }
                 }
                 msg = socket.recv() => {
-                    if msg.is_none() || matches!(msg, Some(Ok(WsMessage::Close(_)) | Err(_))) {
-                        break;
+                    match msg {
+                        Some(Ok(WsMessage::Text(text))) => {
+                            if let Ok(ctrl) = serde_json::from_str::<serde_json::Value>(&text) {
+                                if ctrl.get("type").and_then(|v| v.as_str()) == Some("ping") {
+                                    if let Some(nonce) = ctrl.get("nonce").and_then(|v| v.as_str()) {
+                                        let pong = json!({ "type": "pong", "nonce": nonce }).to_string();
+                                        if socket.send(WsMessage::Text(pong.into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some(Ok(WsMessage::Close(_))) | Some(Err(_)) | None => break,
+                        _ => {}
                     }
                 }
             }
@@ -352,18 +408,32 @@ async fn ws_member_terminal_stream(
     Query(query): Query<TerminalStreamQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let session_id = match state.storage.get_channel(&channel_id).await {
+    let (session_id, runtime) = match state.storage.get_channel(&channel_id).await {
         Ok(ch) => match state
             .storage
             .find_member(&ch.room_id, &ch.id, &member_id)
             .await
         {
-            Ok(Some(m)) => m.session_id.unwrap_or(member_id),
-            _ => member_id,
+            Ok(Some(m)) => {
+                let sid = m.session_id.unwrap_or(member_id);
+                let rt = state
+                    .storage
+                    .find_session(&ch.room_id, &sid)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|s| s.runtime)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "codex".to_string());
+                (sid, rt)
+            }
+            _ => (member_id, "codex".to_string()),
         },
-        Err(_) => member_id,
+        Err(_) => (member_id, "codex".to_string()),
     };
-    ws.on_upgrade(move |socket| handle_terminal_ws(socket, state, session_id, query.format))
+    ws.on_upgrade(move |socket| {
+        handle_terminal_ws(socket, state, session_id, runtime, query.format)
+    })
 }
 
 async fn ws_session_terminal_stream(
@@ -372,7 +442,20 @@ async fn ws_session_terminal_stream(
     Query(query): Query<TerminalStreamQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_terminal_ws(socket, state, session_id, query.format))
+    let mut runtime = "codex".to_string();
+    if let Ok(rooms) = state.storage.list_rooms().await {
+        for room in rooms {
+            if let Ok(Some(sess)) = state.storage.find_session(&room.id, &session_id).await {
+                if !sess.runtime.trim().is_empty() {
+                    runtime = sess.runtime;
+                    break;
+                }
+            }
+        }
+    }
+    ws.on_upgrade(move |socket| {
+        handle_terminal_ws(socket, state, session_id, runtime, query.format)
+    })
 }
 
 async fn sse_session_terminal_events(

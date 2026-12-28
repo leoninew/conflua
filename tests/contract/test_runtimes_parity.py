@@ -182,7 +182,9 @@ def _create_room_and_channel(server: LiveServer, workspace: Path) -> tuple[str, 
     return room_id, channel_id, human_id
 
 
-def _ws_read_one_text_frame(server_url: str, path: str, timeout: float = 5.0) -> str:
+def _ws_read_text_frames(
+    server_url: str, path: str, count: int = 1, timeout: float = 5.0
+) -> list[str]:
     parsed = urllib.parse.urlparse(server_url)
     host = parsed.hostname or "127.0.0.1"
     port = parsed.port or 80
@@ -211,26 +213,30 @@ def _ws_read_one_text_frame(server_url: str, path: str, timeout: float = 5.0) ->
         assert "101 Switching Protocols" in header_text, header_text
         assert f"sec-websocket-accept: {expected_accept}".lower() in header_text.lower()
 
-        while len(rest) < 2:
-            rest += sock.recv(4096)
-        payload_len = rest[1] & 0x7F
-        offset = 2
-        if payload_len == 126:
-            while len(rest) < 4:
+        frames: list[str] = []
+        for _ in range(count):
+            while len(rest) < 2:
                 rest += sock.recv(4096)
-            payload_len = int.from_bytes(rest[2:4], "big")
-            offset = 4
-        elif payload_len == 127:
-            while len(rest) < 10:
-                rest += sock.recv(4096)
-            payload_len = int.from_bytes(rest[2:10], "big")
-            offset = 10
-        while len(rest) < offset + payload_len:
-            chunk = sock.recv(4096)
-            if not chunk:
-                break
-            rest += chunk
-        return rest[offset : offset + payload_len].decode("utf-8", errors="replace")
+            payload_len = rest[1] & 0x7F
+            offset = 2
+            if payload_len == 126:
+                while len(rest) < 4:
+                    rest += sock.recv(4096)
+                payload_len = int.from_bytes(rest[2:4], "big")
+                offset = 4
+            elif payload_len == 127:
+                while len(rest) < 10:
+                    rest += sock.recv(4096)
+                payload_len = int.from_bytes(rest[2:10], "big")
+                offset = 10
+            while len(rest) < offset + payload_len:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    break
+                rest += chunk
+            frames.append(rest[offset : offset + payload_len].decode("utf-8", errors="replace"))
+            rest = rest[offset + payload_len :]
+        return frames
 
 
 def _read_sse_prefix(server: LiveServer, path: str, timeout: float = 5.0) -> str:
@@ -376,12 +382,17 @@ def test_session_lifecycle_delivery_and_terminal_streams(
     sse_body = _read_sse_prefix(core_server, f"/api/terminal/{session_id}/events")
     assert "event: terminal" in sse_body, sse_body
 
-    # Terminal WebSocket sends initial snapshot frame containing activity events.
-    ws_frame = _ws_read_one_text_frame(
+    # Terminal WebSocket sends ready handshake followed by initial snapshot frame.
+    ws_frames = _ws_read_text_frames(
         core_server.url,
         f"/api/channel/{channel_id}/member/{member_id}/terminal/stream?format=events",
+        count=2,
     )
-    ws_payload = json.loads(ws_frame)
+    ready_payload = json.loads(ws_frames[0])
+    assert ready_payload["type"] == "ready"
+    assert ready_payload["protocol"] == "events"
+    assert ready_payload["sessionId"] == session_id
+    ws_payload = json.loads(ws_frames[1])
     assert ws_payload["type"] == "snapshot"
     assert len(ws_payload["events"]) >= 1
 
