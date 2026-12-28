@@ -43,6 +43,8 @@ export const state: HubState = {
   openMenuId: null,
   switchingId: null,
   switchingEndpointId: null,
+  refreshingDeviceId: null,
+  refreshingEndpointId: null,
   addingDevice: false,
   switchError: null,
   renamingId: null,
@@ -158,6 +160,8 @@ export function applyHubPayload(
   state.openMenuId = null;
   state.switchingId = null;
   state.switchingEndpointId = null;
+  state.refreshingDeviceId = null;
+  state.refreshingEndpointId = null;
   state.switchError = null;
   state.deviceLabelFeedback = null;
 

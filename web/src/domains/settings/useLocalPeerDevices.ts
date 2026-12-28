@@ -1,6 +1,11 @@
 import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRouter, type RouteLocationRaw } from "vue-router";
 
+import {
+  checkEntryAssetsChanged,
+  triggerServiceWorkerUpdate,
+} from "@/domains/remote/assetVersionProbe";
 import {
   buildUnreachableToastMessage,
   describePeerSwitchError,
@@ -23,6 +28,7 @@ import {
   renamePeer,
   type RemotePeerTargetView,
 } from "@/services/remotePeersApi";
+import { resetInstanceStores } from "@/stores/remoteSession";
 import { useToastsStore } from "@/stores/toasts";
 
 export function useLocalPeerDevices(options: {
@@ -30,6 +36,7 @@ export function useLocalPeerDevices(options: {
   standalone: Ref<boolean>;
 }) {
   const { t } = useI18n();
+  const router = useRouter();
   const peerSwitcher = useDesktopPeerSwitcher();
   const toasts = useToastsStore();
 
@@ -37,6 +44,7 @@ export function useLocalPeerDevices(options: {
   const loading = ref(false);
   const loadError = ref<MessageDescriptor | null>(null);
   const switchingDeviceId = ref<string | null>(null);
+  const refreshingDeviceId = ref<string | null>(null);
   const actionError = ref<string | null>(null);
 
   let activeRequest: AbortController | undefined;
@@ -89,7 +97,7 @@ export function useLocalPeerDevices(options: {
       address: t("peers.local"),
       isCurrent: !activePeer.value,
       canSwitch: Boolean(activePeer.value),
-      canRefresh: false,
+      canRefresh: options.standalone.value && !activePeer.value,
       canRename: false,
       canRemove: false,
       removeDisabled: true,
@@ -206,14 +214,95 @@ export function useLocalPeerDevices(options: {
     }
   }
 
-  async function refreshDevice(device: UnifiedDeviceRow): Promise<void> {
+  async function refreshDevice(
+    device: UnifiedDeviceRow,
+    returnTarget?: RouteLocationRaw | null,
+  ): Promise<void> {
+    if (refreshingDeviceId.value || switchingDeviceId.value) {
+      return;
+    }
+    actionError.value = null;
+
+    if (device.source === "local-self") {
+      if (!options.standalone.value || !device.isCurrent || activePeer.value) {
+        return;
+      }
+      refreshingDeviceId.value = device.id;
+      try {
+        triggerServiceWorkerUpdate();
+        const assetsChanged = await checkEntryAssetsChanged("/", {
+          signal: switchController.signal,
+        });
+        if (switchController.signal.aborted) {
+          return;
+        }
+        const targetRoute = returnTarget ?? { name: "room" };
+        if (assetsChanged && typeof window !== "undefined") {
+          window.location.assign(router.resolve(targetRoute).href);
+          return;
+        }
+        resetInstanceStores();
+        await router.push(targetRoute);
+      } finally {
+        if (refreshingDeviceId.value === device.id) {
+          refreshingDeviceId.value = null;
+        }
+      }
+      return;
+    }
+
     const peer = device.peer;
     if (!peer) {
       return;
     }
-    actionError.value = null;
-    await probeSinglePeer(peer.targetId, switchController.signal);
-    peerSwitcher.notifyPeersChanged();
+
+    if (!device.isCurrent) {
+      await probeSinglePeer(peer.targetId, switchController.signal);
+      peerSwitcher.notifyPeersChanged();
+      return;
+    }
+
+    refreshingDeviceId.value = device.id;
+    const { signal } = switchController;
+    try {
+      const { state, target } = await checkPeerAccess(peer.targetId, signal);
+      if (signal.aborted) {
+        return;
+      }
+      if (state === "offline") {
+        setPeerLiveStatus(peer.targetId, "offline");
+        const message = buildUnreachableToastMessage(device.label);
+        actionError.value = translateMessage(message);
+        toasts.error(message);
+        return;
+      }
+      setPeerLiveStatus(peer.targetId, "online");
+      targets.value = targets.value.map((item) =>
+        item.targetId === target.targetId ? target : item,
+      );
+      peerSwitcher.targets.value = peerSwitcher.targets.value.map((item) =>
+        item.targetId === target.targetId ? target : item,
+      );
+      syncActiveDesktopPeer(target);
+      peerSwitcher.notifyPeersChanged();
+      if (state !== "authorized") {
+        peerSwitcher.openPairing(target, false, { navigateOnSuccess: true });
+        return;
+      }
+      resetInstanceStores();
+      await router.push(returnTarget ?? { name: "room" });
+    } catch (caught) {
+      if (!signal.aborted) {
+        setPeerLiveStatus(peer.targetId, "offline");
+        const message = describePeerSwitchError(caught, device.label);
+        actionError.value = translateMessage(message);
+        toasts.error(message);
+      }
+    } finally {
+      if (refreshingDeviceId.value === device.id) {
+        refreshingDeviceId.value = null;
+      }
+    }
   }
 
   async function renameDevice(device: UnifiedDeviceRow, nextLabel: string): Promise<void> {
@@ -271,6 +360,7 @@ export function useLocalPeerDevices(options: {
     loading,
     loadError,
     switchingDeviceId,
+    refreshingDeviceId,
     actionError,
     loadPeers,
     openAddDialog,

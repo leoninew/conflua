@@ -1,5 +1,5 @@
 <template>
-  <RoomLoadingSkeleton v-if="!snapshot && dataSync.loading.value" :visible="skeletonVisible" />
+  <RoomLoadingSkeleton v-if="!snapshot && dataSync.loading.value" :visible="true" />
   <div v-else-if="!snapshot" class="room-initial-state">
     <template v-if="dataSync.loadError.value">
       <AppIcon name="chat" />
@@ -579,7 +579,16 @@
 
 <script setup lang="ts">
   import { TabsContent, TabsRoot } from "reka-ui";
-  import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+  import {
+    computed,
+    nextTick,
+    onActivated,
+    onBeforeUnmount,
+    onMounted,
+    provide,
+    ref,
+    watch,
+  } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
@@ -651,6 +660,7 @@
     fetchAppInfo,
     normalizeSessionNameMaxLength,
   } from "@/services/appInfoApi";
+  import { markWorkspaceFrameMounted } from "@/services/appFrameReadiness";
   import {
     consumeAndroidPendingShare,
     sharedImageToFile,
@@ -1805,7 +1815,12 @@
     stopAndroidShareListener = subscribeAndroidShareReceived(checkIncomingAndroidShare);
     void loadAppConfig();
     void dataSync.initialize();
+    markWorkspaceFrameMounted();
     checkIncomingAndroidShare();
+  });
+
+  onActivated(() => {
+    markWorkspaceFrameMounted();
   });
 
   onBeforeUnmount(() => {

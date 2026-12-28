@@ -17,6 +17,7 @@ interface EndpointRowState {
   rowKey: string;
   active: boolean;
   switching: boolean;
+  refreshing: boolean;
   menuOpen: boolean;
   liveStatus: EndpointLiveStatus | undefined;
 }
@@ -136,12 +137,29 @@ function menuItem(
 function appendEndpointLiveStatus(
   parent: HTMLElement,
   switching: boolean,
+  refreshing: boolean,
   liveStatus: EndpointLiveStatus | undefined,
 ): void {
   if (switching) {
     const status = document.createElement("span");
     status.className = "device-status";
     status.textContent = t("connecting");
+    parent.appendChild(status);
+    return;
+  }
+  if (refreshing) {
+    const status = document.createElement("span");
+    status.className = "device-live-status is-refreshing";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-busy", "true");
+    const spinner = document.createElement("span");
+    spinner.className = "device-spinner";
+    spinner.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.className = "device-live-status-label";
+    label.textContent = t("refreshing");
+    status.appendChild(spinner);
+    status.appendChild(label);
     parent.appendChild(status);
     return;
   }
@@ -173,10 +191,14 @@ function getEndpointRowState(device: HubDevice, endpoint: DeviceEndpoint): Endpo
   const switching = state.switchingEndpointId
     ? state.switchingEndpointId === endpoint.id
     : state.switchingId === device.id && active;
+  const refreshing = state.refreshingEndpointId
+    ? state.refreshingEndpointId === endpoint.id && state.refreshingDeviceId === device.id
+    : state.refreshingDeviceId === device.id && active;
   return {
     rowKey,
     active,
     switching,
+    refreshing,
     menuOpen: state.openMenuId === rowKey,
     liveStatus: state.endpointStatuses[endpoint.id],
   };
@@ -198,7 +220,7 @@ function createEndpointSelectButton(
   select.type = "button";
   select.className =
     "device-select" + (!rowState.active && rowState.liveStatus === "offline" ? " is-offline" : "");
-  select.disabled = busyAny;
+  select.disabled = busyAny || rowState.refreshing;
   select.title = formatEndpointTitle(endpoint);
   if (rowState.active) select.setAttribute("aria-current", "true");
   select.addEventListener("click", () => {
@@ -272,10 +294,20 @@ function createRefreshMenuItem(
   device: HubDevice,
   endpoint: DeviceEndpoint,
   active: boolean,
+  disabled: boolean,
 ): HTMLButtonElement {
-  return menuItem(t("refresh"), createRefreshIcon(), () => {
-    refreshEndpointAction(device, endpoint, active, renderDeviceList);
-  });
+  return menuItem(
+    t("refresh"),
+    createRefreshIcon(),
+    () => {
+      refreshEndpointAction(device, endpoint, active, () => {
+        renderSwitchErrorBanner();
+        renderDeviceList();
+      });
+    },
+    false,
+    disabled,
+  );
 }
 
 function createDeleteMenuItem(
@@ -299,10 +331,13 @@ function createDeleteMenuItem(
 function renderEndpointCard(item: FlatEndpointItem, busyAny: boolean): HTMLDivElement {
   const { device, endpoint, totalEndpoints } = item;
   const rowState = getEndpointRowState(device, endpoint);
-  const { rowKey, active, switching, menuOpen, liveStatus } = rowState;
+  const { rowKey, active, switching, refreshing, menuOpen, liveStatus } = rowState;
   const card = document.createElement("div");
   card.className =
-    "device-card" + (active ? " is-active" : "") + (menuOpen ? " is-menu-open" : "");
+    "device-card" +
+    (active ? " is-active" : "") +
+    (refreshing ? " is-refreshing" : "") +
+    (menuOpen ? " is-menu-open" : "");
   card.setAttribute("role", "listitem");
 
   const main = document.createElement("div");
@@ -335,23 +370,29 @@ function renderEndpointCard(item: FlatEndpointItem, busyAny: boolean): HTMLDivEl
   main.appendChild(select);
   card.appendChild(main);
 
-  appendEndpointLiveStatus(card, switching, liveStatus);
+  appendEndpointLiveStatus(card, switching, refreshing, liveStatus);
 
   const shareUrl = resolveEndpointShareUrl(endpoint);
   const removeTargetEndpoint = totalEndpoints > 1 ? endpoint : null;
   card.appendChild(
-    createRowMenu(rowKey, menuOpen, t("moreActions") + device.label, busyAny, () => {
-      const items: HTMLButtonElement[] = [];
-      if (shareUrl) {
-        items.push(createCopyMenuItem(shareUrl));
-      }
-      items.push(
-        createRefreshMenuItem(device, endpoint, active),
-        menuItem(t("rename"), createEditIcon(), () => openRenameModal(device)),
-        createDeleteMenuItem(device, removeTargetEndpoint, endpoint.origin, active),
-      );
-      return items;
-    }),
+    createRowMenu(
+      rowKey,
+      menuOpen,
+      t("moreActions") + device.label,
+      busyAny || refreshing,
+      () => {
+        const items: HTMLButtonElement[] = [];
+        if (shareUrl) {
+          items.push(createCopyMenuItem(shareUrl));
+        }
+        items.push(
+          createRefreshMenuItem(device, endpoint, active, refreshing),
+          menuItem(t("rename"), createEditIcon(), () => openRenameModal(device)),
+          createDeleteMenuItem(device, removeTargetEndpoint, endpoint.origin, active),
+        );
+        return items;
+      },
+    ),
   );
   return card;
 }

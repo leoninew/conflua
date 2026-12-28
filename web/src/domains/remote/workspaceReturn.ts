@@ -1,3 +1,4 @@
+import { inject, provide, type InjectionKey } from "vue";
 import type { LocationQuery, RouteLocationRaw } from "vue-router";
 
 import { buildAuthorizedTarget } from "@/domains/remote/remoteNavigation";
@@ -86,4 +87,18 @@ export function resolveSecondaryBackTarget(options: {
     return { name: options.accessMode === "lan" ? "room" : "connections" };
   }
   return { name: "room" };
+}
+
+export type WorkspaceReturnTargetResolver = () => RouteLocationRaw | null;
+
+const WORKSPACE_RETURN_TARGET_KEY: InjectionKey<WorkspaceReturnTargetResolver> = Symbol.for(
+  "conflua:workspace-return-target",
+);
+
+export function provideWorkspaceReturnTarget(resolver: WorkspaceReturnTargetResolver): void {
+  provide(WORKSPACE_RETURN_TARGET_KEY, resolver);
+}
+
+export function useWorkspaceReturnTarget(): WorkspaceReturnTargetResolver {
+  return inject(WORKSPACE_RETURN_TARGET_KEY, () => null);
 }

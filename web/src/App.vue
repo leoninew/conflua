@@ -178,6 +178,7 @@
     useRoute,
     useRouter,
     type RouteLocationNormalizedLoaded,
+    type RouteLocationRaw,
   } from "vue-router";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -200,6 +201,7 @@
   import { provideProjectShuttle } from "@/domains/remote/useProjectShuttle";
   import {
     isWorkspaceRouteName,
+    provideWorkspaceReturnTarget,
     resolveSecondaryBackTarget,
     resolveWorkspaceScopeKey,
     snapshotWorkspaceLocation,
@@ -212,6 +214,10 @@
   } from "@/domains/room/desktopSidebarState";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
+  import {
+    notifyAppFrameReadinessChanged,
+    scheduleInitialAppFrameReady,
+  } from "@/services/appFrameReadiness";
   import { initAppUpdate } from "@/services/appUpdate";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
   import {
@@ -470,6 +476,19 @@
     { immediate: true },
   );
 
+  function resolveWorkspaceReturnTarget(): RouteLocationRaw | null {
+    if (lastWorkspaceReturn && lastWorkspaceReturn.scope === workspaceScopeKey.value) {
+      return {
+        path: lastWorkspaceReturn.location.path,
+        query: { ...lastWorkspaceReturn.location.query },
+        hash: lastWorkspaceReturn.location.hash,
+      };
+    }
+    return null;
+  }
+
+  provideWorkspaceReturnTarget(resolveWorkspaceReturnTarget);
+
   function leaveSecondaryPage(): void {
     const target = resolveSecondaryBackTarget({
       recorded: lastWorkspaceReturn,
@@ -626,6 +645,7 @@
   let stopDesktopShellUnreadBridge: (() => void) | undefined;
   let stopAndroidAlertBridge: (() => void) | undefined;
   let stopAndroidNavigationHandler: (() => void) | undefined;
+  let cancelInitialFrameReady: (() => void) | undefined;
 
   onMounted(() => {
     mobileQuery.addEventListener("change", syncMobileViewport);
@@ -649,16 +669,36 @@
     if (mobileWebSplash.value) {
       mobileWebSplashSafetyTimer = setTimeout(dismissMobileWebSplash, 3500);
     }
-    void router.isReady().then(async () => {
-      await nextTick();
-      notifyAndroidAppReady();
-      if (mobileWebSplash.value) {
-        const remaining = Math.max(0, 650 - (Date.now() - splashStartedAt));
-        mobileWebSplashTimer = setTimeout(dismissMobileWebSplash, remaining);
-      }
+    cancelInitialFrameReady = scheduleInitialAppFrameReady({
+      isRouterReady: () => router.isReady(),
+      needsWorkspaceFrame: () =>
+        isWorkspaceRouteName(currentRoute.name) &&
+        !peerBlocked.value &&
+        (canRunWorkspaceSession.value || peerSwitcher.restoring.value),
+      waitNextTick: () => nextTick(),
+      onReady: () => {
+        notifyAndroidAppReady();
+        if (mobileWebSplash.value) {
+          const remaining = Math.max(0, 650 - (Date.now() - splashStartedAt));
+          mobileWebSplashTimer = setTimeout(dismissMobileWebSplash, remaining);
+        }
+      },
     });
   });
+  watch(
+    [
+      () => currentRoute.name,
+      peerBlocked,
+      canRunWorkspaceSession,
+      () => peerSwitcher.restoring.value,
+    ],
+    () => {
+      notifyAppFrameReadinessChanged();
+    },
+  );
   onBeforeUnmount(() => {
+    cancelInitialFrameReady?.();
+    cancelInitialFrameReady = undefined;
     stopUiZoom?.();
     stopUiZoom = undefined;
     stopDesktopShellUnreadBridge?.();
@@ -669,6 +709,8 @@
     stopAndroidNavigationHandler = undefined;
   });
   onScopeDispose(() => {
+    cancelInitialFrameReady?.();
+    cancelInitialFrameReady = undefined;
     mobileQuery.removeEventListener("change", syncMobileViewport);
     stopDesktopShellReady?.();
     stopDesktopShellReady = undefined;
@@ -704,7 +746,7 @@
   );
 
   watch(
-    [mounted, canRunWorkspaceSession, activePeerId],
+    [mounted, canRunWorkspaceSession, activePeerId, () => activity.generation],
     ([isMounted, allowed], _, onCleanup) => {
       if (!isMounted || !allowed) {
         return;
@@ -721,8 +763,14 @@
   );
 
   watch(
-    [mounted, canRunWorkspaceSession, activePeerId, isSettingsRoute],
-    ([isMounted, allowed, , onSettings]) => {
+    [
+      mounted,
+      canRunWorkspaceSession,
+      activePeerId,
+      isSettingsRoute,
+      () => isWorkspaceRouteName(currentRoute.name),
+    ],
+    ([isMounted, allowed, peerId, onSettings, onWorkspace], prevValues) => {
       if (!isMounted) {
         return;
       }
@@ -730,7 +778,19 @@
         void preferences.load({ local: true });
         return;
       }
-      if (allowed) {
+      if (!allowed) {
+        return;
+      }
+      const returnedToWorkspaceAfterReset =
+        prevValues !== undefined && onWorkspace && !prevValues[4] && !uiOrder.loaded;
+      if (
+        prevValues === undefined ||
+        prevValues[0] !== isMounted ||
+        prevValues[1] !== allowed ||
+        prevValues[2] !== peerId ||
+        prevValues[3] !== onSettings ||
+        returnedToWorkspaceAfterReset
+      ) {
         void preferences.load();
         void uiOrder.load();
       }

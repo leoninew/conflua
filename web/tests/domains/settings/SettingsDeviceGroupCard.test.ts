@@ -74,9 +74,22 @@ function makeDeviceRow(overrides: Partial<UnifiedDeviceRow>): UnifiedDeviceRow {
   };
 }
 
-async function renderCard(group: SettingsDeviceGroup): Promise<string> {
+async function renderCard(
+  group: SettingsDeviceGroup,
+  options: {
+    busy?: boolean;
+    activeSwitchingId?: string | null;
+    activeRefreshingId?: string | null;
+  } = {},
+): Promise<string> {
   const app = createSSRApp({
-    render: () => h(SettingsDeviceGroupCard, { group, busy: false, activeSwitchingId: null }),
+    render: () =>
+      h(SettingsDeviceGroupCard, {
+        group,
+        busy: options.busy ?? false,
+        activeSwitchingId: options.activeSwitchingId ?? null,
+        activeRefreshingId: options.activeRefreshingId ?? null,
+      }),
   });
   app.use(createAppI18n("zh-CN"));
   return renderToString(app);
@@ -184,5 +197,61 @@ describe("SettingsDeviceGroupCard copy address menu item", () => {
       tone: "error",
       message: { key: "remoteAccess.copyFailed" },
     });
+  });
+
+  it("renders refreshing status and disables menu when activeRefreshingId matches a remote device", async () => {
+    const group = buildSettingsDeviceGroups([
+      makeDeviceRow({ id: "active-gate", label: "Studio", isCurrent: true }),
+    ])[0] as SettingsDeviceGroup;
+
+    const html = await renderCard(group, { busy: true, activeRefreshingId: "active-gate" });
+    expect(html).toContain("is-refreshing");
+    expect(html).toContain("正在刷新…");
+    expect(html).toContain('aria-busy="true"');
+    expect(html).toContain("disabled");
+  });
+
+  it("renders refresh menu and refreshing status for standalone current local device only when canRefresh is true", async () => {
+    const refreshableLocal = buildSettingsDeviceGroups([
+      makeDeviceRow({
+        id: "__local__",
+        label: "本机",
+        isLocalSelf: true,
+        isCurrent: true,
+        canSwitch: false,
+        canRefresh: true,
+        canRename: false,
+        canRemove: false,
+        channels: [],
+        source: "local-self",
+      }),
+    ])[0] as SettingsDeviceGroup;
+
+    const html = await renderCard(refreshableLocal, {
+      busy: true,
+      activeRefreshingId: "__local__",
+    });
+    expect(html).toContain("is-refreshing");
+    expect(html).toContain("正在刷新…");
+    expect(menuItems.map((item) => item.text)).toEqual(["刷新"]);
+
+    menuItems.length = 0;
+    const staticLocal = buildSettingsDeviceGroups([
+      makeDeviceRow({
+        id: "__local__",
+        label: "本机",
+        isLocalSelf: true,
+        isCurrent: true,
+        canSwitch: false,
+        canRefresh: false,
+        canRename: false,
+        canRemove: false,
+        channels: [],
+        source: "local-self",
+      }),
+    ])[0] as SettingsDeviceGroup;
+    const staticHtml = await renderCard(staticLocal);
+    expect(staticHtml).not.toContain("entity-card-more");
+    expect(menuItems).toEqual([]);
   });
 });

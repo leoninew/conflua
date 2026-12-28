@@ -3,14 +3,29 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
 
 const pushMock = vi.fn();
+const resolveMock = vi.fn((target: unknown) => {
+  if (typeof target === "string") {
+    return { href: target };
+  }
+  const route = target as { name?: string; path?: string; query?: Record<string, string> };
+  const base = route.path ?? (route.name === "room" ? "/" : `/${route.name ?? ""}`);
+  const params = route.query ? new URLSearchParams(route.query).toString() : "";
+  return { href: params ? `${base}?${params}` : base };
+});
 const checkGateAccessMock = vi.fn();
+const checkLanAccessMock = vi.fn();
 const trySilentAndroidDeviceAuthMock = vi.fn();
+const checkEntryAssetsChangedMock = vi.fn();
+const triggerServiceWorkerUpdateMock = vi.fn();
+const resetInstanceStoresMock = vi.fn();
+const markSkipMobileWebColdSplashMock = vi.fn();
+const assignMock = vi.fn();
 
 vi.mock("vue-router", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("vue-router");
   return {
     ...actual,
-    useRouter: () => ({ push: pushMock }),
+    useRouter: () => ({ push: pushMock, resolve: resolveMock }),
   };
 });
 
@@ -26,8 +41,18 @@ vi.mock("@/services/pairingApi", async () => {
   return {
     ...actual,
     checkGateAccess: (...args: unknown[]) => checkGateAccessMock(...args),
+    checkLanAccess: (...args: unknown[]) => checkLanAccessMock(...args),
   };
 });
+
+vi.mock("@/domains/remote/assetVersionProbe", () => ({
+  checkEntryAssetsChanged: (...args: unknown[]) => checkEntryAssetsChangedMock(...args),
+  triggerServiceWorkerUpdate: (...args: unknown[]) => triggerServiceWorkerUpdateMock(...args),
+}));
+
+vi.mock("@/stores/remoteSession", () => ({
+  resetInstanceStores: (...args: unknown[]) => resetInstanceStoresMock(...args),
+}));
 
 vi.mock("@/domains/remote/remoteNavigation", async () => {
   const actual = await vi.importActual<Record<string, unknown>>(
@@ -35,6 +60,7 @@ vi.mock("@/domains/remote/remoteNavigation", async () => {
   );
   return {
     ...actual,
+    markSkipMobileWebColdSplash: (...args: unknown[]) => markSkipMobileWebColdSplashMock(...args),
     trySilentAndroidDeviceAuth: (...args: unknown[]) => trySilentAndroidDeviceAuthMock(...args),
   };
 });
@@ -42,6 +68,7 @@ vi.mock("@/domains/remote/remoteNavigation", async () => {
 import { useWebClientDevices } from "@/domains/settings/useWebClientDevices";
 import { ApiClientError } from "@/services/api";
 import {
+  enableLanMode,
   enableRemoteMode,
   markAuthorized,
   resetRemoteContextForTest,
@@ -54,11 +81,19 @@ describe("useWebClientDevices", () => {
     setActivePinia(createPinia());
     resetRemoteContextForTest();
     pushMock.mockReset();
+    resolveMock.mockClear();
     checkGateAccessMock.mockReset();
+    checkLanAccessMock.mockReset();
     trySilentAndroidDeviceAuthMock.mockReset();
     trySilentAndroidDeviceAuthMock.mockResolvedValue(false);
+    checkEntryAssetsChangedMock.mockReset();
+    checkEntryAssetsChangedMock.mockResolvedValue(false);
+    triggerServiceWorkerUpdateMock.mockReset();
+    resetInstanceStoresMock.mockReset();
+    markSkipMobileWebColdSplashMock.mockReset();
+    assignMock.mockReset();
     vi.stubGlobal("window", {
-      location: { origin: "https://gate.example", hostname: "gate.example" },
+      location: { origin: "https://gate.example", hostname: "gate.example", assign: assignMock },
     });
   });
 
@@ -286,5 +321,159 @@ describe("useWebClientDevices", () => {
       expect.objectContaining({ serverDeviceId: "silent-06", label: "Silent Host" }),
     ]);
     expect(toasts.items.at(-1)).toMatchObject({ tone: "success", message: { key: "peers.saved" } });
+  });
+
+  it("refreshes active Gate device in-place: same-version resets stores and returns, new assets hard-reloads without splash", async () => {
+    enableRemoteMode("healthy-01");
+    markAuthorized("healthy-01");
+    const client = useWebClientDevices({ standalone: ref(true) });
+    const activeRow = client.rows.value.find((item) => item.id === "healthy-01")!;
+    const returnTarget = { path: "/channel/c1", query: { device: "healthy-01" }, hash: "" };
+
+    checkGateAccessMock.mockResolvedValueOnce({
+      state: "authorized",
+      serverDeviceId: "healthy-01",
+    });
+    checkEntryAssetsChangedMock.mockResolvedValueOnce(false);
+    await client.refreshActiveDevice(activeRow, returnTarget);
+
+    expect(triggerServiceWorkerUpdateMock).toHaveBeenCalledTimes(1);
+    expect(resetInstanceStoresMock).toHaveBeenCalledTimes(1);
+    expect(pushMock).toHaveBeenCalledWith(returnTarget);
+    expect(assignMock).not.toHaveBeenCalled();
+    expect(client.refreshingDeviceId.value).toBeNull();
+
+    pushMock.mockReset();
+    resetInstanceStoresMock.mockReset();
+    checkGateAccessMock.mockResolvedValueOnce({
+      state: "authorized",
+      serverDeviceId: "healthy-01",
+    });
+    checkEntryAssetsChangedMock.mockResolvedValueOnce(true);
+    await client.refreshActiveDevice(activeRow, returnTarget);
+
+    expect(markSkipMobileWebColdSplashMock).toHaveBeenCalledTimes(1);
+    expect(assignMock).toHaveBeenCalledWith("/channel/c1?device=healthy-01");
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(resetInstanceStoresMock).not.toHaveBeenCalled();
+  });
+
+  it("keeps active Gate device on connections when offline and routes to pairing when revoked", async () => {
+    enableRemoteMode("healthy-01");
+    markAuthorized("healthy-01");
+    const toasts = useToastsStore();
+    const client = useWebClientDevices({ standalone: ref(true) });
+    const activeRow = client.rows.value.find((item) => item.id === "healthy-01")!;
+
+    checkGateAccessMock.mockResolvedValueOnce({ state: "offline", serverDeviceId: "healthy-01" });
+    await client.refreshActiveDevice(activeRow);
+
+    expect(client.rows.value[0].liveStatus).toBe("offline");
+    expect(toasts.items.at(-1)).toMatchObject({
+      tone: "error",
+      message: { key: "remote.unreachableToast" },
+    });
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(resetInstanceStoresMock).not.toHaveBeenCalled();
+
+    checkGateAccessMock.mockResolvedValueOnce({ state: "revoked", serverDeviceId: "healthy-01" });
+    await client.refreshActiveDevice(activeRow);
+
+    expect(pushMock).toHaveBeenCalledWith({
+      name: "remote-pair",
+      query: { device: "healthy-01" },
+    });
+    expect(resetInstanceStoresMock).not.toHaveBeenCalled();
+  });
+
+  it("refreshes active LAN device across authorized, cross-version, offline, and unpaired paths", async () => {
+    enableLanMode("lan-01", "Home LAN");
+    markAuthorized("lan-01", "Home LAN");
+    const toasts = useToastsStore();
+    const client = useWebClientDevices({ standalone: ref(true) });
+    const activeRow = client.rows.value[0];
+
+    checkLanAccessMock.mockResolvedValueOnce({
+      state: "authorized",
+      serverDeviceId: "lan-01",
+      label: "Home LAN",
+    });
+    checkEntryAssetsChangedMock.mockResolvedValueOnce(false);
+    await client.refreshActiveDevice(activeRow, { path: "/room/r1" });
+    expect(resetInstanceStoresMock).toHaveBeenCalledTimes(1);
+    expect(pushMock).toHaveBeenCalledWith({ path: "/room/r1" });
+
+    pushMock.mockReset();
+    resetInstanceStoresMock.mockReset();
+    checkLanAccessMock.mockResolvedValueOnce({
+      state: "authorized",
+      serverDeviceId: "lan-01",
+      label: "Home LAN",
+    });
+    checkEntryAssetsChangedMock.mockResolvedValueOnce(true);
+    await client.refreshActiveDevice(activeRow);
+    expect(markSkipMobileWebColdSplashMock).toHaveBeenCalledTimes(1);
+    expect(assignMock).toHaveBeenCalledWith("/");
+
+    checkLanAccessMock.mockResolvedValueOnce({
+      state: "offline",
+      serverDeviceId: "lan-01",
+      label: "Home LAN",
+    });
+    await client.refreshActiveDevice(activeRow);
+    expect(client.rows.value[0].liveStatus).toBe("offline");
+    expect(toasts.items.at(-1)?.tone).toBe("error");
+
+    checkLanAccessMock.mockResolvedValueOnce({
+      state: "unpaired",
+      serverDeviceId: "lan-01",
+      label: "Home LAN",
+    });
+    await client.refreshActiveDevice(activeRow);
+    expect(pushMock).toHaveBeenCalledWith({ name: "remote-pair" });
+  });
+
+  it("probes LAN reachability even when serverDeviceId is not yet populated", async () => {
+    const toasts = useToastsStore();
+    const client = useWebClientDevices({ standalone: ref(true) });
+    const activeRow = client.rows.value[0];
+
+    checkLanAccessMock.mockRejectedValueOnce(new Error("network down"));
+    await client.refreshActiveDevice(activeRow);
+    expect(client.rows.value[0].liveStatus).toBe("offline");
+    expect(toasts.items.at(-1)?.tone).toBe("error");
+    expect(pushMock).not.toHaveBeenCalled();
+
+    checkLanAccessMock.mockResolvedValueOnce({
+      state: "authorized",
+      serverDeviceId: "lan-recovered",
+      label: "Recovered LAN",
+    });
+    await client.refreshActiveDevice(activeRow);
+    expect(resetInstanceStoresMock).toHaveBeenCalledTimes(1);
+    expect(pushMock).toHaveBeenCalledWith({ name: "room" });
+  });
+
+  it("ignores duplicate refreshActiveDevice calls while a refresh is already running", async () => {
+    enableRemoteMode("healthy-01");
+    markAuthorized("healthy-01");
+    const client = useWebClientDevices({ standalone: ref(true) });
+    const activeRow = client.rows.value[0];
+
+    let resolveGate!: (value: { state: string; serverDeviceId: string }) => void;
+    checkGateAccessMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveGate = resolve;
+      }),
+    );
+
+    const first = client.refreshActiveDevice(activeRow);
+    expect(client.refreshingDeviceId.value).toBe("healthy-01");
+    await client.refreshActiveDevice(activeRow);
+    expect(checkGateAccessMock).toHaveBeenCalledTimes(1);
+
+    resolveGate({ state: "authorized", serverDeviceId: "healthy-01" });
+    await first;
+    expect(client.refreshingDeviceId.value).toBeNull();
   });
 });

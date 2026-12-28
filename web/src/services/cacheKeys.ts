@@ -10,7 +10,7 @@ export type ClientResource =
   | "ui-zoom";
 export type RemoteResource =
   "instances" | "current-instance" | "current-peer" | "lan-label" | "project-index";
-export type MobileSessionResource = "splash-shown";
+export type MobileSessionResource = "splash-shown" | "skip-splash";
 
 export type DeviceCacheScope =
   { kind: "local" } | { kind: "peer"; id: string } | { kind: "instance"; id: string };

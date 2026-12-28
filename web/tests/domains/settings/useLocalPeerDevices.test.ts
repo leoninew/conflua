@@ -10,6 +10,35 @@ const openAddDialogMock = vi.fn();
 const openPairingMock = vi.fn();
 const selectMock = vi.fn();
 const notifyPeersChangedMock = vi.fn();
+const pushMock = vi.fn();
+const resolveMock = vi.fn((target: unknown) => {
+  if (typeof target === "string") {
+    return { href: target };
+  }
+  const route = target as { name?: string; path?: string };
+  return { href: route.path ?? (route.name === "room" ? "/" : `/${route.name ?? ""}`) };
+});
+const checkEntryAssetsChangedMock = vi.fn();
+const triggerServiceWorkerUpdateMock = vi.fn();
+const resetInstanceStoresMock = vi.fn();
+const assignMock = vi.fn();
+
+vi.mock("vue-router", async () => {
+  const actual = await vi.importActual<Record<string, unknown>>("vue-router");
+  return {
+    ...actual,
+    useRouter: () => ({ push: pushMock, resolve: resolveMock }),
+  };
+});
+
+vi.mock("@/domains/remote/assetVersionProbe", () => ({
+  checkEntryAssetsChanged: (...args: unknown[]) => checkEntryAssetsChangedMock(...args),
+  triggerServiceWorkerUpdate: (...args: unknown[]) => triggerServiceWorkerUpdateMock(...args),
+}));
+
+vi.mock("@/stores/remoteSession", () => ({
+  resetInstanceStores: (...args: unknown[]) => resetInstanceStoresMock(...args),
+}));
 
 vi.mock("vue-i18n", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("vue-i18n");
@@ -79,7 +108,7 @@ vi.mock("@/services/remotePeersApi", async () => {
 import { useLocalPeerDevices } from "@/domains/settings/useLocalPeerDevices";
 import { translateMessage } from "@/i18n";
 import { ApiClientError } from "@/services/api";
-import { resetRemoteContextForTest } from "@/services/remoteContext";
+import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
 import { useToastsStore } from "@/stores/toasts";
 
 describe("useLocalPeerDevices", () => {
@@ -97,10 +126,21 @@ describe("useLocalPeerDevices", () => {
     openPairingMock.mockReset();
     selectMock.mockReset();
     notifyPeersChangedMock.mockReset();
+    pushMock.mockReset();
+    resolveMock.mockClear();
+    checkEntryAssetsChangedMock.mockReset();
+    checkEntryAssetsChangedMock.mockResolvedValue(false);
+    triggerServiceWorkerUpdateMock.mockReset();
+    resetInstanceStoresMock.mockReset();
+    assignMock.mockReset();
+    vi.stubGlobal("window", {
+      location: { origin: "http://127.0.0.1:9082", assign: assignMock },
+    });
   });
 
   afterEach(() => {
     resetRemoteContextForTest();
+    vi.unstubAllGlobals();
   });
 
   it("passes navigateOnSuccess=false from settings page and true from standalone connections page", () => {
@@ -220,6 +260,128 @@ describe("useLocalPeerDevices", () => {
       expect(liveStatusesRef.value[gateTarget.targetId]).toBe("online");
       expect(localPeers.actionError.value).toBeNull();
       expect(selectMock).toHaveBeenCalledWith(gateTarget);
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it("refreshes active desktop peer in-place while keeping inactive peer refresh as probe-only", async () => {
+    const activeTarget = desktopPeer({
+      targetId: "peer-active",
+      label: "Active PC",
+      status: "authorized",
+    });
+    const inactiveTarget = desktopPeer({
+      targetId: "peer-other",
+      label: "Other PC",
+      status: "authorized",
+    });
+    selectDesktopPeer(activeTarget);
+    listPeerDirectoryMock.mockResolvedValue({
+      targets: [activeTarget, inactiveTarget],
+      localLabel: "LOCAL-PC",
+    });
+
+    const scope = effectScope();
+    try {
+      const localPeers = scope.run(() =>
+        useLocalPeerDevices({
+          enabled: computed(() => true),
+          standalone: ref(false),
+        }),
+      )!;
+      const toasts = useToastsStore();
+
+      await localPeers.loadPeers();
+      const activeRow = localPeers.rows.value.find((item) => item.id === activeTarget.targetId)!;
+      const inactiveRow = localPeers.rows.value.find(
+        (item) => item.id === inactiveTarget.targetId,
+      )!;
+      const localRow = localPeers.rows.value.find((item) => item.id === "__local__")!;
+      expect(localRow.canRefresh).toBe(false);
+
+      // Inactive peer: probe-only
+      checkPeerAccessMock.mockResolvedValueOnce({ state: "authorized", target: inactiveTarget });
+      await localPeers.refreshDevice(inactiveRow);
+      expect(notifyPeersChangedMock).toHaveBeenCalledTimes(1);
+      expect(resetInstanceStoresMock).not.toHaveBeenCalled();
+      expect(pushMock).not.toHaveBeenCalled();
+
+      // Active peer authorized: reset stores and return to workspace
+      notifyPeersChangedMock.mockClear();
+      checkPeerAccessMock.mockResolvedValueOnce({ state: "authorized", target: activeTarget });
+      await localPeers.refreshDevice(activeRow, { path: "/room/r1" });
+      expect(liveStatusesRef.value[activeTarget.targetId]).toBe("online");
+      expect(notifyPeersChangedMock).toHaveBeenCalledTimes(1);
+      expect(resetInstanceStoresMock).toHaveBeenCalledTimes(1);
+      expect(pushMock).toHaveBeenCalledWith({ path: "/room/r1" });
+      expect(localPeers.refreshingDeviceId.value).toBeNull();
+
+      // Active peer peer_device_changed: stay on page with error and toast
+      resetInstanceStoresMock.mockReset();
+      pushMock.mockReset();
+      checkPeerAccessMock.mockRejectedValueOnce(
+        new ApiClientError("Device changed", "http_error", {
+          code: "peer_device_changed",
+          status: 409,
+          requestId: "req-99",
+        }),
+      );
+      await localPeers.refreshDevice(activeRow);
+      expect(liveStatusesRef.value[activeTarget.targetId]).toBe("offline");
+      expect(localPeers.actionError.value).toBe(
+        translateMessage({ key: "errors.peer_device_changed", requestId: "req-99" }),
+      );
+      expect(toasts.items.at(-1)?.tone).toBe("error");
+      expect(resetInstanceStoresMock).not.toHaveBeenCalled();
+      expect(pushMock).not.toHaveBeenCalled();
+
+      // Active peer unpaired: open pairing
+      checkPeerAccessMock.mockResolvedValueOnce({
+        state: "unpaired",
+        target: { ...activeTarget, status: "unpaired", hasGrant: false },
+      });
+      await localPeers.refreshDevice(activeRow);
+      expect(openPairingMock).toHaveBeenCalledWith(
+        expect.objectContaining({ targetId: "peer-active", status: "unpaired" }),
+        false,
+        { navigateOnSuccess: true },
+      );
+      expect(resetInstanceStoresMock).not.toHaveBeenCalled();
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it("refreshes standalone current local device with asset probe and SPA fallback", async () => {
+    listPeerDirectoryMock.mockResolvedValue({ targets: [], localLabel: "LOCAL-PC" });
+    const scope = effectScope();
+    try {
+      const localPeers = scope.run(() =>
+        useLocalPeerDevices({
+          enabled: computed(() => true),
+          standalone: ref(true),
+        }),
+      )!;
+      await localPeers.loadPeers();
+      const localRow = localPeers.rows.value.find((item) => item.id === "__local__")!;
+      expect(localRow.isCurrent).toBe(true);
+      expect(localRow.canRefresh).toBe(true);
+
+      checkEntryAssetsChangedMock.mockResolvedValueOnce(false);
+      await localPeers.refreshDevice(localRow, { path: "/channel/main" });
+      expect(triggerServiceWorkerUpdateMock).toHaveBeenCalledTimes(1);
+      expect(resetInstanceStoresMock).toHaveBeenCalledTimes(1);
+      expect(pushMock).toHaveBeenCalledWith({ path: "/channel/main" });
+      expect(assignMock).not.toHaveBeenCalled();
+
+      pushMock.mockReset();
+      resetInstanceStoresMock.mockReset();
+      checkEntryAssetsChangedMock.mockResolvedValueOnce(true);
+      await localPeers.refreshDevice(localRow, { path: "/channel/main" });
+      expect(assignMock).toHaveBeenCalledWith("/channel/main");
+      expect(pushMock).not.toHaveBeenCalled();
+      expect(resetInstanceStoresMock).not.toHaveBeenCalled();
     } finally {
       scope.stop();
     }

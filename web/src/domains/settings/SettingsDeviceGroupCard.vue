@@ -19,6 +19,45 @@
         {{ t("peers.localTag") }}
       </span>
     </button>
+    <div v-if="group.device.canRefresh" class="entity-card-actions settings-device-actions">
+      <span
+        v-if="isRefreshing(group.device.id)"
+        class="device-live-status is-refreshing"
+        role="status"
+        aria-busy="true"
+      >
+        <AppSpinner class="device-status-spinner" />
+        <span class="device-live-status-label">{{ t("peers.refreshing") }}</span>
+      </span>
+      <DropdownMenuRoot :modal="false">
+        <DropdownMenuTrigger as-child>
+          <button
+            type="button"
+            class="icon-button entity-card-more"
+            :disabled="isEndpointMenuDisabled(group.device.id)"
+            :aria-label="t('peers.manageDevice', { name: group.device.label })"
+            :title="t('peers.manageDevice', { name: group.device.label })"
+            @click.stop
+          >
+            <AppIcon name="more" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal>
+          <DropdownMenuContent
+            class="room-switcher-menu"
+            :aria-label="t('peers.manageDevice', { name: group.device.label })"
+            side="bottom"
+            align="end"
+            :side-offset="4"
+            :collision-padding="12"
+          >
+            <DropdownMenuItem class="room-menu-action" @select="emit('refresh', group.device)">
+              <AppIcon name="refresh" />{{ t("gateways.refresh") }}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenuRoot>
+    </div>
   </li>
 
   <li
@@ -62,7 +101,16 @@
       </span>
     </button>
     <div class="entity-card-actions settings-device-actions">
-      <AppSpinner v-if="activeSwitchingId === group.endpoint.id" class="entity-card-spinner" />
+      <span
+        v-if="isRefreshing(group.endpoint.id)"
+        class="device-live-status is-refreshing"
+        role="status"
+        aria-busy="true"
+      >
+        <AppSpinner class="device-status-spinner" />
+        <span class="device-live-status-label">{{ t("peers.refreshing") }}</span>
+      </span>
+      <AppSpinner v-else-if="activeSwitchingId === group.endpoint.id" class="entity-card-spinner" />
       <span
         v-else-if="group.endpoint.device.liveStatus === 'checking'"
         class="device-live-status"
@@ -190,6 +238,7 @@
     group: SettingsDeviceGroup;
     busy: boolean;
     activeSwitchingId: string | null;
+    activeRefreshingId?: string | null;
   }>();
 
   const emit = defineEmits<{
@@ -215,8 +264,12 @@
     }
   }
 
+  function isRefreshing(deviceId: string): boolean {
+    return Boolean(props.activeRefreshingId) && props.activeRefreshingId === deviceId;
+  }
+
   function isEndpointMenuDisabled(endpointId: string): boolean {
-    return props.activeSwitchingId === endpointId;
+    return props.busy || props.activeSwitchingId === endpointId || isRefreshing(endpointId);
   }
 
   function showLocalTag(label: string): boolean {
@@ -273,6 +326,12 @@
   .entity-card-spinner {
     width: 14px;
     height: 14px;
+  }
+  .device-live-status.is-refreshing {
+    color: hsl(var(--primary));
+  }
+  .device-live-status.is-refreshing :deep(.device-status-spinner) {
+    color: currentColor;
   }
   @media (max-width: 720px) {
     .settings-device-icon-desktop,

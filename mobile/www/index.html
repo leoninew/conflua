@@ -480,13 +480,28 @@ button:disabled {
   font-weight: 400;
   white-space: nowrap;
 }
+.device-card.is-refreshing .device-select:disabled {
+  opacity: 0.88;
+}
 .device-live-status {
   display: inline-flex;
   align-items: center;
   flex: none;
+  gap: 5px;
   font-size: 12px;
   line-height: 1.35;
   color: var(--muted);
+  white-space: nowrap;
+}
+.device-live-status.is-refreshing {
+  gap: 6px;
+  color: var(--primary);
+}
+.device-live-status.is-refreshing .device-spinner {
+  border-color: color-mix(in srgb, var(--primary) 28%, transparent);
+  border-top-color: var(--primary);
+}
+.device-live-status-label {
   white-space: nowrap;
 }
 .device-spinner {
@@ -1540,6 +1555,7 @@ button:disabled {
       copied: "\u5DF2\u590D\u5236",
       copyFailed: "\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u590D\u5236\u5730\u5740\u3002",
       refresh: "\u5237\u65B0",
+      refreshing: "\u6B63\u5728\u5237\u65B0\u2026",
       rename: "\u91CD\u547D\u540D",
       delete: "\u79FB\u9664\u8BBE\u5907",
       activeCannotDelete: "\u5F53\u524D\u6B63\u5728\u8FDE\u63A5\u7684\u8BBE\u5907\u4E0D\u80FD\u79FB\u9664\uFF0C\u8BF7\u5148\u5207\u6362\u5230\u5176\u4ED6\u8BBE\u5907\u3002",
@@ -1654,6 +1670,7 @@ button:disabled {
       copied: "Copied",
       copyFailed: "Could not copy address.",
       refresh: "Refresh",
+      refreshing: "Refreshing\u2026",
       rename: "Rename",
       delete: "Remove device",
       activeCannotDelete: "The active device cannot be removed. Switch to another device first.",
@@ -2045,6 +2062,8 @@ button:disabled {
     openMenuId: null,
     switchingId: null,
     switchingEndpointId: null,
+    refreshingDeviceId: null,
+    refreshingEndpointId: null,
     addingDevice: false,
     switchError: null,
     renamingId: null,
@@ -2131,6 +2150,8 @@ button:disabled {
     state.openMenuId = null;
     state.switchingId = null;
     state.switchingEndpointId = null;
+    state.refreshingDeviceId = null;
+    state.refreshingEndpointId = null;
     state.switchError = null;
     state.deviceLabelFeedback = null;
     state.autoReadAloud = Boolean(payload.autoReadAloud);
@@ -2236,6 +2257,8 @@ button:disabled {
   function connectEndpointAction(device, endpoint, onStateChanged) {
     if (state.switchingId !== null) return;
     state.openMenuId = null;
+    state.refreshingDeviceId = null;
+    state.refreshingEndpointId = null;
     state.switchingId = device.id;
     state.switchingEndpointId = endpoint.id;
     state.notice = null;
@@ -2245,7 +2268,14 @@ button:disabled {
   }
   function refreshEndpointAction(device, endpoint, active, onStateChanged) {
     state.openMenuId = null;
-    if (!active || state.notice || !state.canReturn) {
+    if (active && !state.notice && state.canReturn) {
+      if (state.refreshingDeviceId === device.id && state.refreshingEndpointId === endpoint.id) {
+        return;
+      }
+      state.refreshingDeviceId = device.id;
+      state.refreshingEndpointId = endpoint.id;
+      state.switchError = null;
+    } else {
       state.endpointStatuses[endpoint.id] = "checking";
     }
     onStateChanged();
@@ -2652,11 +2682,27 @@ button:disabled {
     });
     return button;
   }
-  function appendEndpointLiveStatus(parent, switching, liveStatus) {
+  function appendEndpointLiveStatus(parent, switching, refreshing, liveStatus) {
     if (switching) {
       const status = document.createElement("span");
       status.className = "device-status";
       status.textContent = t("connecting");
+      parent.appendChild(status);
+      return;
+    }
+    if (refreshing) {
+      const status = document.createElement("span");
+      status.className = "device-live-status is-refreshing";
+      status.setAttribute("role", "status");
+      status.setAttribute("aria-busy", "true");
+      const spinner = document.createElement("span");
+      spinner.className = "device-spinner";
+      spinner.setAttribute("aria-hidden", "true");
+      const label = document.createElement("span");
+      label.className = "device-live-status-label";
+      label.textContent = t("refreshing");
+      status.appendChild(spinner);
+      status.appendChild(label);
       parent.appendChild(status);
       return;
     }
@@ -2685,10 +2731,12 @@ button:disabled {
     const rowKey = device.id + ":" + endpoint.id;
     const active = device.id === state.activeDeviceId && endpoint.id === state.activeEndpointId;
     const switching = state.switchingEndpointId ? state.switchingEndpointId === endpoint.id : state.switchingId === device.id && active;
+    const refreshing = state.refreshingEndpointId ? state.refreshingEndpointId === endpoint.id && state.refreshingDeviceId === device.id : state.refreshingDeviceId === device.id && active;
     return {
       rowKey,
       active,
       switching,
+      refreshing,
       menuOpen: state.openMenuId === rowKey,
       liveStatus: state.endpointStatuses[endpoint.id]
     };
@@ -2700,7 +2748,7 @@ button:disabled {
     const select = document.createElement("button");
     select.type = "button";
     select.className = "device-select" + (!rowState.active && rowState.liveStatus === "offline" ? " is-offline" : "");
-    select.disabled = busyAny;
+    select.disabled = busyAny || rowState.refreshing;
     select.title = formatEndpointTitle(endpoint);
     if (rowState.active) select.setAttribute("aria-current", "true");
     select.addEventListener("click", () => {
@@ -2758,10 +2806,19 @@ button:disabled {
       );
     });
   }
-  function createRefreshMenuItem(device, endpoint, active) {
-    return menuItem(t("refresh"), createRefreshIcon(), () => {
-      refreshEndpointAction(device, endpoint, active, renderDeviceList);
-    });
+  function createRefreshMenuItem(device, endpoint, active, disabled) {
+    return menuItem(
+      t("refresh"),
+      createRefreshIcon(),
+      () => {
+        refreshEndpointAction(device, endpoint, active, () => {
+          renderSwitchErrorBanner();
+          renderDeviceList();
+        });
+      },
+      false,
+      disabled
+    );
   }
   function createDeleteMenuItem(device, targetEndpoint, displayOrigin, active) {
     const deleteLabel = targetEndpoint ? t("deleteEndpointTitle") : t("delete");
@@ -2778,9 +2835,9 @@ button:disabled {
   function renderEndpointCard(item, busyAny) {
     const { device, endpoint, totalEndpoints } = item;
     const rowState = getEndpointRowState(device, endpoint);
-    const { rowKey, active, switching, menuOpen, liveStatus } = rowState;
+    const { rowKey, active, switching, refreshing, menuOpen, liveStatus } = rowState;
     const card = document.createElement("div");
-    card.className = "device-card" + (active ? " is-active" : "") + (menuOpen ? " is-menu-open" : "");
+    card.className = "device-card" + (active ? " is-active" : "") + (refreshing ? " is-refreshing" : "") + (menuOpen ? " is-menu-open" : "");
     card.setAttribute("role", "listitem");
     const main = document.createElement("div");
     main.className = "device-main";
@@ -2807,22 +2864,28 @@ button:disabled {
     select.appendChild(meta);
     main.appendChild(select);
     card.appendChild(main);
-    appendEndpointLiveStatus(card, switching, liveStatus);
+    appendEndpointLiveStatus(card, switching, refreshing, liveStatus);
     const shareUrl = resolveEndpointShareUrl(endpoint);
     const removeTargetEndpoint = totalEndpoints > 1 ? endpoint : null;
     card.appendChild(
-      createRowMenu(rowKey, menuOpen, t("moreActions") + device.label, busyAny, () => {
-        const items = [];
-        if (shareUrl) {
-          items.push(createCopyMenuItem(shareUrl));
+      createRowMenu(
+        rowKey,
+        menuOpen,
+        t("moreActions") + device.label,
+        busyAny || refreshing,
+        () => {
+          const items = [];
+          if (shareUrl) {
+            items.push(createCopyMenuItem(shareUrl));
+          }
+          items.push(
+            createRefreshMenuItem(device, endpoint, active, refreshing),
+            menuItem(t("rename"), createEditIcon(), () => openRenameModal(device)),
+            createDeleteMenuItem(device, removeTargetEndpoint, endpoint.origin, active)
+          );
+          return items;
         }
-        items.push(
-          createRefreshMenuItem(device, endpoint, active),
-          menuItem(t("rename"), createEditIcon(), () => openRenameModal(device)),
-          createDeleteMenuItem(device, removeTargetEndpoint, endpoint.origin, active)
-        );
-        return items;
-      })
+      )
     );
     return card;
   }
@@ -3219,6 +3282,8 @@ button:disabled {
       }
       state.switchingId = null;
       state.switchingEndpointId = null;
+      state.refreshingDeviceId = null;
+      state.refreshingEndpointId = null;
       if (detail && detail.action === "add") {
         setAddModalBusy(false);
         if (!detail.ok) {
@@ -3280,7 +3345,21 @@ button:disabled {
       if (!deviceId) {
         state.switchingEndpointId = null;
       }
+      state.refreshingDeviceId = null;
+      state.refreshingEndpointId = null;
       state.switchError = null;
+      renderSwitchErrorBanner();
+      renderDeviceList();
+    };
+    window.setDeviceRefreshing = function(deviceId, endpointId) {
+      const nextDeviceId = typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : null;
+      const nextEndpointId = nextDeviceId && typeof endpointId === "string" && endpointId.trim() ? endpointId.trim() : null;
+      state.refreshingDeviceId = nextDeviceId;
+      state.refreshingEndpointId = nextEndpointId;
+      if (nextDeviceId) {
+        state.openMenuId = null;
+        state.switchError = null;
+      }
       renderSwitchErrorBanner();
       renderDeviceList();
     };

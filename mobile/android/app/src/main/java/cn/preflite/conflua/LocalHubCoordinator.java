@@ -30,6 +30,10 @@ final class LocalHubCoordinator {
 
         void cancelLoadTimeout();
 
+        void cancelBackgroundReload();
+
+        boolean isBackgroundReloadActive();
+
         void clearProvisionalAdd();
 
         void stopMainWebViewLoading();
@@ -141,6 +145,12 @@ final class LocalHubCoordinator {
         }
     }
 
+    void setDeviceRefreshing(String deviceId, String endpointId) {
+        if (localHub != null) {
+            localHub.showDeviceRefreshing(deviceId, endpointId);
+        }
+    }
+
     void dispatchActionResult(String detailJson) {
         if (localHub != null) {
             localHub.showDevicePending(null);
@@ -193,6 +203,7 @@ final class LocalHubCoordinator {
     }
 
     void openConnections(boolean wasProvisional, boolean originMatchesActive, boolean sessionLoaded) {
+        host.cancelBackgroundReload();
         boolean canReturn = !wasProvisional && originMatchesActive && sessionLoaded && failedUrl == null;
         show("connections", canReturn, null);
     }
@@ -203,6 +214,7 @@ final class LocalHubCoordinator {
     }
 
     void openConnectionsWithNotice(String deviceId, String errorCode, String message) {
+        host.cancelBackgroundReload();
         DeviceRecords.DeviceRecord matched = profiles.findDeviceByIdOrServerDeviceId(deviceId);
         String resolvedDeviceId = matched != null ? matched.id : (deviceId != null ? deviceId : "");
         String resolvedLabel = matched != null ? matched.label : "";
@@ -247,6 +259,7 @@ final class LocalHubCoordinator {
             if (!isUiAlive()) {
                 return;
             }
+            host.cancelBackgroundReload();
             host.markSessionUnloaded();
             localNetworkPermissionDenied = permissionDenied;
             String targetOrigin = (origin != null && !origin.isEmpty())
@@ -272,6 +285,8 @@ final class LocalHubCoordinator {
         String reason,
         boolean permissionDenied
     ) {
+        boolean wasBackgroundReload = host.isBackgroundReloadActive();
+        host.cancelBackgroundReload();
         host.cancelLoadTimeout();
         host.clearProvisionalAdd();
         if (!isUiAlive()) {
@@ -279,7 +294,7 @@ final class LocalHubCoordinator {
         }
         host.markPageLoadFailed();
         host.markSessionUnloaded();
-        if (isVisible() && failedUrl != null) {
+        if (isVisible() && failedUrl != null && !wasBackgroundReload) {
             return;
         }
         String targetOrigin = (url != null && !url.isEmpty()) ? url : profiles.activeOrigin();
@@ -376,6 +391,7 @@ final class LocalHubCoordinator {
     }
 
     void dismiss(boolean animate) {
+        host.cancelBackgroundReload();
         boolean wasVisible = isVisible();
         localHubVisible = false;
         long transitionGen = ++localHubTransitionGen;
@@ -443,7 +459,9 @@ final class LocalHubCoordinator {
             }
             if (consumed) {
                 host.resetRootBackTimer();
-            } else if (canReturn) {
+            } else if (host.isBackgroundReloadActive()) {
+                cancelBackgroundReloadAndStay();
+            } else if (canReturn && host.isSessionLoaded()) {
                 host.resetRootBackTimer();
                 dismiss();
             } else {
@@ -451,6 +469,14 @@ final class LocalHubCoordinator {
             }
         });
         return true;
+    }
+
+    private void cancelBackgroundReloadAndStay() {
+        host.cancelBackgroundReload();
+        host.resetRootBackTimer();
+        if (localHub != null && !host.isSessionLoaded()) {
+            localHub.showHub("connections", false, localHub.currentNotice());
+        }
     }
 
     private void revealWhenPainted(long transitionGen, String normalizedView) {
@@ -469,7 +495,9 @@ final class LocalHubCoordinator {
             localHub.setVisibility(View.VISIBLE);
             localHub.setAlpha(1f);
             localHub.setTranslationY(0f);
-            host.setMainWebViewVisibility(View.INVISIBLE);
+            if (!host.isBackgroundReloadActive()) {
+                host.setMainWebViewVisibility(View.INVISIBLE);
+            }
             coldSplash.bringToFront();
             coldSplash.dismiss(true);
             return;
@@ -486,7 +514,8 @@ final class LocalHubCoordinator {
             .withEndAction(() -> {
                 if (!isUiAlive()
                     || !localHubVisible
-                    || transitionGen != localHubTransitionGen) {
+                    || transitionGen != localHubTransitionGen
+                    || host.isBackgroundReloadActive()) {
                     return;
                 }
                 host.setMainWebViewVisibility(View.INVISIBLE);
@@ -518,12 +547,19 @@ final class LocalHubCoordinator {
         DeviceConnectionController controller = host.connectionController();
         switch (action) {
             case "/close" -> {
-                if (localHub.canReturn()) {
+                if (host.isBackgroundReloadActive()) {
+                    cancelBackgroundReloadAndStay();
+                    return;
+                }
+                if (localHub.canReturn() && host.isSessionLoaded()) {
                     host.resetRootBackTimer();
                     dismiss();
                 }
             }
-            case "/retry" -> retryDevice(url.getQueryParameter("id"));
+            case "/retry" -> {
+                host.cancelBackgroundReload();
+                retryDevice(url.getQueryParameter("id"));
+            }
             case "/refresh" -> {
                 String requestedId = url.getQueryParameter("id");
                 String requestedEndpointId = url.getQueryParameter("endpointId");
@@ -531,6 +567,9 @@ final class LocalHubCoordinator {
                 boolean hasEndpointParam = requestedEndpointId != null && !requestedEndpointId.trim().isEmpty();
                 boolean matchesActive = (!hasDeviceParam || requestedId.trim().equals(profiles.activeDeviceId()))
                     && (!hasEndpointParam || requestedEndpointId.trim().equals(profiles.activeEndpointId()));
+                if (matchesActive && host.isBackgroundReloadActive()) {
+                    return;
+                }
                 if (matchesActive
                     && failedUrl == null
                     && host.isSessionLoaded()
@@ -547,6 +586,7 @@ final class LocalHubCoordinator {
                 }
             }
             case "/add-device" -> {
+                host.cancelBackgroundReload();
                 String response = controller.addDeviceAddress(
                     url.getQueryParameter("address"),
                     url.getQueryParameter("label"),
@@ -557,12 +597,18 @@ final class LocalHubCoordinator {
                     localHub.showInvalidDeviceAddress("missing_server_device_id".equals(result.get("error")));
                 }
             }
-            case "/connect-device" -> controller.connectDevice(
-                url.getQueryParameter("id"), null
-            );
-            case "/connect-endpoint" -> controller.connectDevice(
-                url.getQueryParameter("id"), url.getQueryParameter("endpointId")
-            );
+            case "/connect-device" -> {
+                host.cancelBackgroundReload();
+                controller.connectDevice(
+                    url.getQueryParameter("id"), null
+                );
+            }
+            case "/connect-endpoint" -> {
+                host.cancelBackgroundReload();
+                controller.connectDevice(
+                    url.getQueryParameter("id"), url.getQueryParameter("endpointId")
+                );
+            }
             case "/rename-device" -> {
                 if (profiles.renameDevice(url.getQueryParameter("id"), url.getQueryParameter("label"))) {
                     localHub.showProfiles(profiles);

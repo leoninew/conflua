@@ -83,14 +83,145 @@
     <style>
       html {
         background: hsl(216 33% 97%);
+        --boot-bg: hsl(216 33% 97%);
+        --boot-surface: hsl(0 0% 100%);
+        --boot-border: hsl(214 25% 89%);
+        --boot-skeleton: hsl(214 25% 91%);
       }
       html.dark {
         background: hsl(220 18% 7%);
+        --boot-bg: hsl(220 18% 7%);
+        --boot-surface: hsl(220 17% 11%);
+        --boot-border: hsl(220 13% 22%);
+        --boot-skeleton: hsl(220 14% 17%);
+      }
+      .app-boot-shell {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        background: var(--boot-bg);
+      }
+      .app-boot-header {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: 12px;
+        height: 55px;
+        padding: 0 16px;
+        border-bottom: 1px solid var(--boot-border);
+        background: var(--boot-surface);
+      }
+      .app-boot-body {
+        display: grid;
+        flex: 1;
+        grid-template-columns: 240px minmax(0, 1fr);
+        min-height: 0;
+      }
+      .app-boot-sidebar {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        padding: 16px;
+        border-right: 1px solid var(--boot-border);
+        background: var(--boot-surface);
+      }
+      .app-boot-main {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+        padding: 20px 24px;
+      }
+      .app-boot-block {
+        height: 14px;
+        border-radius: 6px;
+        background: var(--boot-skeleton);
+        animation: app-boot-pulse 1.4s ease-in-out infinite;
+      }
+      .app-boot-logo {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+      }
+      .app-boot-title {
+        width: 112px;
+        height: 16px;
+      }
+      .app-boot-spacer {
+        flex: 1;
+      }
+      .app-boot-action {
+        width: 28px;
+        height: 28px;
+        border-radius: 6px;
+      }
+      .app-boot-w-sm {
+        width: 48%;
+      }
+      .app-boot-w-md {
+        width: 68%;
+      }
+      .app-boot-w-lg {
+        width: 86%;
+      }
+      .app-boot-card {
+        height: 56px;
+        border-radius: 8px;
+      }
+      @keyframes app-boot-pulse {
+        0%,
+        100% {
+          opacity: 1;
+        }
+        50% {
+          opacity: 0.52;
+        }
+      }
+      @media (max-width: 720px) {
+        .app-boot-body {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .app-boot-sidebar {
+          display: none;
+        }
+        .app-boot-main {
+          padding: 16px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .app-boot-block {
+          animation: none;
+        }
       }
     </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="app-boot-shell" aria-hidden="true">
+        <div class="app-boot-header">
+          <div class="app-boot-block app-boot-logo"></div>
+          <div class="app-boot-block app-boot-title"></div>
+          <div class="app-boot-spacer"></div>
+          <div class="app-boot-block app-boot-action"></div>
+        </div>
+        <div class="app-boot-body">
+          <div class="app-boot-sidebar">
+            <div class="app-boot-block app-boot-w-sm"></div>
+            <div class="app-boot-block app-boot-w-md"></div>
+            <div class="app-boot-block app-boot-w-lg"></div>
+            <div class="app-boot-block app-boot-w-md"></div>
+            <div class="app-boot-block app-boot-w-sm"></div>
+          </div>
+          <div class="app-boot-main">
+            <div class="app-boot-block app-boot-w-sm"></div>
+            <div class="app-boot-block app-boot-card app-boot-w-lg"></div>
+            <div class="app-boot-block app-boot-card app-boot-w-md"></div>
+            <div class="app-boot-block app-boot-card app-boot-w-lg"></div>
+          </div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

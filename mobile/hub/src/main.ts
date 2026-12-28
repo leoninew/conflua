@@ -228,6 +228,8 @@ function registerWindowHooks(): void {
     }
     state.switchingId = null;
     state.switchingEndpointId = null;
+    state.refreshingDeviceId = null;
+    state.refreshingEndpointId = null;
     if (detail && detail.action === "add") {
       setAddModalBusy(false);
       if (!detail.ok) {
@@ -294,7 +296,26 @@ function registerWindowHooks(): void {
     if (!deviceId) {
       state.switchingEndpointId = null;
     }
+    state.refreshingDeviceId = null;
+    state.refreshingEndpointId = null;
     state.switchError = null;
+    renderSwitchErrorBanner();
+    renderDeviceList();
+  };
+
+  window.setDeviceRefreshing = function (deviceId, endpointId) {
+    const nextDeviceId =
+      typeof deviceId === "string" && deviceId.trim() ? deviceId.trim() : null;
+    const nextEndpointId =
+      nextDeviceId && typeof endpointId === "string" && endpointId.trim()
+        ? endpointId.trim()
+        : null;
+    state.refreshingDeviceId = nextDeviceId;
+    state.refreshingEndpointId = nextEndpointId;
+    if (nextDeviceId) {
+      state.openMenuId = null;
+      state.switchError = null;
+    }
     renderSwitchErrorBanner();
     renderDeviceList();
   };

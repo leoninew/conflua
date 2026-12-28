@@ -23,6 +23,7 @@ import { resetNetworkStatusForTest } from "@/services/networkStatus";
 import { resetRemoteContextForTest, setGateAvailable } from "@/services/remoteContext";
 import { useChannelsStore } from "@/stores/channels";
 import { useNavigationActivity } from "@/stores/navigationActivity";
+import { resetInstanceStores } from "@/stores/remoteSession";
 import { useRoomsStore } from "@/stores/rooms";
 
 vi.mock("@/composables/useVisualViewport", () => ({
@@ -509,5 +510,39 @@ describe("App dynamic document.title, offline banner, and unread summary bus", (
 
     app.unmount();
     expect(window.__confluaNavigateTargetPath).toBeUndefined();
+  });
+
+  it("re-subscribes navigationActivity automatically after same-device resetInstanceStores()", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const activity = useNavigationActivity(pinia);
+    const subscribeSpy = vi.spyOn(activity, "subscribe");
+
+    const router = await createTestRouter("/room/room-1");
+    const AppForMount = {
+      ...App,
+      ssrRender: undefined,
+      render: () => null,
+    } as unknown as typeof App;
+
+    const app = createMockRenderer().createApp({ render: () => h(AppForMount) });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(router);
+    app.use(createAppI18n("zh-CN"));
+    app.mount({ tag: "root", props: {}, parent: null, children: [] });
+
+    await nextTick();
+    expect(subscribeSpy).toHaveBeenCalledTimes(1);
+    expect(activity.visible).toBe(true);
+
+    // Same-device in-place refresh resets Pinia stores without changing activePeerId or session flags.
+    resetInstanceStores(pinia);
+    await nextTick();
+
+    expect(subscribeSpy).toHaveBeenCalledTimes(2);
+    expect(activity.visible).toBe(true);
+
+    app.unmount();
   });
 });

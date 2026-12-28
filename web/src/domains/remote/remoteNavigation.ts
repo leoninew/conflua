@@ -272,6 +272,19 @@ export function isMobileClient(mobileViewport = isMobileViewport()): boolean {
   return !isDesktopShell() && (isAndroidShell() || mobileViewport);
 }
 
+const MOBILE_SPLASH_SKIP_KEY = "skip-splash";
+
+export function markSkipMobileWebColdSplash(): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    window.sessionStorage?.setItem(mobileSessionCacheKey(MOBILE_SPLASH_SKIP_KEY), "1");
+  } catch {
+    return;
+  }
+}
+
 export function claimMobileWebColdSplash(): boolean {
   if (
     typeof window === "undefined" ||
@@ -283,8 +296,16 @@ export function claimMobileWebColdSplash(): boolean {
   }
   try {
     const storage = window.sessionStorage;
+    if (!storage) {
+      return false;
+    }
+    const skipKey = mobileSessionCacheKey(MOBILE_SPLASH_SKIP_KEY);
+    if (storage.getItem(skipKey) === "1") {
+      storage.removeItem(skipKey);
+      return false;
+    }
     const splashKey = mobileSessionCacheKey("splash-shown");
-    if (!storage || storage.getItem(splashKey) === "1") {
+    if (storage.getItem(splashKey) === "1") {
       return false;
     }
     storage.setItem(splashKey, "1");

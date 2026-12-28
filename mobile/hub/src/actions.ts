@@ -68,6 +68,8 @@ export function connectEndpointAction(
 ): void {
   if (state.switchingId !== null) return;
   state.openMenuId = null;
+  state.refreshingDeviceId = null;
+  state.refreshingEndpointId = null;
   state.switchingId = device.id;
   state.switchingEndpointId = endpoint.id;
   state.notice = null;
@@ -83,7 +85,17 @@ export function refreshEndpointAction(
   onStateChanged: () => void,
 ): void {
   state.openMenuId = null;
-  if (!active || state.notice || !state.canReturn) {
+  if (active && !state.notice && state.canReturn) {
+    if (
+      state.refreshingDeviceId === device.id &&
+      state.refreshingEndpointId === endpoint.id
+    ) {
+      return;
+    }
+    state.refreshingDeviceId = device.id;
+    state.refreshingEndpointId = endpoint.id;
+    state.switchError = null;
+  } else {
     state.endpointStatuses[endpoint.id] = "checking";
   }
   onStateChanged();

@@ -1,7 +1,11 @@
 import { computed, getCurrentScope, onScopeDispose, ref, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { useRouter } from "vue-router";
+import { useRouter, type RouteLocationRaw } from "vue-router";
 
+import {
+  checkEntryAssetsChanged,
+  triggerServiceWorkerUpdate,
+} from "@/domains/remote/assetVersionProbe";
 import { buildUnreachableToastMessage } from "@/domains/remote/connectionsError";
 import type { ValidDeviceAddress } from "@/domains/remote/DeviceAddressDialog.vue";
 import { resolveLanDeviceLabel } from "@/domains/remote/remoteDeviceLabel";
@@ -9,8 +13,10 @@ import {
   applyAccessState,
   buildAuthorizedTarget,
   classifyGateAccessError,
+  markSkipMobileWebColdSplash,
   trySilentAndroidDeviceAuth,
   verifyRemoteAccess,
+  type RemoteAccessVerificationResult,
 } from "@/domains/remote/remoteNavigation";
 import {
   gatewayPreflightErrorKey,
@@ -23,7 +29,8 @@ import {
   type UnifiedDeviceRow,
 } from "@/domains/settings/unifiedDeviceTypes";
 import { checkGateAccess, checkLanAccess } from "@/services/pairingApi";
-import { setPendingDeviceLabel, useRemoteContext } from "@/services/remoteContext";
+import { enableLanMode, setPendingDeviceLabel, useRemoteContext } from "@/services/remoteContext";
+import { resetInstanceStores } from "@/stores/remoteSession";
 import { useToastsStore } from "@/stores/toasts";
 
 export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
@@ -33,6 +40,7 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
   const toasts = useToastsStore();
 
   const switchingDeviceId = ref<string | null>(null);
+  const refreshingDeviceId = ref<string | null>(null);
   const liveStatuses = ref<Record<string, DeviceLiveStatus>>({});
   const addBusy = ref(false);
   const addError = ref<string | null>(null);
@@ -235,6 +243,108 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
     }
   }
 
+  async function probeLanActiveAccess(): Promise<RemoteAccessVerificationResult> {
+    const serverDeviceId = remote.serverDeviceId.value;
+    if (serverDeviceId) {
+      return verifyRemoteAccess(serverDeviceId);
+    }
+    try {
+      const lan = await checkLanAccess();
+      if (!lan) {
+        return "offline";
+      }
+      enableLanMode(lan.serverDeviceId, lan.label);
+      applyAccessState(
+        lan.state,
+        { serverDeviceId: lan.serverDeviceId },
+        { mode: "lan", label: lan.label },
+      );
+      return lan.state;
+    } catch {
+      return "offline";
+    }
+  }
+
+  async function refreshActiveDevice(
+    device: UnifiedDeviceRow,
+    returnTarget?: RouteLocationRaw | null,
+  ): Promise<void> {
+    if (refreshingDeviceId.value || switchingDeviceId.value) {
+      return;
+    }
+    refreshingDeviceId.value = device.id;
+    try {
+      triggerServiceWorkerUpdate();
+      const assetsChangedPromise = checkEntryAssetsChanged("/");
+      if (device.source === "web-gate" && device.serverDeviceId) {
+        const serverDeviceId = device.serverDeviceId;
+        const [state, assetsChanged] = await Promise.all([
+          probeGateTarget(serverDeviceId),
+          assetsChangedPromise,
+        ]);
+        if (state === "offline" || state === "not_found") {
+          setLiveStatus(device.id, "offline");
+          toasts.error(buildUnreachableToastMessage(device.label));
+          return;
+        }
+        setLiveStatus(device.id, "online");
+        remote.enableRemoteMode(serverDeviceId);
+        remote.selectInstance(serverDeviceId);
+        applyAccessState(state, { serverDeviceId }, { mode: "gate", label: device.label });
+        if (state !== "authorized") {
+          await router.push({
+            name: "remote-pair",
+            query: { device: serverDeviceId },
+          });
+          return;
+        }
+        const target = returnTarget ?? buildAuthorizedTarget(serverDeviceId);
+        if (assetsChanged && typeof window !== "undefined") {
+          markSkipMobileWebColdSplash();
+          window.location.assign(router.resolve(target).href);
+          return;
+        }
+        resetInstanceStores();
+        await router.push(target);
+        return;
+      }
+
+      if (device.source === "web-lan") {
+        const [access, assetsChanged] = await Promise.all([
+          probeLanActiveAccess(),
+          assetsChangedPromise,
+        ]);
+        if (access === "offline" || access === "not_found" || access === "error") {
+          setLiveStatus(device.id, "offline");
+          const lanLabel = resolveLanDeviceLabel({
+            lanLabel: remote.lanLabel.value,
+            hostname: typeof window !== "undefined" ? window.location.hostname : "",
+            fallback: t("remoteAccess.lanTitle"),
+          });
+          toasts.error(buildUnreachableToastMessage(lanLabel));
+          return;
+        }
+        setLiveStatus(device.id, "online");
+        if (access !== "authorized") {
+          await router.push({ name: "remote-pair" });
+          return;
+        }
+        const target = returnTarget ?? { name: "room" };
+        if (assetsChanged && typeof window !== "undefined") {
+          markSkipMobileWebColdSplash();
+          window.location.assign(router.resolve(target).href);
+          return;
+        }
+        resetInstanceStores();
+        await router.push(target);
+      }
+    } finally {
+      if (refreshingDeviceId.value === device.id) {
+        refreshingDeviceId.value = null;
+      }
+    }
+  }
+
   async function enterCurrentLanDevice(deviceId: string): Promise<void> {
     switchingDeviceId.value = deviceId;
     try {
@@ -392,9 +502,11 @@ export function useWebClientDevices(options: { standalone: Ref<boolean> }) {
   return {
     rows,
     switchingDeviceId,
+    refreshingDeviceId,
     addBusy,
     addError,
     switchGateInstance,
+    refreshActiveDevice,
     enterCurrentLanDevice,
     probeAll,
     probeRow,

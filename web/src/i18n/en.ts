@@ -41,6 +41,7 @@ export default {
       online: "Online",
       offline: "Offline",
     },
+    refreshing: "Refreshing…",
     renameShort: "Rename",
     removeShort: "Remove",
     renamed: "Device name updated",

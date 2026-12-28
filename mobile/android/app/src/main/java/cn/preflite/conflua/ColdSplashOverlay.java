@@ -2,7 +2,6 @@ package cn.preflite.conflua;
 
 import android.app.Activity;
 import android.content.res.ColorStateList;
-import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.os.Handler;
@@ -21,18 +20,18 @@ import android.widget.TextView;
 
 final class ColdSplashOverlay {
 
-    static final int LIGHT_SURFACE_COLOR = Color.parseColor("#F5F7FA");
-    static final int DARK_SURFACE_COLOR = Color.parseColor("#0F1116");
-    private static final int LIGHT_TEXT_COLOR = Color.parseColor("#0F172A");
-    private static final int DARK_TEXT_COLOR = Color.parseColor("#F1F5F9");
-    private static final int LIGHT_SPINNER_COLOR = Color.parseColor("#64748B");
-    private static final int DARK_SPINNER_COLOR = Color.parseColor("#94A3B8");
+    static final int LIGHT_SURFACE_COLOR = 0xFFF5F7FA;
+    static final int DARK_SURFACE_COLOR = 0xFF0F1116;
+    private static final int LIGHT_TEXT_COLOR = 0xFF0F172A;
+    private static final int DARK_TEXT_COLOR = 0xFFF1F5F9;
+    private static final int LIGHT_SPINNER_COLOR = 0xFF64748B;
+    private static final int DARK_SPINNER_COLOR = 0xFF94A3B8;
 
     private static final long MIN_COLD_SPLASH_MS = 700L;
     private static final long MAX_COLD_SPLASH_MS = 4500L;
-    private static final long MAX_CURTAIN_MS = 4500L;
+    static final long MAX_CURTAIN_MS = 10_500L;
     private static final long FALLBACK_AFTER_PAGE_FINISHED_MS = 450L;
-    private static final long CURTAIN_FALLBACK_AFTER_PAGE_FINISHED_MS = 260L;
+    static final long CURTAIN_FALLBACK_AFTER_PAGE_FINISHED_MS = 2_500L;
     private static final long CURTAIN_FADE_IN_MS = 110L;
     private static final long BRAND_CONTENT_FADE_IN_MS = 160L;
     private static final long FADE_OUT_MS = 200L;

@@ -310,3 +310,41 @@ it("halts polling immediately on grant_revoked while keeping polling on device_o
   stop();
   unsubscribe();
 });
+
+it("increments generation on reset() so callers can re-subscribe and keep polling active", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  useRoomsStore().rooms = [{ ...roomFixture().room, id: "room" }];
+  const fetch = vi.mocked(fetchChannelMessageHeadsSummary);
+  fetch
+    .mockResolvedValueOnce(summary([head("room", 1)], true))
+    .mockResolvedValueOnce(summary([head("room", 2)], true))
+    .mockResolvedValue(summary([head("room", 3)], true));
+
+  const activity = useNavigationActivity();
+  expect(activity.generation).toBe(0);
+
+  const stopFirst = activity.subscribe();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(activity.visible).toBe(true);
+
+  activity.reset();
+  expect(activity.generation).toBe(1);
+  expect(activity.visible).toBe(false);
+  stopFirst();
+
+  // Re-subscribing after reset restores foreground visibility, polling, and unread tracking.
+  const stopSecond = activity.subscribe();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(activity.visible).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(activity.unread.get("room")).toEqual(new Set(["default"]));
+
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(fetch).toHaveBeenCalledTimes(3);
+
+  activity.presented("room", "default", 3);
+  expect(activity.unread.size).toBe(0);
+  stopSecond();
+});

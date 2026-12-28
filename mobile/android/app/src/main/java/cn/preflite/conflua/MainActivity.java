@@ -19,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -68,6 +69,19 @@ public class MainActivity extends BridgeActivity {
         },
         LoadTimeoutGuard.DEFAULT_TIMEOUT_MS,
         this::handleLoadTimeout
+    );
+    private final BackgroundReloadTracker backgroundReload = new BackgroundReloadTracker(
+        new BackgroundReloadTracker.Scheduler() {
+            @Override
+            public void schedule(Runnable task, long delayMs) {
+                mainHandler.postDelayed(task, delayMs);
+            }
+
+            @Override
+            public void cancel(Runnable task) {
+                mainHandler.removeCallbacks(task);
+            }
+        }
     );
 
     private ServerProfiles profiles;
@@ -428,7 +442,16 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void onMainPageStarted(String url) {
-        if (!isLocalHubVisible() && !isFinishing() && !isDestroyed()) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (backgroundReload.isActive()) {
+            pageLoadFailed = false;
+            backgroundReload.onPageStarted();
+            loadTimeout.onPageStarted(url);
+            return;
+        }
+        if (!isLocalHubVisible()) {
             pageLoadFailed = false;
             loadTimeout.onPageStarted(url);
         }
@@ -436,18 +459,29 @@ public class MainActivity extends BridgeActivity {
 
     private void onMainPageFinished(String url) {
         loadTimeout.onPageFinished(url);
-        if (!pageLoadFailed
+        boolean isBgReload = backgroundReload.isActive();
+        boolean gateSuccess = !pageLoadFailed
             && localHubCoordinator.failedUrl() == null
-            && !isLocalHubVisible()
             && url != null
-            && GateUrlPolicy.classify(url, gateOrigin) == GateUrlPolicy.Navigation.GATE) {
+            && GateUrlPolicy.classify(url, gateOrigin) == GateUrlPolicy.Navigation.GATE;
+        if (isBgReload) {
+            if (gateSuccess) {
+                sessionLoaded = true;
+                backgroundReload.onPageFinished(this::scheduleBackgroundReloadDismiss);
+            }
+            return;
+        }
+        if (gateSuccess && !isLocalHubVisible()) {
             sessionLoaded = true;
         }
         coldSplash.scheduleFallbackReady();
     }
 
     private void handleLoadTimeout(String url) {
-        if (isFinishing() || isDestroyed() || isLocalHubVisible()) {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        if (!backgroundReload.isActive() && isLocalHubVisible()) {
             return;
         }
         String target = (url != null && !url.isEmpty()) ? url : profiles.activeOrigin();
@@ -700,35 +734,89 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void reloadActiveDevicePage() {
+        if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+            return;
+        }
+        String deviceId = profiles.activeDeviceId();
+        String endpointId = profiles.activeEndpointId();
+        backgroundReload.begin(deviceId, endpointId);
+        if (localHubCoordinator != null) {
+            localHubCoordinator.setDeviceRefreshing(deviceId, endpointId);
+        }
+        WebView webView = bridge.getWebView();
+        // Keep the underlying WebView VISIBLE behind the opaque LocalHub so Chromium
+        // continues rendering and committing frames for postVisualStateCallback.
+        webView.setVisibility(View.VISIBLE);
+        lastRootBackAt = -1;
+        pageLoadFailed = false;
+        sessionLoaded = false;
+        if (!networkReady) {
+            startServer();
+            return;
+        }
+        webView.clearCache(true);
+        String target = webView.getUrl();
+        if (target == null || target.isEmpty() || "about:blank".equals(target)) {
+            target = profiles.activeEntryUrl();
+            loadTimeout.start(target);
+            webView.loadUrl(target);
+            return;
+        }
+        loadTimeout.start(target);
+        webView.reload();
+    }
+
+    private void scheduleBackgroundReloadDismiss() {
+        if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
+            cancelBackgroundReload();
+            return;
+        }
+        long expectedGen = backgroundReload.consumeAppReadyForVisualCommit(
+            ignoredGen -> dismissLocalHubAfterBackgroundReload()
+        );
+        if (expectedGen < 0L) {
+            return;
+        }
+        WebView webView = bridge.getWebView();
+        webView.setVisibility(View.VISIBLE);
+        webView.postVisualStateCallback(expectedGen, new WebView.VisualStateCallback() {
+            @Override
+            public void onComplete(long requestId) {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (backgroundReload.completeVisualCommit(expectedGen)) {
+                    dismissLocalHubAfterBackgroundReload();
+                }
+            }
+        });
+    }
+
+    private void dismissLocalHubAfterBackgroundReload() {
         if (isFinishing() || isDestroyed()) {
             return;
         }
-        boolean dark = isDarkAppearance(profiles.theme());
-        boolean animateCurtainIn = !coldSplash.isActive();
-        coldSplash.showTransitionCurtain(this, dark, animateCurtainIn, () -> {
-            if (isFinishing() || isDestroyed() || bridge == null || bridge.getWebView() == null) {
-                return;
-            }
-            localHubCoordinator.dismiss(false);
-            if (!networkReady) {
-                startServer();
-                return;
-            }
-            lastRootBackAt = -1;
-            pageLoadFailed = false;
-            sessionLoaded = false;
-            WebView webView = bridge.getWebView();
-            webView.clearCache(true);
-            String target = webView.getUrl();
-            if (target == null || target.isEmpty() || "about:blank".equals(target)) {
-                target = profiles.activeEntryUrl();
-                loadTimeout.start(target);
-                webView.loadUrl(target);
-                return;
-            }
-            loadTimeout.start(target);
-            webView.reload();
-        });
+        if (!pageLoadFailed && (localHubCoordinator == null || localHubCoordinator.failedUrl() == null)) {
+            sessionLoaded = true;
+        }
+        if (localHubCoordinator != null) {
+            localHubCoordinator.setDeviceRefreshing(null, null);
+            localHubCoordinator.dismiss(true);
+        }
+    }
+
+    private void cancelBackgroundReload() {
+        boolean wasActive = backgroundReload.cancel();
+        if (!wasActive) {
+            return;
+        }
+        loadTimeout.cancel();
+        if (bridge != null && bridge.getWebView() != null) {
+            bridge.getWebView().stopLoading();
+        }
+        if (localHubCoordinator != null) {
+            localHubCoordinator.setDeviceRefreshing(null, null);
+        }
     }
 
     private boolean isDebugBuild() {
@@ -861,6 +949,7 @@ public class MainActivity extends BridgeActivity {
         if (connectionController != null) {
             connectionController.shutdown();
         }
+        backgroundReload.cancel();
         loadTimeout.cancel();
         if (speechBridge != null) {
             speechBridge.shutdown();
@@ -1397,7 +1486,16 @@ public class MainActivity extends BridgeActivity {
 
         @Override
         public void notifyAppReady() {
-            runOnUiThread(coldSplash::markReady);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+                if (backgroundReload.isActive()) {
+                    scheduleBackgroundReloadDismiss();
+                    return;
+                }
+                coldSplash.markReady();
+            });
         }
 
         @Override
@@ -1532,6 +1630,16 @@ public class MainActivity extends BridgeActivity {
         @Override
         public void cancelLoadTimeout() {
             loadTimeout.cancel();
+        }
+
+        @Override
+        public void cancelBackgroundReload() {
+            MainActivity.this.cancelBackgroundReload();
+        }
+
+        @Override
+        public boolean isBackgroundReloadActive() {
+            return backgroundReload.isActive();
         }
 
         @Override

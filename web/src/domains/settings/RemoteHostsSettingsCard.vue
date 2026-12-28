@@ -26,6 +26,7 @@
           :group="group"
           :busy="isSwitchingBusy"
           :active-switching-id="activeSwitchingId"
+          :active-refreshing-id="activeRefreshingId"
           @select="handleDeviceRowClick"
           @refresh="handleRefreshDevice"
           @rename="startRename"
@@ -71,6 +72,7 @@
             :group="group"
             :busy="isSwitchingBusy"
             :active-switching-id="activeSwitchingId"
+            :active-refreshing-id="activeRefreshingId"
             @select="handleDeviceRowClick"
             @refresh="handleRefreshDevice"
             @rename="startRename"
@@ -132,6 +134,7 @@
   import DeviceAddressDialog, {
     type ValidDeviceAddress,
   } from "@/domains/remote/DeviceAddressDialog.vue";
+  import { useWorkspaceReturnTarget } from "@/domains/remote/workspaceReturn";
   import DeviceManageDialogs from "@/domains/settings/DeviceManageDialogs.vue";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
   import SettingsDeviceGroupCard from "@/domains/settings/SettingsDeviceGroupCard.vue";
@@ -157,6 +160,7 @@
   const { t } = useI18n();
   const toasts = useToastsStore();
   const peerSwitcher = useDesktopPeerSwitcher();
+  const resolveWorkspaceReturnTarget = useWorkspaceReturnTarget();
   const standaloneRef = toRef(props, "standalone");
 
   const isLocalHostManager = computed(() => peerSwitcher.available.value);
@@ -208,7 +212,12 @@
   const activeSwitchingId = computed(
     () => localPeers.switchingDeviceId.value || webClient.switchingDeviceId.value,
   );
-  const isSwitchingBusy = computed(() => Boolean(activeSwitchingId.value));
+  const activeRefreshingId = computed(
+    () => localPeers.refreshingDeviceId.value || webClient.refreshingDeviceId.value,
+  );
+  const isSwitchingBusy = computed(
+    () => Boolean(activeSwitchingId.value) || Boolean(activeRefreshingId.value),
+  );
   const deviceActionError = computed(() => localPeers.actionError.value);
   const clientAddBusy = computed(() => webClient.addBusy.value);
   const clientAddError = computed(() => webClient.addError.value);
@@ -264,12 +273,13 @@
       return;
     }
     localPeers.actionError.value = null;
-    if (device.source === "local-peer") {
-      await localPeers.refreshDevice(device);
+    const returnTarget = resolveWorkspaceReturnTarget();
+    if (device.source === "local-peer" || device.source === "local-self") {
+      await localPeers.refreshDevice(device, returnTarget);
       return;
     }
-    if (device.isCurrent && typeof window !== "undefined") {
-      window.location.reload();
+    if (device.isCurrent && (device.source === "web-gate" || device.source === "web-lan")) {
+      await webClient.refreshActiveDevice(device, returnTarget);
       return;
     }
     if (device.source === "web-gate" || device.source === "web-lan") {

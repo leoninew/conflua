@@ -1,4 +1,4 @@
-import { computed, ref } from "vue";
+import { computed, readonly, ref } from "vue";
 import { defineStore } from "pinia";
 import { appCacheKey, channelCacheKey, roomCacheKey } from "@/services/cacheKeys";
 import { fetchChannelMessageHeadsSummary, type ChannelMessageHead } from "@/services/channelApi";
@@ -28,7 +28,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
   const heads = ref<ChannelMessageHead[]>([]);
   const seen = ref<Record<string, number>>({});
   const visible = ref(false);
-  let activeGeneration = 0;
+  const activeGeneration = ref(0);
   let wakeCallback: ((options?: WakeOptions) => void) | undefined;
   let stopActiveSubscription: (() => void) | undefined;
 
@@ -98,7 +98,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
   }
 
   function reset(): void {
-    activeGeneration++;
+    activeGeneration.value += 1;
     stopActiveSubscription?.();
     heads.value = [];
     seen.value = {};
@@ -108,7 +108,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
   function subscribe() {
     const rooms = useRoomsStore();
     const channels = useChannelsStore();
-    const subscriptionGeneration = activeGeneration;
+    const subscriptionGeneration = activeGeneration.value;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let request: AbortController | undefined;
     let shouldPoll = false;
@@ -157,7 +157,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     });
     stopActiveSubscription = stop;
     async function refresh(reset = false) {
-      if (terminated || subscriptionGeneration !== activeGeneration) {
+      if (terminated || subscriptionGeneration !== activeGeneration.value) {
         return;
       }
       clearTimeout(timer);
@@ -173,7 +173,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
         const summary = await fetchChannelMessageHeadsSummary(controller.signal);
         if (
           !terminated &&
-          subscriptionGeneration === activeGeneration &&
+          subscriptionGeneration === activeGeneration.value &&
           !controller.signal.aborted
         ) {
           lastSuccessAt = Date.now();
@@ -196,7 +196,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       } catch (caught) {
         if (
           !terminated &&
-          subscriptionGeneration === activeGeneration &&
+          subscriptionGeneration === activeGeneration.value &&
           isRemoteRevocationError(caught)
         ) {
           terminate();
@@ -210,7 +210,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
         }
         if (
           !terminated &&
-          subscriptionGeneration === activeGeneration &&
+          subscriptionGeneration === activeGeneration.value &&
           !controller.signal.aborted &&
           visible.value
         ) {
@@ -234,7 +234,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       }
     }
     wakeCallback = ({ minIntervalMs } = {}) => {
-      if (terminated || subscriptionGeneration !== activeGeneration || !visible.value) {
+      if (terminated || subscriptionGeneration !== activeGeneration.value || !visible.value) {
         return;
       }
       if (inFlight) {
@@ -265,5 +265,14 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }
-  return { unread, visible, presented, subscribe, apply, wake, reset };
+  return {
+    unread,
+    visible,
+    generation: readonly(activeGeneration),
+    presented,
+    subscribe,
+    apply,
+    wake,
+    reset,
+  };
 });

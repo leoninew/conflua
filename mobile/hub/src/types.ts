@@ -114,6 +114,8 @@ export interface HubState {
   openMenuId: string | null;
   switchingId: string | null;
   switchingEndpointId: string | null;
+  refreshingDeviceId: string | null;
+  refreshingEndpointId: string | null;
   addingDevice: boolean;
   switchError: SwitchError | null;
   renamingId: string | null;
@@ -137,6 +139,10 @@ declare global {
     updateEndpointStatus: (endpointId: string, status: string) => void;
     showDeviceActionResult: (detail: DeviceActionResultDetail | null | undefined) => void;
     setDeviceActionPending: (deviceId: string | null | undefined) => void;
+    setDeviceRefreshing: (
+      deviceId: string | null | undefined,
+      endpointId?: string | null | undefined,
+    ) => void;
     showInvalidDeviceAddress: (missingServerDeviceId: boolean) => void;
     applyScannedDeviceAddress: (address: string) => void;
     showQrScanError: (code?: string, message?: string) => void;

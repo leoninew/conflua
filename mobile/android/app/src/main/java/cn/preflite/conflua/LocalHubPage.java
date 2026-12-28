@@ -192,6 +192,20 @@ final class LocalHubPage extends WebView {
         evaluateJavascript("window.setDeviceActionPending(" + SimpleJson.quote(deviceId) + ")", null);
     }
 
+    void showDeviceRefreshing(String deviceId, String endpointId) {
+        if (!pageReady) {
+            return;
+        }
+        evaluateJavascript(buildSetDeviceRefreshingScript(deviceId, endpointId), null);
+    }
+
+    static String buildSetDeviceRefreshingScript(String deviceId, String endpointId) {
+        return "window.setDeviceRefreshing("
+            + SimpleJson.quote(deviceId) + ","
+            + SimpleJson.quote(endpointId)
+            + ")";
+    }
+
     void showInvalidDeviceAddress(boolean missingServerDeviceId) {
         if (!pageReady) {
             return;

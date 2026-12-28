@@ -144,4 +144,20 @@ public final class LocalHubPageTest {
             LocalHubPage.buildShowQrScanErrorScript(null, null)
         );
     }
+
+    @Test
+    public void buildsSetDeviceRefreshingScriptSafely() {
+        assertEquals(
+            "window.setDeviceRefreshing(\"dev_1\",\"ep_1\")",
+            LocalHubPage.buildSetDeviceRefreshingScript("dev_1", "ep_1")
+        );
+        assertEquals(
+            "window.setDeviceRefreshing(\"dev\\\"1\",\"ep\\\\2\")",
+            LocalHubPage.buildSetDeviceRefreshingScript("dev\"1", "ep\\2")
+        );
+        assertEquals(
+            "window.setDeviceRefreshing(null,null)",
+            LocalHubPage.buildSetDeviceRefreshingScript(null, null)
+        );
+    }
 }

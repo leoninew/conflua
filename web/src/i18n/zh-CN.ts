@@ -41,6 +41,7 @@ export default {
       online: "在线",
       offline: "离线",
     },
+    refreshing: "正在刷新…",
     renameShort: "重命名",
     removeShort: "移除",
     renamed: "设备名称已更新",

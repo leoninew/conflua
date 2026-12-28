@@ -1,5 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  claimMobileWebColdSplash,
+  markSkipMobileWebColdSplash,
+} from "@/domains/remote/remoteNavigation";
 import {
   isWorkspaceRouteName,
   resolveSecondaryBackTarget,
@@ -15,6 +19,7 @@ import {
 describe("workspaceReturn", () => {
   afterEach(() => {
     resetRemoteContextForTest();
+    vi.unstubAllGlobals();
   });
 
   it("identifies workspace route names and builds isolated scope keys", () => {
@@ -132,5 +137,24 @@ describe("workspaceReturn", () => {
       query: { device: "pc-01" },
       hash: "",
     });
+  });
+
+  it("consumes skip-splash marker once for mobile web cold splash", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("window", {
+      matchMedia: () => ({ matches: true }),
+      sessionStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, value: string) => void store.set(key, value),
+        removeItem: (key: string) => void store.delete(key),
+      },
+    });
+
+    markSkipMobileWebColdSplash();
+    expect(claimMobileWebColdSplash()).toBe(false);
+    // One-shot skip marker has been cleared, so the next claim shows cold splash normally.
+    expect(claimMobileWebColdSplash()).toBe(true);
+    // Already shown in this session.
+    expect(claimMobileWebColdSplash()).toBe(false);
   });
 });
