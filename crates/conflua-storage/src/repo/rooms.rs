@@ -5,6 +5,10 @@ use conflua_domain::models::{
 };
 use sqlx::{postgres::PgRow, sqlite::SqliteRow, Row};
 
+use super::locks::{
+    begin_pg_write, begin_sqlite_write, lock_channel_pg, lock_room_channels_pg, lock_room_pg,
+    lock_workspace_pg,
+};
 use super::{format_ts, map_sqlx_error, parse_ts, Storage};
 use crate::pool::DbPool;
 
@@ -247,6 +251,7 @@ impl Storage {
         let created_at = room.created_at.unwrap_or_else(Utc::now);
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
                     "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, created_at, is_deleted)
                      VALUES (?, ?, ?, ?, ?, ?, 0)",
@@ -257,11 +262,14 @@ impl Storage {
                 .bind(&room.name)
                 .bind(&room.description)
                 .bind(format_ts(created_at))
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_workspace_pg(&mut tx, &room.workspace_path).await?;
                 sqlx::query(
                     "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, created_at, is_deleted)
                      VALUES ($1, $2, $3, $4, $5, $6, false)",
@@ -272,9 +280,10 @@ impl Storage {
                 .bind(&room.name)
                 .bind(&room.description)
                 .bind(created_at)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
@@ -283,34 +292,45 @@ impl Storage {
     pub async fn update_room(&self, room: &Room) -> Result<(), DomainError> {
         let now = Utc::now();
         let affected = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query(
-                "UPDATE rooms SET name = ?, workspace_path = ?, raw_workspace_path = ?, description = ?, updated_at = ?
-                 WHERE id = ? AND is_deleted = 0",
-            )
-            .bind(&room.name)
-            .bind(&room.workspace_path)
-            .bind(&room.raw_workspace_path)
-            .bind(&room.description)
-            .bind(format_ts(now))
-            .bind(&room.id)
-            .execute(p)
-            .await
-            .map_err(map_sqlx_error)?
-            .rows_affected(),
-            DbPool::Postgres(p) => sqlx::query(
-                "UPDATE rooms SET name = $1, workspace_path = $2, raw_workspace_path = $3, description = $4, updated_at = $5
-                 WHERE id = $6 AND NOT is_deleted",
-            )
-            .bind(&room.name)
-            .bind(&room.workspace_path)
-            .bind(&room.raw_workspace_path)
-            .bind(&room.description)
-            .bind(now)
-            .bind(&room.id)
-            .execute(p)
-            .await
-            .map_err(map_sqlx_error)?
-            .rows_affected(),
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let affected = sqlx::query(
+                    "UPDATE rooms SET name = ?, workspace_path = ?, raw_workspace_path = ?, description = ?, updated_at = ?
+                     WHERE id = ? AND is_deleted = 0",
+                )
+                .bind(&room.name)
+                .bind(&room.workspace_path)
+                .bind(&room.raw_workspace_path)
+                .bind(&room.description)
+                .bind(format_ts(now))
+                .bind(&room.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                affected
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_room_pg(&mut tx, &room.id).await?;
+                let affected = sqlx::query(
+                    "UPDATE rooms SET name = $1, workspace_path = $2, raw_workspace_path = $3, description = $4, updated_at = $5
+                     WHERE id = $6 AND NOT is_deleted",
+                )
+                .bind(&room.name)
+                .bind(&room.workspace_path)
+                .bind(&room.raw_workspace_path)
+                .bind(&room.description)
+                .bind(now)
+                .bind(&room.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                affected
+            }
         };
         if affected == 0 {
             return Err(DomainError::not_found("room_not_found", "聊天室不存在"));
@@ -324,25 +344,37 @@ impl Storage {
         deleted_at: DateTime<Utc>,
     ) -> Result<(), DomainError> {
         let affected = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query(
-                "UPDATE rooms SET is_deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND is_deleted = 0",
-            )
-            .bind(format_ts(deleted_at))
-            .bind(format_ts(deleted_at))
-            .bind(room_id)
-            .execute(p)
-            .await
-            .map_err(map_sqlx_error)?
-            .rows_affected(),
-            DbPool::Postgres(p) => sqlx::query(
-                "UPDATE rooms SET is_deleted = true, deleted_at = $1, updated_at = $1 WHERE id = $2 AND NOT is_deleted",
-            )
-            .bind(deleted_at)
-            .bind(room_id)
-            .execute(p)
-            .await
-            .map_err(map_sqlx_error)?
-            .rows_affected(),
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let affected = sqlx::query(
+                    "UPDATE rooms SET is_deleted = 1, deleted_at = ?, updated_at = ? WHERE id = ? AND is_deleted = 0",
+                )
+                .bind(format_ts(deleted_at))
+                .bind(format_ts(deleted_at))
+                .bind(room_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                affected
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_room_pg(&mut tx, room_id).await?;
+                lock_room_channels_pg(&mut tx, room_id).await?;
+                let affected = sqlx::query(
+                    "UPDATE rooms SET is_deleted = true, deleted_at = $1, updated_at = $1 WHERE id = $2 AND NOT is_deleted",
+                )
+                .bind(deleted_at)
+                .bind(room_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                affected
+            }
         };
         if affected == 0 {
             return Err(DomainError::not_found("room_not_found", "聊天室不存在"));
@@ -454,6 +486,7 @@ impl Storage {
         };
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
                     "INSERT INTO channels (id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, is_deleted)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
@@ -470,11 +503,14 @@ impl Storage {
                 .bind(&channel.base_branch)
                 .bind(&channel.base_commit)
                 .bind(format_ts(created_at))
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_room_pg(&mut tx, &channel.room_id).await?;
                 sqlx::query(
                     "INSERT INTO channels (id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, is_deleted)
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, false)",
@@ -491,9 +527,10 @@ impl Storage {
                 .bind(&channel.base_branch)
                 .bind(&channel.base_commit)
                 .bind(created_at)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
@@ -502,36 +539,48 @@ impl Storage {
     pub async fn update_channel(&self, channel: &Channel) -> Result<(), DomainError> {
         let now = Utc::now();
         let affected = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query(
-                "UPDATE channels SET name = ?, description = ?, status = ?, archived_at = ?, updated_at = ?
-                 WHERE room_id = ? AND id = ? AND is_deleted = 0",
-            )
-            .bind(&channel.name)
-            .bind(&channel.description)
-            .bind(channel.status.as_str())
-            .bind(channel.archived_at.map(format_ts))
-            .bind(format_ts(now))
-            .bind(&channel.room_id)
-            .bind(&channel.id)
-            .execute(p)
-            .await
-            .map_err(map_sqlx_error)?
-            .rows_affected(),
-            DbPool::Postgres(p) => sqlx::query(
-                "UPDATE channels SET name = $1, description = $2, status = $3, archived_at = $4, updated_at = $5
-                 WHERE room_id = $6 AND id = $7 AND NOT is_deleted",
-            )
-            .bind(&channel.name)
-            .bind(&channel.description)
-            .bind(channel.status.as_str())
-            .bind(channel.archived_at)
-            .bind(now)
-            .bind(&channel.room_id)
-            .bind(&channel.id)
-            .execute(p)
-            .await
-            .map_err(map_sqlx_error)?
-            .rows_affected(),
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let affected = sqlx::query(
+                    "UPDATE channels SET name = ?, description = ?, status = ?, archived_at = ?, updated_at = ?
+                     WHERE room_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(&channel.name)
+                .bind(&channel.description)
+                .bind(channel.status.as_str())
+                .bind(channel.archived_at.map(format_ts))
+                .bind(format_ts(now))
+                .bind(&channel.room_id)
+                .bind(&channel.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                affected
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_room_pg(&mut tx, &channel.room_id).await?;
+                lock_channel_pg(&mut tx, &channel.room_id, &channel.id).await?;
+                let affected = sqlx::query(
+                    "UPDATE channels SET name = $1, description = $2, status = $3, archived_at = $4, updated_at = $5
+                     WHERE room_id = $6 AND id = $7 AND NOT is_deleted",
+                )
+                .bind(&channel.name)
+                .bind(&channel.description)
+                .bind(channel.status.as_str())
+                .bind(channel.archived_at)
+                .bind(now)
+                .bind(&channel.room_id)
+                .bind(&channel.id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                affected
+            }
         };
         if affected == 0 {
             return Err(DomainError::not_found("channel_not_found", "频道不存在"));
@@ -546,29 +595,41 @@ impl Storage {
         deleted_at: DateTime<Utc>,
     ) -> Result<(), DomainError> {
         let affected = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query(
-                "UPDATE channels SET is_deleted = 1, deleted_at = ?, updated_at = ?
-                 WHERE room_id = ? AND id = ? AND is_deleted = 0",
-            )
-            .bind(format_ts(deleted_at))
-            .bind(format_ts(deleted_at))
-            .bind(room_id)
-            .bind(channel_id)
-            .execute(p)
-            .await
-            .map_err(map_sqlx_error)?
-            .rows_affected(),
-            DbPool::Postgres(p) => sqlx::query(
-                "UPDATE channels SET is_deleted = true, deleted_at = $1, updated_at = $1
-                 WHERE room_id = $2 AND id = $3 AND NOT is_deleted",
-            )
-            .bind(deleted_at)
-            .bind(room_id)
-            .bind(channel_id)
-            .execute(p)
-            .await
-            .map_err(map_sqlx_error)?
-            .rows_affected(),
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let affected = sqlx::query(
+                    "UPDATE channels SET is_deleted = 1, deleted_at = ?, updated_at = ?
+                     WHERE room_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(format_ts(deleted_at))
+                .bind(format_ts(deleted_at))
+                .bind(room_id)
+                .bind(channel_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                affected
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_room_pg(&mut tx, room_id).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                let affected = sqlx::query(
+                    "UPDATE channels SET is_deleted = true, deleted_at = $1, updated_at = $1
+                     WHERE room_id = $2 AND id = $3 AND NOT is_deleted",
+                )
+                .bind(deleted_at)
+                .bind(room_id)
+                .bind(channel_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                affected
+            }
         };
         if affected == 0 {
             return Err(DomainError::not_found("channel_not_found", "频道不存在"));
@@ -586,6 +647,7 @@ impl Storage {
         let now = Utc::now();
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
                     "INSERT INTO sessions (id, room_id, name, provider, runtime, presence, model, observed_at, created_at)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -608,11 +670,14 @@ impl Storage {
                 .bind(session.observed_at.map(format_ts))
                 .bind(format_ts(now))
                 .bind(format_ts(now))
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_room_pg(&mut tx, room_id).await?;
                 sqlx::query(
                     "INSERT INTO sessions (id, room_id, name, provider, runtime, presence, model, observed_at, created_at)
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
@@ -634,9 +699,10 @@ impl Storage {
                 .bind(&session.model)
                 .bind(session.observed_at)
                 .bind(now)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
@@ -743,6 +809,7 @@ impl Storage {
         let now = Utc::now();
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
                     "INSERT INTO member_groups (id, room_id, channel_id, name, parent_group_id, created_at, is_deleted)
                      VALUES (?, ?, ?, ?, ?, ?, 0)",
@@ -753,11 +820,14 @@ impl Storage {
                 .bind(&group.name)
                 .bind(&group.parent_group_id)
                 .bind(format_ts(now))
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, &group.room_id, &group.channel_id).await?;
                 sqlx::query(
                     "INSERT INTO member_groups (id, room_id, channel_id, name, parent_group_id, created_at, is_deleted)
                      VALUES ($1, $2, $3, $4, $5, $6, false)",
@@ -768,9 +838,10 @@ impl Storage {
                 .bind(&group.name)
                 .bind(&group.parent_group_id)
                 .bind(now)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
@@ -780,6 +851,7 @@ impl Storage {
         let now = Utc::now();
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
                     "UPDATE member_groups SET name = ?, parent_group_id = ?, updated_at = ?
                      WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
@@ -790,11 +862,14 @@ impl Storage {
                 .bind(&group.room_id)
                 .bind(&group.channel_id)
                 .bind(&group.id)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, &group.room_id, &group.channel_id).await?;
                 sqlx::query(
                     "UPDATE member_groups SET name = $1, parent_group_id = $2, updated_at = $3
                      WHERE room_id = $4 AND channel_id = $5 AND id = $6 AND NOT is_deleted",
@@ -805,9 +880,10 @@ impl Storage {
                 .bind(&group.room_id)
                 .bind(&group.channel_id)
                 .bind(&group.id)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
@@ -822,6 +898,7 @@ impl Storage {
     ) -> Result<(), DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
                     "UPDATE member_groups SET is_deleted = 1, deleted_at = ?, updated_at = ?
                      WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
@@ -831,11 +908,14 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(group_id)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
                 sqlx::query(
                     "UPDATE member_groups SET is_deleted = true, deleted_at = $1, updated_at = $1
                      WHERE room_id = $2 AND channel_id = $3 AND id = $4 AND NOT is_deleted",
@@ -844,9 +924,10 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(group_id)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
@@ -942,6 +1023,7 @@ impl Storage {
         let now = Utc::now();
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
                     "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, created_at, is_deleted)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
@@ -959,11 +1041,14 @@ impl Storage {
                 .bind(&member.activity_source)
                 .bind(member.observed_at.map(format_ts))
                 .bind(format_ts(now))
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
                 sqlx::query(
                     "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, created_at, is_deleted)
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false)",
@@ -981,9 +1066,10 @@ impl Storage {
                 .bind(&member.activity_source)
                 .bind(member.observed_at)
                 .bind(now)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
@@ -999,6 +1085,7 @@ impl Storage {
         let now = Utc::now();
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
                     "UPDATE members SET session_id = ?, group_id = ?, name = ?, initials = ?, presence = ?, activity = ?, activity_source = ?, observed_at = ?, updated_at = ?
                      WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
@@ -1015,11 +1102,14 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(&member.id)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
                 sqlx::query(
                     "UPDATE members SET session_id = $1, group_id = $2, name = $3, initials = $4, presence = $5, activity = $6, activity_source = $7, observed_at = $8, updated_at = $9
                      WHERE room_id = $10 AND channel_id = $11 AND id = $12 AND NOT is_deleted",
@@ -1036,9 +1126,10 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(&member.id)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
@@ -1053,6 +1144,7 @@ impl Storage {
     ) -> Result<(), DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
                     "UPDATE members SET is_deleted = 1, deleted_at = ?, updated_at = ?
                      WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
@@ -1062,11 +1154,14 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(member_id)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
                 sqlx::query(
                     "UPDATE members SET is_deleted = true, deleted_at = $1, updated_at = $1
                      WHERE room_id = $2 AND channel_id = $3 AND id = $4 AND NOT is_deleted",
@@ -1075,9 +1170,10 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(member_id)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())

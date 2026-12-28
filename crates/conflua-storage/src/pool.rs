@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use sqlx::{Executor, PgPool, SqlitePool};
+use sqlx::{Executor, PgPool, Sqlite, SqlitePool, Transaction};
 
 use crate::url::validate_postgresql_schema;
 use crate::StorageError;
@@ -15,6 +15,7 @@ pub const DEFAULT_SQLITE_MAX_CONNECTIONS: u32 = 8;
 pub const DEFAULT_POSTGRES_MAX_CONNECTIONS: u32 = 10;
 pub const DEFAULT_POOL_RECYCLE_SECS: u64 = 1800;
 pub const DEFAULT_POOL_IDLE_TIMEOUT_SECS: u64 = 600;
+pub const DEFAULT_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_SECS: u64 = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -41,6 +42,7 @@ pub struct PostgresPoolConfig {
     pub max_connections: u32,
     pub max_lifetime_secs: u64,
     pub idle_timeout_secs: u64,
+    pub idle_in_transaction_timeout_secs: u64,
 }
 
 impl PostgresPoolConfig {
@@ -52,6 +54,7 @@ impl PostgresPoolConfig {
             max_connections: DEFAULT_POSTGRES_MAX_CONNECTIONS,
             max_lifetime_secs: DEFAULT_POOL_RECYCLE_SECS,
             idle_timeout_secs: DEFAULT_POOL_IDLE_TIMEOUT_SECS,
+            idle_in_transaction_timeout_secs: DEFAULT_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_SECS,
         }
     }
 }
@@ -117,6 +120,21 @@ pub async fn open_sqlite_pool(
         .map_err(|err| StorageError::Database(err.to_string()))
 }
 
+/// Begin a short SQLite write transaction using `BEGIN IMMEDIATE` so concurrent writers
+/// queue on `busy_timeout` instead of failing immediately on deferred lock upgrades.
+pub async fn begin_sqlite_write(pool: &SqlitePool) -> Result<Transaction<'_, Sqlite>, sqlx::Error> {
+    pool.begin_with("BEGIN IMMEDIATE").await
+}
+
+/// Format the session-level `SET` statements applied in `after_connect` for PostgreSQL connections.
+pub(crate) fn postgres_after_connect_sql(schema: &str, idle_in_tx_secs: u64) -> (String, String) {
+    let bounded_idle = idle_in_tx_secs.max(1);
+    (
+        format!("SET search_path TO \"{schema}\""),
+        format!("SET idle_in_transaction_session_timeout = '{bounded_idle}s'"),
+    )
+}
+
 /// Open a PostgreSQL connection pool with default schema (`public`) and connect timeout.
 pub async fn open_postgres_pool(
     url: &str,
@@ -130,7 +148,7 @@ pub async fn open_postgres_pool(
 }
 
 /// Open a PostgreSQL connection pool with schema-per-tenant `search_path`,
-/// `max_lifetime`, and `idle_timeout` keepalive settings.
+/// `idle_in_transaction_session_timeout`, `max_lifetime`, and `idle_timeout` settings.
 pub async fn open_postgres_pool_with_config(
     config: &PostgresPoolConfig,
 ) -> Result<PgPool, StorageError> {
@@ -138,20 +156,42 @@ pub async fn open_postgres_pool_with_config(
     let opts = PgConnectOptions::from_str(&config.url)
         .map_err(|_| StorageError::InvalidConfig("Invalid PostgreSQL database.url".into()))?;
 
-    let search_path_sql = format!("SET search_path TO \"{schema}\"");
+    let (search_path_sql, idle_in_tx_sql) =
+        postgres_after_connect_sql(&schema, config.idle_in_transaction_timeout_secs);
     PgPoolOptions::new()
         .max_connections(config.max_connections.max(1))
         .acquire_timeout(Duration::from_secs(config.connect_timeout_secs.max(1)))
         .max_lifetime(Duration::from_secs(config.max_lifetime_secs.max(60)))
         .idle_timeout(Duration::from_secs(config.idle_timeout_secs.max(30)))
         .after_connect(move |conn, _meta| {
-            let sql = search_path_sql.clone();
+            let search_sql = search_path_sql.clone();
+            let idle_sql = idle_in_tx_sql.clone();
             Box::pin(async move {
-                conn.execute(sqlx::query(&sql)).await?;
+                conn.execute(sqlx::query(&search_sql)).await?;
+                conn.execute(sqlx::query(&idle_sql)).await?;
                 Ok(())
             })
         })
         .connect_with(opts)
         .await
         .map_err(|err| StorageError::Database(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postgres_pool_config_defaults_idle_in_transaction_timeout_to_60s() {
+        let cfg = PostgresPoolConfig::new("postgresql://localhost/conflua");
+        assert_eq!(
+            cfg.idle_in_transaction_timeout_secs,
+            DEFAULT_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_SECS
+        );
+        assert_eq!(cfg.idle_in_transaction_timeout_secs, 60);
+        let (search_path, idle_tx) =
+            postgres_after_connect_sql(&cfg.schema, cfg.idle_in_transaction_timeout_secs);
+        assert_eq!(search_path, "SET search_path TO \"public\"");
+        assert_eq!(idle_tx, "SET idle_in_transaction_session_timeout = '60s'");
+    }
 }

@@ -152,11 +152,6 @@ async fn create_task(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let seq = state
-        .storage
-        .next_task_seq(&ch.room_id, &ch.id)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
     let status = match body.status.as_deref() {
         Some(raw) => TaskStatus::parse(raw).ok_or_else(|| {
             AppError::new(
@@ -171,7 +166,7 @@ async fn create_task(
         id: new_tsid(),
         room_id: ch.room_id,
         channel_id: ch.id,
-        seq,
+        seq: 0,
         parent_task_id: body.parent_task_id,
         depends_on_task_ids: body.depends_on_task_ids,
         title: body.title.trim().to_string(),
@@ -187,9 +182,9 @@ async fn create_task(
         finished_at: None,
     };
     task.apply_status_timing(status, now);
-    state
+    let task = state
         .storage
-        .save_task(&task)
+        .create_task_atomic(&mut task)
         .await
         .map_err(|e| AppError::new(e, rid))?;
     Ok((StatusCode::CREATED, Json(task)).into_response())
@@ -305,22 +300,11 @@ async fn clear_tasks(
             parsed.statuses
         }
     };
-    let tasks = state
+    let deleted = state
         .storage
-        .list_tasks(&ch.room_id, &ch.id)
+        .clear_tasks_atomic(&ch.room_id, &ch.id, &targets, Utc::now())
         .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
-    let now = Utc::now();
-    let mut deleted = 0usize;
-    for t in tasks {
-        if targets.iter().any(|s| s == t.status.as_str()) {
-            let _ = state
-                .storage
-                .delete_task(&ch.room_id, &ch.id, &t.id, now)
-                .await;
-            deleted += 1;
-        }
-    }
+        .map_err(|e| AppError::new(e, rid))?;
     Ok(Json(json!({ "deletedCount": deleted })).into_response())
 }
 
@@ -339,4 +323,104 @@ pub fn router() -> Router<AppState> {
             "/channel/{channel_id}/task/{task_id}",
             get(get_task).patch(update_task).delete(delete_task),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use conflua_domain::models::{Channel, ChannelStatus, Room, WorkspaceKind};
+    use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn concurrent_create_task_assigns_contiguous_seqs_and_clear_tasks_is_atomic() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("tasks.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 8).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: dir.path().to_string_lossy().to_string(),
+                raw_workspace_path: dir.path().to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "general".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage.clone(),
+        )
+        .unwrap();
+
+        let mut handles = Vec::new();
+        for i in 0..12 {
+            let st = state.clone();
+            handles.push(tokio::spawn(async move {
+                create_task(
+                    State(st),
+                    Path("c1".to_string()),
+                    None,
+                    JsonBody(CreateTaskBody {
+                        title: format!("task-{i}"),
+                        description: None,
+                        status: Some(if i % 2 == 0 { "done" } else { "todo" }.to_string()),
+                        parent_task_id: None,
+                        depends_on_task_ids: Vec::new(),
+                        assignee_member_id: None,
+                        note: None,
+                        source_message_seq: None,
+                    }),
+                )
+                .await
+            }));
+        }
+        for h in handles {
+            let resp = h.await.unwrap().expect("create_task must succeed");
+            assert_eq!(resp.status(), StatusCode::CREATED);
+        }
+
+        let created = storage.list_tasks("r1", "c1").await.unwrap();
+        let seqs: Vec<i64> = created.iter().map(|t| t.seq).collect();
+        assert_eq!(seqs, (1..=12).collect::<Vec<_>>());
+
+        let resp = clear_tasks(
+            State(state),
+            Path("c1".to_string()),
+            None,
+            axum::body::Bytes::new(),
+        )
+        .await
+        .expect("clear_tasks must succeed");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let remaining = storage.list_tasks("r1", "c1").await.unwrap();
+        assert_eq!(remaining.len(), 6);
+        assert!(remaining.iter().all(|t| t.status == TaskStatus::Todo));
+    }
 }

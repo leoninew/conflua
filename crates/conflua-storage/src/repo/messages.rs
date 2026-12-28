@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::DomainError;
@@ -7,10 +7,37 @@ use conflua_domain::models::{
     MessageGroupMention, RoomEvent, SubmissionMethod,
 };
 use serde_json::Value;
-use sqlx::{postgres::PgRow, sqlite::SqliteRow, Row};
+use sqlx::{postgres::PgRow, sqlite::SqliteRow, PgConnection, Row, SqliteConnection};
 
+use super::locks::{begin_pg_write, begin_sqlite_write, lock_channel_pg};
 use super::{escape_like, format_ts, map_sqlx_error, parse_ts, MessageFilter, Storage};
 use crate::pool::DbPool;
+
+/// Result of an atomic channel-locked message publication.
+#[derive(Debug, Clone)]
+pub enum PublishOutcome {
+    Created(Message),
+    Existing(Message),
+}
+
+/// Complete payload returned by an atomic delivery claim inside a channel transaction.
+#[derive(Debug, Clone)]
+pub struct ClaimedDeliveryRow {
+    pub room_id: String,
+    pub channel_id: String,
+    pub message_id: String,
+    pub message_seq: i64,
+    pub message_content: String,
+    pub capabilities: Vec<CapabilityReference>,
+    pub reply_to_message_seq: Option<i64>,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub recipient_id: String,
+    pub recipient_name: String,
+    pub workspace_path: String,
+    pub session_runtime: Option<String>,
+    pub delivery: Delivery,
+}
 
 fn delivery_from_sqlite(row: &SqliteRow) -> Delivery {
     let status_raw: String = row.get("status");
@@ -83,6 +110,521 @@ fn parse_capabilities(raw: &str) -> Vec<CapabilityReference> {
     serde_json::from_str(raw).unwrap_or_default()
 }
 
+async fn insert_message_sqlite_conn(
+    conn: &mut SqliteConnection,
+    room_id: &str,
+    channel_id: &str,
+    message: &Message,
+) -> Result<(), DomainError> {
+    let caps_json = serde_json::to_string(&message.capabilities).unwrap_or_else(|_| "[]".into());
+    let created_str = format_ts(message.created_at);
+    sqlx::query(
+        "INSERT INTO messages (id, room_id, channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+    )
+    .bind(&message.id)
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&message.sender_id)
+    .bind(&message.reply_to_message_id)
+    .bind(message.seq)
+    .bind(&message.publication_id)
+    .bind(&message.content)
+    .bind(&caps_json)
+    .bind(&created_str)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+
+    for (pos, mid) in message.mentioned_member_ids.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO message_mentions (room_id, message_id, member_id, position, channel_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(room_id)
+        .bind(&message.id)
+        .bind(mid)
+        .bind(pos as i64)
+        .bind(channel_id)
+        .bind(&created_str)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    }
+
+    for (pos, gm) in message.group_mentions.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO message_group_mentions (room_id, message_id, group_id, position, group_name, channel_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(room_id)
+        .bind(&message.id)
+        .bind(&gm.group_id)
+        .bind(pos as i64)
+        .bind(&gm.name)
+        .bind(channel_id)
+        .bind(&created_str)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    }
+
+    for (pos, rid) in message.recipient_ids.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO message_recipients (room_id, message_id, member_id, position, channel_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(room_id)
+        .bind(&message.id)
+        .bind(rid)
+        .bind(pos as i64)
+        .bind(channel_id)
+        .bind(&created_str)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    }
+
+    for d in &message.deliveries {
+        d.validate_submission()?;
+        let receipt_json = d.receipt.as_ref().map(|v| v.to_string());
+        sqlx::query(
+            "INSERT INTO deliveries (id, room_id, channel_id, message_id, target_member_id, target_session_id, client_message_id, status, attempt_count, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, is_deleted)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+        )
+        .bind(&d.id)
+        .bind(room_id)
+        .bind(channel_id)
+        .bind(&message.id)
+        .bind(&d.target_member_id)
+        .bind(&d.target_session_id)
+        .bind(&d.client_message_id)
+        .bind(d.status.as_str())
+        .bind(d.queued_at.map(format_ts))
+        .bind(d.received_at.map(format_ts))
+        .bind(&d.received_item_id)
+        .bind(&d.received_turn_id)
+        .bind(d.activation_attempted_at.map(format_ts))
+        .bind(&d.note)
+        .bind(&d.queued_submission_id)
+        .bind(receipt_json)
+        .bind(d.submission_method.map(|m| m.as_str()))
+        .bind(&d.steered_turn_id)
+        .bind(&d.error)
+        .bind(&created_str)
+        .bind(format_ts(d.updated_at))
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    }
+    Ok(())
+}
+
+async fn insert_message_pg_conn(
+    conn: &mut PgConnection,
+    room_id: &str,
+    channel_id: &str,
+    message: &Message,
+) -> Result<(), DomainError> {
+    let caps_json = serde_json::to_string(&message.capabilities).unwrap_or_else(|_| "[]".into());
+    sqlx::query(
+        "INSERT INTO messages (id, room_id, channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false)",
+    )
+    .bind(&message.id)
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&message.sender_id)
+    .bind(&message.reply_to_message_id)
+    .bind(message.seq)
+    .bind(&message.publication_id)
+    .bind(&message.content)
+    .bind(&caps_json)
+    .bind(message.created_at)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+
+    for (pos, mid) in message.mentioned_member_ids.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO message_mentions (room_id, message_id, member_id, position, channel_id, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(room_id)
+        .bind(&message.id)
+        .bind(mid)
+        .bind(pos as i32)
+        .bind(channel_id)
+        .bind(message.created_at)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    }
+
+    for (pos, gm) in message.group_mentions.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO message_group_mentions (room_id, message_id, group_id, position, group_name, channel_id, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(room_id)
+        .bind(&message.id)
+        .bind(&gm.group_id)
+        .bind(pos as i32)
+        .bind(&gm.name)
+        .bind(channel_id)
+        .bind(message.created_at)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    }
+
+    for (pos, rid) in message.recipient_ids.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO message_recipients (room_id, message_id, member_id, position, channel_id, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(room_id)
+        .bind(&message.id)
+        .bind(rid)
+        .bind(pos as i32)
+        .bind(channel_id)
+        .bind(message.created_at)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    }
+
+    for d in &message.deliveries {
+        d.validate_submission()?;
+        let receipt_json = d.receipt.as_ref().map(|v| v.to_string());
+        sqlx::query(
+            "INSERT INTO deliveries (id, room_id, channel_id, message_id, target_member_id, target_session_id, client_message_id, status, attempt_count, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, is_deleted)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, false)",
+        )
+        .bind(&d.id)
+        .bind(room_id)
+        .bind(channel_id)
+        .bind(&message.id)
+        .bind(&d.target_member_id)
+        .bind(&d.target_session_id)
+        .bind(&d.client_message_id)
+        .bind(d.status.as_str())
+        .bind(d.queued_at)
+        .bind(d.received_at)
+        .bind(&d.received_item_id)
+        .bind(&d.received_turn_id)
+        .bind(d.activation_attempted_at)
+        .bind(&d.note)
+        .bind(&d.queued_submission_id)
+        .bind(receipt_json)
+        .bind(d.submission_method.map(|m| m.as_str()))
+        .bind(&d.steered_turn_id)
+        .bind(&d.error)
+        .bind(message.created_at)
+        .bind(d.updated_at)
+        .execute(&mut *conn)
+        .await
+        .map_err(map_sqlx_error)?;
+    }
+    Ok(())
+}
+
+async fn update_delivery_sqlite_conn(
+    conn: &mut SqliteConnection,
+    room_id: &str,
+    channel_id: &str,
+    delivery: &Delivery,
+) -> Result<(), DomainError> {
+    let receipt_json = delivery.receipt.as_ref().map(|v| v.to_string());
+    sqlx::query(
+        "UPDATE deliveries SET status = ?, queued_at = ?, received_at = ?, received_item_id = ?, received_turn_id = ?, activation_attempted_at = ?, note = ?, queued_submission_id = ?, receipt_metadata = ?, submission_method = ?, steered_turn_id = ?, error = ?, updated_at = ?
+         WHERE room_id = ? AND channel_id = ? AND id = ?",
+    )
+    .bind(delivery.status.as_str())
+    .bind(delivery.queued_at.map(format_ts))
+    .bind(delivery.received_at.map(format_ts))
+    .bind(&delivery.received_item_id)
+    .bind(&delivery.received_turn_id)
+    .bind(delivery.activation_attempted_at.map(format_ts))
+    .bind(&delivery.note)
+    .bind(&delivery.queued_submission_id)
+    .bind(receipt_json)
+    .bind(delivery.submission_method.map(|m| m.as_str()))
+    .bind(&delivery.steered_turn_id)
+    .bind(&delivery.error)
+    .bind(format_ts(delivery.updated_at))
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&delivery.id)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(())
+}
+
+async fn update_delivery_pg_conn(
+    conn: &mut PgConnection,
+    room_id: &str,
+    channel_id: &str,
+    delivery: &Delivery,
+) -> Result<(), DomainError> {
+    let receipt_json = delivery.receipt.as_ref().map(|v| v.to_string());
+    sqlx::query(
+        "UPDATE deliveries SET status = $1, queued_at = $2, received_at = $3, received_item_id = $4, received_turn_id = $5, activation_attempted_at = $6, note = $7, queued_submission_id = $8, receipt_metadata = $9, submission_method = $10, steered_turn_id = $11, error = $12, updated_at = $13
+         WHERE room_id = $14 AND channel_id = $15 AND id = $16",
+    )
+    .bind(delivery.status.as_str())
+    .bind(delivery.queued_at)
+    .bind(delivery.received_at)
+    .bind(&delivery.received_item_id)
+    .bind(&delivery.received_turn_id)
+    .bind(delivery.activation_attempted_at)
+    .bind(&delivery.note)
+    .bind(&delivery.queued_submission_id)
+    .bind(receipt_json)
+    .bind(delivery.submission_method.map(|m| m.as_str()))
+    .bind(&delivery.steered_turn_id)
+    .bind(&delivery.error)
+    .bind(delivery.updated_at)
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&delivery.id)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(())
+}
+
+async fn append_room_event_sqlite_conn(
+    conn: &mut SqliteConnection,
+    room_id: &str,
+    channel_id: &str,
+    kind: &str,
+    entity_id: &str,
+    message_id: Option<&str>,
+    at: DateTime<Utc>,
+) -> Result<i64, DomainError> {
+    let res = sqlx::query(
+        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(kind)
+    .bind(entity_id)
+    .bind(message_id)
+    .bind(format_ts(at))
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(res.last_insert_rowid())
+}
+
+async fn append_room_event_pg_conn(
+    conn: &mut PgConnection,
+    room_id: &str,
+    channel_id: &str,
+    kind: &str,
+    entity_id: &str,
+    message_id: Option<&str>,
+    at: DateTime<Utc>,
+) -> Result<i64, DomainError> {
+    sqlx::query_scalar(
+        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING event_id",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(kind)
+    .bind(entity_id)
+    .bind(message_id)
+    .bind(at)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)
+}
+
+async fn hydrate_message_sqlite_conn(
+    conn: &mut SqliteConnection,
+    room_id: &str,
+    channel_id: &str,
+    row: &SqliteRow,
+) -> Result<Message, DomainError> {
+    let msg_id: String = row.get("id");
+    let sender_id: String = row.get("publisher_id");
+    let sender_name: String = sqlx::query_scalar(
+        "SELECT name FROM members WHERE room_id = ? AND channel_id = ? AND id = ?",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&sender_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?
+    .unwrap_or_default();
+
+    let mentioned_member_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT member_id FROM message_mentions WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY position ASC",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&msg_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+
+    let gm_rows = sqlx::query(
+        "SELECT group_id, group_name FROM message_group_mentions WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY position ASC",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&msg_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let mentioned_group_ids: Vec<String> = gm_rows
+        .iter()
+        .map(|r| r.get::<String, _>("group_id"))
+        .collect();
+    let group_mentions: Vec<MessageGroupMention> = gm_rows
+        .iter()
+        .map(|r| MessageGroupMention {
+            group_id: r.get("group_id"),
+            name: r.get("group_name"),
+        })
+        .collect();
+
+    let recipient_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT member_id FROM message_recipients WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY position ASC",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&msg_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+
+    let delivery_rows = sqlx::query(
+        "SELECT id, target_member_id, target_session_id, client_message_id, status, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
+         FROM deliveries WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY rowid ASC",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&msg_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+
+    let caps_raw: String = row.get("capabilities");
+    let created_raw: String = row.get("created_at");
+    Ok(Message {
+        id: msg_id,
+        publication_id: row.get("publication_id"),
+        seq: row.get("seq"),
+        sender_id,
+        sender_name,
+        content: row.get("content"),
+        capabilities: parse_capabilities(&caps_raw),
+        mentioned_member_ids,
+        mentioned_group_ids,
+        group_mentions,
+        recipient_ids,
+        reply_to_message_id: row.get("reply_to_message_id"),
+        created_at: parse_ts(&created_raw),
+        deliveries: delivery_rows.iter().map(delivery_from_sqlite).collect(),
+    })
+}
+
+async fn hydrate_message_pg_conn(
+    conn: &mut PgConnection,
+    room_id: &str,
+    channel_id: &str,
+    row: &PgRow,
+) -> Result<Message, DomainError> {
+    let msg_id: String = row.get("id");
+    let sender_id: String = row.get("publisher_id");
+    let sender_name: String = sqlx::query_scalar(
+        "SELECT name FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&sender_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?
+    .unwrap_or_default();
+
+    let mentioned_member_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT member_id FROM message_mentions WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY position ASC",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&msg_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+
+    let gm_rows = sqlx::query(
+        "SELECT group_id, group_name FROM message_group_mentions WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY position ASC",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&msg_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let mentioned_group_ids: Vec<String> = gm_rows
+        .iter()
+        .map(|r| r.get::<String, _>("group_id"))
+        .collect();
+    let group_mentions: Vec<MessageGroupMention> = gm_rows
+        .iter()
+        .map(|r| MessageGroupMention {
+            group_id: r.get("group_id"),
+            name: r.get("group_name"),
+        })
+        .collect();
+
+    let recipient_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT member_id FROM message_recipients WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY position ASC",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&msg_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+
+    let delivery_rows = sqlx::query(
+        "SELECT id, target_member_id, target_session_id, client_message_id, status, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
+         FROM deliveries WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY insertion_order ASC",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&msg_id)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+
+    let caps_raw: String = row.get("capabilities");
+    Ok(Message {
+        id: msg_id,
+        publication_id: row.get("publication_id"),
+        seq: row.get("seq"),
+        sender_id,
+        sender_name,
+        content: row.get("content"),
+        capabilities: parse_capabilities(&caps_raw),
+        mentioned_member_ids,
+        mentioned_group_ids,
+        group_mentions,
+        recipient_ids,
+        reply_to_message_id: row.get("reply_to_message_id"),
+        created_at: row.get("created_at"),
+        deliveries: delivery_rows.iter().map(delivery_from_pg).collect(),
+    })
+}
+
 impl Storage {
     // -------------------- Messages --------------------
 
@@ -137,411 +679,140 @@ impl Storage {
         }
     }
 
+    /// Atomically lock the target channel, check `publication_id` idempotency, allocate
+    /// `MAX(seq) + 1`, insert the message with mentions/recipients/deliveries, and append the
+    /// `room_events` row — all inside a single transaction.
+    pub async fn publish_message_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        message: &mut Message,
+    ) -> Result<PublishOutcome, DomainError> {
+        for d in &message.deliveries {
+            d.validate_submission()?;
+        }
+        let event_at = Utc::now();
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                if let Some(pub_id) = message.publication_id.as_deref() {
+                    let existing_row = sqlx::query(
+                        "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
+                         FROM messages
+                         WHERE room_id = ? AND channel_id = ? AND publisher_id = ? AND publication_id = ? AND is_deleted = 0",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(&message.sender_id)
+                    .bind(pub_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                    if let Some(row) = existing_row {
+                        let existing =
+                            hydrate_message_sqlite_conn(&mut tx, room_id, channel_id, &row).await?;
+                        tx.commit().await.map_err(map_sqlx_error)?;
+                        return Ok(PublishOutcome::Existing(existing));
+                    }
+                }
+
+                let max_seq: Option<i64> = sqlx::query_scalar(
+                    "SELECT MAX(seq) FROM messages WHERE room_id = ? AND channel_id = ?",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                message.seq = max_seq.unwrap_or(0) + 1;
+
+                insert_message_sqlite_conn(&mut tx, room_id, channel_id, message).await?;
+                append_room_event_sqlite_conn(
+                    &mut tx,
+                    room_id,
+                    channel_id,
+                    "message",
+                    &message.id,
+                    Some(&message.id),
+                    event_at,
+                )
+                .await?;
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(PublishOutcome::Created(message.clone()))
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                if let Some(pub_id) = message.publication_id.as_deref() {
+                    let existing_row = sqlx::query(
+                        "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
+                         FROM messages
+                         WHERE room_id = $1 AND channel_id = $2 AND publisher_id = $3 AND publication_id = $4 AND NOT is_deleted",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(&message.sender_id)
+                    .bind(pub_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                    if let Some(row) = existing_row {
+                        let existing =
+                            hydrate_message_pg_conn(&mut tx, room_id, channel_id, &row).await?;
+                        tx.commit().await.map_err(map_sqlx_error)?;
+                        return Ok(PublishOutcome::Existing(existing));
+                    }
+                }
+
+                let max_seq: Option<i64> = sqlx::query_scalar(
+                    "SELECT MAX(seq) FROM messages WHERE room_id = $1 AND channel_id = $2",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                message.seq = max_seq.unwrap_or(0) + 1;
+
+                insert_message_pg_conn(&mut tx, room_id, channel_id, message).await?;
+                append_room_event_pg_conn(
+                    &mut tx,
+                    room_id,
+                    channel_id,
+                    "message",
+                    &message.id,
+                    Some(&message.id),
+                    event_at,
+                )
+                .await?;
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(PublishOutcome::Created(message.clone()))
+            }
+        }
+    }
+
     /// Insert a message and all of its mentions, group mentions, recipients, and deliveries
-    /// atomically inside a single database transaction.
+    /// atomically inside a single channel-locked database transaction.
     pub async fn insert_message(
         &self,
         room_id: &str,
         channel_id: &str,
         message: &Message,
     ) -> Result<(), DomainError> {
-        let caps_json =
-            serde_json::to_string(&message.capabilities).unwrap_or_else(|_| "[]".into());
         match &self.pool {
             DbPool::Sqlite(p) => {
-                let mut tx = p.begin().await.map_err(map_sqlx_error)?;
-                let created_str = format_ts(message.created_at);
-                sqlx::query(
-                    "INSERT INTO messages (id, room_id, channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-                )
-                .bind(&message.id)
-                .bind(room_id)
-                .bind(channel_id)
-                .bind(&message.sender_id)
-                .bind(&message.reply_to_message_id)
-                .bind(message.seq)
-                .bind(&message.publication_id)
-                .bind(&message.content)
-                .bind(&caps_json)
-                .bind(&created_str)
-                .execute(&mut *tx)
-                .await
-                .map_err(map_sqlx_error)?;
-
-                for (pos, mid) in message.mentioned_member_ids.iter().enumerate() {
-                    sqlx::query(
-                        "INSERT INTO message_mentions (room_id, message_id, member_id, position, channel_id, created_at)
-                         VALUES (?, ?, ?, ?, ?, ?)",
-                    )
-                    .bind(room_id)
-                    .bind(&message.id)
-                    .bind(mid)
-                    .bind(pos as i64)
-                    .bind(channel_id)
-                    .bind(&created_str)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?;
-                }
-
-                for (pos, gm) in message.group_mentions.iter().enumerate() {
-                    sqlx::query(
-                        "INSERT INTO message_group_mentions (room_id, message_id, group_id, position, group_name, channel_id, created_at)
-                         VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    )
-                    .bind(room_id)
-                    .bind(&message.id)
-                    .bind(&gm.group_id)
-                    .bind(pos as i64)
-                    .bind(&gm.name)
-                    .bind(channel_id)
-                    .bind(&created_str)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?;
-                }
-
-                for (pos, rid) in message.recipient_ids.iter().enumerate() {
-                    sqlx::query(
-                        "INSERT INTO message_recipients (room_id, message_id, member_id, position, channel_id, created_at)
-                         VALUES (?, ?, ?, ?, ?, ?)",
-                    )
-                    .bind(room_id)
-                    .bind(&message.id)
-                    .bind(rid)
-                    .bind(pos as i64)
-                    .bind(channel_id)
-                    .bind(&created_str)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?;
-                }
-
-                for d in &message.deliveries {
-                    d.validate_submission()?;
-                    let receipt_json = d.receipt.as_ref().map(|v| v.to_string());
-                    sqlx::query(
-                        "INSERT INTO deliveries (id, room_id, channel_id, message_id, target_member_id, target_session_id, client_message_id, status, attempt_count, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, is_deleted)
-                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
-                    )
-                    .bind(&d.id)
-                    .bind(room_id)
-                    .bind(channel_id)
-                    .bind(&message.id)
-                    .bind(&d.target_member_id)
-                    .bind(&d.target_session_id)
-                    .bind(&d.client_message_id)
-                    .bind(d.status.as_str())
-                    .bind(d.queued_at.map(format_ts))
-                    .bind(d.received_at.map(format_ts))
-                    .bind(&d.received_item_id)
-                    .bind(&d.received_turn_id)
-                    .bind(d.activation_attempted_at.map(format_ts))
-                    .bind(&d.note)
-                    .bind(&d.queued_submission_id)
-                    .bind(receipt_json)
-                    .bind(d.submission_method.map(|m| m.as_str()))
-                    .bind(&d.steered_turn_id)
-                    .bind(&d.error)
-                    .bind(&created_str)
-                    .bind(format_ts(d.updated_at))
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?;
-                }
-
+                let mut tx = begin_sqlite_write(p).await?;
+                insert_message_sqlite_conn(&mut tx, room_id, channel_id, message).await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
-                let mut tx = p.begin().await.map_err(map_sqlx_error)?;
-                sqlx::query(
-                    "INSERT INTO messages (id, room_id, channel_id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false)",
-                )
-                .bind(&message.id)
-                .bind(room_id)
-                .bind(channel_id)
-                .bind(&message.sender_id)
-                .bind(&message.reply_to_message_id)
-                .bind(message.seq)
-                .bind(&message.publication_id)
-                .bind(&message.content)
-                .bind(&caps_json)
-                .bind(message.created_at)
-                .execute(&mut *tx)
-                .await
-                .map_err(map_sqlx_error)?;
-
-                for (pos, mid) in message.mentioned_member_ids.iter().enumerate() {
-                    sqlx::query(
-                        "INSERT INTO message_mentions (room_id, message_id, member_id, position, channel_id, created_at)
-                         VALUES ($1, $2, $3, $4, $5, $6)",
-                    )
-                    .bind(room_id)
-                    .bind(&message.id)
-                    .bind(mid)
-                    .bind(pos as i32)
-                    .bind(channel_id)
-                    .bind(message.created_at)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?;
-                }
-
-                for (pos, gm) in message.group_mentions.iter().enumerate() {
-                    sqlx::query(
-                        "INSERT INTO message_group_mentions (room_id, message_id, group_id, position, group_name, channel_id, created_at)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                    )
-                    .bind(room_id)
-                    .bind(&message.id)
-                    .bind(&gm.group_id)
-                    .bind(pos as i32)
-                    .bind(&gm.name)
-                    .bind(channel_id)
-                    .bind(message.created_at)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?;
-                }
-
-                for (pos, rid) in message.recipient_ids.iter().enumerate() {
-                    sqlx::query(
-                        "INSERT INTO message_recipients (room_id, message_id, member_id, position, channel_id, created_at)
-                         VALUES ($1, $2, $3, $4, $5, $6)",
-                    )
-                    .bind(room_id)
-                    .bind(&message.id)
-                    .bind(rid)
-                    .bind(pos as i32)
-                    .bind(channel_id)
-                    .bind(message.created_at)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?;
-                }
-
-                for d in &message.deliveries {
-                    d.validate_submission()?;
-                    let receipt_json = d.receipt.as_ref().map(|v| v.to_string());
-                    sqlx::query(
-                        "INSERT INTO deliveries (id, room_id, channel_id, message_id, target_member_id, target_session_id, client_message_id, status, attempt_count, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, is_deleted)
-                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, false)",
-                    )
-                    .bind(&d.id)
-                    .bind(room_id)
-                    .bind(channel_id)
-                    .bind(&message.id)
-                    .bind(&d.target_member_id)
-                    .bind(&d.target_session_id)
-                    .bind(&d.client_message_id)
-                    .bind(d.status.as_str())
-                    .bind(d.queued_at)
-                    .bind(d.received_at)
-                    .bind(&d.received_item_id)
-                    .bind(&d.received_turn_id)
-                    .bind(d.activation_attempted_at)
-                    .bind(&d.note)
-                    .bind(&d.queued_submission_id)
-                    .bind(receipt_json)
-                    .bind(d.submission_method.map(|m| m.as_str()))
-                    .bind(&d.steered_turn_id)
-                    .bind(&d.error)
-                    .bind(message.created_at)
-                    .bind(d.updated_at)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?;
-                }
-
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                insert_message_pg_conn(&mut tx, room_id, channel_id, message).await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
-    }
-
-    async fn hydrate_message_sqlite(
-        &self,
-        pool: &sqlx::SqlitePool,
-        room_id: &str,
-        channel_id: &str,
-        row: &SqliteRow,
-    ) -> Result<Message, DomainError> {
-        let msg_id: String = row.get("id");
-        let sender_id: String = row.get("publisher_id");
-        let sender_name: String = sqlx::query_scalar(
-            "SELECT name FROM members WHERE room_id = ? AND channel_id = ? AND id = ?",
-        )
-        .bind(room_id)
-        .bind(channel_id)
-        .bind(&sender_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(map_sqlx_error)?
-        .unwrap_or_default();
-
-        let mentioned_member_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT member_id FROM message_mentions WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY position ASC",
-        )
-        .bind(room_id)
-        .bind(channel_id)
-        .bind(&msg_id)
-        .fetch_all(pool)
-        .await
-        .map_err(map_sqlx_error)?;
-
-        let gm_rows = sqlx::query(
-            "SELECT group_id, group_name FROM message_group_mentions WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY position ASC",
-        )
-        .bind(room_id)
-        .bind(channel_id)
-        .bind(&msg_id)
-        .fetch_all(pool)
-        .await
-        .map_err(map_sqlx_error)?;
-        let mentioned_group_ids: Vec<String> = gm_rows
-            .iter()
-            .map(|r| r.get::<String, _>("group_id"))
-            .collect();
-        let group_mentions: Vec<MessageGroupMention> = gm_rows
-            .iter()
-            .map(|r| MessageGroupMention {
-                group_id: r.get("group_id"),
-                name: r.get("group_name"),
-            })
-            .collect();
-
-        let recipient_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT member_id FROM message_recipients WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY position ASC",
-        )
-        .bind(room_id)
-        .bind(channel_id)
-        .bind(&msg_id)
-        .fetch_all(pool)
-        .await
-        .map_err(map_sqlx_error)?;
-
-        let delivery_rows = sqlx::query(
-            "SELECT id, target_member_id, target_session_id, client_message_id, status, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
-             FROM deliveries WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY rowid ASC",
-        )
-        .bind(room_id)
-        .bind(channel_id)
-        .bind(&msg_id)
-        .fetch_all(pool)
-        .await
-        .map_err(map_sqlx_error)?;
-
-        let caps_raw: String = row.get("capabilities");
-        let created_raw: String = row.get("created_at");
-        Ok(Message {
-            id: msg_id,
-            publication_id: row.get("publication_id"),
-            seq: row.get("seq"),
-            sender_id,
-            sender_name,
-            content: row.get("content"),
-            capabilities: parse_capabilities(&caps_raw),
-            mentioned_member_ids,
-            mentioned_group_ids,
-            group_mentions,
-            recipient_ids,
-            reply_to_message_id: row.get("reply_to_message_id"),
-            created_at: parse_ts(&created_raw),
-            deliveries: delivery_rows.iter().map(delivery_from_sqlite).collect(),
-        })
-    }
-
-    async fn hydrate_message_pg(
-        &self,
-        pool: &sqlx::PgPool,
-        room_id: &str,
-        channel_id: &str,
-        row: &PgRow,
-    ) -> Result<Message, DomainError> {
-        let msg_id: String = row.get("id");
-        let sender_id: String = row.get("publisher_id");
-        let sender_name: String = sqlx::query_scalar(
-            "SELECT name FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3",
-        )
-        .bind(room_id)
-        .bind(channel_id)
-        .bind(&sender_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(map_sqlx_error)?
-        .unwrap_or_default();
-
-        let mentioned_member_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT member_id FROM message_mentions WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY position ASC",
-        )
-        .bind(room_id)
-        .bind(channel_id)
-        .bind(&msg_id)
-        .fetch_all(pool)
-        .await
-        .map_err(map_sqlx_error)?;
-
-        let gm_rows = sqlx::query(
-            "SELECT group_id, group_name FROM message_group_mentions WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY position ASC",
-        )
-        .bind(room_id)
-        .bind(channel_id)
-        .bind(&msg_id)
-        .fetch_all(pool)
-        .await
-        .map_err(map_sqlx_error)?;
-        let mentioned_group_ids: Vec<String> = gm_rows
-            .iter()
-            .map(|r| r.get::<String, _>("group_id"))
-            .collect();
-        let group_mentions: Vec<MessageGroupMention> = gm_rows
-            .iter()
-            .map(|r| MessageGroupMention {
-                group_id: r.get("group_id"),
-                name: r.get("group_name"),
-            })
-            .collect();
-
-        let recipient_ids: Vec<String> = sqlx::query_scalar(
-            "SELECT member_id FROM message_recipients WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY position ASC",
-        )
-        .bind(room_id)
-        .bind(channel_id)
-        .bind(&msg_id)
-        .fetch_all(pool)
-        .await
-        .map_err(map_sqlx_error)?;
-
-        let delivery_rows = sqlx::query(
-            "SELECT id, target_member_id, target_session_id, client_message_id, status, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
-             FROM deliveries WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY insertion_order ASC",
-        )
-        .bind(room_id)
-        .bind(channel_id)
-        .bind(&msg_id)
-        .fetch_all(pool)
-        .await
-        .map_err(map_sqlx_error)?;
-
-        let caps_raw: String = row.get("capabilities");
-        Ok(Message {
-            id: msg_id,
-            publication_id: row.get("publication_id"),
-            seq: row.get("seq"),
-            sender_id,
-            sender_name,
-            content: row.get("content"),
-            capabilities: parse_capabilities(&caps_raw),
-            mentioned_member_ids,
-            mentioned_group_ids,
-            group_mentions,
-            recipient_ids,
-            reply_to_message_id: row.get("reply_to_message_id"),
-            created_at: row.get("created_at"),
-            deliveries: delivery_rows.iter().map(delivery_from_pg).collect(),
-        })
     }
 
     pub async fn find_message(
@@ -552,6 +823,7 @@ impl Storage {
     ) -> Result<Option<Message>, DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
                      FROM messages WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
@@ -559,18 +831,18 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(message_id)
-                .fetch_optional(p)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(map_sqlx_error)?;
                 match row {
                     Some(r) => Ok(Some(
-                        self.hydrate_message_sqlite(p, room_id, channel_id, &r)
-                            .await?,
+                        hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, &r).await?,
                     )),
                     None => Ok(None),
                 }
             }
             DbPool::Postgres(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
                      FROM messages WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
@@ -578,12 +850,12 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(message_id)
-                .fetch_optional(p)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(map_sqlx_error)?;
                 match row {
                     Some(r) => Ok(Some(
-                        self.hydrate_message_pg(p, room_id, channel_id, &r).await?,
+                        hydrate_message_pg_conn(&mut conn, room_id, channel_id, &r).await?,
                     )),
                     None => Ok(None),
                 }
@@ -599,6 +871,7 @@ impl Storage {
     ) -> Result<Option<Message>, DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
                      FROM messages WHERE room_id = ? AND channel_id = ? AND seq = ? AND is_deleted = 0",
@@ -606,18 +879,18 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(seq)
-                .fetch_optional(p)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(map_sqlx_error)?;
                 match row {
                     Some(r) => Ok(Some(
-                        self.hydrate_message_sqlite(p, room_id, channel_id, &r)
-                            .await?,
+                        hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, &r).await?,
                     )),
                     None => Ok(None),
                 }
             }
             DbPool::Postgres(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
                      FROM messages WHERE room_id = $1 AND channel_id = $2 AND seq = $3 AND NOT is_deleted",
@@ -625,12 +898,12 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(seq)
-                .fetch_optional(p)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(map_sqlx_error)?;
                 match row {
                     Some(r) => Ok(Some(
-                        self.hydrate_message_pg(p, room_id, channel_id, &r).await?,
+                        hydrate_message_pg_conn(&mut conn, room_id, channel_id, &r).await?,
                     )),
                     None => Ok(None),
                 }
@@ -647,6 +920,7 @@ impl Storage {
     ) -> Result<Option<Message>, DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
                      FROM messages WHERE room_id = ? AND channel_id = ? AND publisher_id = ? AND publication_id = ? AND is_deleted = 0",
@@ -655,18 +929,18 @@ impl Storage {
                 .bind(channel_id)
                 .bind(publisher_id)
                 .bind(publication_id)
-                .fetch_optional(p)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(map_sqlx_error)?;
                 match row {
                     Some(r) => Ok(Some(
-                        self.hydrate_message_sqlite(p, room_id, channel_id, &r)
-                            .await?,
+                        hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, &r).await?,
                     )),
                     None => Ok(None),
                 }
             }
             DbPool::Postgres(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
                      FROM messages WHERE room_id = $1 AND channel_id = $2 AND publisher_id = $3 AND publication_id = $4 AND NOT is_deleted",
@@ -675,12 +949,12 @@ impl Storage {
                 .bind(channel_id)
                 .bind(publisher_id)
                 .bind(publication_id)
-                .fetch_optional(p)
+                .fetch_optional(&mut *conn)
                 .await
                 .map_err(map_sqlx_error)?;
                 match row {
                     Some(r) => Ok(Some(
-                        self.hydrate_message_pg(p, room_id, channel_id, &r).await?,
+                        hydrate_message_pg_conn(&mut conn, room_id, channel_id, &r).await?,
                     )),
                     None => Ok(None),
                 }
@@ -699,6 +973,7 @@ impl Storage {
         let limit = filter.normalized_limit();
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut clauses = vec![
                     "m.room_id = ?".to_string(),
                     "m.channel_id = ?".to_string(),
@@ -754,17 +1029,15 @@ impl Storage {
                     };
                 }
                 q = q.bind(limit);
-                let rows = q.fetch_all(p).await.map_err(map_sqlx_error)?;
+                let rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
                 let mut out = Vec::with_capacity(rows.len());
                 for r in rows.iter().rev() {
-                    out.push(
-                        self.hydrate_message_sqlite(p, room_id, channel_id, r)
-                            .await?,
-                    );
+                    out.push(hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, r).await?);
                 }
                 Ok(out)
             }
             DbPool::Postgres(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut idx = 1usize;
                 let mut next_param = || {
                     let s = format!("${idx}");
@@ -834,10 +1107,10 @@ impl Storage {
                     };
                 }
                 q = q.bind(limit);
-                let rows = q.fetch_all(p).await.map_err(map_sqlx_error)?;
+                let rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
                 let mut out = Vec::with_capacity(rows.len());
                 for r in rows.iter().rev() {
-                    out.push(self.hydrate_message_pg(p, room_id, channel_id, r).await?);
+                    out.push(hydrate_message_pg_conn(&mut conn, room_id, channel_id, r).await?);
                 }
                 Ok(out)
             }
@@ -853,6 +1126,7 @@ impl Storage {
     ) -> Result<(), DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
                     "UPDATE messages SET is_deleted = 1, deleted_at = ?, updated_at = ?
                      WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
@@ -862,11 +1136,14 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(message_id)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
                 sqlx::query(
                     "UPDATE messages SET is_deleted = true, deleted_at = $1, updated_at = $1
                      WHERE room_id = $2 AND channel_id = $3 AND id = $4 AND NOT is_deleted",
@@ -875,15 +1152,607 @@ impl Storage {
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(message_id)
-                .execute(p)
+                .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
     }
 
     // -------------------- Deliveries --------------------
+
+    /// Lightweight read-only probe returning distinct active `(room_id, channel_id)` pairs that
+    /// currently have at least one eligible `pending` delivery (no write locks, no full room scan).
+    pub async fn list_pending_delivery_channels(
+        &self,
+        excluded_sessions: &HashSet<String>,
+    ) -> Result<Vec<(String, String)>, DomainError> {
+        let now = Utc::now();
+        let mut excluded: Vec<&str> = excluded_sessions.iter().map(String::as_str).collect();
+        excluded.sort_unstable();
+
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let now_str = format_ts(now);
+                let excl_clause = if excluded.is_empty() {
+                    String::new()
+                } else {
+                    let placeholders = vec!["?"; excluded.len()].join(", ");
+                    format!(" AND d.target_session_id NOT IN ({placeholders})")
+                };
+                let sql = format!(
+                    "SELECT DISTINCT d.room_id, d.channel_id
+                     FROM deliveries d
+                     JOIN messages m
+                       ON m.room_id = d.room_id AND m.channel_id = d.channel_id AND m.id = d.message_id
+                     JOIN channels c
+                       ON c.room_id = d.room_id AND c.id = d.channel_id
+                     JOIN rooms r
+                       ON r.id = d.room_id
+                     WHERE d.status = 'pending'
+                       AND d.is_deleted = 0
+                       AND m.is_deleted = 0
+                       AND c.is_deleted = 0
+                       AND c.status = 'active'
+                       AND r.is_deleted = 0
+                       AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM deliveries active
+                           WHERE active.target_session_id = d.target_session_id
+                             AND active.status = 'submitting'
+                             AND active.is_deleted = 0
+                       ){excl_clause}
+                     ORDER BY d.room_id ASC, d.channel_id ASC"
+                );
+                let mut q = sqlx::query(&sql).bind(&now_str);
+                for sid in &excluded {
+                    q = q.bind(*sid);
+                }
+                let rows = q.fetch_all(p).await.map_err(map_sqlx_error)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| (r.get("room_id"), r.get("channel_id")))
+                    .collect())
+            }
+            DbPool::Postgres(p) => {
+                let rows = if excluded.is_empty() {
+                    sqlx::query(
+                        "SELECT DISTINCT d.room_id, d.channel_id
+                         FROM deliveries d
+                         JOIN messages m
+                           ON m.room_id = d.room_id AND m.channel_id = d.channel_id AND m.id = d.message_id
+                         JOIN channels c
+                           ON c.room_id = d.room_id AND c.id = d.channel_id
+                         JOIN rooms r
+                           ON r.id = d.room_id
+                         WHERE d.status = 'pending'
+                           AND NOT d.is_deleted
+                           AND NOT m.is_deleted
+                           AND NOT c.is_deleted
+                           AND c.status = 'active'
+                           AND NOT r.is_deleted
+                           AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= $1)
+                           AND NOT EXISTS (
+                               SELECT 1 FROM deliveries active
+                               WHERE active.target_session_id = d.target_session_id
+                                 AND active.status = 'submitting'
+                                 AND NOT active.is_deleted
+                           )
+                         ORDER BY d.room_id ASC, d.channel_id ASC",
+                    )
+                    .bind(now)
+                    .fetch_all(p)
+                    .await
+                    .map_err(map_sqlx_error)?
+                } else {
+                    sqlx::query(
+                        "SELECT DISTINCT d.room_id, d.channel_id
+                         FROM deliveries d
+                         JOIN messages m
+                           ON m.room_id = d.room_id AND m.channel_id = d.channel_id AND m.id = d.message_id
+                         JOIN channels c
+                           ON c.room_id = d.room_id AND c.id = d.channel_id
+                         JOIN rooms r
+                           ON r.id = d.room_id
+                         WHERE d.status = 'pending'
+                           AND NOT d.is_deleted
+                           AND NOT m.is_deleted
+                           AND NOT c.is_deleted
+                           AND c.status = 'active'
+                           AND NOT r.is_deleted
+                           AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= $1)
+                           AND NOT (d.target_session_id = ANY($2::text[]))
+                           AND NOT EXISTS (
+                               SELECT 1 FROM deliveries active
+                               WHERE active.target_session_id = d.target_session_id
+                                 AND active.status = 'submitting'
+                                 AND NOT active.is_deleted
+                           )
+                         ORDER BY d.room_id ASC, d.channel_id ASC",
+                    )
+                    .bind(now)
+                    .bind(&excluded)
+                    .fetch_all(p)
+                    .await
+                    .map_err(map_sqlx_error)?
+                };
+                Ok(rows
+                    .into_iter()
+                    .map(|r| (r.get("room_id"), r.get("channel_id")))
+                    .collect())
+            }
+        }
+    }
+
+    /// Lock `(room_id, channel_id)` and atomically transition the earliest eligible `pending`
+    /// delivery to `submitting` (`WHERE status = 'pending' AND is_deleted = false`), returning
+    /// the full claim payload needed for dispatch.
+    pub async fn claim_next_pending_delivery_in_channel(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        excluded_sessions: &HashSet<String>,
+        now: DateTime<Utc>,
+    ) -> Result<Option<ClaimedDeliveryRow>, DomainError> {
+        let mut excluded: Vec<&str> = excluded_sessions.iter().map(String::as_str).collect();
+        excluded.sort_unstable();
+
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let now_str = format_ts(now);
+                let excl_clause = if excluded.is_empty() {
+                    String::new()
+                } else {
+                    let placeholders = vec!["?"; excluded.len()].join(", ");
+                    format!(" AND d.target_session_id NOT IN ({placeholders})")
+                };
+                let select_sql = format!(
+                    "SELECT d.id AS delivery_id, d.message_id, d.target_member_id, d.target_session_id
+                     FROM deliveries d
+                     JOIN messages m
+                       ON m.room_id = d.room_id AND m.channel_id = d.channel_id AND m.id = d.message_id
+                     JOIN channels c
+                       ON c.room_id = d.room_id AND c.id = d.channel_id
+                     JOIN rooms r
+                       ON r.id = d.room_id
+                     WHERE d.room_id = ?
+                       AND d.channel_id = ?
+                       AND d.status = 'pending'
+                       AND d.is_deleted = 0
+                       AND m.is_deleted = 0
+                       AND c.is_deleted = 0
+                       AND c.status = 'active'
+                       AND r.is_deleted = 0
+                       AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= ?)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM deliveries active
+                           WHERE active.target_session_id = d.target_session_id
+                             AND active.status = 'submitting'
+                             AND active.is_deleted = 0
+                       ){excl_clause}
+                     ORDER BY d.rowid ASC
+                     LIMIT 1"
+                );
+                let mut q = sqlx::query(&select_sql)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(&now_str);
+                for sid in &excluded {
+                    q = q.bind(*sid);
+                }
+                let Some(cand) = q.fetch_optional(&mut *tx).await.map_err(map_sqlx_error)? else {
+                    tx.commit().await.map_err(map_sqlx_error)?;
+                    return Ok(None);
+                };
+
+                let delivery_id: String = cand.get("delivery_id");
+                let message_id: String = cand.get("message_id");
+                let target_member_id: String = cand.get("target_member_id");
+                let target_session_id: String = cand.get("target_session_id");
+
+                let updated = sqlx::query(
+                    "UPDATE deliveries
+                     SET status = 'submitting',
+                         updated_at = ?,
+                         attempt_count = attempt_count + 1,
+                         next_attempt_at = NULL
+                     WHERE room_id = ? AND channel_id = ? AND id = ?
+                       AND status = 'pending' AND is_deleted = 0",
+                )
+                .bind(&now_str)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&delivery_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                if updated != 1 {
+                    tx.commit().await.map_err(map_sqlx_error)?;
+                    return Ok(None);
+                }
+
+                let delivery_row = sqlx::query(
+                    "SELECT id, target_member_id, target_session_id, client_message_id, status, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
+                     FROM deliveries
+                     WHERE room_id = ? AND channel_id = ? AND id = ?",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&delivery_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let delivery = delivery_from_sqlite(&delivery_row);
+
+                let msg_row = sqlx::query(
+                    "SELECT seq, publisher_id, content, capabilities, reply_to_message_id
+                     FROM messages
+                     WHERE room_id = ? AND channel_id = ? AND id = ?",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&message_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let message_seq: i64 = msg_row.get("seq");
+                let sender_id: String = msg_row.get("publisher_id");
+                let message_content: String = msg_row.get("content");
+                let caps_raw: String = msg_row.get("capabilities");
+                let reply_to_message_id: Option<String> = msg_row.get("reply_to_message_id");
+
+                let reply_to_message_seq = if let Some(ref reply_id) = reply_to_message_id {
+                    sqlx::query_scalar(
+                        "SELECT seq FROM messages
+                         WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(reply_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                } else {
+                    None
+                };
+
+                let sender_name: String = sqlx::query_scalar(
+                    "SELECT name FROM members WHERE room_id = ? AND channel_id = ? AND id = ?",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&sender_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .unwrap_or_default();
+
+                let recipient_name: String = sqlx::query_scalar(
+                    "SELECT name FROM members WHERE room_id = ? AND channel_id = ? AND id = ?",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&target_member_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .unwrap_or_default();
+
+                let ws_row = sqlx::query(
+                    "SELECT c.worktree_path, r.workspace_path
+                     FROM channels c
+                     JOIN rooms r ON r.id = c.room_id
+                     WHERE c.room_id = ? AND c.id = ?",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let worktree_path: Option<String> = ws_row.get("worktree_path");
+                let room_workspace: String = ws_row.get("workspace_path");
+                let workspace_path = worktree_path
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or(room_workspace);
+
+                let session_runtime: Option<String> =
+                    sqlx::query_scalar("SELECT runtime FROM sessions WHERE room_id = ? AND id = ?")
+                        .bind(room_id)
+                        .bind(&target_session_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(map_sqlx_error)?;
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(Some(ClaimedDeliveryRow {
+                    room_id: room_id.to_string(),
+                    channel_id: channel_id.to_string(),
+                    message_id,
+                    message_seq,
+                    message_content,
+                    capabilities: parse_capabilities(&caps_raw),
+                    reply_to_message_seq,
+                    sender_id,
+                    sender_name,
+                    recipient_id: target_member_id,
+                    recipient_name,
+                    workspace_path,
+                    session_runtime,
+                    delivery,
+                }))
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+
+                let cand = if excluded.is_empty() {
+                    sqlx::query(
+                        "SELECT d.id AS delivery_id, d.message_id, d.target_member_id, d.target_session_id
+                         FROM deliveries d
+                         JOIN messages m
+                           ON m.room_id = d.room_id AND m.channel_id = d.channel_id AND m.id = d.message_id
+                         JOIN channels c
+                           ON c.room_id = d.room_id AND c.id = d.channel_id
+                         JOIN rooms r
+                           ON r.id = d.room_id
+                         WHERE d.room_id = $1
+                           AND d.channel_id = $2
+                           AND d.status = 'pending'
+                           AND NOT d.is_deleted
+                           AND NOT m.is_deleted
+                           AND NOT c.is_deleted
+                           AND c.status = 'active'
+                           AND NOT r.is_deleted
+                           AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= $3)
+                           AND NOT EXISTS (
+                               SELECT 1 FROM deliveries active
+                               WHERE active.target_session_id = d.target_session_id
+                                 AND active.status = 'submitting'
+                                 AND NOT active.is_deleted
+                           )
+                         ORDER BY d.insertion_order ASC
+                         LIMIT 1",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(now)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                } else {
+                    sqlx::query(
+                        "SELECT d.id AS delivery_id, d.message_id, d.target_member_id, d.target_session_id
+                         FROM deliveries d
+                         JOIN messages m
+                           ON m.room_id = d.room_id AND m.channel_id = d.channel_id AND m.id = d.message_id
+                         JOIN channels c
+                           ON c.room_id = d.room_id AND c.id = d.channel_id
+                         JOIN rooms r
+                           ON r.id = d.room_id
+                         WHERE d.room_id = $1
+                           AND d.channel_id = $2
+                           AND d.status = 'pending'
+                           AND NOT d.is_deleted
+                           AND NOT m.is_deleted
+                           AND NOT c.is_deleted
+                           AND c.status = 'active'
+                           AND NOT r.is_deleted
+                           AND (d.next_attempt_at IS NULL OR d.next_attempt_at <= $3)
+                           AND NOT (d.target_session_id = ANY($4::text[]))
+                           AND NOT EXISTS (
+                               SELECT 1 FROM deliveries active
+                               WHERE active.target_session_id = d.target_session_id
+                                 AND active.status = 'submitting'
+                                 AND NOT active.is_deleted
+                           )
+                         ORDER BY d.insertion_order ASC
+                         LIMIT 1",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(now)
+                    .bind(&excluded)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                };
+
+                let Some(cand) = cand else {
+                    tx.commit().await.map_err(map_sqlx_error)?;
+                    return Ok(None);
+                };
+
+                let delivery_id: String = cand.get("delivery_id");
+                let message_id: String = cand.get("message_id");
+                let target_member_id: String = cand.get("target_member_id");
+                let target_session_id: String = cand.get("target_session_id");
+
+                let updated = sqlx::query(
+                    "UPDATE deliveries
+                     SET status = 'submitting',
+                         updated_at = $1,
+                         attempt_count = attempt_count + 1,
+                         next_attempt_at = NULL
+                     WHERE room_id = $2 AND channel_id = $3 AND id = $4
+                       AND status = 'pending' AND NOT is_deleted",
+                )
+                .bind(now)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&delivery_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                if updated != 1 {
+                    tx.commit().await.map_err(map_sqlx_error)?;
+                    return Ok(None);
+                }
+
+                let delivery_row = sqlx::query(
+                    "SELECT id, target_member_id, target_session_id, client_message_id, status, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
+                     FROM deliveries
+                     WHERE room_id = $1 AND channel_id = $2 AND id = $3",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&delivery_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let delivery = delivery_from_pg(&delivery_row);
+
+                let msg_row = sqlx::query(
+                    "SELECT seq, publisher_id, content, capabilities, reply_to_message_id
+                     FROM messages
+                     WHERE room_id = $1 AND channel_id = $2 AND id = $3",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&message_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let message_seq: i64 = msg_row.get("seq");
+                let sender_id: String = msg_row.get("publisher_id");
+                let message_content: String = msg_row.get("content");
+                let caps_raw: String = msg_row.get("capabilities");
+                let reply_to_message_id: Option<String> = msg_row.get("reply_to_message_id");
+
+                let reply_to_message_seq = if let Some(ref reply_id) = reply_to_message_id {
+                    sqlx::query_scalar(
+                        "SELECT seq FROM messages
+                         WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(reply_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                } else {
+                    None
+                };
+
+                let sender_name: String = sqlx::query_scalar(
+                    "SELECT name FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&sender_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .unwrap_or_default();
+
+                let recipient_name: String = sqlx::query_scalar(
+                    "SELECT name FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&target_member_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .unwrap_or_default();
+
+                let ws_row = sqlx::query(
+                    "SELECT c.worktree_path, r.workspace_path
+                     FROM channels c
+                     JOIN rooms r ON r.id = c.room_id
+                     WHERE c.room_id = $1 AND c.id = $2",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let worktree_path: Option<String> = ws_row.get("worktree_path");
+                let room_workspace: String = ws_row.get("workspace_path");
+                let workspace_path = worktree_path
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or(room_workspace);
+
+                let session_runtime: Option<String> = sqlx::query_scalar(
+                    "SELECT runtime FROM sessions WHERE room_id = $1 AND id = $2",
+                )
+                .bind(room_id)
+                .bind(&target_session_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(Some(ClaimedDeliveryRow {
+                    room_id: room_id.to_string(),
+                    channel_id: channel_id.to_string(),
+                    message_id,
+                    message_seq,
+                    message_content,
+                    capabilities: parse_capabilities(&caps_raw),
+                    reply_to_message_seq,
+                    sender_id,
+                    sender_name,
+                    recipient_id: target_member_id,
+                    recipient_name,
+                    workspace_path,
+                    session_runtime,
+                    delivery,
+                }))
+            }
+        }
+    }
+
+    /// Lock `(room_id, channel_id)`, update the delivery status/receipt, and append the matching
+    /// `room_events` row atomically inside a single transaction.
+    pub async fn complete_delivery_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        message_id: &str,
+        delivery: &Delivery,
+    ) -> Result<(), DomainError> {
+        delivery.validate_submission()?;
+        let event_at = Utc::now();
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                update_delivery_sqlite_conn(&mut tx, room_id, channel_id, delivery).await?;
+                append_room_event_sqlite_conn(
+                    &mut tx,
+                    room_id,
+                    channel_id,
+                    "delivery",
+                    &delivery.id,
+                    Some(message_id),
+                    event_at,
+                )
+                .await?;
+                tx.commit().await.map_err(map_sqlx_error)?;
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                update_delivery_pg_conn(&mut tx, room_id, channel_id, delivery).await?;
+                append_room_event_pg_conn(
+                    &mut tx,
+                    room_id,
+                    channel_id,
+                    "delivery",
+                    &delivery.id,
+                    Some(message_id),
+                    event_at,
+                )
+                .await?;
+                tx.commit().await.map_err(map_sqlx_error)?;
+            }
+        }
+        Ok(())
+    }
 
     pub async fn update_delivery(
         &self,
@@ -892,57 +1761,17 @@ impl Storage {
         delivery: &Delivery,
     ) -> Result<(), DomainError> {
         delivery.validate_submission()?;
-        let receipt_json = delivery.receipt.as_ref().map(|v| v.to_string());
         match &self.pool {
             DbPool::Sqlite(p) => {
-                sqlx::query(
-                    "UPDATE deliveries SET status = ?, queued_at = ?, received_at = ?, received_item_id = ?, received_turn_id = ?, activation_attempted_at = ?, note = ?, queued_submission_id = ?, receipt_metadata = ?, submission_method = ?, steered_turn_id = ?, error = ?, updated_at = ?
-                     WHERE room_id = ? AND channel_id = ? AND id = ?",
-                )
-                .bind(delivery.status.as_str())
-                .bind(delivery.queued_at.map(format_ts))
-                .bind(delivery.received_at.map(format_ts))
-                .bind(&delivery.received_item_id)
-                .bind(&delivery.received_turn_id)
-                .bind(delivery.activation_attempted_at.map(format_ts))
-                .bind(&delivery.note)
-                .bind(&delivery.queued_submission_id)
-                .bind(receipt_json)
-                .bind(delivery.submission_method.map(|m| m.as_str()))
-                .bind(&delivery.steered_turn_id)
-                .bind(&delivery.error)
-                .bind(format_ts(delivery.updated_at))
-                .bind(room_id)
-                .bind(channel_id)
-                .bind(&delivery.id)
-                .execute(p)
-                .await
-                .map_err(map_sqlx_error)?;
+                let mut tx = begin_sqlite_write(p).await?;
+                update_delivery_sqlite_conn(&mut tx, room_id, channel_id, delivery).await?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
-                sqlx::query(
-                    "UPDATE deliveries SET status = $1, queued_at = $2, received_at = $3, received_item_id = $4, received_turn_id = $5, activation_attempted_at = $6, note = $7, queued_submission_id = $8, receipt_metadata = $9, submission_method = $10, steered_turn_id = $11, error = $12, updated_at = $13
-                     WHERE room_id = $14 AND channel_id = $15 AND id = $16",
-                )
-                .bind(delivery.status.as_str())
-                .bind(delivery.queued_at)
-                .bind(delivery.received_at)
-                .bind(&delivery.received_item_id)
-                .bind(&delivery.received_turn_id)
-                .bind(delivery.activation_attempted_at)
-                .bind(&delivery.note)
-                .bind(&delivery.queued_submission_id)
-                .bind(receipt_json)
-                .bind(delivery.submission_method.map(|m| m.as_str()))
-                .bind(&delivery.steered_turn_id)
-                .bind(&delivery.error)
-                .bind(delivery.updated_at)
-                .bind(room_id)
-                .bind(channel_id)
-                .bind(&delivery.id)
-                .execute(p)
-                .await
-                .map_err(map_sqlx_error)?;
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                update_delivery_pg_conn(&mut tx, room_id, channel_id, delivery).await?;
+                tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
@@ -1063,31 +1892,42 @@ impl Storage {
         at: DateTime<Utc>,
     ) -> Result<u64, DomainError> {
         match &self.pool {
-            DbPool::Sqlite(p) => Ok(sqlx::query(
-                "UPDATE deliveries SET is_deleted = 1, deleted_at = ?, updated_at = ?
-                 WHERE room_id = ? AND channel_id = ? AND message_id = ? AND is_deleted = 0 AND status IN ('pending', 'submitting', 'queued')",
-            )
-            .bind(format_ts(at))
-            .bind(format_ts(at))
-            .bind(room_id)
-            .bind(channel_id)
-            .bind(message_id)
-            .execute(p)
-            .await
-            .map_err(map_sqlx_error)?
-            .rows_affected()),
-            DbPool::Postgres(p) => Ok(sqlx::query(
-                "UPDATE deliveries SET is_deleted = true, deleted_at = $1, updated_at = $1
-                 WHERE room_id = $2 AND channel_id = $3 AND message_id = $4 AND NOT is_deleted AND status IN ('pending', 'submitting', 'queued')",
-            )
-            .bind(at)
-            .bind(room_id)
-            .bind(channel_id)
-            .bind(message_id)
-            .execute(p)
-            .await
-            .map_err(map_sqlx_error)?
-            .rows_affected()),
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let affected = sqlx::query(
+                    "UPDATE deliveries SET is_deleted = 1, deleted_at = ?, updated_at = ?
+                     WHERE room_id = ? AND channel_id = ? AND message_id = ? AND is_deleted = 0 AND status IN ('pending', 'submitting', 'queued')",
+                )
+                .bind(format_ts(at))
+                .bind(format_ts(at))
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(affected)
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                let affected = sqlx::query(
+                    "UPDATE deliveries SET is_deleted = true, deleted_at = $1, updated_at = $1
+                     WHERE room_id = $2 AND channel_id = $3 AND message_id = $4 AND NOT is_deleted AND status IN ('pending', 'submitting', 'queued')",
+                )
+                .bind(at)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(affected)
+            }
         }
     }
 
@@ -1104,35 +1944,22 @@ impl Storage {
         let now = Utc::now();
         match &self.pool {
             DbPool::Sqlite(p) => {
-                let res = sqlx::query(
-                    "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
-                     VALUES (?, ?, ?, ?, ?, ?)",
+                let mut tx = begin_sqlite_write(p).await?;
+                let id = append_room_event_sqlite_conn(
+                    &mut tx, room_id, channel_id, kind, entity_id, message_id, now,
                 )
-                .bind(room_id)
-                .bind(channel_id)
-                .bind(kind)
-                .bind(entity_id)
-                .bind(message_id)
-                .bind(format_ts(now))
-                .execute(p)
-                .await
-                .map_err(map_sqlx_error)?;
-                Ok(res.last_insert_rowid())
+                .await?;
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(id)
             }
             DbPool::Postgres(p) => {
-                let id: i64 = sqlx::query_scalar(
-                    "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
-                     VALUES ($1, $2, $3, $4, $5, $6) RETURNING event_id",
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                let id = append_room_event_pg_conn(
+                    &mut tx, room_id, channel_id, kind, entity_id, message_id, now,
                 )
-                .bind(room_id)
-                .bind(channel_id)
-                .bind(kind)
-                .bind(entity_id)
-                .bind(message_id)
-                .bind(now)
-                .fetch_one(p)
-                .await
-                .map_err(map_sqlx_error)?;
+                .await?;
+                tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(id)
             }
         }
@@ -1295,7 +2122,7 @@ impl Storage {
     ) -> Result<(), DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
-                let mut tx = p.begin().await.map_err(map_sqlx_error)?;
+                let mut tx = begin_sqlite_write(p).await?;
                 let provided = format_ts(query.provided_at);
                 sqlx::query(
                     "INSERT INTO member_context_queries (id, room_id, channel_id, member_id, message_id, keyword, before_seq, after_seq, page_limit, provided_at, created_at)
@@ -1334,7 +2161,8 @@ impl Storage {
                 tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
-                let mut tx = p.begin().await.map_err(map_sqlx_error)?;
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, &query.room_id, &query.channel_id).await?;
                 sqlx::query(
                     "INSERT INTO member_context_queries (id, room_id, channel_id, member_id, message_id, keyword, before_seq, after_seq, page_limit, provided_at, created_at)
                      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)",

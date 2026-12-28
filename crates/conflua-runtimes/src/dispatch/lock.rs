@@ -1,12 +1,20 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
+use conflua_domain::tsid::new_tsid;
+use regex::Regex;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::traits::BoxFuture;
 
-/// Exclusive dispatcher ownership guard (file lock for SQLite, advisory lock for PostgreSQL).
+pub const DEFAULT_DISPATCH_LEASE_SCOPE: &str = "dispatch";
+pub const DEFAULT_DISPATCH_LEASE_TTL_SECS: f64 = 30.0;
+pub const DEFAULT_BUSY_LOG_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Exclusive dispatcher ownership guard (file lock for SQLite, short-transaction lease for PostgreSQL).
 pub trait DispatchLock: Send + Sync {
     fn acquire<'a>(&'a self) -> BoxFuture<'a, bool>;
     fn verify<'a>(&'a self) -> BoxFuture<'a, bool>;
@@ -91,6 +99,252 @@ impl Drop for FileDispatchLock {
     }
 }
 
+/// Decoupled persistence port for short-transaction PostgreSQL `dispatch_leases` operations.
+pub trait PostgresLeaseStore: Send + Sync {
+    fn acquire_lease<'a>(
+        &'a self,
+        scope: &'a str,
+        owner_id: &'a str,
+        ttl_secs: f64,
+    ) -> BoxFuture<'a, Result<bool, String>>;
+
+    fn renew_lease<'a>(
+        &'a self,
+        scope: &'a str,
+        owner_id: &'a str,
+        ttl_secs: f64,
+    ) -> BoxFuture<'a, Result<bool, String>>;
+
+    fn release_lease<'a>(
+        &'a self,
+        scope: &'a str,
+        owner_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>>;
+}
+
+/// Redact any DSN/URL credentials or sensitive key=value pairs from lease error messages
+/// so lease warning logs never leak database passwords or connection strings.
+pub fn sanitize_lease_error(raw: &str) -> String {
+    static URL_CREDS_RE: OnceLock<Regex> = OnceLock::new();
+    static KV_SECRET_RE: OnceLock<Regex> = OnceLock::new();
+
+    // Redact `scheme://userinfo@host...` URLs completely from credentials.
+    let url_creds = URL_CREDS_RE.get_or_init(|| {
+        Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://)([^\s/@]+)@").expect("valid url credentials regex")
+    });
+    let step1 = url_creds.replace_all(raw, "${1}***@");
+
+    // Redact query or libpq key=value secrets (`password=...`, `sslpassword=...`, etc.).
+    let kv_secret = KV_SECRET_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(password|sslpassword|sslkey|oauth_client_secret)\s*=\s*([^\s&;,']+|'[^']*')",
+        )
+        .expect("valid kv secret regex")
+    });
+    kv_secret.replace_all(&step1, "${1}=***").into_owned()
+}
+
+struct LeaseState {
+    held: bool,
+    last_busy_log_at: Option<Instant>,
+}
+
+/// Short-transaction PostgreSQL dispatch lease backed by the `dispatch_leases` table.
+///
+/// Mirrors `develop`'s `PostgresDispatchLease`: each acquire/verify/release runs inside an
+/// independent short transaction instead of holding a long-lived session advisory lock.
+pub struct PostgresDispatchLease {
+    store: Arc<dyn PostgresLeaseStore>,
+    schema: String,
+    scope: String,
+    owner_id: String,
+    lease_ttl_secs: f64,
+    busy_log_interval: Duration,
+    state: AsyncMutex<LeaseState>,
+    busy_log_count: AtomicU64,
+}
+
+impl PostgresDispatchLease {
+    pub fn new(store: Arc<dyn PostgresLeaseStore>, schema: impl Into<String>) -> Self {
+        Self::with_options(
+            store,
+            schema,
+            DEFAULT_DISPATCH_LEASE_SCOPE,
+            None,
+            DEFAULT_DISPATCH_LEASE_TTL_SECS,
+            DEFAULT_BUSY_LOG_INTERVAL,
+        )
+        .expect("default dispatch lease options must be valid")
+    }
+
+    pub fn with_options(
+        store: Arc<dyn PostgresLeaseStore>,
+        schema: impl Into<String>,
+        scope: impl Into<String>,
+        owner_id: Option<String>,
+        lease_ttl_secs: f64,
+        busy_log_interval: Duration,
+    ) -> Result<Self, String> {
+        let schema = schema.into().trim().to_string();
+        if schema.is_empty() {
+            return Err("Dispatch lease schema must not be empty".into());
+        }
+        let scope = scope.into().trim().to_string();
+        if scope.is_empty() {
+            return Err("Dispatch lease scope must not be empty".into());
+        }
+        if !lease_ttl_secs.is_finite() || lease_ttl_secs <= 0.0 {
+            return Err("lease_ttl_secs must be positive".into());
+        }
+        let owner_id = match owner_id {
+            Some(id) if !id.trim().is_empty() => id.trim().to_string(),
+            Some(_) => return Err("Dispatch lease owner_id must not be empty".into()),
+            None => {
+                let suffix = new_tsid().to_ascii_lowercase();
+                format!("pid-{}-{suffix}", std::process::id())
+            }
+        };
+        Ok(Self {
+            store,
+            schema,
+            scope,
+            owner_id,
+            lease_ttl_secs,
+            busy_log_interval,
+            state: AsyncMutex::new(LeaseState {
+                held: false,
+                last_busy_log_at: None,
+            }),
+            busy_log_count: AtomicU64::new(0),
+        })
+    }
+
+    pub fn schema(&self) -> &str {
+        &self.schema
+    }
+
+    pub fn scope(&self) -> &str {
+        &self.scope
+    }
+
+    pub fn owner_id(&self) -> &str {
+        &self.owner_id
+    }
+
+    pub fn lease_ttl_secs(&self) -> f64 {
+        self.lease_ttl_secs
+    }
+
+    #[cfg(test)]
+    fn busy_log_count(&self) -> u64 {
+        self.busy_log_count.load(Ordering::SeqCst)
+    }
+}
+
+impl DispatchLock for PostgresDispatchLease {
+    fn acquire<'a>(&'a self) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let mut state = self.state.lock().await;
+            match self
+                .store
+                .acquire_lease(&self.scope, &self.owner_id, self.lease_ttl_secs)
+                .await
+            {
+                Ok(true) => {
+                    state.held = true;
+                    state.last_busy_log_at = None;
+                    true
+                }
+                Ok(false) => {
+                    state.held = false;
+                    let now = Instant::now();
+                    let should_log = match state.last_busy_log_at {
+                        None => true,
+                        Some(last) => now.duration_since(last) >= self.busy_log_interval,
+                    };
+                    if should_log {
+                        state.last_busy_log_at = Some(now);
+                        self.busy_log_count.fetch_add(1, Ordering::SeqCst);
+                        tracing::warn!(
+                            schema = %self.schema,
+                            scope = %self.scope,
+                            "PostgreSQL dispatch lease is currently held by another instance; retrying"
+                        );
+                    }
+                    false
+                }
+                Err(err) => {
+                    state.held = false;
+                    let safe_err = sanitize_lease_error(&err);
+                    tracing::warn!(
+                        schema = %self.schema,
+                        scope = %self.scope,
+                        error = %safe_err,
+                        "PostgreSQL dispatch lease acquire failed"
+                    );
+                    false
+                }
+            }
+        })
+    }
+
+    fn verify<'a>(&'a self) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let mut state = self.state.lock().await;
+            if !state.held {
+                return false;
+            }
+            match self
+                .store
+                .renew_lease(&self.scope, &self.owner_id, self.lease_ttl_secs)
+                .await
+            {
+                Ok(true) => true,
+                Ok(false) => {
+                    state.held = false;
+                    tracing::warn!(
+                        schema = %self.schema,
+                        scope = %self.scope,
+                        "PostgreSQL dispatch lease verification lost ownership"
+                    );
+                    false
+                }
+                Err(err) => {
+                    state.held = false;
+                    let safe_err = sanitize_lease_error(&err);
+                    tracing::warn!(
+                        schema = %self.schema,
+                        scope = %self.scope,
+                        error = %safe_err,
+                        "PostgreSQL dispatch lease verify failed"
+                    );
+                    false
+                }
+            }
+        })
+    }
+
+    fn release<'a>(&'a self) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let mut state = self.state.lock().await;
+            let was_held = std::mem::replace(&mut state.held, false);
+            state.last_busy_log_at = None;
+            if !was_held {
+                return;
+            }
+            if let Err(err) = self.store.release_lease(&self.scope, &self.owner_id).await {
+                let safe_err = sanitize_lease_error(&err);
+                tracing::warn!(
+                    schema = %self.schema,
+                    scope = %self.scope,
+                    error = %safe_err,
+                    "PostgreSQL dispatch lease release failed"
+                );
+            }
+        })
+    }
+}
+
 /// Deterministic 64-bit advisory lock key derived from PostgreSQL schema name.
 pub fn postgresql_dispatch_lock_key(schema: &str) -> i64 {
     const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -103,16 +357,16 @@ pub fn postgresql_dispatch_lock_key(schema: &str) -> i64 {
     hash as i64
 }
 
-/// Backend port for PostgreSQL session-level advisory locks (`pg_try_advisory_lock`).
-/// Keeps `conflua-runtimes` decoupled from direct `sqlx` dependencies; `T22` wires the
-/// concrete `conflua-storage` PostgreSQL implementation.
+/// Legacy backend port for PostgreSQL session-level advisory locks (`pg_try_advisory_lock`).
+/// Retained for backwards compatibility; prefer `PostgresLeaseStore` + `PostgresDispatchLease`.
 pub trait PostgresAdvisoryLockClient: Send + Sync {
     fn try_lock<'a>(&'a self, lock_key: i64) -> BoxFuture<'a, Result<bool, String>>;
     fn ping<'a>(&'a self) -> BoxFuture<'a, Result<(), String>>;
     fn unlock<'a>(&'a self, lock_key: i64) -> BoxFuture<'a, Result<(), String>>;
 }
 
-/// PostgreSQL session-level advisory lock wrapper with verify/release lifecycle.
+/// Legacy PostgreSQL session-level advisory lock wrapper with verify/release lifecycle.
+/// Prefer `PostgresDispatchLease` for short-transaction `dispatch_leases` ownership.
 pub struct PostgresDispatchLock {
     client: Arc<dyn PostgresAdvisoryLockClient>,
     lock_key: i64,
@@ -151,7 +405,8 @@ impl DispatchLock for PostgresDispatchLock {
                 }
                 Ok(false) => false,
                 Err(err) => {
-                    tracing::warn!(schema = %self.schema, error = %err, "PostgreSQL dispatch lock acquire failed");
+                    let safe_err = sanitize_lease_error(&err);
+                    tracing::warn!(schema = %self.schema, error = %safe_err, "PostgreSQL dispatch lock acquire failed");
                     false
                 }
             }
@@ -167,7 +422,8 @@ impl DispatchLock for PostgresDispatchLock {
             match self.client.ping().await {
                 Ok(()) => true,
                 Err(err) => {
-                    tracing::warn!(schema = %self.schema, error = %err, "PostgreSQL dispatch lock verify failed");
+                    let safe_err = sanitize_lease_error(&err);
+                    tracing::warn!(schema = %self.schema, error = %safe_err, "PostgreSQL dispatch lock verify failed");
                     *held = false;
                     false
                 }
@@ -181,7 +437,8 @@ impl DispatchLock for PostgresDispatchLock {
             if *held {
                 *held = false;
                 if let Err(err) = self.client.unlock(self.lock_key).await {
-                    tracing::warn!(schema = %self.schema, error = %err, "PostgreSQL dispatch lock release failed");
+                    let safe_err = sanitize_lease_error(&err);
+                    tracing::warn!(schema = %self.schema, error = %safe_err, "PostgreSQL dispatch lock release failed");
                 }
             }
         })
@@ -191,7 +448,97 @@ impl DispatchLock for PostgresDispatchLock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use tempfile::tempdir;
+
+    #[derive(Default)]
+    struct InMemoryLeaseStore {
+        rows: Mutex<HashMap<String, (String, Instant)>>,
+        release_calls: AtomicU64,
+        fail_next: Mutex<Option<String>>,
+    }
+
+    impl InMemoryLeaseStore {
+        fn expire_now(&self, scope: &str) {
+            let mut rows = self.rows.lock().unwrap();
+            if let Some((_, exp)) = rows.get_mut(scope) {
+                *exp = Instant::now() - Duration::from_secs(1);
+            }
+        }
+
+        fn set_fail(&self, msg: Option<String>) {
+            *self.fail_next.lock().unwrap() = msg;
+        }
+    }
+
+    impl PostgresLeaseStore for InMemoryLeaseStore {
+        fn acquire_lease<'a>(
+            &'a self,
+            scope: &'a str,
+            owner_id: &'a str,
+            ttl_secs: f64,
+        ) -> BoxFuture<'a, Result<bool, String>> {
+            Box::pin(async move {
+                if let Some(err) = self.fail_next.lock().unwrap().take() {
+                    return Err(err);
+                }
+                let mut rows = self.rows.lock().unwrap();
+                let now = Instant::now();
+                let next_exp = now + Duration::from_secs_f64(ttl_secs);
+                match rows.get(scope) {
+                    Some((cur_owner, exp)) if cur_owner != owner_id && *exp > now => Ok(false),
+                    _ => {
+                        rows.insert(scope.to_string(), (owner_id.to_string(), next_exp));
+                        Ok(true)
+                    }
+                }
+            })
+        }
+
+        fn renew_lease<'a>(
+            &'a self,
+            scope: &'a str,
+            owner_id: &'a str,
+            ttl_secs: f64,
+        ) -> BoxFuture<'a, Result<bool, String>> {
+            Box::pin(async move {
+                if let Some(err) = self.fail_next.lock().unwrap().take() {
+                    return Err(err);
+                }
+                let mut rows = self.rows.lock().unwrap();
+                let now = Instant::now();
+                match rows.get_mut(scope) {
+                    Some((cur_owner, exp)) if cur_owner == owner_id && *exp > now => {
+                        *exp = now + Duration::from_secs_f64(ttl_secs);
+                        Ok(true)
+                    }
+                    _ => Ok(false),
+                }
+            })
+        }
+
+        fn release_lease<'a>(
+            &'a self,
+            scope: &'a str,
+            owner_id: &'a str,
+        ) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                self.release_calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(err) = self.fail_next.lock().unwrap().take() {
+                    return Err(err);
+                }
+                let mut rows = self.rows.lock().unwrap();
+                if rows
+                    .get(scope)
+                    .map(|(cur, _)| cur == owner_id)
+                    .unwrap_or(false)
+                {
+                    rows.remove(scope);
+                }
+                Ok(())
+            })
+        }
+    }
 
     #[tokio::test]
     async fn file_dispatch_lock_is_exclusive_and_reacquirable() {
@@ -208,6 +555,109 @@ mod tests {
         assert!(!lock1.verify().await);
         assert!(lock2.acquire().await);
         lock2.release().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_dispatch_lease_exclusivity_expiry_takeover_renew_loss_and_idempotent_release()
+    {
+        let store = Arc::new(InMemoryLeaseStore::default());
+        let lease_a = PostgresDispatchLease::with_options(
+            store.clone(),
+            "public",
+            "dispatch",
+            Some("owner-a".into()),
+            30.0,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let lease_b = PostgresDispatchLease::with_options(
+            store.clone(),
+            "public",
+            "dispatch",
+            Some("owner-b".into()),
+            30.0,
+            Duration::from_secs(60),
+        )
+        .unwrap();
+
+        // Owner A acquires; Owner B is rejected and busy logging is throttled.
+        assert!(lease_a.acquire().await);
+        assert!(lease_a.verify().await);
+        assert!(!lease_b.acquire().await);
+        assert!(!lease_b.acquire().await);
+        assert_eq!(lease_b.busy_log_count(), 1);
+
+        // Once lease expires, Owner B takes over and Owner A detects ownership loss on verify.
+        store.expire_now("dispatch");
+        assert!(lease_b.acquire().await);
+        assert!(!lease_a.verify().await);
+        // Second verify on lost owner does not succeed; release on unheld owner is a no-op.
+        let calls_before = store.release_calls.load(Ordering::SeqCst);
+        lease_a.release().await;
+        assert_eq!(store.release_calls.load(Ordering::SeqCst), calls_before);
+
+        // Owner B renews, then releases cleanly; second release is idempotent no-op.
+        assert!(lease_b.verify().await);
+        lease_b.release().await;
+        assert_eq!(store.release_calls.load(Ordering::SeqCst), calls_before + 1);
+        lease_b.release().await;
+        assert_eq!(store.release_calls.load(Ordering::SeqCst), calls_before + 1);
+
+        // Owner A can now acquire again, and transient error during verify drops local held state.
+        assert!(lease_a.acquire().await);
+        store.set_fail(Some(
+            "failed connecting postgresql://app:supersecret@10.0.0.1:5432/conflua?password=leak"
+                .into(),
+        ));
+        assert!(!lease_a.verify().await);
+    }
+
+    #[test]
+    fn postgres_dispatch_lease_validates_options_and_redacts_secrets() {
+        let store = Arc::new(InMemoryLeaseStore::default());
+        assert!(PostgresDispatchLease::with_options(
+            store.clone(),
+            "public",
+            "   ",
+            None,
+            30.0,
+            Duration::from_secs(30)
+        )
+        .is_err());
+        assert!(PostgresDispatchLease::with_options(
+            store.clone(),
+            "public",
+            "dispatch",
+            None,
+            0.0,
+            Duration::from_secs(30)
+        )
+        .is_err());
+        assert!(PostgresDispatchLease::with_options(
+            store.clone(),
+            "public",
+            "dispatch",
+            None,
+            f64::NAN,
+            Duration::from_secs(30)
+        )
+        .is_err());
+
+        let default_lease = PostgresDispatchLease::new(store, "tenant_a");
+        assert_eq!(default_lease.schema(), "tenant_a");
+        assert_eq!(default_lease.scope(), "dispatch");
+        assert_eq!(default_lease.lease_ttl_secs(), 30.0);
+        assert!(default_lease.owner_id().starts_with("pid-"));
+
+        let sanitized = sanitize_lease_error(
+            "connect failed for postgresql+psycopg://admin:s3cr3t!@db.internal:5432/conflua?sslpassword=keypass password='quoted secret'",
+        );
+        assert!(!sanitized.contains("s3cr3t"));
+        assert!(!sanitized.contains("keypass"));
+        assert!(!sanitized.contains("quoted secret"));
+        assert!(sanitized.contains("postgresql+psycopg://***@db.internal:5432/conflua"));
+        assert!(sanitized.contains("sslpassword=***"));
+        assert!(sanitized.contains("password=***"));
     }
 
     #[test]

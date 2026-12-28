@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 
 use conflua_domain::config::default_user_data_root;
 use conflua_domain::tsid::configure_tsid_node;
-use conflua_http::{build_app, prepare_remote_access, start_live_runtimes, AppConfig, AppState};
+use conflua_http::runtime_adapter::start_live_runtimes_with_schema;
+use conflua_http::{build_app, prepare_remote_access, AppConfig, AppState};
 use conflua_storage::{
     migrate_postgres, migrate_sqlite, normalize_database_url, open_postgres_pool_with_config,
     open_sqlite_pool, DbPool, ParsedDatabaseUrl, PostgresPoolConfig, Storage,
@@ -179,8 +180,13 @@ async fn main() {
     };
     let local_addr = listener.local_addr().unwrap_or(bind_addr);
     let url = format!("http://{local_addr}");
-    let (runtime_adapter, runtime_handle) =
-        start_live_runtimes(&url, user_root, storage, state.preferences.clone());
+    let (runtime_adapter, runtime_handle) = start_live_runtimes_with_schema(
+        &url,
+        user_root,
+        storage,
+        state.preferences.clone(),
+        Some(pg_schema),
+    );
     let state = state.with_runtime_adapter(runtime_adapter);
 
     tracing::info!(

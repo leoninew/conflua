@@ -309,6 +309,16 @@ impl DeliveryRunner {
                         break;
                     }
 
+                    let now = Instant::now();
+                    let mut wait_duration = config
+                        .poll_interval
+                        .min(next_lock_verify.saturating_duration_since(now));
+                    if let Some(earliest_due) = pending_results.values().map(|(_, due)| *due).min()
+                    {
+                        wait_duration =
+                            wait_duration.min(earliest_due.saturating_duration_since(now));
+                    }
+
                     tokio::select! {
                         Some(res) = tasks.join_next(), if !tasks.is_empty() => {
                             handle_task_result(
@@ -319,7 +329,7 @@ impl DeliveryRunner {
                                 config.complete_delay,
                             );
                         }
-                        _ = tokio::time::timeout(config.poll_interval, notify_bg.notified()) => {}
+                        _ = tokio::time::timeout(wait_duration, notify_bg.notified()) => {}
                     }
                 }
 
@@ -346,6 +356,12 @@ impl DeliveryRunner {
 
     pub fn wake(&self) {
         self.notify.notify_one();
+    }
+
+    /// Return a lightweight, clone-free wakeup callback that notifies the runner loop immediately.
+    pub fn wake_handle(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let notify = Arc::clone(&self.notify);
+        Arc::new(move || notify.notify_one())
     }
 
     pub async fn close(mut self) {
@@ -530,5 +546,57 @@ mod tests {
         let mut done = coord.completed.lock().unwrap().clone();
         done.sort();
         assert_eq!(done, vec!["d1", "d2", "d3"]);
+    }
+
+    #[tokio::test]
+    async fn delivery_runner_wake_handle_wakes_long_poll_loop_immediately() {
+        let dir = tempdir().unwrap();
+        let lock = Arc::new(FileDispatchLock::new(dir.path().join("wake.db")));
+        let coord = Arc::new(FakeCoordinator {
+            recovered: AtomicUsize::new(0),
+            queue: Mutex::new(VecDeque::new()),
+            completed: Mutex::new(Vec::new()),
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
+        });
+        let runner = DeliveryRunner::start(
+            coord.clone(),
+            lock,
+            DeliveryRunnerConfig {
+                concurrency: 1,
+                poll_interval: Duration::from_secs(30),
+                complete_delay: Duration::from_millis(5),
+                ..Default::default()
+            },
+        );
+        let wake = runner.wake_handle();
+
+        // Let the runner enter its long poll wait.
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let start = Instant::now();
+        coord
+            .queue
+            .lock()
+            .unwrap()
+            .push_back(make_delivery("d-wake", "s1"));
+        wake();
+
+        for _ in 0..40 {
+            if coord.completed.lock().unwrap().len() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let elapsed = start.elapsed();
+        runner.close().await;
+
+        assert_eq!(
+            coord.completed.lock().unwrap().as_slice(),
+            &["d-wake".to_string()]
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "expected wake_handle to trigger dispatch immediately, took {elapsed:?}"
+        );
     }
 }

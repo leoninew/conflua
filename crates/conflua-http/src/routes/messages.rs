@@ -10,7 +10,7 @@ use conflua_domain::models::{
     Message, MessageGroupMention,
 };
 use conflua_domain::tsid::new_tsid;
-use conflua_storage::MessageFilter;
+use conflua_storage::{MessageFilter, PublishOutcome};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -293,71 +293,37 @@ async fn publish_internal(
         }
     }
 
-    // Atomically allocate `seq` and insert inside `insert_message`'s transaction,
-    // retrying on UNIQUE(room_id, channel_id, seq) collision or SQLite busy lock (P2-2).
-    const MAX_SEQ_RETRIES: usize = 32;
-    let message = {
-        let mut base = Message {
-            id: msg_id.clone(),
-            publication_id: body.publication_id.clone(),
-            seq: 0,
-            sender_id: sender.id.clone(),
-            sender_name: sender.name,
-            content: body.content,
-            capabilities: body.capabilities,
-            mentioned_member_ids: body.mentioned_member_ids,
-            mentioned_group_ids: body.mentioned_group_ids,
-            group_mentions,
-            recipient_ids,
-            reply_to_message_id,
-            created_at: now,
-            deliveries,
-        };
-        let mut attempt = 0usize;
-        loop {
-            let seq = state
-                .storage
-                .next_message_seq(&ch.room_id, &ch.id)
-                .await
-                .map_err(|e| AppError::new(e, rid.clone()))?;
-            base.seq = seq;
-            match state
-                .storage
-                .insert_message(&ch.room_id, &ch.id, &base)
-                .await
-            {
-                Ok(()) => break base,
-                Err(err)
-                    if (err.code == "resource_conflict" || err.code == "database_busy")
-                        && attempt < MAX_SEQ_RETRIES =>
-                {
-                    if let Some(pub_id) = body.publication_id.as_deref() {
-                        if let Ok(Some(existing)) = state
-                            .storage
-                            .find_publication(&ch.room_id, &ch.id, &sender.id, pub_id)
-                            .await
-                        {
-                            return Ok((StatusCode::OK, Json(existing)).into_response());
-                        }
-                    }
-                    attempt += 1;
-                    tokio::time::sleep(std::time::Duration::from_millis((attempt as u64).min(20)))
-                        .await;
-                }
-                Err(err) => return Err(AppError::new(err, rid.clone())),
-            }
-        }
+    let mut message = Message {
+        id: msg_id,
+        publication_id: body.publication_id,
+        seq: 0,
+        sender_id: sender.id,
+        sender_name: sender.name,
+        content: body.content,
+        capabilities: body.capabilities,
+        mentioned_member_ids: body.mentioned_member_ids,
+        mentioned_group_ids: body.mentioned_group_ids,
+        group_mentions,
+        recipient_ids,
+        reply_to_message_id,
+        created_at: now,
+        deliveries,
     };
-    let has_deliveries = !message.deliveries.is_empty();
-    let _ = state
-        .storage
-        .append_room_event(&ch.room_id, &ch.id, "message", &msg_id, Some(&msg_id))
-        .await;
-    if has_deliveries {
-        state.runtime_adapter.wake_dispatcher();
-    }
 
-    Ok((StatusCode::CREATED, Json(message)).into_response())
+    match state
+        .storage
+        .publish_message_atomic(&ch.room_id, &ch.id, &mut message)
+        .await
+        .map_err(|e| AppError::new(e, rid))?
+    {
+        PublishOutcome::Existing(existing) => Ok((StatusCode::OK, Json(existing)).into_response()),
+        PublishOutcome::Created(created) => {
+            if !created.deliveries.is_empty() {
+                state.runtime_adapter.wake_dispatcher();
+            }
+            Ok((StatusCode::CREATED, Json(created)).into_response())
+        }
+    }
 }
 
 async fn publish_as_human(
@@ -873,5 +839,45 @@ mod tests {
         let seqs: Vec<i64> = rows.iter().map(|m| m.seq).collect();
         let expected: Vec<i64> = (1..=16).collect();
         assert_eq!(seqs, expected);
+
+        // Concurrent duplicate publication_id returns 1x 201 Created and (N-1)x 200 OK
+        // with a single persisted message & room_event.
+        let mut dup_handles = Vec::new();
+        for i in 0..8 {
+            let st = state.clone();
+            dup_handles.push(tokio::spawn(async move {
+                let body = PublishMessageBody {
+                    publication_id: Some("pub-idempotent".into()),
+                    content: "dedup body".into(),
+                    mentioned_member_ids: vec!["a1".into()],
+                    mentioned_group_ids: Vec::new(),
+                    reply_to_message_id: None,
+                    reply_to_message_seq: None,
+                    capabilities: Vec::new(),
+                };
+                publish_internal(st, "c1".into(), None, body, format!("req-dup-{i}")).await
+            }));
+        }
+        let mut created_cnt = 0usize;
+        let mut ok_cnt = 0usize;
+        for h in dup_handles {
+            let resp = h.await.unwrap().expect("duplicate publish must succeed");
+            match resp.status() {
+                StatusCode::CREATED => created_cnt += 1,
+                StatusCode::OK => ok_cnt += 1,
+                other => panic!("unexpected status {other}"),
+            }
+        }
+        assert_eq!(created_cnt, 1);
+        assert_eq!(ok_cnt, 7);
+        assert_eq!(storage.count_messages("r1", "c1").await.unwrap(), 17);
+        assert_eq!(
+            storage
+                .list_room_events_after("r1", "c1", 0, 50)
+                .await
+                .unwrap()
+                .len(),
+            17
+        );
     }
 }

@@ -5,15 +5,16 @@ use std::time::Duration;
 
 use chrono::Utc;
 use conflua_domain::domain_error::DomainError;
-use conflua_domain::models::{Delivery, DeliveryStatus, SubmissionMethod};
+use conflua_domain::models::{CapabilityReference, Delivery, DeliveryStatus, SubmissionMethod};
 use conflua_runtimes::agent_setup::AgentSetupService;
 use conflua_runtimes::dispatch::{
     ActivationWork, ClaimedDelivery, DeliveryCoordinator, DeliveryOutcome, DeliveryRunner,
-    DeliveryRunnerConfig, DispatchLock, FileDispatchLock, PresenceRefresher, PresenceRunner,
+    DeliveryRunnerConfig, DispatchLock, FileDispatchLock, PostgresDispatchLease,
+    PostgresLeaseStore, PresenceRefresher, PresenceRunner,
 };
 use conflua_runtimes::manager::{RuntimeManager, RuntimeManagerConfig};
 use conflua_runtimes::terminal::TerminalHub;
-use conflua_runtimes::traits::{DeliveryRequest, RuntimeError, RuntimeKind};
+use conflua_runtimes::traits::{CapabilityRef, DeliveryRequest, RuntimeError, RuntimeKind};
 use conflua_storage::{DbPool, PreferencesStore, Storage};
 use serde_json::{json, Value};
 
@@ -325,6 +326,54 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
     }
 }
 
+/// Thin storage adapter bridging `conflua_storage::Storage` to `PostgresLeaseStore`.
+struct StoragePostgresLeaseStore {
+    storage: Storage,
+}
+
+impl PostgresLeaseStore for StoragePostgresLeaseStore {
+    fn acquire_lease<'a>(
+        &'a self,
+        scope: &'a str,
+        owner_id: &'a str,
+        ttl_secs: f64,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            self.storage
+                .acquire_dispatch_lease(scope, owner_id, ttl_secs)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn renew_lease<'a>(
+        &'a self,
+        scope: &'a str,
+        owner_id: &'a str,
+        ttl_secs: f64,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            self.storage
+                .renew_dispatch_lease(scope, owner_id, ttl_secs)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    fn release_lease<'a>(
+        &'a self,
+        scope: &'a str,
+        owner_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.storage
+                .release_dispatch_lease(scope, owner_id)
+                .await
+                .map_err(|e| e.to_string())
+        })
+    }
+}
+
 /// Persisted-storage-backed `DeliveryCoordinator` driving background agent deliveries.
 pub struct StorageDeliveryCoordinator {
     storage: Storage,
@@ -363,93 +412,92 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
         excluded_sessions: &'a HashSet<String>,
     ) -> BoxFuture<'a, Result<Option<ClaimedDelivery>, String>> {
         Box::pin(async move {
-            let rooms = self.storage.list_rooms().await.map_err(|e| e.to_string())?;
-            for room in rooms {
-                let channels = self
+            let channels = self
+                .storage
+                .list_pending_delivery_channels(excluded_sessions)
+                .await
+                .map_err(|e| e.to_string())?;
+            if channels.is_empty() {
+                return Ok(None);
+            }
+
+            let now = Utc::now();
+            for (room_id, channel_id) in channels {
+                let Some(claimed) = self
                     .storage
-                    .list_channels(&room.id, Some("active"))
+                    .claim_next_pending_delivery_in_channel(
+                        &room_id,
+                        &channel_id,
+                        excluded_sessions,
+                        now,
+                    )
                     .await
-                    .map_err(|e| e.to_string())?;
-                for ch in channels {
-                    let members = self
-                        .storage
-                        .list_members(&room.id, &ch.id, false)
-                        .await
-                        .unwrap_or_default();
-                    let msgs = self
-                        .storage
-                        .select_message_window(
-                            &room.id,
-                            &ch.id,
-                            &conflua_storage::MessageFilter {
-                                limit: 50,
-                                ..Default::default()
-                            },
-                        )
-                        .await
-                        .unwrap_or_default();
-                    for msg in msgs {
-                        for d in msg.deliveries {
-                            if d.deleted_at.is_some() || d.status != DeliveryStatus::Pending {
-                                continue;
-                            }
-                            if excluded_sessions.contains(&d.target_session_id) {
-                                continue;
-                            }
-                            let recipient_name = members
-                                .iter()
-                                .find(|m| m.id == d.target_member_id)
-                                .map(|m| format!("{}（{}）", m.name, m.id))
-                                .unwrap_or_else(|| d.target_member_id.clone());
-                            let sender_name = format!("{}（{}）", msg.sender_name, msg.sender_id);
-                            let cwd = if ch.working_path.is_empty() {
-                                room.workspace_path.clone()
-                            } else {
-                                ch.working_path.clone()
-                            };
-                            if let Ok(Some(sess)) = self
-                                .storage
-                                .find_session(&room.id, &d.target_session_id)
-                                .await
-                            {
-                                if let Some(kind) = RuntimeKind::parse(&sess.runtime) {
-                                    self.manager
-                                        .remember_session_runtime(&d.target_session_id, kind);
-                                }
-                            }
-                            let now = Utc::now();
-                            let mut claimed = d.clone();
-                            claimed.status = DeliveryStatus::Submitting;
-                            claimed.updated_at = now;
-                            let _ = self
-                                .storage
-                                .update_delivery(&room.id, &ch.id, &claimed)
-                                .await;
-                            if let Ok(mut map) = self.delivery_contexts.lock() {
-                                map.insert(
-                                    d.id.clone(),
-                                    (room.id.clone(), ch.id.clone(), msg.id.clone(), claimed),
-                                );
-                            }
-                            return Ok(Some(ClaimedDelivery {
-                                request: DeliveryRequest {
-                                    delivery_id: d.id,
-                                    channel_id: ch.id.clone(),
-                                    message_seq: msg.seq,
-                                    sender: sender_name,
-                                    recipient: recipient_name,
-                                    target_session_id: d.target_session_id,
-                                    client_message_id: d.client_message_id,
-                                    workspace_path: cwd,
-                                    content: msg.content.clone(),
-                                    refer_message_seq: None,
-                                    capabilities: Vec::new(),
-                                    steer_if_active: false,
-                                },
-                            }));
-                        }
+                    .map_err(|e| e.to_string())?
+                else {
+                    continue;
+                };
+
+                if let Some(ref rt) = claimed.session_runtime {
+                    if let Some(kind) = RuntimeKind::parse(rt) {
+                        self.manager
+                            .remember_session_runtime(&claimed.delivery.target_session_id, kind);
                     }
                 }
+
+                let delivery_id = claimed.delivery.id.clone();
+                let target_session_id = claimed.delivery.target_session_id.clone();
+                let client_message_id = claimed.delivery.client_message_id.clone();
+                let sender = format!("{}（{}）", claimed.sender_name, claimed.sender_id);
+                let recipient = if claimed.recipient_name.is_empty() {
+                    claimed.recipient_id.clone()
+                } else {
+                    format!("{}（{}）", claimed.recipient_name, claimed.recipient_id)
+                };
+                let capabilities = claimed
+                    .capabilities
+                    .into_iter()
+                    .map(|cap| match cap {
+                        CapabilityReference::Skill { id, name } => CapabilityRef {
+                            kind: "skill".to_string(),
+                            id,
+                            name,
+                        },
+                        CapabilityReference::McpServer { id, name } => CapabilityRef {
+                            kind: "mcp_server".to_string(),
+                            id,
+                            name,
+                        },
+                    })
+                    .collect();
+
+                if let Ok(mut map) = self.delivery_contexts.lock() {
+                    map.insert(
+                        delivery_id.clone(),
+                        (
+                            claimed.room_id,
+                            claimed.channel_id.clone(),
+                            claimed.message_id,
+                            claimed.delivery,
+                        ),
+                    );
+                }
+
+                return Ok(Some(ClaimedDelivery {
+                    request: DeliveryRequest {
+                        delivery_id,
+                        channel_id: claimed.channel_id,
+                        message_seq: claimed.message_seq,
+                        sender,
+                        recipient,
+                        target_session_id,
+                        client_message_id,
+                        workspace_path: claimed.workspace_path,
+                        content: claimed.message_content,
+                        refer_message_seq: claimed.reply_to_message_seq,
+                        capabilities,
+                        steer_if_active: false,
+                    },
+                }));
             }
             Ok(None)
         })
@@ -509,27 +557,13 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                     delivery.received_at = Some(now);
                     delivery.received_turn_id = Some(receipt.submission_id);
                 }
-                let _ = self
-                    .storage
-                    .update_delivery(&room_id, &channel_id, &delivery)
-                    .await;
             } else {
                 delivery.status = DeliveryStatus::Rejected;
                 delivery.error = outcome.error;
-                let _ = self
-                    .storage
-                    .update_delivery(&room_id, &channel_id, &delivery)
-                    .await;
             }
             let _ = self
                 .storage
-                .append_room_event(
-                    &room_id,
-                    &channel_id,
-                    "delivery",
-                    &outcome.delivery_id,
-                    Some(&msg_id),
-                )
+                .complete_delivery_atomic(&room_id, &channel_id, &msg_id, &delivery)
                 .await;
         })
     }
@@ -577,44 +611,74 @@ impl RuntimeBackgroundHandle {
     }
 }
 
-/// Build and start the live `RuntimeManager`, `LiveRuntimeAdapter`, `DeliveryRunner`, and `PresenceRunner`.
+/// Build and start the live `RuntimeManager`, `LiveRuntimeAdapter`, `DeliveryRunner`, and
+/// `PresenceRunner` (defaulting PostgreSQL lease schema to `"public"`).
 pub fn start_live_runtimes(
     conflua_url: impl Into<String>,
     user_root: PathBuf,
     storage: Storage,
     preferences: Arc<PreferencesStore>,
 ) -> (Arc<LiveRuntimeAdapter>, RuntimeBackgroundHandle) {
+    start_live_runtimes_with_schema(conflua_url, user_root, storage, preferences, None)
+}
+
+/// Build and start the live `RuntimeManager`, `LiveRuntimeAdapter`, `DeliveryRunner`, and
+/// `PresenceRunner`, wiring `PostgresDispatchLease` (`ttl = 30s`, `lock_verify_interval = 10s`)
+/// for PostgreSQL pools and `FileDispatchLock` (`lock_verify_interval = 30s`) for SQLite pools.
+pub fn start_live_runtimes_with_schema(
+    conflua_url: impl Into<String>,
+    user_root: PathBuf,
+    storage: Storage,
+    preferences: Arc<PreferencesStore>,
+    pg_schema: Option<String>,
+) -> (Arc<LiveRuntimeAdapter>, RuntimeBackgroundHandle) {
     let prefs_fn = Arc::new(move || preferences.load().unwrap_or_default());
     let cfg = RuntimeManagerConfig::new(conflua_url, user_root.clone());
     let manager = Arc::new(RuntimeManager::new(cfg, prefs_fn));
     let adapter = Arc::new(LiveRuntimeAdapter::new(Arc::clone(&manager)));
 
-    let lock: Option<Arc<dyn DispatchLock>> = match storage.pool() {
-        DbPool::Sqlite(_) => Some(Arc::new(FileDispatchLock::new(
-            user_root.join("data").join("conflua.db"),
-        ))),
-        DbPool::Postgres(_) => None,
-    };
+    let (dispatch_lock, lock_verify_interval): (Arc<dyn DispatchLock>, Duration) =
+        match storage.pool() {
+            DbPool::Sqlite(_) => (
+                Arc::new(FileDispatchLock::new(
+                    user_root.join("data").join("conflua.db"),
+                )),
+                Duration::from_secs(30),
+            ),
+            DbPool::Postgres(_) => {
+                let schema = pg_schema
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("public")
+                    .to_string();
+                let lease_store = Arc::new(StoragePostgresLeaseStore {
+                    storage: storage.clone(),
+                });
+                (
+                    Arc::new(PostgresDispatchLease::new(lease_store, schema)),
+                    Duration::from_secs(10),
+                )
+            }
+        };
 
-    let delivery_runner = lock.map(|dispatch_lock| {
-        let coord = Arc::new(StorageDeliveryCoordinator::new(
-            storage,
-            Arc::clone(&manager),
-        ));
-        let runner = DeliveryRunner::start(
-            coord,
-            dispatch_lock,
-            DeliveryRunnerConfig {
-                concurrency: 4,
-                poll_interval: Duration::from_millis(150),
-                complete_delay: Duration::from_millis(50),
-                ..Default::default()
-            },
-        );
-        // Keep wake handle lightweight without retaining ownership of runner.
-        let _ = &runner;
-        runner
-    });
+    let coord = Arc::new(StorageDeliveryCoordinator::new(
+        storage,
+        Arc::clone(&manager),
+    ));
+    let runner = DeliveryRunner::start(
+        coord,
+        dispatch_lock,
+        DeliveryRunnerConfig {
+            concurrency: 4,
+            poll_interval: Duration::from_millis(150),
+            lock_verify_interval,
+            complete_delay: Duration::from_millis(50),
+            ..Default::default()
+        },
+    );
+    adapter.set_dispatcher_wake(runner.wake_handle());
+    let delivery_runner = Some(runner);
 
     let presence_runner = Some(PresenceRunner::start(
         Arc::new(NoopPresenceRefresher),
@@ -629,4 +693,257 @@ pub fn start_live_runtimes(
             presence_runner,
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use conflua_domain::models::{
+        Channel, ChannelStatus, Member, MemberKind, Message, Presence, Room, Session, WorkspaceKind,
+    };
+    use conflua_domain::tsid::new_tsid;
+    use conflua_runtimes::traits::{DeliveryReceipt, SubmissionMethod as RtSubmissionMethod};
+    use conflua_storage::{migrate_sqlite, open_sqlite_pool, PublishOutcome};
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn storage_delivery_coordinator_probes_claims_atomically_and_completes_with_event() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("coord.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        let room = Room {
+            id: "r1".into(),
+            name: "room".into(),
+            workspace_path: dir.path().to_string_lossy().to_string(),
+            raw_workspace_path: dir.path().to_string_lossy().to_string(),
+            description: String::new(),
+            created_at: Some(now),
+            archived_at: None,
+            repository_key: None,
+        };
+        storage.insert_room(&room).await.unwrap();
+        let ch = Channel {
+            id: "c1".into(),
+            room_id: "r1".into(),
+            name: "general".into(),
+            description: String::new(),
+            working_path: room.workspace_path.clone(),
+            is_default: true,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(now),
+            archived_at: None,
+        };
+        storage.insert_channel(&ch).await.unwrap();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "sess-1".into(),
+                    name: "worker".into(),
+                    provider: "openai".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "用户".into(),
+                    initials: "用".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "ui".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "a1".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-1".into()),
+                    group_id: None,
+                    name: "Bot".into(),
+                    initials: "BO".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let prefs = Arc::new(PreferencesStore::new(dir.path().join("prefs.json")));
+        let prefs_fn = Arc::new(move || prefs.load().unwrap_or_default());
+        let manager = Arc::new(RuntimeManager::new(
+            RuntimeManagerConfig::new("http://127.0.0.1:0", dir.path().to_path_buf()),
+            prefs_fn,
+        ));
+        let coord = StorageDeliveryCoordinator::new(storage.clone(), manager);
+
+        // Idle probe returns None without mutating anything.
+        assert!(coord
+            .claim_delivery(&HashSet::new())
+            .await
+            .unwrap()
+            .is_none());
+
+        let delivery_id = new_tsid();
+        let mut msg = Message {
+            id: new_tsid(),
+            publication_id: Some("pub-coord-1".into()),
+            seq: 0,
+            sender_id: "u1".into(),
+            sender_name: "用户".into(),
+            content: "hello bot".into(),
+            capabilities: vec![CapabilityReference::Skill {
+                id: "flow".into(),
+                name: "Flow".into(),
+            }],
+            mentioned_member_ids: vec!["a1".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["a1".into()],
+            reply_to_message_id: None,
+            created_at: now,
+            deliveries: vec![Delivery {
+                id: delivery_id.clone(),
+                target_member_id: "a1".into(),
+                target_session_id: "sess-1".into(),
+                client_message_id: "cm-coord-1".into(),
+                status: DeliveryStatus::Pending,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: None,
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+            }],
+        };
+        let created = match storage
+            .publish_message_atomic("r1", "c1", &mut msg)
+            .await
+            .unwrap()
+        {
+            PublishOutcome::Created(m) => m,
+            PublishOutcome::Existing(_) => panic!("expected created"),
+        };
+
+        // Excluded session skips claim.
+        let excl = HashSet::from(["sess-1".to_string()]);
+        assert!(coord.claim_delivery(&excl).await.unwrap().is_none());
+
+        // Atomic claim transitions to submitting and populates full request payload.
+        let claimed = coord
+            .claim_delivery(&HashSet::new())
+            .await
+            .unwrap()
+            .expect("must claim pending delivery");
+        assert_eq!(claimed.request.delivery_id, delivery_id);
+        assert_eq!(claimed.request.sender, "用户（u1）");
+        assert_eq!(claimed.request.recipient, "Bot（a1）");
+        assert_eq!(claimed.request.capabilities.len(), 1);
+        assert_eq!(claimed.request.capabilities[0].kind, "skill");
+        // Second claim while submitting returns None.
+        assert!(coord
+            .claim_delivery(&HashSet::new())
+            .await
+            .unwrap()
+            .is_none());
+
+        // Complete updates delivery + appends room_event atomically.
+        let before_ev = storage.latest_event_id("r1", "c1").await.unwrap();
+        coord
+            .complete(DeliveryOutcome {
+                delivery_id: delivery_id.clone(),
+                target_session_id: "sess-1".into(),
+                receipt: Some(DeliveryReceipt {
+                    submission_id: "sub-coord-1".into(),
+                    method: RtSubmissionMethod::Queue,
+                    raw: json!({ "ok": true }),
+                }),
+                error: None,
+            })
+            .await;
+
+        let loaded = storage
+            .find_message("r1", "c1", &created.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.deliveries[0].status, DeliveryStatus::Queued);
+        assert_eq!(
+            loaded.deliveries[0].queued_submission_id.as_deref(),
+            Some("sub-coord-1")
+        );
+        let events = storage
+            .list_room_events_after("r1", "c1", before_ev, 10)
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "delivery");
+        assert_eq!(events[0].entity_id, delivery_id);
+
+        storage.pool().close().await;
+    }
+
+    #[tokio::test]
+    async fn start_live_runtimes_wires_dispatcher_wake_handle() {
+        let dir = tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db_path = data_dir.join("conflua.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let prefs = Arc::new(PreferencesStore::new(dir.path().join("prefs.json")));
+
+        let (adapter, handle) = start_live_runtimes_with_schema(
+            "http://127.0.0.1:0",
+            dir.path().to_path_buf(),
+            storage.clone(),
+            prefs,
+            None,
+        );
+        assert!(
+            adapter.dispatcher_wake.lock().unwrap().is_some(),
+            "start_live_runtimes must wire DeliveryRunner::wake_handle() into LiveRuntimeAdapter"
+        );
+        adapter.wake_dispatcher();
+        handle.shutdown().await;
+        storage.pool().close().await;
+    }
 }

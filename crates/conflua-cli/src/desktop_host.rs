@@ -18,7 +18,8 @@ use conflua_domain::sidecar::{
 };
 use conflua_domain::tsid::configure_tsid_node;
 use conflua_domain::VERSION;
-use conflua_http::{build_app, prepare_remote_access, start_live_runtimes, AppConfig, AppState};
+use conflua_http::runtime_adapter::start_live_runtimes_with_schema;
+use conflua_http::{build_app, prepare_remote_access, AppConfig, AppState};
 use conflua_storage::{
     migrate_postgres, migrate_sqlite, normalize_database_url, open_postgres_pool_with_config,
     open_sqlite_pool, DbPool, ParsedDatabaseUrl, PostgresPoolConfig, Storage,
@@ -469,11 +470,12 @@ pub async fn run(
                         return EXIT_ERROR;
                     }
                 };
-                let (rt_adapter, rt_handle) = start_live_runtimes(
+                let (rt_adapter, rt_handle) = start_live_runtimes_with_schema(
                     &url,
                     paths.user_root.clone(),
                     storage,
                     s.preferences.clone(),
+                    Some(pg_schema.clone()),
                 );
                 (
                     s.with_desktop(desktop_service, desktop_token.clone())

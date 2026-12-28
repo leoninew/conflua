@@ -11,10 +11,11 @@ pub use migrations::{
     POSTGRESQL_MIGRATIONS, SQLITE_MIGRATIONS,
 };
 pub use pool::{
-    open_postgres_pool, open_postgres_pool_with_config, open_sqlite_pool, DbBackend, DbPool,
-    PostgresPoolConfig, DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
+    begin_sqlite_write, open_postgres_pool, open_postgres_pool_with_config, open_sqlite_pool,
+    DbBackend, DbPool, PostgresPoolConfig, DEFAULT_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_SECS,
+    DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
 };
-pub use repo::{MessageFilter, Storage, UnitOfWork};
+pub use repo::{ClaimedDeliveryRow, MessageFilter, PublishOutcome, Storage, UnitOfWork};
 pub use url::{normalize_database_url, redact_secrets, ParsedDatabaseUrl};
 
 use thiserror::Error;
