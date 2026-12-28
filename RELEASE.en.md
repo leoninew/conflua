@@ -2,12 +2,37 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-28
+
+- Smoothed active-device in-place refreshes and initial launch transitions across clients: Android LocalHub stays visible with an inline refreshing state during active-device cache-clearing reloads and dismisses only after the main frame paints, while relaxed transition curtain timeouts prevent premature reveals of stale pages or blank shells; Web renders the room loading skeleton immediately with a theme-aware boot placeholder and aligns app-ready signaling with rendered workspace frames; unified H5 and PC active-device in-place refresh feedback, static asset fingerprint checks, workspace return, and automatic activity resubscription.
+- Tightened spacing and endpoint indentation in the PC bottom-left device switcher: trimmed card and row vertical gaps and narrowed endpoint left indentation for a denser yet clear device-to-endpoint hierarchy.
+
+Commits: `9bb7e8c8`, `3cd5e727`.
+
+## 2026-12-27
+
+- Expanded the desktop file workbench and added a mobile read-only file viewer: automatically discovers existing Git linked worktrees outside database transactions and supports launching external IDEs on worktree roots, shows dotfiles by default in workspace trees while always excluding `.git` metadata, and streamlines desktop workbench sidebar headers, actions, and status bars; added a mobile read-only Files tab and full-screen viewer (single-row browsing, search, flat Git changes, lazy Monaco source and inline diff, chat file-link navigation, and viewport/KeepAlive lifecycle gating), refined mobile single-workspace selection (defaulting to main with deduplicated loading states and hidden root breadcrumbs), and isolated desktop sidebar channel/file view persistence per room and device.
+- Unified relative workspace images and third-party HTTPS images in chat: added a read-only workspace raw image endpoint with path sandboxing, size/MIME limits, and SVG CSP safeguards (forwarding security headers through remote peer proxies), automatically attached local raster workspace images during agent delivery without mutating stored message text, and rendered relative workspace images across Markdown, file previews, and desktop/mobile chat messages; allowed `https:` image sources in Go Gate CSP while keeping strict `Referrer-Policy`, applied `no-referrer` to external Markdown and lightbox images, and hid same-origin-only save, share, and download actions for cross-origin lightbox images.
+- Upgraded room message search filters and member-filtered timelines: extended channel message queries with structured filter operators (`from`/`sender`, `to`/`mention`, `after`/`before`/`on`, `seq`, `has`, and negations across SQLite and PostgreSQL) with whitelist fallback, and improved snippet, Markdown, code-block highlighting, and collapse behavior for multi-term and pure-filter searches; added a "Filter messages" action to member menus in the sidebar, details panel, and timeline, switching the main timeline to paginated filtered results that scroll cleanly to the latest match and restore immediately when cleared.
+- Redesigned the PC bottom-left device switcher into uniform device cards: removed the divider below the local host, framed local and every remote host in consistent lightweight cards with selectable indented connection endpoints (LAN first) under each device header, and aligned remote icons, row heights, padding, radii, hover backgrounds, and active highlights.
+- Fixed cross-platform UI polish and build reliability: resolved `conflua-macos.png` preferentially for packaged macOS tray icons; prioritized `-apple-system` and `BlinkMacSystemFont` ahead of `Segoe UI` and `PingFang SC` in the Web sans font stack so Latin letters, digits, and hyphens render cleanly on macOS; configured `AppTooltip` to ignore non-keyboard focus so programmatic focus restoration does not trigger stray tooltips; raised the Vite production build Node heap limit to `4096 MB` to prevent OOM failures on 8 GB hosts.
+
+Commits: `3e4682ab`, `3bf1c09d`, `cf82e41d`, `35ae9902`, `1696c389`, `614b67d9`, `9b1b5b28`, `1c72b444`, `2f63f1a6`, `f447a823`, `6b17b684`, `3528487f`, `a83720b2`, `ca250444`, `b70d8357`, `7165dca3`.
+
+## 2026-12-26
+
+- Added the desktop read-only file workbench and external IDE launch: introduced room-scoped multi-root read-only workspace browsing, search, and Git diff APIs with path sandboxing and database transaction isolation, plus local desktop external IDE launching for workspace roots and file line targets; integrated an offline lazy-loaded Monaco workbench with multi-root sidebar switching alongside channels, standalone Markdown preview tabs, diff views, clickable chat file links, shortcut isolation, and bilingual UI support.
+
+Commits: `a072f739`.
+
 ## 2026-12-25
 
 - Restored Windows x64 portable ZIP packages with in-place auto-updates and dual-name matching: brought back `conflua-<ver>-windows-x64-tauri.zip` and `.sha256` packaging and release publishing (expanding required release assets to 13 while preserving `-tauri` names for `v0.237.1` compatibility); enabled in-place Windows portable ZIP upgrades reusing resumable downloads, strict `.sha256` and pure-Tauri layout validation, and NSIS `uninstall.exe` isolation, and replaced PowerShell `Move-Item` with atomic Win32 `Directory.Move` (cleaning staged directories on failure) so locked files never leave installations partially moved; enabled plain-`.zip`-first with `-tauri.zip` fallback matching on both Windows and macOS updaters without downgrading on untrusted URLs.
 - Added PostgreSQL keepalives and background dispatch recovery: enabled libpq TCP keepalives plus idle-in-transaction and statement timeouts by default to recover from half-open connections after sleep or network drops; added periodic dispatch-lock verification with automatic reacquire/recovery, bounded runner shutdown waits, and slow-poll warnings to prevent silent dispatch stalls.
+- Dropped the transitional `-tauri` suffix from desktop release artifacts: standardized Windows installer, Windows portable ZIP, and macOS ZIP filenames without `-tauri`, switched desktop updater canonical matching to plain `.zip` while retaining `-tauri.zip` fallback for earlier releases, and updated bilingual install and release guides.
+- Hardened Windows portable ZIP in-place updates against directory locks and silent failures: detached packaged Tauri shell, frozen sidecar, and updater relaunches from the install directory CWD so child processes do not self-lock upgrades; added retry logic around staged and rollback directory moves to survive transient antivirus locks, and persisted external updater apply failures so `install_dir_locked` / `install_failed` feedback stays visible in the About dialog after rollback without being overwritten by silent startup checks.
 
-Commits: `10cbae9b`, `4d644518`, `36a38844`.
+Commits: `10cbae9b`, `4d644518`, `36a38844`, `1f6d2edc`, `f2addcd0`, `41de43a3`.
 
 ## 2026-12-24
 
