@@ -401,7 +401,9 @@
         const probeSignal = probeRequest.signal;
         for (const item of directory.targets) {
           if (item.status !== "revoked") {
-            void probeTargetStatus(item.targetId, probeSignal);
+            void probeTargetStatus(item.targetId, probeSignal, {
+              keepOfflineWhileChecking: true,
+            });
           }
         }
       }

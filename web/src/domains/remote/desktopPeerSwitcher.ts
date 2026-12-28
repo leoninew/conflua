@@ -24,6 +24,10 @@ export interface DesktopPeerNavigationOptions {
   repositoryKey?: string;
 }
 
+export interface ProbeTargetStatusOptions {
+  keepOfflineWhileChecking?: boolean;
+}
+
 export interface DesktopPeerSwitcherState {
   available: Ref<boolean>;
   restoring: Readonly<Ref<boolean>>;
@@ -43,6 +47,7 @@ export interface DesktopPeerSwitcherState {
   probeTargetStatus: (
     targetId: string,
     signal?: AbortSignal,
+    options?: ProbeTargetStatusOptions,
   ) => Promise<RemotePeerTargetView | null>;
   notifyPeersChanged: () => void;
   openAddDialog: (options?: DesktopPeerNavigationOptions) => void;
@@ -116,9 +121,13 @@ export function provideDesktopPeerSwitcher(
   async function probeTargetStatus(
     targetId: string,
     signal?: AbortSignal,
+    options?: ProbeTargetStatusOptions,
   ): Promise<RemotePeerTargetView | null> {
     const previous = liveStatuses.value[targetId];
-    setLiveStatus(targetId, "checking");
+    const keepOffline = options?.keepOfflineWhileChecking && previous === "offline";
+    if (!keepOffline) {
+      setLiveStatus(targetId, "checking");
+    }
     try {
       const { state: accessState, target } = await checkPeerAccess(targetId, signal);
       if (signal?.aborted) {

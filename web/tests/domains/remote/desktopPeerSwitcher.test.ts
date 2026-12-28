@@ -259,6 +259,40 @@ describe("provideDesktopPeerSwitcher", () => {
     unmount();
   });
 
+  it("keeps offline status hidden while re-probing when keepOfflineWhileChecking is enabled", async () => {
+    const peerOffline = desktopPeer({ targetId: "peer-off", label: "Sleeping PC" });
+    const get = vi
+      .spyOn(apiClient, "get")
+      .mockResolvedValueOnce({ data: { targets: [peerOffline], localLabel: "HOST" } })
+      .mockResolvedValueOnce({ data: { state: "offline", target: peerOffline } });
+
+    const enabled = ref(true);
+    const desktopShell = ref(true);
+    const { state, unmount } = mountSwitcherHost(enabled, desktopShell);
+    await flushPromises();
+
+    await state.probeTargetStatus("peer-off");
+    expect(state.liveStatuses.value["peer-off"]).toBe("offline");
+
+    // Re-probing with keepOfflineWhileChecking avoids flickering back to "checking",
+    // and updates to "online" once the host recovers.
+    let resolveProbe!: (value: { data: { state: string; target: typeof peerOffline } }) => void;
+    get.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+    const inflight = state.probeTargetStatus("peer-off", undefined, {
+      keepOfflineWhileChecking: true,
+    });
+    expect(state.liveStatuses.value["peer-off"]).toBe("offline");
+    resolveProbe({ data: { state: "authorized", target: peerOffline } });
+    await inflight;
+    expect(state.liveStatuses.value["peer-off"]).toBe("online");
+    unmount();
+  });
+
   it("persists the active authorized desktop peer in sessionStorage and restores it across refresh", async () => {
     const session = memoryStorage();
     vi.stubGlobal("window", { sessionStorage: session });

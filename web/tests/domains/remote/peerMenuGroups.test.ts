@@ -46,7 +46,7 @@ describe("peerMenuGroups", () => {
     });
 
     const groups = buildPeerMenuGroups([singleLan, multiGate, multiLan], "peer-multi-gate", {
-      "peer-lan-only": "offline",
+      "peer-lan-only": "online",
       "peer-multi-lan": "online",
       "peer-multi-gate": "checking",
     });
@@ -63,7 +63,7 @@ describe("peerMenuGroups", () => {
       icon: "network",
       address: "10.126.126.4:9082",
       isActive: false,
-      liveStatus: "offline",
+      liveStatus: "online",
       statusBadge: undefined,
     });
 
@@ -86,6 +86,63 @@ describe("peerMenuGroups", () => {
       isActive: true,
       liveStatus: "checking",
       statusBadge: "unpaired",
+    });
+  });
+
+  it("hides offline non-active endpoints and omits device groups whose endpoints are all offline", () => {
+    const onlineGate = desktopPeer({
+      targetId: "peer-online-gate",
+      label: "Workstation",
+      mode: "gate",
+      baseUrl: "https://conflua.preflite.cn",
+      serverDeviceId: "workstation-1",
+    });
+    const offlineLan = desktopPeer({
+      targetId: "peer-offline-lan",
+      label: "Workstation",
+      mode: "lan",
+      baseUrl: "http://10.126.126.2:9082",
+      serverDeviceId: "workstation-1",
+    });
+    const offlineOnly = desktopPeer({
+      targetId: "peer-offline-only",
+      label: "Sleeping Laptop",
+      mode: "gate",
+      baseUrl: "https://sleep.preflite.cn",
+      serverDeviceId: "sleeping-laptop",
+    });
+    const activeOffline = desktopPeer({
+      targetId: "peer-active-offline",
+      label: "Current Host",
+      mode: "gate",
+      baseUrl: "https://current.preflite.cn",
+      serverDeviceId: "current-host",
+    });
+
+    const groups = buildPeerMenuGroups(
+      [offlineOnly, onlineGate, offlineLan, activeOffline],
+      "peer-active-offline",
+      {
+        "peer-offline-only": "offline",
+        "peer-online-gate": "online",
+        "peer-offline-lan": "offline",
+        "peer-active-offline": "offline",
+      },
+    );
+
+    expect(groups.map((group) => group.id)).toEqual([
+      "device:workstation-1",
+      "device:current-host",
+    ]);
+    expect(groups[0].endpoints.map((ep) => ep.id)).toEqual(["peer-online-gate"]);
+    expect(groups[1]).toMatchObject({
+      id: "device:current-host",
+      hasActiveEndpoint: true,
+    });
+    expect(groups[1].endpoints[0]).toMatchObject({
+      id: "peer-active-offline",
+      isActive: true,
+      liveStatus: "offline",
     });
   });
 

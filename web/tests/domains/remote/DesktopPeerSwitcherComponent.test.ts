@@ -415,7 +415,7 @@ describe("DesktopPeerSwitcher component", () => {
     sidebarApp.unmount();
   });
 
-  it("frames device groups in lightweight cards without a separator below local and orders LAN first", async () => {
+  it("frames device groups in lightweight cards, orders LAN first, and hides offline remote endpoints", async () => {
     const router = await makeRouter();
     mockTargets.value = [
       desktopPeer({
@@ -439,11 +439,19 @@ describe("DesktopPeerSwitcher component", () => {
         baseUrl: "https://office.preflite.cn",
         serverDeviceId: "office-01",
       }),
+      desktopPeer({
+        targetId: "peer-offline",
+        label: "Sleeping Box",
+        mode: "gate",
+        baseUrl: "https://sleep.preflite.cn",
+        serverDeviceId: "sleep-01",
+      }),
     ];
     mockLiveStatuses.value = {
       "peer-lan": "online",
-      "peer-gate": "offline",
+      "peer-gate": "online",
       "peer-office": "online",
+      "peer-offline": "offline",
     };
 
     const app = createSSRApp({
@@ -461,15 +469,38 @@ describe("DesktopPeerSwitcher component", () => {
     expect(html.indexOf("peer-device-group")).toBeLessThan(html.indexOf("<hr"));
     expect(html.indexOf("<hr")).toBeLessThan(html.indexOf("peer-menu-footer"));
 
-    // Local and every remote host (single- or multi-endpoint) render in uniform lightweight cards,
-    // with selectable connection endpoints grouped under each remote device header
+    // Local and online remote hosts render in uniform lightweight cards; offline hosts are hidden
     expect(html.match(/peer-menu-card/g)).toHaveLength(3);
     expect(html.match(/peer-device-group-header/g)).toHaveLength(2);
     expect(html.match(/lucide-monitor-cloud/g)).toHaveLength(2);
     expect(html.match(/peer-menu-endpoint(?=["\s])/g)).toHaveLength(3);
     expect(html).not.toContain("peer-menu-single");
     expect(html.indexOf("10.126.126.5:9082")).toBeLessThan(html.indexOf("conflua.preflite.cn"));
-    expect(html).toContain('data-status="offline"');
-    expect(html).toContain("离线");
+    expect(html).not.toContain("Sleeping Box");
+    expect(html).not.toContain("sleep.preflite.cn");
+    expect(html).not.toContain('data-status="offline"');
+
+    // When one endpoint of a multi-endpoint device goes offline, only the online endpoint remains
+    mockLiveStatuses.value = {
+      "peer-lan": "offline",
+      "peer-gate": "online",
+      "peer-office": "offline",
+      "peer-offline": "offline",
+    };
+    const filteredApp = createSSRApp({
+      render: () => h(DesktopPeerSwitcher),
+    });
+    filteredApp.use(createPinia());
+    filteredApp.use(router);
+    filteredApp.use(createAppI18n("zh-CN"));
+    const filteredHtml = await renderToString(filteredApp);
+
+    expect(filteredHtml.match(/peer-menu-card/g)).toHaveLength(2);
+    expect(filteredHtml.match(/peer-device-group-header/g)).toHaveLength(1);
+    expect(filteredHtml.match(/peer-menu-endpoint(?=["\s])/g)).toHaveLength(1);
+    expect(filteredHtml).toContain("Studio PC");
+    expect(filteredHtml).toContain("conflua.preflite.cn");
+    expect(filteredHtml).not.toContain("10.126.126.5:9082");
+    expect(filteredHtml).not.toContain("Office Mac");
   });
 });
