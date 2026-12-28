@@ -537,15 +537,15 @@
   }
   :global(.desktop-peer-menu .peer-menu-list) {
     display: grid;
-    gap: 6px;
+    gap: 4px;
     max-height: min(300px, 48vh);
     overflow-y: auto;
   }
   :global(.desktop-peer-menu .peer-menu-card) {
     display: grid;
-    gap: 2px;
+    gap: 1px;
     min-width: 0;
-    padding: 4px;
+    padding: 3px;
     border: 1px solid hsl(var(--border) / 0.72);
     border-radius: var(--radius-sm);
     background: hsl(var(--muted) / 0.32);
@@ -559,15 +559,15 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
-    min-height: 30px;
-    padding: 0 8px;
+    min-height: 24px;
+    padding: 1px 8px;
     color: hsl(var(--foreground));
     font-weight: 400;
     user-select: none;
   }
   :global(.desktop-peer-menu .peer-device-endpoints) {
     display: grid;
-    gap: 2px;
+    gap: 1px;
   }
   :global(.desktop-peer-menu .peer-menu-item) {
     display: flex;
@@ -596,7 +596,7 @@
   :global(.desktop-peer-menu .peer-menu-local) {
     flex: 1 1 auto;
     width: auto;
-    min-height: 30px;
+    min-height: 28px;
     padding: 0 8px;
   }
   :global(.desktop-peer-menu .peer-menu-local-action) {
@@ -604,8 +604,8 @@
     align-items: center;
     justify-content: center;
     flex: none;
-    width: 30px;
-    height: 30px;
+    width: 28px;
+    height: 28px;
     padding: 0;
     border: 0;
     border-radius: var(--radius-xs);
@@ -627,8 +627,8 @@
     height: 15px;
   }
   :global(.desktop-peer-menu .peer-menu-endpoint) {
-    min-height: 30px;
-    padding: 0 8px 0 31px;
+    min-height: 26px;
+    padding: 0 8px 0 20px;
     gap: 6px;
   }
   :global(.desktop-peer-menu .peer-menu-item:hover:not(.is-active)),
@@ -721,18 +721,18 @@
   }
   :global(.desktop-peer-menu .peer-menu-separator) {
     height: 1px;
-    margin: 6px 0;
+    margin: 4px 0;
     background: hsl(var(--border) / 0.72);
   }
   :global(.desktop-peer-menu .peer-menu-footer) {
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 0 5px;
+    padding: 0 4px;
   }
   :global(.desktop-peer-menu .peer-menu-footer-action),
   :global(.desktop-peer-menu .peer-menu-footer-manage) {
-    min-height: 30px;
+    min-height: 28px;
     padding: 0 8px;
     gap: 8px;
     border-radius: var(--radius-xs);
