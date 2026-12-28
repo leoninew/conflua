@@ -1,5 +1,12 @@
 <template>
-  <AppDialog :open="open" :title="t('desktopExit.title')" :busy="busy" @close="cancel">
+  <AppDialog
+    :open="open"
+    :title="t('desktopExit.title')"
+    :busy="busy"
+    overlay-class="desktop-exit-overlay"
+    content-class="desktop-exit-dialog"
+    @close="cancel"
+  >
     <div class="setup-form">
       <div class="setup-form-content">
         <template v-if="allowForceExit">

@@ -48,7 +48,8 @@ vi.mock("reka-ui", async (importOriginal) => {
     DialogRoot: (props: { open?: boolean }, { slots }: SetupContext) =>
       props.open ? h("div", { "data-dialog-open": "true" }, slots.default?.()) : null,
     DialogPortal: passthrough,
-    DialogOverlay: () => h("div", { class: "dialog-overlay" }),
+    DialogOverlay: (_props: Record<string, unknown>, { attrs }: SetupContext) =>
+      h("div", { class: attrs.class }),
     DialogContent: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
       h("div", { role: "dialog", class: attrs.class }, slots.default?.()),
     DialogTitle: (_props: Record<string, unknown>, { slots }: SetupContext) =>
@@ -375,6 +376,8 @@ describe("DesktopExitDialog and desktopExit bridge", () => {
       ssrZeroApp.use(createPinia());
       ssrZeroApp.use(createAppI18n("zh-CN"));
       const zeroHtml = await renderToString(ssrZeroApp);
+      expect(zeroHtml).toContain("desktop-exit-overlay");
+      expect(zeroHtml).toContain("desktop-exit-dialog");
       expect(zeroHtml).toContain("确定要退出 Conflua 吗？退出将停止本地服务。");
       expect(zeroHtml).toContain("退出");
 
