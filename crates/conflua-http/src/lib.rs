@@ -1,7 +1,9 @@
 pub mod desktop_routes;
 pub mod error;
 pub mod ports;
+pub mod remote_routes;
 pub mod routes;
+pub mod runtime_adapter;
 pub mod state;
 
 use axum::middleware;
@@ -14,6 +16,10 @@ pub use error::{request_id_middleware, AppError, RequestId};
 pub use ports::{
     NoopRemoteAccessPort, NoopRuntimeAdapterPort, RemoteAccessPort, RuntimeAdapterPort,
 };
+pub use remote_routes::{
+    prepare_remote_access, reject_remote_local_access, LiveRemoteAccessPort, RemoteAccessHandle,
+};
+pub use runtime_adapter::{start_live_runtimes, LiveRuntimeAdapter, RuntimeBackgroundHandle};
 pub use state::{AppConfig, AppState};
 
 async fn healthz(
@@ -34,6 +40,7 @@ pub fn build_app(state: AppState) -> Router {
         .merge(routes::messages::router())
         .merge(routes::tasks::router())
         .merge(routes::misc::router())
+        .merge(routes::runtimes::router())
         .with_state(state.clone());
 
     let mut app = Router::new()
@@ -43,8 +50,25 @@ pub fn build_app(state: AppState) -> Router {
     if let (Some(desktop_svc), Some(token)) = (&state.desktop, &state.desktop_token) {
         app = app.nest(
             "/local/desktop",
-            desktop_routes::desktop_router(desktop_svc.clone(), token.clone()),
+            desktop_routes::desktop_router(desktop_svc.clone(), token.clone())
+                .layer(middleware::from_fn(reject_remote_local_access)),
         );
+    }
+
+    if let Some(remote_mgr) = &state.remote_manager {
+        app = app
+            .nest(
+                "/local/remote-access",
+                remote_routes::local_remote_access_router(remote_mgr.clone()),
+            )
+            .nest(
+                "/local/remote-peers",
+                remote_routes::local_remote_peers_router(remote_mgr.clone(), state.clone()),
+            )
+            .nest(
+                "/local/remote-proxy",
+                remote_routes::local_remote_proxy_router(remote_mgr.clone()),
+            );
     }
 
     let static_dir = &state.config.static_dir;

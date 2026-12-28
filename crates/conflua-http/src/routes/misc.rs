@@ -74,6 +74,7 @@ async fn update_preferences(
     JsonBody(body): JsonBody<UpdatePreferencesBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    let has_agents_patch = body.agents.is_some();
     let updated = state
         .preferences
         .update(PreferencesPatch {
@@ -85,11 +86,23 @@ async fn update_preferences(
             agents: body.agents,
         })
         .map_err(|e| AppError::new(e, rid))?;
+    if has_agents_patch {
+        state.runtime_adapter.invalidate_agent_setup_cache();
+    }
     Ok(Json(preferences_response(&updated)).into_response())
 }
 
-async fn apply_codex_proxy() -> Response {
-    StatusCode::NO_CONTENT.into_response()
+async fn apply_codex_proxy(
+    State(state): State<AppState>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    state
+        .runtime_adapter
+        .apply_codex_proxy()
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 // -------------------- UI Order --------------------
@@ -487,6 +500,7 @@ pub fn router() -> Router<AppState> {
             get(get_preferences).patch(update_preferences),
         )
         .route("/preferences/codex-proxy/apply", post(apply_codex_proxy))
+        .route("/preferences/apply-codex-proxy", post(apply_codex_proxy))
         .route("/ui-order", get(get_ui_order).patch(update_ui_order))
         .route("/channel/{channel_id}/image", post(upload_image))
         .route("/channel/{channel_id}/image/{image_id}", get(read_image))

@@ -1,0 +1,474 @@
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use conflua_domain::models::AgentRuntime;
+use regex::Regex;
+
+use super::catalog::{detect_platform, get_catalog_entry};
+use super::types::{AgentInstallStatus, AgentSetupPlatform};
+
+pub const VERSION_PROBE_TIMEOUT_SECONDS: f64 = 3.0;
+pub const VERSION_TEXT_MAX_LENGTH: usize = 80;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutableProbe {
+    pub runtime: AgentRuntime,
+    pub configured_path: String,
+    pub status: AgentInstallStatus,
+    pub resolved_path: Option<String>,
+    pub detected_default_path: Option<String>,
+}
+
+fn semver_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"\bv?(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)\b").expect("valid semver regex")
+    })
+}
+
+pub fn is_explicit_path(configured_path: &str) -> bool {
+    let trimmed = configured_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic()
+}
+
+fn is_default_command_name(runtime: AgentRuntime, command_name: &str) -> bool {
+    let default_cmd = get_catalog_entry(runtime).default_command;
+    let normalized = command_name.trim().to_lowercase();
+    normalized == default_cmd || normalized == format!("{default_cmd}.exe")
+}
+
+fn current_env_map() -> BTreeMap<String, String> {
+    std::env::vars().collect()
+}
+
+fn home_from_env(env: &BTreeMap<String, String>) -> PathBuf {
+    for key in ["HOME", "USERPROFILE"] {
+        if let Some(val) = env
+            .get(key)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return PathBuf::from(val);
+        }
+    }
+    PathBuf::from(".")
+}
+
+pub fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| (m.permissions().mode() & 0o111) != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub fn which_in_env(
+    command: &str,
+    env: &BTreeMap<String, String>,
+    platform: AgentSetupPlatform,
+) -> Option<String> {
+    let path_obj = Path::new(command);
+    if is_explicit_path(command) {
+        return if is_executable_file(path_obj) {
+            Some(path_obj.to_string_lossy().to_string())
+        } else {
+            None
+        };
+    }
+    let path_var = env
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+        .map(|(_, v)| v.as_str())?;
+    let sep = if platform == AgentSetupPlatform::Windows {
+        ';'
+    } else {
+        ':'
+    };
+    let has_ext = path_obj.extension().is_some();
+    for dir in path_var.split(sep).filter(|s| !s.is_empty()) {
+        let dir_path = Path::new(dir);
+        if platform == AgentSetupPlatform::Windows && !has_ext {
+            for ext in ["exe", "cmd", "bat"] {
+                let candidate = dir_path.join(format!("{command}.{ext}"));
+                if is_executable_file(&candidate) {
+                    return Some(candidate.to_string_lossy().to_string());
+                }
+            }
+        }
+        let candidate = dir_path.join(command);
+        if is_executable_file(&candidate) {
+            return Some(candidate.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+pub fn refreshed_user_path_dirs(platform: AgentSetupPlatform, home: &Path) -> Vec<PathBuf> {
+    match platform {
+        AgentSetupPlatform::Windows => Vec::new(),
+        AgentSetupPlatform::Macos => vec![
+            home.join(".local").join("bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+        ],
+        AgentSetupPlatform::Linux => vec![
+            home.join(".local").join("bin"),
+            PathBuf::from("/usr/local/bin"),
+        ],
+    }
+}
+
+pub fn default_executable_candidates(
+    runtime: AgentRuntime,
+    platform: AgentSetupPlatform,
+    home: &Path,
+    env: &BTreeMap<String, String>,
+) -> Vec<PathBuf> {
+    if platform == AgentSetupPlatform::Windows {
+        let local_app_data = env
+            .get("LOCALAPPDATA")
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        return match runtime {
+            AgentRuntime::Codex => vec![
+                local_app_data
+                    .join("Programs")
+                    .join("OpenAI")
+                    .join("Codex")
+                    .join("bin")
+                    .join("codex.exe"),
+                home.join(".codex").join("bin").join("codex.exe"),
+                home.join(".local").join("bin").join("codex.exe"),
+                local_app_data
+                    .join("Programs")
+                    .join("OpenAI")
+                    .join("Codex")
+                    .join("bin")
+                    .join("codex"),
+                home.join(".codex").join("bin").join("codex"),
+                home.join(".local").join("bin").join("codex"),
+            ],
+            AgentRuntime::Antigravity => vec![
+                local_app_data.join("agy").join("bin").join("agy.exe"),
+                home.join(".gemini")
+                    .join("antigravity")
+                    .join("bin")
+                    .join("agy.exe"),
+                home.join(".local").join("bin").join("agy.exe"),
+                local_app_data.join("agy").join("bin").join("agy"),
+                home.join(".gemini")
+                    .join("antigravity")
+                    .join("bin")
+                    .join("agy"),
+                home.join(".local").join("bin").join("agy"),
+            ],
+            AgentRuntime::Grok => vec![
+                home.join(".grok").join("bin").join("grok.exe"),
+                home.join(".local").join("bin").join("grok.exe"),
+                home.join(".grok").join("bin").join("grok"),
+                home.join(".local").join("bin").join("grok"),
+            ],
+            AgentRuntime::Claude => vec![
+                home.join(".local").join("bin").join("claude.exe"),
+                home.join(".local").join("bin").join("claude"),
+            ],
+        };
+    }
+
+    match runtime {
+        AgentRuntime::Codex => vec![
+            home.join(".local").join("bin").join("codex"),
+            home.join(".codex").join("bin").join("codex"),
+        ],
+        AgentRuntime::Antigravity => {
+            let mut list = vec![
+                home.join(".local").join("bin").join("agy"),
+                home.join(".gemini")
+                    .join("antigravity")
+                    .join("bin")
+                    .join("agy"),
+            ];
+            if platform == AgentSetupPlatform::Macos {
+                list.push(
+                    home.join("Library")
+                        .join("Application Support")
+                        .join("Antigravity")
+                        .join("bin")
+                        .join("agy"),
+                );
+            }
+            list
+        }
+        AgentRuntime::Grok => vec![
+            home.join(".grok").join("bin").join("grok"),
+            home.join(".local").join("bin").join("grok"),
+        ],
+        AgentRuntime::Claude => vec![home.join(".local").join("bin").join("claude")],
+    }
+}
+
+fn find_in_directories(
+    command_name: &str,
+    directories: &[PathBuf],
+    platform: AgentSetupPlatform,
+) -> Option<String> {
+    let has_suffix = Path::new(command_name).extension().is_some();
+    for dir in directories {
+        if platform == AgentSetupPlatform::Windows && !has_suffix {
+            let exe = dir.join(format!("{command_name}.exe"));
+            if is_executable_file(&exe) {
+                return Some(exe.to_string_lossy().to_string());
+            }
+        }
+        let candidate = dir.join(command_name);
+        if is_executable_file(&candidate) {
+            return Some(candidate.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+pub fn fallback_agent_executable(
+    runtime: AgentRuntime,
+    command_name: Option<&str>,
+    platform: Option<AgentSetupPlatform>,
+    home: Option<&Path>,
+    env: Option<&BTreeMap<String, String>>,
+) -> Option<String> {
+    let resolved_platform = platform.unwrap_or_else(detect_platform);
+    let owned_env;
+    let env_map = match env {
+        Some(m) => m,
+        None => {
+            owned_env = current_env_map();
+            &owned_env
+        }
+    };
+    let owned_home;
+    let home_dir = match home {
+        Some(h) => h,
+        None => {
+            owned_home = home_from_env(env_map);
+            &owned_home
+        }
+    };
+    let name = command_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| get_catalog_entry(runtime).default_command);
+    if name.is_empty() || is_explicit_path(name) {
+        return None;
+    }
+
+    let dirs = refreshed_user_path_dirs(resolved_platform, home_dir);
+    if let Some(found) = find_in_directories(name, &dirs, resolved_platform) {
+        return Some(found);
+    }
+    if is_default_command_name(runtime, name) {
+        for candidate in
+            default_executable_candidates(runtime, resolved_platform, home_dir, env_map)
+        {
+            if is_executable_file(&candidate) {
+                return Some(candidate.to_string_lossy().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn find_default_executable(
+    runtime: AgentRuntime,
+    platform: AgentSetupPlatform,
+    home: &Path,
+    env: &BTreeMap<String, String>,
+) -> Option<String> {
+    let default_cmd = get_catalog_entry(runtime).default_command;
+    which_in_env(default_cmd, env, platform).or_else(|| {
+        fallback_agent_executable(
+            runtime,
+            Some(default_cmd),
+            Some(platform),
+            Some(home),
+            Some(env),
+        )
+    })
+}
+
+fn expand_tilde(path: &str, home: &Path) -> String {
+    if path == "~" {
+        return home.to_string_lossy().to_string();
+    }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        return home.join(rest).to_string_lossy().to_string();
+    }
+    path.to_string()
+}
+
+pub fn resolve_agent_executable(
+    runtime: AgentRuntime,
+    configured_path: &str,
+    platform: AgentSetupPlatform,
+    home: &Path,
+    env: &BTreeMap<String, String>,
+) -> ExecutableProbe {
+    let trimmed = configured_path.trim().to_string();
+    if trimmed.is_empty() {
+        let detected = find_default_executable(runtime, platform, home, env);
+        return ExecutableProbe {
+            runtime,
+            configured_path: trimmed,
+            status: AgentInstallStatus::Missing,
+            resolved_path: None,
+            detected_default_path: detected,
+        };
+    }
+
+    if is_explicit_path(&trimmed) {
+        let expanded = expand_tilde(&trimmed, home);
+        if let Some(resolved) = which_in_env(&expanded, env, platform) {
+            return ExecutableProbe {
+                runtime,
+                configured_path: trimmed,
+                status: AgentInstallStatus::Installed,
+                resolved_path: Some(resolved),
+                detected_default_path: None,
+            };
+        }
+        let detected = find_default_executable(runtime, platform, home, env);
+        return ExecutableProbe {
+            runtime,
+            configured_path: trimmed,
+            status: AgentInstallStatus::InvalidPath,
+            resolved_path: None,
+            detected_default_path: detected,
+        };
+    }
+
+    if let Some(resolved) = which_in_env(&trimmed, env, platform).or_else(|| {
+        fallback_agent_executable(
+            runtime,
+            Some(&trimmed),
+            Some(platform),
+            Some(home),
+            Some(env),
+        )
+    }) {
+        return ExecutableProbe {
+            runtime,
+            configured_path: trimmed,
+            status: AgentInstallStatus::Installed,
+            resolved_path: Some(resolved),
+            detected_default_path: None,
+        };
+    }
+
+    let detected = if is_default_command_name(runtime, &trimmed) {
+        None
+    } else {
+        find_default_executable(runtime, platform, home, env)
+    };
+    ExecutableProbe {
+        runtime,
+        configured_path: trimmed,
+        status: AgentInstallStatus::Missing,
+        resolved_path: None,
+        detected_default_path: detected,
+    }
+}
+
+pub fn parse_version_output(stdout: &str, stderr: &str) -> Option<String> {
+    let text = if !stdout.trim().is_empty() {
+        stdout.trim()
+    } else {
+        stderr.trim()
+    };
+    if text.is_empty() {
+        return None;
+    }
+    if let Some(caps) = semver_re().captures(text) {
+        let ver = caps.get(1)?.as_str();
+        return Some(ver.chars().take(VERSION_TEXT_MAX_LENGTH).collect());
+    }
+    for line in text.lines() {
+        let compact = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !compact.is_empty() {
+            return Some(compact.chars().take(VERSION_TEXT_MAX_LENGTH).collect());
+        }
+    }
+    None
+}
+
+pub fn probe_agent_version(resolved_path: &str, timeout_secs: f64) -> Option<String> {
+    let mut cmd = Command::new(resolved_path);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().ok()?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = out_pipe.take() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_handle = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = err_pipe.take() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + Duration::from_secs_f64(timeout_secs.max(0.2));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(15)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return None;
+            }
+        }
+    };
+    let stdout = String::from_utf8_lossy(&out_handle.join().unwrap_or_default()).to_string();
+    let stderr = String::from_utf8_lossy(&err_handle.join().unwrap_or_default()).to_string();
+    if !status.success() {
+        return None;
+    }
+    parse_version_output(&stdout, &stderr)
+}

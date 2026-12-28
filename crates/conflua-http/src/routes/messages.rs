@@ -229,20 +229,34 @@ async fn publish_internal(
 
     let mut recipient_set = HashSet::new();
     let mut recipient_ids = Vec::new();
+    let is_eligible_recipient = |m: &&conflua_domain::models::Member| {
+        m.id != sender.id && (m.kind == MemberKind::Human || m.session_id.is_some())
+    };
     for mid in &body.mentioned_member_ids {
-        if mid != &sender.id && recipient_set.insert(mid.clone()) {
-            recipient_ids.push(mid.clone());
+        if let Some(target) = members
+            .iter()
+            .find(|m| &m.id == mid && is_eligible_recipient(m))
+        {
+            if recipient_set.insert(target.id.clone()) {
+                recipient_ids.push(target.id.clone());
+            }
         }
     }
     for m in &members {
         if let Some(gid) = &m.group_id {
             if expanded_groups.contains(gid)
-                && m.id != sender.id
+                && is_eligible_recipient(&m)
                 && recipient_set.insert(m.id.clone())
             {
                 recipient_ids.push(m.id.clone());
             }
         }
+    }
+    if recipient_ids.is_empty() {
+        return Err(AppError::new(
+            DomainError::invalid_input("no_recipients", "没有可用的接收成员"),
+            rid,
+        ));
     }
 
     let now = Utc::now();
@@ -277,37 +291,69 @@ async fn publish_internal(
         }
     }
 
-    let seq = state
-        .storage
-        .next_message_seq(&ch.room_id, &ch.id)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
-    let message = Message {
-        id: msg_id.clone(),
-        publication_id: body.publication_id,
-        seq,
-        sender_id: sender.id,
-        sender_name: sender.name,
-        content: body.content,
-        capabilities: body.capabilities,
-        mentioned_member_ids: body.mentioned_member_ids,
-        mentioned_group_ids: body.mentioned_group_ids,
-        group_mentions,
-        recipient_ids,
-        reply_to_message_id,
-        created_at: now,
-        deliveries,
+    // Atomically allocate `seq` and insert inside `insert_message`'s transaction,
+    // retrying on UNIQUE(room_id, channel_id, seq) collision or SQLite busy lock (P2-2).
+    const MAX_SEQ_RETRIES: usize = 32;
+    let message = {
+        let mut base = Message {
+            id: msg_id.clone(),
+            publication_id: body.publication_id.clone(),
+            seq: 0,
+            sender_id: sender.id.clone(),
+            sender_name: sender.name,
+            content: body.content,
+            capabilities: body.capabilities,
+            mentioned_member_ids: body.mentioned_member_ids,
+            mentioned_group_ids: body.mentioned_group_ids,
+            group_mentions,
+            recipient_ids,
+            reply_to_message_id,
+            created_at: now,
+            deliveries,
+        };
+        let mut attempt = 0usize;
+        loop {
+            let seq = state
+                .storage
+                .next_message_seq(&ch.room_id, &ch.id)
+                .await
+                .map_err(|e| AppError::new(e, rid.clone()))?;
+            base.seq = seq;
+            match state
+                .storage
+                .insert_message(&ch.room_id, &ch.id, &base)
+                .await
+            {
+                Ok(()) => break base,
+                Err(err)
+                    if (err.code == "resource_conflict" || err.code == "database_busy")
+                        && attempt < MAX_SEQ_RETRIES =>
+                {
+                    if let Some(pub_id) = body.publication_id.as_deref() {
+                        if let Ok(Some(existing)) = state
+                            .storage
+                            .find_publication(&ch.room_id, &ch.id, &sender.id, pub_id)
+                            .await
+                        {
+                            return Ok((StatusCode::OK, Json(existing)).into_response());
+                        }
+                    }
+                    attempt += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis((attempt as u64).min(20)))
+                        .await;
+                }
+                Err(err) => return Err(AppError::new(err, rid.clone())),
+            }
+        }
     };
-
-    state
-        .storage
-        .insert_message(&ch.room_id, &ch.id, &message)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let has_deliveries = !message.deliveries.is_empty();
     let _ = state
         .storage
         .append_room_event(&ch.room_id, &ch.id, "message", &msg_id, Some(&msg_id))
         .await;
+    if has_deliveries {
+        state.runtime_adapter.wake_dispatcher();
+    }
 
     Ok((StatusCode::CREATED, Json(message)).into_response())
 }
@@ -659,5 +705,171 @@ mod tests {
         assert!(!has_more_exact);
         assert_eq!(next_exact, Some(1));
         assert_eq!(exact.iter().map(|m| m.seq).collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[tokio::test]
+    async fn concurrent_publish_assigns_unique_contiguous_seqs() {
+        use conflua_domain::models::{
+            Channel, ChannelStatus, Member, Presence, Room, WorkspaceKind,
+        };
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("concurrent.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 8).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        let room = Room {
+            id: "r1".into(),
+            name: "room".into(),
+            workspace_path: dir.path().to_string_lossy().to_string(),
+            raw_workspace_path: dir.path().to_string_lossy().to_string(),
+            description: String::new(),
+            created_at: Some(now),
+            archived_at: None,
+            repository_key: None,
+        };
+        storage.insert_room(&room).await.unwrap();
+        let ch = Channel {
+            id: "c1".into(),
+            room_id: "r1".into(),
+            name: "general".into(),
+            description: String::new(),
+            working_path: room.workspace_path.clone(),
+            is_default: true,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(now),
+            archived_at: None,
+        };
+        storage.insert_channel(&ch).await.unwrap();
+        let human = Member {
+            id: "u1".into(),
+            kind: MemberKind::Human,
+            session_id: None,
+            group_id: None,
+            name: "用户".into(),
+            initials: "用".into(),
+            presence: Presence::Available,
+            activity: "online".into(),
+            activity_source: "user".into(),
+            observed_at: Some(now),
+            deleted_at: None,
+        };
+        let session = conflua_domain::models::Session {
+            id: "sess-a1".into(),
+            name: "bot session".into(),
+            provider: "codex".into(),
+            runtime: "codex".into(),
+            presence: Presence::Available,
+            model: None,
+            observed_at: Some(now),
+            can_rename: false,
+        };
+        storage.upsert_session("r1", &session).await.unwrap();
+        let unbound_agent = Member {
+            id: "a_unbound".into(),
+            kind: MemberKind::Agent,
+            session_id: None,
+            group_id: None,
+            name: "unbound".into(),
+            initials: "u".into(),
+            presence: Presence::Available,
+            activity: "idle".into(),
+            activity_source: "member".into(),
+            observed_at: Some(now),
+            deleted_at: None,
+        };
+        let agent = Member {
+            id: "a1".into(),
+            kind: MemberKind::Agent,
+            session_id: Some("sess-a1".into()),
+            group_id: None,
+            name: "bot".into(),
+            initials: "b".into(),
+            presence: Presence::Available,
+            activity: "idle".into(),
+            activity_source: "member".into(),
+            observed_at: Some(now),
+            deleted_at: None,
+        };
+        storage.insert_member("r1", "c1", &human).await.unwrap();
+        storage
+            .insert_member("r1", "c1", &unbound_agent)
+            .await
+            .unwrap();
+        storage.insert_member("r1", "c1", &agent).await.unwrap();
+
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage.clone(),
+        )
+        .unwrap();
+
+        // Mentioning only an unbound agent must return 422 no_recipients.
+        let err = publish_internal(
+            state.clone(),
+            "c1".into(),
+            None,
+            PublishMessageBody {
+                publication_id: Some("pub-unbound".into()),
+                content: "should fail".into(),
+                mentioned_member_ids: vec!["a_unbound".into()],
+                mentioned_group_ids: Vec::new(),
+                reply_to_message_id: None,
+                reply_to_message_seq: None,
+                capabilities: Vec::new(),
+            },
+            "req-unbound".into(),
+        )
+        .await
+        .expect_err("unbound agent must fail with no_recipients");
+        assert_eq!(err.domain.code, "no_recipients");
+        assert_eq!(
+            err.into_response().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        let mut handles = Vec::new();
+        for i in 0..16 {
+            let st = state.clone();
+            handles.push(tokio::spawn(async move {
+                let body = PublishMessageBody {
+                    publication_id: Some(format!("pub-{i}")),
+                    content: format!("msg-{i}"),
+                    mentioned_member_ids: vec!["a1".into()],
+                    mentioned_group_ids: Vec::new(),
+                    reply_to_message_id: None,
+                    reply_to_message_seq: None,
+                    capabilities: Vec::new(),
+                };
+                publish_internal(st, "c1".into(), None, body, format!("req-{i}")).await
+            }));
+        }
+        for h in handles {
+            let resp = h.await.unwrap().expect("publish must succeed");
+            assert_eq!(resp.status(), StatusCode::CREATED);
+        }
+
+        let rows = storage
+            .select_message_window(
+                "r1",
+                "c1",
+                &MessageFilter {
+                    limit: 50,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let seqs: Vec<i64> = rows.iter().map(|m| m.seq).collect();
+        let expected: Vec<i64> = (1..=16).collect();
+        assert_eq!(seqs, expected);
     }
 }

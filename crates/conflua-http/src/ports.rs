@@ -1,5 +1,13 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
 use conflua_domain::domain_error::DomainError;
+use conflua_runtimes::agent_setup::AgentSetupService;
+use conflua_runtimes::terminal::TerminalHub;
 use serde_json::{json, Value};
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Extension seam for Stage 3 (`conflua-remote`).
 pub trait RemoteAccessPort: Send + Sync {
@@ -27,28 +35,167 @@ impl RemoteAccessPort for NoopRemoteAccessPort {
 
 /// Extension seam for Stage 4 (`conflua-runtimes`: Codex/Antigravity/Grok/Claude).
 pub trait RuntimeAdapterPort: Send + Sync {
-    fn list_models(&self, runtime: &str) -> Result<Value, DomainError>;
-    fn list_sessions(&self, runtime: &str, cwd: &str) -> Result<Value, DomainError>;
-    fn close_session(&self, session_id: &str) -> Result<Value, DomainError>;
+    fn list_models<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn list_sessions<'a>(
+        &'a self,
+        runtime: &'a str,
+        cwd: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn create_session<'a>(
+        &'a self,
+        runtime: &'a str,
+        cwd: &'a str,
+        model: Option<&'a str>,
+        effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn resume_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        cwd: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn interrupt_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn close_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn update_session_model<'a>(
+        &'a self,
+        session_id: &'a str,
+        model: Option<&'a str>,
+        reasoning_effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn list_member_mcp<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn list_channel_skills<'a>(&'a self, cwd: &'a str)
+        -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>>;
+
+    fn terminal_hub(&self) -> Option<TerminalHub> {
+        None
+    }
+
+    fn agent_setup(&self) -> Option<Arc<AgentSetupService>> {
+        None
+    }
+
+    fn invalidate_agent_setup_cache(&self) {}
+
+    fn wake_dispatcher(&self) {}
 }
 
-/// Default no-op runtime adapter port used in Stage 2 core server builds.
+/// Default no-op runtime adapter port used when live runtimes are not mounted.
 #[derive(Debug, Default)]
 pub struct NoopRuntimeAdapterPort;
 
 impl RuntimeAdapterPort for NoopRuntimeAdapterPort {
-    fn list_models(&self, _runtime: &str) -> Result<Value, DomainError> {
-        Ok(json!({ "models": [] }))
+    fn list_models<'a>(
+        &'a self,
+        _runtime: &'a str,
+        _session_id: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async { Ok(json!({ "models": [] })) })
     }
 
-    fn list_sessions(&self, _runtime: &str, _cwd: &str) -> Result<Value, DomainError> {
-        Ok(json!([]))
+    fn list_sessions<'a>(
+        &'a self,
+        _runtime: &'a str,
+        _cwd: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async { Ok(json!([])) })
     }
 
-    fn close_session(&self, session_id: &str) -> Result<Value, DomainError> {
-        Ok(json!({
-            "sessionId": session_id,
-            "status": "closed"
-        }))
+    fn create_session<'a>(
+        &'a self,
+        runtime: &'a str,
+        _cwd: &'a str,
+        _model: Option<&'a str>,
+        _effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        let rt = runtime.to_string();
+        Box::pin(async move {
+            Err(DomainError::unavailable(
+                "runtime_unavailable",
+                format!("Runtime adapter is not enabled for {rt}"),
+            ))
+        })
+    }
+
+    fn resume_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        _cwd: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        let sid = session_id.to_string();
+        Box::pin(async move { Ok(json!({ "sessionId": sid, "status": "resumed" })) })
+    }
+
+    fn interrupt_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        let sid = session_id.to_string();
+        Box::pin(async move { Ok(json!({ "sessionId": sid, "status": "idle" })) })
+    }
+
+    fn close_session<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        let sid = session_id.to_string();
+        Box::pin(async move { Ok(json!({ "sessionId": sid, "status": "closed" })) })
+    }
+
+    fn update_session_model<'a>(
+        &'a self,
+        session_id: &'a str,
+        model: Option<&'a str>,
+        reasoning_effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        let sid = session_id.to_string();
+        let m = model.map(ToOwned::to_owned);
+        let e = reasoning_effort.map(ToOwned::to_owned);
+        Box::pin(async move {
+            Ok(json!({
+                "sessionId": sid,
+                "model": m,
+                "reasoningEffort": e,
+            }))
+        })
+    }
+
+    fn list_member_mcp<'a>(
+        &'a self,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async { Ok(json!({ "servers": [] })) })
+    }
+
+    fn list_channel_skills<'a>(
+        &'a self,
+        _cwd: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async { Ok(json!({ "skills": [] })) })
+    }
+
+    fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>> {
+        Box::pin(async { Ok(()) })
     }
 }

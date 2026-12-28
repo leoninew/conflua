@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use conflua_desktop_host::DesktopHostService;
 use conflua_domain::VERSION;
+use conflua_remote::RemoteAccessManager;
 use conflua_storage::{LocalImageStore, PreferencesStore, Storage, UiOrderStore};
 use conflua_workspace::WorkspaceFilesService;
 
@@ -46,6 +47,7 @@ pub struct AppState {
     pub desktop: Option<Arc<DesktopHostService>>,
     pub desktop_token: Option<Arc<str>>,
     pub remote_access: Arc<dyn RemoteAccessPort>,
+    pub remote_manager: Option<RemoteAccessManager>,
     pub runtime_adapter: Arc<dyn RuntimeAdapterPort>,
 }
 
@@ -68,6 +70,7 @@ impl AppState {
             desktop: None,
             desktop_token: None,
             remote_access: Arc::new(NoopRemoteAccessPort),
+            remote_manager: None,
             runtime_adapter: Arc::new(NoopRuntimeAdapterPort),
         })
     }
@@ -84,6 +87,11 @@ impl AppState {
 
     pub fn with_remote_access(mut self, port: Arc<dyn RemoteAccessPort>) -> Self {
         self.remote_access = port;
+        self
+    }
+
+    pub fn with_remote_manager(mut self, manager: RemoteAccessManager) -> Self {
+        self.remote_manager = Some(manager);
         self
     }
 

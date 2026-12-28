@@ -6,6 +6,8 @@ members = [
     "crates/conflua-storage",
     "crates/conflua-workspace",
     "crates/conflua-desktop-host",
+    "crates/conflua-remote",
+    "crates/conflua-runtimes",
     "crates/conflua-http",
     "crates/conflua-server",
     "crates/conflua-cli",
@@ -23,9 +25,12 @@ conflua-domain = { path = "crates/conflua-domain" }
 conflua-storage = { path = "crates/conflua-storage" }
 conflua-workspace = { path = "crates/conflua-workspace" }
 conflua-desktop-host = { path = "crates/conflua-desktop-host" }
+conflua-remote = { path = "crates/conflua-remote" }
+conflua-runtimes = { path = "crates/conflua-runtimes" }
 conflua-http = { path = "crates/conflua-http" }
 
-axum = { version = "0.8", features = ["multipart"] }
+axum = { version = "0.8", features = ["multipart", "ws"] }
+base64 = "0.22"
 bytes = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -33,9 +38,13 @@ dotenvy = "0.15"
 futures-util = "0.3"
 getrandom = "0.2"
 hex = "0.4"
+hmac = "0.12"
+if-addrs = "0.13"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 mime_guess = "2"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
 percent-encoding = "2"
+rand = "0.8"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "multipart"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -47,6 +56,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "net", "process", "signal", "sync", "time", "fs"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "cors"] }
 tracing = "0.1"

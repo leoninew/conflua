@@ -18,7 +18,7 @@ use conflua_domain::sidecar::{
 };
 use conflua_domain::tsid::configure_tsid_node;
 use conflua_domain::VERSION;
-use conflua_http::{build_app, AppConfig, AppState};
+use conflua_http::{build_app, prepare_remote_access, start_live_runtimes, AppConfig, AppState};
 use conflua_storage::{
     migrate_postgres, migrate_sqlite, normalize_database_url, open_postgres_pool_with_config,
     open_sqlite_pool, DbPool, ParsedDatabaseUrl, PostgresPoolConfig, Storage,
@@ -395,20 +395,59 @@ pub async fn run(
             .build(),
     );
 
-    let app_config = AppConfig::new(paths.user_root.clone(), static_dir);
+    let remote_auto_enable = env_or_dotenv("CONFLUA_REMOTE_ACCESS__ENABLED", &dotenv)
+        .map(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false);
+
+    let mut app_config = AppConfig::new(paths.user_root.clone(), static_dir);
+    app_config.remote_access_visible = true;
     let storage = Storage::new(pool.clone());
-    let app_state = match AppState::new(app_config, storage) {
-        Ok(s) => s.with_desktop(desktop_service, desktop_token.clone()),
-        Err(err) => {
-            pool.close().await;
-            emit_event(&SidecarEvent::Error(ErrorPayload {
-                code: "startup_failed".into(),
-                message: err.to_string(),
-                log_path: log_path_str,
-            }));
-            return EXIT_ERROR;
-        }
-    };
+    let (app_state, runtime_handle, remote_handle) =
+        match AppState::new(app_config, storage.clone()) {
+            Ok(s) => {
+                let remote_handle = match prepare_remote_access(
+                    &paths.user_root,
+                    s.preferences.clone(),
+                    remote_auto_enable,
+                )
+                .await
+                {
+                    Ok(h) => h,
+                    Err(err) => {
+                        pool.close().await;
+                        emit_event(&SidecarEvent::Error(ErrorPayload {
+                            code: "startup_failed".into(),
+                            message: err.to_string(),
+                            log_path: log_path_str,
+                        }));
+                        return EXIT_ERROR;
+                    }
+                };
+                let (rt_adapter, rt_handle) = start_live_runtimes(
+                    &url,
+                    paths.user_root.clone(),
+                    storage,
+                    s.preferences.clone(),
+                );
+                (
+                    s.with_desktop(desktop_service, desktop_token.clone())
+                        .with_remote_access(remote_handle.port())
+                        .with_remote_manager(remote_handle.manager().clone())
+                        .with_runtime_adapter(rt_adapter),
+                    rt_handle,
+                    remote_handle,
+                )
+            }
+            Err(err) => {
+                pool.close().await;
+                emit_event(&SidecarEvent::Error(ErrorPayload {
+                    code: "startup_failed".into(),
+                    message: err.to_string(),
+                    log_path: log_path_str,
+                }));
+                return EXIT_ERROR;
+            }
+        };
 
     clear_desktop_exited_marker(&paths.user_root);
     let _ = write_runtime_endpoint(
@@ -418,7 +457,11 @@ pub async fn run(
         Some(&activation_token),
     );
 
-    let app = build_app(app_state).into_make_service_with_connect_info::<SocketAddr>();
+    let router = build_app(app_state);
+    if let Err(err) = remote_handle.attach_and_start(router.clone()).await {
+        tracing::warn!(error = %err, "failed to start remote access manager");
+    }
+    let app = router.into_make_service_with_connect_info::<SocketAddr>();
 
     let lang_str = match initial_language {
         ResolvedLanguage::ZhCn => DEFAULT_LANGUAGE.to_string(),
@@ -484,6 +527,8 @@ pub async fn run(
         .await;
 
     event_bus.close();
+    remote_handle.shutdown().await;
+    runtime_handle.shutdown().await;
     pool.close().await;
     clear_runtime_endpoint(&paths.user_root, Some(std::process::id()));
     let _ = write_desktop_exited_marker(&paths.user_root);

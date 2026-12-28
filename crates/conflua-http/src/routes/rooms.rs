@@ -762,10 +762,22 @@ async fn channel_skills(
         .storage
         .get_channel(&channel_id)
         .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let mut cwd = ch.working_path;
+    if cwd.is_empty() {
+        if let Ok(room) = state.storage.get_room(&ch.room_id).await {
+            cwd = room.workspace_path;
+        }
+    }
+    let payload = state
+        .runtime_adapter
+        .list_channel_skills(&cwd)
+        .await
         .map_err(|e| AppError::new(e, rid))?;
+    let skills = payload.get("skills").cloned().unwrap_or_else(|| json!([]));
     Ok(Json(json!({
         "channelId": ch.id,
-        "skills": [],
+        "skills": skills,
     }))
     .into_response())
 }

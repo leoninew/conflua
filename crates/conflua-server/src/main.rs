@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use conflua_domain::config::default_user_data_root;
 use conflua_domain::tsid::configure_tsid_node;
-use conflua_http::{build_app, AppConfig, AppState};
+use conflua_http::{build_app, prepare_remote_access, start_live_runtimes, AppConfig, AppState};
 use conflua_storage::{
     migrate_postgres, migrate_sqlite, normalize_database_url, open_postgres_pool_with_config,
     open_sqlite_pool, DbPool, ParsedDatabaseUrl, PostgresPoolConfig, Storage,
@@ -131,15 +131,37 @@ async fn main() {
         }
     };
 
-    let config = AppConfig::new(user_root, static_dir);
+    let remote_auto_enable = env_or_dotenv("CONFLUA_REMOTE_ACCESS__ENABLED", &dotenv)
+        .map(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false);
+
+    let mut config = AppConfig::new(user_root.clone(), static_dir);
+    config.remote_access_visible = true;
     let storage = Storage::new(pool.clone());
-    let state = match AppState::new(config, storage) {
+    let state = match AppState::new(config, storage.clone()) {
         Ok(s) => s,
         Err(err) => {
             tracing::error!(error = %err, "failed to initialize application state");
             std::process::exit(1);
         }
     };
+    let remote_handle = match prepare_remote_access(
+        &user_root,
+        state.preferences.clone(),
+        remote_auto_enable,
+    )
+    .await
+    {
+        Ok(h) => h,
+        Err(err) => {
+            tracing::error!(error = %err, "failed to initialize remote access");
+            pool.close().await;
+            std::process::exit(1);
+        }
+    };
+    let state = state
+        .with_remote_access(remote_handle.port())
+        .with_remote_manager(remote_handle.manager().clone());
 
     let bind_addr: SocketAddr = match format!("{host}:{port}").parse() {
         Ok(addr) => addr,
@@ -156,16 +178,27 @@ async fn main() {
         }
     };
     let local_addr = listener.local_addr().unwrap_or(bind_addr);
+    let url = format!("http://{local_addr}");
+    let (runtime_adapter, runtime_handle) =
+        start_live_runtimes(&url, user_root, storage, state.preferences.clone());
+    let state = state.with_runtime_adapter(runtime_adapter);
+
     tracing::info!(
-        url = %format!("http://{local_addr}"),
+        url = %url,
         backend = pool.backend().as_str(),
         "conflua-server started"
     );
 
-    let app = build_app(state).into_make_service_with_connect_info::<SocketAddr>();
+    let router = build_app(state);
+    if let Err(err) = remote_handle.attach_and_start(router.clone()).await {
+        tracing::warn!(error = %err, "failed to start remote access manager");
+    }
+    let app = router.into_make_service_with_connect_info::<SocketAddr>();
     let serve_res = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
+    remote_handle.shutdown().await;
+    runtime_handle.shutdown().await;
     pool.close().await;
 
     if let Err(err) = serve_res {

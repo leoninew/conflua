@@ -1,0 +1,269 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use uuid::Uuid;
+
+use super::errors::ClaudeError;
+use super::session::{
+    ActivityCallback, ClaudeInterruptResult, ClaudeMcpServerOption, ClaudeModelCatalog,
+    ClaudeRuntimeConfig, ManagedClaudeSession, TerminalCallback,
+};
+use super::sessions_store::{ClaudeSessionInfo, ClaudeSessionStore};
+
+/// High-level manager for native Claude Code sessions and local transcript store.
+pub struct ClaudeRuntimeAdapter {
+    conflua_url: String,
+    config: ClaudeRuntimeConfig,
+    config_dir: Option<PathBuf>,
+    workers: Mutex<HashMap<String, Arc<ManagedClaudeSession>>>,
+    activity_cb: Mutex<Option<ActivityCallback>>,
+    terminal_cb: Mutex<Option<TerminalCallback>>,
+}
+
+impl ClaudeRuntimeAdapter {
+    pub fn new(
+        conflua_url: impl Into<String>,
+        config: ClaudeRuntimeConfig,
+        config_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            conflua_url: conflua_url.into(),
+            config,
+            config_dir,
+            workers: Mutex::new(HashMap::new()),
+            activity_cb: Mutex::new(None),
+            terminal_cb: Mutex::new(None),
+        }
+    }
+
+    pub fn set_activity_callback(&self, cb: Option<ActivityCallback>) {
+        if let Ok(mut guard) = self.activity_cb.lock() {
+            *guard = cb;
+        }
+    }
+
+    pub fn set_terminal_event_callback(&self, cb: Option<TerminalCallback>) {
+        if let Ok(mut guard) = self.terminal_cb.lock() {
+            *guard = cb;
+        }
+    }
+
+    pub fn store(&self) -> ClaudeSessionStore {
+        let base = self.config_dir.clone().unwrap_or_else(|| {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("."));
+            home.join(".claude")
+        });
+        ClaudeSessionStore::new(base.join("projects"))
+    }
+
+    fn effective_activity_cb(&self) -> ActivityCallback {
+        self.activity_cb
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| Arc::new(|_| {}))
+    }
+
+    fn effective_terminal_cb(&self) -> TerminalCallback {
+        self.terminal_cb
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or_else(|| Arc::new(|_, _, _| {}))
+    }
+
+    pub fn active_worker_session_ids(&self) -> Vec<String> {
+        self.workers
+            .lock()
+            .map(|map| {
+                map.iter()
+                    .filter(|(_, w)| w.is_alive())
+                    .map(|(k, _)| k.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn list_sessions(&self, cwd: Option<&str>) -> Vec<ClaudeSessionInfo> {
+        let mut by_id: HashMap<String, ClaudeSessionInfo> = self
+            .store()
+            .list_sessions(cwd)
+            .into_iter()
+            .map(|info| (info.id.clone(), info))
+            .collect();
+        if let Ok(map) = self.workers.lock() {
+            for worker in map.values() {
+                if let Some(target_cwd) = cwd {
+                    let norm_target = Path::new(target_cwd)
+                        .canonicalize()
+                        .unwrap_or_else(|_| PathBuf::from(target_cwd));
+                    let norm_worker = Path::new(&worker.cwd)
+                        .canonicalize()
+                        .unwrap_or_else(|_| PathBuf::from(&worker.cwd));
+                    if norm_target != norm_worker {
+                        continue;
+                    }
+                }
+                by_id.insert(worker.session_id.clone(), worker.snapshot());
+            }
+        }
+        by_id.into_values().collect()
+    }
+
+    pub fn find_session(&self, session_id: &str) -> Option<ClaudeSessionInfo> {
+        if let Ok(mut map) = self.workers.lock() {
+            if let Some(worker) = map.get(session_id) {
+                let snap = worker.snapshot();
+                if snap.status != "offline" {
+                    return Some(snap);
+                }
+                let dead = map.remove(session_id);
+                drop(map);
+                if let Some(w) = dead {
+                    w.close();
+                }
+                return Some(snap);
+            }
+        }
+        let store = self.store();
+        let path = store.path_for(session_id)?;
+        ClaudeSessionStore::summary(&path, None)
+    }
+
+    pub async fn ensure_worker(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Result<Arc<ManagedClaudeSession>, ClaudeError> {
+        let canonical = Uuid::parse_str(session_id)
+            .map_err(|_| ClaudeError::Rejected("无效的 Claude Code 会话 ID".into()))?
+            .to_string();
+        if let Ok(map) = self.workers.lock() {
+            if let Some(existing) = map.get(&canonical) {
+                if existing.is_alive() {
+                    return Ok(Arc::clone(existing));
+                }
+            }
+        }
+
+        let store = self.store();
+        let path = store.path_for(&canonical);
+        let stored_info = path
+            .as_deref()
+            .and_then(|p| ClaudeSessionStore::summary(p, None));
+        let resolved_cwd = match (stored_info.as_ref().and_then(|i| i.cwd.as_deref()), cwd) {
+            (Some(s_cwd), _) => s_cwd.to_string(),
+            (None, Some(arg_cwd)) => arg_cwd.to_string(),
+            (None, None) => {
+                return Err(ClaudeError::Rejected("无法定位 Claude Code 会话".into()));
+            }
+        };
+        let worker = Arc::new(
+            ManagedClaudeSession::start(
+                canonical.clone(),
+                resolved_cwd,
+                &self.config,
+                &self.conflua_url,
+                path.is_some(),
+                stored_info
+                    .as_ref()
+                    .map(|i| i.name.clone())
+                    .unwrap_or_else(|| "未命名会话".to_string()),
+                model,
+                stored_info.and_then(|i| i.model),
+                effort,
+                self.effective_activity_cb(),
+                self.effective_terminal_cb(),
+            )
+            .await?,
+        );
+        if let Ok(mut map) = self.workers.lock() {
+            if let Some(prev) = map.insert(canonical, Arc::clone(&worker)) {
+                prev.close();
+            }
+        }
+        Ok(worker)
+    }
+
+    pub async fn create_session(
+        &self,
+        working_path: &str,
+        model: String,
+        effort: Option<String>,
+    ) -> Result<ClaudeSessionInfo, ClaudeError> {
+        let sid = crate::agent_setup::types::new_uuid_v4().to_string();
+        let worker = self
+            .ensure_worker(&sid, Some(working_path), Some(model), effort)
+            .await?;
+        Ok(worker.snapshot())
+    }
+
+    pub async fn resume_session(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+    ) -> Result<ClaudeSessionInfo, ClaudeError> {
+        let worker = self.ensure_worker(session_id, cwd, None, None).await?;
+        Ok(worker.snapshot())
+    }
+
+    pub fn close_session(&self, session_id: &str) -> bool {
+        let removed = self
+            .workers
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(session_id));
+        if let Some(worker) = removed {
+            worker.close();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub async fn interrupt(&self, session_id: &str) -> Result<ClaudeInterruptResult, ClaudeError> {
+        let worker = self
+            .workers
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).cloned())
+            .filter(|w| w.is_alive());
+        match worker {
+            Some(w) => w.interrupt().await,
+            None => Ok(ClaudeInterruptResult {
+                status: "not_running".to_string(),
+                turn_id: None,
+            }),
+        }
+    }
+
+    pub async fn model_catalog(&self, session_id: &str) -> Result<ClaudeModelCatalog, ClaudeError> {
+        let worker = self.ensure_worker(session_id, None, None, None).await?;
+        Ok(worker.catalog())
+    }
+
+    pub async fn list_mcp_servers(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<ClaudeMcpServerOption>, ClaudeError> {
+        let worker = self.ensure_worker(session_id, None, None, None).await?;
+        Ok(worker.mcp_catalog().await)
+    }
+
+    pub fn close_all(&self) {
+        let workers: Vec<_> = self
+            .workers
+            .lock()
+            .map(|mut map| map.drain().map(|(_, w)| w).collect())
+            .unwrap_or_default();
+        for worker in workers {
+            worker.close();
+        }
+    }
+}

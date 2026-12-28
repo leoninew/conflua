@@ -6,12 +6,13 @@ use axum::{Json, Router};
 use chrono::Utc;
 use conflua_domain::domain_error::DomainError;
 use conflua_domain::models::{
-    validate_group_parent, Member, MemberContextQuery, MemberGroup, MemberKind, Presence,
+    validate_group_parent, AgentRuntime, Member, MemberContextQuery, MemberGroup, MemberKind,
+    Presence, Session,
 };
 use conflua_domain::tsid::new_tsid;
 use conflua_storage::MessageFilter;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::HashMap;
 
 use crate::error::{deserialize_some, get_req_id, AppError, AppResult, JsonBody, RequestId};
@@ -51,6 +52,10 @@ struct UpdateMemberBody {
 #[serde(rename_all = "camelCase")]
 struct BindMemberBody {
     session_id: String,
+    runtime: Option<String>,
+    provider: Option<String>,
+    name: Option<String>,
+    model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -383,9 +388,54 @@ async fn bind_member(
                 rid.clone(),
             )
         })?;
+    let now = Utc::now();
+    if state
+        .storage
+        .find_session(&ch.room_id, &body.session_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?
+        .is_none()
+    {
+        let rt = body
+            .runtime
+            .as_deref()
+            .and_then(|r| match r.trim().to_ascii_lowercase().as_str() {
+                "antigravity" | "agy" => Some(AgentRuntime::Antigravity),
+                "grok" => Some(AgentRuntime::Grok),
+                "claude" | "claude-code" => Some(AgentRuntime::Claude),
+                "codex" => Some(AgentRuntime::Codex),
+                _ => None,
+            })
+            .unwrap_or(AgentRuntime::Codex);
+        let provider = body
+            .provider
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| rt.as_str().to_string());
+        let name = body
+            .name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| body.session_id.clone());
+        state
+            .storage
+            .upsert_session(
+                &ch.room_id,
+                &Session {
+                    id: body.session_id.clone(),
+                    name,
+                    provider,
+                    runtime: rt.as_str().to_string(),
+                    presence: Presence::Available,
+                    model: body.model,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?;
+    }
     member.session_id = Some(body.session_id);
     member.presence = Presence::Available;
-    member.observed_at = Some(Utc::now());
+    member.observed_at = Some(now);
     state
         .storage
         .update_member(&ch.room_id, &ch.id, &member)
@@ -567,6 +617,194 @@ async fn get_session_member(
     Ok(Json(found).into_response())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateSessionBody {
+    runtime: String,
+    #[serde(alias = "cwd")]
+    working_path: String,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateSessionModelBody {
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+}
+
+async fn resolve_member_session_id(
+    state: &AppState,
+    channel_id: &str,
+    member_id: &str,
+    rid: &str,
+) -> Result<(String, String), AppError> {
+    let ch = state
+        .storage
+        .get_channel(channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.to_string()))?;
+    let member = state
+        .storage
+        .find_member(&ch.room_id, &ch.id, member_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.to_string()))?
+        .ok_or_else(|| {
+            AppError::new(
+                DomainError::not_found("member_not_found", "成员不存在"),
+                rid.to_string(),
+            )
+        })?;
+    let sid = member.session_id.ok_or_else(|| {
+        AppError::new(
+            DomainError::invalid_input("member_not_bound", "成员未绑定会话"),
+            rid.to_string(),
+        )
+    })?;
+    let mut cwd = ch.working_path;
+    if cwd.is_empty() {
+        if let Ok(room) = state.storage.get_room(&ch.room_id).await {
+            cwd = room.workspace_path;
+        }
+    }
+    Ok((sid, cwd))
+}
+
+async fn member_interrupt(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let (sid, _) = resolve_member_session_id(&state, &channel_id, &member_id, &rid).await?;
+    let res = state
+        .runtime_adapter
+        .interrupt_session(&sid)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(res).into_response())
+}
+
+async fn member_resume(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let (sid, cwd) = resolve_member_session_id(&state, &channel_id, &member_id, &rid).await?;
+    let res = state
+        .runtime_adapter
+        .resume_session(&sid, &cwd)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(res).into_response())
+}
+
+async fn member_close_session(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let (sid, _) = resolve_member_session_id(&state, &channel_id, &member_id, &rid).await?;
+    let res = state
+        .runtime_adapter
+        .close_session(&sid)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(res).into_response())
+}
+
+async fn member_get_models(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    Query(query): Query<RuntimeQuery>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let (sid, _) = resolve_member_session_id(&state, &channel_id, &member_id, &rid).await?;
+    let res = state
+        .runtime_adapter
+        .list_models(&query.runtime, Some(&sid))
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(res).into_response())
+}
+
+async fn member_patch_model(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<UpdateSessionModelBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let (sid, _) = resolve_member_session_id(&state, &channel_id, &member_id, &rid).await?;
+    let res = state
+        .runtime_adapter
+        .update_session_model(
+            &sid,
+            body.model.as_deref(),
+            body.reasoning_effort.as_deref(),
+        )
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(res).into_response())
+}
+
+async fn member_list_mcp(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let (sid, _) = resolve_member_session_id(&state, &channel_id, &member_id, &rid).await?;
+    let res = state
+        .runtime_adapter
+        .list_member_mcp(&sid)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(res).into_response())
+}
+
+async fn create_session(
+    State(state): State<AppState>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<CreateSessionBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let created = state
+        .runtime_adapter
+        .create_session(
+            &body.runtime,
+            &body.working_path,
+            body.model.as_deref(),
+            body.reasoning_effort.as_deref(),
+        )
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok((StatusCode::CREATED, Json(created)).into_response())
+}
+
+async fn patch_session(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<UpdateSessionModelBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let updated = state
+        .runtime_adapter
+        .update_session_model(
+            &session_id,
+            body.model.as_deref(),
+            body.reasoning_effort.as_deref(),
+        )
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(updated).into_response())
+}
+
 async fn list_session_candidates(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
@@ -579,9 +817,16 @@ async fn list_session_candidates(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    let mut cwd = ch.working_path;
+    if cwd.is_empty() {
+        if let Ok(room) = state.storage.get_room(&ch.room_id).await {
+            cwd = room.workspace_path;
+        }
+    }
     let sessions = state
         .runtime_adapter
-        .list_sessions(&query.runtime, &ch.working_path)
+        .list_sessions(&query.runtime, &cwd)
+        .await
         .map_err(|e| AppError::new(e, rid))?;
     Ok(Json(sessions).into_response())
 }
@@ -594,7 +839,8 @@ async fn session_models(
     let rid = get_req_id(ext.as_ref());
     let models = state
         .runtime_adapter
-        .list_models(&query.runtime)
+        .list_models(&query.runtime, None)
+        .await
         .map_err(|e| AppError::new(e, rid))?;
     Ok(Json(models).into_response())
 }
@@ -608,6 +854,7 @@ async fn session_close(
     let result = state
         .runtime_adapter
         .close_session(&session_id)
+        .await
         .map_err(|e| AppError::new(e, rid))?;
     Ok(Json(result).into_response())
 }
@@ -649,24 +896,23 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/channel/{channel_id}/member/{member_id}/interrupt",
-            post(|| async { Json(json!({ "status": "idle" })) }),
+            post(member_interrupt),
         )
         .route(
             "/channel/{channel_id}/member/{member_id}/resume",
-            post(|| async { Json(json!({ "status": "resumed" })) }),
+            post(member_resume),
         )
         .route(
             "/channel/{channel_id}/member/{member_id}/close-session",
-            post(|| async { Json(json!({ "status": "closed" })) }),
+            post(member_close_session),
         )
         .route(
             "/channel/{channel_id}/member/{member_id}/model",
-            get(|| async { Json(json!({ "models": [] })) })
-                .patch(|Json(v): Json<Value>| async move { Json(v) }),
+            get(member_get_models).patch(member_patch_model),
         )
         .route(
             "/channel/{channel_id}/member/{member_id}/mcp",
-            get(|| async { Json(json!({ "servers": [] })) }),
+            get(member_list_mcp),
         )
         .route(
             "/channel/{channel_id}/member/{member_id}/catalog",
@@ -684,7 +930,9 @@ pub fn router() -> Router<AppState> {
             "/channel/{channel_id}/session/{session_id}/member",
             get(get_session_member),
         )
+        .route("/session", post(create_session))
         .route("/session/models", get(session_models))
+        .route("/session/{session_id}", patch(patch_session))
         .route("/session/{session_id}/close", post(session_close))
         .route("/session/{session_id}/bindings", get(session_bindings))
 }
