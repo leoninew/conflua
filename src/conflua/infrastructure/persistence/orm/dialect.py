@@ -21,16 +21,29 @@ _DEFAULT_KEEPALIVE_OPTIONS: tuple[tuple[str, int], ...] = (
     ("keepalives_interval", _DEFAULT_KEEPALIVES_INTERVAL),
     ("keepalives_count", _DEFAULT_KEEPALIVES_COUNT),
 )
+_DEFAULT_SERVER_KEEPALIVE_OPTIONS: tuple[tuple[str, int], ...] = (
+    ("tcp_keepalives_idle", _DEFAULT_KEEPALIVES_IDLE),
+    ("tcp_keepalives_interval", _DEFAULT_KEEPALIVES_INTERVAL),
+    ("tcp_keepalives_count", _DEFAULT_KEEPALIVES_COUNT),
+)
 _DEFAULT_TCP_USER_TIMEOUT_MS = 30000
 _DEFAULT_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS = 60
 _DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 30000
 POSTGRESQL_SCHEMA = "public"
 _POSTGRESQL_SCHEMA_PATTERN = re.compile(r"[a-z_][a-z0-9_]{0,62}")
-_IDLE_IN_TRANSACTION_OPTION_PATTERN = re.compile(
-    r"(?:^|\s)(?:-c\s*|--)"
-    r"idle_in_transaction_session_timeout\s*=",
-    re.IGNORECASE,
-)
+_PG_OPTION_PATTERNS: dict[str, re.Pattern[str]] = {
+    name: re.compile(rf"(?:^|\s)(?:-c\s*|--){re.escape(name)}\s*=", re.IGNORECASE)
+    for name in (
+        "idle_in_transaction_session_timeout",
+        "tcp_keepalives_idle",
+        "tcp_keepalives_interval",
+        "tcp_keepalives_count",
+    )
+}
+
+
+def _has_pg_option(options: str, name: str) -> bool:
+    return bool(_PG_OPTION_PATTERNS[name].search(options))
 
 
 def validate_postgresql_schema(schema: str) -> str:
@@ -126,10 +139,14 @@ def create_postgresql_engine(
         connect_args[key] = value
     options = str(connect_args.get("options", "")).strip()
     option_parts = [options] if options else []
-    if not _IDLE_IN_TRANSACTION_OPTION_PATTERN.search(options):
+    if not _has_pg_option(options, "idle_in_transaction_session_timeout"):
         option_parts.append(
             f"-c idle_in_transaction_session_timeout={int(idle_in_transaction_timeout_seconds)}s"
         )
+    if url.query.get("keepalives") != "0":
+        for name, default in _DEFAULT_SERVER_KEEPALIVE_OPTIONS:
+            if not _has_pg_option(options, name):
+                option_parts.append(f"-c {name}={default}")
     option_parts.append(f"-c search_path={validated_schema}")
     connect_args["options"] = " ".join(option_parts)
     if "connect_timeout" not in url.query:

@@ -133,6 +133,7 @@ def test_create_postgresql_engine_configures_pool_and_checks_server_version(
         "tcp_user_timeout": 30000,
         "options": (
             "-c statement_timeout=5000 -c idle_in_transaction_session_timeout=60s "
+            "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
             "-c search_path=public"
         ),
     }
@@ -176,6 +177,9 @@ def test_create_postgresql_engine_keepalive_url_overrides_and_disable(
     assert dict(passed_url.query) == {"keepalives": "0"}
     assert not any(key.startswith("keepalives") for key in connect_args)
     assert connect_args["tcp_user_timeout"] == 30000
+    assert connect_args["options"] == (
+        "-c idle_in_transaction_session_timeout=60s -c search_path=public"
+    )
 
     orm_dialect.create_postgresql_engine(
         make_url("postgresql+psycopg://role@host/db?keepalives_idle=15&tcp_user_timeout=10000")
@@ -191,6 +195,11 @@ def test_create_postgresql_engine_keepalive_url_overrides_and_disable(
     assert connect_args["keepalives_interval"] == 10
     assert connect_args["keepalives_count"] == 3
     assert "tcp_user_timeout" not in connect_args
+    assert connect_args["options"] == (
+        "-c idle_in_transaction_session_timeout=60s "
+        "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
+        "-c search_path=public"
+    )
 
     orm_dialect.create_postgresql_engine(
         make_url(
@@ -211,6 +220,44 @@ def test_create_postgresql_engine_keepalive_url_overrides_and_disable(
         )
     )
 
+    for explicit_option, expected_remaining in (
+        (
+            "-c tcp_keepalives_idle=60",
+            "-c tcp_keepalives_interval=10 -c tcp_keepalives_count=3",
+        ),
+        (
+            "--tcp_keepalives_interval=15 -c TCP_KEEPALIVES_COUNT=5",
+            "-c tcp_keepalives_idle=30",
+        ),
+        (
+            "-ctcp_keepalives_idle=45 -ctcp_keepalives_interval=15 -ctcp_keepalives_count=4",
+            "",
+        ),
+    ):
+        orm_dialect.create_postgresql_engine(
+            make_url(f"postgresql+psycopg://role@host/db?options={explicit_option}")
+        )
+        expected_parts = [explicit_option, "-c idle_in_transaction_session_timeout=60s"]
+        if expected_remaining:
+            expected_parts.append(expected_remaining)
+        expected_parts.append("-c search_path=public")
+        assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == " ".join(
+            expected_parts
+        )
+
+    for unrelated_option in (
+        "-c app.tcp_keepalives_idle=1",
+        "-c my_tcp_keepalives_idle=1",
+    ):
+        orm_dialect.create_postgresql_engine(
+            make_url(f"postgresql+psycopg://role@host/db?options={unrelated_option}")
+        )
+        assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
+            f"{unrelated_option} -c idle_in_transaction_session_timeout=60s "
+            "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
+            "-c search_path=public"
+        )
+
 
 def test_create_postgresql_engine_idle_in_transaction_timeout_options(
     monkeypatch: pytest.MonkeyPatch,
@@ -223,7 +270,9 @@ def test_create_postgresql_engine_idle_in_transaction_timeout_options(
         idle_in_transaction_timeout_seconds=120,
     )
     assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
-        "-c idle_in_transaction_session_timeout=120s -c search_path=public"
+        "-c idle_in_transaction_session_timeout=120s "
+        "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
+        "-c search_path=public"
     )
 
     for explicit_option in (
@@ -237,7 +286,9 @@ def test_create_postgresql_engine_idle_in_transaction_timeout_options(
             idle_in_transaction_timeout_seconds=120,
         )
         assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
-            f"{explicit_option} -c search_path=public"
+            f"{explicit_option} "
+            "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
+            "-c search_path=public"
         )
 
     for unrelated_option in (
@@ -249,7 +300,9 @@ def test_create_postgresql_engine_idle_in_transaction_timeout_options(
             idle_in_transaction_timeout_seconds=45,
         )
         assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
-            f"{unrelated_option} -c idle_in_transaction_session_timeout=45s -c search_path=public"
+            f"{unrelated_option} -c idle_in_transaction_session_timeout=45s "
+            "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
+            "-c search_path=public"
         )
 
 
@@ -553,7 +606,9 @@ def test_postgresql_schema_validation_engine_options_and_lock_keys(
         schema="tenant_alpha",
     )
     assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
-        "-c idle_in_transaction_session_timeout=60s -c search_path=tenant_alpha"
+        "-c idle_in_transaction_session_timeout=60s "
+        "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
+        "-c search_path=tenant_alpha"
     )
 
     with pytest.raises(ValueError, match="postgresql_schema"):

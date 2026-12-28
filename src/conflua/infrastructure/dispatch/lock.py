@@ -1,6 +1,7 @@
 import logging
 import sys
 from pathlib import Path
+from time import monotonic
 from typing import BinaryIO, Protocol
 
 from sqlalchemy import text
@@ -76,11 +77,14 @@ class PostgresDispatchLock:
         schema: str = POSTGRESQL_SCHEMA,
         *,
         logger: logging.Logger | None = None,
+        busy_log_interval: float = 30.0,
     ) -> None:
         self.engine = engine
         self.schema = validate_postgresql_schema(schema)
         self.lock_key = postgresql_dispatch_lock_key(self.schema)
         self._logger = logger or logging.getLogger(__name__)
+        self._busy_log_interval = busy_log_interval
+        self._last_busy_log_at: float | None = None
         self._connection: Connection | None = None
 
     def acquire(self) -> bool:
@@ -112,7 +116,19 @@ class PostgresDispatchLock:
             return False
         if not acquired:
             _safe_close(connection, self._logger, self.schema)
+            now = monotonic()
+            if (
+                self._last_busy_log_at is None
+                or now - self._last_busy_log_at >= self._busy_log_interval
+            ):
+                self._last_busy_log_at = now
+                self._logger.warning(
+                    "PostgreSQL dispatch lock is currently held by another connection; "
+                    "retrying schema=%s",
+                    self.schema,
+                )
             return False
+        self._last_busy_log_at = None
         self._connection = connection
         return True
 
@@ -138,6 +154,7 @@ class PostgresDispatchLock:
 
     def release(self) -> None:
         connection, self._connection = self._connection, None
+        self._last_busy_log_at = None
         if connection is None:
             return
         try:

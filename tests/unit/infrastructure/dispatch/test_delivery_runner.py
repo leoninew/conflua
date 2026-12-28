@@ -398,6 +398,42 @@ def test_postgres_dispatch_lock_closes_connection_when_busy_or_errored(
     assert "secret_pw" not in caplog.text
 
 
+def test_postgres_dispatch_lock_throttles_busy_warning_and_resets_after_acquire(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    logger = logging.getLogger("tests.pg_lock_busy_throttle")
+    now = 100.0
+    monkeypatch.setattr("conflua.infrastructure.dispatch.lock.monotonic", lambda: now)
+
+    results = iter([False, False, False, True, False])
+
+    def make_raw_connection() -> MagicMock:
+        raw = MagicMock()
+        conn = raw.execution_options.return_value
+        conn.execute.return_value.scalar.return_value = next(results)
+        return raw
+
+    engine = MagicMock()
+    engine.connect.side_effect = make_raw_connection
+    lock = PostgresDispatchLock(engine, "tenant_busy", logger=logger, busy_log_interval=30.0)
+
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        assert lock.acquire() is False
+        now = 110.0
+        assert lock.acquire() is False
+        now = 130.0
+        assert lock.acquire() is False
+        assert lock.acquire() is True
+        lock.release()
+        now = 131.0
+        assert lock.acquire() is False
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 3
+    assert all("schema=tenant_busy" in msg for msg in warnings)
+
+
 def test_create_delivery_runner_selects_lock_by_database_dialect(tmp_path: Path) -> None:
     pg_database = Mock()
     pg_database.engine.dialect.name = "postgresql"

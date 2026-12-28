@@ -1,6 +1,6 @@
 # Verification / 验证：pg-keepalive-and-dispatch-resilience
 
-最后修改时间: 2026-12-25 10:16:00
+最后修改时间: 2026-12-28 16:02:00
 
 ## Review status / 审查状态
 
@@ -73,3 +73,11 @@ Accepted
   1. **未连接真实远端 PostgreSQL 执行跨 macOS Deep Idle Sleep / `DarkWake` 端到端实机演练**：当前已通过 `psycopg.conninfo.make_conninfo` 验证参数合法性及全量 mock 单元测试，建议在发布/本地自用环境按真实休眠场景抽查一次日志，确认 60s 内探活断连并自动重获派发锁。
   2. **Windows 平台 CI 校验**：`tcp_user_timeout` 在 macOS `psycopg/libpq` 下已确认安全接受，Windows 端仍需依赖 CI 跑通单测确认无平台差异。
   3. **提交前清理与授权**：`P2-1` 已由主责顺手清理完毕；当前工作区无未闭环阻断项，待用户明确授权后再按 `/conflua:commit` 执行 `git commit` / `git push`（本次验收未修改任何业务/测试/配置文件，未执行 Git 提交）。
+
+## Revision 2 verification / 修订 2 验证补充（2026-12-28，T04）
+
+- **补充范围**：对应修订 2（`D04` / `C01` / `C03` / `T04`），修复仅配客户端 Keepalive 导致断网丢 FIN 后 PostgreSQL 服务端沿用默认 `7200s` 持续占锁且客户端静默空转的问题；改动 `dialect.py`、`lock.py`、`.env.example`、`migrations/README.md`、`test_postgresql_persistence.py`、`test_delivery_runner.py` 及 `20261225-pg-keepalive-and-dispatch-resilience` 系列文档。
+- **验收证据**：
+  - `A01`（双向 Keepalive）：`dialect.py` 在 `url.query.get("keepalives") != "0"` 时默认向服务端 `options` 注入 `-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3`，`keepalives=0` 时客户端与服务端同步跳过；URL `options` 显式声明任一项时保留用户值不覆盖，防 `app.tcp_keepalives_idle` 等子串误判；真实 PostgreSQL 会话实测 `SHOW tcp_keepalives_*` 生效为 `30 / 10 / 3`。
+  - `A03`（占锁可观测性）：`PostgresDispatchLock.acquire()` 在 `pg_try_advisory_lock` 返回 `False` 时按默认 `30.0s` 限频记录脱敏 `WARNING`（仅含 `schema`），获锁或 `release()` 后重置节流计时。
+  - `A05` / `A06`（文档与门禁）：`.env.example`、`migrations/README.md` 同步更新；`pytest` 覆盖全部 5 个关联单测文件共 `113 passed`（`43 passed` + `70 passed`），`ruff check src tests`、`ruff format --check src tests`、`mypy src tests`（`539 source files`）与 `git diff --check` 全部通过。

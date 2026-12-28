@@ -1,6 +1,6 @@
 # Plan / 计划：pg-keepalive-and-dispatch-resilience
 
-最后修改时间: 2026-12-25 10:06:00
+最后修改时间: 2026-12-28 16:00:00
 
 ## Review status / 审查状态
 
@@ -13,16 +13,19 @@ Accepted
 
 ## Technical decisions / 技术设计与决策
 
-- **C01（PostgreSQL 引擎默认 TCP Keepalive 与 URL 覆盖规则）**：
+- **C01（PostgreSQL 引擎默认双向 TCP Keepalive 与 URL 覆盖规则）**：
   - 在 `src/conflua/infrastructure/persistence/orm/dialect.py` 定义默认常量：
     - `_DEFAULT_KEEPALIVES = 1`
     - `_DEFAULT_KEEPALIVES_IDLE = 30`
     - `_DEFAULT_KEEPALIVES_INTERVAL = 10`
     - `_DEFAULT_KEEPALIVES_COUNT = 3`
     - `_DEFAULT_TCP_USER_TIMEOUT_MS = 30000`
+    - `_DEFAULT_SERVER_KEEPALIVE_OPTIONS = (("tcp_keepalives_idle", 30), ("tcp_keepalives_interval", 10), ("tcp_keepalives_count", 3))`
   - 在 `create_postgresql_engine()` 组装 `connect_args` 时：
     - 若 `"keepalives"` 不在 `url.query` 中，设置 `connect_args["keepalives"] = 1`。
-    - 仅当 `url.query.get("keepalives") != "0"` 时，对 `keepalives_idle`、`keepalives_interval`、`keepalives_count` 逐项检查，未在 `url.query` 中显式提供时注入默认值。
+    - 仅当 `url.query.get("keepalives") != "0"` 时：
+      - 客户端侧：对 `keepalives_idle`、`keepalives_interval`、`keepalives_count` 逐项检查，未在 `url.query` 中显式提供时注入默认值；
+      - 服务端侧（2026-12-28 修订 2）：对 `tcp_keepalives_idle`、`tcp_keepalives_interval`、`tcp_keepalives_count` 逐项检查用户原始 `options` 是否已显式声明（按统一 token 正则匹配 `-c <name>=` / `--<name>=`，忽略大小写并防子串误判），未声明时在 `connect_args["options"]` 中追加 `-c <name>=<default>`（置于 `idle_in_transaction_session_timeout` 之后、`search_path` 之前；不注入 Linux 专属的服务端 `tcp_user_timeout` 以兼容非 Linux PG 服务端）。
     - 若 `"tcp_user_timeout"` 不在 `url.query` 中，设置 `connect_args["tcp_user_timeout"] = 30000`（Linux 内核生效，macOS/Windows 由 libpq 安全忽略，已实测 `psycopg 3.3.4 / libpq 18` 接受无报错）。
   - 保留既有 `private_options` 剥离逻辑与敏感信息脱敏逻辑不变。
 - **C02（PostgreSQL 语句超时与事务空闲超时配置）**：
@@ -38,6 +41,7 @@ Accepted
     - `DispatchLock` 协议新增 `def verify(self) -> bool: ...`。
     - `SubmitterLock.verify()` 返回 `self.file is not None`。
     - `PostgresDispatchLock.verify()`：若 `self._connection is None` 返回 `False`；否则在 `self._connection` 上执行 `SELECT 1`。捕获 `(SQLAlchemyError, OSError)` 时，记录脱敏 `WARNING`（仅含 `schema`、`error=type(exc).__name__`、`sqlstate`），安全关闭并清空 `self._connection = None` 后返回 `False`。
+    - `PostgresDispatchLock.acquire()`（2026-12-28 修订 2）：新增可选参数 `busy_log_interval: float = 30.0`；当 `pg_try_advisory_lock` 返回 `False` 时，在关闭临时连接后按 `busy_log_interval` 节流记录脱敏 `WARNING`（仅包含 `schema`），在成功获锁或 `release()` 时重置节流时间，避免僵尸锁或多实例占锁期间静默空转。
   - `src/conflua/infrastructure/dispatch/delivery.py`：
     - `DeliveryRunner.__init__` 新增可选参数：`lock_verify_interval: float = 30.0`、`close_timeout: float = 5.0`、`slow_poll_warning_seconds: float = 10.0`。
     - 将 `_run()` 调整为外层 `while not self.stop.is_set():` 持锁生命周期循环：
@@ -58,6 +62,7 @@ Accepted
 1. **T01（PostgreSQL Keepalive、超时配置与持久化单测）**：改造 `dialect.py`、`transaction.py`、`database.py`、`persistence/dependencies.py`、`bootstrap/settings.py`、`bootstrap/storage.py`，同步 `config/conflua.yaml`、`.env.example`、`migrations/README.md`，补齐并更新持久化与配置单测。
 2. **T02（分布式调度锁探活自愈与后台 Runner 韧性加固）**：改造 `dispatch/lock.py`、`dispatch/delivery.py`、`dispatch/presence.py`、`dispatch/dependencies.py`，补齐锁探活、失锁重获自愈、慢轮询告警与有限退出超时单元测试。
 3. **T03（独立审查、全仓门禁复验与验证收口）**：待 `T01`、`T02` 完成后，对照 `A01`–`A06` 审查真实 diff、核验零文件冲突与零敏感信息泄露、独立运行全仓 `mypy`/`ruff`/`pytest`/`git diff --check`，产出 `docs/verification/20261225-pg-keepalive-and-dispatch-resilience.md`。
+4. **T04（2026-12-28 修订 2：服务端 `tcp_keepalives_*` GUC 注入与占锁限频告警）**：补齐 `dialect.py` 服务端会话 `tcp_keepalives_idle/interval/count` 默认 `options` 注入（尊重 `keepalives=0` 与显式 `options` 覆盖）及 `lock.py` 占锁限频 `WARNING`，同步 `.env.example`、`migrations/README.md`、单测与验证报告。
 
 ## Tasks and dependencies / 任务拆解与依赖
 
@@ -68,6 +73,7 @@ Accepted
 | T01 | `T2`（`开发-持久化`） | [T01-pg-keepalive-and-timeouts.md](../task/20261225-pg-keepalive-and-dispatch-resilience/T01-pg-keepalive-and-timeouts.md) | 无 | PostgreSQL Keepalive 默认注入与 URL 覆盖、语句/事务空闲超时配置透传、配置模板/文档同步及对应单测；`A01`、`A02`、`A05`、`A06` |
 | T02 | `T3`（`开发-调度`） | [T02-dispatch-lock-liveness-and-shutdown.md](../task/20261225-pg-keepalive-and-dispatch-resilience/T02-dispatch-lock-liveness-and-shutdown.md) | 无 | `DispatchLock.verify()` / `PostgresDispatchLock` 探活、`DeliveryRunner` 失锁自愈与慢轮询告警、`DeliveryRunner`/`MemberPresenceRunner` 有限退出超时及对应单测；`A03`、`A04`、`A06` |
 | T03 | `T4`（`审查`） | [T03-verification-and-review.md](../task/20261225-pg-keepalive-and-dispatch-resilience/T03-verification-and-review.md) | `T2`、`T3` | 独立 diff 审查、全仓门禁复验、零泄露复核与验证报告；`A01`–`A06` |
+| T04 | 修订 2（`产品`） | [T04-server-keepalive-and-busy-lock-logging.md](../task/20261225-pg-keepalive-and-dispatch-resilience/T04-server-keepalive-and-busy-lock-logging.md) | `T03` | PostgreSQL 服务端 `tcp_keepalives_*` GUC 默认注入、`PostgresDispatchLock` 占锁限频告警、文档同步与全仓门禁验证；`A01`、`A03`、`A05`、`A06` |
 
 - 集成顺序与责任：`T01`（`T2`）与 `T02`（`T3`）可写文件完全零重叠，支持并行或顺序实施；二者均完成并通过各自定向测试与静态检查后，再执行 `T03`（`T4`）独立审查与全仓验收；未经用户明确授权不执行 `git commit` / `git push`。
 
