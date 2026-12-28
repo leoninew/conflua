@@ -326,13 +326,16 @@ def isolated_env(tmp_path: Path) -> Iterator[IsolatedEnv]:
     )
 
 
-@pytest.fixture(scope="session")
-def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer]:
-    root = tmp_path_factory.mktemp("conflua-live-server")
+def _start_server_fixture(
+    tmp_path_factory: pytest.TempPathFactory,
+    *,
+    prefix: str,
+    command: tuple[str, ...],
+) -> Iterator[LiveServer]:
+    root = tmp_path_factory.mktemp(prefix)
     _home, user_root, _static_dir, env = _prepare_isolated_dirs(root)
-    python_cli = default_python_cli_command()
     process = subprocess.Popen(
-        [*python_cli, "desktop-host", "--shell", "tauri", "--parent-pid", str(os.getpid())],
+        list(command),
         env=env,
         cwd=root,
         stdin=subprocess.PIPE,
@@ -343,11 +346,11 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer
         bufsize=1,
     )
     try:
-        ready = read_json_line(process, timeout=30.0, label="live server D02 ready")
+        ready = read_json_line(process, timeout=30.0, label=f"{prefix} D02 ready")
         if ready.get("event") != "ready":
-            raise AssertionError(f"Live server failed to reach ready: {ready!r}")
+            raise AssertionError(f"{prefix} failed to reach ready: {ready!r}")
         url = str(ready["url"])
-        token = str(ready["desktopToken"])
+        token = str(ready.get("desktopToken") or "")
         yield LiveServer(
             url=url,
             root=root,
@@ -356,20 +359,55 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer
             desktop_token=token,
             base_env=env,
         )
-        with contextlib.suppress(urllib.error.URLError, TimeoutError, OSError):
-            http_request(
-                f"{url}/local/desktop/shutdown",
-                method="POST",
-                headers={
-                    DESKTOP_TOKEN_HEADER: token,
-                    "Content-Type": "application/json",
-                },
-                body=b'{"notifyOffline":false}',
-                timeout=10.0,
-            )
-        with contextlib.suppress(TimeoutError, AssertionError, json.JSONDecodeError):
-            read_json_line(process, timeout=15.0, label="live server D02 stopped")
+        if token:
+            with contextlib.suppress(urllib.error.URLError, TimeoutError, OSError):
+                http_request(
+                    f"{url}/local/desktop/shutdown",
+                    method="POST",
+                    headers={
+                        DESKTOP_TOKEN_HEADER: token,
+                        "Content-Type": "application/json",
+                    },
+                    body=b'{"notifyOffline":false}',
+                    timeout=10.0,
+                )
+            with contextlib.suppress(TimeoutError, AssertionError, json.JSONDecodeError):
+                read_json_line(process, timeout=15.0, label=f"{prefix} D02 stopped")
+        elif process.stdin is not None:
+            with contextlib.suppress(OSError):
+                process.stdin.close()
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.wait(timeout=15.0)
     finally:
         terminate_process(process)
+
+
+@pytest.fixture(scope="session")
+def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer]:
+    python_cli = default_python_cli_command()
+    command = (*python_cli, "desktop-host", "--shell", "tauri", "--parent-pid", str(os.getpid()))
+    yield from _start_server_fixture(
+        tmp_path_factory, prefix="conflua-live-server", command=command
+    )
+
+
+@pytest.fixture(scope="session")
+def core_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer]:
+    raw = os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip()
+    if raw:
+        command = tuple(shlex.split(raw))
+        if not command:
+            raise RuntimeError("CONFLUA_CONTRACT_SERVER_CMD must not be empty")
+    else:
+        python_cli = default_python_cli_command()
+        command = (
+            *python_cli,
+            "desktop-host",
+            "--shell",
+            "tauri",
+            "--parent-pid",
+            str(os.getpid()),
+        )
+    yield from _start_server_fixture(
+        tmp_path_factory, prefix="conflua-core-server", command=command
+    )

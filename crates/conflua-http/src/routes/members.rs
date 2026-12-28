@@ -1,0 +1,690 @@
+use axum::extract::{Extension, Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use chrono::Utc;
+use conflua_domain::domain_error::DomainError;
+use conflua_domain::models::{
+    validate_group_parent, Member, MemberContextQuery, MemberGroup, MemberKind, Presence,
+};
+use conflua_domain::tsid::new_tsid;
+use conflua_storage::MessageFilter;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+use crate::error::{deserialize_some, get_req_id, AppError, AppResult, JsonBody, RequestId};
+use crate::state::AppState;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateGroupBody {
+    name: String,
+    parent_group_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateGroupBody {
+    name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    parent_group_id: Option<Option<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateMemberBody {
+    name: String,
+    group_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateMemberBody {
+    name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    group_id: Option<Option<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BindMemberBody {
+    session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextBody {
+    message_id: Option<String>,
+    message_seq: Option<i64>,
+    keyword: Option<String>,
+    before_seq: Option<i64>,
+    after_seq: Option<i64>,
+    #[serde(default = "default_limit_50")]
+    limit: i64,
+}
+
+fn default_limit_50() -> i64 {
+    50
+}
+
+#[derive(Debug, Deserialize)]
+struct RuntimeQuery {
+    #[serde(default = "default_codex")]
+    runtime: String,
+}
+
+fn default_codex() -> String {
+    "codex".to_string()
+}
+
+async fn get_member_tree(
+    State(state): State<AppState>,
+    Path(channel_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let groups = state
+        .storage
+        .list_member_groups(&ch.room_id, &ch.id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let members = state
+        .storage
+        .list_members(&ch.room_id, &ch.id, false)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(json!({
+        "groups": groups,
+        "members": members,
+    }))
+    .into_response())
+}
+
+async fn create_group(
+    State(state): State<AppState>,
+    Path(channel_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<CreateGroupBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let name = body.name.trim();
+    if name.is_empty() {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
+    let existing = state
+        .storage
+        .list_member_groups(&ch.room_id, &ch.id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let by_id: HashMap<String, MemberGroup> =
+        existing.into_iter().map(|g| (g.id.clone(), g)).collect();
+    validate_group_parent(&by_id, body.parent_group_id.as_deref(), None)
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+
+    let group = MemberGroup {
+        id: new_tsid(),
+        room_id: ch.room_id,
+        channel_id: ch.id,
+        name: name.to_string(),
+        parent_group_id: body.parent_group_id,
+        deleted_at: None,
+    };
+    state
+        .storage
+        .insert_member_group(&group)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok((StatusCode::CREATED, Json(group)).into_response())
+}
+
+async fn update_group(
+    State(state): State<AppState>,
+    Path((channel_id, group_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<UpdateGroupBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let groups = state
+        .storage
+        .list_member_groups(&ch.room_id, &ch.id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let by_id: HashMap<String, MemberGroup> =
+        groups.into_iter().map(|g| (g.id.clone(), g)).collect();
+    let mut group = by_id.get(&group_id).cloned().ok_or_else(|| {
+        AppError::new(
+            DomainError::not_found("member_group_not_found", "成员分组不存在"),
+            rid.clone(),
+        )
+    })?;
+    if let Some(name) = body.name {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid,
+            ));
+        }
+        group.name = trimmed.to_string();
+    }
+    if let Some(next_parent) = body.parent_group_id {
+        validate_group_parent(&by_id, next_parent.as_deref(), Some(&group.id))
+            .map_err(|e| AppError::new(e, rid.clone()))?;
+        group.parent_group_id = next_parent;
+    }
+    state
+        .storage
+        .update_member_group(&group)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(group).into_response())
+}
+
+async fn delete_group(
+    State(state): State<AppState>,
+    Path((channel_id, group_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    state
+        .storage
+        .delete_member_group(&ch.room_id, &ch.id, &group_id, Utc::now())
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    // Exact contract: DELETE /api/channel/{ch}/member/group/{gid} returns 204.
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn create_member(
+    State(state): State<AppState>,
+    Path(channel_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<CreateMemberBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let name = body.name.trim();
+    if name.is_empty() || name.contains('\0') {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
+    let initials: String = name.chars().take(2).collect::<String>().to_uppercase();
+    let member = Member {
+        id: new_tsid(),
+        kind: MemberKind::Agent,
+        session_id: None,
+        group_id: body.group_id,
+        name: name.to_string(),
+        initials,
+        presence: Presence::Unknown,
+        activity: "未绑定会话".to_string(),
+        activity_source: "member".to_string(),
+        observed_at: Some(Utc::now()),
+        deleted_at: None,
+    };
+    state
+        .storage
+        .insert_member(&ch.room_id, &ch.id, &member)
+        .await
+        .map_err(|e| {
+            let mapped = if e.code == "resource_conflict" {
+                DomainError::conflict("member_name_conflict", "成员名称已存在")
+            } else {
+                e
+            };
+            AppError::new(mapped, rid)
+        })?;
+    Ok((StatusCode::CREATED, Json(member)).into_response())
+}
+
+async fn update_member(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<UpdateMemberBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let mut member = state
+        .storage
+        .find_member(&ch.room_id, &ch.id, &member_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?
+        .ok_or_else(|| {
+            AppError::new(
+                DomainError::not_found("member_not_found", "成员不存在"),
+                rid.clone(),
+            )
+        })?;
+    if member.kind == MemberKind::Human {
+        return Err(AppError::new(
+            DomainError::invalid_input("human_member_edit_forbidden", "不能编辑固定用户成员"),
+            rid,
+        ));
+    }
+    if let Some(name) = body.name {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid,
+            ));
+        }
+        member.name = trimmed.to_string();
+        member.initials = trimmed.chars().take(2).collect::<String>().to_uppercase();
+    }
+    if let Some(group_opt) = body.group_id {
+        member.group_id = group_opt;
+    }
+    state
+        .storage
+        .update_member(&ch.room_id, &ch.id, &member)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(member).into_response())
+}
+
+async fn delete_member(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let member = state
+        .storage
+        .find_member(&ch.room_id, &ch.id, &member_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?
+        .ok_or_else(|| {
+            AppError::new(
+                DomainError::not_found("member_not_found", "成员不存在"),
+                rid.clone(),
+            )
+        })?;
+    if member.kind == MemberKind::Human {
+        return Err(AppError::new(
+            DomainError::invalid_input("human_member_delete_forbidden", "不能删除固定用户成员"),
+            rid,
+        ));
+    }
+    state
+        .storage
+        .delete_member(&ch.room_id, &ch.id, &member_id, Utc::now())
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    // Exact contract: DELETE /api/channel/{ch}/member/{id} returns 200.
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "member": member, "deleted": true })),
+    )
+        .into_response())
+}
+
+async fn bind_member(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<BindMemberBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let mut member = state
+        .storage
+        .find_member(&ch.room_id, &ch.id, &member_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?
+        .ok_or_else(|| {
+            AppError::new(
+                DomainError::not_found("member_not_found", "成员不存在"),
+                rid.clone(),
+            )
+        })?;
+    member.session_id = Some(body.session_id);
+    member.presence = Presence::Available;
+    member.observed_at = Some(Utc::now());
+    state
+        .storage
+        .update_member(&ch.room_id, &ch.id, &member)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(member).into_response())
+}
+
+async fn unbind_member(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let mut member = state
+        .storage
+        .find_member(&ch.room_id, &ch.id, &member_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?
+        .ok_or_else(|| {
+            AppError::new(
+                DomainError::not_found("member_not_found", "成员不存在"),
+                rid.clone(),
+            )
+        })?;
+    member.session_id = None;
+    member.presence = Presence::Unknown;
+    member.observed_at = Some(Utc::now());
+    state
+        .storage
+        .update_member(&ch.room_id, &ch.id, &member)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(member).into_response())
+}
+
+async fn member_catalog(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let room = state
+        .storage
+        .get_room(&ch.room_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let members = state
+        .storage
+        .list_members(&ch.room_id, &ch.id, false)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let target = members.iter().find(|m| m.id == member_id).ok_or_else(|| {
+        AppError::new(
+            DomainError::not_found("member_not_found", "成员不存在"),
+            rid,
+        )
+    })?;
+    Ok(Json(json!({
+        "roomId": room.id,
+        "roomName": room.name,
+        "channelId": ch.id,
+        "channelName": ch.name,
+        "workingPath": if ch.working_path.is_empty() { room.workspace_path } else { ch.working_path },
+        "memberId": target.id,
+        "memberName": target.name,
+        "members": members,
+    }))
+    .into_response())
+}
+
+async fn member_context(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<ContextBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let messages = if let Some(mid) = &body.message_id {
+        state
+            .storage
+            .find_message(&ch.room_id, &ch.id, mid)
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?
+            .into_iter()
+            .collect::<Vec<_>>()
+    } else if let Some(seq) = body.message_seq {
+        state
+            .storage
+            .find_message_by_seq(&ch.room_id, &ch.id, seq)
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?
+            .into_iter()
+            .collect::<Vec<_>>()
+    } else {
+        state
+            .storage
+            .select_message_window(
+                &ch.room_id,
+                &ch.id,
+                &MessageFilter {
+                    member_id: Some(member_id.clone()),
+                    keyword: body.keyword.clone(),
+                    before_seq: body.before_seq,
+                    after_seq: body.after_seq,
+                    limit: body.limit,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?
+    };
+
+    let msg_ids: Vec<String> = messages.iter().map(|m| m.id.clone()).collect();
+    let _ = state
+        .storage
+        .record_context_query(&MemberContextQuery {
+            id: new_tsid(),
+            room_id: ch.room_id,
+            channel_id: ch.id,
+            member_id: member_id.clone(),
+            message_id: body.message_id,
+            keyword: body.keyword,
+            before_seq: body.before_seq,
+            after_seq: body.after_seq,
+            page_limit: body.limit.clamp(1, 200),
+            provided_at: Utc::now(),
+            message_ids: msg_ids,
+        })
+        .await;
+
+    Ok(Json(json!({
+        "memberId": member_id,
+        "messages": messages,
+    }))
+    .into_response())
+}
+
+async fn get_session_member(
+    State(state): State<AppState>,
+    Path((channel_id, session_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let members = state
+        .storage
+        .list_members(&ch.room_id, &ch.id, false)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let found = members
+        .into_iter()
+        .find(|m| m.session_id.as_deref() == Some(session_id.as_str()))
+        .ok_or_else(|| {
+            AppError::new(
+                DomainError::not_found("session_not_joined", "当前会话尚未加入此频道"),
+                rid,
+            )
+        })?;
+    Ok(Json(found).into_response())
+}
+
+async fn list_session_candidates(
+    State(state): State<AppState>,
+    Path(channel_id): Path<String>,
+    Query(query): Query<RuntimeQuery>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let sessions = state
+        .runtime_adapter
+        .list_sessions(&query.runtime, &ch.working_path)
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(sessions).into_response())
+}
+
+async fn session_models(
+    State(state): State<AppState>,
+    Query(query): Query<RuntimeQuery>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let models = state
+        .runtime_adapter
+        .list_models(&query.runtime)
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(models).into_response())
+}
+
+async fn session_close(
+    State(state): State<AppState>,
+    Path(session_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let result = state
+        .runtime_adapter
+        .close_session(&session_id)
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(result).into_response())
+}
+
+async fn session_bindings(
+    State(_state): State<AppState>,
+    Path(session_id): Path<String>,
+) -> Response {
+    Json(json!({ "sessionId": session_id, "bindings": [] })).into_response()
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/channel/{channel_id}/member/tree", get(get_member_tree))
+        .route("/channel/{channel_id}/member/group", post(create_group))
+        .route(
+            "/channel/{channel_id}/member/group/{group_id}",
+            patch(update_group).delete(delete_group),
+        )
+        .route("/channel/{channel_id}/member", post(create_member))
+        .route("/channel/{channel_id}/member/add", post(create_member))
+        .route(
+            "/channel/{channel_id}/member/{member_id}",
+            patch(update_member).delete(delete_member),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/bind",
+            post(bind_member),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/unbind",
+            post(unbind_member),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/remove",
+            post(|s, Path((ch, mid)): Path<(String, String)>, e| {
+                delete_member(s, Path((ch, mid)), e)
+            }),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/interrupt",
+            post(|| async { Json(json!({ "status": "idle" })) }),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/resume",
+            post(|| async { Json(json!({ "status": "resumed" })) }),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/close-session",
+            post(|| async { Json(json!({ "status": "closed" })) }),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/model",
+            get(|| async { Json(json!({ "models": [] })) })
+                .patch(|Json(v): Json<Value>| async move { Json(v) }),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/mcp",
+            get(|| async { Json(json!({ "servers": [] })) }),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/catalog",
+            get(member_catalog),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/context",
+            post(member_context),
+        )
+        .route(
+            "/channel/{channel_id}/session",
+            get(list_session_candidates),
+        )
+        .route(
+            "/channel/{channel_id}/session/{session_id}/member",
+            get(get_session_member),
+        )
+        .route("/session/models", get(session_models))
+        .route("/session/{session_id}/close", post(session_close))
+        .route("/session/{session_id}/bindings", get(session_bindings))
+}

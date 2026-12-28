@@ -1,15 +1,20 @@
+pub mod files;
 pub mod migrations;
 pub mod pool;
+pub mod repo;
 pub mod sql_split;
 pub mod url;
 
+pub use files::{LocalImageStore, PreferencesStore, UiOrderStore};
 pub use migrations::{
     migrate_database_from_url, migrate_postgres, migrate_sqlite, MigrationResult,
     POSTGRESQL_MIGRATIONS, SQLITE_MIGRATIONS,
 };
 pub use pool::{
-    open_postgres_pool, open_sqlite_pool, DbBackend, DbPool, DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
+    open_postgres_pool, open_postgres_pool_with_config, open_sqlite_pool, DbBackend, DbPool,
+    PostgresPoolConfig, DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
 };
+pub use repo::{MessageFilter, Storage, UnitOfWork};
 pub use url::{normalize_database_url, redact_secrets, ParsedDatabaseUrl};
 
 use thiserror::Error;

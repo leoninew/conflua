@@ -4,6 +4,10 @@ members = [
     "desktop",
     "crates/conflua-domain",
     "crates/conflua-storage",
+    "crates/conflua-workspace",
+    "crates/conflua-desktop-host",
+    "crates/conflua-http",
+    "crates/conflua-server",
     "crates/conflua-cli",
 ]
 
@@ -17,23 +21,39 @@ authors = ["Conflua"]
 [workspace.dependencies]
 conflua-domain = { path = "crates/conflua-domain" }
 conflua-storage = { path = "crates/conflua-storage" }
+conflua-workspace = { path = "crates/conflua-workspace" }
+conflua-desktop-host = { path = "crates/conflua-desktop-host" }
+conflua-http = { path = "crates/conflua-http" }
 
-axum = "0.8"
+axum = { version = "0.8", features = ["multipart"] }
+bytes = "1"
+chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
+futures-util = "0.3"
 getrandom = "0.2"
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+mime_guess = "2"
 percent-encoding = "2"
+regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "multipart"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "sqlite", "postgres"] }
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "sqlite", "postgres", "chrono"] }
+tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "net", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "net", "process", "signal", "sync", "time", "fs"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "trace", "cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 url = "2"
 uuid = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.release]
 strip = "symbols"

@@ -11,7 +11,9 @@ name = "conflua-cli"
 path = "src/main.rs"
 
 [dependencies]
+conflua-desktop-host.workspace = true
 conflua-domain.workspace = true
+conflua-http.workspace = true
 conflua-storage.workspace = true
 
 axum.workspace = true

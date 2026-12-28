@@ -7,7 +7,13 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+chrono.workspace = true
+conflua-domain.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+image.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -15,4 +21,4 @@ tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true

@@ -1,43 +1,37 @@
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
+use conflua_desktop_host::{
+    clear_desktop_exited_marker, clear_runtime_endpoint, generate_desktop_token, is_process_alive,
+    write_desktop_exited_marker, write_runtime_endpoint, DesktopEventBus, DesktopHostService,
+    DesktopInstanceLock, DesktopWindowStateStore, ResolvedLanguage, RuntimeError, UpdaterMode,
+    WINDOW_STATE_FILENAME,
+};
 use conflua_domain::config::{default_user_data_root, AppPaths};
 use conflua_domain::sidecar::{
     shell_messages, ErrorPayload, ReadyPayload, SidecarEvent, WindowGeometry,
-    DEFAULT_BACKGROUND_COLOR, DEFAULT_CLOSE_BEHAVIOR, DEFAULT_LANGUAGE,
-    DEFAULT_WINDOW_REVEAL_TIMEOUT_SECONDS,
+    DEFAULT_BACKGROUND_COLOR, DEFAULT_LANGUAGE, DEFAULT_WINDOW_REVEAL_TIMEOUT_SECONDS,
 };
+use conflua_domain::tsid::configure_tsid_node;
 use conflua_domain::VERSION;
-use serde::Deserialize;
-use serde_json::json;
+use conflua_http::{build_app, AppConfig, AppState};
+use conflua_storage::{
+    migrate_postgres, migrate_sqlite, normalize_database_url, open_postgres_pool_with_config,
+    open_sqlite_pool, DbPool, ParsedDatabaseUrl, PostgresPoolConfig, Storage,
+    DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
+};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
-use url::Url;
 
-const DESKTOP_TOKEN_HEADER: &str = "x-conflua-desktop-token";
 const EXIT_OK: i32 = 0;
 const EXIT_ERROR: i32 = 1;
 const EXIT_INVALID_ARGS: i32 = 2;
-const SHUTDOWN_REPLY_GRACE_MS: u64 = 50;
 const WATCHDOG_INTERVAL_MS: u64 = 1000;
-
-#[derive(Clone)]
-struct AppState {
-    desktop_token: Arc<str>,
-    language: Arc<str>,
-    background_color: Arc<str>,
-    close_behavior: Arc<str>,
-    shutdown: Arc<ShutdownSignal>,
-}
+const DEFAULT_DATABASE_URL: &str = "sqlite+pysqlite:///./data/conflua.db";
 
 struct ShutdownSignal {
     requested: OnceLock<()>,
@@ -66,199 +60,6 @@ impl ShutdownSignal {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ShutdownBody {
-    #[serde(default)]
-    #[allow(dead_code)]
-    notify_offline: bool,
-}
-
-fn generate_hex_token() -> Result<String, String> {
-    let mut bytes = [0u8; 32];
-    getrandom::getrandom(&mut bytes).map_err(|err| format!("failed to generate token: {err}"))?;
-    let mut out = String::with_capacity(64);
-    for byte in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    Ok(out)
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-fn is_loopback_hostname(host: &str) -> bool {
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "127.0.0.1" | "::1" | "localhost"
-    )
-}
-
-fn extract_host_header_hostname(host_value: &str) -> Option<&str> {
-    let trimmed = host_value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(after_bracket) = trimmed.strip_prefix('[') {
-        let (ipv6, rest) = after_bracket.split_once(']')?;
-        if rest.is_empty() {
-            return Some(ipv6);
-        }
-        let port = rest.strip_prefix(':')?;
-        if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
-            return Some(ipv6);
-        }
-        return None;
-    }
-    if let Some((host, port)) = trimmed.rsplit_once(':') {
-        if !host.contains(':') && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
-            return Some(host);
-        }
-        return None;
-    }
-    Some(trimmed)
-}
-
-fn is_loopback_origin(origin: &str) -> bool {
-    let Ok(parsed) = Url::parse(origin.trim()) else {
-        return false;
-    };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return false;
-    }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    // `url::Url::host_str()` keeps brackets around IPv6 addresses.
-    let bare = host
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or(host);
-    is_loopback_hostname(bare)
-}
-
-/// Validate all four desktop API security guards:
-/// 1. loopback peer IP
-/// 2. loopback Host header
-/// 3. loopback Origin header(s) when present
-/// 4. constant-time match of X-Conflua-Desktop-Token
-pub fn validate_desktop_request(
-    peer: SocketAddr,
-    headers: &HeaderMap,
-    expected_token: &str,
-) -> Result<(), &'static str> {
-    if expected_token.is_empty() {
-        return Err("Desktop token is missing or invalid.");
-    }
-    if !peer.ip().is_loopback() {
-        return Err("Desktop administration requires a local loopback connection.");
-    }
-    let host_values: Vec<_> = headers.get_all("host").iter().collect();
-    if host_values.len() != 1 {
-        return Err("Invalid or missing Host header.");
-    }
-    let host_str = host_values[0]
-        .to_str()
-        .map_err(|_| "Invalid or missing Host header.")?;
-    let Some(hostname) = extract_host_header_hostname(host_str) else {
-        return Err("Invalid or missing Host header.");
-    };
-    if !is_loopback_hostname(hostname) {
-        return Err("Non-loopback Host header is forbidden.");
-    }
-    for origin_val in headers.get_all("origin") {
-        let origin_str = origin_val
-            .to_str()
-            .map_err(|_| "Cross-origin desktop administration is forbidden.")?;
-        if !is_loopback_origin(origin_str) {
-            return Err("Cross-origin desktop administration is forbidden.");
-        }
-    }
-    let provided = headers
-        .get(DESKTOP_TOKEN_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    if provided.is_empty() || !constant_time_eq(provided.as_bytes(), expected_token.as_bytes()) {
-        return Err("Desktop token is missing or invalid.");
-    }
-    Ok(())
-}
-
-async fn desktop_guard_middleware(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    request: Request,
-    next: Next,
-) -> Response {
-    if let Err(detail) = validate_desktop_request(peer, request.headers(), &state.desktop_token) {
-        return (StatusCode::FORBIDDEN, Json(json!({ "detail": detail }))).into_response();
-    }
-    next.run(request).await
-}
-
-fn platform_id() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "darwin",
-        "windows" => "win32",
-        other => other,
-    }
-}
-
-async fn healthz() -> Json<serde_json::Value> {
-    Json(json!({
-        "status": "ok",
-        "version": VERSION
-    }))
-}
-
-async fn get_shell(State(state): State<AppState>) -> Json<serde_json::Value> {
-    Json(json!({
-        "trayAvailable": true,
-        "closeBehavior": state.close_behavior.as_ref(),
-        "platform": platform_id(),
-        "language": state.language.as_ref(),
-        "backgroundColor": state.background_color.as_ref(),
-        "messages": shell_messages(&state.language),
-    }))
-}
-
-async fn post_shutdown(
-    State(state): State<AppState>,
-    body: Option<Json<ShutdownBody>>,
-) -> Json<serde_json::Value> {
-    let _ = body;
-    let shutdown = Arc::clone(&state.shutdown);
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(SHUTDOWN_REPLY_GRACE_MS)).await;
-        shutdown.request();
-    });
-    Json(json!({ "status": "stopping" }))
-}
-
-fn build_router(state: AppState) -> Router {
-    let local_desktop = Router::new()
-        .route("/shell", get(get_shell))
-        .route("/shutdown", post(post_shutdown))
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            desktop_guard_middleware,
-        ));
-
-    Router::new()
-        .route("/healthz", get(healthz))
-        .nest("/local/desktop", local_desktop)
-        .with_state(state)
-}
-
 fn emit_event(event: &SidecarEvent) {
     if let Ok(line) = event.to_json_line() {
         let stdout = io::stdout();
@@ -268,35 +69,36 @@ fn emit_event(event: &SidecarEvent) {
     }
 }
 
-fn resolve_port(cli_port: Option<u16>) -> Result<u16, String> {
+fn load_dotenv(path: &Path) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    if !path.is_file() {
+        return map;
+    }
+    if let Ok(iter) = dotenvy::from_path_iter(path) {
+        for item in iter.flatten() {
+            map.insert(item.0, item.1);
+        }
+    }
+    map
+}
+
+fn env_or_dotenv(key: &str, dotenv: &HashMap<String, String>) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .or_else(|| dotenv.get(key).cloned())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_port(cli_port: Option<u16>, dotenv: &HashMap<String, String>) -> Result<u16, String> {
     if let Some(port) = cli_port {
         return Ok(port);
     }
-    match std::env::var("CONFLUA_SERVER__PORT") {
-        Ok(raw) if !raw.trim().is_empty() => raw
-            .trim()
+    match env_or_dotenv("CONFLUA_SERVER__PORT", dotenv) {
+        Some(raw) => raw
             .parse::<u16>()
             .map_err(|_| format!("Invalid CONFLUA_SERVER__PORT: {raw}")),
-        _ => Ok(0),
-    }
-}
-
-fn load_window_close_behavior(user_root: &Path) -> String {
-    let path = user_root.join("desktop-window.json");
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return DEFAULT_CLOSE_BEHAVIOR.to_string();
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return DEFAULT_CLOSE_BEHAVIOR.to_string();
-    };
-    match val
-        .get("closeBehavior")
-        .or_else(|| val.get("close_behavior"))
-        .and_then(|v| v.as_str())
-    {
-        Some("minimize_to_tray") => "minimize_to_tray".to_string(),
-        Some("exit") => "exit".to_string(),
-        _ => DEFAULT_CLOSE_BEHAVIOR.to_string(),
+        None => Ok(0),
     }
 }
 
@@ -322,28 +124,6 @@ fn spawn_stdin_watcher(shutdown: Arc<ShutdownSignal>) {
         .ok();
 }
 
-#[cfg(unix)]
-fn is_process_alive(pid: u32) -> bool {
-    extern "C" {
-        fn kill(pid: i32, sig: i32) -> i32;
-    }
-    if pid == 0 || pid > i32::MAX as u32 {
-        return false;
-    }
-    // SAFETY: signal 0 performs only existence/permission check.
-    let rc = unsafe { kill(pid as i32, 0) };
-    if rc == 0 {
-        return true;
-    }
-    // EPERM means process exists under another user.
-    std::io::Error::last_os_error().raw_os_error() == Some(1)
-}
-
-#[cfg(not(unix))]
-fn is_process_alive(_pid: u32) -> bool {
-    true
-}
-
 fn spawn_parent_watchdog(parent_pid: u32, shutdown: Arc<ShutdownSignal>) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(WATCHDOG_INTERVAL_MS));
@@ -362,6 +142,56 @@ fn spawn_parent_watchdog(parent_pid: u32, shutdown: Arc<ShutdownSignal>) {
     });
 }
 
+fn resolve_language_from_prefs(prefs_path: &Path) -> ResolvedLanguage {
+    let Ok(raw) = std::fs::read_to_string(prefs_path) else {
+        return ResolvedLanguage::ZhCn;
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return ResolvedLanguage::ZhCn;
+    };
+    val.get("language")
+        .and_then(|v| v.as_str())
+        .and_then(ResolvedLanguage::parse)
+        .unwrap_or(ResolvedLanguage::ZhCn)
+}
+
+async fn init_database_pool(
+    db_url_raw: &str,
+    path_root: &Path,
+    pg_schema: &str,
+    busy_timeout_ms: u64,
+) -> Result<DbPool, String> {
+    let parsed = normalize_database_url(db_url_raw, path_root).map_err(|e| e.to_string())?;
+    match &parsed {
+        ParsedDatabaseUrl::Sqlite { file_path, .. } => {
+            let sqlite_pool = open_sqlite_pool(file_path.as_deref(), busy_timeout_ms, 8)
+                .await
+                .map_err(|e| format!("failed to open SQLite pool: {e}"))?;
+            migrate_sqlite(&sqlite_pool)
+                .await
+                .map_err(|e| format!("failed to migrate SQLite database: {e}"))?;
+            Ok(DbPool::Sqlite(sqlite_pool))
+        }
+        ParsedDatabaseUrl::Postgres { url, .. } => {
+            let mut cfg = PostgresPoolConfig::new(url);
+            cfg.schema = pg_schema.to_string();
+            let pg_pool = open_postgres_pool_with_config(&cfg).await.map_err(|e| {
+                format!(
+                    "failed to open PostgreSQL pool: {}",
+                    parsed.redact(&e.to_string())
+                )
+            })?;
+            migrate_postgres(&pg_pool, pg_schema).await.map_err(|e| {
+                format!(
+                    "failed to migrate PostgreSQL database: {}",
+                    parsed.redact(&e.to_string())
+                )
+            })?;
+            Ok(DbPool::Postgres(pg_pool))
+        }
+    }
+}
+
 pub async fn run(
     shell: &str,
     parent_pid: Option<u32>,
@@ -372,12 +202,16 @@ pub async fn run(
         eprintln!("Unsupported desktop host shell: {shell:?} (expected \"tauri\")");
         return EXIT_INVALID_ARGS;
     }
-    if !matches!(updater_mode, "bridge" | "tauri") {
-        eprintln!(
-            "Unsupported desktop updater mode: {updater_mode:?} (expected \"bridge\" or \"tauri\")"
-        );
-        return EXIT_INVALID_ARGS;
-    }
+    let parsed_updater_mode = match updater_mode {
+        "bridge" => UpdaterMode::Bridge,
+        "tauri" => UpdaterMode::Tauri,
+        _ => {
+            eprintln!(
+                "Unsupported desktop updater mode: {updater_mode:?} (expected \"bridge\" or \"tauri\")"
+            );
+            return EXIT_INVALID_ARGS;
+        }
+    };
     if parent_pid == Some(0) {
         eprintln!("Invalid parent PID: must be >= 1");
         return EXIT_INVALID_ARGS;
@@ -391,38 +225,106 @@ pub async fn run(
         }
     };
     let paths = AppPaths::from_user_root(user_root);
+    let _ = std::fs::create_dir_all(&paths.user_root);
+    let _ = std::fs::create_dir_all(&paths.data_dir);
+    let _ = std::fs::create_dir_all(&paths.logs_dir);
     let log_path = paths.logs_dir.join("conflua.log");
+    let log_path_str = log_path.display().to_string();
 
-    let port = match resolve_port(cli_port) {
+    let mut lock = DesktopInstanceLock::new(&paths.user_root);
+    if let Err(err) = lock.acquire() {
+        let code = match err {
+            RuntimeError::AlreadyRunning { .. } => "already_running",
+            RuntimeError::Io(_) => "startup_failed",
+        };
+        emit_event(&SidecarEvent::Error(ErrorPayload {
+            code: code.into(),
+            message: err.to_string(),
+            log_path: log_path_str,
+        }));
+        return EXIT_ERROR;
+    }
+
+    let profile = std::env::var("CONFLUA_PROFILE")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let (dotenv_path, path_root) = if let Some(ref p) = profile {
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        (cwd.join(format!(".env.{p}")), cwd)
+    } else {
+        (paths.user_root.join(".env"), paths.user_root.clone())
+    };
+    let dotenv = load_dotenv(&dotenv_path);
+
+    let port = match resolve_port(cli_port, &dotenv) {
         Ok(p) => p,
         Err(msg) => {
             emit_event(&SidecarEvent::Error(ErrorPayload {
                 code: "startup_failed".into(),
                 message: msg,
-                log_path: log_path.display().to_string(),
+                log_path: log_path_str,
             }));
             return EXIT_INVALID_ARGS;
         }
     };
 
-    let desktop_token = match generate_hex_token() {
-        Ok(t) => t,
+    let tsid_node: u16 = env_or_dotenv("CONFLUA_DATABASE__TSID_NODE", &dotenv)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    if let Err(err) = configure_tsid_node(tsid_node) {
+        emit_event(&SidecarEvent::Error(ErrorPayload {
+            code: "startup_failed".into(),
+            message: err.to_string(),
+            log_path: log_path_str,
+        }));
+        return EXIT_INVALID_ARGS;
+    }
+
+    let db_url_raw = env_or_dotenv("CONFLUA_DATABASE__URL", &dotenv)
+        .unwrap_or_else(|| DEFAULT_DATABASE_URL.to_string());
+    let pg_schema = env_or_dotenv("CONFLUA_DATABASE__POSTGRESQL_SCHEMA", &dotenv)
+        .unwrap_or_else(|| "public".to_string());
+    let busy_timeout_ms: u64 = env_or_dotenv("CONFLUA_DATABASE__SQLITE_BUSY_TIMEOUT_MS", &dotenv)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(DEFAULT_SQLITE_BUSY_TIMEOUT_MS);
+    let static_dir = env_or_dotenv("CONFLUA_STATIC__DIRECTORY", &dotenv)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| path_root.join("web").join("dist"));
+
+    let pool = match init_database_pool(&db_url_raw, &path_root, &pg_schema, busy_timeout_ms).await
+    {
+        Ok(p) => p,
         Err(msg) => {
             emit_event(&SidecarEvent::Error(ErrorPayload {
                 code: "startup_failed".into(),
                 message: msg,
-                log_path: log_path.display().to_string(),
+                log_path: log_path_str,
             }));
             return EXIT_ERROR;
         }
     };
-    let activation_token = match generate_hex_token() {
+
+    let desktop_token = match generate_desktop_token() {
         Ok(t) => t,
-        Err(msg) => {
+        Err(err) => {
+            pool.close().await;
             emit_event(&SidecarEvent::Error(ErrorPayload {
                 code: "startup_failed".into(),
-                message: msg,
-                log_path: log_path.display().to_string(),
+                message: format!("failed to generate desktop token: {err}"),
+                log_path: log_path_str,
+            }));
+            return EXIT_ERROR;
+        }
+    };
+    let activation_token = match generate_desktop_token() {
+        Ok(t) => t,
+        Err(err) => {
+            pool.close().await;
+            emit_event(&SidecarEvent::Error(ErrorPayload {
+                code: "startup_failed".into(),
+                message: format!("failed to generate activation token: {err}"),
+                log_path: log_path_str,
             }));
             return EXIT_ERROR;
         }
@@ -432,10 +334,11 @@ pub async fn run(
     let listener = match TcpListener::bind(bind_addr).await {
         Ok(l) => l,
         Err(err) => {
+            pool.close().await;
             emit_event(&SidecarEvent::Error(ErrorPayload {
                 code: "port_bind_failed".into(),
                 message: format!("Could not start local service on port {port}: {err}"),
-                log_path: log_path.display().to_string(),
+                log_path: log_path_str,
             }));
             return EXIT_ERROR;
         }
@@ -444,30 +347,94 @@ pub async fn run(
     let local_addr = match listener.local_addr() {
         Ok(addr) => addr,
         Err(err) => {
+            pool.close().await;
             emit_event(&SidecarEvent::Error(ErrorPayload {
                 code: "port_bind_failed".into(),
                 message: format!("Failed to read bound local address: {err}"),
-                log_path: log_path.display().to_string(),
+                log_path: log_path_str,
             }));
             return EXIT_ERROR;
         }
     };
 
     let url = format!("http://127.0.0.1:{}", local_addr.port());
-    let close_behavior = load_window_close_behavior(&paths.user_root);
-    let language = DEFAULT_LANGUAGE.to_string();
-    let background_color = DEFAULT_BACKGROUND_COLOR.to_string();
     let shutdown = Arc::new(ShutdownSignal::new());
+    let event_bus = DesktopEventBus::default();
+    let window_state_store = Arc::new(DesktopWindowStateStore::new(
+        paths.user_root.join(WINDOW_STATE_FILENAME),
+    ));
+    let initial_window_state = window_state_store.load();
 
-    let state = AppState {
-        desktop_token: Arc::from(desktop_token.as_str()),
-        language: Arc::from(language.as_str()),
-        background_color: Arc::from(background_color.as_str()),
-        close_behavior: Arc::from(close_behavior.as_str()),
-        shutdown: Arc::clone(&shutdown),
+    let prefs_path = paths.user_root.join("preferences.json");
+    let language_provider = {
+        let p = prefs_path.clone();
+        Arc::new(move || resolve_language_from_prefs(&p))
+    };
+    let initial_language = resolve_language_from_prefs(&prefs_path);
+    let background_color = DEFAULT_BACKGROUND_COLOR.to_string();
+
+    let shutdown_cb = Arc::clone(&shutdown);
+    let event_bus_activate = event_bus.clone();
+    let desktop_service = Arc::new(
+        DesktopHostService::builder()
+            .current_version(VERSION)
+            .window_state_store(Arc::clone(&window_state_store))
+            .event_bus(event_bus.clone())
+            .language(language_provider)
+            .background_color(Arc::new(|| DEFAULT_BACKGROUND_COLOR.to_string()))
+            .tray_available(Some(true))
+            .updater_mode(parsed_updater_mode)
+            .user_root(paths.user_root.clone())
+            .on_shutdown(Arc::new(move |_notify_offline| {
+                shutdown_cb.request();
+            }))
+            .on_activate(Arc::new(move || {
+                emit_event(&SidecarEvent::Activate);
+                event_bus_activate.publish_event("conflua-activate", serde_json::json!({}));
+            }))
+            .build(),
+    );
+
+    let app_config = AppConfig::new(paths.user_root.clone(), static_dir);
+    let storage = Storage::new(pool.clone());
+    let app_state = match AppState::new(app_config, storage) {
+        Ok(s) => s.with_desktop(desktop_service, desktop_token.clone()),
+        Err(err) => {
+            pool.close().await;
+            emit_event(&SidecarEvent::Error(ErrorPayload {
+                code: "startup_failed".into(),
+                message: err.to_string(),
+                log_path: log_path_str,
+            }));
+            return EXIT_ERROR;
+        }
     };
 
-    let app = build_router(state).into_make_service_with_connect_info::<SocketAddr>();
+    clear_desktop_exited_marker(&paths.user_root);
+    let _ = write_runtime_endpoint(
+        &paths.user_root,
+        &url,
+        Some(std::process::id()),
+        Some(&activation_token),
+    );
+
+    let app = build_app(app_state).into_make_service_with_connect_info::<SocketAddr>();
+
+    let lang_str = match initial_language {
+        ResolvedLanguage::ZhCn => DEFAULT_LANGUAGE.to_string(),
+        ResolvedLanguage::En => "en".to_string(),
+    };
+    let close_behavior = initial_window_state.close_behavior.as_str().to_string();
+    let window_geometry = WindowGeometry {
+        width: u32::try_from(initial_window_state.width).unwrap_or(WindowGeometry::default().width),
+        height: u32::try_from(initial_window_state.height)
+            .unwrap_or(WindowGeometry::default().height),
+        x: initial_window_state.x.and_then(|v| i32::try_from(v).ok()),
+        y: initial_window_state.y.and_then(|v| i32::try_from(v).ok()),
+        maximized: initial_window_state.maximized,
+        min_width: WindowGeometry::default().min_width,
+        min_height: WindowGeometry::default().min_height,
+    };
 
     emit_event(&SidecarEvent::Ready(Box::new(ReadyPayload {
         url,
@@ -476,11 +443,11 @@ pub async fn run(
         user_root: paths.user_root.display().to_string(),
         webview_data_dir: paths.webview_data_dir.display().to_string(),
         background_color,
-        window: WindowGeometry::default(),
+        window: window_geometry,
         close_behavior,
-        language: language.clone(),
+        language: lang_str.clone(),
         window_reveal_timeout_seconds: DEFAULT_WINDOW_REVEAL_TIMEOUT_SECONDS,
-        messages: shell_messages(&language),
+        messages: shell_messages(&lang_str),
     })));
 
     spawn_stdin_watcher(Arc::clone(&shutdown));
@@ -490,9 +457,24 @@ pub async fn run(
 
     let ctrl_c_shutdown = Arc::clone(&shutdown);
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            ctrl_c_shutdown.request();
+        let ctrl_c = async {
+            let _ = tokio::signal::ctrl_c().await;
+        };
+        #[cfg(unix)]
+        let terminate = async {
+            if let Ok(mut sig) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                sig.recv().await;
+            }
+        };
+        #[cfg(not(unix))]
+        let terminate = std::future::pending::<()>();
+        tokio::select! {
+            _ = ctrl_c => {},
+            _ = terminate => {},
         }
+        ctrl_c_shutdown.request();
     });
 
     let serve_result = axum::serve(listener, app)
@@ -500,6 +482,12 @@ pub async fn run(
             shutdown.wait().await;
         })
         .await;
+
+    event_bus.close();
+    pool.close().await;
+    clear_runtime_endpoint(&paths.user_root, Some(std::process::id()));
+    let _ = write_desktop_exited_marker(&paths.user_root);
+    lock.release();
 
     emit_event(&SidecarEvent::Stopped);
 
@@ -509,93 +497,4 @@ pub async fn run(
     }
 
     EXIT_OK
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::http::HeaderValue;
-
-    fn loopback_addr() -> SocketAddr {
-        "127.0.0.1:45678".parse().unwrap()
-    }
-
-    fn base_headers(token: &str) -> HeaderMap {
-        let mut headers = HeaderMap::new();
-        headers.insert("host", HeaderValue::from_static("127.0.0.1:9081"));
-        headers.insert(DESKTOP_TOKEN_HEADER, HeaderValue::from_str(token).unwrap());
-        headers
-    }
-
-    #[test]
-    fn guard_accepts_valid_loopback_request() {
-        let mut headers = base_headers("secret-tok");
-        headers.insert("origin", HeaderValue::from_static("http://127.0.0.1:9081"));
-        assert!(validate_desktop_request(loopback_addr(), &headers, "secret-tok").is_ok());
-
-        headers.insert("host", HeaderValue::from_static("[::1]:9081"));
-        headers.insert("origin", HeaderValue::from_static("http://[::1]:9081"));
-        assert!(
-            validate_desktop_request("[::1]:1234".parse().unwrap(), &headers, "secret-tok").is_ok()
-        );
-    }
-
-    #[test]
-    fn guard_rejects_non_loopback_ip_host_origin_and_bad_token() {
-        let headers = base_headers("secret-tok");
-
-        // 1. Non-loopback client IP
-        assert!(validate_desktop_request(
-            "192.168.1.5:1234".parse().unwrap(),
-            &headers,
-            "secret-tok"
-        )
-        .is_err());
-
-        // 2. Evil Host header
-        let mut bad_host = base_headers("secret-tok");
-        bad_host.insert("host", HeaderValue::from_static("evil.example.com:9081"));
-        assert!(validate_desktop_request(loopback_addr(), &bad_host, "secret-tok").is_err());
-
-        // 3. Missing Host header
-        let mut no_host = base_headers("secret-tok");
-        no_host.remove("host");
-        assert!(validate_desktop_request(loopback_addr(), &no_host, "secret-tok").is_err());
-
-        // 4. Evil Origin header
-        let mut bad_origin = base_headers("secret-tok");
-        bad_origin.insert(
-            "origin",
-            HeaderValue::from_static("https://evil.example.com"),
-        );
-        assert!(validate_desktop_request(loopback_addr(), &bad_origin, "secret-tok").is_err());
-
-        // 5. Wrong token
-        assert!(validate_desktop_request(loopback_addr(), &headers, "other-tok").is_err());
-
-        // 6. Missing token
-        let mut no_tok = headers.clone();
-        no_tok.remove(DESKTOP_TOKEN_HEADER);
-        assert!(validate_desktop_request(loopback_addr(), &no_tok, "secret-tok").is_err());
-    }
-
-    #[test]
-    fn constant_time_eq_works() {
-        assert!(constant_time_eq(b"abc", b"abc"));
-        assert!(!constant_time_eq(b"abc", b"abd"));
-        assert!(!constant_time_eq(b"abc", b"ab"));
-    }
-
-    #[test]
-    fn host_header_parsing_handles_ipv4_ipv6_and_ports() {
-        assert_eq!(
-            extract_host_header_hostname("127.0.0.1:8080"),
-            Some("127.0.0.1")
-        );
-        assert_eq!(extract_host_header_hostname("localhost"), Some("localhost"));
-        assert_eq!(extract_host_header_hostname("[::1]:9081"), Some("::1"));
-        assert_eq!(extract_host_header_hostname("[::1]"), Some("::1"));
-        assert_eq!(extract_host_header_hostname(""), None);
-        assert_eq!(extract_host_header_hostname("127.0.0.1:notaport"), None);
-    }
 }

@@ -1,17 +1,20 @@
 use std::path::Path;
+use std::str::FromStr;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use sqlx::{PgPool, SqlitePool};
-use std::str::FromStr;
+use sqlx::{Executor, PgPool, SqlitePool};
 
+use crate::url::validate_postgresql_schema;
 use crate::StorageError;
 
 pub const DEFAULT_SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
 pub const DEFAULT_SQLITE_MAX_CONNECTIONS: u32 = 8;
 pub const DEFAULT_POSTGRES_MAX_CONNECTIONS: u32 = 10;
+pub const DEFAULT_POOL_RECYCLE_SECS: u64 = 1800;
+pub const DEFAULT_POOL_IDLE_TIMEOUT_SECS: u64 = 600;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -25,6 +28,30 @@ impl DbBackend {
         match self {
             Self::Sqlite => "sqlite",
             Self::Postgres => "postgresql",
+        }
+    }
+}
+
+/// Configuration for PostgreSQL connection pool with schema-per-tenant and keepalive tuning.
+#[derive(Debug, Clone)]
+pub struct PostgresPoolConfig {
+    pub url: String,
+    pub schema: String,
+    pub connect_timeout_secs: u64,
+    pub max_connections: u32,
+    pub max_lifetime_secs: u64,
+    pub idle_timeout_secs: u64,
+}
+
+impl PostgresPoolConfig {
+    pub fn new(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            schema: "public".to_string(),
+            connect_timeout_secs: 5,
+            max_connections: DEFAULT_POSTGRES_MAX_CONNECTIONS,
+            max_lifetime_secs: DEFAULT_POOL_RECYCLE_SECS,
+            idle_timeout_secs: DEFAULT_POOL_IDLE_TIMEOUT_SECS,
         }
     }
 }
@@ -90,18 +117,40 @@ pub async fn open_sqlite_pool(
         .map_err(|err| StorageError::Database(err.to_string()))
 }
 
-/// Open a PostgreSQL connection pool with connect timeout.
+/// Open a PostgreSQL connection pool with default schema (`public`) and connect timeout.
 pub async fn open_postgres_pool(
     url: &str,
     connect_timeout_secs: u64,
     max_connections: u32,
 ) -> Result<PgPool, StorageError> {
-    let opts = PgConnectOptions::from_str(url)
+    let mut cfg = PostgresPoolConfig::new(url);
+    cfg.connect_timeout_secs = connect_timeout_secs;
+    cfg.max_connections = max_connections;
+    open_postgres_pool_with_config(&cfg).await
+}
+
+/// Open a PostgreSQL connection pool with schema-per-tenant `search_path`,
+/// `max_lifetime`, and `idle_timeout` keepalive settings.
+pub async fn open_postgres_pool_with_config(
+    config: &PostgresPoolConfig,
+) -> Result<PgPool, StorageError> {
+    let schema = validate_postgresql_schema(&config.schema)?.to_string();
+    let opts = PgConnectOptions::from_str(&config.url)
         .map_err(|_| StorageError::InvalidConfig("Invalid PostgreSQL database.url".into()))?;
 
+    let search_path_sql = format!("SET search_path TO \"{schema}\"");
     PgPoolOptions::new()
-        .max_connections(max_connections.max(1))
-        .acquire_timeout(Duration::from_secs(connect_timeout_secs.max(1)))
+        .max_connections(config.max_connections.max(1))
+        .acquire_timeout(Duration::from_secs(config.connect_timeout_secs.max(1)))
+        .max_lifetime(Duration::from_secs(config.max_lifetime_secs.max(60)))
+        .idle_timeout(Duration::from_secs(config.idle_timeout_secs.max(30)))
+        .after_connect(move |conn, _meta| {
+            let sql = search_path_sql.clone();
+            Box::pin(async move {
+                conn.execute(sqlx::query(&sql)).await?;
+                Ok(())
+            })
+        })
         .connect_with(opts)
         .await
         .map_err(|err| StorageError::Database(err.to_string()))

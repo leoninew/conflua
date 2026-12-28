@@ -1,0 +1,868 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::domain_error::DomainError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentRuntime {
+    Codex,
+    Antigravity,
+    Grok,
+    Claude,
+}
+
+impl AgentRuntime {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
+            Self::Grok => "grok",
+            Self::Claude => "claude",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "codex" => Some(Self::Codex),
+            "antigravity" => Some(Self::Antigravity),
+            "grok" => Some(Self::Grok),
+            "claude" => Some(Self::Claude),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelStatus {
+    Active,
+    Archived,
+}
+
+impl ChannelStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Archived => "archived",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "active" => Some(Self::Active),
+            "archived" => Some(Self::Archived),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkspaceKind {
+    Existing,
+    Worktree,
+}
+
+impl WorkspaceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Existing => "existing",
+            Self::Worktree => "worktree",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "existing" => Some(Self::Existing),
+            "worktree" => Some(Self::Worktree),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Presence {
+    Available,
+    Busy,
+    Offline,
+    Unknown,
+}
+
+impl Presence {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Busy => "busy",
+            Self::Offline => "offline",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "available" => Some(Self::Available),
+            "busy" => Some(Self::Busy),
+            "offline" => Some(Self::Offline),
+            "unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemberKind {
+    Human,
+    Agent,
+}
+
+impl MemberKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Human => "human",
+            Self::Agent => "agent",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "human" => Some(Self::Human),
+            "agent" => Some(Self::Agent),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeliveryStatus {
+    Pending,
+    Submitting,
+    Queued,
+    Received,
+    Rejected,
+    Unknown,
+}
+
+impl DeliveryStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Submitting => "submitting",
+            Self::Queued => "queued",
+            Self::Received => "received",
+            Self::Rejected => "rejected",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "pending" => Some(Self::Pending),
+            "submitting" => Some(Self::Submitting),
+            "queued" => Some(Self::Queued),
+            "received" => Some(Self::Received),
+            "rejected" => Some(Self::Rejected),
+            "unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Pending | Self::Submitting | Self::Queued)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubmissionMethod {
+    Queue,
+    Steer,
+    Prompt,
+}
+
+impl SubmissionMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::Steer => "steer",
+            Self::Prompt => "prompt",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "queue" => Some(Self::Queue),
+            "steer" => Some(Self::Steer),
+            "prompt" => Some(Self::Prompt),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Todo,
+    InProgress,
+    Blocked,
+    Done,
+    Cancelled,
+}
+
+impl TaskStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::InProgress => "in_progress",
+            Self::Blocked => "blocked",
+            Self::Done => "done",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "todo" => Some(Self::Todo),
+            "in_progress" => Some(Self::InProgress),
+            "blocked" => Some(Self::Blocked),
+            "done" => Some(Self::Done),
+            "cancelled" => Some(Self::Cancelled),
+            _ => None,
+        }
+    }
+
+    pub fn is_closed(self) -> bool {
+        matches!(self, Self::Done | Self::Cancelled)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum CapabilityReference {
+    Skill { id: String, name: String },
+    McpServer { id: String, name: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageGroupMention {
+    pub group_id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Room {
+    pub id: String,
+    pub name: String,
+    pub workspace_path: String,
+    pub raw_workspace_path: String,
+    pub description: String,
+    pub created_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Channel {
+    pub id: String,
+    pub room_id: String,
+    pub name: String,
+    pub description: String,
+    pub working_path: String,
+    pub is_default: bool,
+    pub status: ChannelStatus,
+    pub workspace_kind: WorkspaceKind,
+    pub branch: Option<String>,
+    pub base_branch: Option<String>,
+    pub base_commit: Option<String>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub archived_at: Option<DateTime<Utc>>,
+}
+
+impl Channel {
+    pub fn validate_editable(&self) -> Result<(), DomainError> {
+        if self.is_default {
+            return Err(DomainError::conflict(
+                "default_channel_read_only",
+                "默认频道不能编辑",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn require_active(&self) -> Result<(), DomainError> {
+        if self.status == ChannelStatus::Archived {
+            return Err(DomainError::conflict(
+                "channel_archived",
+                "频道已归档，当前为只读",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn validate_deletable(&self) -> Result<(), DomainError> {
+        if self.is_default {
+            return Err(DomainError::conflict(
+                "default_channel_required",
+                "默认频道不能单独删除",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberGroup {
+    pub id: String,
+    pub room_id: String,
+    pub channel_id: String,
+    pub name: String,
+    pub parent_group_id: Option<String>,
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Session {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub runtime: String,
+    pub model: Option<String>,
+    pub presence: Presence,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub can_rename: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Member {
+    pub id: String,
+    pub kind: MemberKind,
+    pub session_id: Option<String>,
+    pub group_id: Option<String>,
+    pub name: String,
+    pub initials: String,
+    pub presence: Presence,
+    pub activity: String,
+    pub activity_source: String,
+    pub observed_at: Option<DateTime<Utc>>,
+    pub deleted_at: Option<DateTime<Utc>>,
+}
+
+impl Member {
+    pub fn validate(&self) -> Result<(), DomainError> {
+        if self.kind == MemberKind::Human && self.session_id.is_some() {
+            return Err(DomainError::invalid_input(
+                "human_member_bind_forbidden",
+                "Human members cannot bind a session",
+            ));
+        }
+        if self.name.trim().is_empty() || self.name.contains('\0') {
+            return Err(DomainError::invalid_input(
+                "member_name_invalid",
+                "成员名称不能为空",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Delivery {
+    pub id: String,
+    pub target_member_id: String,
+    pub target_session_id: String,
+    pub client_message_id: String,
+    pub status: DeliveryStatus,
+    pub updated_at: DateTime<Utc>,
+    pub deleted_at: Option<DateTime<Utc>>,
+    pub queued_at: Option<DateTime<Utc>>,
+    pub received_at: Option<DateTime<Utc>>,
+    pub received_item_id: Option<String>,
+    pub received_turn_id: Option<String>,
+    pub activation_attempted_at: Option<DateTime<Utc>>,
+    pub note: Option<String>,
+    pub queued_submission_id: Option<String>,
+    pub receipt: Option<Value>,
+    pub error: Option<String>,
+    pub submission_method: Option<SubmissionMethod>,
+    pub steered_turn_id: Option<String>,
+}
+
+impl Delivery {
+    pub fn validate_submission(&self) -> Result<(), DomainError> {
+        match self.submission_method {
+            Some(SubmissionMethod::Steer) => {
+                if self.queued_at.is_some()
+                    || self.queued_submission_id.is_some()
+                    || self.receipt.is_some()
+                    || self.activation_attempted_at.is_some()
+                {
+                    return Err(DomainError::invalid_input(
+                        "delivery_invalid",
+                        "Steered input cannot have queue receipt or activation facts",
+                    ));
+                }
+                if self.status == DeliveryStatus::Queued
+                    && self
+                        .steered_turn_id
+                        .as_deref()
+                        .is_none_or(|s| s.trim().is_empty())
+                {
+                    return Err(DomainError::invalid_input(
+                        "delivery_invalid",
+                        "Accepted steered input requires a turn identity",
+                    ));
+                }
+                if self.status == DeliveryStatus::Received
+                    && (self.received_at.is_none()
+                        || self.received_item_id.as_deref().is_none_or(str::is_empty)
+                        || self.received_turn_id.as_deref().is_none_or(str::is_empty))
+                {
+                    return Err(DomainError::invalid_input(
+                        "delivery_invalid",
+                        "Received steered input requires history evidence",
+                    ));
+                }
+            }
+            Some(SubmissionMethod::Prompt) => {
+                if self.queued_at.is_some()
+                    || self.queued_submission_id.is_some()
+                    || self.receipt.is_some()
+                    || self.activation_attempted_at.is_some()
+                    || self.steered_turn_id.is_some()
+                {
+                    return Err(DomainError::invalid_input(
+                        "delivery_invalid",
+                        "Direct prompt input cannot have queue or steer facts",
+                    ));
+                }
+                if self.status == DeliveryStatus::Queued {
+                    return Err(DomainError::invalid_input(
+                        "delivery_invalid",
+                        "Direct prompt input cannot be queued",
+                    ));
+                }
+                if self.status == DeliveryStatus::Received
+                    && (self.received_at.is_none()
+                        || self.received_item_id.as_deref().is_none_or(str::is_empty)
+                        || self.received_turn_id.as_deref().is_none_or(str::is_empty))
+                {
+                    return Err(DomainError::invalid_input(
+                        "delivery_invalid",
+                        "Received direct prompt input requires confirmation identifiers",
+                    ));
+                }
+            }
+            _ => {
+                if self.steered_turn_id.is_some() {
+                    return Err(DomainError::invalid_input(
+                        "delivery_invalid",
+                        "Steer turn identity requires a steered submission",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
+    pub publication_id: Option<String>,
+    pub seq: i64,
+    pub sender_id: String,
+    pub sender_name: String,
+    pub content: String,
+    pub capabilities: Vec<CapabilityReference>,
+    pub mentioned_member_ids: Vec<String>,
+    pub mentioned_group_ids: Vec<String>,
+    pub group_mentions: Vec<MessageGroupMention>,
+    pub recipient_ids: Vec<String>,
+    pub reply_to_message_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub deliveries: Vec<Delivery>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub room_id: String,
+    pub channel_id: String,
+    pub seq: i64,
+    pub parent_task_id: Option<String>,
+    pub depends_on_task_ids: Vec<String>,
+    pub title: String,
+    pub description: Option<String>,
+    pub status: TaskStatus,
+    pub assignee_member_id: Option<String>,
+    pub created_by_member_id: Option<String>,
+    pub note: Option<String>,
+    pub source_message_seq: Option<i64>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub finished_at: Option<DateTime<Utc>>,
+}
+
+impl Task {
+    pub fn validate_fields(&self) -> Result<(), DomainError> {
+        let title = self.title.trim();
+        if title.is_empty() || title.chars().count() > 200 || title.contains('\0') {
+            return Err(DomainError::invalid_input(
+                "task_title_invalid",
+                "任务标题长度需在 1..=200 且不含 NUL 字符",
+            ));
+        }
+        if self.seq < 1 {
+            return Err(DomainError::invalid_input(
+                "task_seq_invalid",
+                "任务序号必须大于 0",
+            ));
+        }
+        if let Some(desc) = &self.description {
+            if desc.chars().count() > 4000 || desc.contains('\0') {
+                return Err(DomainError::invalid_input(
+                    "task_description_invalid",
+                    "任务描述最多 4000 字符且不含 NUL 字符",
+                ));
+            }
+        }
+        if let Some(note) = &self.note {
+            if note.chars().count() > 2000 || note.contains('\0') {
+                return Err(DomainError::invalid_input(
+                    "task_note_invalid",
+                    "任务备注最多 2000 字符且不含 NUL 字符",
+                ));
+            }
+        }
+        if let Some(src_seq) = self.source_message_seq {
+            if src_seq < 1 {
+                return Err(DomainError::invalid_input(
+                    "task_source_seq_invalid",
+                    "来源消息序号必须大于 0",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply status timing transitions (`started_at` on entering `in_progress`,
+    /// `finished_at` on entering closed states).
+    pub fn apply_status_timing(&mut self, next: TaskStatus, at: DateTime<Utc>) {
+        if next == TaskStatus::InProgress && self.started_at.is_none() {
+            self.started_at = Some(at);
+        }
+        if next.is_closed() {
+            if self.finished_at.is_none() {
+                self.finished_at = Some(at);
+            }
+        } else if self.status.is_closed() {
+            self.finished_at = None;
+        }
+        self.status = next;
+        self.updated_at = at;
+    }
+}
+
+/// Validate parent chain and dependency DAG acyclicity (matching `domain/rooms/tasks.py`).
+pub fn validate_task_graph(existing: &[Task], candidate: &Task) -> Result<(), DomainError> {
+    candidate.validate_fields()?;
+
+    let mut by_id: HashMap<&str, &Task> = existing.iter().map(|t| (t.id.as_str(), t)).collect();
+    by_id.insert(candidate.id.as_str(), candidate);
+
+    // 1. Parent chain cycle & existence check
+    let mut visited = HashSet::new();
+    visited.insert(candidate.id.as_str());
+    let mut parent_id = candidate.parent_task_id.as_deref();
+    while let Some(pid) = parent_id {
+        if !visited.insert(pid) {
+            return Err(DomainError::conflict(
+                "task_parent_cycle",
+                "任务父子关系存在循环",
+            ));
+        }
+        let Some(parent) = by_id.get(pid) else {
+            return Err(DomainError::not_found(
+                "task_parent_not_found",
+                "父任务不存在",
+            ));
+        };
+        parent_id = parent.parent_task_id.as_deref();
+    }
+
+    // 2. Dependency existence check
+    for dep in &candidate.depends_on_task_ids {
+        if dep == &candidate.id {
+            return Err(DomainError::conflict(
+                "task_dependency_cycle",
+                "任务依赖关系存在循环",
+            ));
+        }
+        if !by_id.contains_key(dep.as_str()) {
+            return Err(DomainError::not_found(
+                "task_dependency_not_found",
+                "前置任务不存在",
+            ));
+        }
+    }
+
+    // 3. Kahn's topological sort for full DAG cycle detection
+    let mut in_degree: HashMap<&str, usize> = by_id.keys().map(|&k| (k, 0)).collect();
+    let mut dependents: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (&tid, task) in &by_id {
+        for dep in &task.depends_on_task_ids {
+            dependents.entry(dep.as_str()).or_default().push(tid);
+            if let Some(deg) = in_degree.get_mut(tid) {
+                *deg += 1;
+            }
+        }
+    }
+
+    let mut queue: VecDeque<&str> = in_degree
+        .iter()
+        .filter(|(_, &deg)| deg == 0)
+        .map(|(&k, _)| k)
+        .collect();
+    let mut processed = 0usize;
+    while let Some(node) = queue.pop_front() {
+        processed += 1;
+        if let Some(children) = dependents.get(node) {
+            for &child in children {
+                if let Some(deg) = in_degree.get_mut(child) {
+                    *deg -= 1;
+                    if *deg == 0 {
+                        queue.push_back(child);
+                    }
+                }
+            }
+        }
+    }
+
+    if processed != by_id.len() {
+        return Err(DomainError::conflict(
+            "task_dependency_cycle",
+            "任务依赖关系存在循环",
+        ));
+    }
+
+    Ok(())
+}
+
+/// Validate that setting `parent_id` for `moving_id` creates no group hierarchy cycle.
+pub fn validate_group_parent(
+    groups: &HashMap<String, MemberGroup>,
+    parent_id: Option<&str>,
+    moving_id: Option<&str>,
+) -> Result<(), DomainError> {
+    let Some(mut current) = parent_id else {
+        return Ok(());
+    };
+    if !groups.contains_key(current) {
+        return Err(DomainError::not_found(
+            "member_group_not_found",
+            "成员分组不存在",
+        ));
+    }
+    let mut visited = HashSet::new();
+    loop {
+        if moving_id == Some(current) {
+            return Err(DomainError::conflict(
+                "member_group_cycle",
+                "分组不能移入自身或下级",
+            ));
+        }
+        if !visited.insert(current) {
+            return Err(DomainError::conflict(
+                "member_tree_corrupt",
+                "成员分组树已损坏",
+            ));
+        }
+        let Some(group) = groups.get(current) else {
+            return Err(DomainError::conflict(
+                "member_tree_corrupt",
+                "成员分组树已损坏",
+            ));
+        };
+        match group.parent_group_id.as_deref() {
+            Some(next) => current = next,
+            None => break,
+        }
+    }
+    Ok(())
+}
+
+/// Expand root group IDs to include every descendant group ID.
+pub fn expand_group_subtrees(
+    groups: &HashMap<String, MemberGroup>,
+    roots: &[String],
+) -> HashSet<String> {
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for g in groups.values() {
+        if let Some(pid) = g.parent_group_id.as_deref() {
+            children.entry(pid).or_default().push(g.id.as_str());
+        }
+    }
+    let mut expanded = HashSet::new();
+    let mut stack: Vec<&str> = roots.iter().map(String::as_str).collect();
+    while let Some(gid) = stack.pop() {
+        if expanded.insert(gid.to_string()) {
+            if let Some(kids) = children.get(gid) {
+                stack.extend(kids.iter().copied());
+            }
+        }
+    }
+    expanded
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomEvent {
+    pub event_id: i64,
+    pub room_id: String,
+    pub channel_id: String,
+    pub kind: String,
+    pub entity_id: String,
+    pub message_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberContextQuery {
+    pub id: String,
+    pub room_id: String,
+    pub channel_id: String,
+    pub member_id: String,
+    pub message_id: Option<String>,
+    pub keyword: Option<String>,
+    pub before_seq: Option<i64>,
+    pub after_seq: Option<i64>,
+    pub page_limit: i64,
+    pub provided_at: DateTime<Utc>,
+    pub message_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredImage {
+    pub id: String,
+    pub path: String,
+    pub media_type: String,
+    pub size_bytes: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_task(id: &str, seq: i64, parent: Option<&str>, deps: &[&str]) -> Task {
+        let now = Utc::now();
+        Task {
+            id: id.into(),
+            room_id: "r1".into(),
+            channel_id: "c1".into(),
+            seq,
+            parent_task_id: parent.map(ToOwned::to_owned),
+            depends_on_task_ids: deps.iter().map(|s| s.to_string()).collect(),
+            title: format!("Task {id}"),
+            description: None,
+            status: TaskStatus::Todo,
+            assignee_member_id: None,
+            created_by_member_id: None,
+            note: None,
+            source_message_seq: None,
+            created_at: now,
+            updated_at: now,
+            started_at: None,
+            finished_at: None,
+        }
+    }
+
+    #[test]
+    fn task_dag_detects_direct_and_indirect_cycles() {
+        let a = sample_task("a", 1, None, &[]);
+        let b = sample_task("b", 2, None, &["a"]);
+        let c = sample_task("c", 3, None, &["b"]);
+
+        // Valid chain
+        assert!(validate_task_graph(&[a.clone(), b.clone()], &c).is_ok());
+
+        // Self-dependency cycle
+        let self_dep = sample_task("a", 1, None, &["a"]);
+        assert_eq!(
+            validate_task_graph(&[], &self_dep).unwrap_err().code,
+            "task_dependency_cycle"
+        );
+
+        // Indirect cycle: a depends on c -> b -> a
+        let a_cyc = sample_task("a", 1, None, &["c"]);
+        assert_eq!(
+            validate_task_graph(&[a.clone(), b.clone(), c.clone()], &a_cyc)
+                .unwrap_err()
+                .code,
+            "task_dependency_cycle"
+        );
+
+        // Parent cycle
+        let p_a = sample_task("a", 1, Some("b"), &[]);
+        assert_eq!(
+            validate_task_graph(&[a.clone(), sample_task("b", 2, Some("a"), &[])], &p_a)
+                .unwrap_err()
+                .code,
+            "task_parent_cycle"
+        );
+
+        // Missing dependency
+        let missing = sample_task("d", 4, None, &["nope"]);
+        assert_eq!(
+            validate_task_graph(&[a], &missing).unwrap_err().code,
+            "task_dependency_not_found"
+        );
+    }
+
+    #[test]
+    fn delivery_submission_validation_enforces_steer_and_prompt_invariants() {
+        let mut d = Delivery {
+            id: "d1".into(),
+            target_member_id: "m1".into(),
+            target_session_id: "s1".into(),
+            client_message_id: "cm1".into(),
+            status: DeliveryStatus::Queued,
+            updated_at: Utc::now(),
+            deleted_at: None,
+            queued_at: None,
+            received_at: None,
+            received_item_id: None,
+            received_turn_id: None,
+            activation_attempted_at: None,
+            note: None,
+            queued_submission_id: None,
+            receipt: None,
+            error: None,
+            submission_method: Some(SubmissionMethod::Prompt),
+            steered_turn_id: None,
+        };
+        assert!(d.validate_submission().is_err()); // prompt cannot be queued
+        d.submission_method = Some(SubmissionMethod::Steer);
+        assert!(d.validate_submission().is_err()); // steer queued requires turn id
+        d.steered_turn_id = Some("turn-1".into());
+        assert!(d.validate_submission().is_ok());
+    }
+}

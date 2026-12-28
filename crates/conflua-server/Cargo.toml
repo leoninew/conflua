@@ -1,0 +1,25 @@
+[package]
+name = "conflua-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "conflua-server"
+path = "src/main.rs"
+
+[dependencies]
+conflua-domain.workspace = true
+conflua-storage.workspace = true
+conflua-workspace.workspace = true
+conflua-desktop-host.workspace = true
+conflua-http.workspace = true
+axum.workspace = true
+clap.workspace = true
+dotenvy.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

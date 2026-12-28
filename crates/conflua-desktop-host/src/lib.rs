@@ -1,0 +1,59 @@
+//! Desktop host runtime, window state, tray badge rendering, shell actions, and updater.
+
+pub mod dialog_paths;
+pub mod events;
+pub mod exit_flow;
+pub mod messages;
+pub mod runtime;
+pub mod security;
+pub mod service;
+pub mod shell_actions;
+pub mod tray;
+pub mod update;
+pub mod window_state;
+
+pub use dialog_paths::resolve_initial_directory;
+pub use events::{
+    format_desktop_sse_frame, DesktopEventBus, DesktopEventSubscription, DesktopUiEvent,
+    DesktopUiEventSink, NullDesktopEventSink, APP_UPDATE_EVENT_NAME,
+    REMOTE_ACCESS_UPDATED_EVENT_NAME,
+};
+pub use exit_flow::{
+    DesktopExitSessionFailure, ExitSessionPort, NullExitSessionPort,
+    EXIT_NOTIFICATION_SUBMISSION_TIMEOUT_SECONDS,
+};
+pub use messages::{native_message, shell_messages, ResolvedLanguage};
+pub use runtime::{
+    clear_desktop_exited_marker, clear_runtime_endpoint, is_desktop_exited, is_desktop_lock_held,
+    is_loopback_http_url, is_process_alive, read_runtime_endpoint, read_runtime_endpoint_info,
+    request_existing_instance_activation, write_desktop_exited_marker, write_runtime_endpoint,
+    DesktopInstanceLock, RuntimeEndpoint, RuntimeError, ACTIVATION_TOKEN_HEADER,
+    DESKTOP_EXITED_FILENAME, LOCK_FILENAME, RUNTIME_FILENAME,
+};
+pub use security::{
+    constant_time_eq, generate_desktop_token, is_loopback_host, is_loopback_origin,
+    verify_activation_request, verify_desktop_api_request, DesktopAuthError, DESKTOP_TOKEN_HEADER,
+};
+pub use service::{
+    ActiveExitSessionsResponse, CloseBehaviorRequest, CloseExitSessionsResponse,
+    DesktopHostService, DesktopHostServiceBuilder, DesktopServiceError,
+    DismissPortableMigrationResponse, InitialDirectoryRequest, InitialDirectoryResponse,
+    ShellInfoResponse, ShellStateResponse, ShutdownRequest, StatusResponse, UpdateCheckRequest,
+    UpdaterMode, WindowGeometryRequest, WorkspaceActionRequest, WorkspaceEditorRequest,
+};
+pub use shell_actions::{
+    build_editor_command, is_valid_git_worktree_root_id, open_external_url, resolve_root_target,
+    resolve_target_path, validate_external_url, DesktopWorkspaceActionService,
+    ExternalEditorPreference, UnavailableWorkspaceResolver, WorkspaceActionResult,
+    WorkspaceDirectoryResolver,
+};
+pub use tray::{
+    format_tray_tooltip, render_tray_icon_png, resolve_tray_icon_path, DesktopTrayController,
+    NullTrayController, TrayError, TRAY_TOOLTIP_MAX_LENGTH,
+};
+pub use window_state::{
+    resolve_restored_window_geometry, resolve_restored_window_geometry_with_limits, CloseBehavior,
+    DesktopWindowState, DesktopWindowStateStore, RestoredWindowGeometry, ScreenRect,
+    WindowStateError, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH, WINDOW_STATE_FILENAME,
+};

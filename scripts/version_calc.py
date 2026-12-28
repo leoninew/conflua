@@ -63,6 +63,10 @@ WORKSPACE_PACKAGE_NAMES: tuple[str, ...] = (
     TAURI_PACKAGE_NAME,
     "conflua-domain",
     "conflua-storage",
+    "conflua-workspace",
+    "conflua-desktop-host",
+    "conflua-http",
+    "conflua-server",
     "conflua-cli",
 )
 TOML_SECTION_HEADER_RE = re.compile(rb"^[ \t]*\[", re.MULTILINE)
