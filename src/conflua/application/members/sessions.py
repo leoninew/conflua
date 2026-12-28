@@ -48,6 +48,8 @@ from conflua.application.persistence import (
     Repositories,
     attach_metadata_repository_key,
     build_metadata,
+    lock_active_session_channels,
+    lock_room_session_channels,
     record_session_change,
     resolve_active_channel,
     resolve_channel,
@@ -309,6 +311,12 @@ class MemberSessionService:
             for session_id, observed_at in closed.items()
         }
         with self.scope.write() as repos:
+            lock_room_session_channels(
+                repos,
+                room_id,
+                closed_by_canonical.keys(),
+                include_channel_ids=(channel_id,),
+            )
             matched: list[tuple[str, str, str, datetime]] = []
             for member in repos.members.list_members(room_id, channel_id):
                 if member.kind != "agent" or not member.session_id:
@@ -372,6 +380,7 @@ class MemberSessionService:
         with self.guard.session(session_id):
             info = self.driver.rename_session(session_id, normalized)
             with self.scope.write() as repos:
+                lock_active_session_channels(repos, (session_id,))
                 updated_rooms = set(repos.members.update_session_name(session_id, info.name))
                 if updated_rooms:
                     channels = {
@@ -496,6 +505,11 @@ class MemberSessionService:
             activity = session_activity(info)
             try:
                 with self.scope.write() as repos:
+                    lock_active_session_channels(
+                        repos,
+                        (session_id,),
+                        include_targets=((resolved_room_id, resolved_channel_id),),
+                    )
                     members = repos.members.list_members(resolved_room_id, resolved_channel_id)
                     current = next((item for item in members if item.id == member_id), None)
                     if (
@@ -580,6 +594,11 @@ class MemberSessionService:
             cutoff = observation_cutoff(observed_at, checkpoint=self._observation_checkpoint)
             runtime_key, activity = offline_session_activity(raw_runtime)
             with self.scope.write() as repos:
+                lock_active_session_channels(
+                    repos,
+                    (session_id,),
+                    include_targets=((resolved_room_id, resolved_channel_id),),
+                )
                 for (
                     b_room_id,
                     b_channel_id,
@@ -634,6 +653,10 @@ class MemberSessionService:
         if not normalized:
             return
         with self.scope.write() as repos:
+            include_ids = (self.channel_id,) if self.channel_id is not None else ()
+            lock_room_session_channels(
+                repos, room_id, (session_id,), include_channel_ids=include_ids
+            )
             if self.channel_id is not None:
                 _room, channel = resolve_channel(repos, room_id, self.channel_id)
                 if channel.status != "active":

@@ -91,6 +91,57 @@ class SQLAlchemyDeliveryRepository(SQLAlchemyRepository):
             statement = statement.where(DeliveryRecord.channel_id == channel_id)
         return self.exists(statement)
 
+    def has_submitting_for_session(self, session_id: str) -> bool:
+        return self.exists(
+            select(DeliveryRecord.id).where(
+                DeliveryRecord.target_session_id == session_id,
+                DeliveryRecord.status == "submitting",
+                DeliveryRecord.is_deleted == false(),
+            )
+        )
+
+    def channels_by_client_messages(
+        self, session_id: str, client_message_ids: Sequence[str]
+    ) -> list[tuple[str, str]]:
+        unique_ids = list(dict.fromkeys(client_message_ids))
+        if not unique_ids:
+            return []
+        return self.tuples(
+            select(DeliveryRecord.room_id, DeliveryRecord.channel_id)
+            .where(
+                DeliveryRecord.target_session_id == session_id,
+                DeliveryRecord.client_message_id.in_(unique_ids),
+                DeliveryRecord.is_deleted == false(),
+            )
+            .distinct()
+            .order_by(DeliveryRecord.room_id, DeliveryRecord.channel_id)
+        )
+
+    def recovery_channels(self, publication_prefix: str) -> list[tuple[str, str]]:
+        criteria = DeliveryRecord.status == "submitting"
+        if publication_prefix:
+            matching_message = (
+                select(MessageRecord.id)
+                .where(
+                    MessageRecord.room_id == DeliveryRecord.room_id,
+                    MessageRecord.channel_id == DeliveryRecord.channel_id,
+                    MessageRecord.id == DeliveryRecord.message_id,
+                    MessageRecord.publication_id.startswith(publication_prefix, autoescape=True),
+                )
+                .correlate(DeliveryRecord)
+                .exists()
+            )
+            criteria = or_(
+                criteria,
+                and_(DeliveryRecord.status == "pending", matching_message),
+            )
+        return self.tuples(
+            select(DeliveryRecord.room_id, DeliveryRecord.channel_id)
+            .where(DeliveryRecord.is_deleted == false(), criteria)
+            .distinct()
+            .order_by(DeliveryRecord.room_id, DeliveryRecord.channel_id)
+        )
+
     def active_message_ids(self, room_id: str, channel_id: str) -> list[str]:
         return self.scalars(
             select(DeliveryRecord.message_id)
@@ -388,11 +439,28 @@ class SQLAlchemyDeliveryRepository(SQLAlchemyRepository):
     def bump_activation_attempt(
         self, room_id: str, channel_id: str, delivery_id: str, next_attempt_at: datetime
     ) -> ActivationWork | None:
-        record = self.get(DeliveryRecord, (room_id, delivery_id, channel_id))
-        if record is None or record.queued_submission_id is None:
+        records = self.scalars_synchronized(
+            update(DeliveryRecord)
+            .where(
+                DeliveryRecord.room_id == room_id,
+                DeliveryRecord.channel_id == channel_id,
+                DeliveryRecord.id == delivery_id,
+                DeliveryRecord.status == "queued",
+                DeliveryRecord.submission_method == "queue",
+                DeliveryRecord.attempt_count > 0,
+                DeliveryRecord.queued_submission_id.is_not(None),
+                DeliveryRecord.receipt_metadata.is_not(None),
+                DeliveryRecord.activation_attempted_at.is_(None),
+                (DeliveryRecord.is_deleted == false()),
+            )
+            .values(next_attempt_at=next_attempt_at)
+            .returning(DeliveryRecord)
+        )
+        if len(records) != 1:
             return None
-        record.next_attempt_at = next_attempt_at
-        self.flush()
+        record = records[0]
+        if record.queued_submission_id is None:
+            return None
         return ActivationWork(
             record.target_session_id, record.client_message_id, record.queued_submission_id
         )

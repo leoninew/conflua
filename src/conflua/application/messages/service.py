@@ -73,7 +73,7 @@ class MessageService:
             raise RoomInputError(
                 f"消息内容不能超过 {max_content_length} 个字符", code="message_too_long"
             )
-        room, channel = resolve_active_channel(repos, room_id, channel_id)
+        room, channel = resolve_active_channel(repos, room_id, channel_id, lock=True)
         members = repos.members.list_members(room.id, channel.id)
         sender = publisher_member(members, member_id)
         validate_sender_targets(sender, request.mentioned_member_ids)
@@ -147,7 +147,7 @@ class MessageService:
 
     def delete_message(self, room_id: str, message_id: str) -> None:
         with self.scope.write() as repos:
-            room, channel = resolve_active_channel(repos, room_id, self.channel_id)
+            room, channel = resolve_active_channel(repos, room_id, self.channel_id, lock=True)
             now = datetime.now(UTC)
             if not repos.messages.mark_deleted(room.id, channel.id, message_id, now):
                 raise RoomNotFoundError("消息不存在", code="message_not_found")
@@ -168,7 +168,7 @@ class MessageService:
         member_id: str | None,
         message_id: str | None = None,
     ) -> tuple[str, int, list[str] | None]:
-        room, channel = resolve_active_channel(repos, room_id, self.channel_id)
+        room, channel = resolve_active_channel(repos, room_id, self.channel_id, lock=True)
         if member_id is not None:
             active_member(repos.members.list_members(room.id, channel.id), member_id)
         if message_id is not None and not repos.messages.message_exists(

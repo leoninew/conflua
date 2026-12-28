@@ -11,7 +11,11 @@ from conflua.application.members.sessions import SessionDriver
 from conflua.application.transactions import OperationGuard
 from conflua.domain.rooms.names import DEFAULT_NAME_MAX_LENGTH
 from conflua.infrastructure.dispatch.delivery import DeliveryRunner
-from conflua.infrastructure.dispatch.lock import DispatchLock, PostgresDispatchLock, SubmitterLock
+from conflua.infrastructure.dispatch.lock import (
+    DispatchLock,
+    PostgresDispatchLease,
+    SubmitterLock,
+)
 from conflua.infrastructure.dispatch.presence import MemberPresenceRunner
 from conflua.infrastructure.images.dependencies import create_image_store
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
@@ -44,9 +48,10 @@ def create_delivery_runner(
         retry_base_seconds=active_dispatch.retry_base_seconds,
         retry_max_seconds=active_dispatch.retry_max_seconds,
     )
+    is_postgresql = database.engine.dialect.name == "postgresql"
     lock: DispatchLock = (
-        PostgresDispatchLock(database.engine, database.postgresql_schema, logger=logger)
-        if database.engine.dialect.name == "postgresql"
+        PostgresDispatchLease(database.engine, database.postgresql_schema, logger=logger)
+        if is_postgresql
         else SubmitterLock(dispatch_target)
     )
     return DeliveryRunner(
@@ -54,6 +59,7 @@ def create_delivery_runner(
         lock,
         logger,
         concurrency,
+        lock_verify_interval=10.0 if is_postgresql else 30.0,
     )
 
 

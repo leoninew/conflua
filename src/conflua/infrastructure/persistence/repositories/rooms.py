@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import false, select, update
+from sqlalchemy import false, select, text, update
 
 from conflua.domain.rooms.errors import RoomNotFoundError
 from conflua.domain.rooms.models import Room
@@ -11,6 +11,26 @@ from conflua.infrastructure.persistence.schema.models import RoomRecord, inserti
 
 class SQLAlchemyRoomRepository(SQLAlchemyRepository):
     """Single-responsibility persistence for rooms."""
+
+    def lock(self, room_id: str) -> None:
+        if not self._is_postgresql():
+            return
+        self.scalar(
+            select(RoomRecord.id).where(RoomRecord.id == room_id).with_for_update(key_share=True)
+        )
+
+    def lock_workspace(self, workspace_identity: str) -> None:
+        if not self._is_postgresql():
+            return
+        self.execute(
+            text(
+                "SELECT pg_advisory_xact_lock("
+                "hashtextextended("
+                "'conflua:workspace:' || current_schema() || ':' || :workspace_identity, 0"
+                ")"
+                ")"
+            ).bindparams(workspace_identity=workspace_identity)
+        )
 
     def rooms(self) -> list[Room]:
         return [

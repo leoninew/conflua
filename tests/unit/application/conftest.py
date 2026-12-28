@@ -184,6 +184,9 @@ def repositories(room_state: RoomState) -> Mock:
     deliveries.status_counts.return_value = {}
     deliveries.by_messages.return_value = {}
     deliveries.has_submitting.return_value = False
+    deliveries.has_submitting_for_session.return_value = False
+    deliveries.channels_by_client_messages.return_value = []
+    deliveries.recovery_channels.return_value = []
     deliveries.soft_delete_active.return_value = []
     deliveries.soft_delete_by_message.return_value = 0
     deliveries.codex_queue_targets.return_value = []

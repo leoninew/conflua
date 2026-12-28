@@ -48,11 +48,13 @@ class TaskService:
         self.guard = guard
         self.channel_id = channel_id
 
-    def _tasks(self, repos: Repositories, room_id: str, *, active_only: bool = False) -> list[Task]:
+    def _tasks(
+        self, repos: Repositories, room_id: str, *, active_only: bool = False, lock: bool = False
+    ) -> list[Task]:
         if active_only:
-            resolve_active_channel(repos, room_id, self.channel_id)
+            resolve_active_channel(repos, room_id, self.channel_id, lock=lock)
         else:
-            resolve_channel(repos, room_id, self.channel_id)
+            resolve_channel(repos, room_id, self.channel_id, lock=lock)
         return repos.tasks.list_tasks(room_id, self.channel_id)
 
     def list_tasks(
@@ -89,7 +91,7 @@ class TaskService:
         self, room_id: str, request: CreateTask, *, created_by_member_id: str | None = None
     ) -> Task:
         with self.scope.write() as repos:
-            tasks = self._tasks(repos, room_id, active_only=True)
+            tasks = self._tasks(repos, room_id, active_only=True, lock=True)
             require_active_member(repos, room_id, self.channel_id, request.assignee_member_id)
             creator_id = resolve_creator_id(repos, room_id, self.channel_id, created_by_member_id)
             now = datetime.now(UTC)
@@ -112,7 +114,7 @@ class TaskService:
 
     def update(self, room_id: str, task_id: str, request: UpdateTask) -> Task:
         with self.scope.write() as repos:
-            tasks = self._tasks(repos, room_id, active_only=True)
+            tasks = self._tasks(repos, room_id, active_only=True, lock=True)
             original = require_task(tasks, task_id)
             changes = request.model_dump(
                 exclude_unset=True, exclude={"clear_parent", "clear_assignee"}
@@ -141,7 +143,7 @@ class TaskService:
 
     def delete(self, room_id: str, task_id: str) -> None:
         with self.scope.write() as repos:
-            require_task(self._tasks(repos, room_id, active_only=True), task_id)
+            require_task(self._tasks(repos, room_id, active_only=True, lock=True), task_id)
             repos.tasks.delete(room_id, self.channel_id, {task_id}, datetime.now(UTC))
             repos.events.append(room_id, self.channel_id, "task", task_id)
 
@@ -150,7 +152,7 @@ class TaskService:
         with self.scope.write() as repos:
             ids = {
                 task.id
-                for task in self._tasks(repos, room_id, active_only=True)
+                for task in self._tasks(repos, room_id, active_only=True, lock=True)
                 if task.status in selected
             }
             if ids:

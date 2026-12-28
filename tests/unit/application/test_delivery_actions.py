@@ -77,6 +77,9 @@ def delivery_repo() -> Mock:
     repo.claim_activation.return_value = changed
     repo.defer_delivery.return_value = changed
     repo.delivery_note.return_value = changed
+    repo.has_submitting_for_session.return_value = False
+    repo.channels_by_client_messages.return_value = [("room", "channel-default")]
+    repo.recovery_channels.return_value = [("room", "channel-default")]
     repo.interrupt_submitting.return_value = []
     repo.soft_delete_pending_by_publication_prefix.return_value = []
     repo.confirm_input.return_value = []

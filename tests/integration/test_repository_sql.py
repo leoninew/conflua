@@ -699,3 +699,159 @@ def test_channel_status_queries_ordering_soft_delete_and_unarchive(session: Sess
             "other-room", workspace_path="/workspace/other-room", status="all"
         )
     ] == ["main", "arch-tie-a", "arch-tie-z", "arch-chinese"]
+
+
+def test_delivery_channel_locators_and_sqlite_lock_noops(session: Session) -> None:
+    session.add_all(
+        [
+            MessageRecord(
+                room_id="room",
+                channel_id="main",
+                id="msg-submitting",
+                seq=10,
+                publisher_id="worker",
+                content="submitting",
+            ),
+            MessageRecord(
+                room_id="room",
+                channel_id="side",
+                id="msg-exit-prefix",
+                seq=1,
+                publisher_id="side-worker",
+                publication_id="desktop-exit%_1",
+                content="exit",
+            ),
+            MessageRecord(
+                room_id="other-room",
+                channel_id="main",
+                id="msg-other-prefix",
+                seq=1,
+                publisher_id="worker",
+                publication_id="desktop-exitXX1",
+                content="other",
+            ),
+            MessageRecord(
+                room_id="room",
+                channel_id="main",
+                id="msg-deleted-submitting",
+                seq=11,
+                publisher_id="worker",
+                content="deleted",
+            ),
+        ]
+    )
+    session.flush()
+    session.add_all(
+        [
+            DeliveryRecord(
+                id="del-submitting",
+                room_id="room",
+                channel_id="main",
+                message_id="msg-submitting",
+                target_member_id="worker",
+                target_session_id="worker",
+                client_message_id="cid-main",
+                status="submitting",
+            ),
+            DeliveryRecord(
+                id="del-exit-pending",
+                room_id="room",
+                channel_id="side",
+                message_id="msg-exit-prefix",
+                target_member_id="side-worker",
+                target_session_id="side-worker",
+                client_message_id="cid-side",
+                status="pending",
+            ),
+            DeliveryRecord(
+                id="del-other-pending",
+                room_id="other-room",
+                channel_id="main",
+                message_id="msg-other-prefix",
+                target_member_id="worker",
+                target_session_id="worker",
+                client_message_id="cid-other",
+                status="pending",
+            ),
+            DeliveryRecord(
+                id="del-deleted-submitting",
+                room_id="room",
+                channel_id="main",
+                message_id="msg-deleted-submitting",
+                target_member_id="worker",
+                target_session_id="side-worker",
+                client_message_id="cid-deleted",
+                status="submitting",
+                is_deleted=True,
+                deleted_at=NOW,
+            ),
+        ]
+    )
+    session.flush()
+
+    repos = SQLAlchemyRepositories(session)
+    assert repos.deliveries.has_submitting_for_session("worker") is True
+    assert repos.deliveries.has_submitting_for_session("side-worker") is False
+
+    assert repos.deliveries.channels_by_client_messages("worker", []) == []
+    assert repos.deliveries.channels_by_client_messages(
+        "worker", ["cid-main", "cid-other", "cid-main", "missing"]
+    ) == [("other-room", "main"), ("room", "main")]
+    assert repos.deliveries.channels_by_client_messages("side-worker", ["cid-deleted"]) == []
+
+    assert repos.deliveries.recovery_channels("") == [("room", "main")]
+    assert repos.deliveries.recovery_channels("desktop-exit%_") == [
+        ("room", "main"),
+        ("room", "side"),
+    ]
+
+    # Lock primitives are safe no-ops on SQLite.
+    repos.rooms.lock("room")
+    repos.rooms.lock_workspace("/workspace/room")
+    repos.channels.lock("room", "main")
+    repos.channels.lock_many([("room", "side"), ("room", "main")])
+    repos.channels.lock_room_channels("room")
+
+    # bump_activation_attempt enforces queued/unattempted/active SQL guards.
+    session.add(
+        MessageRecord(
+            room_id="room",
+            channel_id="main",
+            id="msg-queued-act",
+            seq=12,
+            publisher_id="worker",
+            content="queued",
+        )
+    )
+    session.flush()
+    queued_record = DeliveryRecord(
+        id="del-queued-act",
+        room_id="room",
+        channel_id="main",
+        message_id="msg-queued-act",
+        target_member_id="worker",
+        target_session_id="worker",
+        client_message_id="cid-queued-act",
+        status="queued",
+        submission_method="queue",
+        attempt_count=1,
+        queued_submission_id="sub-1",
+        receipt_metadata={"queue": "ok"},
+        next_attempt_at=NOW,
+    )
+    session.add(queued_record)
+    session.flush()
+
+    bumped = repos.deliveries.bump_activation_attempt(
+        "room", "main", "del-queued-act", NOW + timedelta(seconds=2)
+    )
+    assert bumped is not None
+    assert bumped.queued_submission_id == "sub-1"
+    queued_record.status = "received"
+    session.flush()
+    assert (
+        repos.deliveries.bump_activation_attempt(
+            "room", "main", "del-queued-act", NOW + timedelta(seconds=4)
+        )
+        is None
+    )

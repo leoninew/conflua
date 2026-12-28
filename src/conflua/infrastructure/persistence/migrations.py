@@ -16,17 +16,19 @@ from conflua.infrastructure.persistence.orm.dialect import (
 )
 from conflua.resources import resource_root
 
-MIGRATION_HEAD = "sqlite_channel_base_branch_20261215"
-POSTGRESQL_MIGRATION_HEAD = "postgresql_channel_base_branch_20261215"
+MIGRATION_HEAD = "sqlite_dispatch_leases_20261228"
+POSTGRESQL_MIGRATION_HEAD = "postgresql_dispatch_leases_20261228"
 _SQLITE_UPGRADE_REVISIONS = {
     "relax_session_runtime_20261129",
     "sqlite_channel_tasks_20261202",
     "sqlite_task_timing_20261203",
+    "sqlite_channel_base_branch_20261215",
 }
 _POSTGRESQL_UPGRADE_REVISIONS = {
     "postgresql_baseline_20261201",
     "postgresql_tasks_20261202",
     "postgresql_task_timing_20261203",
+    "postgresql_channel_base_branch_20261215",
 }
 
 # Relations owned by extensions (for example pg_stat_statements on managed services)

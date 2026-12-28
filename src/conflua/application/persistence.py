@@ -20,6 +20,7 @@ from conflua.application.rooms.ports import EventRepository, RepositoryKeyResolv
 from conflua.application.tasks.ports import TaskRepository
 from conflua.domain.rooms.channels import require_active_channel
 from conflua.domain.rooms.models import Channel, Member, Message, Room, RoomChangeKind, RoomState
+from conflua.domain.rooms.rules import same_session_id
 
 
 class Repositories(Protocol):
@@ -44,18 +45,28 @@ class Repositories(Protocol):
 
 
 def resolve_channel(
-    repos: Repositories, room_id: str, channel_id: str | None = None
+    repos: Repositories,
+    room_id: str,
+    channel_id: str | None = None,
+    *,
+    lock: bool = False,
 ) -> tuple[Room, Channel]:
     room = repos.rooms.room(room_id)
     target_id = channel_id if channel_id is not None else repos.channels.default_channel_id(room_id)
+    if lock:
+        repos.channels.lock(room.id, target_id)
     channel = repos.channels.channel(room_id, target_id, workspace_path=room.workspace_path)
     return room, channel
 
 
 def resolve_active_channel(
-    repos: Repositories, room_id: str, channel_id: str | None = None
+    repos: Repositories,
+    room_id: str,
+    channel_id: str | None = None,
+    *,
+    lock: bool = False,
 ) -> tuple[Room, Channel]:
-    room, channel = resolve_channel(repos, room_id, channel_id)
+    room, channel = resolve_channel(repos, room_id, channel_id, lock=lock)
     require_active_channel(channel)
     return room, channel
 
@@ -66,11 +77,12 @@ def load_room_state(
     channel_id: str | None = None,
     *,
     active_only: bool = False,
+    lock: bool = False,
 ) -> RoomState:
     room, channel = (
-        resolve_active_channel(repos, room_id, channel_id)
+        resolve_active_channel(repos, room_id, channel_id, lock=lock)
         if active_only
-        else resolve_channel(repos, room_id, channel_id)
+        else resolve_channel(repos, room_id, channel_id, lock=lock)
     )
     members = repos.members.list_members(room.id, channel.id, include_deleted=True)
     sessions = repos.members.list_sessions(room.id, channel.id)
@@ -81,6 +93,63 @@ def load_room_state(
         members=members,
         sessions=sessions,
     )
+
+
+def _matches_any_session(bound_id: str, target_ids: Sequence[str]) -> bool:
+    return any(
+        same_session_id(bound_id, target_id) or same_session_id(target_id, bound_id)
+        for target_id in target_ids
+    )
+
+
+def lock_room_session_channels(
+    repos: Repositories,
+    room_id: str,
+    session_ids: Iterable[str],
+    *,
+    include_channel_ids: Iterable[str] = (),
+) -> None:
+    targets: set[tuple[str, str]] = {(room_id, channel_id) for channel_id in include_channel_ids}
+    unique_sessions = list(dict.fromkeys(session_ids))
+    if unique_sessions:
+        active_channels = repos.channels.active_channel_ids([room_id])
+        if active_channels:
+            for bound_id, channel_id, _member_id in repos.members.active_bindings_in_room(room_id):
+                if (room_id, channel_id) in active_channels and _matches_any_session(
+                    bound_id, unique_sessions
+                ):
+                    targets.add((room_id, channel_id))
+    if targets:
+        repos.channels.lock_many(sorted(targets))
+
+
+def lock_active_session_channels(
+    repos: Repositories,
+    session_ids: Iterable[str],
+    *,
+    include_targets: Iterable[tuple[str, str]] = (),
+) -> None:
+    targets: set[tuple[str, str]] = set(include_targets)
+    unique_sessions = list(dict.fromkeys(session_ids))
+    if unique_sessions:
+        active_rooms = {room.id for room in repos.rooms.rooms()}
+        active_channels = repos.channels.active_channel_ids(list(active_rooms))
+        if active_channels:
+            for (
+                room_id,
+                channel_id,
+                _member_id,
+                _name,
+                bound_id,
+            ) in repos.members.all_active_bindings():
+                if (
+                    room_id in active_rooms
+                    and (room_id, channel_id) in active_channels
+                    and _matches_any_session(bound_id, unique_sessions)
+                ):
+                    targets.add((room_id, channel_id))
+    if targets:
+        repos.channels.lock_many(sorted(targets))
 
 
 def _active_agent_session_ids(members: Sequence[Member]) -> set[str]:

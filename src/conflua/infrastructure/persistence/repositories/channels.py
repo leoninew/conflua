@@ -2,7 +2,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import case, false, func, literal, select, true, update
+from sqlalchemy import case, false, func, literal, select, true, tuple_, update
 from sqlalchemy.sql.elements import ColumnElement
 
 from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
@@ -23,6 +23,38 @@ def _name_matches(keyword: str) -> ColumnElement[bool]:
 
 class SQLAlchemyChannelRepository(SQLAlchemyRepository):
     """Single-responsibility persistence for room channels."""
+
+    def lock(self, room_id: str, channel_id: str) -> None:
+        if not self._is_postgresql():
+            return
+        self.scalar(
+            select(ChannelRecord.id)
+            .where(ChannelRecord.room_id == room_id, ChannelRecord.id == channel_id)
+            .with_for_update(key_share=True)
+        )
+
+    def lock_many(self, targets: Sequence[tuple[str, str]]) -> None:
+        if not self._is_postgresql():
+            return
+        ordered = sorted(set(targets))
+        if not ordered:
+            return
+        self.tuples(
+            select(ChannelRecord.room_id, ChannelRecord.id)
+            .where(tuple_(ChannelRecord.room_id, ChannelRecord.id).in_(ordered))
+            .order_by(ChannelRecord.room_id, ChannelRecord.id)
+            .with_for_update(key_share=True)
+        )
+
+    def lock_room_channels(self, room_id: str) -> None:
+        if not self._is_postgresql():
+            return
+        self.scalars(
+            select(ChannelRecord.id)
+            .where(ChannelRecord.room_id == room_id, ChannelRecord.is_deleted == false())
+            .order_by(ChannelRecord.room_id, ChannelRecord.id)
+            .with_for_update(key_share=True)
+        )
 
     def default_channel_id(self, room_id: str) -> str:
         channel_id = self.scalar(

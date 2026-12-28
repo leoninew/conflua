@@ -28,18 +28,13 @@ def postgresql_write_lock_key(schema: str = POSTGRESQL_SCHEMA) -> int:
     return _signed_int64_lock_key("write", validated)
 
 
-def postgresql_dispatch_lock_key(schema: str = POSTGRESQL_SCHEMA) -> int:
-    validated = validate_postgresql_schema(schema)
-    return _signed_int64_lock_key("dispatch", validated)
-
-
 def acquire_postgresql_write_lock(
     connection: Connection,
     *,
     lock_timeout_seconds: int = 30,
     schema: str = POSTGRESQL_SCHEMA,
 ) -> None:
-    """Serialize PostgreSQL writers for the current transaction with a bounded lock wait."""
+    """Serialize PostgreSQL DDL migrations for the target schema with a bounded lock wait."""
     lock_key = postgresql_write_lock_key(schema)
     timeout_sql = (
         POSTGRESQL_LOCK_TIMEOUT_SQL
@@ -60,7 +55,6 @@ def configure_transaction(
     write: bool,
     postgresql_lock_timeout_seconds: int = 30,
     postgresql_statement_timeout_seconds: int = 60,
-    postgresql_schema: str = POSTGRESQL_SCHEMA,
 ) -> None:
     if dialect == "postgresql":
         connection = session.connection(
@@ -76,11 +70,12 @@ def configure_transaction(
         )
         connection.exec_driver_sql(statement_timeout_sql)
         if write:
-            acquire_postgresql_write_lock(
-                connection,
-                lock_timeout_seconds=postgresql_lock_timeout_seconds,
-                schema=postgresql_schema,
+            lock_timeout_sql = (
+                POSTGRESQL_LOCK_TIMEOUT_SQL
+                if postgresql_lock_timeout_seconds == 30
+                else f"SET LOCAL lock_timeout = '{int(postgresql_lock_timeout_seconds)}s'"
             )
+            connection.exec_driver_sql(lock_timeout_sql)
         return
 
     session.connection(

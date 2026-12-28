@@ -5,6 +5,7 @@ from conflua.application.dto.groups import CreateMemberGroup, UpdateMemberGroup
 from conflua.application.persistence import (
     Repositories,
     load_room_state,
+    lock_room_session_channels,
     resolve_active_channel,
     save_room_state,
 )
@@ -52,7 +53,7 @@ class MemberGroupService:
 
     def create(self, room_id: str, request: CreateMemberGroup) -> MemberGroup:
         with self.scope.write() as repos:
-            room, channel = resolve_active_channel(repos, room_id, self.channel_id)
+            room, channel = resolve_active_channel(repos, room_id, self.channel_id, lock=True)
             groups = active_member_groups(repos, room.id, channel.id)
             validate_group_parent(groups, request.parent_group_id)
             group = MemberGroup(
@@ -69,7 +70,7 @@ class MemberGroupService:
 
     def update(self, room_id: str, group_id: str, request: UpdateMemberGroup) -> MemberGroup:
         with self.scope.write() as repos:
-            room, channel = resolve_active_channel(repos, room_id, self.channel_id)
+            room, channel = resolve_active_channel(repos, room_id, self.channel_id, lock=True)
             groups = active_member_groups(repos, room.id, channel.id)
             original = require_member_group(groups, group_id)
             group = original.model_copy(update=request.model_dump(exclude_unset=True))
@@ -84,7 +85,27 @@ class MemberGroupService:
         self, room_id: str, group_id: str, *, confirm_contents: bool = False
     ) -> list[Member]:
         with self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
+            room = repos.rooms.room(room_id)
+            target_id = (
+                self.channel_id
+                if self.channel_id is not None
+                else repos.channels.default_channel_id(room_id)
+            )
+            pre_groups = active_member_groups(repos, room.id, target_id)
+            pre_session_ids = (
+                [
+                    member.session_id
+                    for member in repos.members.list_members(room.id, target_id)
+                    if member.group_id in set(walk_group_subtrees(pre_groups, [group_id]))
+                    and member.session_id is not None
+                ]
+                if group_id in pre_groups
+                else []
+            )
+            lock_room_session_channels(
+                repos, room.id, pre_session_ids, include_channel_ids=(target_id,)
+            )
+            state = load_room_state(repos, room.id, target_id, active_only=True)
             groups = active_member_groups(repos, state.room.id, state.channel_id)
             require_member_group(groups, group_id)
             members = active_members(state.members)

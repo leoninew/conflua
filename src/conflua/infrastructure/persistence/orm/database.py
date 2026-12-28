@@ -69,7 +69,6 @@ class Database:
                 write=write,
                 postgresql_lock_timeout_seconds=self._postgresql_lock_timeout_seconds,
                 postgresql_statement_timeout_seconds=self._postgresql_statement_timeout_seconds,
-                postgresql_schema=self.postgresql_schema,
             )
         except BaseException:
             session.close()

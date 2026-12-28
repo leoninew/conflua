@@ -53,6 +53,7 @@ from conflua.application.persistence import (
     attach_metadata_repository_key,
     build_metadata,
     load_room_state,
+    lock_room_session_channels,
     resolve_active_channel,
     save_room_state,
 )
@@ -182,14 +183,24 @@ class MemberService:
         may_migrate = request.target_channel_id is not None and (
             self.channel_id is None or request.target_channel_id != self.channel_id
         )
-        scope = (
-            self.scope.write
-            if request.name is not None or update_group or may_migrate
-            else self.scope.read
-        )
+        is_write = request.name is not None or update_group or may_migrate
+        scope = self.scope.write if is_write else self.scope.read
         with scope() as repos:
-            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
-            source_channel_id = state.channel_id
+            if is_write and may_migrate:
+                repos.rooms.lock(room_id)
+                room = repos.rooms.room(room_id)
+                source_channel_id = (
+                    self.channel_id
+                    if self.channel_id is not None
+                    else repos.channels.default_channel_id(room_id)
+                )
+                repos.channels.lock_room_channels(room.id)
+                state = load_room_state(repos, room.id, source_channel_id, active_only=True)
+            else:
+                state = load_room_state(
+                    repos, room_id, self.channel_id, active_only=True, lock=is_write
+                )
+                source_channel_id = state.channel_id
             migrating = (
                 request.target_channel_id is not None
                 and request.target_channel_id != source_channel_id
@@ -322,7 +333,18 @@ class MemberService:
         if expected_session_id is not None:
             expected_session_id = canonical_session_id(expected_session_id)
         with self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
+            room = repos.rooms.room(room_id)
+            target_id = (
+                self.channel_id
+                if self.channel_id is not None
+                else repos.channels.default_channel_id(room_id)
+            )
+            current = repos.members.get_member(room.id, target_id, member_id)
+            pre_sessions = (current.session_id,) if current and current.session_id else ()
+            lock_room_session_channels(
+                repos, room.id, pre_sessions, include_channel_ids=(target_id,)
+            )
+            state = load_room_state(repos, room.id, target_id, active_only=True)
             original = deepcopy(state)
             member = retire_member(state, member_id, datetime.now(UTC))
             if expected_session_id is not None and not same_session_id(
@@ -472,7 +494,21 @@ class MemberService:
         self, room_id: str, request: CreateMember | AddMember, info: SessionInfo | None = None
     ) -> ChangedMember:
         with self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
+            if info is not None:
+                room = repos.rooms.room(room_id)
+                target_id = (
+                    self.channel_id
+                    if self.channel_id is not None
+                    else repos.channels.default_channel_id(room_id)
+                )
+                lock_room_session_channels(
+                    repos, room.id, (info.id,), include_channel_ids=(target_id,)
+                )
+                state = load_room_state(repos, room.id, target_id, active_only=True)
+            else:
+                state = load_room_state(
+                    repos, room_id, self.channel_id, active_only=True, lock=True
+                )
             original = deepcopy(state)
             validate_member(state, request.name)
             validate_member_group(repos, state.room.id, state.channel_id, request.group_id)
@@ -509,7 +545,14 @@ class MemberService:
             working_path = state.working_path
         info = self._binding_info(request.session_id, runtime=request.runtime)
         with self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
+            room = repos.rooms.room(room_id)
+            target_id = (
+                self.channel_id
+                if self.channel_id is not None
+                else repos.channels.default_channel_id(room_id)
+            )
+            lock_room_session_channels(repos, room.id, (info.id,), include_channel_ids=(target_id,))
+            state = load_room_state(repos, room.id, target_id, active_only=True)
             if normalize_workspace_identity(state.working_path) != normalize_workspace_identity(
                 working_path
             ):
@@ -541,7 +584,18 @@ class MemberService:
 
     def unbind(self, room_id: str, member_id: str) -> ChangedMember:
         with self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
+            room = repos.rooms.room(room_id)
+            target_id = (
+                self.channel_id
+                if self.channel_id is not None
+                else repos.channels.default_channel_id(room_id)
+            )
+            current = repos.members.get_member(room.id, target_id, member_id)
+            pre_sessions = (current.session_id,) if current and current.session_id else ()
+            lock_room_session_channels(
+                repos, room.id, pre_sessions, include_channel_ids=(target_id,)
+            )
+            state = load_room_state(repos, room.id, target_id, active_only=True)
             original = deepcopy(state)
             target = unbind_member_session(state, member_id, at=datetime.now(UTC))
             save_room_state(repos, state, original)

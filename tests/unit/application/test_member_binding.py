@@ -303,7 +303,11 @@ def test_candidates_include_joined_channels_without_changing_current_membership(
     ]
     assert fresh.joined_channels == []
     assert fresh.member_id is None
-    repositories.members.active_bindings_in_room.assert_called_once_with("conflua")
+    # Called once inside record_observations() to lock bound channels and once for joined_channels.
+    assert repositories.members.active_bindings_in_room.call_args_list == [
+        call("conflua"),
+        call("conflua"),
+    ]
 
 
 def test_invalid_binding_does_not_save_resources(

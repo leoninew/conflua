@@ -40,7 +40,7 @@ from conflua.domain.rooms.delivery import (
     submission_failed,
 )
 from conflua.domain.rooms.inline_skills import inline_skills, message_text
-from conflua.domain.rooms.models import Channel, Member, Room, SubmissionFailure
+from conflua.domain.rooms.models import Channel, Delivery, Member, Room, SubmissionFailure
 from conflua.domain.rooms.names import DEFAULT_NAME_MAX_LENGTH, format_member_reference
 
 RETRY_BASE_SECONDS = 1
@@ -75,7 +75,12 @@ class DeliveryService(DeliveryCoordinator):
 
     def recover(self) -> None:
         now = datetime.now(UTC)
+        with self.scope.read() as repos:
+            targets = repos.deliveries.recovery_channels(DESKTOP_OFFLINE_PUBLICATION_PREFIX)
+        if not targets:
+            return
         with self.scope.write() as repos:
+            repos.channels.lock_many(targets)
             changed = repos.deliveries.interrupt_submitting(now)
             record_delivery_events(repos, changed)
             discarded = repos.deliveries.soft_delete_pending_by_publication_prefix(
@@ -117,12 +122,13 @@ class DeliveryService(DeliveryCoordinator):
         self, excluded_sessions: frozenset[str] = frozenset()
     ) -> ClaimedDelivery | None:
         now = datetime.now(UTC)
-        with self.scope.write() as repos:
+        with self.scope.read() as repos:
             candidates = repos.deliveries.pending_candidates(excluded_sessions, now)
             room_cache: dict[str, Room | None] = {}
             channel_cache: dict[tuple[str, str], Channel | None] = {}
             member_cache: dict[tuple[str, str, str], Member | None] = {}
             blocked_sessions: set[str] = set()
+            dispatchable: list[tuple[str, str, Delivery]] = []
             for room_id, channel_id, delivery, is_due in candidates:
                 if delivery.target_session_id in blocked_sessions:
                     continue
@@ -137,10 +143,27 @@ class DeliveryService(DeliveryCoordinator):
                 )
                 if not can_dispatch_delivery(delivery, room=room, channel=channel, member=member):
                     continue
-                assert room is not None and channel is not None and member is not None
                 if not is_due:
                     blocked_sessions.add(delivery.target_session_id)
                     continue
+                dispatchable.append((room_id, channel_id, delivery))
+        if not dispatchable:
+            return None
+        busy_sessions: set[str] = set()
+        for room_id, channel_id, delivery in dispatchable:
+            if delivery.target_session_id in busy_sessions:
+                continue
+            with self.scope.write() as repos:
+                repos.channels.lock(room_id, channel_id)
+                room, channel, member = self._lookup_target(
+                    repos, {}, {}, {}, room_id, channel_id, delivery.target_member_id
+                )
+                if not can_dispatch_delivery(delivery, room=room, channel=channel, member=member):
+                    continue
+                if repos.deliveries.has_submitting_for_session(delivery.target_session_id):
+                    busy_sessions.add(delivery.target_session_id)
+                    continue
+                assert room is not None and channel is not None and member is not None
                 claimed = repos.deliveries.claim_pending(room_id, channel_id, delivery.id, now)
                 if claimed is None:
                     continue
@@ -179,11 +202,12 @@ class DeliveryService(DeliveryCoordinator):
 
     def claim_activation_work(self, excluded_sessions: frozenset[str]) -> ActivationWork | None:
         now = datetime.now(UTC)
-        with self.scope.write() as repos:
+        with self.scope.read() as repos:
             candidates = repos.deliveries.queued_activation_candidates(excluded_sessions, now)
             room_cache: dict[str, Room | None] = {}
             channel_cache: dict[tuple[str, str], Channel | None] = {}
             member_cache: dict[tuple[str, str, str], Member | None] = {}
+            dispatchable: list[tuple[str, str, Delivery]] = []
             for room_id, channel_id, delivery in candidates:
                 room, channel, member = self._lookup_target(
                     repos,
@@ -195,6 +219,23 @@ class DeliveryService(DeliveryCoordinator):
                     delivery.target_member_id,
                 )
                 if not can_dispatch_delivery(delivery, room=room, channel=channel, member=member):
+                    continue
+                dispatchable.append((room_id, channel_id, delivery))
+        if not dispatchable:
+            return None
+        busy_sessions: set[str] = set()
+        for room_id, channel_id, delivery in dispatchable:
+            if delivery.target_session_id in busy_sessions:
+                continue
+            with self.scope.write() as repos:
+                repos.channels.lock(room_id, channel_id)
+                room, channel, member = self._lookup_target(
+                    repos, {}, {}, {}, room_id, channel_id, delivery.target_member_id
+                )
+                if not can_dispatch_delivery(delivery, room=room, channel=channel, member=member):
+                    continue
+                if repos.deliveries.has_submitting_for_session(delivery.target_session_id):
+                    busy_sessions.add(delivery.target_session_id)
                     continue
                 work = repos.deliveries.bump_activation_attempt(
                     room_id, channel_id, delivery.id, now + timedelta(seconds=2)
@@ -333,6 +374,7 @@ class DeliveryService(DeliveryCoordinator):
         delivery = outcome.delivery
         try:
             with self.scope.write() as repos:
+                repos.channels.lock(work.room_id, work.channel_id)
                 if delivery is None:
                     delay = min(
                         self._retry_max_seconds,
@@ -381,8 +423,9 @@ class DeliveryService(DeliveryCoordinator):
         room_id: str | None = None,
         channel_id: str | None = None,
     ) -> bool:
-        with self.scope.write() as repos:
-            if room_id is not None and channel_id is not None:
+        if room_id is not None and channel_id is not None:
+            with self.scope.write() as repos:
+                repos.channels.lock(room_id, channel_id)
                 room = repos.rooms.find_room(room_id)
                 channel = (
                     repos.channels.find_channel(
@@ -396,6 +439,8 @@ class DeliveryService(DeliveryCoordinator):
                 changed = repos.deliveries.claim_activation(room_id, channel_id, session_id, head)
                 record_delivery_events(repos, changed)
                 return len(changed) == 1
+        matched: tuple[str, str, Delivery] | None = None
+        with self.scope.read() as repos:
             candidates = repos.deliveries.queued_activation_candidates(
                 frozenset(), datetime.max.replace(tzinfo=UTC)
             )
@@ -405,30 +450,39 @@ class DeliveryService(DeliveryCoordinator):
                     and cand_delivery.queued_submission_id == head.id
                     and cand_delivery.client_message_id == head.client_message_id
                 ):
-                    room = repos.rooms.find_room(cand_room_id)
-                    channel = (
-                        repos.channels.find_channel(
-                            cand_room_id, cand_channel_id, workspace_path=room.workspace_path
-                        )
-                        if room is not None
-                        else None
-                    )
-                    member = repos.members.get_member(
-                        cand_room_id, cand_channel_id, cand_delivery.target_member_id
-                    )
-                    if not can_dispatch_delivery(
-                        cand_delivery, room=room, channel=channel, member=member
-                    ):
-                        return False
-                    changed = repos.deliveries.claim_activation(
-                        cand_room_id, cand_channel_id, session_id, head
-                    )
-                    record_delivery_events(repos, changed)
-                    return len(changed) == 1
-        return False
+                    matched = (cand_room_id, cand_channel_id, cand_delivery)
+                    break
+        if matched is None:
+            return False
+        cand_room_id, cand_channel_id, cand_delivery = matched
+        with self.scope.write() as repos:
+            repos.channels.lock(cand_room_id, cand_channel_id)
+            room = repos.rooms.find_room(cand_room_id)
+            channel = (
+                repos.channels.find_channel(
+                    cand_room_id, cand_channel_id, workspace_path=room.workspace_path
+                )
+                if room is not None
+                else None
+            )
+            member = repos.members.get_member(
+                cand_room_id, cand_channel_id, cand_delivery.target_member_id
+            )
+            if not can_dispatch_delivery(cand_delivery, room=room, channel=channel, member=member):
+                return False
+            changed = repos.deliveries.claim_activation(
+                cand_room_id, cand_channel_id, session_id, head
+            )
+            record_delivery_events(repos, changed)
+            return len(changed) == 1
 
     def _write_note(self, session_id: str, client_message_id: str, note: str) -> None:
+        with self.scope.read() as repos:
+            targets = repos.deliveries.channels_by_client_messages(session_id, (client_message_id,))
+        if not targets:
+            return
         with self.scope.write() as repos:
+            repos.channels.lock_many(targets)
             changed = repos.deliveries.delivery_note(session_id, client_message_id, note)
             record_delivery_events(repos, changed)
 
@@ -500,13 +554,22 @@ class DeliveryService(DeliveryCoordinator):
             else:
                 self.history_cursors[session_id] = latest.next_cursor
             self.unavailable_history_sessions.discard(session_id)
-            with self.scope.write() as repos:
-                for received in inputs:
-                    if received.client_message_id in client_message_ids:
-                        changed = repos.deliveries.confirm_input(session_id, received)
-                        record_delivery_events(repos, changed)
-                        if changed:
-                            confirmed = True
+            matching = [
+                received for received in inputs if received.client_message_id in client_message_ids
+            ]
+            if matching:
+                with self.scope.read() as repos:
+                    targets = repos.deliveries.channels_by_client_messages(
+                        session_id, [item.client_message_id for item in matching]
+                    )
+                if targets:
+                    with self.scope.write() as repos:
+                        repos.channels.lock_many(targets)
+                        for received in matching:
+                            changed = repos.deliveries.confirm_input(session_id, received)
+                            record_delivery_events(repos, changed)
+                            if changed:
+                                confirmed = True
         except InputHistoryUnavailableError as exc:
             if session_id not in self.unavailable_history_sessions:
                 self.logger.info(
@@ -544,12 +607,18 @@ class DeliveryService(DeliveryCoordinator):
                 queued for queued in inputs if queued.client_message_id in client_message_ids
             ]
             if matching:
-                with self.scope.write() as repos:
-                    for queued in matching:
-                        changed = repos.deliveries.confirm_queue(
-                            session_id, queued.client_message_id, queued.receipt
-                        )
-                        record_delivery_events(repos, changed)
+                with self.scope.read() as repos:
+                    targets = repos.deliveries.channels_by_client_messages(
+                        session_id, [item.client_message_id for item in matching]
+                    )
+                if targets:
+                    with self.scope.write() as repos:
+                        repos.channels.lock_many(targets)
+                        for queued in matching:
+                            changed = repos.deliveries.confirm_queue(
+                                session_id, queued.client_message_id, queued.receipt
+                            )
+                            record_delivery_events(repos, changed)
         except Exception as exc:
             if session_id not in self.unavailable_queue_sessions:
                 self.logger.warning(

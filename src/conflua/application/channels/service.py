@@ -37,6 +37,7 @@ from conflua.domain.rooms.models import Channel, ChannelListStatus, RoomState
 from conflua.domain.rooms.resources import new_room_state
 from conflua.domain.rooms.rules import (
     ensure_workspace_available,
+    normalize_workspace_identity,
     normalize_workspace_path,
     workspace_in_use,
 )
@@ -322,8 +323,25 @@ class ChannelService(ChannelQueries):
                 working_path=channel.working_path,
             )
             with self.scope.write() as repos:
+                if request.use_worktree:
+                    repos.rooms.lock_workspace(normalize_workspace_identity(path))
+                repos.rooms.lock(room_id)
                 current_room = repos.rooms.room(room_id)
+                repos.channels.lock_room_channels(room_id)
+                if repos.channels.channel_exists(room_id, channel_id):
+                    raise RoomConflictError("频道编号已被使用", code="channel_id_conflict")
                 ensure_channel_name_available(channel.name, repos.channels.active_names(room_id))
+                if request.use_worktree:
+                    existing_paths = [
+                        *repos.rooms.workspace_paths(),
+                        *repos.channels.worktree_paths(),
+                    ]
+                    ensure_workspace_available(
+                        path,
+                        existing_paths,
+                        message="该目录已被使用",
+                        code="worktree_path_exists",
+                    )
                 repos.channels.insert(channel)
                 empty_state = RoomState(
                     room=current_room,
@@ -337,7 +355,9 @@ class ChannelService(ChannelQueries):
 
     def update(self, room_id: str, channel_id: str, request: UpdateChannel) -> Channel:
         with self.guard.room(room_id), self.scope.write() as repos:
+            repos.rooms.lock(room_id)
             room = repos.rooms.room(room_id)
+            repos.channels.lock_room_channels(room_id)
             existing = repos.channels.channel(
                 room.id, channel_id, workspace_path=room.workspace_path
             )
@@ -477,7 +497,9 @@ class ChannelService(ChannelQueries):
                 )
 
             with self.scope.write() as repos:
+                repos.rooms.lock(room_id)
                 room = repos.rooms.room(room_id)
+                repos.channels.lock_room_channels(room_id)
                 existing = repos.channels.channel(
                     room.id, channel_id, workspace_path=room.workspace_path
                 )
@@ -564,7 +586,9 @@ class ChannelService(ChannelQueries):
         name: str | None = None,
     ) -> Channel:
         with self.guard.room(room_id), self.scope.write() as repos:
+            repos.rooms.lock(room_id)
             room = repos.rooms.room(room_id)
+            repos.channels.lock_room_channels(room_id)
             existing = repos.channels.channel(
                 room.id, channel_id, workspace_path=room.workspace_path
             )
@@ -588,7 +612,9 @@ class ChannelService(ChannelQueries):
     ) -> Channel:
         session_ids: list[str] = []
         with self.guard.room(room_id), self.scope.write() as repos:
+            repos.rooms.lock(room_id)
             room = repos.rooms.room(room_id)
+            repos.channels.lock_room_channels(room_id)
             existing = repos.channels.channel(
                 room.id, channel_id, workspace_path=room.workspace_path
             )

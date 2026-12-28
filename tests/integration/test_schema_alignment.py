@@ -61,6 +61,11 @@ def test_sqlite_migration_matches_orm() -> None:
                 )
             )
             connection.commit()
+            run_migrations(
+                migration_path,
+                connection=connection,
+                revision="sqlite_channel_base_branch_20261215",
+            )
             run_migrations(migration_path, connection=connection)
             run_migrations(migration_path, connection=connection)
             check_database_revision(connection)
@@ -90,7 +95,7 @@ def test_sqlite_migration_matches_orm() -> None:
                 assert {column["name"] for column in inspector.get_columns(name)} == set(
                     table.columns.keys()
                 ), name
-            for name in ("tasks", "task_dependencies"):
+            for name in ("tasks", "task_dependencies", "dispatch_leases"):
                 table = Base.metadata.tables[name]
                 assert {
                     column["name"]: column["nullable"] for column in inspector.get_columns(name)

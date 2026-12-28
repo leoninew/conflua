@@ -10,8 +10,9 @@ from conflua.application.dto.members import SessionInfo
 from conflua.application.errors.members import SessionNotFoundError, SessionUnavailableError
 from conflua.application.persistence import (
     Repositories,
+    lock_active_session_channels,
+    lock_room_session_channels,
     record_session_change,
-    resolve_channel,
 )
 from conflua.application.transactions import RepositoryScope
 from conflua.domain.rooms.members import (
@@ -154,7 +155,28 @@ class MemberPresenceService:
         cutoff = observation_cutoff(observed_at, checkpoint=self._observation_checkpoint)
         target_channel_id = self.channel_id if channel_id is None else channel_id
         with self.scope.write() as repos:
-            room, channel = resolve_channel(repos, room_id, target_channel_id)
+            room = repos.rooms.room(room_id)
+            resolved_channel_id = (
+                target_channel_id
+                if target_channel_id is not None
+                else repos.channels.default_channel_id(room_id)
+            )
+            pre_members = repos.members.list_members(room.id, resolved_channel_id)
+            pre_session_map = active_session_bindings(pre_members)
+            candidate_session_ids = [
+                sid
+                for sid in pre_session_map.values()
+                if inspected_ids is None or sid in inspected_ids
+            ]
+            lock_room_session_channels(
+                repos,
+                room.id,
+                candidate_session_ids,
+                include_channel_ids=(resolved_channel_id,),
+            )
+            channel = repos.channels.channel(
+                room.id, resolved_channel_id, workspace_path=room.workspace_path
+            )
             if channel.status != "active":
                 return
             members = repos.members.list_members(room.id, channel.id)
@@ -279,6 +301,7 @@ class MemberPresenceService:
                 session_name = None
                 session_model = None
                 activity_source = "codex"
+            lock_active_session_channels(repos, (session_id,))
             for room_id, channel_id, member_id, _name, bound_session_id in active_bindings(repos):
                 if same_session_id(bound_session_id, session_id) or same_session_id(
                     session_id, bound_session_id

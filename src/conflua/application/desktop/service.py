@@ -18,6 +18,7 @@ from conflua.application.members.sessions import SessionDriver
 from conflua.application.messages.service import MessageService
 from conflua.application.persistence import (
     Repositories,
+    lock_active_session_channels,
     record_delivery_events,
     record_session_change,
 )
@@ -121,6 +122,7 @@ class DesktopExitSessionService:
 
     def _mark_closed_sessions_offline(self, closed: dict[str, datetime]) -> None:
         with self.scope.write() as repos:
+            lock_active_session_channels(repos, closed.keys())
             active_pairs = active_room_channel_pairs(repos)
             runtimes = repos.members.session_runtimes(list(closed))
             bindings = repos.members.all_active_bindings()
@@ -200,7 +202,8 @@ class DesktopExitNotificationService:
         now = datetime.now(UTC)
         changed: list[tuple[str, str, str, str]] = []
         with self.messages.scope.write() as repos:
-            for (room_id, channel_id), message_ids in grouped.items():
+            repos.channels.lock_many(sorted(grouped))
+            for (room_id, channel_id), message_ids in sorted(grouped.items()):
                 for delivery_id, message_id in repos.deliveries.soft_delete_pending_messages(
                     room_id, channel_id, message_ids, now
                 ):

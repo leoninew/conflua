@@ -325,7 +325,7 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
                     time_at_or_before(MemberRecord.observed_at, refresh_cutoff),
                 ),
             )
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
         for member, _ in member_rows:
@@ -358,7 +358,7 @@ class SQLAlchemyMemberRepository(SQLAlchemyRepository):
                     time_at_or_before(SessionRecord.observed_at, refresh_cutoff),
                 ),
             )
-            .with_for_update()
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
         for session_record, _ in session_rows:

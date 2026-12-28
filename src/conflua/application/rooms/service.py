@@ -18,6 +18,7 @@ from conflua.application.persistence import (
     attach_repository_key,
     build_metadata,
     load_room_state,
+    lock_room_session_channels,
     resolve_active_channel,
     save_room_state,
 )
@@ -28,7 +29,11 @@ from conflua.domain.rooms.errors import RoomConflictError
 from conflua.domain.rooms.members import active_session_bindings, retire_member
 from conflua.domain.rooms.models import Channel, Room, RoomState
 from conflua.domain.rooms.resources import new_room_state
-from conflua.domain.rooms.rules import ensure_workspace_available, normalize_workspace_path
+from conflua.domain.rooms.rules import (
+    ensure_workspace_available,
+    normalize_workspace_identity,
+    normalize_workspace_path,
+)
 
 
 class RoomService:
@@ -53,6 +58,7 @@ class RoomService:
             else None
         )
         with self.scope.write() as repos:
+            repos.rooms.lock_workspace(normalize_workspace_identity(workspace_path))
             existing_paths = [
                 *repos.rooms.workspace_paths(),
                 *repos.channels.worktree_paths(),
@@ -102,7 +108,9 @@ class RoomService:
     ) -> None:
         session_ids: list[str] = []
         with self.guard.room(room_id), self.scope.write() as repos:
+            repos.rooms.lock(room_id)
             repos.rooms.room(room_id)
+            repos.channels.lock_room_channels(room_id)
             if repos.deliveries.has_submitting(room_id):
                 raise RoomConflictError("聊天室操作正在进行", code="channel_operation_busy")
             if close_session and driver is not None:
@@ -149,8 +157,20 @@ class RoomService:
                 for member_id, session_id in bindings.items()
                 if session_id not in reachable
             }
+        affected_session_ids = [
+            bindings[member_id] for member_id in unavailable if bindings.get(member_id) is not None
+        ]
         with self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id, active_only=True)
+            room = repos.rooms.room(room_id)
+            target_id = (
+                self.channel_id
+                if self.channel_id is not None
+                else repos.channels.default_channel_id(room_id)
+            )
+            lock_room_session_channels(
+                repos, room.id, affected_session_ids, include_channel_ids=(target_id,)
+            )
+            state = load_room_state(repos, room.id, target_id, active_only=True)
             original = deepcopy(state)
             now = datetime.now(UTC)
             removed_members = 0
@@ -173,10 +193,14 @@ class RoomService:
 
     def update_room(self, room_id: str, request: UpdateRoom) -> Room:
         with self.guard.room(room_id), self.scope.write() as repos:
-            state = load_room_state(repos, room_id, self.channel_id)
-            original = deepcopy(state)
+            workspace_path: str | None = None
             if request.workspace_path is not None:
                 workspace_path = normalize_workspace_path(request.workspace_path)
+                repos.rooms.lock_workspace(normalize_workspace_identity(workspace_path))
+            repos.rooms.lock(room_id)
+            state = load_room_state(repos, room_id, self.channel_id, lock=True)
+            original = deepcopy(state)
+            if workspace_path is not None and request.workspace_path is not None:
                 existing_paths = [
                     *repos.rooms.workspace_paths(exclude_room_id=room_id),
                     *repos.channels.worktree_paths(),

@@ -15,6 +15,7 @@ from sqlalchemy.exc import OperationalError
 from conflua.infrastructure.persistence import migrations
 from conflua.infrastructure.persistence.orm import database as orm_database
 from conflua.infrastructure.persistence.orm import dialect as orm_dialect
+from conflua.infrastructure.persistence.orm import transaction as orm_transaction
 from conflua.infrastructure.persistence.orm.expressions import (
     AuditTimestamp,
     insertion_order_column,
@@ -29,10 +30,10 @@ from conflua.infrastructure.persistence.orm.transaction import (
     POSTGRESQL_WRITE_LOCK,
     POSTGRESQL_WRITE_LOCK_SQL,
     configure_transaction,
-    postgresql_dispatch_lock_key,
     postgresql_write_lock_key,
 )
 from conflua.infrastructure.persistence.orm.types import ISODateTime
+from conflua.infrastructure.persistence.repositories import SQLAlchemyRepositories
 from conflua.infrastructure.persistence.schema.models import insertion_order
 
 POSTGRESQL_ENV = Path(__file__).parents[3] / "migrations" / "postgresql" / "env.py"
@@ -50,6 +51,17 @@ POSTGRESQL_0004_MIGRATION = (
     / "postgresql"
     / "versions"
     / "0004_channel_base_branch.py"
+)
+POSTGRESQL_0005_MIGRATION = (
+    Path(__file__).parents[3] / "migrations" / "postgresql" / "versions" / "0005_dispatch_leases.py"
+)
+POSTGRESQL_0005_SQL = (
+    Path(__file__).parents[3]
+    / "migrations"
+    / "postgresql"
+    / "sql"
+    / "0005_dispatch_leases"
+    / "01_dispatch_leases.up.sql"
 )
 
 
@@ -133,7 +145,6 @@ def test_create_postgresql_engine_configures_pool_and_checks_server_version(
         "tcp_user_timeout": 30000,
         "options": (
             "-c statement_timeout=5000 -c idle_in_transaction_session_timeout=60s "
-            "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
             "-c search_path=public"
         ),
     }
@@ -196,9 +207,7 @@ def test_create_postgresql_engine_keepalive_url_overrides_and_disable(
     assert connect_args["keepalives_count"] == 3
     assert "tcp_user_timeout" not in connect_args
     assert connect_args["options"] == (
-        "-c idle_in_transaction_session_timeout=60s "
-        "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
-        "-c search_path=public"
+        "-c idle_in_transaction_session_timeout=60s -c search_path=public"
     )
 
     orm_dialect.create_postgresql_engine(
@@ -219,44 +228,7 @@ def test_create_postgresql_engine_keepalive_url_overrides_and_disable(
             "tcp_user_timeout",
         )
     )
-
-    for explicit_option, expected_remaining in (
-        (
-            "-c tcp_keepalives_idle=60",
-            "-c tcp_keepalives_interval=10 -c tcp_keepalives_count=3",
-        ),
-        (
-            "--tcp_keepalives_interval=15 -c TCP_KEEPALIVES_COUNT=5",
-            "-c tcp_keepalives_idle=30",
-        ),
-        (
-            "-ctcp_keepalives_idle=45 -ctcp_keepalives_interval=15 -ctcp_keepalives_count=4",
-            "",
-        ),
-    ):
-        orm_dialect.create_postgresql_engine(
-            make_url(f"postgresql+psycopg://role@host/db?options={explicit_option}")
-        )
-        expected_parts = [explicit_option, "-c idle_in_transaction_session_timeout=60s"]
-        if expected_remaining:
-            expected_parts.append(expected_remaining)
-        expected_parts.append("-c search_path=public")
-        assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == " ".join(
-            expected_parts
-        )
-
-    for unrelated_option in (
-        "-c app.tcp_keepalives_idle=1",
-        "-c my_tcp_keepalives_idle=1",
-    ):
-        orm_dialect.create_postgresql_engine(
-            make_url(f"postgresql+psycopg://role@host/db?options={unrelated_option}")
-        )
-        assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
-            f"{unrelated_option} -c idle_in_transaction_session_timeout=60s "
-            "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
-            "-c search_path=public"
-        )
+    assert "tcp_keepalives_" not in connect_args["options"]
 
 
 def test_create_postgresql_engine_idle_in_transaction_timeout_options(
@@ -270,9 +242,7 @@ def test_create_postgresql_engine_idle_in_transaction_timeout_options(
         idle_in_transaction_timeout_seconds=120,
     )
     assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
-        "-c idle_in_transaction_session_timeout=120s "
-        "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
-        "-c search_path=public"
+        "-c idle_in_transaction_session_timeout=120s -c search_path=public"
     )
 
     for explicit_option in (
@@ -286,9 +256,7 @@ def test_create_postgresql_engine_idle_in_transaction_timeout_options(
             idle_in_transaction_timeout_seconds=120,
         )
         assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
-            f"{explicit_option} "
-            "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
-            "-c search_path=public"
+            f"{explicit_option} -c search_path=public"
         )
 
     for unrelated_option in (
@@ -300,13 +268,11 @@ def test_create_postgresql_engine_idle_in_transaction_timeout_options(
             idle_in_transaction_timeout_seconds=45,
         )
         assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
-            f"{unrelated_option} -c idle_in_transaction_session_timeout=45s "
-            "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
-            "-c search_path=public"
+            f"{unrelated_option} -c idle_in_transaction_session_timeout=45s -c search_path=public"
         )
 
 
-def test_configure_transaction_applies_postgresql_lock_and_isolation() -> None:
+def test_configure_transaction_applies_postgresql_timeouts_without_global_write_lock() -> None:
     write_session = MagicMock()
     write_conn = write_session.connection.return_value
     configure_transaction(write_session, "postgresql", write=True)
@@ -321,11 +287,8 @@ def test_configure_transaction_applies_postgresql_lock_and_isolation() -> None:
     assert [name for name, *_ in write_conn.mock_calls] == [
         "exec_driver_sql",
         "exec_driver_sql",
-        "execute",
     ]
-    lock_call = write_conn.execute.call_args
-    assert "pg_advisory_xact_lock" in str(lock_call.args[0])
-    assert lock_call.args[1] == {"lock_key": POSTGRESQL_WRITE_LOCK}
+    write_conn.execute.assert_not_called()
 
     read_session = MagicMock()
     read_conn = read_session.connection.return_value
@@ -350,6 +313,7 @@ def test_configure_transaction_applies_postgresql_lock_and_isolation() -> None:
         call("SET LOCAL statement_timeout = '90s'"),
         call("SET LOCAL lock_timeout = '15s'"),
     ]
+    custom_conn.execute.assert_not_called()
 
 
 def test_database_forwards_postgresql_statement_timeout_to_configure_transaction(
@@ -378,7 +342,6 @@ def test_database_forwards_postgresql_statement_timeout_to_configure_transaction
             write=False,
             postgresql_lock_timeout_seconds=12,
             postgresql_statement_timeout_seconds=75,
-            postgresql_schema="tenant_a",
         ),
         call(
             configure_mock.call_args_list[1].args[0],
@@ -386,7 +349,6 @@ def test_database_forwards_postgresql_statement_timeout_to_configure_transaction
             write=True,
             postgresql_lock_timeout_seconds=12,
             postgresql_statement_timeout_seconds=75,
-            postgresql_schema="tenant_a",
         ),
     ]
 
@@ -461,6 +423,11 @@ def test_check_database_revision_postgresql_ignores_extension_objects() -> None:
         migrations.check_database_revision(connection, for_migration=False)
 
     revisions[:] = ["postgresql_task_timing_20261203"]
+    migrations.check_database_revision(connection, for_migration=True)
+    with pytest.raises(RuntimeError, match=migrations.POSTGRESQL_MIGRATION_HEAD):
+        migrations.check_database_revision(connection, for_migration=False)
+
+    revisions[:] = ["postgresql_channel_base_branch_20261215"]
     migrations.check_database_revision(connection, for_migration=True)
     with pytest.raises(RuntimeError, match=migrations.POSTGRESQL_MIGRATION_HEAD):
         migrations.check_database_revision(connection, for_migration=False)
@@ -606,9 +573,7 @@ def test_postgresql_schema_validation_engine_options_and_lock_keys(
         schema="tenant_alpha",
     )
     assert create_engine_mock.call_args.kwargs["connect_args"]["options"] == (
-        "-c idle_in_transaction_session_timeout=60s "
-        "-c tcp_keepalives_idle=30 -c tcp_keepalives_interval=10 -c tcp_keepalives_count=3 "
-        "-c search_path=tenant_alpha"
+        "-c idle_in_transaction_session_timeout=60s -c search_path=tenant_alpha"
     )
 
     with pytest.raises(ValueError, match="postgresql_schema"):
@@ -617,22 +582,13 @@ def test_postgresql_schema_validation_engine_options_and_lock_keys(
             schema="pg_catalog",
         )
 
+    assert not hasattr(orm_transaction, "postgresql_dispatch_lock_key")
     assert postgresql_write_lock_key("public") == POSTGRESQL_WRITE_LOCK
     key_a = postgresql_write_lock_key("tenant_a")
     key_b = postgresql_write_lock_key("tenant_b")
-    dispatch_a = postgresql_dispatch_lock_key("tenant_a")
-    dispatch_b = postgresql_dispatch_lock_key("tenant_b")
-    for key in (key_a, key_b, dispatch_a, dispatch_b):
+    for key in (key_a, key_b):
         assert -(2**63) <= key <= 2**63 - 1
     assert key_a != key_b
-    assert dispatch_a != dispatch_b
-    assert key_a != dispatch_a
-    assert postgresql_dispatch_lock_key("public") != POSTGRESQL_WRITE_LOCK
-
-    write_session = MagicMock()
-    write_conn = write_session.connection.return_value
-    configure_transaction(write_session, "postgresql", write=True, postgresql_schema="tenant_a")
-    assert write_conn.execute.call_args.args[1] == {"lock_key": key_a}
 
 
 def test_postgresql_env_supports_custom_schema_online_and_offline(
@@ -719,3 +675,106 @@ def test_postgresql_baseline_and_0004_migration_avoid_hardcoded_public_schema(
     op_mock.execute.assert_called_once_with(
         'ALTER TABLE "public".alembic_version ALTER COLUMN version_num TYPE varchar(255)'
     )
+
+
+def test_postgresql_0005_dispatch_leases_avoids_hardcoded_public_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sql_text = POSTGRESQL_0005_SQL.read_text(encoding="utf-8")
+    assert "public." not in sql_text.lower()
+    assert "search_path" not in sql_text.lower()
+    assert "CREATE TABLE dispatch_leases" in sql_text
+
+    namespace = runpy.run_path(str(POSTGRESQL_0005_MIGRATION))
+    assert namespace["revision"] == migrations.POSTGRESQL_MIGRATION_HEAD
+    assert namespace["down_revision"] == "postgresql_channel_base_branch_20261215"
+    execute_sql = Mock()
+    upgrade = namespace["upgrade"]
+    monkeypatch.setitem(upgrade.__globals__, "execute_sql_file", execute_sql)
+    upgrade()
+    execute_sql.assert_called_once_with(POSTGRESQL_0005_SQL)
+
+
+def test_repository_lock_primitives_compile_for_postgresql_and_noop_for_sqlite() -> None:
+    pg = make_url("postgresql+psycopg://localhost/db").get_dialect()()
+
+    pg_session = MagicMock()
+    pg_session.get_bind.return_value.dialect.name = "postgresql"
+    pg_session.execute.return_value.tuples.return_value.all.return_value = []
+    pg_session.scalars.return_value = []
+    pg_session.scalar.return_value = None
+    repos = SQLAlchemyRepositories(pg_session)
+
+    repos.rooms.lock("room-1")
+    room_lock_sql = str(pg_session.scalar.call_args.args[0].compile(dialect=pg))
+    assert room_lock_sql.endswith("FOR NO KEY UPDATE")
+    assert "FROM rooms" in room_lock_sql
+
+    repos.rooms.lock_workspace("/workspace/demo")
+    workspace_stmt = pg_session.execute.call_args.args[0]
+    workspace_sql = str(workspace_stmt.compile(dialect=pg))
+    assert "pg_advisory_xact_lock(" in workspace_sql
+    assert "hashtextextended('conflua:workspace:' || current_schema() || ':'" in workspace_sql
+    assert workspace_stmt.compile(dialect=pg).params == {"workspace_identity": "/workspace/demo"}
+
+    pg_session.reset_mock()
+    repos.channels.lock("room-1", "chan-a")
+    channel_lock_sql = str(pg_session.scalar.call_args.args[0].compile(dialect=pg))
+    assert channel_lock_sql.endswith("FOR NO KEY UPDATE")
+    assert "FROM channels" in channel_lock_sql
+
+    pg_session.reset_mock()
+    repos.channels.lock_many(
+        [("room-b", "chan-2"), ("room-a", "chan-2"), ("room-a", "chan-1"), ("room-a", "chan-1")]
+    )
+    many_stmt = pg_session.execute.call_args.args[0]
+    many_compiled = many_stmt.compile(dialect=pg)
+    many_sql = str(many_compiled)
+    assert "ORDER BY channels.room_id, channels.id FOR NO KEY UPDATE" in many_sql
+    assert list(many_compiled.params.values())[0] == [
+        ("room-a", "chan-1"),
+        ("room-a", "chan-2"),
+        ("room-b", "chan-2"),
+    ]
+
+    pg_session.reset_mock()
+    repos.channels.lock_many([])
+    pg_session.execute.assert_not_called()
+
+    pg_session.reset_mock()
+    repos.channels.lock_room_channels("room-1")
+    room_channels_sql = str(pg_session.scalars.call_args.args[0].compile(dialect=pg))
+    assert "channels.is_deleted = false" in room_channels_sql
+    assert "ORDER BY channels.room_id, channels.id FOR NO KEY UPDATE" in room_channels_sql
+
+    pg_session.reset_mock()
+    now = datetime(2026, 12, 28, 9, 0, tzinfo=UTC)
+    repos.members.save_observation(
+        "room-1",
+        "chan-1",
+        "member-1",
+        "session-1",
+        "available",
+        "",
+        now,
+        None,
+        refresh_cutoff=now - timedelta(seconds=30),
+    )
+    obs_sqls = [
+        str(call_args.args[0].compile(dialect=pg))
+        for call_args in pg_session.execute.call_args_list
+    ]
+    assert len(obs_sqls) == 2
+    assert all(sql.endswith("FOR NO KEY UPDATE") for sql in obs_sqls)
+
+    sq_session = MagicMock()
+    sq_session.get_bind.return_value.dialect.name = "sqlite"
+    sq_repos = SQLAlchemyRepositories(sq_session)
+    sq_repos.rooms.lock("room-1")
+    sq_repos.rooms.lock_workspace("/workspace/demo")
+    sq_repos.channels.lock("room-1", "chan-a")
+    sq_repos.channels.lock_many([("room-1", "chan-a")])
+    sq_repos.channels.lock_room_channels("room-1")
+    sq_session.scalar.assert_not_called()
+    sq_session.scalars.assert_not_called()
+    sq_session.execute.assert_not_called()

@@ -18,6 +18,9 @@ class SQLAlchemyRepository:
     def __init__(self, session: Session) -> None:
         self._session = session
 
+    def _is_postgresql(self) -> bool:
+        return self._session.get_bind().dialect.name == "postgresql"
+
     def get(self, entity: type[EntityT], ident: Any) -> EntityT | None:
         return self._session.get(entity, ident)
 

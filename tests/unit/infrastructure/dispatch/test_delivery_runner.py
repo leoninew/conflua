@@ -1,6 +1,8 @@
 import logging
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Iterator
 from concurrent.futures import Future
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
@@ -11,8 +13,7 @@ from conflua.application.delivery.service import DeliveryService
 from conflua.application.dto.delivery import ActivationWork, ClaimedDelivery, DeliveryOutcome
 from conflua.infrastructure.dispatch.delivery import DeliveryRunner
 from conflua.infrastructure.dispatch.dependencies import create_delivery_runner
-from conflua.infrastructure.dispatch.lock import PostgresDispatchLock, SubmitterLock
-from conflua.infrastructure.persistence.orm.transaction import postgresql_dispatch_lock_key
+from conflua.infrastructure.dispatch.lock import PostgresDispatchLease, SubmitterLock
 
 
 @pytest.mark.parametrize("concurrency", [1, 4])
@@ -326,115 +327,206 @@ class _FakeDriverError(Exception):
     sqlstate = "57P01"
 
 
-def test_postgres_dispatch_lock_acquires_autocommit_and_releases_idempotently() -> None:
-    raw_connection = MagicMock()
-    autocommit_connection = raw_connection.execution_options.return_value
-    autocommit_connection.execute.return_value.scalar.return_value = True
+class _FakeLeaseEngine:
+    def __init__(self, outcomes: list[object]) -> None:
+        self._outcomes = iter(outcomes)
+        self.transactions: list[list[tuple[str, dict[str, object] | None]]] = []
+        self.active_transactions = 0
+        self.connect = Mock(side_effect=AssertionError("engine.connect must not be called"))
+
+    @contextmanager
+    def begin(self) -> Iterator[Mock]:
+        tx_calls: list[tuple[str, dict[str, object] | None]] = []
+        self.transactions.append(tx_calls)
+        self.active_transactions += 1
+        connection = Mock()
+
+        def execute(statement: object, params: dict[str, object] | None = None) -> Mock:
+            sql = str(statement)
+            tx_calls.append((sql, params))
+            if sql.startswith("SET LOCAL "):
+                return Mock()
+            outcome = next(self._outcomes)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return Mock(scalar=Mock(return_value=outcome))
+
+        connection.execute.side_effect = execute
+        try:
+            yield connection
+        finally:
+            self.active_transactions -= 1
+
+
+def _assert_local_timeouts(tx_calls: list[tuple[str, dict[str, object] | None]]) -> None:
+    assert tx_calls[0] == ("SET LOCAL lock_timeout = '5s'", None)
+    assert tx_calls[1] == ("SET LOCAL statement_timeout = '10s'", None)
+
+
+def test_postgres_dispatch_lease_validates_init_parameters() -> None:
     engine = MagicMock()
-    engine.connect.return_value = raw_connection
-    expected_key = postgresql_dispatch_lock_key("tenant_a")
 
-    lock = PostgresDispatchLock(engine, "tenant_a", logger=logging.getLogger("tests.pg_lock"))
-    assert lock.acquire() is True
-    assert lock.acquire() is True
+    with pytest.raises(ValueError):
+        PostgresDispatchLease(engine, "bad-schema")
+    with pytest.raises(ValueError):
+        PostgresDispatchLease(engine, "public; DROP TABLE dispatch_leases")
+    with pytest.raises(ValueError):
+        PostgresDispatchLease(engine, "tenant_a", scope="")
+    with pytest.raises(ValueError):
+        PostgresDispatchLease(engine, "tenant_a", scope="   ")
+    for invalid_ttl in (0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            PostgresDispatchLease(engine, "tenant_a", lease_ttl_seconds=invalid_ttl)
 
-    engine.connect.assert_called_once_with()
-    raw_connection.execution_options.assert_called_once_with(isolation_level="AUTOCOMMIT")
-    acquire_call = autocommit_connection.execute.call_args
-    assert "pg_try_advisory_lock" in str(acquire_call.args[0])
-    assert acquire_call.args[1] == {"lock_key": expected_key}
-    autocommit_connection.close.assert_not_called()
-
-    lock.release()
-    lock.release()
-    release_call = autocommit_connection.execute.call_args_list[1]
-    assert "pg_advisory_unlock" in str(release_call.args[0])
-    assert release_call.args[1] == {"lock_key": expected_key}
-    autocommit_connection.close.assert_called_once_with()
+    lease = PostgresDispatchLease(engine, "tenant_a", scope="  dispatch  ")
+    assert lease.schema == "tenant_a"
+    assert lease.scope == "dispatch"
+    assert lease.lease_ttl_seconds == 30.0
+    assert re.fullmatch(r"pid-\d+-[0-9a-f]{12}", lease.owner_id)
 
 
-def test_postgres_dispatch_lock_closes_connection_when_busy_or_errored(
+def test_postgres_dispatch_lease_acquires_reacquires_and_releases_idempotently() -> None:
+    engine = _FakeLeaseEngine(["owner-a", "owner-a", None])
+    lease = PostgresDispatchLease(
+        engine,  # type: ignore[arg-type]
+        "tenant_a",
+        owner_id="owner-a",
+        lease_ttl_seconds=45.0,
+        logger=logging.getLogger("tests.pg_lease"),
+    )
+
+    assert lease.acquire() is True
+    assert lease.acquire() is True
+    assert engine.active_transactions == 0
+    assert len(engine.transactions) == 2
+    for tx_calls in engine.transactions:
+        _assert_local_timeouts(tx_calls)
+        sql, params = tx_calls[2]
+        assert "INSERT INTO dispatch_leases" in sql
+        assert "ON CONFLICT (scope) DO UPDATE" in sql
+        assert "statement_timestamp()" in sql
+        assert "make_interval(secs => :ttl_seconds)" in sql
+        assert "RETURNING owner_id" in sql
+        assert params == {"scope": "dispatch", "owner_id": "owner-a", "ttl_seconds": 45.0}
+
+    lease.release()
+    lease.release()
+    assert engine.active_transactions == 0
+    assert len(engine.transactions) == 3
+    release_calls = engine.transactions[2]
+    _assert_local_timeouts(release_calls)
+    release_sql, release_params = release_calls[2]
+    assert "DELETE FROM dispatch_leases" in release_sql
+    assert release_params == {"scope": "dispatch", "owner_id": "owner-a"}
+    engine.connect.assert_not_called()
+
+
+def test_postgres_dispatch_lease_logs_sanitized_errors_on_acquire_and_release(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    logger = logging.getLogger("tests.pg_lock_errors")
-    busy_raw = MagicMock()
-    busy_conn = busy_raw.execution_options.return_value
-    busy_conn.execute.return_value.scalar.return_value = False
-    busy_engine = MagicMock()
-    busy_engine.connect.return_value = busy_raw
-    busy_lock = PostgresDispatchLock(busy_engine, "tenant_b", logger=logger)
-
-    assert busy_lock.acquire() is False
-    busy_conn.close.assert_called_once_with()
-
-    err_raw = MagicMock()
-    err_conn = err_raw.execution_options.return_value
-    err_conn.execute.side_effect = OperationalError(
-        "SELECT pg_try_advisory_lock", {}, _FakeDriverError("secret_dsn=postgres://u:p@h/db")
+    logger = logging.getLogger("tests.pg_lease_errors")
+    busy_engine = _FakeLeaseEngine([None])
+    busy_lease = PostgresDispatchLease(
+        busy_engine,  # type: ignore[arg-type]
+        "tenant_b",
+        scope="custom",
+        owner_id="owner-b",
+        logger=logger,
     )
-    err_engine = MagicMock()
-    err_engine.connect.return_value = err_raw
-    err_lock = PostgresDispatchLock(err_engine, "tenant_b", logger=logger)
+    assert busy_lease.acquire() is False
+    assert busy_lease._held is False
+    assert busy_engine.active_transactions == 0
 
+    err_engine = _FakeLeaseEngine(
+        [
+            OperationalError(
+                "INSERT INTO dispatch_leases",
+                {},
+                _FakeDriverError("secret_dsn=postgres://u:p@h/db"),
+            ),
+            OSError("secret_socket=/var/run/pg"),
+        ]
+    )
+    err_lease = PostgresDispatchLease(
+        err_engine,  # type: ignore[arg-type]
+        "tenant_b",
+        scope="custom",
+        owner_id="owner-b",
+        logger=logger,
+    )
     with caplog.at_level(logging.WARNING, logger=logger.name):
-        assert err_lock.acquire() is False
-    err_conn.close.assert_called_once_with()
+        assert err_lease.acquire() is False
+        assert err_lease.acquire() is False
+    assert err_lease._held is False
+    assert err_engine.active_transactions == 0
     assert "secret_dsn" not in caplog.text
-    assert "error=OperationalError sqlstate=57P01" in caplog.text
+    assert "secret_socket" not in caplog.text
+    assert "schema=tenant_b scope=custom error=OperationalError sqlstate=57P01" in caplog.text
+    assert "schema=tenant_b scope=custom error=OSError sqlstate=None" in caplog.text
 
-    release_raw = MagicMock()
-    release_conn = release_raw.execution_options.return_value
-    release_conn.execute.side_effect = [
-        Mock(scalar=Mock(return_value=True)),
-        OperationalError("SELECT pg_advisory_unlock", {}, _FakeDriverError("secret_pw")),
-    ]
-    release_engine = MagicMock()
-    release_engine.connect.return_value = release_raw
-    release_lock = PostgresDispatchLock(release_engine, "tenant_b", logger=logger)
-    assert release_lock.acquire() is True
+    caplog.clear()
+    release_engine = _FakeLeaseEngine(
+        [
+            "owner-b",
+            OperationalError(
+                "DELETE FROM dispatch_leases",
+                {},
+                _FakeDriverError("secret_pw"),
+            ),
+        ]
+    )
+    release_lease = PostgresDispatchLease(
+        release_engine,  # type: ignore[arg-type]
+        "tenant_b",
+        scope="custom",
+        owner_id="owner-b",
+        logger=logger,
+    )
+    assert release_lease.acquire() is True
     with caplog.at_level(logging.WARNING, logger=logger.name):
-        release_lock.release()
-    release_conn.close.assert_called_once_with()
+        release_lease.release()
+    assert release_lease._held is False
+    assert release_engine.active_transactions == 0
     assert "secret_pw" not in caplog.text
+    assert "schema=tenant_b scope=custom error=OperationalError sqlstate=57P01" in caplog.text
 
 
-def test_postgres_dispatch_lock_throttles_busy_warning_and_resets_after_acquire(
+def test_postgres_dispatch_lease_throttles_busy_warning_and_resets_after_acquire(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    logger = logging.getLogger("tests.pg_lock_busy_throttle")
+    logger = logging.getLogger("tests.pg_lease_busy_throttle")
     now = 100.0
     monkeypatch.setattr("conflua.infrastructure.dispatch.lock.monotonic", lambda: now)
 
-    results = iter([False, False, False, True, False])
-
-    def make_raw_connection() -> MagicMock:
-        raw = MagicMock()
-        conn = raw.execution_options.return_value
-        conn.execute.return_value.scalar.return_value = next(results)
-        return raw
-
-    engine = MagicMock()
-    engine.connect.side_effect = make_raw_connection
-    lock = PostgresDispatchLock(engine, "tenant_busy", logger=logger, busy_log_interval=30.0)
+    engine = _FakeLeaseEngine([None, None, None, "owner-busy", None, None])
+    lease = PostgresDispatchLease(
+        engine,  # type: ignore[arg-type]
+        "tenant_busy",
+        owner_id="owner-busy",
+        logger=logger,
+        busy_log_interval=30.0,
+    )
 
     with caplog.at_level(logging.WARNING, logger=logger.name):
-        assert lock.acquire() is False
+        assert lease.acquire() is False
         now = 110.0
-        assert lock.acquire() is False
+        assert lease.acquire() is False
         now = 130.0
-        assert lock.acquire() is False
-        assert lock.acquire() is True
-        lock.release()
+        assert lease.acquire() is False
+        assert lease.acquire() is True
+        lease.release()
         now = 131.0
-        assert lock.acquire() is False
+        assert lease.acquire() is False
 
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 3
-    assert all("schema=tenant_busy" in msg for msg in warnings)
+    assert all("schema=tenant_busy scope=dispatch" in msg for msg in warnings)
 
 
-def test_create_delivery_runner_selects_lock_by_database_dialect(tmp_path: Path) -> None:
+def test_create_delivery_runner_selects_lock_and_verify_interval_by_dialect(
+    tmp_path: Path,
+) -> None:
     pg_database = Mock()
     pg_database.engine.dialect.name = "postgresql"
     pg_database.postgresql_schema = "tenant_x"
@@ -447,9 +539,10 @@ def test_create_delivery_runner_selects_lock_by_database_dialect(tmp_path: Path)
         rooms_directory=tmp_path / "rooms",
         dispatch_target=tmp_path / "conflua",
     )
-    assert isinstance(pg_runner.lock, PostgresDispatchLock)
+    assert isinstance(pg_runner.lock, PostgresDispatchLease)
     assert pg_runner.lock.schema == "tenant_x"
-    assert pg_runner.lock.lock_key == postgresql_dispatch_lock_key("tenant_x")
+    assert pg_runner.lock.scope == "dispatch"
+    assert pg_runner.lock_verify_interval == 10.0
 
     sqlite_database = Mock()
     sqlite_database.engine.dialect.name = "sqlite"
@@ -463,6 +556,7 @@ def test_create_delivery_runner_selects_lock_by_database_dialect(tmp_path: Path)
         dispatch_target=tmp_path / "conflua",
     )
     assert isinstance(sqlite_runner.lock, SubmitterLock)
+    assert sqlite_runner.lock_verify_interval == 30.0
 
 
 def test_submitter_lock_verify_reflects_open_handle(tmp_path: Path) -> None:
@@ -476,36 +570,63 @@ def test_submitter_lock_verify_reflects_open_handle(tmp_path: Path) -> None:
     assert lock.verify() is False
 
 
-def test_postgres_dispatch_lock_verify_checks_connection_and_cleans_up_on_error(
+def test_postgres_dispatch_lease_verify_renews_and_clears_state_on_loss_or_error(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    logger = logging.getLogger("tests.pg_lock_verify")
-    raw_connection = MagicMock()
-    autocommit_connection = raw_connection.execution_options.return_value
-    autocommit_connection.execute.side_effect = [
-        Mock(scalar=Mock(return_value=True)),
-        Mock(),
-        OperationalError("SELECT 1", {}, _FakeDriverError("secret_dsn=postgres://u:p@h/db")),
-    ]
-    engine = MagicMock()
-    engine.connect.return_value = raw_connection
-    lock = PostgresDispatchLock(engine, "tenant_v", logger=logger)
+    logger = logging.getLogger("tests.pg_lease_verify")
+    engine = _FakeLeaseEngine(
+        [
+            "owner-v",
+            "owner-v",
+            None,
+            "owner-v",
+            OperationalError(
+                "UPDATE dispatch_leases",
+                {},
+                _FakeDriverError("secret_dsn=postgres://u:p@h/db"),
+            ),
+        ]
+    )
+    lease = PostgresDispatchLease(
+        engine,  # type: ignore[arg-type]
+        "tenant_v",
+        owner_id="owner-v",
+        lease_ttl_seconds=30.0,
+        logger=logger,
+    )
 
-    assert lock.verify() is False
-    assert lock.acquire() is True
-    assert lock.verify() is True
-    verify_call = autocommit_connection.execute.call_args_list[1]
-    assert str(verify_call.args[0]) == "SELECT 1"
+    assert lease.verify() is False
+    assert engine.transactions == []
+
+    assert lease.acquire() is True
+    assert lease.verify() is True
+    renew_calls = engine.transactions[1]
+    _assert_local_timeouts(renew_calls)
+    renew_sql, renew_params = renew_calls[2]
+    assert "UPDATE dispatch_leases" in renew_sql
+    assert "expires_at > statement_timestamp()" in renew_sql
+    assert "RETURNING owner_id" in renew_sql
+    assert renew_params == {"scope": "dispatch", "owner_id": "owner-v", "ttl_seconds": 30.0}
 
     with caplog.at_level(logging.WARNING, logger=logger.name):
-        assert lock.verify() is False
-    assert lock._connection is None
-    autocommit_connection.close.assert_called_once_with()
-    assert "secret_dsn" not in caplog.text
-    assert "schema=tenant_v error=OperationalError sqlstate=57P01" in caplog.text
+        assert lease.verify() is False
+    assert lease._held is False
+    assert "schema=tenant_v scope=dispatch" in caplog.text
+    assert lease.verify() is False
+    lease.release()
+    assert len(engine.transactions) == 3
 
-    lock.release()
-    autocommit_connection.close.assert_called_once_with()
+    caplog.clear()
+    assert lease.acquire() is True
+    with caplog.at_level(logging.WARNING, logger=logger.name):
+        assert lease.verify() is False
+    assert lease._held is False
+    assert "secret_dsn" not in caplog.text
+    assert "schema=tenant_v scope=dispatch error=OperationalError sqlstate=57P01" in caplog.text
+    lease.release()
+    assert len(engine.transactions) == 5
+    assert engine.active_transactions == 0
+    engine.connect.assert_not_called()
 
 
 def test_delivery_runner_verifies_lock_and_recovers_after_lock_loss(

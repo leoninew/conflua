@@ -507,3 +507,13 @@ class ContextMessageRecord(ChannelScoped, Base):
             ["messages.room_id", "messages.channel_id", "messages.id"],
         ),
     )
+
+
+class DispatchLeaseRecord(Base):
+    __tablename__ = "dispatch_leases"
+
+    scope: Mapped[str] = mapped_column(Text, primary_key=True)
+    owner_id: Mapped[str] = mapped_column(Text)
+    acquired_at: Mapped[datetime] = mapped_column(ISODateTime)
+    renewed_at: Mapped[datetime] = mapped_column(ISODateTime)
+    expires_at: Mapped[datetime] = mapped_column(ISODateTime)
