@@ -22,6 +22,7 @@ final class BackgroundReloadTracker {
     private final long visualCommitFallbackMs;
 
     private long generation;
+    private long fallbackToken;
     private boolean active;
     private boolean pageStarted;
     private boolean pageFinished;
@@ -73,6 +74,7 @@ final class BackgroundReloadTracker {
             return;
         }
         pageStarted = true;
+        pageFinished = false;
         cancelFallbackTimer();
     }
 
@@ -87,9 +89,11 @@ final class BackgroundReloadTracker {
             return;
         }
         long expectedGeneration = generation;
+        long expectedFallbackToken = ++fallbackToken;
         Runnable task = () -> {
             if (!active
                 || generation != expectedGeneration
+                || fallbackToken != expectedFallbackToken
                 || appReadyReceived
                 || waitingVisualCommit) {
                 return;
@@ -174,6 +178,7 @@ final class BackgroundReloadTracker {
     }
 
     private void cancelFallbackTimer() {
+        fallbackToken++;
         if (pendingFallbackTask != null) {
             scheduler.cancel(pendingFallbackTask);
             pendingFallbackTask = null;
