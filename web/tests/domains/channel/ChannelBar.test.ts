@@ -10,6 +10,7 @@ import { resetDesktopShellUxForTest } from "@/services/desktopShellUx";
 import { resetRemoteContextForTest } from "@/services/remoteContext";
 import { useChannelsStore } from "@/stores/channels";
 import { createMessageDraftStorage, resetDraftPresenceForTest } from "@/stores/messageDrafts";
+import { useNavigationActivity } from "@/stores/navigationActivity";
 
 type CapturedMenuItem = {
   channelLabel?: string;
@@ -104,7 +105,9 @@ vi.mock("@/services/channelApi", () => ({
   deleteChannel: vi.fn(),
   fetchArchivedChannels: vi.fn().mockResolvedValue({ channels: [], total: 0 }),
   fetchChannel: vi.fn(),
+  fetchChannelMessageHeadsSummary: vi.fn(),
   fetchChannels: vi.fn(),
+  patchChannelReadCursors: vi.fn().mockResolvedValue([]),
   unarchiveChannel: vi.fn(),
   updateChannel: vi.fn(),
 }));
@@ -458,5 +461,92 @@ describe("ChannelBar archived channel menu", () => {
     expect(html).not.toContain("D:/work/conflua-wt");
     expect(html).not.toMatch(/class="member-identity channel-tree-identity"[^>]*\stitle=/);
     expect(html.match(/channel-tree-tooltip-layer/g)).toHaveLength(4);
+  });
+
+  it("shows Mark project as read in section actions and Mark as read on unread active channel menus", async () => {
+    const i18n = createAppI18n("zh-CN");
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const defaultChannel = makeChannel({ id: "ch-default", name: "默认", isDefault: true });
+    const unreadCustom = makeChannel({ id: "ch-unread", name: "Unread Topic" });
+    const readCustom = makeChannel({ id: "ch-read", name: "Read Topic" });
+    const archivedChannel = makeChannel({
+      id: "ch-arch",
+      name: "Archived Topic",
+      status: "archived",
+      archivedAt: "2026-12-01T00:00:00Z",
+    });
+    useChannelsStore().byRoom[roomCacheKey("room-1", "channels")] = [
+      defaultChannel,
+      unreadCustom,
+      readCustom,
+      archivedChannel,
+    ];
+
+    const activity = useNavigationActivity(pinia);
+    activity.apply([
+      { roomId: "room-1", channelId: "ch-default", latestSeq: 5, seenSeq: 2 },
+      { roomId: "room-1", channelId: "ch-unread", latestSeq: 9, seenSeq: 3 },
+      { roomId: "room-1", channelId: "ch-read", latestSeq: 4, seenSeq: 4 },
+    ]);
+    const markChannelSpy = vi.spyOn(activity, "markChannelRead");
+
+    const customChannels = ref<Channel[]>([unreadCustom, readCustom]);
+    const renderBar = async (activeChannelId: string) => {
+      capturedItems.length = 0;
+      const app = createSSRApp({
+        setup() {
+          return () =>
+            h(ChannelBar, {
+              roomId: "room-1",
+              defaultChannel,
+              channels: customChannels.value,
+              "onUpdate:channels": (next: Channel[]) => {
+                customChannels.value = next;
+              },
+              archivedChannels: [archivedChannel],
+              archivedTotal: 1,
+              channelId: activeChannelId,
+              disabled: false,
+            });
+        },
+      });
+      app.use(pinia);
+      app.use(i18n);
+      return renderToString(app);
+    };
+
+    // Active channel is ch-default, while ch-unread has unread messages -> section action + custom menu item shown
+    const html = await renderBar("ch-default");
+    expect(html).toContain('aria-label="标记本项目已读"');
+    expect(html).toContain('data-icon="check-check"');
+
+    const unreadMenuLabel = i18n.global.t("channel.manage", { name: unreadCustom.name });
+    const readMenuLabel = i18n.global.t("channel.manage", { name: readCustom.name });
+    const defaultMenuLabel = i18n.global.t("channel.manage", {
+      name: i18n.global.t("channel.default"),
+    });
+    const unreadItems = capturedItems.filter((item) => item.channelLabel === unreadMenuLabel);
+    const readItems = capturedItems.filter((item) => item.channelLabel === readMenuLabel);
+    const defaultItems = capturedItems.filter((item) => item.channelLabel === defaultMenuLabel);
+
+    expect(unreadItems[0]?.label).toBe("标记已读");
+    expect(readItems.some((item) => item.label === "标记已读")).toBe(false);
+    expect(defaultItems.some((item) => item.label === "标记已读")).toBe(false);
+
+    unreadItems[0]!.onSelect?.();
+    expect(markChannelSpy).toHaveBeenCalledWith("room-1", "ch-unread");
+
+    // After ch-unread is marked read, no OTHER unread channels remain -> section action hides
+    const afterHtml = await renderBar("ch-default");
+    expect(afterHtml).not.toContain('aria-label="标记本项目已读"');
+
+    // When active channel switches to ch-read, ch-default (still unread) shows Mark as read at top of default menu
+    const defaultUnreadHtml = await renderBar("ch-read");
+    expect(defaultUnreadHtml).toContain('aria-label="标记本项目已读"');
+    const defaultUnreadItems = capturedItems.filter(
+      (item) => item.channelLabel === defaultMenuLabel,
+    );
+    expect(defaultUnreadItems[0]?.label).toBe("标记已读");
   });
 });

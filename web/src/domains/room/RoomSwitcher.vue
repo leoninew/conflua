@@ -7,9 +7,13 @@
         :rooms="rooms"
         :active-room-id="activeRoomId"
         :has-activity="roomHasActivity"
+        :has-unread="roomHasUnread"
+        :has-any-unread="hasAnyUnread"
         @create="startCreate"
         @edit="startEdit"
         @remove="startDelete"
+        @mark-read="handleMarkRoomRead"
+        @mark-all-read="handleMarkAllRead"
       />
       <div v-else-if="!loading && !loadFailed && rooms.length" class="project-tabs-bar">
         <div
@@ -92,6 +96,13 @@
                     :collision-padding="12"
                     @close-auto-focus="handleMenuCloseAutoFocus"
                   >
+                    <DropdownMenuItem
+                      v-if="roomHasUnread(room.id)"
+                      class="room-menu-action"
+                      @select="handleMarkRoomRead(room)"
+                    >
+                      <AppIcon name="check-check" />{{ t("navigation.markRoomRead") }}
+                    </DropdownMenuItem>
                     <DropdownMenuItem class="room-menu-action" @select="handleEditRoom(room)">
                       <AppIcon name="edit" />{{ t("navigation.edit") }}
                     </DropdownMenuItem>
@@ -182,6 +193,8 @@
     v-model:rooms="rooms"
     :active-room-id="activeRoomId"
     :has-activity="roomHasActivity"
+    :has-unread="roomHasUnread"
+    :has-any-unread="hasAnyUnread"
     :can-open-workspace="canOpenLocalWorkspace"
     :collapsed-room-ids="effectiveCollapsedRoomIds"
     :can-collapse-room="canCollapseTab"
@@ -191,6 +204,8 @@
     @collapse="handleCollapseRoom"
     @uncollapse="handleUncollapseRoom"
     @delete="startDelete"
+    @mark-read="handleMarkRoomRead"
+    @mark-all-read="handleMarkAllRead"
     @open-explorer="handleOpenRoomExplorer"
     @open-terminal="handleOpenRoomTerminal"
     @move="moveRoom"
@@ -304,6 +319,8 @@
   );
   const roomHasActivity = (roomId: string) =>
     roomId !== activeRoomId.value && activity.unread.has(roomId);
+  const roomHasUnread = (roomId: string) => activity.unread.has(roomId);
+  const hasAnyUnread = computed(() => activity.unread.size > 0);
   const roomHasDraft = (roomId: string) => roomId !== activeRoomId.value && hasRoomDraft(roomId);
 
   const {
@@ -422,6 +439,15 @@
   function handleEditRoom(room: Room): void {
     skipMenuCloseAutoFocus = true;
     startEdit(room);
+  }
+
+  function handleMarkRoomRead(room: Room): void {
+    skipMenuCloseAutoFocus = true;
+    activity.markRoomRead(room.id);
+  }
+
+  function handleMarkAllRead(): void {
+    activity.markAllRead();
   }
 
   function handleDeleteRoom(room: Room): void {

@@ -22,6 +22,7 @@ from conflua.application.members.sessions import SessionDriver
 from conflua.bootstrap.config import load_settings
 from conflua.bootstrap.dependencies import create_http_dependencies
 from conflua.bootstrap.paths import LocalStoragePaths
+from conflua.bootstrap.read_cursors import create_read_cursors_service
 from conflua.infrastructure.git import repository as git_repository
 from conflua.infrastructure.git.repository import GitRepositoryResolver
 from conflua.infrastructure.persistence.dependencies import Database, create_operation_guard
@@ -137,6 +138,7 @@ def test_blocked_git_probe_never_exhausts_db_queue_pool_and_recovers_on_unblock(
         paths=paths,
         guard=create_operation_guard(paths.locks),
         allowed_models_provider=lambda _: (),
+        read_cursors=create_read_cursors_service(settings, user_root=tmp_path),
         config=app.state.config,
     )
     app.state.http_dependencies = replace(deps, repository_resolver=resolver)

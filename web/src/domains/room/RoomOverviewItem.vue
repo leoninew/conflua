@@ -79,6 +79,13 @@
             :side-offset="4"
             :collision-padding="12"
           >
+            <DropdownMenuItem
+              v-if="showMarkRead"
+              class="room-menu-action"
+              @select="emit('markRead')"
+            >
+              <AppIcon name="check-check" />{{ t("navigation.markRoomRead") }}
+            </DropdownMenuItem>
             <DropdownMenuItem class="room-menu-action" @select="emit('edit')">
               <AppIcon name="edit" />{{ t("navigation.edit") }}
             </DropdownMenuItem>
@@ -137,6 +144,7 @@
     room: Room;
     active: boolean;
     hasActivity: boolean;
+    hasUnread?: boolean;
     draggable?: boolean;
     highlighted?: boolean;
     keyboardHighlighted?: boolean;
@@ -149,6 +157,7 @@
 
   const emit = defineEmits<{
     select: [];
+    markRead: [];
     edit: [];
     collapse: [];
     uncollapse: [];
@@ -159,6 +168,7 @@
   }>();
 
   const { t } = useI18n();
+  const showMarkRead = computed(() => props.hasUnread ?? props.hasActivity);
   const displayPath = computed(() => projectDisplayPath(props.room));
   const hasDraft = computed(() => !props.active && hasRoomDraft(props.room.id));
   const showOpenActions = computed(

@@ -22,6 +22,7 @@ from conflua.application.errors.members import (
     SessionUnavailableError,
 )
 from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
+from conflua.application.errors.read_cursors import ReadCursorsReadError, ReadCursorsWriteError
 from conflua.application.errors.ui_order import UiOrderReadError, UiOrderWriteError
 
 __all__ = [
@@ -33,6 +34,8 @@ __all__ = [
     "PreferenceReadError",
     "PreferenceWriteError",
     "QueueRejectedError",
+    "ReadCursorsReadError",
+    "ReadCursorsWriteError",
     "SessionBindingUnavailableError",
     "SessionBoundElsewhereError",
     "SessionCloseRejectedError",

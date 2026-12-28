@@ -32,6 +32,7 @@ from conflua.interfaces.http.channels.dependencies import (
 from conflua.interfaces.http.members.dependencies import SessionDriverDependency
 from conflua.interfaces.http.message_output import MessageOutputDependency
 from conflua.interfaces.http.persistence import IndependentRoomIdDependency, RequestRoomIdDependency
+from conflua.interfaces.http.read_cursors.dependencies import ReadCursorsDependency
 from conflua.interfaces.http.rooms.dependencies import (
     RoomClearServiceDependency,
     RoomQueriesDependency,
@@ -76,11 +77,13 @@ def create_channel(
 
 @router.get("/channel/message-heads")
 def channel_message_heads(
-    response: Response, queries: RoomQueriesDependency
+    response: Response,
+    queries: RoomQueriesDependency,
+    read_cursors: ReadCursorsDependency,
 ) -> list[ChannelMessageHead]:
     heads, has_active_agents = queries.channel_message_heads_summary()
     response.headers["X-Conflua-Active-Agents"] = "1" if has_active_agents else "0"
-    return heads
+    return read_cursors.attach_seen_seqs(heads)
 
 
 @router.get("/channel/{channel_id}")

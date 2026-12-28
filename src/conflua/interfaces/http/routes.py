@@ -18,6 +18,7 @@ from conflua.interfaces.http.messages.routes import router as message_router
 from conflua.interfaces.http.preferences.agent_setup_routes import router as agent_setup_router
 from conflua.interfaces.http.preferences.routes import router as preferences_router
 from conflua.interfaces.http.queues.routes import router as queue_router
+from conflua.interfaces.http.read_cursors.routes import router as read_cursors_router
 from conflua.interfaces.http.rooms.routes import router as room_router
 from conflua.interfaces.http.sessions.routes import router as session_router
 from conflua.interfaces.http.tasks.routes import router as task_router
@@ -45,6 +46,7 @@ api_router.include_router(app_info_router)
 api_router.include_router(diagnostics_router)
 api_router.include_router(preferences_router)
 api_router.include_router(ui_order_router)
+api_router.include_router(read_cursors_router)
 api_router.include_router(agent_setup_router)
 api_router.include_router(room_router)
 api_router.include_router(channel_router)

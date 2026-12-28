@@ -12,6 +12,7 @@ from conflua.application.images.ports import ImageStore
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import Repositories
 from conflua.application.preferences.service import PreferencesService
+from conflua.application.read_cursors.service import ReadCursorsService
 from conflua.application.rooms.ports import RepositoryKeyResolver
 from conflua.application.terminal.service import SessionTerminalService
 from conflua.application.transactions import OperationGuard, RepositoryScope
@@ -37,6 +38,7 @@ class HttpDependencies:
     image_store: ImageStore | None = None
     preferences: PreferencesService | None = None
     ui_order: UiOrderService | None = None
+    read_cursors: ReadCursorsService | None = None
     agent_setup: AgentSetupService | None = None
     allowed_models_provider: Callable[[AgentRuntime], Sequence[str]] | None = None
     terminal_service: SessionTerminalService | None = None

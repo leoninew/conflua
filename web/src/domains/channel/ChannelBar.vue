@@ -5,6 +5,19 @@
     :busy="disabled"
     @create="$emit('create')"
   >
+    <template #actions>
+      <button
+        v-if="hasOtherUnreadInRoom"
+        type="button"
+        class="icon-button"
+        :aria-label="t('channel.markRoomRead')"
+        :title="t('channel.markRoomRead')"
+        :disabled="disabled"
+        @click="handleMarkRoomRead"
+      >
+        <AppIcon name="check-check" />
+      </button>
+    </template>
     <nav class="sidebar-list sidebar-channel-list" :aria-label="t('channel.navigation')">
       <TooltipProvider :delay-duration="200" :skip-delay-duration="0">
         <TreeRoot
@@ -184,6 +197,15 @@
                   >
                     <template v-if="item.value.kind === 'default'">
                       <DropdownMenuItem
+                        v-if="hasActivity(item.value.channel)"
+                        class="room-menu-action"
+                        @select="
+                          activity.markChannelRead(item.value.channel.roomId, item.value.channel.id)
+                        "
+                      >
+                        <AppIcon name="check-check" />{{ t("channel.markRead") }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
                         class="room-menu-action room-menu-danger"
                         @select="$emit('clear', item.value.channel)"
                       >
@@ -191,6 +213,15 @@
                       </DropdownMenuItem>
                     </template>
                     <template v-else-if="item.value.kind === 'custom'">
+                      <DropdownMenuItem
+                        v-if="hasActivity(item.value.channel)"
+                        class="room-menu-action"
+                        @select="
+                          activity.markChannelRead(item.value.channel.roomId, item.value.channel.id)
+                        "
+                      >
+                        <AppIcon name="check-check" />{{ t("channel.markRead") }}
+                      </DropdownMenuItem>
                       <DropdownMenuItem
                         class="room-menu-action"
                         @select="$emit('edit', item.value.channel)"
@@ -682,7 +713,34 @@
   );
 
   const hasActivity = (channel: Channel) =>
-    channel.id !== props.channelId && activity.unread.get(channel.roomId)?.has(channel.id);
+    channel.id !== props.channelId && Boolean(activity.unread.get(channel.roomId)?.has(channel.id));
+
+  const hasOtherUnreadInRoom = computed(() => {
+    const roomId = effectiveRoomId.value;
+    if (!roomId) {
+      return false;
+    }
+    const unreadChannels = activity.unread.get(roomId);
+    if (!unreadChannels || unreadChannels.size === 0) {
+      return false;
+    }
+    if (!props.channelId) {
+      return true;
+    }
+    for (const id of unreadChannels) {
+      if (id !== props.channelId) {
+        return true;
+      }
+    }
+    return false;
+  });
+
+  function handleMarkRoomRead(): void {
+    const roomId = effectiveRoomId.value;
+    if (roomId) {
+      activity.markRoomRead(roomId);
+    }
+  }
 
   const hasDraft = (node: Extract<ChannelTreeNode, { kind: "default" | "custom" | "archived" }>) =>
     node.kind !== "archived" &&

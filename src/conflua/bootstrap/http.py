@@ -18,6 +18,7 @@ from conflua.application.dto.preferences import (
 )
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.preferences.service import PreferencesService
+from conflua.application.read_cursors.service import ReadCursorsService
 from conflua.application.runtimes.ports import TerminalEventSupport
 from conflua.application.terminal.service import SessionTerminalService
 from conflua.application.ui_order.service import UiOrderService
@@ -33,6 +34,7 @@ from conflua.bootstrap.paths import (
     user_data_root,
 )
 from conflua.bootstrap.preferences import create_preferences_service
+from conflua.bootstrap.read_cursors import create_read_cursors_service
 from conflua.bootstrap.remote_access import (
     DesktopRemoteAccessRuntime,
     create_desktop_remote_access,
@@ -94,6 +96,7 @@ def create_app(
     capability_driver: CapabilityDriver | None = None,
     preferences_service: PreferencesService | None = None,
     ui_order_service: UiOrderService | None = None,
+    read_cursors_service: ReadCursorsService | None = None,
     agent_setup_service: AgentSetupService | None = None,
     on_agent_install_succeeded: Callable[[AgentRuntime], bool] | None = None,
     terminal_service: SessionTerminalService | None = None,
@@ -116,6 +119,7 @@ def create_app(
             capability_driver=capability_driver,
             preferences_service=preferences_service,
             ui_order_service=ui_order_service,
+            read_cursors_service=read_cursors_service,
             agent_setup_service=agent_setup_service,
             on_agent_install_succeeded=on_agent_install_succeeded,
             terminal_service=terminal_service,
@@ -300,6 +304,7 @@ def _configure_app(
     capability_driver: CapabilityDriver | None,
     preferences_service: PreferencesService | None,
     ui_order_service: UiOrderService | None,
+    read_cursors_service: ReadCursorsService | None,
     agent_setup_service: AgentSetupService | None,
     on_agent_install_succeeded: Callable[[AgentRuntime], bool] | None,
     terminal_service: SessionTerminalService | None,
@@ -325,6 +330,11 @@ def _configure_app(
         ui_order_service
         if ui_order_service is not None
         else create_ui_order_service(configured, user_root=ui_order_root)
+    )
+    read_cursors = (
+        read_cursors_service
+        if read_cursors_service is not None
+        else create_read_cursors_service(configured, user_root=ui_order_root)
     )
     agent_setup = (
         agent_setup_service
@@ -397,6 +407,7 @@ def _configure_app(
     app.state.database = database
     app.state.preferences = preferences
     app.state.ui_order = ui_order
+    app.state.read_cursors = read_cursors
     app.state.agent_setup = agent_setup
     app.state.runtime_router = runtime_router
     app.state.http_dependencies = create_http_dependencies(
@@ -410,6 +421,7 @@ def _configure_app(
         allowed_models_provider=preferences.allowed_models,
         preferences=preferences,
         ui_order=ui_order,
+        read_cursors=read_cursors,
         agent_setup=agent_setup,
         terminal_service=terminal_service,
         session_name_max_length=configured.session.name_max_length,
@@ -439,6 +451,7 @@ def build_app(
     capability_driver: CapabilityDriver | None = None,
     preferences_service: PreferencesService | None = None,
     ui_order_service: UiOrderService | None = None,
+    read_cursors_service: ReadCursorsService | None = None,
     agent_setup_service: AgentSetupService | None = None,
     on_agent_install_succeeded: Callable[[AgentRuntime], bool] | None = None,
     terminal_service: SessionTerminalService | None = None,
@@ -455,6 +468,7 @@ def build_app(
         capability_driver=capability_driver,
         preferences_service=preferences_service,
         ui_order_service=ui_order_service,
+        read_cursors_service=read_cursors_service,
         agent_setup_service=agent_setup_service,
         on_agent_install_succeeded=on_agent_install_succeeded,
         terminal_service=terminal_service,

@@ -215,4 +215,54 @@ describe("MobileRoomPicker", () => {
     expect(descHtml).toContain(">最新<");
     expect(extractRenderedProjectNames(descHtml)).toEqual(["Newest", "Middle", "Oldest"]);
   });
+
+  it("shows Mark as read in unread room menus and Mark all as read in footer only when unread exists", async () => {
+    const rooms = [makeRoom("r1", "Alpha"), makeRoom("r2", "Beta")];
+
+    const cleanApp = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms,
+          activeRoomId: "r1",
+          hasActivity: () => false,
+          hasUnread: () => false,
+          hasAnyUnread: false,
+        }),
+    });
+    cleanApp.use(createAppI18n("zh-CN"));
+    const cleanHtml = await renderToString(cleanApp);
+    expect(cleanHtml).not.toContain("标记已读");
+    expect(cleanHtml).not.toContain("全部标为已读");
+
+    const unreadZhApp = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms,
+          activeRoomId: "r1",
+          hasActivity: (id) => id === "r2",
+          hasUnread: (id) => id === "r2",
+          hasAnyUnread: true,
+        }),
+    });
+    unreadZhApp.use(createAppI18n("zh-CN"));
+    const unreadZhHtml = await renderToString(unreadZhApp);
+    expect(unreadZhHtml).toContain("标记已读");
+    expect(unreadZhHtml).toContain("全部标为已读");
+    expect(unreadZhHtml).toContain("mobile-project-mark-all-btn");
+
+    const unreadEnApp = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms,
+          activeRoomId: "r1",
+          hasActivity: (id) => id === "r2",
+          hasUnread: (id) => id === "r2",
+          hasAnyUnread: true,
+        }),
+    });
+    unreadEnApp.use(createAppI18n("en"));
+    const unreadEnHtml = await renderToString(unreadEnApp);
+    expect(unreadEnHtml).toContain("Mark as read");
+    expect(unreadEnHtml).toContain("Mark all as read");
+  });
 });

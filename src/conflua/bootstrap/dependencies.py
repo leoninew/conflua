@@ -8,6 +8,7 @@ from conflua.application.delivery.ports import QueueDriver
 from conflua.application.members.sessions import SessionDriver
 from conflua.application.persistence import Repositories
 from conflua.application.preferences.service import PreferencesService
+from conflua.application.read_cursors.service import ReadCursorsService
 from conflua.application.runtimes.ports import TerminalEventSupport
 from conflua.application.terminal.service import SessionTerminalService
 from conflua.application.transactions import OperationGuard, RepositoryScope
@@ -97,6 +98,7 @@ def create_http_dependencies(
     allowed_models_provider: Callable[[AgentRuntime], Sequence[str]],
     preferences: PreferencesService | None = None,
     ui_order: UiOrderService | None = None,
+    read_cursors: ReadCursorsService | None = None,
     agent_setup: AgentSetupService | None = None,
     terminal_service: SessionTerminalService | None = None,
     session_name_max_length: int = DEFAULT_SESSION_NAME_MAX_LENGTH,
@@ -133,6 +135,7 @@ def create_http_dependencies(
         image_store=image_store,
         preferences=preferences,
         ui_order=ui_order,
+        read_cursors=read_cursors,
         agent_setup=agent_setup,
         allowed_models_provider=allowed_models_provider,
         terminal_service=terminal_service,

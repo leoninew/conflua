@@ -854,4 +854,121 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     expect(onUncollapse).toHaveBeenCalledWith(sampleRooms[0]);
     expect(onCollapse).toHaveBeenCalledWith(sampleRooms[1]);
   });
+
+  it("shows mark-as-read actions in RoomSwitcher, RoomOverviewItem, and RoomOverviewDialog only when unread exists", async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/room/:roomId", name: "room-entry", component: { render: () => h("div") } },
+      ],
+    });
+    await router.push("/room/room-1");
+    await router.isReady();
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const activity = useNavigationActivity(pinia);
+    const markRoomSpy = vi.spyOn(activity, "markRoomRead").mockImplementation(() => {});
+    const markAllSpy = vi.spyOn(activity, "markAllRead").mockImplementation(() => {});
+
+    const i18n = createAppI18n("zh-CN");
+    const alphaLabel = i18n.global.t("navigation.manageRoom", { name: "Alpha" });
+    const betaLabel = i18n.global.t("navigation.manageRoom", { name: "Beta" });
+    const gammaLabel = i18n.global.t("navigation.manageRoom", { name: "Gamma" });
+
+    // 1. No unread -> no "标记已读" in tab menus and no "全部标为已读" in overview dialog
+    capturedDropdownItems.length = 0;
+    const cleanSwitcher = createSSRApp({ render: () => h(RoomSwitcher) });
+    cleanSwitcher.use(pinia);
+    cleanSwitcher.use(router);
+    cleanSwitcher.use(i18n);
+    await renderToString(cleanSwitcher);
+    expect(capturedDropdownItems.some((item) => item.label === "标记已读")).toBe(false);
+
+    const cleanOverview = createSSRApp({
+      render: () =>
+        h(RoomOverviewDialog, {
+          open: true,
+          rooms: sampleRooms,
+          activeRoomId: "room-1",
+          hasActivity: () => false,
+          hasUnread: () => false,
+          hasAnyUnread: false,
+        }),
+    });
+    cleanOverview.use(pinia);
+    cleanOverview.use(i18n);
+    const cleanOverviewHtml = await renderToString(cleanOverview);
+    expect(cleanOverviewHtml).not.toContain("全部标为已读");
+
+    // 2. Unread on both active room-1 and inactive room-2 -> tab menu shows "标记已读" for both, hidden for room-3
+    activity.apply([
+      { roomId: "room-1", channelId: "c-other", latestSeq: 5, seenSeq: 1 },
+      { roomId: "room-2", channelId: "c-default", latestSeq: 4, seenSeq: 0 },
+      { roomId: "room-3", channelId: "c-default", latestSeq: 3, seenSeq: 3 },
+    ]);
+    capturedDropdownItems.length = 0;
+    const unreadSwitcher = createSSRApp({ render: () => h(RoomSwitcher) });
+    unreadSwitcher.use(pinia);
+    unreadSwitcher.use(router);
+    unreadSwitcher.use(i18n);
+    await renderToString(unreadSwitcher);
+
+    const alphaMarkRead = capturedDropdownItems.find(
+      (item) => item.menuLabel === alphaLabel && item.label === "标记已读",
+    );
+    const betaMarkRead = capturedDropdownItems.find(
+      (item) => item.menuLabel === betaLabel && item.label === "标记已读",
+    );
+    const gammaMarkRead = capturedDropdownItems.find(
+      (item) => item.menuLabel === gammaLabel && item.label === "标记已读",
+    );
+    expect(alphaMarkRead).toBeDefined();
+    expect(betaMarkRead).toBeDefined();
+    expect(gammaMarkRead).toBeUndefined();
+
+    alphaMarkRead!.onSelect?.();
+    betaMarkRead!.onSelect?.();
+    expect(markRoomSpy).toHaveBeenNthCalledWith(1, "room-1");
+    expect(markRoomSpy).toHaveBeenNthCalledWith(2, "room-2");
+
+    // 3. RoomOverviewDialog renders "标记已读" on unread room menus and "全部标为已读" in footer
+    const onMarkRead = vi.fn();
+    const onMarkAllRead = vi.fn();
+    capturedDropdownItems.length = 0;
+    const unreadOverview = createSSRApp({
+      render: () =>
+        h(RoomOverviewDialog, {
+          open: true,
+          rooms: sampleRooms,
+          activeRoomId: "room-1",
+          hasActivity: (id) => id === "room-2",
+          hasUnread: (id) => activity.unread.has(id),
+          hasAnyUnread: activity.unread.size > 0,
+          onMarkRead,
+          onMarkAllRead,
+        }),
+    });
+    unreadOverview.use(pinia);
+    unreadOverview.use(i18n);
+    const unreadOverviewHtml = await renderToString(unreadOverview);
+    expect(unreadOverviewHtml).toContain("全部标为已读");
+    expect(unreadOverviewHtml).toContain("project-overview-mark-all-btn");
+
+    const overviewBetaMarkRead = capturedDropdownItems.find(
+      (item) => item.menuLabel === betaLabel && item.label === "标记已读",
+    );
+    expect(overviewBetaMarkRead).toBeDefined();
+    overviewBetaMarkRead!.onSelect?.();
+    expect(onMarkRead).toHaveBeenCalledWith(sampleRooms[1]);
+    expect(markAllSpy).not.toHaveBeenCalled();
+  });
 });
