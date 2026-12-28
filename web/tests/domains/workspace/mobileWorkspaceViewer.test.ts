@@ -347,7 +347,9 @@ describe("MobileWorkspaceViewer", () => {
 
   it("keeps all workspace.mobile.* keys symmetric across workspaceI18n, zh-CN, and en", () => {
     const mobileKeys = WORKSPACE_I18N_KEYS.filter((k) => k.startsWith("workspace.mobile."));
-    expect(mobileKeys.length).toBe(20);
+    expect(mobileKeys.length).toBe(18);
+    expect(Object.keys(zhCN.workspace.mobile).length).toBe(mobileKeys.length);
+    expect(Object.keys(en.workspace.mobile).length).toBe(mobileKeys.length);
 
     const extractParams = (template: string) =>
       [...template.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();

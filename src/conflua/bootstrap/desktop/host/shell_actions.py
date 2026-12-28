@@ -72,26 +72,26 @@ _MACOS_EDITOR_APP_PATHS: dict[str, tuple[str, ...]] = {
         "~/Applications/Windsurf.app/Contents/Resources/app/bin/windsurf",
     ),
 }
-_WINDOWS_EDITOR_SUBPATHS: dict[str, tuple[tuple[str, str], ...]] = {
+_WINDOWS_EDITOR_SUBPATHS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
     "vscode": (
-        ("LOCALAPPDATA", r"Programs\Microsoft VS Code\Code.exe"),
-        ("LOCALAPPDATA", r"Programs\Microsoft VS Code\bin\code.cmd"),
-        ("ProgramFiles", r"Microsoft VS Code\Code.exe"),
-        ("ProgramFiles", r"Microsoft VS Code\bin\code.cmd"),
-        ("ProgramFiles(x86)", r"Microsoft VS Code\Code.exe"),
-        ("ProgramFiles(x86)", r"Microsoft VS Code\bin\code.cmd"),
+        ("LOCALAPPDATA", ("Programs", "Microsoft VS Code", "Code.exe")),
+        ("LOCALAPPDATA", ("Programs", "Microsoft VS Code", "bin", "code.cmd")),
+        ("ProgramFiles", ("Microsoft VS Code", "Code.exe")),
+        ("ProgramFiles", ("Microsoft VS Code", "bin", "code.cmd")),
+        ("ProgramFiles(x86)", ("Microsoft VS Code", "Code.exe")),
+        ("ProgramFiles(x86)", ("Microsoft VS Code", "bin", "code.cmd")),
     ),
     "cursor": (
-        ("LOCALAPPDATA", r"Programs\cursor\Cursor.exe"),
-        ("LOCALAPPDATA", r"Programs\cursor\resources\app\bin\cursor.cmd"),
-        ("ProgramFiles", r"Cursor\Cursor.exe"),
-        ("ProgramFiles", r"Cursor\resources\app\bin\cursor.cmd"),
+        ("LOCALAPPDATA", ("Programs", "cursor", "Cursor.exe")),
+        ("LOCALAPPDATA", ("Programs", "cursor", "resources", "app", "bin", "cursor.cmd")),
+        ("ProgramFiles", ("Cursor", "Cursor.exe")),
+        ("ProgramFiles", ("Cursor", "resources", "app", "bin", "cursor.cmd")),
     ),
     "windsurf": (
-        ("LOCALAPPDATA", r"Programs\Windsurf\Windsurf.exe"),
-        ("LOCALAPPDATA", r"Programs\Windsurf\bin\windsurf.cmd"),
-        ("ProgramFiles", r"Windsurf\Windsurf.exe"),
-        ("ProgramFiles", r"Windsurf\bin\windsurf.cmd"),
+        ("LOCALAPPDATA", ("Programs", "Windsurf", "Windsurf.exe")),
+        ("LOCALAPPDATA", ("Programs", "Windsurf", "bin", "windsurf.cmd")),
+        ("ProgramFiles", ("Windsurf", "Windsurf.exe")),
+        ("ProgramFiles", ("Windsurf", "bin", "windsurf.cmd")),
     ),
 }
 
@@ -396,11 +396,11 @@ class DesktopWorkspaceActionService:
             if found:
                 return found
         if platform_key == "win32":
-            for env_key, subpath in _WINDOWS_EDITOR_SUBPATHS[editor_id]:
+            for env_key, subparts in _WINDOWS_EDITOR_SUBPATHS[editor_id]:
                 base = os.environ.get(env_key, "")
                 if not base:
                     continue
-                candidate = Path(base) / subpath
+                candidate = Path(base).joinpath(*subparts)
                 if candidate.is_file():
                     return str(candidate)
         elif platform_key == "darwin":
