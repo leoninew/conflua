@@ -5,32 +5,43 @@ import {
   fetchArchivedChannels,
   fetchChannelMessageHeadsSummary,
   fetchChannels,
+  patchChannelReadCursors,
   type Channel,
+  type ChannelMessageHead,
 } from "@/services/channelApi";
 import {
   enableRemoteMode,
   onRemoteRevoked,
   resetRemoteContextForTest,
+  selectDesktopPeer,
   selectInstance,
 } from "@/services/remoteContext";
 import { fetchRooms } from "@/services/roomApi";
 import { useChannelsStore } from "@/stores/channels";
 import { useRoomsStore } from "@/stores/rooms";
 import { useNavigationActivity } from "@/stores/navigationActivity";
+import { desktopPeer } from "../fixtures/desktopPeer";
 import { roomFixture } from "../fixtures/room";
 
 vi.mock("@/services/channelApi", () => ({
   fetchArchivedChannels: vi.fn(),
   fetchChannelMessageHeadsSummary: vi.fn(),
   fetchChannels: vi.fn(),
+  patchChannelReadCursors: vi.fn(),
 }));
 vi.mock("@/services/roomApi", () => ({ fetchRooms: vi.fn() }));
-const head = (roomId: string, latestSeq: number, channelId = "default") => ({
+const head = (
+  roomId: string,
+  latestSeq: number,
+  channelId = "default",
+  seenSeq?: number,
+): ChannelMessageHead => ({
   roomId,
   channelId,
   latestSeq,
+  ...(seenSeq !== undefined ? { seenSeq } : {}),
 });
-const summary = (heads: ReturnType<typeof head>[], hasActiveAgents = true) => ({
+const summary = (heads: ChannelMessageHead[], hasActiveAgents = true) => ({
   heads,
   hasActiveAgents,
 });
@@ -38,6 +49,7 @@ const summary = (heads: ReturnType<typeof head>[], hasActiveAgents = true) => ({
 beforeEach(() => {
   resetRemoteContextForTest();
   vi.mocked(fetchArchivedChannels).mockResolvedValue({ channels: [], total: 0 });
+  vi.mocked(patchChannelReadCursors).mockImplementation(async (cursors) => cursors);
   const data = new Map<string, string>();
   vi.stubGlobal("window", {
     localStorage: {
@@ -347,4 +359,197 @@ it("increments generation on reset() so callers can re-subscribe and keep pollin
   activity.presented("room", "default", 3);
   expect(activity.unread.size).toBe(0);
   stopSecond();
+});
+
+it("syncs server seenSeq, clears dots from other devices, and debounces presented updates", async () => {
+  vi.useFakeTimers();
+  const patch = vi.mocked(patchChannelReadCursors);
+  const store = useNavigationActivity();
+
+  // Empty rows do not lock mode into legacy fallback
+  store.apply([]);
+  store.apply([head("r1", 10, "c1", 6), head("r1", 8, "c2", 4), head("r2", 5, "c1", 5)]);
+  expect(store.unread.get("r1")).toEqual(new Set(["c1", "c2"]));
+  expect(store.unread.has("r2")).toBe(false);
+
+  // Another device reads r1/c2 -> next apply automatically clears its dot
+  store.apply([head("r1", 10, "c1", 6), head("r1", 8, "c2", 8), head("r2", 5, "c1", 5)]);
+  expect(store.unread.get("r1")).toEqual(new Set(["c1"]));
+
+  // Hidden presented is ignored; visible presented optimistically clears and coalesces within 250ms
+  store.presented("r1", "c1", 10);
+  expect(store.unread.get("r1")).toEqual(new Set(["c1"]));
+  expect(patch).not.toHaveBeenCalled();
+
+  store.visible = true;
+  store.presented("r1", "c1", 8);
+  expect(store.unread.get("r1")).toEqual(new Set(["c1"]));
+  await vi.advanceTimersByTimeAsync(150);
+  store.presented("r1", "c1", 10);
+  expect(store.unread.size).toBe(0);
+  expect(patch).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(249);
+  expect(patch).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(patch).toHaveBeenCalledTimes(1);
+  expect(patch).toHaveBeenCalledWith([{ roomId: "r1", channelId: "c1", seenSeq: 10 }]);
+});
+
+it("flushes markChannelRead, markRoomRead, and markAllRead immediately in server-synced mode", async () => {
+  vi.useFakeTimers();
+  const patch = vi.mocked(patchChannelReadCursors);
+  const store = useNavigationActivity();
+
+  store.apply([
+    head("r1", 10, "c1", 5),
+    head("r1", 7, "c2", 2),
+    head("r2", 4, "c1", 4),
+    head("r2", 9, "c2", 3),
+    head("r3", 6, "c1", 1),
+  ]);
+  expect(store.unread.get("r1")).toEqual(new Set(["c1", "c2"]));
+  expect(store.unread.get("r2")).toEqual(new Set(["c2"]));
+  expect(store.unread.get("r3")).toEqual(new Set(["c1"]));
+
+  store.markChannelRead("r1", "c1");
+  expect(store.unread.get("r1")).toEqual(new Set(["c2"]));
+  await Promise.resolve();
+  expect(patch).toHaveBeenNthCalledWith(1, [{ roomId: "r1", channelId: "c1", seenSeq: 10 }]);
+
+  // Already read channel is a no-op
+  store.markChannelRead("r1", "c1");
+  await Promise.resolve();
+  expect(patch).toHaveBeenCalledTimes(1);
+
+  store.markRoomRead("r2");
+  expect(store.unread.has("r2")).toBe(false);
+  await Promise.resolve();
+  expect(patch).toHaveBeenNthCalledWith(2, [{ roomId: "r2", channelId: "c2", seenSeq: 9 }]);
+
+  store.markAllRead();
+  expect(store.unread.size).toBe(0);
+  await Promise.resolve();
+  expect(patch).toHaveBeenNthCalledWith(3, [
+    { roomId: "r1", channelId: "c2", seenSeq: 7 },
+    { roomId: "r3", channelId: "c1", seenSeq: 6 },
+  ]);
+});
+
+it("retains failed cursor updates without clobbering newer cursors and stops on revocation or reset()", async () => {
+  vi.useFakeTimers();
+  enableRemoteMode("pc-home-01");
+  const patch = vi.mocked(patchChannelReadCursors);
+  const store = useNavigationActivity();
+  store.visible = true;
+
+  store.apply([head("r1", 10, "c1", 2), head("r2", 8, "c1", 1)]);
+
+  let rejectFirst!: (reason: unknown) => void;
+  patch.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectFirst = reject;
+      }),
+  );
+
+  // First flush fails while a newer cursor for r1/c1 arrives in the meantime
+  store.presented("r1", "c1", 5);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(patch).toHaveBeenCalledTimes(1);
+  expect(patch).toHaveBeenNthCalledWith(1, [{ roomId: "r1", channelId: "c1", seenSeq: 5 }]);
+
+  store.presented("r1", "c1", 9);
+  rejectFirst(new Error("network down"));
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Subsequent apply with stale server seenSeq=2 retries with newer seq=9 (not clobbered by failed 5)
+  patch.mockResolvedValueOnce([{ roomId: "r1", channelId: "c1", seenSeq: 9 }]);
+  store.apply([head("r1", 10, "c1", 2), head("r2", 8, "c1", 1)]);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(patch).toHaveBeenNthCalledWith(2, [{ roomId: "r1", channelId: "c1", seenSeq: 9 }]);
+
+  // reset() cancels debounced pending updates and never leaks them across devices
+  store.presented("r2", "c1", 8);
+  store.reset();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(patch).toHaveBeenCalledTimes(2);
+
+  // Revocation error during PATCH triggers notifyRemoteRevoked and clears pending work
+  const revoked: string[] = [];
+  const unsubscribe = onRemoteRevoked((code) => revoked.push(code));
+  store.apply([head("r2", 8, "c1", 1)]);
+  patch.mockRejectedValueOnce(
+    new ApiClientError("Revoked", "http_error", { status: 401, code: "grant_revoked" }),
+  );
+  store.markRoomRead("r2");
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(revoked).toEqual(["grant_revoked"]);
+  unsubscribe();
+});
+
+it("shares localStorage read cursors across LAN and Gate Desktop Peers with the same serverDeviceId in legacy fallback mode", () => {
+  const lanPeer = desktopPeer({ targetId: "lan-1", mode: "lan", serverDeviceId: "studio-pc" });
+  const gatePeer = desktopPeer({ targetId: "gate-1", mode: "gate", serverDeviceId: "studio-pc" });
+  const otherPeer = desktopPeer({ targetId: "lan-2", mode: "lan", serverDeviceId: "office-pc" });
+  const patch = vi.mocked(patchChannelReadCursors);
+
+  selectDesktopPeer(lanPeer);
+  const store = useNavigationActivity();
+  store.apply([head("room-1", 5, "c1"), head("room-1", 3, "c2")]);
+  expect(store.unread.size).toBe(0);
+
+  store.apply([head("room-1", 9, "c1"), head("room-1", 6, "c2")]);
+  expect(store.unread.get("room-1")).toEqual(new Set(["c1", "c2"]));
+
+  store.markChannelRead("room-1", "c1");
+  expect(store.unread.get("room-1")).toEqual(new Set(["c2"]));
+  expect(patch).not.toHaveBeenCalled();
+
+  // Switch to Gate peer for the SAME serverDeviceId -> inherits seen-seq for c1 and unread for c2
+  selectDesktopPeer(gatePeer);
+  store.reset();
+  store.apply([head("room-1", 9, "c1"), head("room-1", 6, "c2")]);
+  expect(store.unread.get("room-1")).toEqual(new Set(["c2"]));
+
+  store.markAllRead();
+  expect(store.unread.size).toBe(0);
+  expect(patch).not.toHaveBeenCalled();
+
+  // Switch back to LAN peer -> still read
+  selectDesktopPeer(lanPeer);
+  store.reset();
+  store.apply([head("room-1", 9, "c1"), head("room-1", 6, "c2")]);
+  expect(store.unread.size).toBe(0);
+
+  // Switch to a different serverDeviceId -> isolated baseline
+  selectDesktopPeer(otherPeer);
+  store.reset();
+  store.apply([head("room-1", 12, "c1")]);
+  expect(store.unread.size).toBe(0);
+  store.apply([head("room-1", 15, "c1")]);
+  expect(store.unread.get("room-1")).toEqual(new Set(["c1"]));
+});
+
+it("buffers presented() before first apply() without leaking stale localStorage into server mode", async () => {
+  vi.useFakeTimers();
+  window.localStorage.setItem("conflua:room:r1:channel:c1:seen-seq", "99");
+  const patch = vi.mocked(patchChannelReadCursors);
+  const store = useNavigationActivity();
+  store.visible = true;
+
+  // Timeline renders before first /api/channel/message-heads arrives
+  store.presented("r1", "c1", 10);
+  expect(patch).not.toHaveBeenCalled();
+
+  // First server response arrives with seenSeq=4, latestSeq=12 -> stale 99 must not mask seq 12
+  store.apply([head("r1", 12, "c1", 4)]);
+  expect(store.unread.get("r1")).toEqual(new Set(["c1"]));
+
+  // Buffered presented seq=10 flushes to server after debounce
+  await vi.advanceTimersByTimeAsync(250);
+  expect(patch).toHaveBeenCalledTimes(1);
+  expect(patch).toHaveBeenCalledWith([{ roomId: "r1", channelId: "c1", seenSeq: 10 }]);
 });

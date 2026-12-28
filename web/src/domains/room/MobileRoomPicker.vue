@@ -164,6 +164,13 @@
               :side-offset="4"
               :collision-padding="12"
             >
+              <DropdownMenuItem
+                v-if="roomHasUnread(room.id)"
+                class="room-menu-action"
+                @select="triggerMarkRead(room)"
+              >
+                <AppIcon name="check-check" />{{ t("navigation.markRoomRead") }}
+              </DropdownMenuItem>
               <DropdownMenuItem class="room-menu-action" @select="triggerEdit(room)">
                 <AppIcon name="edit" />{{ t("navigation.edit") }}
               </DropdownMenuItem>
@@ -186,10 +193,23 @@
     </p>
 
     <template #footer>
-      <AppButton class="mobile-project-create-btn" variant="primary" @click="triggerCreate">
-        <template #icon><AppIcon name="plus" /></template>
-        {{ t("navigation.createProject") }}
-      </AppButton>
+      <div class="mobile-project-footer">
+        <AppButton
+          v-if="showMarkAllRead"
+          class="mobile-project-mark-all-btn"
+          variant="secondary"
+          :aria-label="t('navigation.markAllRead')"
+          :title="t('navigation.markAllRead')"
+          @click="triggerMarkAllRead"
+        >
+          <template #icon><AppIcon name="check-check" /></template>
+          {{ t("navigation.markAllRead") }}
+        </AppButton>
+        <AppButton class="mobile-project-create-btn" variant="primary" @click="triggerCreate">
+          <template #icon><AppIcon name="plus" /></template>
+          {{ t("navigation.createProject") }}
+        </AppButton>
+      </div>
     </template>
   </AppSheet>
 </template>
@@ -237,8 +257,16 @@
     rooms: readonly Room[];
     activeRoomId?: string;
     hasActivity: (roomId: string) => boolean;
+    hasUnread?: (roomId: string) => boolean;
+    hasAnyUnread?: boolean;
   }>();
-  const emit = defineEmits<{ create: []; edit: [room: Room]; remove: [room: Room] }>();
+  const emit = defineEmits<{
+    create: [];
+    edit: [room: Room];
+    remove: [room: Room];
+    markRead: [room: Room];
+    markAllRead: [];
+  }>();
   const { t, locale } = useI18n();
   const router = useRouter();
   const open = ref(false);
@@ -259,6 +287,11 @@
   );
   const hasOtherUnread = computed(
     () => countUnreadProjects(props.rooms, props.activeRoomId, props.hasActivity) > 0,
+  );
+  const roomHasUnread = (roomId: string) =>
+    props.hasUnread ? props.hasUnread(roomId) : props.hasActivity(roomId);
+  const showMarkAllRead = computed(
+    () => props.hasAnyUnread ?? props.rooms.some((room) => roomHasUnread(room.id)),
   );
   const triggerAriaLabel = computed(() =>
     [t("navigation.projects"), currentRoom.value?.name].filter(Boolean).join(" · "),
@@ -436,6 +469,18 @@
     sortMenuOpen.value = false;
     open.value = false;
     emit("remove", room);
+  }
+
+  function triggerMarkRead(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
+    emit("markRead", room);
+  }
+
+  function triggerMarkAllRead(): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
+    emit("markAllRead");
   }
 
   function triggerCreate(): void {
@@ -711,8 +756,19 @@
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
   }
+  .mobile-project-footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .mobile-project-mark-all-btn {
+    flex: 0 1 auto;
+    min-height: 44px;
+    white-space: nowrap;
+  }
   .mobile-project-create-btn {
-    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
     min-height: 44px;
   }
 </style>

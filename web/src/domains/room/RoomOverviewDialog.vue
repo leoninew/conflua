@@ -54,6 +54,7 @@
             :highlighted="highlightedIndex === index"
             :keyboard-highlighted="keyboardNavActive && highlightedIndex === index"
             :has-activity="hasActivity(room.id)"
+            :has-unread="roomHasUnread(room.id)"
             :can-open-workspace="canOpenWorkspace"
             :collapsed="Boolean(collapsedRoomIds?.has(room.id))"
             :can-collapse="canCollapseRoom ? canCollapseRoom(room.id) : false"
@@ -61,6 +62,7 @@
             draggable
             @mouseenter="highlightedIndex = index"
             @select="selectFromOverview(room)"
+            @mark-read="emit('markRead', room)"
             @edit="openEditFromOverview(room)"
             @collapse="emit('collapse', room)"
             @uncollapse="emit('uncollapse', room)"
@@ -81,12 +83,14 @@
             :highlighted="highlightedIndex === index"
             :keyboard-highlighted="keyboardNavActive && highlightedIndex === index"
             :has-activity="hasActivity(room.id)"
+            :has-unread="roomHasUnread(room.id)"
             :can-open-workspace="canOpenWorkspace"
             :collapsed="Boolean(collapsedRoomIds?.has(room.id))"
             :can-collapse="canCollapseRoom ? canCollapseRoom(room.id) : false"
             :show-collapse-action="Boolean(collapsedRoomIds)"
             @mouseenter="highlightedIndex = index"
             @select="selectFromOverview(room)"
+            @mark-read="emit('markRead', room)"
             @edit="openEditFromOverview(room)"
             @collapse="emit('collapse', room)"
             @uncollapse="emit('uncollapse', room)"
@@ -101,6 +105,17 @@
       </p>
 
       <footer class="project-overview-footer">
+        <button
+          v-if="showMarkAllRead"
+          type="button"
+          class="project-overview-mark-all-btn"
+          :aria-label="t('navigation.markAllRead')"
+          :title="t('navigation.markAllRead')"
+          @click="emit('markAllRead')"
+        >
+          <AppIcon name="check-check" />
+          <span>{{ t("navigation.markAllRead") }}</span>
+        </button>
         <button type="button" class="project-overview-create-btn" @click="openCreateFromOverview">
           <AppIcon name="plus" />
           <span>{{ t("navigation.createProject") }}</span>
@@ -127,6 +142,8 @@
     rooms: Room[];
     activeRoomId?: string;
     hasActivity: (roomId: string) => boolean;
+    hasUnread?: (roomId: string) => boolean;
+    hasAnyUnread?: boolean;
     canOpenWorkspace?: boolean;
     collapsedRoomIds?: ReadonlySet<string>;
     canCollapseRoom?: (roomId: string) => boolean;
@@ -141,6 +158,8 @@
     collapse: [room: Room];
     uncollapse: [room: Room];
     delete: [room: Room];
+    markRead: [room: Room];
+    markAllRead: [];
     openExplorer: [room: Room];
     openTerminal: [room: Room];
     move: [roomId: string, delta: -1 | 1];
@@ -154,6 +173,11 @@
   const listWrapRef = ref<HTMLElement>();
 
   const filteredRooms = computed(() => filterProjects(props.rooms, searchQuery.value));
+  const roomHasUnread = (roomId: string) =>
+    props.hasUnread ? props.hasUnread(roomId) : props.hasActivity(roomId);
+  const showMarkAllRead = computed(
+    () => props.hasAnyUnread ?? props.rooms.some((room) => roomHasUnread(room.id)),
+  );
   const canDragReorder = computed(
     () => searchQuery.value.trim().length === 0 && props.rooms.length > 1,
   );
@@ -540,15 +564,46 @@
     line-height: var(--line-height-caption);
   }
   .project-overview-footer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     flex-shrink: 0;
     margin-top: 14px;
+  }
+  .project-overview-mark-all-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex: none;
+    min-height: 36px;
+    padding: 6px 12px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 6px;
+    background: transparent;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-body);
+    line-height: var(--line-height-body);
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .project-overview-mark-all-btn:hover {
+    border-color: hsl(var(--primary) / 0.5);
+    background: hsl(var(--primary) / 0.06);
+    color: hsl(var(--primary));
+  }
+  .project-overview-mark-all-btn svg {
+    width: 15px;
+    height: 15px;
   }
   .project-overview-create-btn {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
     min-height: 36px;
     padding: 6px 10px;
     border: 1px dashed hsl(var(--border));

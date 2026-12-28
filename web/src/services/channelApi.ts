@@ -4,11 +4,28 @@ import type { RoomSnapshot } from "@/services/roomApi";
 export type ChannelWorkspaceKind = "existing" | "worktree";
 export type ChannelStatus = "active" | "archived";
 
-export type ChannelMessageHead = { roomId: string; channelId: string; latestSeq: number };
+export type ChannelMessageHead = {
+  roomId: string;
+  channelId: string;
+  latestSeq: number;
+  seenSeq?: number;
+};
 export type ChannelMessageHeadsSummary = {
   heads: ChannelMessageHead[];
   hasActiveAgents: boolean;
 };
+
+export type ReadCursorUpdate = {
+  roomId: string;
+  channelId: string;
+  seenSeq: number;
+};
+
+type PatchReadCursorsResponse = {
+  updated: ReadCursorUpdate[];
+};
+
+const MAX_READ_CURSOR_BATCH = 2000;
 
 export async function fetchChannelMessageHeadsSummary(
   signal: AbortSignal,
@@ -21,6 +38,29 @@ export async function fetchChannelMessageHeadsSummary(
     heads: response.data,
     hasActiveAgents: header !== "0",
   };
+}
+
+export async function patchChannelReadCursors(
+  cursors: ReadCursorUpdate[],
+): Promise<ReadCursorUpdate[]> {
+  if (!cursors.length) {
+    return [];
+  }
+  if (cursors.length <= MAX_READ_CURSOR_BATCH) {
+    const { data } = await apiClient.patch<PatchReadCursorsResponse>("/api/channel/read-cursors", {
+      cursors,
+    });
+    return data.updated;
+  }
+  const updated: ReadCursorUpdate[] = [];
+  for (let offset = 0; offset < cursors.length; offset += MAX_READ_CURSOR_BATCH) {
+    const batch = cursors.slice(offset, offset + MAX_READ_CURSOR_BATCH);
+    const { data } = await apiClient.patch<PatchReadCursorsResponse>("/api/channel/read-cursors", {
+      cursors: batch,
+    });
+    updated.push(...data.updated);
+  }
+  return updated;
 }
 
 export type Channel = {

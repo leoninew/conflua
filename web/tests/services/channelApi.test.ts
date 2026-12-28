@@ -13,6 +13,7 @@ import {
   fetchRoomWorktreeContext,
   fetchWorktreeRemovalPreview,
   issueChannelId,
+  patchChannelReadCursors,
   unarchiveChannel,
   updateChannel,
 } from "@/services/channelApi";
@@ -226,10 +227,10 @@ describe("channel API", () => {
     );
   });
 
-  it("parses X-Conflua-Active-Agents header on channel-message-heads summary", async () => {
+  it("parses X-Conflua-Active-Agents header and optional seenSeq on channel-message-heads summary", async () => {
     const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
       config,
-      data: [{ roomId: "r1", channelId: "c1", latestSeq: 2 }],
+      data: [{ roomId: "r1", channelId: "c1", latestSeq: 5, seenSeq: 2 }],
       headers: {
         "content-type": "application/json",
         "x-conflua-active-agents": "0",
@@ -241,9 +242,38 @@ describe("channel API", () => {
 
     const controller = new AbortController();
     await expect(fetchChannelMessageHeadsSummary(controller.signal)).resolves.toEqual({
-      heads: [{ roomId: "r1", channelId: "c1", latestSeq: 2 }],
+      heads: [{ roomId: "r1", channelId: "c1", latestSeq: 5, seenSeq: 2 }],
       hasActiveAgents: false,
     });
+  });
+
+  it("patches channel read cursors in a batch and skips empty payloads", async () => {
+    const cursors = [
+      { roomId: "r1", channelId: "c1", seenSeq: 12 },
+      { roomId: "r2", channelId: "c2", seenSeq: 4 },
+    ];
+    const adapter = vi.fn(async (config: InternalAxiosRequestConfig) => ({
+      config,
+      data: { updated: cursors },
+      headers: { "content-type": "application/json" },
+      status: 200,
+      statusText: "OK",
+    }));
+    apiClient.defaults.adapter = adapter as AxiosAdapter;
+
+    await expect(patchChannelReadCursors([])).resolves.toEqual([]);
+    expect(adapter).not.toHaveBeenCalled();
+
+    await expect(patchChannelReadCursors(cursors)).resolves.toEqual(cursors);
+    expect(adapter).toHaveBeenCalledOnce();
+    expect(adapter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "patch",
+        url: "/api/channel/read-cursors",
+        data: JSON.stringify({ cursors }),
+        timeout: HTTP_TIMEOUT_MS.fast,
+      }),
+    );
   });
 
   it.each([{}, { name: "Restored API" }])(

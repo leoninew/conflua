@@ -1,8 +1,19 @@
 import { computed, readonly, ref } from "vue";
 import { defineStore } from "pinia";
-import { appCacheKey, channelCacheKey, roomCacheKey } from "@/services/cacheKeys";
-import { fetchChannelMessageHeadsSummary, type ChannelMessageHead } from "@/services/channelApi";
 import {
+  appCacheKey,
+  channelCacheKey,
+  roomCacheKey,
+  type DeviceCacheScope,
+} from "@/services/cacheKeys";
+import {
+  fetchChannelMessageHeadsSummary,
+  patchChannelReadCursors,
+  type ChannelMessageHead,
+  type ReadCursorUpdate,
+} from "@/services/channelApi";
+import {
+  activePeer,
   captureRemoteTarget,
   isRemoteRevocationError,
   notifyRemoteRevoked,
@@ -14,6 +25,7 @@ import { useRoomsStore } from "@/stores/rooms";
 
 const fastPollMs = 5000;
 const maxPollMs = 30000;
+const readCursorDebounceMs = 250;
 
 interface WakeOptions {
   minIntervalMs?: number;
@@ -23,23 +35,37 @@ function sameIds(entries: { id: string }[], expected: ReadonlySet<string>): bool
   return entries.length === expected.size && entries.every(({ id }) => expected.has(id));
 }
 
+function cursorKey(roomId: string, channelId: string): string {
+  return `${encodeURIComponent(roomId)}:${encodeURIComponent(channelId)}`;
+}
+
+function readCursorStorageScope(): DeviceCacheScope | undefined {
+  const peerServerDeviceId = activePeer.value?.serverDeviceId?.trim();
+  return peerServerDeviceId ? { kind: "instance", id: peerServerDeviceId } : undefined;
+}
+
 export const useNavigationActivity = defineStore("navigationActivity", () => {
   const initializedFallback = new Set<string>();
   const heads = ref<ChannelMessageHead[]>([]);
   const seen = ref<Record<string, number>>({});
   const visible = ref(false);
   const activeGeneration = ref(0);
+  let syncMode: "unknown" | "server" | "legacy" = "unknown";
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  const pendingCursors = new Map<string, ReadCursorUpdate>();
+  let flushingCursors = false;
+  let flushImmediatePending = false;
   let wakeCallback: ((options?: WakeOptions) => void) | undefined;
   let stopActiveSubscription: (() => void) | undefined;
 
   function isInitialized(): boolean {
-    const key = appCacheKey("message-dots-initialized");
+    const key = appCacheKey("message-dots-initialized", readCursorStorageScope());
     const storage = browserStorage();
     return storage ? storage.getItem(key) === "1" : initializedFallback.has(key);
   }
 
   function markInitialized(): void {
-    const key = appCacheKey("message-dots-initialized");
+    const key = appCacheKey("message-dots-initialized", readCursorStorageScope());
     const storage = browserStorage();
     if (storage) {
       storage.setItem(key, "1");
@@ -48,28 +74,170 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     }
   }
 
-  function advance(key: string, seq: number) {
+  function clearFlushTimer(): void {
+    if (flushTimer !== undefined) {
+      clearTimeout(flushTimer);
+      flushTimer = undefined;
+    }
+  }
+
+  function advanceMemory(roomId: string, channelId: string, seq: number): boolean {
+    const key = cursorKey(roomId, channelId);
+    const current = seen.value[key] ?? 0;
+    const next = Math.max(current, seq);
+    if (next !== current) {
+      seen.value[key] = next;
+      return true;
+    }
+    return false;
+  }
+
+  function advanceLocal(roomId: string, channelId: string, seq: number): boolean {
+    const key = cursorKey(roomId, channelId);
+    const storageKey = channelCacheKey(roomId, channelId, "seen-seq", readCursorStorageScope());
     const storage = browserStorage();
-    const stored = Number(storage?.getItem(key)) || 0;
-    const next = Math.max(stored, seen.value[key] ?? 0, seq);
-    if (next !== seen.value[key]) {
+    const stored = Number(storage?.getItem(storageKey)) || 0;
+    const current = seen.value[key] ?? 0;
+    const next = Math.max(stored, current, seq);
+    const changed = next !== current;
+    if (changed) {
       seen.value[key] = next;
     }
     if (next > stored) {
-      storage?.setItem(key, String(next));
+      storage?.setItem(storageKey, String(next));
+    }
+    return changed;
+  }
+
+  function enqueueCursor(roomId: string, channelId: string, seenSeq: number): void {
+    const key = cursorKey(roomId, channelId);
+    const existing = pendingCursors.get(key);
+    if (!existing || seenSeq > existing.seenSeq) {
+      pendingCursors.set(key, { roomId, channelId, seenSeq });
+    }
+  }
+
+  function scheduleCursorFlush(): void {
+    clearFlushTimer();
+    flushTimer = setTimeout(() => {
+      flushTimer = undefined;
+      void flushReadCursors(false);
+    }, readCursorDebounceMs);
+  }
+
+  async function flushReadCursors(immediate = false): Promise<void> {
+    if (syncMode !== "server" || pendingCursors.size === 0) {
+      return;
+    }
+    if (flushingCursors) {
+      if (immediate) {
+        flushImmediatePending = true;
+      }
+      return;
+    }
+    clearFlushTimer();
+    const batch = [...pendingCursors.entries()];
+    pendingCursors.clear();
+    const flushGeneration = activeGeneration.value;
+    const remoteTarget = captureRemoteTarget();
+    flushingCursors = true;
+    let flushSucceeded = false;
+    try {
+      const updated = await patchChannelReadCursors(batch.map(([, item]) => item));
+      if (flushGeneration !== activeGeneration.value) {
+        return;
+      }
+      flushSucceeded = true;
+      for (const item of updated) {
+        if (typeof item.seenSeq === "number" && Number.isFinite(item.seenSeq)) {
+          advanceMemory(item.roomId, item.channelId, item.seenSeq);
+        }
+      }
+    } catch (caught) {
+      if (flushGeneration !== activeGeneration.value) {
+        return;
+      }
+      if (isRemoteRevocationError(caught)) {
+        clearFlushTimer();
+        pendingCursors.clear();
+        flushImmediatePending = false;
+        notifyRemoteRevoked(caught.code, remoteTarget);
+        return;
+      }
+      for (const [key, item] of batch) {
+        const newer = pendingCursors.get(key);
+        if (!newer || item.seenSeq > newer.seenSeq) {
+          pendingCursors.set(key, item);
+        }
+      }
+    } finally {
+      if (flushGeneration === activeGeneration.value) {
+        flushingCursors = false;
+        const runImmediate = flushImmediatePending;
+        flushImmediatePending = false;
+        if (syncMode === "server" && pendingCursors.size > 0) {
+          if (runImmediate) {
+            void flushReadCursors(true);
+          } else if (flushSucceeded) {
+            scheduleCursorFlush();
+          }
+        }
+      }
     }
   }
 
   function apply(rows: ChannelMessageHead[]) {
+    const hasServerSeen = rows.some(
+      (row) => typeof row.seenSeq === "number" && Number.isFinite(row.seenSeq),
+    );
+    if (hasServerSeen) {
+      syncMode = "server";
+    }
+    if (syncMode === "server") {
+      const serverSeenByKey = new Map<string, number>();
+      for (const row of rows) {
+        const serverSeen =
+          typeof row.seenSeq === "number" && Number.isFinite(row.seenSeq) && row.seenSeq > 0
+            ? row.seenSeq
+            : 0;
+        advanceMemory(row.roomId, row.channelId, serverSeen);
+        if (typeof row.seenSeq === "number" && Number.isFinite(row.seenSeq)) {
+          serverSeenByKey.set(cursorKey(row.roomId, row.channelId), row.seenSeq);
+        }
+      }
+      heads.value = rows;
+      if (pendingCursors.size > 0) {
+        for (const [key, item] of pendingCursors) {
+          const remoteSeen = serverSeenByKey.get(key);
+          if (remoteSeen !== undefined && remoteSeen >= item.seenSeq) {
+            pendingCursors.delete(key);
+          }
+        }
+        if (pendingCursors.size > 0 && !flushingCursors && flushTimer === undefined) {
+          scheduleCursorFlush();
+        }
+      }
+      return;
+    }
+
+    if (rows.length === 0) {
+      heads.value = rows;
+      return;
+    }
+
+    syncMode = "legacy";
     const initialized = isInitialized();
     for (const row of rows) {
-      advance(
-        channelCacheKey(row.roomId, row.channelId, "seen-seq"),
-        initialized ? 0 : row.latestSeq,
-      );
+      advanceLocal(row.roomId, row.channelId, initialized ? 0 : row.latestSeq);
     }
     if (!initialized) {
       markInitialized();
+    }
+    if (pendingCursors.size > 0) {
+      for (const item of pendingCursors.values()) {
+        advanceLocal(item.roomId, item.channelId, item.seenSeq);
+      }
+      pendingCursors.clear();
     }
     heads.value = rows;
   }
@@ -77,7 +245,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
   const unread = computed(() => {
     const rooms = new Map<string, Set<string>>();
     for (const { roomId, channelId, latestSeq } of heads.value) {
-      if (latestSeq <= (seen.value[channelCacheKey(roomId, channelId, "seen-seq")] ?? 0)) {
+      if (latestSeq <= (seen.value[cursorKey(roomId, channelId)] ?? 0)) {
         continue;
       }
       const channels = rooms.get(roomId) ?? new Set<string>();
@@ -88,9 +256,58 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
   });
 
   function presented(roomId: string, channelId: string, seq: number) {
-    if (visible.value) {
-      advance(channelCacheKey(roomId, channelId, "seen-seq"), seq);
+    if (!visible.value || !Number.isFinite(seq) || seq <= 0) {
+      return;
     }
+    if (syncMode === "server") {
+      if (advanceMemory(roomId, channelId, seq)) {
+        enqueueCursor(roomId, channelId, seq);
+        scheduleCursorFlush();
+      }
+      return;
+    }
+    if (syncMode === "legacy") {
+      advanceLocal(roomId, channelId, seq);
+      return;
+    }
+    if (advanceMemory(roomId, channelId, seq)) {
+      enqueueCursor(roomId, channelId, seq);
+    }
+  }
+
+  function markHeadsRead(targetHeads: ChannelMessageHead[]): void {
+    let enqueued = false;
+    for (const row of targetHeads) {
+      const currentSeen = seen.value[cursorKey(row.roomId, row.channelId)] ?? 0;
+      if (row.latestSeq <= currentSeen) {
+        continue;
+      }
+      if (syncMode === "server") {
+        advanceMemory(row.roomId, row.channelId, row.latestSeq);
+        enqueueCursor(row.roomId, row.channelId, row.latestSeq);
+        enqueued = true;
+      } else {
+        advanceLocal(row.roomId, row.channelId, row.latestSeq);
+      }
+    }
+    if (syncMode === "server" && enqueued) {
+      clearFlushTimer();
+      void flushReadCursors(true);
+    }
+  }
+
+  function markChannelRead(roomId: string, channelId: string): void {
+    markHeadsRead(
+      heads.value.filter((row) => row.roomId === roomId && row.channelId === channelId),
+    );
+  }
+
+  function markRoomRead(roomId: string): void {
+    markHeadsRead(heads.value.filter((row) => row.roomId === roomId));
+  }
+
+  function markAllRead(): void {
+    markHeadsRead(heads.value);
   }
 
   function wake(options?: WakeOptions) {
@@ -100,6 +317,11 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
   function reset(): void {
     activeGeneration.value += 1;
     stopActiveSubscription?.();
+    clearFlushTimer();
+    pendingCursors.clear();
+    flushingCursors = false;
+    flushImmediatePending = false;
+    syncMode = "unknown";
     heads.value = [];
     seen.value = {};
     initializedFallback.clear();
@@ -150,6 +372,9 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     function terminate() {
       terminated = true;
       shouldPoll = false;
+      clearFlushTimer();
+      pendingCursors.clear();
+      flushImmediatePending = false;
       stop();
     }
     const unsubscribeRevoked = onRemoteRevoked(() => {
@@ -185,7 +410,8 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
               return (
                 previous?.roomId === row.roomId &&
                 previous.channelId === row.channelId &&
-                previous.latestSeq === row.latestSeq
+                previous.latestSeq === row.latestSeq &&
+                previous.seenSeq === row.seenSeq
               );
             });
           pollMs = stable ? Math.min(maxPollMs, pollMs * 2) : fastPollMs;
@@ -270,6 +496,9 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     visible,
     generation: readonly(activeGeneration),
     presented,
+    markChannelRead,
+    markRoomRead,
+    markAllRead,
     subscribe,
     apply,
     wake,

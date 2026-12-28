@@ -51,6 +51,7 @@ class RequestTransactionMiddleware:
                 "/api/preferences",
                 "/api/preferences/codex-proxy/apply",
                 "/api/ui-order",
+                "/api/channel/read-cursors",
                 "/api/app",
                 "/api/filesystem/directories",
             }

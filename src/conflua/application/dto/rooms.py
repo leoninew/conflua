@@ -23,6 +23,7 @@ class ChannelMessageHead(RoomModel):
     room_id: str
     channel_id: str
     latest_seq: int
+    seen_seq: int = 0
 
 
 class RoomSummary(RoomModel):

@@ -42,6 +42,7 @@ from conflua.application.errors.members import (
     SessionUnavailableError,
 )
 from conflua.application.errors.preferences import PreferenceReadError, PreferenceWriteError
+from conflua.application.errors.read_cursors import ReadCursorsReadError, ReadCursorsWriteError
 from conflua.application.errors.ui_order import UiOrderReadError, UiOrderWriteError
 from conflua.application.workspace_files.errors import WorkspaceFilesError
 from conflua.domain.rooms.errors import (
@@ -94,6 +95,8 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(PreferenceWriteError)(preferences_exception_handler)
     app.exception_handler(UiOrderReadError)(ui_order_exception_handler)
     app.exception_handler(UiOrderWriteError)(ui_order_exception_handler)
+    app.exception_handler(ReadCursorsReadError)(read_cursors_exception_handler)
+    app.exception_handler(ReadCursorsWriteError)(read_cursors_exception_handler)
     app.exception_handler(SessionCreationUnknownError)(session_creation_unknown_handler)
     app.exception_handler(MemberAdditionFailedError)(member_addition_failed_handler)
     app.exception_handler(MemberRemovalPartialError)(member_removal_partial_handler)
@@ -160,6 +163,23 @@ async def ui_order_exception_handler(
     response = error_json_response(request, 503, code=code)
     get_logger(request).error(
         "UI order operation failed request_id=%s", response.headers["X-Request-Id"], exc_info=exc
+    )
+    return response
+
+
+async def read_cursors_exception_handler(
+    request: Request, exc: ReadCursorsReadError | ReadCursorsWriteError
+) -> JSONResponse:
+    code = (
+        "read_cursors_read_failed"
+        if isinstance(exc, ReadCursorsReadError)
+        else "read_cursors_save_failed"
+    )
+    response = error_json_response(request, 503, code=code)
+    get_logger(request).error(
+        "Read cursors operation failed request_id=%s",
+        response.headers["X-Request-Id"],
+        exc_info=exc,
     )
     return response
 
