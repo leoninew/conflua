@@ -17,7 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
@@ -38,6 +38,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_LOG_PATH = REPO_ROOT / "build" / "desktop-restart.log"
 DEFAULT_DETACH_DELAY_SECONDS = 4
 WINDOWS_DETACHED_FLAGS = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+_HOST_TERMINAL_ENV_PREFIX = "ORCA_"
+_MAKE_TERMINAL_ENV_KEYS = frozenset({"MAKE_TERMOUT", "MAKE_TERMERR"})
+_TERM_PROGRAM_ENV_KEYS = frozenset({"TERM_PROGRAM", "TERM_PROGRAM_VERSION"})
 
 
 @dataclass(frozen=True)
@@ -326,6 +329,28 @@ def run_checked(
         raise RuntimeError(f"{label} failed with exit code {returncode}")
 
 
+def build_desktop_launch_env(
+    base_env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Return a sanitized environment for launching the packaged desktop app."""
+    source: Mapping[str, str] = os.environ if base_env is None else base_env
+    is_orca_terminal = any(
+        key.upper() == "TERM_PROGRAM" and value.strip().lower() == "orca"
+        for key, value in source.items()
+    )
+    sanitized: dict[str, str] = {}
+    for key, value in source.items():
+        upper = key.upper()
+        if upper.startswith(_HOST_TERMINAL_ENV_PREFIX):
+            continue
+        if upper in _MAKE_TERMINAL_ENV_KEYS:
+            continue
+        if is_orca_terminal and upper in _TERM_PROGRAM_ENV_KEYS:
+            continue
+        sanitized[key] = value
+    return sanitized
+
+
 def launch_desktop_app(
     package_dir: Path,
     executable: Path,
@@ -338,15 +363,17 @@ def launch_desktop_app(
     if not executable.is_file():
         raise FileNotFoundError(f"Build completed but executable not found at: {executable}")
 
+    launch_env = build_desktop_launch_env()
     logger.step(f"Step 3/3: Launching newly built Conflua ({executable})...")
     if system == "darwin":
-        subprocess.run(["/usr/bin/open", "-a", str(package_dir)], check=True)
+        subprocess.run(["/usr/bin/open", "-a", str(package_dir)], check=True, env=launch_env)
         logger.step(f"Conflua launch command completed: {package_dir}")
         return None
 
     started = subprocess.Popen(
         [str(executable)],
         cwd=package_dir,
+        env=launch_env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

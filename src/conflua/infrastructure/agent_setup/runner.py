@@ -40,6 +40,7 @@ from conflua.infrastructure.agent_setup.locator import (
     probe_agent_version,
     resolve_agent_executable,
 )
+from conflua.infrastructure.runtimes.network import sanitize_host_terminal_env
 
 LINUX_TERMINAL_CANDIDATES: tuple[str, ...] = (
     "x-terminal-emulator",
@@ -60,7 +61,7 @@ def build_install_env(
     https_proxy: str,
     base_env: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    env = dict(os.environ if base_env is None else base_env)
+    env = sanitize_host_terminal_env(base_env)
     env["NO_COLOR"] = "1"
     env["CI"] = "1"
     entry = get_catalog_entry(runtime)
@@ -78,7 +79,7 @@ def build_install_env(
 def build_proxy_env(
     https_proxy: str, *, base_env: Mapping[str, str] | None = None
 ) -> dict[str, str]:
-    env = dict(os.environ if base_env is None else base_env)
+    env = sanitize_host_terminal_env(base_env)
     proxy = https_proxy.strip()
     if proxy:
         env["HTTPS_PROXY"] = proxy

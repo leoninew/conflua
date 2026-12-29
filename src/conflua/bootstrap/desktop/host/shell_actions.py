@@ -26,6 +26,7 @@ from conflua.application.workspace_files.ports import WorkspaceGitReader
 from conflua.bootstrap.desktop.host.server import DesktopAppServices
 from conflua.domain.rooms.errors import RoomConflictError, RoomNotFoundError
 from conflua.infrastructure.persistence.dependencies import create_repository_scope
+from conflua.infrastructure.runtimes.network import sanitize_host_terminal_env
 from conflua.infrastructure.workspace_files.local_git import LocalWorkspaceGitReader
 
 logger = logging.getLogger("conflua.desktop")
@@ -173,6 +174,7 @@ class DesktopWorkspaceActionService:
             if sys.platform == "darwin":
                 subprocess.Popen(
                     ["open", "-a", "Terminal", str(resolved)],
+                    env=sanitize_host_terminal_env(),
                     close_fds=True,
                     shell=False,
                 )
@@ -236,6 +238,7 @@ class DesktopWorkspaceActionService:
         )
         popen_kwargs: dict[str, Any] = {
             "cwd": str(root_dir),
+            "env": sanitize_host_terminal_env(),
             "shell": False,
             "stdin": subprocess.DEVNULL,
             "stdout": subprocess.DEVNULL,
@@ -426,6 +429,7 @@ class DesktopWorkspaceActionService:
                 subprocess.Popen(
                     [executable, *args],
                     cwd=str(resolved),
+                    env=sanitize_host_terminal_env(),
                     shell=False,
                     creationflags=creationflags,
                 )
@@ -440,6 +444,7 @@ class DesktopWorkspaceActionService:
                 subprocess.Popen(
                     [executable],
                     cwd=str(resolved),
+                    env=sanitize_host_terminal_env(),
                     close_fds=True,
                     shell=False,
                 )

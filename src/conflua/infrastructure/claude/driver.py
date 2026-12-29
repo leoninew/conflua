@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
@@ -49,7 +48,7 @@ CACHE_SECONDS = 30.0
 
 
 def _key(config: ClaudeRuntimeConfig) -> LaunchKey:
-    environment = dict(os.environ) | https_proxy_overrides(config.https_proxy)
+    environment = child_environment(https_proxy_overrides(config.https_proxy))
     return config.command, sha256(json.dumps(environment, sort_keys=True).encode()).digest()
 
 

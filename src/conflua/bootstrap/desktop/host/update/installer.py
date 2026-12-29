@@ -14,6 +14,7 @@ from conflua.bootstrap.desktop.host.update.release import (
     DesktopPlatformTarget,
     is_newer_version,
 )
+from conflua.infrastructure.runtimes.network import sanitize_host_terminal_env
 
 LAST_UPDATE_ERROR_FILENAME = "last-update-error.json"
 _PERSISTED_APPLY_ERROR_CODES = frozenset({"install_dir_locked", "install_failed"})
@@ -200,8 +201,11 @@ def _sh_quote(value: str) -> str:
 
 
 def _sanitized_updater_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
-    source = os.environ if base_env is None else base_env
-    return {key: value for key, value in source.items() if key not in _PYINSTALLER_ENV_KEYS}
+    return {
+        key: value
+        for key, value in sanitize_host_terminal_env(base_env).items()
+        if key not in _PYINSTALLER_ENV_KEYS
+    }
 
 
 def _resolve_windows_powershell() -> str:

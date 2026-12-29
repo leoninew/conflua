@@ -54,6 +54,10 @@ def test_hydrate_macos_shell_environment_replaces_minimal_path_and_filters_vars(
                     "HTTPS_PROXY=http://from-shell:7890",
                     "CONFLUA_PROFILE=debug",
                     "DYLD_LIBRARY_PATH=/bad/lib",
+                    "ORCA_PANE_KEY=pane-1",
+                    "orca_tab_id=tab-1",
+                    "TERM_PROGRAM=Orca",
+                    "TERM_PROGRAM_VERSION=1.0.0",
                     "__VFOX_PID=999",
                     "PWD=/tmp/elsewhere",
                     "SHLVL=2",
@@ -72,6 +76,10 @@ def test_hydrate_macos_shell_environment_replaces_minimal_path_and_filters_vars(
         "HTTP_PROXY": "http://existing:8080",
         "PYTHONHOME": "/bundled/python",
         "DYLD_FALLBACK_LIBRARY_PATH": "/bundled/lib",
+        "ORCA_PANE_KEY": "pane-from-host",
+        "orca_agent_hook_port": "9999",
+        "TERM_PROGRAM": "Orca",
+        "TERM_PROGRAM_VERSION": "1.0.0",
     }
 
     assert shell_env.hydrate_macos_shell_environment(env, home=tmp_path) is True
@@ -81,6 +89,10 @@ def test_hydrate_macos_shell_environment_replaces_minimal_path_and_filters_vars(
     assert cwd == str(tmp_path)
     assert "PYTHONHOME" not in probe_env
     assert "DYLD_FALLBACK_LIBRARY_PATH" not in probe_env
+    assert "ORCA_PANE_KEY" not in probe_env
+    assert "orca_agent_hook_port" not in probe_env
+    assert "TERM_PROGRAM" not in probe_env
+    assert "TERM_PROGRAM_VERSION" not in probe_env
 
     entries = env["PATH"].split(os.pathsep)
     assert entries[:4] == [
@@ -97,10 +109,14 @@ def test_hydrate_macos_shell_environment_replaces_minimal_path_and_filters_vars(
     assert env["HTTPS_PROXY"] == "http://from-shell:7890"
     assert "CONFLUA_PROFILE" not in env
     assert "DYLD_LIBRARY_PATH" not in env
+    assert "orca_tab_id" not in env
     assert "__VFOX_PID" not in env
     assert "PWD" not in env
     assert "SHLVL" not in env
     assert "_" not in env
+    assert shell_env._should_import_env_key("ORCA_PANE_KEY") is False
+    assert shell_env._should_import_env_key("orca_tab_id") is False
+    assert shell_env._should_import_env_key("Orca_Agent_Pane") is False
 
 
 def test_hydrate_macos_shell_environment_preserves_custom_path_precedence(

@@ -587,3 +587,64 @@ def test_open_in_editor_supports_whitelisted_git_worktree_and_rejects_forged(
         popen.assert_not_called()
     finally:
         db.close()
+
+
+def test_open_in_terminal_and_editor_strip_host_orca_environment(
+    tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    room_dir = tmp_path / "workspace"
+    room_dir.mkdir()
+    app, db = _create_app_with_room(tmp_path, room_dir=room_dir)
+    monkeypatch.setenv("ORCA_PANE_KEY", "pane-leak")
+    monkeypatch.setenv("ORCA_AGENT_HOOK_ENDPOINT", "http://127.0.0.1:9999")
+    monkeypatch.setenv("TERM_PROGRAM", "Orca")
+    monkeypatch.setenv("TERM_PROGRAM_VERSION", "1.0.0")
+    monkeypatch.setenv("CONFLUA_SHELL_ACTION_KEEP", "kept")
+    try:
+        service = DesktopWorkspaceActionService(app)
+        popen = Mock()
+        monkeypatch.setattr(subprocess, "Popen", popen)
+
+        def assert_sanitized_env() -> None:
+            env = popen.call_args.kwargs["env"]
+            assert isinstance(env, dict)
+            assert not any(key.upper().startswith("ORCA_") for key in env)
+            assert not any(key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in env)
+            assert env["CONFLUA_SHELL_ACTION_KEEP"] == "kept"
+            assert any(key.upper() == "PATH" for key in env)
+
+        # Windows terminal
+        monkeypatch.setattr(sys, "platform", "win32")
+        monkeypatch.setattr(
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which",
+            lambda name: "C:\\Windows\\wt.exe" if name == "wt.exe" else None,
+        )
+        assert service.open_in_terminal("room-1") == {"status": "ok"}
+        assert_sanitized_env()
+
+        # macOS terminal
+        popen.reset_mock()
+        monkeypatch.setattr(sys, "platform", "darwin")
+        assert service.open_in_terminal("room-1") == {"status": "ok"}
+        assert_sanitized_env()
+
+        # Linux terminal
+        popen.reset_mock()
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which",
+            lambda name: "/usr/bin/xterm" if name == "xterm" else None,
+        )
+        assert service.open_in_terminal("room-1") == {"status": "ok"}
+        assert_sanitized_env()
+
+        # External editor
+        popen.reset_mock()
+        monkeypatch.setattr(
+            "conflua.bootstrap.desktop.host.shell_actions.shutil.which",
+            lambda name: "/usr/bin/code" if name == "code" else None,
+        )
+        assert service.open_in_editor("room-1") == {"status": "ok", "editor": "vscode"}
+        assert_sanitized_env()
+    finally:
+        db.close()

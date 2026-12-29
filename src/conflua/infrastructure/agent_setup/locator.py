@@ -375,11 +375,11 @@ def probe_agent_version(
 ) -> str | None:
     try:
         argv = _wrap_runtime_command(runtime, [resolved_path, "--version"])
-        env: dict[str, str] | None = None
+        overrides: Mapping[str, str] | None = None
         if runtime == "antigravity":
             from conflua.infrastructure.antigravity.dialect import ANTIGRAVITY_CHILD_ENV
 
-            env = child_environment(ANTIGRAVITY_CHILD_ENV)
+            overrides = ANTIGRAVITY_CHILD_ENV
         completed = subprocess.run(
             argv,
             stdin=subprocess.DEVNULL,
@@ -389,7 +389,7 @@ def probe_agent_version(
             errors="replace",
             timeout=timeout,
             check=False,
-            env=env,
+            env=child_environment(overrides),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except Exception:

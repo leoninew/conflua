@@ -524,3 +524,50 @@ def test_claude_prompt_blocks_render_slash_inline_and_avoid_duplicate_headers(
             "text": "/conflua:lead MCP: github\n\n检查 /conflua:check\n\nchannelId:ch1",
         }
     ]
+
+
+def test_claude_cache_key_and_auth_probe_ignore_host_orca_env(
+    config: ClaudeRuntimeConfig,
+    launches: dict[str, list[FakeClaudeLaunch]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from conflua.infrastructure.claude.driver import _key
+
+    auth_envs: list[dict[str, str]] = []
+
+    def capture_auth_run(
+        command: Sequence[str], **kwargs: Any
+    ) -> subprocess.CompletedProcess[bytes]:
+        auth_envs.append(dict(kwargs["env"]))
+        payload = {"loggedIn": True, "projectsDirectory": str(Path.cwd())}
+        return subprocess.CompletedProcess(
+            list(command), 0, stdout=json.dumps(payload).encode("utf-8")
+        )
+
+    monkeypatch.setattr("conflua.infrastructure.claude.driver.subprocess.run", capture_auth_run)
+    monkeypatch.delenv("ORCA_PANE_KEY", raising=False)
+    monkeypatch.delenv("ORCA_AGENT_PANE", raising=False)
+    monkeypatch.delenv("TERM_PROGRAM", raising=False)
+    monkeypatch.delenv("TERM_PROGRAM_VERSION", raising=False)
+    baseline_key = _key(config)
+
+    monkeypatch.setenv("ORCA_PANE_KEY", "pane-1")
+    monkeypatch.setenv("ORCA_AGENT_PANE", "agent-1")
+    monkeypatch.setenv("TERM_PROGRAM", "Orca")
+    monkeypatch.setenv("TERM_PROGRAM_VERSION", "1.0.0")
+    assert _key(config) == baseline_key
+
+    adapter = ClaudeRuntimeAdapter(config_provider=lambda: config, conflua_url="http://server")
+    try:
+        first_models = adapter.list_models()
+        monkeypatch.setenv("ORCA_PANE_KEY", "pane-2")
+        second_models = adapter.list_models()
+        assert second_models == first_models
+        assert sum(len(items) for items in launches.values()) == 1
+        assert len(auth_envs) == 1
+        assert not any(key.upper().startswith("ORCA_") for key in auth_envs[0])
+        assert not any(
+            key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in auth_envs[0]
+        )
+    finally:
+        adapter.close()

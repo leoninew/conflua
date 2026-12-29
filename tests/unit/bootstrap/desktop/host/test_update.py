@@ -1096,6 +1096,9 @@ def test_macos_updater_script_and_launch_external_updater(
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     monkeypatch.setenv("_MEIPASS2", "/tmp/old-bundle")
     monkeypatch.setenv("PYTHONPATH", "/tmp/old-bundle/_internal")
+    monkeypatch.setenv("ORCA_PANE_KEY", "pane-mac")
+    monkeypatch.setenv("TERM_PROGRAM", "Orca")
+    monkeypatch.setenv("TERM_PROGRAM_VERSION", "1.0.0")
     monkeypatch.setenv("CONFLUA_TEST_KEEP", "keep-value")
 
     updates_root = tmp_path / "updates"
@@ -1121,6 +1124,8 @@ def test_macos_updater_script_and_launch_external_updater(
     assert kwargs["close_fds"] is True
     assert "_MEIPASS2" not in kwargs["env"]
     assert "PYTHONPATH" not in kwargs["env"]
+    assert not any(key.upper().startswith("ORCA_") for key in kwargs["env"])
+    assert not any(key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in kwargs["env"])
     assert kwargs["env"]["CONFLUA_TEST_KEEP"] == "keep-value"
 
 
@@ -1168,6 +1173,9 @@ def test_windows_updater_script_and_launch_external_updater(
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
     monkeypatch.setenv("_MEIPASS2", r"C:\tmp\old-bundle")
     monkeypatch.setenv("PYTHONPATH", r"C:\tmp\old-bundle\_internal")
+    monkeypatch.setenv("ORCA_PANE_KEY", "pane-win")
+    monkeypatch.setenv("TERM_PROGRAM", "Orca")
+    monkeypatch.setenv("TERM_PROGRAM_VERSION", "1.0.0")
     monkeypatch.setenv("CONFLUA_TEST_KEEP", "keep-value")
 
     updates_root = tmp_path / "updates"
@@ -1194,7 +1202,24 @@ def test_windows_updater_script_and_launch_external_updater(
     assert kwargs["close_fds"] is True
     assert "_MEIPASS2" not in kwargs["env"]
     assert "PYTHONPATH" not in kwargs["env"]
+    assert not any(key.upper().startswith("ORCA_") for key in kwargs["env"])
+    assert not any(key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in kwargs["env"])
     assert kwargs["env"]["CONFLUA_TEST_KEEP"] == "keep-value"
+
+    sanitized_non_orca = installer_mod._sanitized_updater_env(
+        {
+            "PATH": r"C:\Windows\System32",
+            "_MEIPASS2": r"C:\old",
+            "orca_tab_id": "tab-1",
+            "TERM_PROGRAM": "WezTerm",
+            "TERM_PROGRAM_VERSION": "2026",
+        }
+    )
+    assert sanitized_non_orca == {
+        "PATH": r"C:\Windows\System32",
+        "TERM_PROGRAM": "WezTerm",
+        "TERM_PROGRAM_VERSION": "2026",
+    }
 
 
 def test_desktop_update_early_return_branches_do_not_deadlock_and_emit_outside_lock(

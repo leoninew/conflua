@@ -2,6 +2,7 @@ use crate::job_object::JobObject;
 use crate::protocol::{parse_sidecar_event, ErrorPayload, ReadyPayload, SidecarEvent};
 use crate::updater::{UpdaterMode, UPDATER_MODE_ENV_VAR};
 use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -22,6 +23,75 @@ pub const SHELL_ONLY_ENV_VARS: &[&str] = &[
     "CONFLUA_DESKTOP_STARTUP_TIMEOUT_SECONDS",
     UPDATER_MODE_ENV_VAR,
 ];
+
+const HOST_TERMINAL_ENV_PREFIX: &str = "ORCA_";
+const TERM_PROGRAM_ENV_KEY: &str = "TERM_PROGRAM";
+const TERM_PROGRAM_VERSION_ENV_KEY: &str = "TERM_PROGRAM_VERSION";
+const ORCA_TERM_PROGRAM_VALUE: &str = "orca";
+
+/// Return `true` when an environment variable key belongs to a host Orca terminal session
+/// and must not leak into the sidecar process tree.
+pub fn is_stripped_host_terminal_env_key(key: &str, is_orca_terminal: bool) -> bool {
+    if key
+        .get(..HOST_TERMINAL_ENV_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(HOST_TERMINAL_ENV_PREFIX))
+    {
+        return true;
+    }
+    is_orca_terminal
+        && (key.eq_ignore_ascii_case(TERM_PROGRAM_ENV_KEY)
+            || key.eq_ignore_ascii_case(TERM_PROGRAM_VERSION_ENV_KEY))
+}
+
+/// Collect host Orca terminal environment variable keys to remove from a child command.
+///
+/// Strips all keys with an ASCII case-insensitive `ORCA_` prefix, and also strips
+/// `TERM_PROGRAM` / `TERM_PROGRAM_VERSION` when `TERM_PROGRAM` (trimmed, ASCII
+/// case-insensitive) equals `"orca"`. Never touches `PATH` or regular variables.
+pub fn collect_stripped_host_terminal_env_keys<I, K, V>(env_vars: I) -> Vec<OsString>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<OsStr>,
+    V: AsRef<OsStr>,
+{
+    let entries: Vec<(OsString, OsString)> = env_vars
+        .into_iter()
+        .map(|(k, v)| (k.as_ref().to_os_string(), v.as_ref().to_os_string()))
+        .collect();
+
+    let is_orca_terminal = entries.iter().any(|(key, value)| {
+        key.to_string_lossy()
+            .eq_ignore_ascii_case(TERM_PROGRAM_ENV_KEY)
+            && value
+                .to_string_lossy()
+                .trim()
+                .eq_ignore_ascii_case(ORCA_TERM_PROGRAM_VALUE)
+    });
+
+    entries
+        .into_iter()
+        .filter_map(|(key, _)| {
+            let key_str = key.to_string_lossy();
+            if is_stripped_host_terminal_env_key(&key_str, is_orca_terminal) {
+                Some(key)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// Remove host Orca terminal environment variables from `cmd` based on `env_vars`.
+pub fn strip_host_terminal_env<I, K, V>(cmd: &mut Command, env_vars: I)
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<OsStr>,
+    V: AsRef<OsStr>,
+{
+    for key in collect_stripped_host_terminal_env_keys(env_vars) {
+        cmd.env_remove(key);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SidecarCommandSpec {
@@ -333,6 +403,7 @@ impl SidecarHandle {
         for var in SHELL_ONLY_ENV_VARS {
             cmd.env_remove(var);
         }
+        strip_host_terminal_env(&mut cmd, std::env::vars_os());
 
         #[cfg(windows)]
         {
@@ -749,5 +820,104 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strips_orca_env_vars_and_orca_term_program_preserving_normal_vars() {
+        let env_vars = vec![
+            ("PATH", r"C:\Tools;C:\Users\dev\.local\bin"),
+            ("CONFLUA_PROFILE", "prod"),
+            ("HTTPS_PROXY", "http://127.0.0.1:7890"),
+            ("ORCA", "keep-exact-no-underscore"),
+            ("MY_ORCA_FLAG", "keep-non-prefix"),
+            ("ORCA_PANE_KEY", "pane-123"),
+            ("ORCA_AGENT_PANE", "1"),
+            ("orca_tab_id", "tab-456"),
+            ("Orca_Agent_Hook_Endpoint", "http://127.0.0.1:4321"),
+            ("TERM_PROGRAM", " Orca "),
+            ("TERM_PROGRAM_VERSION", "1.4.2"),
+            ("term_program_version", "1.4.2"),
+        ];
+
+        let stripped: Vec<String> =
+            collect_stripped_host_terminal_env_keys(env_vars.iter().copied())
+                .into_iter()
+                .map(|k| k.to_string_lossy().into_owned())
+                .collect();
+
+        assert_eq!(
+            stripped,
+            vec![
+                "ORCA_PANE_KEY",
+                "ORCA_AGENT_PANE",
+                "orca_tab_id",
+                "Orca_Agent_Hook_Endpoint",
+                "TERM_PROGRAM",
+                "TERM_PROGRAM_VERSION",
+                "term_program_version",
+            ]
+        );
+
+        let mut cmd = Command::new("conflua-cli");
+        strip_host_terminal_env(&mut cmd, env_vars);
+        let removed_keys: Vec<String> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert!(removed_keys.contains(&"ORCA_PANE_KEY".to_string()));
+        assert!(removed_keys.contains(&"orca_tab_id".to_string()));
+        assert!(removed_keys.contains(&"TERM_PROGRAM".to_string()));
+        assert!(removed_keys.contains(&"TERM_PROGRAM_VERSION".to_string()));
+        assert!(!removed_keys.contains(&"PATH".to_string()));
+        assert!(!removed_keys.contains(&"CONFLUA_PROFILE".to_string()));
+        assert!(!removed_keys.contains(&"HTTPS_PROXY".to_string()));
+        assert!(!removed_keys.contains(&"ORCA".to_string()));
+        assert!(!removed_keys.contains(&"MY_ORCA_FLAG".to_string()));
+    }
+
+    #[test]
+    fn preserves_non_orca_term_program_while_stripping_orca_prefix() {
+        let env_vars = vec![
+            ("PATH", "/usr/local/bin:/usr/bin"),
+            ("CONFLUA_PROFILE", "dev"),
+            ("ORCA_PANE_KEY", "pane-999"),
+            ("orca_worktree_id", "wt-1"),
+            ("TERM_PROGRAM", "WezTerm"),
+            ("TERM_PROGRAM_VERSION", "20260101"),
+        ];
+
+        let stripped: Vec<String> =
+            collect_stripped_host_terminal_env_keys(env_vars.iter().copied())
+                .into_iter()
+                .map(|k| k.to_string_lossy().into_owned())
+                .collect();
+
+        assert_eq!(stripped, vec!["ORCA_PANE_KEY", "orca_worktree_id"]);
+
+        let vscode_env = vec![
+            ("term_program", "vscode"),
+            ("TERM_PROGRAM_VERSION", "1.99.0"),
+            ("ORCA_TAB_ID", "tab-x"),
+        ];
+        let vscode_stripped: Vec<String> = collect_stripped_host_terminal_env_keys(vscode_env)
+            .into_iter()
+            .map(|k| k.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(vscode_stripped, vec!["ORCA_TAB_ID"]);
+
+        let mut cmd = Command::new("conflua-cli");
+        strip_host_terminal_env(&mut cmd, env_vars);
+        let removed_keys: Vec<String> = cmd
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(removed_keys.len(), 2);
+        assert!(removed_keys.contains(&"ORCA_PANE_KEY".to_string()));
+        assert!(removed_keys.contains(&"orca_worktree_id".to_string()));
+        assert!(!removed_keys.contains(&"TERM_PROGRAM".to_string()));
+        assert!(!removed_keys.contains(&"TERM_PROGRAM_VERSION".to_string()));
+        assert!(!removed_keys.contains(&"PATH".to_string()));
     }
 }
