@@ -67,6 +67,13 @@ struct QueueQuery {
     limit: i64,
 }
 
+#[derive(Debug, Deserialize)]
+struct QueueClearQuery {
+    member_id: Option<String>,
+    #[serde(default)]
+    clear_codex: bool,
+}
+
 async fn list_messages(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
@@ -555,22 +562,167 @@ async fn queue_list(
     .into_response())
 }
 
+async fn clear_codex_queue_targets(
+    state: &AppState,
+    targets: &[(String, Option<String>)],
+) -> Value {
+    use conflua_runtimes::codex::rpc::CodexStdioClient;
+    use conflua_runtimes::process::https_proxy_overrides;
+    use conflua_runtimes::traits::RuntimeError;
+    use std::time::Duration;
+
+    let mut deleted = 0u64;
+    let mut not_found = 0u64;
+    let mut rejected = 0u64;
+    let mut unknown = 0u64;
+    let mut without_receipt = 0u64;
+
+    let mut remote_targets: Vec<(&str, &str)> = Vec::new();
+    for (session_id, submission_id) in targets {
+        match submission_id.as_deref().filter(|s| !s.is_empty()) {
+            Some(sub_id) => remote_targets.push((session_id.as_str(), sub_id)),
+            None => without_receipt += 1,
+        }
+    }
+
+    if !remote_targets.is_empty() {
+        let prefs = state.preferences.load().unwrap_or_default();
+        let codex_prefs = prefs.agents.and_then(|a| a.codex);
+        let codex_path = codex_prefs
+            .as_ref()
+            .and_then(|c| c.path.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("codex")
+            .to_string();
+        let proxy = codex_prefs
+            .as_ref()
+            .and_then(|c| c.https_proxy.as_deref())
+            .map(str::trim)
+            .unwrap_or("");
+        let env = https_proxy_overrides(proxy);
+        let env_opt = (!env.is_empty()).then_some(&env);
+        let command = vec![
+            codex_path,
+            "app-server".to_string(),
+            "--listen".to_string(),
+            "stdio://".to_string(),
+        ];
+
+        match CodexStdioClient::spawn(&command, Duration::from_secs(15), env_opt, None).await {
+            Ok(client) => {
+                let init_ok = client
+                    .call(
+                        "initialize",
+                        json!({
+                            "clientInfo": {
+                                "name": "conflua",
+                                "version": state.config.version,
+                            }
+                        }),
+                    )
+                    .await
+                    .is_ok()
+                    && client.notify("initialized", json!({})).await.is_ok();
+                if !init_ok {
+                    unknown += remote_targets.len() as u64;
+                } else {
+                    for (session_id, sub_id) in remote_targets {
+                        match client
+                            .call(
+                                "thread/queue/delete",
+                                json!({
+                                    "threadId": session_id,
+                                    "queuedSubmissionId": sub_id,
+                                }),
+                            )
+                            .await
+                        {
+                            Ok(res) => match res.get("deleted").and_then(Value::as_bool) {
+                                Some(true) => deleted += 1,
+                                Some(false) => not_found += 1,
+                                None => unknown += 1,
+                            },
+                            Err(RuntimeError::RpcRejected { .. }) => rejected += 1,
+                            Err(_) => unknown += 1,
+                        }
+                    }
+                }
+                client.close().await;
+            }
+            Err(_) => {
+                unknown += remote_targets.len() as u64;
+            }
+        }
+    }
+
+    json!({
+        "deleted": deleted,
+        "notFound": not_found,
+        "rejected": rejected,
+        "unknown": unknown,
+        "withoutReceipt": without_receipt,
+    })
+}
+
 async fn queue_clear(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
+    Query(query): Query<QueueClearQuery>,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    if let Some(ref mid) = query.member_id {
+        if mid.contains('\0') {
+            return Err(AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid,
+            ));
+        }
+    }
     let ch = state
         .storage
         .get_channel(&channel_id)
         .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if let Some(mid) = query.member_id.as_deref() {
+        let found = state
+            .storage
+            .find_member(&ch.room_id, &ch.id, mid)
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?;
+        if found.is_none() {
+            return Err(AppError::new(
+                DomainError::not_found("member_not_found", "聊天室成员不存在"),
+                rid,
+            ));
+        }
+    }
+    let outcome = state
+        .storage
+        .cancel_unfinished_deliveries_for_channel(
+            &ch.room_id,
+            &ch.id,
+            query.member_id.as_deref(),
+            Utc::now(),
+        )
+        .await
         .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(json!({
-        "channelId": ch.id,
-        "clearedDeliveries": 0,
-    }))
-    .into_response())
+    if query.clear_codex {
+        let codex_queue = clear_codex_queue_targets(&state, &outcome.codex_targets).await;
+        Ok(Json(json!({
+            "removedMessages": outcome.removed_messages,
+            "codexQueue": codex_queue,
+        }))
+        .into_response())
+    } else {
+        Ok(Json(json!({
+            "removedMessages": outcome.removed_messages,
+        }))
+        .into_response())
+    }
 }
 
 async fn queue_delete(
@@ -584,14 +736,26 @@ async fn queue_delete(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let exists = state
+        .storage
+        .find_message(&ch.room_id, &ch.id, &message_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if exists.is_none() {
+        return Err(AppError::new(
+            DomainError::not_found("message_not_found", "消息不存在"),
+            rid,
+        ));
+    }
     let cleared = state
         .storage
         .cancel_unfinished_deliveries_for_message(&ch.room_id, &ch.id, &message_id, Utc::now())
         .await
         .map_err(|e| AppError::new(e, rid))?;
     Ok(Json(json!({
-        "messageId": message_id,
-        "clearedDeliveries": cleared,
+        "removedMessages": u64::from(cleared > 0),
     }))
     .into_response())
 }
@@ -879,5 +1043,181 @@ mod tests {
                 .len(),
             17
         );
+    }
+
+    #[tokio::test]
+    async fn queue_clear_cancels_unfinished_deliveries_and_returns_cleared_message_queue() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use conflua_domain::models::{
+            Channel, ChannelStatus, Member, Presence, Room, Session, WorkspaceKind,
+        };
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+        use tower::ServiceExt;
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("qclear_http.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: dir.path().to_string_lossy().to_string(),
+                raw_workspace_path: dir.path().to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "general".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "s1".into(),
+                    name: "bot".into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "用户".into(),
+                    initials: "用".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "user".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "a1".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("s1".into()),
+                    group_id: None,
+                    name: "bot".into(),
+                    initials: "BO".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage.clone(),
+        )
+        .unwrap();
+        let _ = publish_internal(
+            state.clone(),
+            "c1".into(),
+            None,
+            PublishMessageBody {
+                publication_id: Some("pub-q1".into()),
+                content: "queued work".into(),
+                mentioned_member_ids: vec!["a1".into()],
+                mentioned_group_ids: vec![],
+                reply_to_message_id: None,
+                reply_to_message_seq: None,
+                capabilities: vec![],
+            },
+            "req-q1".into(),
+        )
+        .await
+        .unwrap();
+
+        let app = crate::build_app(state);
+        // Clear with default clear_codex=false
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/channel/c1/queue?member_id=a1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["removedMessages"], 1);
+        assert!(body.get("codexQueue").is_none());
+
+        // Clear again with clear_codex=true returns codexQueue object
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/channel/c1/queue?clear_codex=true")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body["removedMessages"], 0);
+        assert!(body["codexQueue"].is_object());
+        assert_eq!(storage.count_messages("r1", "c1").await.unwrap(), 1);
     }
 }

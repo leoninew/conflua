@@ -20,6 +20,14 @@ pub enum PublishOutcome {
     Existing(Message),
 }
 
+/// Result of cancelling unfinished deliveries for a channel queue clear.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClearedQueueDeliveries {
+    pub removed_messages: u64,
+    pub cleared_deliveries: u64,
+    pub codex_targets: Vec<(String, Option<String>)>,
+}
+
 /// Complete payload returned by an atomic delivery claim inside a channel transaction.
 #[derive(Debug, Clone)]
 pub struct ClaimedDeliveryRow {
@@ -1973,6 +1981,281 @@ impl Storage {
         }
     }
 
+    pub async fn cancel_unfinished_deliveries_for_channel(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        member_id: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<ClearedQueueDeliveries, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let now_str = format_ts(now);
+                let changed_rows = if let Some(mid) = member_id {
+                    sqlx::query(
+                        "UPDATE deliveries
+                         SET is_deleted = 1, deleted_at = ?, updated_at = ?
+                         WHERE room_id = ?
+                           AND channel_id = ?
+                           AND is_deleted = 0
+                           AND status IN ('pending', 'submitting', 'queued')
+                           AND message_id IN (
+                               SELECT m.id FROM messages m
+                               WHERE m.room_id = ? AND m.channel_id = ? AND m.is_deleted = 0
+                                 AND (
+                                     m.publisher_id = ?
+                                     OR EXISTS (
+                                         SELECT 1 FROM message_recipients mr
+                                         WHERE mr.room_id = m.room_id
+                                           AND mr.channel_id = m.channel_id
+                                           AND mr.message_id = m.id
+                                           AND mr.member_id = ?
+                                     )
+                                 )
+                           )
+                         RETURNING id, message_id",
+                    )
+                    .bind(&now_str)
+                    .bind(&now_str)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(mid)
+                    .bind(mid)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                } else {
+                    sqlx::query(
+                        "UPDATE deliveries
+                         SET is_deleted = 1, deleted_at = ?, updated_at = ?
+                         WHERE room_id = ?
+                           AND channel_id = ?
+                           AND is_deleted = 0
+                           AND status IN ('pending', 'submitting', 'queued')
+                         RETURNING id, message_id",
+                    )
+                    .bind(&now_str)
+                    .bind(&now_str)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                };
+
+                let mut distinct_messages = HashSet::new();
+                for row in &changed_rows {
+                    let delivery_id: String = row.get("id");
+                    let msg_id: String = row.get("message_id");
+                    distinct_messages.insert(msg_id.clone());
+                    append_room_event_sqlite_conn(
+                        &mut tx,
+                        room_id,
+                        channel_id,
+                        "delivery",
+                        &delivery_id,
+                        Some(&msg_id),
+                        now,
+                    )
+                    .await?;
+                }
+
+                let target_rows = if let Some(mid) = member_id {
+                    sqlx::query(
+                        "SELECT target_session_id, queued_submission_id
+                         FROM deliveries
+                         WHERE room_id = ?
+                           AND channel_id = ?
+                           AND is_deleted = 1
+                           AND status IN ('submitting', 'queued')
+                           AND submission_method IS NOT 'steer'
+                           AND message_id IN (
+                               SELECT m.id FROM messages m
+                               WHERE m.room_id = ? AND m.channel_id = ? AND m.is_deleted = 0
+                                 AND (
+                                     m.publisher_id = ?
+                                     OR EXISTS (
+                                         SELECT 1 FROM message_recipients mr
+                                         WHERE mr.room_id = m.room_id
+                                           AND mr.channel_id = m.channel_id
+                                           AND mr.message_id = m.id
+                                           AND mr.member_id = ?
+                                     )
+                                 )
+                           )",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(mid)
+                    .bind(mid)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                } else {
+                    sqlx::query(
+                        "SELECT target_session_id, queued_submission_id
+                         FROM deliveries
+                         WHERE room_id = ?
+                           AND channel_id = ?
+                           AND is_deleted = 1
+                           AND status IN ('submitting', 'queued')
+                           AND submission_method IS NOT 'steer'",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                };
+
+                let codex_targets: Vec<(String, Option<String>)> = target_rows
+                    .iter()
+                    .map(|r| (r.get("target_session_id"), r.get("queued_submission_id")))
+                    .collect();
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(ClearedQueueDeliveries {
+                    removed_messages: distinct_messages.len() as u64,
+                    cleared_deliveries: changed_rows.len() as u64,
+                    codex_targets,
+                })
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                let changed_rows = if let Some(mid) = member_id {
+                    sqlx::query(
+                        "UPDATE deliveries
+                         SET is_deleted = true, deleted_at = $1, updated_at = $1
+                         WHERE room_id = $2
+                           AND channel_id = $3
+                           AND NOT is_deleted
+                           AND status IN ('pending', 'submitting', 'queued')
+                           AND message_id IN (
+                               SELECT m.id FROM messages m
+                               WHERE m.room_id = $2 AND m.channel_id = $3 AND NOT m.is_deleted
+                                 AND (
+                                     m.publisher_id = $4
+                                     OR EXISTS (
+                                         SELECT 1 FROM message_recipients mr
+                                         WHERE mr.room_id = m.room_id
+                                           AND mr.channel_id = m.channel_id
+                                           AND mr.message_id = m.id
+                                           AND mr.member_id = $4
+                                     )
+                                 )
+                           )
+                         RETURNING id, message_id",
+                    )
+                    .bind(now)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(mid)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                } else {
+                    sqlx::query(
+                        "UPDATE deliveries
+                         SET is_deleted = true, deleted_at = $1, updated_at = $1
+                         WHERE room_id = $2
+                           AND channel_id = $3
+                           AND NOT is_deleted
+                           AND status IN ('pending', 'submitting', 'queued')
+                         RETURNING id, message_id",
+                    )
+                    .bind(now)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                };
+
+                let mut distinct_messages = HashSet::new();
+                for row in &changed_rows {
+                    let delivery_id: String = row.get("id");
+                    let msg_id: String = row.get("message_id");
+                    distinct_messages.insert(msg_id.clone());
+                    append_room_event_pg_conn(
+                        &mut tx,
+                        room_id,
+                        channel_id,
+                        "delivery",
+                        &delivery_id,
+                        Some(&msg_id),
+                        now,
+                    )
+                    .await?;
+                }
+
+                let target_rows = if let Some(mid) = member_id {
+                    sqlx::query(
+                        "SELECT target_session_id, queued_submission_id
+                         FROM deliveries
+                         WHERE room_id = $1
+                           AND channel_id = $2
+                           AND is_deleted
+                           AND status IN ('submitting', 'queued')
+                           AND submission_method IS DISTINCT FROM 'steer'
+                           AND message_id IN (
+                               SELECT m.id FROM messages m
+                               WHERE m.room_id = $1 AND m.channel_id = $2 AND NOT m.is_deleted
+                                 AND (
+                                     m.publisher_id = $3
+                                     OR EXISTS (
+                                         SELECT 1 FROM message_recipients mr
+                                         WHERE mr.room_id = m.room_id
+                                           AND mr.channel_id = m.channel_id
+                                           AND mr.message_id = m.id
+                                           AND mr.member_id = $3
+                                     )
+                                 )
+                           )",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(mid)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                } else {
+                    sqlx::query(
+                        "SELECT target_session_id, queued_submission_id
+                         FROM deliveries
+                         WHERE room_id = $1
+                           AND channel_id = $2
+                           AND is_deleted
+                           AND status IN ('submitting', 'queued')
+                           AND submission_method IS DISTINCT FROM 'steer'",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                };
+
+                let codex_targets: Vec<(String, Option<String>)> = target_rows
+                    .iter()
+                    .map(|r| (r.get("target_session_id"), r.get("queued_submission_id")))
+                    .collect();
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(ClearedQueueDeliveries {
+                    removed_messages: distinct_messages.len() as u64,
+                    cleared_deliveries: changed_rows.len() as u64,
+                    codex_targets,
+                })
+            }
+        }
+    }
+
     pub async fn cancel_unfinished_deliveries_for_message(
         &self,
         room_id: &str,
@@ -1983,39 +2266,63 @@ impl Storage {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
-                let affected = sqlx::query(
+                let changed_ids: Vec<String> = sqlx::query_scalar(
                     "UPDATE deliveries SET is_deleted = 1, deleted_at = ?, updated_at = ?
-                     WHERE room_id = ? AND channel_id = ? AND message_id = ? AND is_deleted = 0 AND status IN ('pending', 'submitting', 'queued')",
+                     WHERE room_id = ? AND channel_id = ? AND message_id = ? AND is_deleted = 0 AND status IN ('pending', 'submitting', 'queued')
+                     RETURNING id",
                 )
                 .bind(format_ts(at))
                 .bind(format_ts(at))
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(message_id)
-                .execute(&mut *tx)
+                .fetch_all(&mut *tx)
                 .await
-                .map_err(map_sqlx_error)?
-                .rows_affected();
+                .map_err(map_sqlx_error)?;
+                for delivery_id in &changed_ids {
+                    append_room_event_sqlite_conn(
+                        &mut tx,
+                        room_id,
+                        channel_id,
+                        "delivery",
+                        delivery_id,
+                        Some(message_id),
+                        at,
+                    )
+                    .await?;
+                }
                 tx.commit().await.map_err(map_sqlx_error)?;
-                Ok(affected)
+                Ok(changed_ids.len() as u64)
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
                 lock_channel_pg(&mut tx, room_id, channel_id).await?;
-                let affected = sqlx::query(
+                let changed_ids: Vec<String> = sqlx::query_scalar(
                     "UPDATE deliveries SET is_deleted = true, deleted_at = $1, updated_at = $1
-                     WHERE room_id = $2 AND channel_id = $3 AND message_id = $4 AND NOT is_deleted AND status IN ('pending', 'submitting', 'queued')",
+                     WHERE room_id = $2 AND channel_id = $3 AND message_id = $4 AND NOT is_deleted AND status IN ('pending', 'submitting', 'queued')
+                     RETURNING id",
                 )
                 .bind(at)
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(message_id)
-                .execute(&mut *tx)
+                .fetch_all(&mut *tx)
                 .await
-                .map_err(map_sqlx_error)?
-                .rows_affected();
+                .map_err(map_sqlx_error)?;
+                for delivery_id in &changed_ids {
+                    append_room_event_pg_conn(
+                        &mut tx,
+                        room_id,
+                        channel_id,
+                        "delivery",
+                        delivery_id,
+                        Some(message_id),
+                        at,
+                    )
+                    .await?;
+                }
                 tx.commit().await.map_err(map_sqlx_error)?;
-                Ok(affected)
+                Ok(changed_ids.len() as u64)
             }
         }
     }
@@ -2301,4 +2608,238 @@ enum PgBind {
     Text(String),
     I64(i64),
     Ts(DateTime<Utc>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{migrate_sqlite, open_sqlite_pool};
+    use conflua_domain::models::{
+        Channel, ChannelStatus, Member, MemberKind, Presence, Room, Session, WorkspaceKind,
+    };
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn cancel_unfinished_deliveries_for_channel_scopes_by_member_and_records_events() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("queue_clear.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: "/tmp/ws".into(),
+                raw_workspace_path: "/tmp/ws".into(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "general".into(),
+                description: String::new(),
+                working_path: "/tmp/ws".into(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+
+        for (sid, mid, name) in [("s1", "a1", "Alpha"), ("s2", "a2", "Beta")] {
+            storage
+                .upsert_session(
+                    "r1",
+                    &Session {
+                        id: sid.into(),
+                        name: name.into(),
+                        provider: "codex".into(),
+                        runtime: "codex".into(),
+                        model: None,
+                        presence: Presence::Available,
+                        observed_at: Some(now),
+                        can_rename: true,
+                    },
+                )
+                .await
+                .unwrap();
+            storage
+                .insert_member(
+                    "r1",
+                    "c1",
+                    &Member {
+                        id: mid.into(),
+                        kind: MemberKind::Agent,
+                        session_id: Some(sid.into()),
+                        group_id: None,
+                        name: name.into(),
+                        initials: "AB".into(),
+                        presence: Presence::Available,
+                        activity: "idle".into(),
+                        activity_source: "codex".into(),
+                        observed_at: Some(now),
+                        deleted_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "用户".into(),
+                    initials: "用".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "user".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let make_delivery = |id: &str, mid: &str, sid: &str, status: DeliveryStatus| Delivery {
+            id: id.into(),
+            target_member_id: mid.into(),
+            target_session_id: sid.into(),
+            client_message_id: format!("cid-{id}"),
+            status,
+            updated_at: now,
+            deleted_at: None,
+            queued_at: (status == DeliveryStatus::Queued).then_some(now),
+            received_at: (status == DeliveryStatus::Received).then_some(now),
+            received_item_id: (status == DeliveryStatus::Received).then(|| "item-1".into()),
+            received_turn_id: (status == DeliveryStatus::Received).then(|| "turn-1".into()),
+            activation_attempted_at: None,
+            note: None,
+            queued_submission_id: (status == DeliveryStatus::Queued).then(|| format!("sub-{id}")),
+            receipt: None,
+            error: None,
+            submission_method: (status == DeliveryStatus::Queued)
+                .then_some(SubmissionMethod::Queue),
+            steered_turn_id: None,
+        };
+
+        // Message 1: u1 -> a1 (queued) and a2 (pending)
+        let m1 = Message {
+            id: "m1".into(),
+            publication_id: Some("p1".into()),
+            seq: 1,
+            sender_id: "u1".into(),
+            sender_name: "用户".into(),
+            content: "msg 1".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec!["a1".into(), "a2".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["a1".into(), "a2".into()],
+            reply_to_message_id: None,
+            created_at: now,
+            deliveries: vec![
+                make_delivery("d1", "a1", "s1", DeliveryStatus::Queued),
+                make_delivery("d2", "a2", "s2", DeliveryStatus::Pending),
+            ],
+        };
+        // Message 2: a2 -> a1 (pending) + already received delivery shouldn't be deleted
+        let m2 = Message {
+            id: "m2".into(),
+            publication_id: Some("p2".into()),
+            seq: 2,
+            sender_id: "a2".into(),
+            sender_name: "Beta".into(),
+            content: "msg 2".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec!["a1".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["a1".into()],
+            reply_to_message_id: None,
+            created_at: now,
+            deliveries: vec![make_delivery("d3", "a1", "s1", DeliveryStatus::Pending)],
+        };
+        // Message 3: u1 -> a2 (received only)
+        let m3 = Message {
+            id: "m3".into(),
+            publication_id: Some("p3".into()),
+            seq: 3,
+            sender_id: "u1".into(),
+            sender_name: "用户".into(),
+            content: "msg 3".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec!["a2".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["a2".into()],
+            reply_to_message_id: None,
+            created_at: now,
+            deliveries: vec![make_delivery("d4", "a2", "s2", DeliveryStatus::Received)],
+        };
+        storage.insert_message("r1", "c1", &m1).await.unwrap();
+        storage.insert_message("r1", "c1", &m2).await.unwrap();
+        storage.insert_message("r1", "c1", &m3).await.unwrap();
+
+        // Clear scoped to u1: matches m1 (sender=u1, 2 deliveries -> 1 distinct message)
+        // and leaves m2 (a2->a1) active and m3 (received) untouched!
+        let out_u1 = storage
+            .cancel_unfinished_deliveries_for_channel("r1", "c1", Some("u1"), now)
+            .await
+            .unwrap();
+        assert_eq!(out_u1.removed_messages, 1);
+        assert_eq!(out_u1.cleared_deliveries, 2);
+        assert_eq!(
+            out_u1.codex_targets,
+            vec![("s1".into(), Some("sub-d1".into()))]
+        );
+        assert_eq!(
+            storage.count_active_deliveries("r1", "c1").await.unwrap(),
+            1
+        );
+
+        // Clear remaining channel queue without member filter -> clears m2's pending delivery
+        let out_all = storage
+            .cancel_unfinished_deliveries_for_channel("r1", "c1", None, now)
+            .await
+            .unwrap();
+        assert_eq!(out_all.removed_messages, 1);
+        assert_eq!(out_all.cleared_deliveries, 1);
+        assert_eq!(
+            storage.count_active_deliveries("r1", "c1").await.unwrap(),
+            0
+        );
+        // Received delivery on m3 remains intact
+        let loaded_m3 = storage
+            .find_message("r1", "c1", "m3")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded_m3.deliveries[0].status, DeliveryStatus::Received);
+        assert!(loaded_m3.deliveries[0].deleted_at.is_none());
+        // Delivery events were appended
+        let events = storage
+            .list_room_events_after("r1", "c1", 0, 50)
+            .await
+            .unwrap();
+        assert_eq!(events.iter().filter(|e| e.kind == "delivery").count(), 3);
+    }
 }
