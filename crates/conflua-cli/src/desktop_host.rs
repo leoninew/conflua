@@ -240,18 +240,26 @@ impl ExitSessionPort for LiveExitSessionPort {
         let runtime_adapter = Arc::clone(&self.runtime_adapter);
         run_async_blocking(&self.handle, async move {
             let mut failures = Vec::new();
+            let mut closed: Vec<(String, String)> = Vec::new();
             for sid in session_ids {
+                let mut resolved_runtime = "unknown".to_string();
                 if let Ok(Some(runtime)) = storage.find_session_runtime(&sid).await {
                     let trimmed = runtime.trim();
                     if !trimmed.is_empty() {
                         runtime_adapter.remember_session_runtime(&sid, trimmed);
+                        resolved_runtime = trimmed.to_string();
                     }
                 }
                 match runtime_adapter.close_session(&sid).await {
-                    Ok(_) => {}
+                    Ok(_) => {
+                        closed.push((sid, resolved_runtime));
+                    }
                     Err(err)
                         if err.code == "session_not_found"
-                            || err.kind == DomainErrorKind::NotFound => {}
+                            || err.kind == DomainErrorKind::NotFound =>
+                    {
+                        closed.push((sid, resolved_runtime));
+                    }
                     Err(err) => {
                         let status = if matches!(
                             err.kind,
@@ -264,6 +272,23 @@ impl ExitSessionPort for LiveExitSessionPort {
                         };
                         failures.push(DesktopExitSessionFailure::new(sid, err.code, status));
                     }
+                }
+            }
+            for (sid, runtime) in closed {
+                if let Err(err) = storage
+                    .mark_session_and_members_offline_now(&sid, "会话已关闭", &runtime)
+                    .await
+                {
+                    tracing::warn!(
+                        session_id = %sid,
+                        error = %err,
+                        "unable to persist desktop exit session as offline"
+                    );
+                    failures.push(DesktopExitSessionFailure::new(
+                        sid,
+                        "session_offline_update_failed",
+                        "unknown",
+                    ));
                 }
             }
             Ok(failures)
@@ -1129,7 +1154,8 @@ mod tests {
             Some("channel_not_found")
         );
 
-        // ExitSessionPort deduplicates active sessions and excludes archived channels
+        // ExitSessionPort deduplicates active sessions and excludes archived channels,
+        // and persists closed sessions + active bound members as offline in DB.
         let exit_port = LiveExitSessionPort::new(
             storage.clone(),
             Arc::new(NoopRuntimeAdapterPort),
@@ -1140,6 +1166,33 @@ mod tests {
             vec!["sess-active".to_string()]
         );
         assert!(exit_port.close_active_sessions().unwrap().is_empty());
+
+        let sess_after = storage
+            .find_session("r1", "sess-active")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sess_after.presence, Presence::Offline);
+        let m1_after = storage
+            .find_member("r1", "c_default", "m1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(m1_after.presence, Presence::Offline);
+        assert_eq!(m1_after.activity, "会话已关闭");
+        let m2_after = storage
+            .find_member("r1", "c_wt", "m2")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(m2_after.presence, Presence::Offline);
+        assert_eq!(m2_after.activity, "会话已关闭");
+        let m3_archived = storage
+            .find_member("r1", "c_arch", "m3")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(m3_archived.presence, Presence::Available);
 
         // Bridge update manager initializes cleanly and exposes state
         let event_bus = DesktopEventBus::default();
