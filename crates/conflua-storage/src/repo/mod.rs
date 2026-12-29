@@ -5,7 +5,10 @@ pub mod messages;
 pub mod rooms;
 pub mod tasks;
 
-pub use messages::{ClaimedDeliveryRow, PublishOutcome};
+pub use messages::{
+    validate_publication_replay, ClaimedDeliveryRow, MessageWindowPage, PublicationRecord,
+    PublishOutcome, QueueMessagePage,
+};
 
 use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::DomainError;
@@ -118,11 +121,155 @@ impl UnitOfWork<'_> {
     }
 }
 
+pub const MAX_SEARCH_FILTER_ITEMS: usize = 20;
+pub const MAX_SEARCH_FILTER_ITEM_LENGTH: usize = 200;
+
+/// Structured 17-field message search filter aligned with `application/dto/messages.py`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessageSearchFilter {
+    pub sender_ids: Vec<String>,
+    pub exclude_sender_ids: Vec<String>,
+    pub recipient_ids: Vec<String>,
+    pub exclude_recipient_ids: Vec<String>,
+    pub group_ids: Vec<String>,
+    pub exclude_group_ids: Vec<String>,
+    pub group_names: Vec<String>,
+    pub exclude_group_names: Vec<String>,
+    pub terms: Vec<String>,
+    pub exclude_terms: Vec<String>,
+    pub created_after: Option<DateTime<Utc>>,
+    pub created_before: Option<DateTime<Utc>>,
+    pub seq_min: Option<i64>,
+    pub seq_max: Option<i64>,
+    pub has_reply: Option<bool>,
+    pub has_code: Option<bool>,
+    pub has_image: Option<bool>,
+}
+
+fn normalize_filter_list(
+    values: Vec<String>,
+    field_name: &str,
+) -> Result<Vec<String>, DomainError> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in values {
+        if raw.contains('\0') {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "Validation error",
+            ));
+        }
+        let cleaned = raw.trim();
+        if cleaned.is_empty() {
+            continue;
+        }
+        if cleaned.chars().count() > MAX_SEARCH_FILTER_ITEM_LENGTH {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                format!("{field_name} 单项最多 {MAX_SEARCH_FILTER_ITEM_LENGTH} 字符"),
+            ));
+        }
+        if seen.insert(cleaned.to_string()) {
+            out.push(cleaned.to_string());
+        }
+    }
+    if out.len() > MAX_SEARCH_FILTER_ITEMS {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            format!("{field_name} 最多指定 {MAX_SEARCH_FILTER_ITEMS} 项"),
+        ));
+    }
+    Ok(out)
+}
+
+impl MessageSearchFilter {
+    pub fn is_empty(&self) -> bool {
+        self.sender_ids.is_empty()
+            && self.exclude_sender_ids.is_empty()
+            && self.recipient_ids.is_empty()
+            && self.exclude_recipient_ids.is_empty()
+            && self.group_ids.is_empty()
+            && self.exclude_group_ids.is_empty()
+            && self.group_names.is_empty()
+            && self.exclude_group_names.is_empty()
+            && self.terms.is_empty()
+            && self.exclude_terms.is_empty()
+            && self.created_after.is_none()
+            && self.created_before.is_none()
+            && self.seq_min.is_none()
+            && self.seq_max.is_none()
+            && self.has_reply.is_none()
+            && self.has_code.is_none()
+            && self.has_image.is_none()
+    }
+
+    pub fn validate_and_normalize(self) -> Result<Self, DomainError> {
+        let normalized = Self {
+            sender_ids: normalize_filter_list(self.sender_ids, "sender_id")?,
+            exclude_sender_ids: normalize_filter_list(
+                self.exclude_sender_ids,
+                "exclude_sender_id",
+            )?,
+            recipient_ids: normalize_filter_list(self.recipient_ids, "recipient_id")?,
+            exclude_recipient_ids: normalize_filter_list(
+                self.exclude_recipient_ids,
+                "exclude_recipient_id",
+            )?,
+            group_ids: normalize_filter_list(self.group_ids, "group_id")?,
+            exclude_group_ids: normalize_filter_list(self.exclude_group_ids, "exclude_group_id")?,
+            group_names: normalize_filter_list(self.group_names, "group_name")?,
+            exclude_group_names: normalize_filter_list(
+                self.exclude_group_names,
+                "exclude_group_name",
+            )?,
+            terms: normalize_filter_list(self.terms, "term")?,
+            exclude_terms: normalize_filter_list(self.exclude_terms, "exclude_term")?,
+            created_after: self.created_after,
+            created_before: self.created_before,
+            seq_min: self.seq_min,
+            seq_max: self.seq_max,
+            has_reply: self.has_reply,
+            has_code: self.has_code,
+            has_image: self.has_image,
+        };
+        if normalized.seq_min.is_some_and(|v| v < 1) {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "seq_min 必须大于等于 1",
+            ));
+        }
+        if normalized.seq_max.is_some_and(|v| v < 1) {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "seq_max 必须大于等于 1",
+            ));
+        }
+        if let (Some(min_s), Some(max_s)) = (normalized.seq_min, normalized.seq_max) {
+            if min_s > max_s {
+                return Err(DomainError::invalid_input(
+                    "validation_error",
+                    "seq_min 不能大于 seq_max",
+                ));
+            }
+        }
+        if let (Some(after), Some(before)) = (normalized.created_after, normalized.created_before) {
+            if after >= before {
+                return Err(DomainError::invalid_input(
+                    "validation_error",
+                    "after 必须早于 before",
+                ));
+            }
+        }
+        Ok(normalized)
+    }
+}
+
 /// Advanced message filter criteria aligned with `repositories/messages.py`.
 #[derive(Debug, Clone, Default)]
 pub struct MessageFilter {
     pub member_id: Option<String>,
     pub keyword: Option<String>,
+    pub search_filter: Option<MessageSearchFilter>,
     pub before_seq: Option<i64>,
     pub after_seq: Option<i64>,
     pub since: Option<DateTime<Utc>>,

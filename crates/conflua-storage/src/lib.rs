@@ -18,7 +18,10 @@ pub use pool::{
     DbBackend, DbPool, PostgresPoolConfig, DEFAULT_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_SECS,
     DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
 };
-pub use repo::{ClaimedDeliveryRow, MessageFilter, PublishOutcome, Storage, UnitOfWork};
+pub use repo::{
+    validate_publication_replay, ClaimedDeliveryRow, MessageFilter, MessageSearchFilter,
+    MessageWindowPage, PublicationRecord, PublishOutcome, QueueMessagePage, Storage, UnitOfWork,
+};
 pub use url::{normalize_database_url, redact_secrets, ParsedDatabaseUrl};
 
 use thiserror::Error;

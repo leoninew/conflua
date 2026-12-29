@@ -10,7 +10,9 @@ use serde_json::Value;
 use sqlx::{postgres::PgRow, sqlite::SqliteRow, PgConnection, Row, SqliteConnection};
 
 use super::locks::{begin_pg_write, begin_sqlite_write, lock_channel_pg, lock_channels_pg};
-use super::{escape_like, format_ts, map_sqlx_error, parse_ts, MessageFilter, Storage};
+use super::{
+    escape_like, format_ts, map_sqlx_error, parse_ts, MessageFilter, MessageSearchFilter, Storage,
+};
 use crate::pool::DbPool;
 
 /// Exact interruption error text aligned with Python `INTERRUPTED_SUBMISSION.error`.
@@ -24,11 +26,478 @@ pub struct MessageWindowPage {
     pub has_newer: bool,
 }
 
+/// Paginated active delivery queue result aligned with `application/rooms/queries.py::queue`.
+#[derive(Debug, Clone)]
+pub struct QueueMessagePage {
+    pub messages: Vec<Message>,
+    pub total_messages: i64,
+    pub has_more: bool,
+    pub next_before_seq: Option<i64>,
+}
+
+/// Result of looking up a publication record including soft-deleted rows.
+#[derive(Debug, Clone)]
+pub enum PublicationRecord {
+    Active(Box<Message>),
+    Cleared,
+}
+
 /// Result of an atomic channel-locked message publication.
 #[derive(Debug, Clone)]
 pub enum PublishOutcome {
     Created(Message),
     Existing(Message),
+}
+
+fn capability_key(cap: &CapabilityReference) -> (&'static str, &str) {
+    match cap {
+        CapabilityReference::Skill { id, .. } => ("skill", id.as_str()),
+        CapabilityReference::McpServer { id, .. } => ("mcp_server", id.as_str()),
+    }
+}
+
+/// Validate that a replayed `publicationId` carries the exact same message payload.
+///
+/// Mirrors `src/conflua/domain/rooms/rules.py::validate_publication_replay`.
+pub fn validate_publication_replay(
+    existing: &Message,
+    content: &str,
+    mentioned_member_ids: &[String],
+    mentioned_group_ids: &[String],
+    reply_to_message_id: Option<&str>,
+    capabilities: &[CapabilityReference],
+) -> Result<(), DomainError> {
+    let existing_members: HashSet<&str> = existing
+        .mentioned_member_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let candidate_members: HashSet<&str> =
+        mentioned_member_ids.iter().map(String::as_str).collect();
+    let existing_groups: HashSet<&str> = existing
+        .mentioned_group_ids
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let candidate_groups: HashSet<&str> = mentioned_group_ids.iter().map(String::as_str).collect();
+    let existing_caps: HashSet<(&str, &str)> =
+        existing.capabilities.iter().map(capability_key).collect();
+    let candidate_caps: HashSet<(&str, &str)> = capabilities.iter().map(capability_key).collect();
+
+    if existing.content != content
+        || existing_members != candidate_members
+        || existing_groups != candidate_groups
+        || existing.reply_to_message_id.as_deref() != reply_to_message_id
+        || existing_caps != candidate_caps
+    {
+        return Err(DomainError::conflict(
+            "publication_id_conflict",
+            "发布编号已用于另一条消息",
+        ));
+    }
+    Ok(())
+}
+
+fn sqlite_placeholders(count: usize) -> String {
+    vec!["?"; count].join(", ")
+}
+
+fn pg_placeholders(count: usize, next_param: &mut impl FnMut() -> String) -> String {
+    (0..count)
+        .map(|_| next_param())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn push_sqlite_search_filter(
+    sf: &MessageSearchFilter,
+    clauses: &mut Vec<String>,
+    binds: &mut Vec<BindValue>,
+) {
+    if !sf.sender_ids.is_empty() {
+        clauses.push(format!(
+            "m.publisher_id IN ({})",
+            sqlite_placeholders(sf.sender_ids.len())
+        ));
+        for id in &sf.sender_ids {
+            binds.push(BindValue::Text(id.clone()));
+        }
+    }
+    if !sf.exclude_sender_ids.is_empty() {
+        clauses.push(format!(
+            "m.publisher_id NOT IN ({})",
+            sqlite_placeholders(sf.exclude_sender_ids.len())
+        ));
+        for id in &sf.exclude_sender_ids {
+            binds.push(BindValue::Text(id.clone()));
+        }
+    }
+
+    let mut positive_targets = Vec::new();
+    if !sf.recipient_ids.is_empty() {
+        positive_targets.push(format!(
+            "EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id IN ({}))",
+            sqlite_placeholders(sf.recipient_ids.len())
+        ));
+        for id in &sf.recipient_ids {
+            binds.push(BindValue::Text(id.clone()));
+        }
+    }
+    if !sf.group_ids.is_empty() || !sf.group_names.is_empty() {
+        let mut gp = Vec::new();
+        if !sf.group_ids.is_empty() {
+            gp.push(format!(
+                "mgm.group_id IN ({})",
+                sqlite_placeholders(sf.group_ids.len())
+            ));
+            for gid in &sf.group_ids {
+                binds.push(BindValue::Text(gid.clone()));
+            }
+        }
+        if !sf.group_names.is_empty() {
+            gp.push(format!(
+                "LOWER(mgm.group_name) IN ({})",
+                sqlite_placeholders(sf.group_names.len())
+            ));
+            for name in &sf.group_names {
+                binds.push(BindValue::Text(name.to_lowercase()));
+            }
+        }
+        positive_targets.push(format!(
+            "EXISTS (SELECT 1 FROM message_group_mentions mgm WHERE mgm.room_id = m.room_id AND mgm.channel_id = m.channel_id AND mgm.message_id = m.id AND ({}))",
+            gp.join(" OR ")
+        ));
+    }
+    if !positive_targets.is_empty() {
+        clauses.push(format!("({})", positive_targets.join(" OR ")));
+    }
+
+    if !sf.exclude_recipient_ids.is_empty() {
+        clauses.push(format!(
+            "NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id IN ({}))",
+            sqlite_placeholders(sf.exclude_recipient_ids.len())
+        ));
+        for id in &sf.exclude_recipient_ids {
+            binds.push(BindValue::Text(id.clone()));
+        }
+    }
+    if !sf.exclude_group_ids.is_empty() || !sf.exclude_group_names.is_empty() {
+        let mut gp = Vec::new();
+        if !sf.exclude_group_ids.is_empty() {
+            gp.push(format!(
+                "mgm.group_id IN ({})",
+                sqlite_placeholders(sf.exclude_group_ids.len())
+            ));
+            for gid in &sf.exclude_group_ids {
+                binds.push(BindValue::Text(gid.clone()));
+            }
+        }
+        if !sf.exclude_group_names.is_empty() {
+            gp.push(format!(
+                "LOWER(mgm.group_name) IN ({})",
+                sqlite_placeholders(sf.exclude_group_names.len())
+            ));
+            for name in &sf.exclude_group_names {
+                binds.push(BindValue::Text(name.to_lowercase()));
+            }
+        }
+        clauses.push(format!(
+            "NOT EXISTS (SELECT 1 FROM message_group_mentions mgm WHERE mgm.room_id = m.room_id AND mgm.channel_id = m.channel_id AND mgm.message_id = m.id AND ({}))",
+            gp.join(" OR ")
+        ));
+    }
+
+    for term in &sf.terms {
+        clauses.push("LOWER(m.content) LIKE ? ESCAPE '\\'".to_string());
+        binds.push(BindValue::Text(format!(
+            "%{}%",
+            escape_like(&term.to_lowercase())
+        )));
+    }
+    for term in &sf.exclude_terms {
+        clauses.push("NOT (LOWER(m.content) LIKE ? ESCAPE '\\')".to_string());
+        binds.push(BindValue::Text(format!(
+            "%{}%",
+            escape_like(&term.to_lowercase())
+        )));
+    }
+
+    if let Some(after) = sf.created_after {
+        clauses.push("julianday(m.created_at) >= julianday(?)".to_string());
+        binds.push(BindValue::Text(format_ts(after)));
+    }
+    if let Some(before) = sf.created_before {
+        clauses.push("julianday(m.created_at) < julianday(?)".to_string());
+        binds.push(BindValue::Text(format_ts(before)));
+    }
+    if let Some(seq_min) = sf.seq_min {
+        clauses.push("m.seq >= ?".to_string());
+        binds.push(BindValue::I64(seq_min));
+    }
+    if let Some(seq_max) = sf.seq_max {
+        clauses.push("m.seq <= ?".to_string());
+        binds.push(BindValue::I64(seq_max));
+    }
+    if let Some(has_reply) = sf.has_reply {
+        if has_reply {
+            clauses.push("m.reply_to_message_id IS NOT NULL".to_string());
+        } else {
+            clauses.push("m.reply_to_message_id IS NULL".to_string());
+        }
+    }
+    if let Some(has_code) = sf.has_code {
+        if has_code {
+            clauses.push("instr(m.content, '```') > 0".to_string());
+        } else {
+            clauses.push("instr(m.content, '```') = 0".to_string());
+        }
+    }
+    if let Some(has_image) = sf.has_image {
+        if has_image {
+            clauses.push("(instr(m.content, '![') > 0 AND instr(m.content, '](') > 0)".to_string());
+        } else {
+            clauses.push(
+                "NOT (instr(m.content, '![') > 0 AND instr(m.content, '](') > 0)".to_string(),
+            );
+        }
+    }
+}
+
+fn push_sqlite_message_filter_clauses(
+    filter: &MessageFilter,
+    clauses: &mut Vec<String>,
+    binds: &mut Vec<BindValue>,
+) {
+    if let Some(mid) = &filter.member_id {
+        clauses.push(
+            "(m.publisher_id = ? OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = ?))"
+                .to_string(),
+        );
+        binds.push(BindValue::Text(mid.clone()));
+        binds.push(BindValue::Text(mid.clone()));
+    }
+    if let Some(kw) = filter
+        .keyword
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        clauses.push("instr(m.content, ?) > 0".to_string());
+        binds.push(BindValue::Text(kw.to_string()));
+    }
+    if let Some(since) = filter.since {
+        clauses.push("julianday(m.created_at) >= julianday(?)".to_string());
+        binds.push(BindValue::Text(format_ts(since)));
+    }
+    if let Some(until) = filter.until {
+        clauses.push("julianday(m.created_at) <= julianday(?)".to_string());
+        binds.push(BindValue::Text(format_ts(until)));
+    }
+    if let Some(sf) = filter.search_filter.as_ref().filter(|f| !f.is_empty()) {
+        push_sqlite_search_filter(sf, clauses, binds);
+    }
+}
+
+fn push_pg_search_filter(
+    sf: &MessageSearchFilter,
+    clauses: &mut Vec<String>,
+    binds: &mut Vec<PgBind>,
+    next_param: &mut impl FnMut() -> String,
+) {
+    if !sf.sender_ids.is_empty() {
+        clauses.push(format!(
+            "m.publisher_id IN ({})",
+            pg_placeholders(sf.sender_ids.len(), next_param)
+        ));
+        for id in &sf.sender_ids {
+            binds.push(PgBind::Text(id.clone()));
+        }
+    }
+    if !sf.exclude_sender_ids.is_empty() {
+        clauses.push(format!(
+            "m.publisher_id NOT IN ({})",
+            pg_placeholders(sf.exclude_sender_ids.len(), next_param)
+        ));
+        for id in &sf.exclude_sender_ids {
+            binds.push(PgBind::Text(id.clone()));
+        }
+    }
+
+    let mut positive_targets = Vec::new();
+    if !sf.recipient_ids.is_empty() {
+        positive_targets.push(format!(
+            "EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id IN ({}))",
+            pg_placeholders(sf.recipient_ids.len(), next_param)
+        ));
+        for id in &sf.recipient_ids {
+            binds.push(PgBind::Text(id.clone()));
+        }
+    }
+    if !sf.group_ids.is_empty() || !sf.group_names.is_empty() {
+        let mut gp = Vec::new();
+        if !sf.group_ids.is_empty() {
+            gp.push(format!(
+                "mgm.group_id IN ({})",
+                pg_placeholders(sf.group_ids.len(), next_param)
+            ));
+            for gid in &sf.group_ids {
+                binds.push(PgBind::Text(gid.clone()));
+            }
+        }
+        if !sf.group_names.is_empty() {
+            gp.push(format!(
+                "LOWER(mgm.group_name) IN ({})",
+                pg_placeholders(sf.group_names.len(), next_param)
+            ));
+            for name in &sf.group_names {
+                binds.push(PgBind::Text(name.to_lowercase()));
+            }
+        }
+        positive_targets.push(format!(
+            "EXISTS (SELECT 1 FROM message_group_mentions mgm WHERE mgm.room_id = m.room_id AND mgm.channel_id = m.channel_id AND mgm.message_id = m.id AND ({}))",
+            gp.join(" OR ")
+        ));
+    }
+    if !positive_targets.is_empty() {
+        clauses.push(format!("({})", positive_targets.join(" OR ")));
+    }
+
+    if !sf.exclude_recipient_ids.is_empty() {
+        clauses.push(format!(
+            "NOT EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id IN ({}))",
+            pg_placeholders(sf.exclude_recipient_ids.len(), next_param)
+        ));
+        for id in &sf.exclude_recipient_ids {
+            binds.push(PgBind::Text(id.clone()));
+        }
+    }
+    if !sf.exclude_group_ids.is_empty() || !sf.exclude_group_names.is_empty() {
+        let mut gp = Vec::new();
+        if !sf.exclude_group_ids.is_empty() {
+            gp.push(format!(
+                "mgm.group_id IN ({})",
+                pg_placeholders(sf.exclude_group_ids.len(), next_param)
+            ));
+            for gid in &sf.exclude_group_ids {
+                binds.push(PgBind::Text(gid.clone()));
+            }
+        }
+        if !sf.exclude_group_names.is_empty() {
+            gp.push(format!(
+                "LOWER(mgm.group_name) IN ({})",
+                pg_placeholders(sf.exclude_group_names.len(), next_param)
+            ));
+            for name in &sf.exclude_group_names {
+                binds.push(PgBind::Text(name.to_lowercase()));
+            }
+        }
+        clauses.push(format!(
+            "NOT EXISTS (SELECT 1 FROM message_group_mentions mgm WHERE mgm.room_id = m.room_id AND mgm.channel_id = m.channel_id AND mgm.message_id = m.id AND ({}))",
+            gp.join(" OR ")
+        ));
+    }
+
+    for term in &sf.terms {
+        let p = next_param();
+        clauses.push(format!("LOWER(m.content) LIKE {p} ESCAPE '\\'"));
+        binds.push(PgBind::Text(format!(
+            "%{}%",
+            escape_like(&term.to_lowercase())
+        )));
+    }
+    for term in &sf.exclude_terms {
+        let p = next_param();
+        clauses.push(format!("NOT (LOWER(m.content) LIKE {p} ESCAPE '\\')"));
+        binds.push(PgBind::Text(format!(
+            "%{}%",
+            escape_like(&term.to_lowercase())
+        )));
+    }
+
+    if let Some(after) = sf.created_after {
+        let p = next_param();
+        clauses.push(format!("m.created_at >= {p}"));
+        binds.push(PgBind::Ts(after));
+    }
+    if let Some(before) = sf.created_before {
+        let p = next_param();
+        clauses.push(format!("m.created_at < {p}"));
+        binds.push(PgBind::Ts(before));
+    }
+    if let Some(seq_min) = sf.seq_min {
+        let p = next_param();
+        clauses.push(format!("m.seq >= {p}"));
+        binds.push(PgBind::I64(seq_min));
+    }
+    if let Some(seq_max) = sf.seq_max {
+        let p = next_param();
+        clauses.push(format!("m.seq <= {p}"));
+        binds.push(PgBind::I64(seq_max));
+    }
+    if let Some(has_reply) = sf.has_reply {
+        if has_reply {
+            clauses.push("m.reply_to_message_id IS NOT NULL".to_string());
+        } else {
+            clauses.push("m.reply_to_message_id IS NULL".to_string());
+        }
+    }
+    if let Some(has_code) = sf.has_code {
+        if has_code {
+            clauses.push("strpos(m.content, '```') > 0".to_string());
+        } else {
+            clauses.push("strpos(m.content, '```') = 0".to_string());
+        }
+    }
+    if let Some(has_image) = sf.has_image {
+        if has_image {
+            clauses
+                .push("(strpos(m.content, '![') > 0 AND strpos(m.content, '](') > 0)".to_string());
+        } else {
+            clauses.push(
+                "NOT (strpos(m.content, '![') > 0 AND strpos(m.content, '](') > 0)".to_string(),
+            );
+        }
+    }
+}
+
+fn push_pg_message_filter_clauses(
+    filter: &MessageFilter,
+    clauses: &mut Vec<String>,
+    binds: &mut Vec<PgBind>,
+    next_param: &mut impl FnMut() -> String,
+) {
+    if let Some(mid) = &filter.member_id {
+        let p1 = next_param();
+        let p2 = next_param();
+        clauses.push(format!(
+            "(m.publisher_id = {p1} OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = {p2}))"
+        ));
+        binds.push(PgBind::Text(mid.clone()));
+        binds.push(PgBind::Text(mid.clone()));
+    }
+    if let Some(kw) = filter
+        .keyword
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let p1 = next_param();
+        clauses.push(format!("strpos(m.content, {p1}) > 0"));
+        binds.push(PgBind::Text(kw.to_string()));
+    }
+    if let Some(since) = filter.since {
+        let p1 = next_param();
+        clauses.push(format!("m.created_at >= {p1}"));
+        binds.push(PgBind::Ts(since));
+    }
+    if let Some(until) = filter.until {
+        let p1 = next_param();
+        clauses.push(format!("m.created_at <= {p1}"));
+        binds.push(PgBind::Ts(until));
+    }
+    if let Some(sf) = filter.search_filter.as_ref().filter(|f| !f.is_empty()) {
+        push_pg_search_filter(sf, clauses, binds, next_param);
+    }
 }
 
 /// Result of cancelling unfinished deliveries for a channel queue clear.
@@ -716,9 +1185,10 @@ impl Storage {
                 let mut tx = begin_sqlite_write(p).await?;
                 if let Some(pub_id) = message.publication_id.as_deref() {
                     let existing_row = sqlx::query(
-                        "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
+                        "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
                          FROM messages
-                         WHERE room_id = ? AND channel_id = ? AND publisher_id = ? AND publication_id = ? AND is_deleted = 0",
+                         WHERE room_id = ? AND channel_id = ? AND publisher_id = ? AND publication_id = ?
+                         ORDER BY is_deleted ASC, seq DESC LIMIT 1",
                     )
                     .bind(room_id)
                     .bind(channel_id)
@@ -728,8 +1198,23 @@ impl Storage {
                     .await
                     .map_err(map_sqlx_error)?;
                     if let Some(row) = existing_row {
+                        let is_deleted: i64 = row.get("is_deleted");
+                        if is_deleted != 0 {
+                            return Err(DomainError::conflict(
+                                "publication_cleared",
+                                "该发布记录已清空，请使用新的发布标识",
+                            ));
+                        }
                         let existing =
                             hydrate_message_sqlite_conn(&mut tx, room_id, channel_id, &row).await?;
+                        validate_publication_replay(
+                            &existing,
+                            &message.content,
+                            &message.mentioned_member_ids,
+                            &message.mentioned_group_ids,
+                            message.reply_to_message_id.as_deref(),
+                            &message.capabilities,
+                        )?;
                         tx.commit().await.map_err(map_sqlx_error)?;
                         return Ok(PublishOutcome::Existing(existing));
                     }
@@ -764,9 +1249,10 @@ impl Storage {
                 lock_channel_pg(&mut tx, room_id, channel_id).await?;
                 if let Some(pub_id) = message.publication_id.as_deref() {
                     let existing_row = sqlx::query(
-                        "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
+                        "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
                          FROM messages
-                         WHERE room_id = $1 AND channel_id = $2 AND publisher_id = $3 AND publication_id = $4 AND NOT is_deleted",
+                         WHERE room_id = $1 AND channel_id = $2 AND publisher_id = $3 AND publication_id = $4
+                         ORDER BY is_deleted ASC, seq DESC LIMIT 1",
                     )
                     .bind(room_id)
                     .bind(channel_id)
@@ -776,8 +1262,23 @@ impl Storage {
                     .await
                     .map_err(map_sqlx_error)?;
                     if let Some(row) = existing_row {
+                        let is_deleted: bool = row.get("is_deleted");
+                        if is_deleted {
+                            return Err(DomainError::conflict(
+                                "publication_cleared",
+                                "该发布记录已清空，请使用新的发布标识",
+                            ));
+                        }
                         let existing =
                             hydrate_message_pg_conn(&mut tx, room_id, channel_id, &row).await?;
+                        validate_publication_replay(
+                            &existing,
+                            &message.content,
+                            &message.mentioned_member_ids,
+                            &message.mentioned_group_ids,
+                            message.reply_to_message_id.as_deref(),
+                            &message.capabilities,
+                        )?;
                         tx.commit().await.map_err(map_sqlx_error)?;
                         return Ok(PublishOutcome::Existing(existing));
                     }
@@ -981,8 +1482,427 @@ impl Storage {
         }
     }
 
-    /// Advanced message window query supporting `member_id`, literal `keyword` (`LIKE ... ESCAPE '\'`),
-    /// `before_seq`, `after_seq`, `since`, `until`, and bounded `limit` (1..=200).
+    /// Look up a publication record including soft-deleted rows so callers can distinguish
+    /// active replay (`PublicationRecord::Active`) from cleared/deleted (`PublicationRecord::Cleared`).
+    pub async fn find_publication_state(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        publisher_id: &str,
+        publication_id: &str,
+    ) -> Result<Option<PublicationRecord>, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let row = sqlx::query(
+                    "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
+                     FROM messages
+                     WHERE room_id = ? AND channel_id = ? AND publisher_id = ? AND publication_id = ?
+                     ORDER BY is_deleted ASC, seq DESC LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(publisher_id)
+                .bind(publication_id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+                match row {
+                    None => Ok(None),
+                    Some(r) if r.get::<i64, _>("is_deleted") != 0 => {
+                        Ok(Some(PublicationRecord::Cleared))
+                    }
+                    Some(r) => Ok(Some(PublicationRecord::Active(Box::new(
+                        hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, &r).await?,
+                    )))),
+                }
+            }
+            DbPool::Postgres(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let row = sqlx::query(
+                    "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
+                     FROM messages
+                     WHERE room_id = $1 AND channel_id = $2 AND publisher_id = $3 AND publication_id = $4
+                     ORDER BY is_deleted ASC, seq DESC LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(publisher_id)
+                .bind(publication_id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+                match row {
+                    None => Ok(None),
+                    Some(r) if r.get::<bool, _>("is_deleted") => {
+                        Ok(Some(PublicationRecord::Cleared))
+                    }
+                    Some(r) => Ok(Some(PublicationRecord::Active(Box::new(
+                        hydrate_message_pg_conn(&mut conn, room_id, channel_id, &r).await?,
+                    )))),
+                }
+            }
+        }
+    }
+
+    /// Fetch hydrated message updates filtered by visibility, literal keyword, and `retained_ids`,
+    /// ordered by `seq ASC`, aligned with `repositories/messages.py::list_updates`.
+    pub async fn list_message_updates(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        message_ids: &[String],
+        retained_ids: &[String],
+        member_id: Option<&str>,
+        keyword: Option<&str>,
+    ) -> Result<Vec<Message>, DomainError> {
+        if message_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let kw_trimmed = keyword.map(str::trim).filter(|s| !s.is_empty());
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let mut clauses = vec![
+                    "m.room_id = ?".to_string(),
+                    "m.channel_id = ?".to_string(),
+                    "m.is_deleted = 0".to_string(),
+                    format!("m.id IN ({})", sqlite_placeholders(message_ids.len())),
+                ];
+                let mut binds: Vec<BindValue> = vec![
+                    BindValue::Text(room_id.to_string()),
+                    BindValue::Text(channel_id.to_string()),
+                ];
+                for id in message_ids {
+                    binds.push(BindValue::Text(id.clone()));
+                }
+
+                let mut match_criteria = Vec::new();
+                if let Some(mid) = member_id {
+                    match_criteria.push(
+                        "(m.publisher_id = ? OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = ?))"
+                            .to_string(),
+                    );
+                    binds.push(BindValue::Text(mid.to_string()));
+                    binds.push(BindValue::Text(mid.to_string()));
+                }
+                if let Some(kw) = kw_trimmed {
+                    match_criteria.push("instr(m.content, ?) > 0".to_string());
+                    binds.push(BindValue::Text(kw.to_string()));
+                }
+                if !match_criteria.is_empty() {
+                    let matched = format!("({})", match_criteria.join(" AND "));
+                    if retained_ids.is_empty() {
+                        clauses.push(matched);
+                    } else {
+                        clauses.push(format!(
+                            "({matched} OR m.id IN ({}))",
+                            sqlite_placeholders(retained_ids.len())
+                        ));
+                        for id in retained_ids {
+                            binds.push(BindValue::Text(id.clone()));
+                        }
+                    }
+                }
+
+                let sql = format!(
+                    "SELECT m.id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                     FROM messages m WHERE {} ORDER BY m.seq ASC",
+                    clauses.join(" AND ")
+                );
+                let mut q = sqlx::query(&sql);
+                for b in &binds {
+                    q = match b {
+                        BindValue::Text(s) => q.bind(s),
+                        BindValue::I64(n) => q.bind(*n),
+                    };
+                }
+                let rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
+                let mut out = Vec::with_capacity(rows.len());
+                for r in &rows {
+                    out.push(hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, r).await?);
+                }
+                Ok(out)
+            }
+            DbPool::Postgres(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let mut idx = 1usize;
+                let mut next_param = || {
+                    let s = format!("${idx}");
+                    idx += 1;
+                    s
+                };
+                let mut clauses = vec![
+                    format!("m.room_id = {}", next_param()),
+                    format!("m.channel_id = {}", next_param()),
+                    "NOT m.is_deleted".to_string(),
+                    format!(
+                        "m.id IN ({})",
+                        pg_placeholders(message_ids.len(), &mut next_param)
+                    ),
+                ];
+                let mut binds: Vec<PgBind> = vec![
+                    PgBind::Text(room_id.to_string()),
+                    PgBind::Text(channel_id.to_string()),
+                ];
+                for id in message_ids {
+                    binds.push(PgBind::Text(id.clone()));
+                }
+
+                let mut match_criteria = Vec::new();
+                if let Some(mid) = member_id {
+                    let p1 = next_param();
+                    let p2 = next_param();
+                    match_criteria.push(format!(
+                        "(m.publisher_id = {p1} OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = {p2}))"
+                    ));
+                    binds.push(PgBind::Text(mid.to_string()));
+                    binds.push(PgBind::Text(mid.to_string()));
+                }
+                if let Some(kw) = kw_trimmed {
+                    let p1 = next_param();
+                    match_criteria.push(format!("strpos(m.content, {p1}) > 0"));
+                    binds.push(PgBind::Text(kw.to_string()));
+                }
+                if !match_criteria.is_empty() {
+                    let matched = format!("({})", match_criteria.join(" AND "));
+                    if retained_ids.is_empty() {
+                        clauses.push(matched);
+                    } else {
+                        clauses.push(format!(
+                            "({matched} OR m.id IN ({}))",
+                            pg_placeholders(retained_ids.len(), &mut next_param)
+                        ));
+                        for id in retained_ids {
+                            binds.push(PgBind::Text(id.clone()));
+                        }
+                    }
+                }
+
+                let sql = format!(
+                    "SELECT m.id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                     FROM messages m WHERE {} ORDER BY m.seq ASC",
+                    clauses.join(" AND ")
+                );
+                let mut q = sqlx::query(&sql);
+                for b in &binds {
+                    q = match b {
+                        PgBind::Text(s) => q.bind(s),
+                        PgBind::I64(n) => q.bind(*n),
+                        PgBind::Ts(dt) => q.bind(*dt),
+                    };
+                }
+                let rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
+                let mut out = Vec::with_capacity(rows.len());
+                for r in &rows {
+                    out.push(hydrate_message_pg_conn(&mut conn, room_id, channel_id, r).await?);
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// Paginated active delivery queue query aligned with `application/rooms/queries.py::queue`.
+    ///
+    /// Computes exact `total_messages` across all non-deleted messages with at least one
+    /// non-deleted active delivery (`pending`, `submitting`, `queued`), optionally scoped by
+    /// `member_id` visibility, and returns descending `seq` pages with `before_seq` cursoring.
+    pub async fn select_active_queue_page(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        member_id: Option<&str>,
+        before_seq: Option<i64>,
+        limit: i64,
+    ) -> Result<QueueMessagePage, DomainError> {
+        let bounded = limit.clamp(1, 200);
+        let limit_usize = bounded as usize;
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let mut base_clauses = vec![
+                    "m.room_id = ?".to_string(),
+                    "m.channel_id = ?".to_string(),
+                    "m.is_deleted = 0".to_string(),
+                    "EXISTS (SELECT 1 FROM deliveries d WHERE d.room_id = m.room_id AND d.channel_id = m.channel_id AND d.message_id = m.id AND d.is_deleted = 0 AND d.status IN ('pending', 'submitting', 'queued'))".to_string(),
+                ];
+                let mut base_binds: Vec<BindValue> = vec![
+                    BindValue::Text(room_id.to_string()),
+                    BindValue::Text(channel_id.to_string()),
+                ];
+                if let Some(mid) = member_id {
+                    base_clauses.push(
+                        "(m.publisher_id = ? OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = ?))"
+                            .to_string(),
+                    );
+                    base_binds.push(BindValue::Text(mid.to_string()));
+                    base_binds.push(BindValue::Text(mid.to_string()));
+                }
+
+                let count_sql = format!(
+                    "SELECT COUNT(*) FROM messages m WHERE {}",
+                    base_clauses.join(" AND ")
+                );
+                let mut cq = sqlx::query_scalar::<_, i64>(&count_sql);
+                for b in &base_binds {
+                    cq = match b {
+                        BindValue::Text(s) => cq.bind(s),
+                        BindValue::I64(n) => cq.bind(*n),
+                    };
+                }
+                let total_messages = cq.fetch_one(&mut *conn).await.map_err(map_sqlx_error)?;
+                if total_messages == 0 {
+                    return Ok(QueueMessagePage {
+                        messages: Vec::new(),
+                        total_messages: 0,
+                        has_more: false,
+                        next_before_seq: None,
+                    });
+                }
+
+                let mut page_clauses = base_clauses;
+                let mut page_binds = base_binds;
+                if let Some(bseq) = before_seq {
+                    page_clauses.push("m.seq < ?".to_string());
+                    page_binds.push(BindValue::I64(bseq));
+                }
+                let page_sql = format!(
+                    "SELECT m.id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                     FROM messages m WHERE {} ORDER BY m.seq DESC LIMIT ?",
+                    page_clauses.join(" AND ")
+                );
+                let mut pq = sqlx::query(&page_sql);
+                for b in &page_binds {
+                    pq = match b {
+                        BindValue::Text(s) => pq.bind(s),
+                        BindValue::I64(n) => pq.bind(*n),
+                    };
+                }
+                let rows = pq
+                    .bind(bounded + 1)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                let has_more = rows.len() > limit_usize;
+                let take_len = rows.len().min(limit_usize);
+                let mut messages = Vec::with_capacity(take_len);
+                for r in &rows[..take_len] {
+                    messages.push(
+                        hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, r).await?,
+                    );
+                }
+                let next_before_seq = if has_more {
+                    messages.last().map(|m| m.seq)
+                } else {
+                    None
+                };
+                Ok(QueueMessagePage {
+                    messages,
+                    total_messages,
+                    has_more,
+                    next_before_seq,
+                })
+            }
+            DbPool::Postgres(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let mut idx = 1usize;
+                let mut next_param = || {
+                    let s = format!("${idx}");
+                    idx += 1;
+                    s
+                };
+                let mut base_clauses = vec![
+                    format!("m.room_id = {}", next_param()),
+                    format!("m.channel_id = {}", next_param()),
+                    "NOT m.is_deleted".to_string(),
+                    "EXISTS (SELECT 1 FROM deliveries d WHERE d.room_id = m.room_id AND d.channel_id = m.channel_id AND d.message_id = m.id AND NOT d.is_deleted AND d.status IN ('pending', 'submitting', 'queued'))".to_string(),
+                ];
+                let mut base_binds: Vec<PgBind> = vec![
+                    PgBind::Text(room_id.to_string()),
+                    PgBind::Text(channel_id.to_string()),
+                ];
+                if let Some(mid) = member_id {
+                    let p1 = next_param();
+                    let p2 = next_param();
+                    base_clauses.push(format!(
+                        "(m.publisher_id = {p1} OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = {p2}))"
+                    ));
+                    base_binds.push(PgBind::Text(mid.to_string()));
+                    base_binds.push(PgBind::Text(mid.to_string()));
+                }
+
+                let count_sql = format!(
+                    "SELECT COUNT(*)::BIGINT FROM messages m WHERE {}",
+                    base_clauses.join(" AND ")
+                );
+                let mut cq = sqlx::query_scalar::<_, i64>(&count_sql);
+                for b in &base_binds {
+                    cq = match b {
+                        PgBind::Text(s) => cq.bind(s),
+                        PgBind::I64(n) => cq.bind(*n),
+                        PgBind::Ts(dt) => cq.bind(*dt),
+                    };
+                }
+                let total_messages = cq.fetch_one(&mut *conn).await.map_err(map_sqlx_error)?;
+                if total_messages == 0 {
+                    return Ok(QueueMessagePage {
+                        messages: Vec::new(),
+                        total_messages: 0,
+                        has_more: false,
+                        next_before_seq: None,
+                    });
+                }
+
+                let mut page_clauses = base_clauses;
+                let mut page_binds = base_binds;
+                if let Some(bseq) = before_seq {
+                    let p = next_param();
+                    page_clauses.push(format!("m.seq < {p}"));
+                    page_binds.push(PgBind::I64(bseq));
+                }
+                let limit_p = next_param();
+                let page_sql = format!(
+                    "SELECT m.id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
+                     FROM messages m WHERE {} ORDER BY m.seq DESC LIMIT {limit_p}",
+                    page_clauses.join(" AND ")
+                );
+                let mut pq = sqlx::query(&page_sql);
+                for b in &page_binds {
+                    pq = match b {
+                        PgBind::Text(s) => pq.bind(s),
+                        PgBind::I64(n) => pq.bind(*n),
+                        PgBind::Ts(dt) => pq.bind(*dt),
+                    };
+                }
+                let rows = pq
+                    .bind(bounded + 1)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                let has_more = rows.len() > limit_usize;
+                let take_len = rows.len().min(limit_usize);
+                let mut messages = Vec::with_capacity(take_len);
+                for r in &rows[..take_len] {
+                    messages
+                        .push(hydrate_message_pg_conn(&mut conn, room_id, channel_id, r).await?);
+                }
+                let next_before_seq = if has_more {
+                    messages.last().map(|m| m.seq)
+                } else {
+                    None
+                };
+                Ok(QueueMessagePage {
+                    messages,
+                    total_messages,
+                    has_more,
+                    next_before_seq,
+                })
+            }
+        }
+    }
+
+    /// Advanced message window query supporting `member_id`, literal `keyword`,
+    /// 17-field `search_filter`, `before_seq`, `after_seq`, `since`, `until`, and bounded `limit`.
     pub async fn select_message_window(
         &self,
         room_id: &str,
@@ -1002,23 +1922,7 @@ impl Storage {
                     BindValue::Text(room_id.to_string()),
                     BindValue::Text(channel_id.to_string()),
                 ];
-                if let Some(mid) = &filter.member_id {
-                    clauses.push(
-                        "(m.publisher_id = ? OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = ?))"
-                            .to_string(),
-                    );
-                    binds.push(BindValue::Text(mid.clone()));
-                    binds.push(BindValue::Text(mid.clone()));
-                }
-                if let Some(kw) = &filter.keyword {
-                    if !kw.is_empty() {
-                        clauses.push("LOWER(m.content) LIKE ? ESCAPE '\\'".to_string());
-                        binds.push(BindValue::Text(format!(
-                            "%{}%",
-                            escape_like(&kw.to_lowercase())
-                        )));
-                    }
-                }
+                push_sqlite_message_filter_clauses(filter, &mut clauses, &mut binds);
                 if let Some(bseq) = filter.before_seq {
                     clauses.push("m.seq < ?".to_string());
                     binds.push(BindValue::I64(bseq));
@@ -1026,14 +1930,6 @@ impl Storage {
                 if let Some(aseq) = filter.after_seq {
                     clauses.push("m.seq > ?".to_string());
                     binds.push(BindValue::I64(aseq));
-                }
-                if let Some(since) = filter.since {
-                    clauses.push("m.created_at >= ?".to_string());
-                    binds.push(BindValue::Text(format_ts(since)));
-                }
-                if let Some(until) = filter.until {
-                    clauses.push("m.created_at <= ?".to_string());
-                    binds.push(BindValue::Text(format_ts(until)));
                 }
                 let sql = format!(
                     "SELECT m.id, m.publisher_id, m.reply_to_message_id, m.seq, m.publication_id, m.content, m.capabilities, m.created_at
@@ -1072,25 +1968,7 @@ impl Storage {
                     PgBind::Text(room_id.to_string()),
                     PgBind::Text(channel_id.to_string()),
                 ];
-                if let Some(mid) = &filter.member_id {
-                    let p1 = next_param();
-                    let p2 = next_param();
-                    clauses.push(format!(
-                        "(m.publisher_id = {p1} OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = {p2}))"
-                    ));
-                    binds.push(PgBind::Text(mid.clone()));
-                    binds.push(PgBind::Text(mid.clone()));
-                }
-                if let Some(kw) = &filter.keyword {
-                    if !kw.is_empty() {
-                        let p1 = next_param();
-                        clauses.push(format!("LOWER(m.content) LIKE {p1} ESCAPE '\\'"));
-                        binds.push(PgBind::Text(format!(
-                            "%{}%",
-                            escape_like(&kw.to_lowercase())
-                        )));
-                    }
-                }
+                push_pg_message_filter_clauses(filter, &mut clauses, &mut binds, &mut next_param);
                 if let Some(bseq) = filter.before_seq {
                     let p1 = next_param();
                     clauses.push(format!("m.seq < {p1}"));
@@ -1100,16 +1978,6 @@ impl Storage {
                     let p1 = next_param();
                     clauses.push(format!("m.seq > {p1}"));
                     binds.push(PgBind::I64(aseq));
-                }
-                if let Some(since) = filter.since {
-                    let p1 = next_param();
-                    clauses.push(format!("m.created_at >= {p1}"));
-                    binds.push(PgBind::Ts(since));
-                }
-                if let Some(until) = filter.until {
-                    let p1 = next_param();
-                    clauses.push(format!("m.created_at <= {p1}"));
-                    binds.push(PgBind::Ts(until));
                 }
                 let limit_p = next_param();
                 let sql = format!(
@@ -1159,34 +2027,7 @@ impl Storage {
                     BindValue::Text(room_id.to_string()),
                     BindValue::Text(channel_id.to_string()),
                 ];
-                if let Some(mid) = &filter.member_id {
-                    base_clauses.push(
-                        "(m.publisher_id = ? OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = ?))"
-                            .to_string(),
-                    );
-                    base_binds.push(BindValue::Text(mid.clone()));
-                    base_binds.push(BindValue::Text(mid.clone()));
-                }
-                if let Some(kw) = filter
-                    .keyword
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    base_clauses.push("LOWER(m.content) LIKE ? ESCAPE '\\'".to_string());
-                    base_binds.push(BindValue::Text(format!(
-                        "%{}%",
-                        escape_like(&kw.to_lowercase())
-                    )));
-                }
-                if let Some(since) = filter.since {
-                    base_clauses.push("m.created_at >= ?".to_string());
-                    base_binds.push(BindValue::Text(format_ts(since)));
-                }
-                if let Some(until) = filter.until {
-                    base_clauses.push("m.created_at <= ?".to_string());
-                    base_binds.push(BindValue::Text(format_ts(until)));
-                }
+                push_sqlite_message_filter_clauses(filter, &mut base_clauses, &mut base_binds);
 
                 let mut clauses = base_clauses.clone();
                 let mut binds = base_binds.clone();
@@ -1298,38 +2139,12 @@ impl Storage {
                     PgBind::Text(room_id.to_string()),
                     PgBind::Text(channel_id.to_string()),
                 ];
-                if let Some(mid) = &filter.member_id {
-                    let p1 = next_param();
-                    let p2 = next_param();
-                    base_clauses.push(format!(
-                        "(m.publisher_id = {p1} OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = {p2}))"
-                    ));
-                    base_binds.push(PgBind::Text(mid.clone()));
-                    base_binds.push(PgBind::Text(mid.clone()));
-                }
-                if let Some(kw) = filter
-                    .keyword
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let p1 = next_param();
-                    base_clauses.push(format!("LOWER(m.content) LIKE {p1} ESCAPE '\\'"));
-                    base_binds.push(PgBind::Text(format!(
-                        "%{}%",
-                        escape_like(&kw.to_lowercase())
-                    )));
-                }
-                if let Some(since) = filter.since {
-                    let p1 = next_param();
-                    base_clauses.push(format!("m.created_at >= {p1}"));
-                    base_binds.push(PgBind::Ts(since));
-                }
-                if let Some(until) = filter.until {
-                    let p1 = next_param();
-                    base_clauses.push(format!("m.created_at <= {p1}"));
-                    base_binds.push(PgBind::Ts(until));
-                }
+                push_pg_message_filter_clauses(
+                    filter,
+                    &mut base_clauses,
+                    &mut base_binds,
+                    &mut next_param,
+                );
 
                 let base_param_count = base_binds.len() + 1;
                 let mut clauses = base_clauses.clone();
@@ -1483,26 +2298,7 @@ impl Storage {
                     BindValue::Text(room_id.to_string()),
                     BindValue::Text(channel_id.to_string()),
                 ];
-                if let Some(mid) = &filter.member_id {
-                    base_clauses.push(
-                        "(m.publisher_id = ? OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = ?))"
-                            .to_string(),
-                    );
-                    base_binds.push(BindValue::Text(mid.clone()));
-                    base_binds.push(BindValue::Text(mid.clone()));
-                }
-                if let Some(kw) = filter
-                    .keyword
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    base_clauses.push("LOWER(m.content) LIKE ? ESCAPE '\\'".to_string());
-                    base_binds.push(BindValue::Text(format!(
-                        "%{}%",
-                        escape_like(&kw.to_lowercase())
-                    )));
-                }
+                push_sqlite_message_filter_clauses(filter, &mut base_clauses, &mut base_binds);
 
                 let base_where = base_clauses.join(" AND ");
                 let older_sql = format!(
@@ -1574,28 +2370,12 @@ impl Storage {
                     PgBind::Text(room_id.to_string()),
                     PgBind::Text(channel_id.to_string()),
                 ];
-                if let Some(mid) = &filter.member_id {
-                    let p1 = next_param();
-                    let p2 = next_param();
-                    base_clauses.push(format!(
-                        "(m.publisher_id = {p1} OR EXISTS (SELECT 1 FROM message_recipients mr WHERE mr.room_id = m.room_id AND mr.channel_id = m.channel_id AND mr.message_id = m.id AND mr.member_id = {p2}))"
-                    ));
-                    base_binds.push(PgBind::Text(mid.clone()));
-                    base_binds.push(PgBind::Text(mid.clone()));
-                }
-                if let Some(kw) = filter
-                    .keyword
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let p1 = next_param();
-                    base_clauses.push(format!("LOWER(m.content) LIKE {p1} ESCAPE '\\'"));
-                    base_binds.push(PgBind::Text(format!(
-                        "%{}%",
-                        escape_like(&kw.to_lowercase())
-                    )));
-                }
+                push_pg_message_filter_clauses(
+                    filter,
+                    &mut base_clauses,
+                    &mut base_binds,
+                    &mut next_param,
+                );
                 let seq_p = next_param();
                 let limit_p = next_param();
                 let base_where = base_clauses.join(" AND ");
@@ -1775,6 +2555,104 @@ impl Storage {
                 Ok(changed)
             }
         }
+    }
+
+    /// Atomically soft-delete a message, soft-delete all of its deliveries, and append a
+    /// `'message_deleted'` room event — aligned with `application/messages/service.py::delete_message`.
+    pub async fn delete_message_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        message_id: &str,
+        deleted_at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let ts = format_ts(deleted_at);
+                let affected = sqlx::query(
+                    "UPDATE messages SET is_deleted = 1, deleted_at = ?, updated_at = ?
+                     WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(&ts)
+                .bind(&ts)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                if affected == 0 {
+                    return Err(DomainError::not_found("message_not_found", "消息不存在"));
+                }
+                sqlx::query(
+                    "UPDATE deliveries SET is_deleted = 1, deleted_at = ?, updated_at = ?
+                     WHERE room_id = ? AND channel_id = ? AND message_id = ? AND is_deleted = 0",
+                )
+                .bind(&ts)
+                .bind(&ts)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                append_room_event_sqlite_conn(
+                    &mut tx,
+                    room_id,
+                    channel_id,
+                    "message_deleted",
+                    message_id,
+                    Some(message_id),
+                    deleted_at,
+                )
+                .await?;
+                tx.commit().await.map_err(map_sqlx_error)?;
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                let affected = sqlx::query(
+                    "UPDATE messages SET is_deleted = true, deleted_at = $1, updated_at = $1
+                     WHERE room_id = $2 AND channel_id = $3 AND id = $4 AND NOT is_deleted",
+                )
+                .bind(deleted_at)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                if affected == 0 {
+                    return Err(DomainError::not_found("message_not_found", "消息不存在"));
+                }
+                sqlx::query(
+                    "UPDATE deliveries SET is_deleted = true, deleted_at = $1, updated_at = $1
+                     WHERE room_id = $2 AND channel_id = $3 AND message_id = $4 AND NOT is_deleted",
+                )
+                .bind(deleted_at)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                append_room_event_pg_conn(
+                    &mut tx,
+                    room_id,
+                    channel_id,
+                    "message_deleted",
+                    message_id,
+                    Some(message_id),
+                    deleted_at,
+                )
+                .await?;
+                tx.commit().await.map_err(map_sqlx_error)?;
+            }
+        }
+        Ok(())
     }
 
     pub async fn mark_message_deleted(
@@ -3816,5 +4694,377 @@ mod tests {
         );
         assert!(end.has_more);
         assert!(!end.has_newer);
+    }
+
+    #[tokio::test]
+    async fn phase3_search_filter_updates_delete_publication_and_queue_pagination() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("phase3_storage.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let base_ts = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: dir.path().to_string_lossy().to_string(),
+                raw_workspace_path: dir.path().to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(base_ts),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "default".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(base_ts),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_member_group(&conflua_domain::models::MemberGroup {
+                id: "g1".into(),
+                room_id: "r1".into(),
+                channel_id: "c1".into(),
+                name: "Backend".into(),
+                parent_group_id: None,
+                deleted_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "s1".into(),
+                    name: "s1".into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(base_ts),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "s2".into(),
+                    name: "s2".into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(base_ts),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "Alice".into(),
+                    initials: "A".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "ui".into(),
+                    observed_at: Some(base_ts),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "a1".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("s1".into()),
+                    group_id: None,
+                    name: "Bot1".into(),
+                    initials: "B1".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: Some(base_ts),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "a2".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("s2".into()),
+                    group_id: None,
+                    name: "Bot2".into(),
+                    initials: "B2".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: Some(base_ts),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let make_delivery =
+            |id: &str, member_id: &str, session_id: &str, status: DeliveryStatus| Delivery {
+                id: id.into(),
+                target_member_id: member_id.into(),
+                target_session_id: session_id.into(),
+                client_message_id: format!("cm-{id}"),
+                status,
+                updated_at: base_ts,
+                deleted_at: None,
+                queued_at: None,
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+            };
+
+        let mut m1 = Message {
+            id: "m1".into(),
+            publication_id: Some("pub-1".into()),
+            seq: 0,
+            sender_id: "u1".into(),
+            sender_name: "Alice".into(),
+            content: "Hello 100%_check ```rust\nfn main() {}\n```".into(),
+            capabilities: vec![CapabilityReference::Skill {
+                id: "sk1".into(),
+                name: "Skill 1".into(),
+            }],
+            mentioned_member_ids: vec!["a1".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["a1".into()],
+            reply_to_message_id: None,
+            created_at: base_ts,
+            deliveries: vec![make_delivery("d1", "a1", "s1", DeliveryStatus::Pending)],
+        };
+        storage
+            .publish_message_atomic("r1", "c1", &mut m1)
+            .await
+            .unwrap();
+
+        let mut m2 = Message {
+            id: "m2".into(),
+            publication_id: Some("pub-2".into()),
+            seq: 0,
+            sender_id: "a1".into(),
+            sender_name: "Bot1".into(),
+            content: "Reply with ![img](https://example.com/a.png)".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec![],
+            mentioned_group_ids: vec!["g1".into()],
+            group_mentions: vec![MessageGroupMention {
+                group_id: "g1".into(),
+                name: "Backend".into(),
+            }],
+            recipient_ids: vec!["a2".into()],
+            reply_to_message_id: Some("m1".into()),
+            created_at: base_ts + chrono::Duration::seconds(10),
+            deliveries: vec![make_delivery("d2", "a2", "s2", DeliveryStatus::Queued)],
+        };
+        storage
+            .publish_message_atomic("r1", "c1", &mut m2)
+            .await
+            .unwrap();
+
+        let mut m3 = Message {
+            id: "m3".into(),
+            publication_id: Some("pub-3".into()),
+            seq: 0,
+            sender_id: "u1".into(),
+            sender_name: "Alice".into(),
+            content: "Plain note without code or image".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec!["a2".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["a2".into()],
+            reply_to_message_id: None,
+            created_at: base_ts + chrono::Duration::seconds(20),
+            deliveries: vec![make_delivery("d3", "a2", "s2", DeliveryStatus::Received)],
+        };
+        storage
+            .publish_message_atomic("r1", "c1", &mut m3)
+            .await
+            .unwrap();
+
+        // 1. Structured 17-field search: literal %/_ escaping in term, has_code, has_image, has_reply
+        let term_page = storage
+            .select_message_window_page(
+                "r1",
+                "c1",
+                &MessageFilter {
+                    search_filter: Some(MessageSearchFilter {
+                        terms: vec!["100%_CHECK".into()],
+                        has_code: Some(true),
+                        has_image: Some(false),
+                        has_reply: Some(false),
+                        ..Default::default()
+                    }),
+                    limit: 20,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(term_page.messages.len(), 1);
+        assert_eq!(term_page.messages[0].id, "m1");
+
+        // Positive targets OR rule: recipient_id=a1 OR group_name=backend -> matches m1 and m2
+        let or_page = storage
+            .select_message_window_page(
+                "r1",
+                "c1",
+                &MessageFilter {
+                    search_filter: Some(MessageSearchFilter {
+                        recipient_ids: vec!["a1".into()],
+                        group_names: vec!["backend".into()],
+                        ..Default::default()
+                    }),
+                    limit: 20,
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            or_page
+                .messages
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["m1", "m2"]
+        );
+
+        // 2. list_message_updates respects retained_ids and seq ASC
+        let updates = storage
+            .list_message_updates(
+                "r1",
+                "c1",
+                &["m3".into(), "m1".into(), "m2".into()],
+                &["m3".into()],
+                Some("a1"),
+                Some("100%_"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            updates.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            vec!["m1", "m3"]
+        );
+
+        // 3. select_active_queue_page counts only pending/submitting/queued (m1 & m2, not m3)
+        let q1 = storage
+            .select_active_queue_page("r1", "c1", None, None, 1)
+            .await
+            .unwrap();
+        assert_eq!(q1.total_messages, 2);
+        assert!(q1.has_more);
+        assert_eq!(q1.messages.len(), 1);
+        assert_eq!(q1.messages[0].id, "m2");
+        assert_eq!(q1.next_before_seq, Some(2));
+
+        let q2 = storage
+            .select_active_queue_page("r1", "c1", None, q1.next_before_seq, 1)
+            .await
+            .unwrap();
+        assert_eq!(q2.total_messages, 2);
+        assert!(!q2.has_more);
+        assert_eq!(q2.messages.len(), 1);
+        assert_eq!(q2.messages[0].id, "m1");
+        assert_eq!(q2.next_before_seq, None);
+
+        // 4. Publication replay mismatch -> 409 publication_id_conflict
+        let mut conflict = m1.clone();
+        conflict.id = "m1-dup".into();
+        conflict.content = "different content".into();
+        let err = storage
+            .publish_message_atomic("r1", "c1", &mut conflict)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "publication_id_conflict");
+
+        // 5. delete_message_atomic soft-deletes message + deliveries + appends message_deleted event
+        storage
+            .delete_message_atomic("r1", "c1", "m1", Utc::now())
+            .await
+            .unwrap();
+        assert!(storage
+            .find_message("r1", "c1", "m1")
+            .await
+            .unwrap()
+            .is_none());
+        let events = storage
+            .list_room_events_after("r1", "c1", 0, 50)
+            .await
+            .unwrap();
+        assert!(events
+            .iter()
+            .any(|e| e.kind == "message_deleted" && e.entity_id == "m1"));
+        // Deleting again -> 404 message_not_found
+        assert_eq!(
+            storage
+                .delete_message_atomic("r1", "c1", "m1", Utc::now())
+                .await
+                .unwrap_err()
+                .code,
+            "message_not_found"
+        );
+        // Re-publishing deleted publication_id -> 409 publication_cleared
+        let mut replay_cleared = m1.clone();
+        replay_cleared.id = "m1-cleared".into();
+        assert_eq!(
+            storage
+                .publish_message_atomic("r1", "c1", &mut replay_cleared)
+                .await
+                .unwrap_err()
+                .code,
+            "publication_cleared"
+        );
     }
 }

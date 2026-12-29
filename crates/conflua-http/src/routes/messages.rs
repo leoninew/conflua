@@ -1,16 +1,19 @@
-use axum::extract::{Extension, Path, Query, State};
+use axum::extract::{Extension, Path, Query, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use conflua_domain::domain_error::DomainError;
 use conflua_domain::models::{
     expand_group_subtrees, CapabilityReference, Delivery, DeliveryStatus, MemberGroup, MemberKind,
     Message, MessageGroupMention,
 };
 use conflua_domain::tsid::new_tsid;
-use conflua_storage::{MessageFilter, PublishOutcome};
+use conflua_storage::{
+    validate_publication_replay, MessageFilter, MessageSearchFilter, PublicationRecord,
+    PublishOutcome,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -18,20 +21,200 @@ use std::collections::{HashMap, HashSet};
 use crate::error::{get_req_id, AppError, AppResult, JsonBody, RequestId};
 use crate::state::AppState;
 
-#[derive(Debug, Deserialize)]
-struct MessageListQuery {
-    member_id: Option<String>,
-    keyword: Option<String>,
-    before_seq: Option<i64>,
-    after_seq: Option<i64>,
-    since: Option<DateTime<Utc>>,
-    until: Option<DateTime<Utc>>,
-    #[serde(default = "default_limit_50")]
-    limit: i64,
-}
+const MAX_UPDATES_IDS: usize = 200;
+const MAX_KEYWORD_LENGTH: usize = 200;
 
 fn default_limit_50() -> i64 {
     50
+}
+
+fn validation_error(message: impl Into<String>) -> DomainError {
+    DomainError::invalid_input("validation_error", message)
+}
+
+fn parse_pos_i64(raw: &str) -> Result<i64, DomainError> {
+    let n = raw
+        .trim()
+        .parse::<i64>()
+        .map_err(|_| validation_error("Validation error"))?;
+    if n < 1 {
+        return Err(validation_error("Validation error"));
+    }
+    Ok(n)
+}
+
+fn parse_bool_query(raw: &str) -> Result<bool, DomainError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(true),
+        "false" | "0" | "no" | "off" => Ok(false),
+        _ => Err(validation_error("Validation error")),
+    }
+}
+
+fn parse_datetime_query(raw: &str) -> Result<DateTime<Utc>, DomainError> {
+    let trimmed = raw.trim();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(dt.with_timezone(&Utc));
+    }
+    for fmt in [
+        "%Y-%m-%dT%H:%M:%S%.f",
+        "%Y-%m-%d %H:%M:%S%.f",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%d %H:%M:%S",
+    ] {
+        if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return Ok(naive.and_utc());
+        }
+    }
+    if let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        if let Some(naive) = date.and_hms_opt(0, 0, 0) {
+            return Ok(naive.and_utc());
+        }
+    }
+    Err(validation_error("Validation error"))
+}
+
+struct ParsedMessageListQuery {
+    member_id: Option<String>,
+    keyword: Option<String>,
+    search_filter: MessageSearchFilter,
+    before_seq: Option<i64>,
+    after_seq: Option<i64>,
+    around_seq: Option<i64>,
+    limit: i64,
+}
+
+fn parse_message_list_query(raw_qs: Option<&str>) -> Result<ParsedMessageListQuery, DomainError> {
+    let mut member_id: Option<String> = None;
+    let mut keyword: Option<String> = None;
+    let mut before_seq: Option<i64> = None;
+    let mut after_seq: Option<i64> = None;
+    let mut around_seq: Option<i64> = None;
+    let mut limit: i64 = default_limit_50();
+    let mut sf = MessageSearchFilter::default();
+
+    for (k, v) in url::form_urlencoded::parse(raw_qs.unwrap_or("").as_bytes()) {
+        let key = k.as_ref();
+        let val = v.into_owned();
+        if val.contains('\0') {
+            return Err(validation_error("Validation error"));
+        }
+        match key {
+            "member_id" => {
+                if !val.is_empty() {
+                    member_id = Some(val);
+                }
+            }
+            "keyword" => {
+                if val.chars().count() > MAX_KEYWORD_LENGTH {
+                    return Err(validation_error("Validation error"));
+                }
+                keyword = Some(val);
+            }
+            "sender_id" => sf.sender_ids.push(val),
+            "exclude_sender_id" => sf.exclude_sender_ids.push(val),
+            "recipient_id" => sf.recipient_ids.push(val),
+            "exclude_recipient_id" => sf.exclude_recipient_ids.push(val),
+            "group_id" => sf.group_ids.push(val),
+            "exclude_group_id" => sf.exclude_group_ids.push(val),
+            "group_name" => sf.group_names.push(val),
+            "exclude_group_name" => sf.exclude_group_names.push(val),
+            "term" => sf.terms.push(val),
+            "exclude_term" => sf.exclude_terms.push(val),
+            "after" | "since" => {
+                if !val.trim().is_empty() {
+                    sf.created_after = Some(parse_datetime_query(&val)?);
+                }
+            }
+            "before" | "until" => {
+                if !val.trim().is_empty() {
+                    sf.created_before = Some(parse_datetime_query(&val)?);
+                }
+            }
+            "seq_min" => {
+                if !val.trim().is_empty() {
+                    sf.seq_min = Some(parse_pos_i64(&val)?);
+                }
+            }
+            "seq_max" => {
+                if !val.trim().is_empty() {
+                    sf.seq_max = Some(parse_pos_i64(&val)?);
+                }
+            }
+            "has_reply" => {
+                if !val.trim().is_empty() {
+                    sf.has_reply = Some(parse_bool_query(&val)?);
+                }
+            }
+            "has_code" => {
+                if !val.trim().is_empty() {
+                    sf.has_code = Some(parse_bool_query(&val)?);
+                }
+            }
+            "has_image" => {
+                if !val.trim().is_empty() {
+                    sf.has_image = Some(parse_bool_query(&val)?);
+                }
+            }
+            "before_seq" => {
+                if !val.trim().is_empty() {
+                    before_seq = Some(parse_pos_i64(&val)?);
+                }
+            }
+            "after_seq" => {
+                if !val.trim().is_empty() {
+                    after_seq = Some(parse_pos_i64(&val)?);
+                }
+            }
+            "around_seq" => {
+                if !val.trim().is_empty() {
+                    around_seq = Some(parse_pos_i64(&val)?);
+                }
+            }
+            "limit" if !val.trim().is_empty() => {
+                let n = val
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| validation_error("Validation error"))?;
+                if !(1..=200).contains(&n) {
+                    return Err(validation_error("Validation error"));
+                }
+                limit = n;
+            }
+            _ => {}
+        }
+    }
+
+    let cursor_count = usize::from(before_seq.is_some())
+        + usize::from(after_seq.is_some())
+        + usize::from(around_seq.is_some());
+    if cursor_count > 1 {
+        return Err(validation_error(
+            "before_seq、after_seq、around_seq 只能指定一个",
+        ));
+    }
+
+    let search_filter = sf.validate_and_normalize()?;
+    Ok(ParsedMessageListQuery {
+        member_id,
+        keyword,
+        search_filter,
+        before_seq,
+        after_seq,
+        around_seq,
+        limit,
+    })
+}
+
+fn dedup_preserve_order(values: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(values.len());
+    for v in values {
+        if seen.insert(v.clone()) {
+            out.push(v);
+        }
+    }
+    out
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,21 +233,15 @@ struct PublishMessageBody {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct MessageUpdatesBody {
-    #[serde(default)]
     message_ids: Vec<String>,
-    #[allow(dead_code)]
     #[serde(default)]
     retained_ids: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct QueueQuery {
+    #[serde(default)]
     member_id: Option<String>,
-    before_seq: Option<i64>,
-    #[serde(default = "default_limit_50")]
-    limit: i64,
+    #[serde(default)]
+    keyword: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -77,48 +254,85 @@ struct QueueClearQuery {
 async fn list_messages(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
-    Query(query): Query<MessageListQuery>,
+    RawQuery(raw_qs): RawQuery,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    let query =
+        parse_message_list_query(raw_qs.as_deref()).map_err(|e| AppError::new(e, rid.clone()))?;
     let ch = state
         .storage
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let limit = query.limit.clamp(1, 200);
-    // Fetch limit + 1 to accurately compute `hasMore`.
-    let mut rows = state
-        .storage
-        .select_message_window(
-            &ch.room_id,
-            &ch.id,
-            &MessageFilter {
-                member_id: query.member_id,
-                keyword: query.keyword,
-                before_seq: query.before_seq,
-                after_seq: query.after_seq,
-                since: query.since,
-                until: query.until,
-                limit: (limit + 1).min(201),
-            },
-        )
-        .await
-        .map_err(|e| AppError::new(e, rid))?;
+    if let Some(ref mid) = query.member_id {
+        let found = state
+            .storage
+            .find_member(&ch.room_id, &ch.id, mid)
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?;
+        if found.is_none() {
+            return Err(AppError::new(
+                DomainError::not_found("member_not_found", "聊天室成员不存在"),
+                rid,
+            ));
+        }
+    }
 
-    let (has_more, next_before_seq) = paginate_ascending_window(&mut rows, limit as usize);
+    let filter = MessageFilter {
+        member_id: query.member_id,
+        keyword: query.keyword,
+        search_filter: (!query.search_filter.is_empty()).then_some(query.search_filter),
+        before_seq: query.before_seq,
+        after_seq: query.after_seq,
+        since: None,
+        until: None,
+        limit: query.limit,
+    };
+
+    let page = if let Some(around) = query.around_seq {
+        state
+            .storage
+            .select_around_message_window(&ch.room_id, &ch.id, around, &filter)
+            .await
+            .map_err(|e| AppError::new(e, rid))?
+    } else if query.after_seq.is_some() {
+        state
+            .storage
+            .select_message_window_page(&ch.room_id, &ch.id, &filter, true)
+            .await
+            .map_err(|e| AppError::new(e, rid))?
+    } else {
+        state
+            .storage
+            .select_message_window_page(&ch.room_id, &ch.id, &filter, false)
+            .await
+            .map_err(|e| AppError::new(e, rid))?
+    };
+
+    let next_before_seq = if page.has_more {
+        page.messages.first().map(|m| m.seq)
+    } else {
+        None
+    };
+    let next_after_seq = if page.has_newer {
+        page.messages.last().map(|m| m.seq)
+    } else {
+        None
+    };
 
     Ok(Json(json!({
-        "messages": rows,
-        "hasMore": has_more,
-        "nextBeforeSeq": if has_more { next_before_seq } else { None },
-        "hasNewer": false,
-        "nextAfterSeq": Value::Null,
+        "messages": page.messages,
+        "hasMore": page.has_more,
+        "nextBeforeSeq": next_before_seq,
+        "hasNewer": page.has_newer,
+        "nextAfterSeq": next_after_seq,
     }))
     .into_response())
 }
 
 /// Trim an ascending message window fetched with `limit + 1` while preserving chronological order.
+#[cfg(test)]
 fn paginate_ascending_window(rows: &mut Vec<Message>, limit: usize) -> (bool, Option<i64>) {
     let has_more = rows.len() > limit;
     if has_more {
@@ -136,13 +350,22 @@ async fn publish_internal(
     body: PublishMessageBody,
     rid: String,
 ) -> AppResult {
-    if body.content.trim().is_empty() {
+    if body.content.contains('\0') {
+        return Err(AppError::new(validation_error("Validation error"), rid));
+    }
+    let content = body.content.trim().to_string();
+    if content.is_empty() {
         return Err(AppError::new(
             DomainError::invalid_input("message_empty", "消息内容不能为空"),
             rid,
         ));
     }
-    if body.mentioned_member_ids.is_empty() && body.mentioned_group_ids.is_empty() {
+    if body.reply_to_message_id.is_some() && body.reply_to_message_seq.is_some() {
+        return Err(AppError::new(validation_error("Validation error"), rid));
+    }
+    let mentioned_member_ids = dedup_preserve_order(body.mentioned_member_ids);
+    let mentioned_group_ids = dedup_preserve_order(body.mentioned_group_ids);
+    if mentioned_member_ids.is_empty() && mentioned_group_ids.is_empty() {
         return Err(AppError::new(
             DomainError::invalid_input(
                 "message_targets_required",
@@ -188,18 +411,6 @@ async fn publish_internal(
             })?,
     };
 
-    // Idempotent publication lookup
-    if let Some(pub_id) = body.publication_id.as_deref() {
-        if let Some(existing) = state
-            .storage
-            .find_publication(&ch.room_id, &ch.id, &sender.id, pub_id)
-            .await
-            .map_err(|e| AppError::new(e, rid.clone()))?
-        {
-            return Ok((StatusCode::OK, Json(existing)).into_response());
-        }
-    }
-
     let reply_to_message_id = if let Some(seq) = body.reply_to_message_seq {
         let target = state
             .storage
@@ -217,6 +428,40 @@ async fn publish_internal(
         body.reply_to_message_id
     };
 
+    // Idempotent publication lookup (including cleared/deleted guard & payload conflict check)
+    if let Some(pub_id) = body.publication_id.as_deref() {
+        if let Some(record) = state
+            .storage
+            .find_publication_state(&ch.room_id, &ch.id, &sender.id, pub_id)
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?
+        {
+            match record {
+                PublicationRecord::Cleared => {
+                    return Err(AppError::new(
+                        DomainError::conflict(
+                            "publication_cleared",
+                            "该发布记录已清空，请使用新的发布标识",
+                        ),
+                        rid,
+                    ));
+                }
+                PublicationRecord::Active(existing) => {
+                    validate_publication_replay(
+                        &existing,
+                        &content,
+                        &mentioned_member_ids,
+                        &mentioned_group_ids,
+                        reply_to_message_id.as_deref(),
+                        &body.capabilities,
+                    )
+                    .map_err(|e| AppError::new(e, rid))?;
+                    return Ok((StatusCode::OK, Json(*existing)).into_response());
+                }
+            }
+        }
+    }
+
     // Expand group mentions to recipients
     let groups = state
         .storage
@@ -226,7 +471,7 @@ async fn publish_internal(
     let groups_by_id: HashMap<String, MemberGroup> =
         groups.into_iter().map(|g| (g.id.clone(), g)).collect();
     let mut group_mentions = Vec::new();
-    for gid in &body.mentioned_group_ids {
+    for gid in &mentioned_group_ids {
         if let Some(g) = groups_by_id.get(gid) {
             group_mentions.push(MessageGroupMention {
                 group_id: g.id.clone(),
@@ -234,14 +479,14 @@ async fn publish_internal(
             });
         }
     }
-    let expanded_groups = expand_group_subtrees(&groups_by_id, &body.mentioned_group_ids);
+    let expanded_groups = expand_group_subtrees(&groups_by_id, &mentioned_group_ids);
 
     let mut recipient_set = HashSet::new();
     let mut recipient_ids = Vec::new();
     let is_eligible_recipient = |m: &&conflua_domain::models::Member| {
         m.id != sender.id && (m.kind == MemberKind::Human || m.session_id.is_some())
     };
-    for mid in &body.mentioned_member_ids {
+    for mid in &mentioned_member_ids {
         if let Some(target) = members
             .iter()
             .find(|m| &m.id == mid && is_eligible_recipient(m))
@@ -306,10 +551,10 @@ async fn publish_internal(
         seq: 0,
         sender_id: sender.id,
         sender_name: sender.name,
-        content: body.content,
+        content,
         capabilities: body.capabilities,
-        mentioned_member_ids: body.mentioned_member_ids,
-        mentioned_group_ids: body.mentioned_group_ids,
+        mentioned_member_ids,
+        mentioned_group_ids,
         group_mentions,
         recipient_ids,
         reply_to_message_id,
@@ -414,17 +659,14 @@ async fn delete_message(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let now = Utc::now();
-    let _ = state
-        .storage
-        .cancel_unfinished_deliveries_for_message(&ch.room_id, &ch.id, &message_id, now)
-        .await;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
     state
         .storage
-        .mark_message_deleted(&ch.room_id, &ch.id, &message_id, now)
+        .delete_message_atomic(&ch.room_id, &ch.id, &message_id, Utc::now())
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(json!({ "id": message_id, "deleted": true })).into_response())
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn message_updates(
@@ -434,23 +676,51 @@ async fn message_updates(
     JsonBody(body): JsonBody<MessageUpdatesBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    if body.message_ids.len() > MAX_UPDATES_IDS
+        || body.retained_ids.len() > MAX_UPDATES_IDS
+        || body.message_ids.iter().any(|s| s.contains('\0'))
+        || body.retained_ids.iter().any(|s| s.contains('\0'))
+        || body.member_id.as_ref().is_some_and(|s| s.contains('\0'))
+        || body
+            .keyword
+            .as_ref()
+            .is_some_and(|s| s.contains('\0') || s.chars().count() > MAX_KEYWORD_LENGTH)
+    {
+        return Err(AppError::new(validation_error("Validation error"), rid));
+    }
+
     let ch = state
         .storage
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let mut messages = Vec::new();
-    for id in &body.message_ids {
-        if let Some(m) = state
+    if let Some(ref mid) = body.member_id {
+        let found = state
             .storage
-            .find_message(&ch.room_id, &ch.id, id)
+            .find_member(&ch.room_id, &ch.id, mid)
             .await
-            .map_err(|e| AppError::new(e, rid.clone()))?
-        {
-            messages.push(m);
+            .map_err(|e| AppError::new(e, rid.clone()))?;
+        if found.is_none() {
+            return Err(AppError::new(
+                DomainError::not_found("member_not_found", "聊天室成员不存在"),
+                rid,
+            ));
         }
     }
-    Ok(Json(json!({ "messages": messages })).into_response())
+
+    let messages = state
+        .storage
+        .list_message_updates(
+            &ch.room_id,
+            &ch.id,
+            &body.message_ids,
+            &body.retained_ids,
+            body.member_id.as_deref(),
+            body.keyword.as_deref(),
+        )
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(messages).into_response())
 }
 
 async fn get_publication_internal(
@@ -465,25 +735,32 @@ async fn get_publication_internal(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    let members = state
+        .storage
+        .list_members(&ch.room_id, &ch.id, false)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
     let publisher_id = match member_id {
-        Some(mid) => mid,
-        None => {
-            let members = state
-                .storage
-                .list_members(&ch.room_id, &ch.id, false)
-                .await
-                .map_err(|e| AppError::new(e, rid.clone()))?;
-            members
-                .into_iter()
-                .find(|m| m.kind == MemberKind::Human)
-                .map(|m| m.id)
-                .ok_or_else(|| {
-                    AppError::new(
-                        DomainError::not_found("member_not_found", "成员不存在"),
-                        rid.clone(),
-                    )
-                })?
-        }
+        Some(mid) => members
+            .into_iter()
+            .find(|m| m.id == mid)
+            .map(|m| m.id)
+            .ok_or_else(|| {
+                AppError::new(
+                    DomainError::not_found("member_not_found", "成员不存在"),
+                    rid.clone(),
+                )
+            })?,
+        None => members
+            .into_iter()
+            .find(|m| m.kind == MemberKind::Human)
+            .map(|m| m.id)
+            .ok_or_else(|| {
+                AppError::new(
+                    DomainError::not_found("member_not_found", "成员不存在"),
+                    rid.clone(),
+                )
+            })?,
     };
     let msg = state
         .storage
@@ -520,44 +797,63 @@ async fn get_publication_member(
 async fn queue_list(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
-    Query(query): Query<QueueQuery>,
+    Query(raw): Query<HashMap<String, String>>,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    let member_id = match raw.get("member_id") {
+        Some(v) if v.contains('\0') => {
+            return Err(AppError::new(validation_error("Validation error"), rid));
+        }
+        Some(v) if !v.is_empty() => Some(v.clone()),
+        _ => None,
+    };
+    let before_seq = match raw.get("before_seq").filter(|s| !s.trim().is_empty()) {
+        Some(v) => Some(parse_pos_i64(v).map_err(|e| AppError::new(e, rid.clone()))?),
+        None => None,
+    };
+    let limit = match raw.get("limit").filter(|s| !s.trim().is_empty()) {
+        Some(v) => {
+            let n = v
+                .trim()
+                .parse::<i64>()
+                .map_err(|_| AppError::new(validation_error("Validation error"), rid.clone()))?;
+            if !(1..=200).contains(&n) {
+                return Err(AppError::new(validation_error("Validation error"), rid));
+            }
+            n
+        }
+        None => default_limit_50(),
+    };
+
     let ch = state
         .storage
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let rows = state
+    if let Some(ref mid) = member_id {
+        let found = state
+            .storage
+            .find_member(&ch.room_id, &ch.id, mid)
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?;
+        if found.is_none() {
+            return Err(AppError::new(
+                DomainError::not_found("member_not_found", "聊天室成员不存在"),
+                rid,
+            ));
+        }
+    }
+    let page = state
         .storage
-        .select_message_window(
-            &ch.room_id,
-            &ch.id,
-            &MessageFilter {
-                member_id: query.member_id,
-                before_seq: query.before_seq,
-                limit: query.limit.clamp(1, 200),
-                ..Default::default()
-            },
-        )
+        .select_active_queue_page(&ch.room_id, &ch.id, member_id.as_deref(), before_seq, limit)
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    let active: Vec<Message> = rows
-        .into_iter()
-        .filter(|m| {
-            m.deliveries
-                .iter()
-                .any(|d| d.deleted_at.is_none() && d.status.is_active())
-        })
-        .rev()
-        .collect();
-    let total = active.len();
     Ok(Json(json!({
-        "messages": active,
-        "totalMessages": total,
-        "hasMore": false,
-        "nextBeforeSeq": Value::Null,
+        "messages": page.messages,
+        "totalMessages": page.total_messages,
+        "hasMore": page.has_more,
+        "nextBeforeSeq": page.next_before_seq,
     }))
     .into_response())
 }
@@ -1219,5 +1515,330 @@ mod tests {
         assert_eq!(body["removedMessages"], 0);
         assert!(body["codexQueue"].is_object());
         assert_eq!(storage.count_messages("r1", "c1").await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn phase3_http_message_updates_search_delete_publication_and_queue_contracts() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use conflua_domain::models::{
+            Channel, ChannelStatus, Member, MemberGroup, Presence, Room, Session, WorkspaceKind,
+        };
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+        use tower::ServiceExt;
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("phase3_http.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: dir.path().to_string_lossy().to_string(),
+                raw_workspace_path: dir.path().to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "general".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_member_group(&MemberGroup {
+                id: "g1".into(),
+                room_id: "r1".into(),
+                channel_id: "c1".into(),
+                name: "Backend".into(),
+                parent_group_id: None,
+                deleted_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "s1".into(),
+                    name: "bot1".into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "Alice".into(),
+                    initials: "A".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "user".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "a1".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("s1".into()),
+                    group_id: Some("g1".into()),
+                    name: "Bot1".into(),
+                    initials: "B1".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage.clone(),
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let req_json = |method: &str, uri: &str, body: Option<Value>| {
+            let mut builder = Request::builder().method(method).uri(uri);
+            if body.is_some() {
+                builder = builder.header("content-type", "application/json");
+            }
+            builder
+                .body(match body {
+                    Some(v) => Body::from(v.to_string()),
+                    None => Body::empty(),
+                })
+                .unwrap()
+        };
+
+        // Publish 3 messages
+        let resp1 = app
+            .clone()
+            .oneshot(req_json(
+                "POST",
+                "/api/channel/c1/message",
+                Some(json!({
+                    "publicationId": "p-1",
+                    "content": "Alpha 50%_test ```py\nprint(1)\n```",
+                    "mentionedMemberIds": ["a1"],
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp1.status(), StatusCode::CREATED);
+        let m1: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp1.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let m1_id = m1["id"].as_str().unwrap().to_string();
+
+        // Replay with different content -> 409 publication_id_conflict
+        let conflict = app
+            .clone()
+            .oneshot(req_json(
+                "POST",
+                "/api/channel/c1/message",
+                Some(json!({
+                    "publicationId": "p-1",
+                    "content": "Changed content",
+                    "mentionedMemberIds": ["a1"],
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        let conflict_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(conflict.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(conflict_body["code"], "publication_id_conflict");
+
+        let resp2 = app
+            .clone()
+            .oneshot(req_json(
+                "POST",
+                "/api/channel/c1/message",
+                Some(json!({
+                    "publicationId": "p-2",
+                    "content": "Beta ![shot](/img/1.png)",
+                    "mentionedGroupIds": ["g1"],
+                    "replyToMessageSeq": 1,
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(resp2.status(), StatusCode::CREATED);
+        let m2: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp2.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let m2_id = m2["id"].as_str().unwrap().to_string();
+
+        // POST /message/updates returns bare JSON array, not {"messages": [...]}
+        let upd = app
+            .clone()
+            .oneshot(req_json(
+                "POST",
+                "/api/channel/c1/message/updates",
+                Some(json!({
+                    "messageIds": [m2_id, m1_id],
+                    "retainedIds": [m2_id],
+                    "keyword": "50%_",
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(upd.status(), StatusCode::OK);
+        let upd_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(upd.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(upd_body.is_array());
+        let arr = upd_body.as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["seq"], 1);
+        assert_eq!(arr[1]["seq"], 2);
+
+        // GET /message with structured filters + around_seq
+        let search = app
+            .clone()
+            .oneshot(req_json(
+                "GET",
+                "/api/channel/c1/message?group_name=backend&has_image=true&has_reply=true",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(search.status(), StatusCode::OK);
+        let search_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(search.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(search_body["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(search_body["messages"][0]["seq"], 2);
+
+        // Mutually exclusive cursors -> 422 validation_error
+        let bad_cursor = app
+            .clone()
+            .oneshot(req_json(
+                "GET",
+                "/api/channel/c1/message?before_seq=2&around_seq=1",
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(bad_cursor.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // GET /queue pagination & totalMessages
+        let q_resp = app
+            .clone()
+            .oneshot(req_json("GET", "/api/channel/c1/queue?limit=1", None))
+            .await
+            .unwrap();
+        assert_eq!(q_resp.status(), StatusCode::OK);
+        let q_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(q_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(q_body["totalMessages"], 2);
+        assert_eq!(q_body["hasMore"], true);
+        assert_eq!(q_body["nextBeforeSeq"], 2);
+        assert_eq!(q_body["messages"][0]["seq"], 2);
+
+        // DELETE /message/{id} -> 204 No Content, then publication_cleared on replay & 404 on GET publication
+        let del = app
+            .clone()
+            .oneshot(req_json(
+                "DELETE",
+                &format!("/api/channel/c1/message/{m1_id}"),
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(del.status(), StatusCode::NO_CONTENT);
+
+        let cleared_pub = app
+            .clone()
+            .oneshot(req_json(
+                "POST",
+                "/api/channel/c1/message",
+                Some(json!({
+                    "publicationId": "p-1",
+                    "content": "Alpha 50%_test ```py\nprint(1)\n```",
+                    "mentionedMemberIds": ["a1"],
+                })),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(cleared_pub.status(), StatusCode::CONFLICT);
+        let cleared_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(cleared_pub.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cleared_body["code"], "publication_cleared");
+
+        let get_pub = app
+            .clone()
+            .oneshot(req_json("GET", "/api/channel/c1/publication/p-1", None))
+            .await
+            .unwrap();
+        assert_eq!(get_pub.status(), StatusCode::NOT_FOUND);
     }
 }
