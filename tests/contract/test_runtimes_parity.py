@@ -144,11 +144,40 @@ for raw in sys.stdin:
         tid = params.get("threadId", "stub-th-1")
         cid = params.get("clientUserMessageId", "")
         active_turns[tid] = "turn-stub-1"
+        sys.stdout.write(
+            json.dumps(
+                {{
+                    "jsonrpc": "2.0",
+                    "method": "turn/started",
+                    "params": {{
+                        "threadId": tid,
+                        "turn": {{"id": "turn-stub-1", "status": "inProgress"}},
+                    }},
+                }}
+            )
+            + "\\n"
+        )
         result = {{"queuedSubmission": {{"id": "qs-stub-1", "clientUserMessageId": cid}}}}
     elif method == "thread/turns/list":
         tid = params.get("threadId", "stub-th-1")
         turn_id = active_turns.get(tid)
-        turn_rows = [{{"id": turn_id, "status": "inProgress"}}] if turn_id else []
+        turn_rows = (
+            [
+                {{
+                    "id": turn_id,
+                    "status": "inProgress",
+                    "items": [
+                        {{
+                            "type": "userMessage",
+                            "id": "item-stub-1",
+                            "content": [{{"type": "text", "text": "hello stub"}}],
+                        }}
+                    ],
+                }}
+            ]
+            if turn_id
+            else []
+        )
         result = {{"data": turn_rows}}
     elif method == "turn/interrupt":
         tid = params.get("threadId", "stub-th-1")
