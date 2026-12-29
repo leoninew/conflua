@@ -45,6 +45,7 @@ struct SessionBuffer {
     byte_count: usize,
     next_seq: u64,
     has_live_data: bool,
+    ansi_renderer: AnsiEventStreamRenderer,
     bytes_subscribers: usize,
     event_subscribers: usize,
     bytes_tx: broadcast::Sender<Vec<u8>>,
@@ -61,11 +62,19 @@ impl SessionBuffer {
             byte_count: 0,
             next_seq: 1,
             has_live_data: false,
+            ansi_renderer: AnsiEventStreamRenderer::new(),
             bytes_subscribers: 0,
             event_subscribers: 0,
             bytes_tx,
             event_tx,
         }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.byte_count = 0;
+        self.has_live_data = false;
+        self.ansi_renderer = AnsiEventStreamRenderer::new();
     }
 
     fn has_subscribers(&self) -> bool {
@@ -281,15 +290,12 @@ impl TerminalHub {
             max_bytes,
         );
         buffer.has_live_data = true;
+        let rendered = buffer.ansi_renderer.render_event(&stamped);
         if buffer.event_subscribers > 0 {
             let _ = buffer.event_tx.send(stamped.clone());
         }
-        if buffer.bytes_subscribers > 0 {
-            let mut renderer = AnsiEventStreamRenderer::new();
-            let rendered = renderer.render_event(&stamped);
-            if !rendered.is_empty() {
-                let _ = buffer.bytes_tx.send(rendered);
-            }
+        if buffer.bytes_subscribers > 0 && !rendered.is_empty() {
+            let _ = buffer.bytes_tx.send(rendered);
         }
         Some(stamped)
     }
@@ -322,16 +328,13 @@ impl TerminalHub {
             stamped_events.push(stamped);
         }
         buffer.has_live_data = true;
-        let mut renderer = AnsiEventStreamRenderer::new();
         for stamped in &stamped_events {
+            let rendered = buffer.ansi_renderer.render_event(stamped);
             if buffer.event_subscribers > 0 {
                 let _ = buffer.event_tx.send(stamped.clone());
             }
-            if buffer.bytes_subscribers > 0 {
-                let rendered = renderer.render_event(stamped);
-                if !rendered.is_empty() {
-                    let _ = buffer.bytes_tx.send(rendered);
-                }
+            if buffer.bytes_subscribers > 0 && !rendered.is_empty() {
+                let _ = buffer.bytes_tx.send(rendered);
             }
         }
         stamped_events
@@ -368,17 +371,24 @@ impl TerminalHub {
         if buffer.entries.is_empty() {
             return false;
         }
-        let mut renderer = AnsiEventStreamRenderer::new();
-        for entry in &buffer.entries {
+        buffer.ansi_renderer = AnsiEventStreamRenderer::new();
+        let SessionBuffer {
+            entries,
+            ansi_renderer,
+            event_subscribers,
+            bytes_subscribers,
+            event_tx,
+            bytes_tx,
+            ..
+        } = buffer;
+        for entry in entries.iter() {
             if let BufferEntry::Event { event, .. } = entry {
-                if buffer.event_subscribers > 0 {
-                    let _ = buffer.event_tx.send(event.as_ref().clone());
+                let rendered = ansi_renderer.render_event(event);
+                if *event_subscribers > 0 {
+                    let _ = event_tx.send(event.as_ref().clone());
                 }
-                if buffer.bytes_subscribers > 0 {
-                    let rendered = renderer.render_event(event);
-                    if !rendered.is_empty() {
-                        let _ = buffer.bytes_tx.send(rendered);
-                    }
+                if *bytes_subscribers > 0 && !rendered.is_empty() {
+                    let _ = bytes_tx.send(rendered);
                 }
             }
         }
@@ -547,10 +557,315 @@ impl TerminalHub {
         })
     }
 
+    pub fn subscribe_ansi(
+        &self,
+        session_id: &str,
+    ) -> Result<TerminalSubscription, TerminalCapacityExceededError> {
+        self.subscribe(session_id)
+    }
+
+    /// Clear buffered history and reset the stateful ANSI renderer for a session.
+    pub fn clear(&self, session_id: &str) -> bool {
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        let Some(buffer) = inner.buffers.get_mut(session_id) else {
+            return false;
+        };
+        buffer.clear();
+        true
+    }
+
+    /// Remove a session buffer completely, resetting its ANSI renderer state and closing subscribers.
+    pub fn remove(&self, session_id: &str) -> bool {
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        let removed = inner.buffers.remove(session_id).is_some();
+        if let Some(pos) = inner.order.iter().position(|id| id == session_id) {
+            inner.order.remove(pos);
+        }
+        removed
+    }
+
     pub fn close_all(&self) {
         if let Ok(mut inner) = self.inner.lock() {
             inner.buffers.clear();
             inner.order.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::{render_events_to_ansi, TerminalTurnStatus};
+
+    fn drain_available(sub: &mut TerminalSubscription) -> Vec<u8> {
+        let mut out = Vec::new();
+        while let Ok(chunk) = sub.rx.try_recv() {
+            out.extend_from_slice(&chunk);
+        }
+        out
+    }
+
+    #[test]
+    fn append_event_preserves_ansi_renderer_state_across_chunks() {
+        let hub = TerminalHub::default();
+        let mut live_sub = hub.subscribe("s1").unwrap();
+        assert!(live_sub.initial_bytes.is_empty());
+
+        let events = vec![
+            TerminalActivityEvent::TurnStarted {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                prompt: Some("check build".into()),
+                has_images: None,
+            },
+            TerminalActivityEvent::ReasoningDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "r1".into(),
+                delta: "part 1 ".into(),
+            },
+            TerminalActivityEvent::ReasoningDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "r1".into(),
+                delta: "part 2".into(),
+            },
+            TerminalActivityEvent::AssistantDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "m1".into(),
+                delta: "hello ".into(),
+            },
+            TerminalActivityEvent::AssistantDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "m1".into(),
+                delta: "world".into(),
+            },
+            TerminalActivityEvent::TurnFinished {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                status: TerminalTurnStatus::Completed,
+                error: None,
+                duration_ms: Some(42),
+            },
+        ];
+
+        let mut stamped = Vec::with_capacity(events.len());
+        for ev in events {
+            stamped.push(hub.append_event("s1", ev).unwrap());
+        }
+
+        let expected = render_events_to_ansi(&stamped);
+        let live_bytes = drain_available(&mut live_sub);
+        assert_eq!(live_bytes, expected);
+
+        // Consecutive reasoning/assistant chunks stay inline, while transitions insert CRLF.
+        let rendered_str = String::from_utf8_lossy(&live_bytes);
+        assert!(rendered_str.contains("part 1 \x1b[0m\x1b[90;3mpart 2\x1b[0m\r\nhello world\r\n"));
+        assert!(rendered_str.contains("completed (42 ms)"));
+
+        // A late subscriber receives the exact same accumulated snapshot.
+        let late_sub = hub.subscribe_ansi("s1").unwrap();
+        assert_eq!(late_sub.initial_bytes, expected);
+    }
+
+    #[test]
+    fn append_event_closes_empty_completed_markers_with_newline() {
+        let hub = TerminalHub::default();
+        let mut sub = hub.subscribe("s2").unwrap();
+
+        let events = vec![
+            TerminalActivityEvent::ReasoningDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "r1".into(),
+                delta: "thinking".into(),
+            },
+            TerminalActivityEvent::ReasoningCompleted {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "r1".into(),
+                text: None,
+            },
+            TerminalActivityEvent::AssistantDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "m1".into(),
+                delta: "answer".into(),
+            },
+            TerminalActivityEvent::AssistantCompleted {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "m1".into(),
+                text: None,
+            },
+        ];
+
+        let mut stamped = Vec::new();
+        for ev in events {
+            stamped.push(hub.append_event("s2", ev).unwrap());
+        }
+
+        let live_bytes = drain_available(&mut sub);
+        assert_eq!(live_bytes, render_events_to_ansi(&stamped));
+        assert!(live_bytes.ends_with(b"answer\r\n"));
+    }
+
+    #[test]
+    fn seed_events_if_empty_then_live_append_matches_single_batch_rendering() {
+        let history = vec![
+            TerminalActivityEvent::TurnStarted {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                prompt: Some("resume work".into()),
+                has_images: None,
+            },
+            TerminalActivityEvent::ReasoningDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "r1".into(),
+                delta: "hist-1 ".into(),
+            },
+        ];
+        let live = vec![
+            TerminalActivityEvent::ReasoningDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "r1".into(),
+                delta: "live-2".into(),
+            },
+            TerminalActivityEvent::AssistantDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "m1".into(),
+                delta: "reply-1 ".into(),
+            },
+            TerminalActivityEvent::AssistantDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "m1".into(),
+                delta: "reply-2".into(),
+            },
+            TerminalActivityEvent::TurnFinished {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                status: TerminalTurnStatus::Completed,
+                error: None,
+                duration_ms: None,
+            },
+        ];
+
+        let mut all = history.clone();
+        all.extend(live.clone());
+        let expected = render_events_to_ansi(&all);
+
+        // Case 1: seed BEFORE subscriber attaches, then append live events across calls.
+        let hub1 = TerminalHub::default();
+        assert!(hub1.seed_events_if_empty("seeded-before", history.clone()));
+        let mut sub1 = hub1.subscribe("seeded-before").unwrap();
+        hub1.append_event("seeded-before", live[0].clone());
+        hub1.append_events("seeded-before", live[1..].to_vec());
+        let mut combined1 = sub1.initial_bytes.clone();
+        combined1.extend_from_slice(&drain_available(&mut sub1));
+        assert_eq!(combined1, expected);
+        assert_eq!(
+            hub1.subscribe("seeded-before").unwrap().initial_bytes,
+            expected
+        );
+
+        // Case 2: subscriber attaches BEFORE seed, then seed + live events stream through.
+        let hub2 = TerminalHub::default();
+        let mut sub2 = hub2.subscribe("seeded-after").unwrap();
+        assert!(hub2.seed_events_if_empty("seeded-after", history));
+        for ev in live {
+            hub2.append_event("seeded-after", ev);
+        }
+        let combined2 = drain_available(&mut sub2);
+        assert_eq!(combined2, expected);
+        assert_eq!(
+            hub2.subscribe("seeded-after").unwrap().initial_bytes,
+            expected
+        );
+    }
+
+    #[test]
+    fn clear_and_remove_reset_ansi_renderer_state() {
+        let hub = TerminalHub::default();
+        let mut sub = hub.subscribe("s-clear").unwrap();
+
+        // Leave the ANSI renderer with an open unterminated assistant line.
+        hub.append_event(
+            "s-clear",
+            TerminalActivityEvent::AssistantDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t1".into(),
+                item_id: "m1".into(),
+                delta: "partial".into(),
+            },
+        );
+        assert_eq!(drain_available(&mut sub), b"partial");
+
+        assert!(hub.clear("s-clear"));
+        assert!(!hub.has_buffer("s-clear"));
+
+        let fresh_start = TerminalActivityEvent::TurnStarted {
+            seq: 0,
+            ts: String::new(),
+            turn_id: "t2".into(),
+            prompt: Some("fresh".into()),
+            has_images: None,
+        };
+        hub.append_event("s-clear", fresh_start.clone());
+        let after_clear = drain_available(&mut sub);
+        // Must NOT begin with a stray CRLF leaked from the pre-clear open delta line.
+        assert_eq!(
+            after_clear,
+            render_events_to_ansi(std::slice::from_ref(&fresh_start))
+        );
+        assert!(!after_clear.starts_with(b"\r\n"));
+
+        // Removing the session also resets state cleanly for subsequent sessions with the same id.
+        hub.append_event(
+            "s-clear",
+            TerminalActivityEvent::AssistantDelta {
+                seq: 0,
+                ts: String::new(),
+                turn_id: "t2".into(),
+                item_id: "m2".into(),
+                delta: "open-again".into(),
+            },
+        );
+        assert!(hub.remove("s-clear"));
+        assert!(!hub.has_buffer("s-clear"));
+
+        let mut fresh_sub = hub.subscribe("s-clear").unwrap();
+        assert!(fresh_sub.initial_bytes.is_empty());
+        hub.append_event("s-clear", fresh_start.clone());
+        assert_eq!(
+            drain_available(&mut fresh_sub),
+            render_events_to_ansi(&[fresh_start])
+        );
     }
 }

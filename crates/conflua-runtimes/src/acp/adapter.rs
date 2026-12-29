@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -15,6 +17,12 @@ use crate::traits::{
     InterruptResult, ModelInfo, RuntimeError, RuntimeKind, RuntimeResult, SessionActivityCallback,
     SessionInfo, SessionStatus, SubmissionMethod, CONFLUA_SYSTEM_PROMPT_APPEND,
 };
+
+/// Unified ACP terminal activity event callback: `(session_id, event_payload)`.
+///
+/// `event_payload` carries `kind: "prompt_submitted" | "session_update" | "prompt_finished"`
+/// matching `crate::acp::terminal::AcpEventNormalizer::normalize_event`.
+pub type AcpTerminalEventHandler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
 
 #[derive(Debug, Clone)]
 pub struct AcpLaunchConfig {
@@ -78,10 +86,71 @@ fn activity_label(runtime: RuntimeKind, status: SessionStatus) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AcpCommandOption {
+    name: String,
+    description: String,
+}
+
+fn parse_available_commands(raw: Option<&Value>) -> Vec<AcpCommandOption> {
+    let Some(items) = raw.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(name) = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if !seen.insert(name.to_string()) {
+            continue;
+        }
+        let description = obj
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        out.push(AcpCommandOption {
+            name: name.to_string(),
+            description,
+        });
+    }
+    out
+}
+
 fn invoke_activity(slot: &RwLock<Option<SessionActivityCallback>>, session_id: &str) {
     let cb = slot.read().ok().and_then(|g| g.clone());
     if let Some(callback) = cb {
         callback(session_id);
+    }
+}
+
+fn has_terminal_event_handler(slot: &RwLock<Option<AcpTerminalEventHandler>>) -> bool {
+    slot.read().ok().is_some_and(|g| g.is_some())
+}
+
+fn invoke_terminal_event(
+    slot: &RwLock<Option<AcpTerminalEventHandler>>,
+    session_id: &str,
+    payload: &Value,
+) {
+    let cb = slot.read().ok().and_then(|g| g.clone());
+    if let Some(callback) = cb {
+        if catch_unwind(AssertUnwindSafe(|| callback(session_id, payload))).is_err() {
+            tracing::warn!(
+                session_id = %session_id,
+                "ACP terminal event handler panicked; isolating error"
+            );
+        }
     }
 }
 
@@ -94,8 +163,13 @@ struct ManagedAcpSession {
     allow_busy: bool,
     rpc: Arc<AcpRpcClient>,
     state: StdMutex<AcpOpenState>,
+    name: Arc<StdMutex<String>>,
+    #[allow(dead_code)]
+    available_commands: Arc<StdMutex<Vec<AcpCommandOption>>>,
     prompts: Arc<StdMutex<PromptTracker>>,
+    next_turn_seq: AtomicU64,
     activity_cb: Arc<RwLock<Option<SessionActivityCallback>>>,
+    terminal_event_cb: Arc<RwLock<Option<AcpTerminalEventHandler>>>,
     terminal_hub: Option<TerminalHub>,
 }
 
@@ -141,11 +215,12 @@ impl ManagedAcpSession {
 
     fn snapshot(&self) -> SessionInfo {
         let state = self.open_state();
+        let name = self.name.lock().unwrap_or_else(|e| e.into_inner()).clone();
         SessionInfo {
             id: self.session_id.clone(),
             runtime: self.runtime,
             provider: self.runtime.as_str().to_string(),
-            name: "未命名会话".to_string(),
+            name,
             status: self.status(),
             archived: false,
             model: state.current_model_id,
@@ -175,13 +250,33 @@ impl ManagedAcpSession {
         }
 
         let started = Instant::now();
+        let prompt_blocks = json!([{ "type": "text", "text": text }]);
+        let prompt_turn_id = if has_terminal_event_handler(&self.terminal_event_cb) {
+            let seq = self.next_turn_seq.fetch_add(1, Ordering::SeqCst);
+            let tid = format!("acp-turn-{seq}");
+            // Emit prompt_submitted BEFORE send_request so session/update notifications
+            // can never race ahead of TurnStarted and create an implicit turn.
+            invoke_terminal_event(
+                &self.terminal_event_cb,
+                &self.session_id,
+                &json!({
+                    "kind": "prompt_submitted",
+                    "turnId": tid,
+                    "prompt": prompt_blocks,
+                }),
+            );
+            Some(tid)
+        } else {
+            None
+        };
+
         let send_res = self
             .rpc
             .send_request(
                 "session/prompt",
                 json!({
                     "sessionId": self.session_id,
-                    "prompt": [{ "type": "text", "text": text }],
+                    "prompt": prompt_blocks,
                 }),
             )
             .await;
@@ -194,6 +289,20 @@ impl ManagedAcpSession {
                     tracker.sending = tracker.sending.saturating_sub(1);
                     !tracker.is_busy()
                 };
+                if let Some(ref tid) = prompt_turn_id {
+                    let duration_ms = started.elapsed().as_millis() as i64;
+                    invoke_terminal_event(
+                        &self.terminal_event_cb,
+                        &self.session_id,
+                        &json!({
+                            "kind": "prompt_finished",
+                            "turnId": tid,
+                            "status": "failed",
+                            "error": err.to_string(),
+                            "durationMs": duration_ms,
+                        }),
+                    );
+                }
                 if became_idle {
                     invoke_activity(&self.activity_cb, &self.session_id);
                 }
@@ -207,40 +316,54 @@ impl ManagedAcpSession {
             tracker.active.insert(req_id);
         }
 
-        let turn_id = format!("acp-{req_id}");
-        if let Some(ref hub) = self.terminal_hub {
-            let _ = hub.append_event(
-                &self.session_id,
-                TerminalActivityEvent::TurnStarted {
-                    seq: 0,
-                    ts: String::new(),
-                    turn_id: turn_id.clone(),
-                    prompt: Some(text),
-                    has_images: Some(false),
-                },
-            );
+        let submission_id = format!("acp-{req_id}");
+        if prompt_turn_id.is_none() {
+            if let Some(ref hub) = self.terminal_hub {
+                let _ = hub.append_event(
+                    &self.session_id,
+                    TerminalActivityEvent::TurnStarted {
+                        seq: 0,
+                        ts: String::new(),
+                        turn_id: submission_id.clone(),
+                        prompt: Some(text),
+                        has_images: Some(false),
+                    },
+                );
+            }
         }
 
         let prompts_bg = Arc::clone(&self.prompts);
         let activity_bg = Arc::clone(&self.activity_cb);
+        let terminal_bg = Arc::clone(&self.terminal_event_cb);
         let hub_bg = self.terminal_hub.clone();
         let sid_bg = self.session_id.clone();
-        let turn_id_bg = turn_id.clone();
+        let legacy_turn_id = submission_id.clone();
         tokio::spawn(async move {
             // Intentionally await without a 30s timeout: ACP agent turns may run arbitrarily long.
             let outcome = rx.await;
             let duration_ms = started.elapsed().as_millis() as i64;
-            let (status, error) = match outcome {
+            let (status, stop_reason, error) = match outcome {
                 Ok(Ok(result)) => {
-                    if result.get("stopReason").and_then(Value::as_str) == Some("cancelled") {
-                        (TerminalTurnStatus::Cancelled, None)
+                    let reason = result
+                        .get("stopReason")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    let is_cancelled = reason.as_deref().is_some_and(|r| {
+                        matches!(
+                            r.trim().to_ascii_lowercase().as_str(),
+                            "cancelled" | "canceled" | "interrupted" | "aborted"
+                        )
+                    });
+                    if is_cancelled {
+                        (TerminalTurnStatus::Cancelled, reason, None)
                     } else {
-                        (TerminalTurnStatus::Completed, None)
+                        (TerminalTurnStatus::Completed, reason, None)
                     }
                 }
-                Ok(Err(err)) => (TerminalTurnStatus::Failed, Some(err.to_string())),
+                Ok(Err(err)) => (TerminalTurnStatus::Failed, None, Some(err.to_string())),
                 Err(_) => (
                     TerminalTurnStatus::Failed,
+                    None,
                     Some("ACP transport closed".into()),
                 ),
             };
@@ -251,13 +374,35 @@ impl ManagedAcpSession {
                 removed && !tracker.is_busy()
             };
 
-            if let Some(hub) = hub_bg {
+            let emit_handler_tid = prompt_turn_id.or_else(|| {
+                has_terminal_event_handler(&terminal_bg).then(|| legacy_turn_id.clone())
+            });
+            if let Some(tid) = emit_handler_tid {
+                let status_str = match status {
+                    TerminalTurnStatus::Completed => "completed",
+                    TerminalTurnStatus::Cancelled => "cancelled",
+                    TerminalTurnStatus::Failed => "failed",
+                };
+                let mut payload = json!({
+                    "kind": "prompt_finished",
+                    "turnId": tid,
+                    "status": status_str,
+                    "durationMs": duration_ms,
+                });
+                if let Some(reason) = stop_reason {
+                    payload["stopReason"] = Value::String(reason);
+                }
+                if let Some(err_msg) = error {
+                    payload["error"] = Value::String(err_msg);
+                }
+                invoke_terminal_event(&terminal_bg, &sid_bg, &payload);
+            } else if let Some(hub) = hub_bg {
                 let _ = hub.append_event(
                     &sid_bg,
                     TerminalActivityEvent::TurnFinished {
                         seq: 0,
                         ts: String::new(),
-                        turn_id: turn_id_bg,
+                        turn_id: legacy_turn_id,
                         status,
                         error,
                         duration_ms: Some(duration_ms),
@@ -271,7 +416,7 @@ impl ManagedAcpSession {
         });
 
         Ok(DeliveryReceipt {
-            submission_id: turn_id,
+            submission_id,
             method: SubmissionMethod::Prompt,
             raw: Value::Null,
         })
@@ -304,6 +449,7 @@ pub struct AcpRuntimeAdapter<D: AcpDialect> {
     model_cache: Mutex<Option<CachedModels>>,
     on_notification: Option<AcpNotificationHandler>,
     activity_cb: Arc<RwLock<Option<SessionActivityCallback>>>,
+    terminal_event_cb: Arc<RwLock<Option<AcpTerminalEventHandler>>>,
     terminal_hub: Option<TerminalHub>,
     allow_busy_prompt: bool,
 }
@@ -319,6 +465,7 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             model_cache: Mutex::new(None),
             on_notification: None,
             activity_cb: Arc::new(RwLock::new(None)),
+            terminal_event_cb: Arc::new(RwLock::new(None)),
             terminal_hub: None,
             allow_busy_prompt,
         }
@@ -332,6 +479,17 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
     pub fn with_terminal_hub(mut self, hub: TerminalHub) -> Self {
         self.terminal_hub = Some(hub);
         self
+    }
+
+    pub fn with_terminal_event_handler(self, handler: AcpTerminalEventHandler) -> Self {
+        self.set_terminal_event_handler(Some(handler));
+        self
+    }
+
+    pub fn set_terminal_event_handler(&self, handler: Option<AcpTerminalEventHandler>) {
+        if let Ok(mut guard) = self.terminal_event_cb.write() {
+            *guard = handler;
+        }
     }
 
     pub fn with_activity_callback(self, callback: SessionActivityCallback) -> Self {
@@ -475,13 +633,67 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         let launch_cmd = self
             .dialect
             .transform_worker_command(&self.config.command, &self.config.permission)?;
+        let worker_name = Arc::new(StdMutex::new("未命名会话".to_string()));
+        let worker_commands: Arc<StdMutex<Vec<AcpCommandOption>>> =
+            Arc::new(StdMutex::new(Vec::new()));
+        let notif_sid = session_id.to_string();
+        let notif_name = Arc::clone(&worker_name);
+        let notif_commands = Arc::clone(&worker_commands);
+        let notif_terminal = Arc::clone(&self.terminal_event_cb);
+        let notif_user_cb = self.on_notification.clone();
+        let on_notification: AcpNotificationHandler =
+            Arc::new(move |method: &str, params: &Value| {
+                if method == "session/update" {
+                    if let Some(update) = params.get("update").and_then(Value::as_object) {
+                        let param_sid = params
+                            .get("sessionId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        let matches_session =
+                            param_sid.is_none() || param_sid == Some(notif_sid.as_str());
+                        if matches_session {
+                            let payload = json!({
+                                "kind": "session_update",
+                                "sessionId": notif_sid,
+                                "update": Value::Object(update.clone()),
+                            });
+                            invoke_terminal_event(&notif_terminal, &notif_sid, &payload);
+                        }
+                        if let Some(kind) = update.get("sessionUpdate").and_then(Value::as_str) {
+                            if kind == "available_commands_update" {
+                                let parsed =
+                                    parse_available_commands(update.get("availableCommands"));
+                                if let Ok(mut guard) = notif_commands.lock() {
+                                    *guard = parsed;
+                                }
+                            } else if kind == "session_info_update" {
+                                if let Some(raw_title) = update.get("title").and_then(Value::as_str)
+                                {
+                                    let normalized =
+                                        raw_title.split_whitespace().collect::<Vec<_>>().join(" ");
+                                    if !normalized.is_empty() {
+                                        if let Ok(mut guard) = notif_name.lock() {
+                                            *guard = normalized;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(ref user_cb) = notif_user_cb {
+                    user_cb(method, params);
+                }
+            });
+
         let close_activity = Arc::clone(&self.activity_cb);
         let close_sid = session_id.to_string();
         let on_close: AcpCloseHandler = Arc::new(move || {
             invoke_activity(&close_activity, &close_sid);
         });
         let (rpc, init_result) = self
-            .spawn_initialized_rpc(&launch_cmd, self.on_notification.clone(), Some(on_close))
+            .spawn_initialized_rpc(&launch_cmd, Some(on_notification), Some(on_close))
             .await?;
 
         let mcp = build_conflua_mcp_server(
@@ -541,8 +753,12 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             allow_busy: self.allow_busy_prompt,
             rpc,
             state: StdMutex::new(state),
+            name: worker_name,
+            available_commands: worker_commands,
             prompts: Arc::new(StdMutex::new(PromptTracker::default())),
+            next_turn_seq: AtomicU64::new(1),
             activity_cb: Arc::clone(&self.activity_cb),
+            terminal_event_cb: Arc::clone(&self.terminal_event_cb),
             terminal_hub: self.terminal_hub.clone(),
         });
 
@@ -1762,5 +1978,523 @@ for line in sys.stdin:
             RuntimeError::Disconnected { ref message, .. }
                 if message.contains("did not return a sessionId")
         ));
+    }
+
+    fn write_streaming_events_stub_acp(dir: &std::path::Path) -> String {
+        let script = dir.join("streaming_events_stub_acp.py");
+        let body = r#"import json, os, sys, threading, time
+
+write_lock = threading.Lock()
+pending_lock = threading.Lock()
+pending_prompts = {}
+
+def send(obj):
+    line = json.dumps(obj) + "\n"
+    with write_lock:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+def notify_update(sid, update):
+    params = {"update": update}
+    if sid is not None:
+        params["sessionId"] = sid
+    send({"jsonrpc": "2.0", "method": "session/update", "params": params})
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
+    elif method == "session/resume":
+        send({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "configOptions": [
+                    {"id": "model", "currentValue": "gemini-4-neon", "options": [{"value": "gemini-4-neon"}]}
+                ]
+            },
+        })
+    elif method == "session/prompt":
+        sid = str(params.get("sessionId") or "")
+        text = ((params.get("prompt") or [{}])[0]).get("text", "")
+        if "FULL_TURN" in text:
+            # Foreign sessionId update must be filtered out before reaching normalizer.
+            notify_update("wrong-session", {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "FOREIGN_LEAK"},
+            })
+            notify_update(sid, {
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": "planning patch"},
+            })
+            notify_update(sid, {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-edit",
+                "kind": "edit",
+                "title": "Edit src/main.rs",
+                "rawInput": {"path": "src/main.rs"},
+            })
+            notify_update(sid, {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-edit",
+                "status": "in_progress",
+                "rawOutput": "writing file",
+            })
+            notify_update(sid, {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-edit",
+                "status": "completed",
+                "content": [{
+                    "type": "diff",
+                    "path": "src/main.rs",
+                    "oldText": "let x = 1;\n",
+                    "newText": "let x = 2;\n",
+                }],
+            })
+            notify_update(sid, {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-mcp",
+                "title": "MCP Tool message_publish",
+                "rawInput": {"content": "all done", "mentioned_member_ids": ["u1"]},
+            })
+            notify_update(sid, {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-mcp",
+                "status": "completed",
+                "rawOutput": json.dumps({
+                    "requestId": "req_live_1",
+                    "data": {"seq": 9, "recipientIds": ["u1"]},
+                }),
+            })
+            notify_update(sid, {
+                "sessionUpdate": "plan",
+                "entries": [{"content": "Ship fix", "status": "completed"}],
+            })
+            notify_update(sid, {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "Done!"},
+            })
+            notify_update(None, {
+                "sessionUpdate": "available_commands_update",
+                "availableCommands": [{"name": "lint", "description": "Run lint"}],
+            })
+            notify_update(None, {
+                "sessionUpdate": "session_info_update",
+                "title": "Refactored   Session",
+            })
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        elif "CANCEL_MID_TOOL" in text:
+            notify_update(sid, {
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": "starting long command"},
+            })
+            notify_update(sid, {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-long",
+                "kind": "execute",
+                "title": "cargo test",
+            })
+            with pending_lock:
+                pending_prompts.setdefault(sid, []).append(req_id)
+        elif "CRASH_MID_TURN" in text:
+            notify_update(sid, {
+                "sessionUpdate": "agent_thought_chunk",
+                "content": {"type": "text", "text": "about to crash"},
+            })
+            notify_update(sid, {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-crash",
+                "kind": "execute",
+                "title": "boom",
+            })
+            time.sleep(0.05)
+            os._exit(1)
+        elif "RENAME_ONLY" in text:
+            notify_update(None, {
+                "sessionUpdate": "session_info_update",
+                "title": "Survived Panic",
+            })
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+        else:
+            notify_update(sid, {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "quick reply"},
+            })
+            send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+    elif method == "session/cancel":
+        sid = str(params.get("sessionId") or "")
+        with pending_lock:
+            waiting = pending_prompts.pop(sid, [])
+        for wid in waiting:
+            send({"jsonrpc": "2.0", "id": wid, "result": {"stopReason": "cancelled"}})
+    else:
+        if req_id is not None:
+            send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+"#;
+        fs::write(&script, body).unwrap();
+        script.display().to_string()
+    }
+
+    fn event_turn_id(ev: &TerminalActivityEvent) -> Option<&str> {
+        match ev {
+            TerminalActivityEvent::TurnStarted { turn_id, .. }
+            | TerminalActivityEvent::TurnFinished { turn_id, .. }
+            | TerminalActivityEvent::ReasoningDelta { turn_id, .. }
+            | TerminalActivityEvent::ReasoningCompleted { turn_id, .. }
+            | TerminalActivityEvent::StepStarted { turn_id, .. }
+            | TerminalActivityEvent::StepOutputDelta { turn_id, .. }
+            | TerminalActivityEvent::StepFinished { turn_id, .. }
+            | TerminalActivityEvent::PlanUpdated { turn_id, .. }
+            | TerminalActivityEvent::AssistantDelta { turn_id, .. }
+            | TerminalActivityEvent::AssistantCompleted { turn_id, .. } => Some(turn_id.as_str()),
+            TerminalActivityEvent::Error { turn_id, .. } => turn_id.as_deref(),
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_acp_session_with_normalizer_runs_full_turn_without_implicit_turns_or_duplicates(
+    ) {
+        use crate::acp::terminal::AcpEventNormalizer;
+        use crate::terminal::{
+            ConfluaMcpFieldValue, TerminalFileAction, TerminalPlanStatus, TerminalStepKind,
+            TerminalStepStatus,
+        };
+
+        let dir = tempdir().unwrap();
+        let script = write_streaming_events_stub_acp(dir.path());
+        let hub = TerminalHub::default();
+        let normalizer = Arc::new(AcpEventNormalizer::new(hub.clone()));
+
+        // Intentionally attach BOTH `with_terminal_hub` and `with_terminal_event_handler`
+        // to prove legacy direct hub TurnStarted/TurnFinished writes are suppressed once
+        // the unified handler is configured.
+        let agy = AcpRuntimeAdapter::new(
+            AntigravityDialect,
+            AcpLaunchConfig::new(vec!["python3".into(), script], "http://127.0.0.1:9081"),
+        )
+        .with_terminal_hub(hub.clone())
+        .with_terminal_event_handler(normalizer.as_handler());
+
+        agy.deliver(&make_req("s-e2e", 1, "FULL_TURN"))
+            .await
+            .unwrap();
+
+        let mut finished = false;
+        for _ in 0..40 {
+            let sub = hub.subscribe_events("s-e2e").unwrap();
+            if sub
+                .initial_events
+                .iter()
+                .any(|e| matches!(e, TerminalActivityEvent::TurnFinished { .. }))
+            {
+                finished = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(finished, "full turn should complete with TurnFinished");
+
+        let events = hub
+            .subscribe_events("s-e2e")
+            .unwrap()
+            .initial_events
+            .clone();
+        let types: Vec<&str> = events
+            .iter()
+            .map(TerminalActivityEvent::event_type)
+            .collect();
+        assert_eq!(
+            types,
+            vec![
+                "turn_started",
+                "reasoning_delta",
+                "reasoning_completed",
+                "step_started",
+                "step_output_delta",
+                "step_finished",
+                "step_started",
+                "step_finished",
+                "plan_updated",
+                "assistant_delta",
+                "assistant_completed",
+                "turn_finished",
+            ]
+        );
+        // Every event shares the exact same turn_id (no implicit turn, no duplicate TurnStarted/Finished).
+        let tid = event_turn_id(&events[0]).unwrap().to_string();
+        assert_eq!(tid, "acp-turn-1");
+        for ev in &events {
+            assert_eq!(event_turn_id(ev), Some(tid.as_str()));
+        }
+
+        // Verify edit diff, confluaSummary, plan, durationMs, and filtered foreign sessionId.
+        assert!(events.iter().any(|e| matches!(
+            e,
+            TerminalActivityEvent::StepFinished {
+                item_id,
+                kind: TerminalStepKind::FileChange,
+                status: TerminalStepStatus::Completed,
+                files: Some(files),
+                ..
+            } if item_id == "tc-edit"
+                && files.len() == 1
+                && files[0].path == "src/main.rs"
+                && files[0].action == TerminalFileAction::Update
+                && files[0].diff.as_deref().is_some_and(|d| d.contains("-let x = 1;") && d.contains("+let x = 2;"))
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            TerminalActivityEvent::StepFinished {
+                item_id,
+                kind: TerminalStepKind::Mcp,
+                conflua_summary: Some(summary),
+                ..
+            } if item_id == "tc-mcp"
+                && summary.action_key == "message_publish"
+                && summary.fields.get("seq") == Some(&ConfluaMcpFieldValue::Int(9))
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            TerminalActivityEvent::PlanUpdated { entries, .. }
+                if entries.len() == 1
+                    && entries[0].text == "Ship fix"
+                    && entries[0].status == TerminalPlanStatus::Completed
+        )));
+        assert!(matches!(
+            events.last(),
+            Some(TerminalActivityEvent::TurnFinished {
+                status: TerminalTurnStatus::Completed,
+                duration_ms: Some(_),
+                error: None,
+                ..
+            })
+        ));
+        let ansi_text =
+            String::from_utf8_lossy(&hub.subscribe("s-e2e").unwrap().initial_bytes).to_string();
+        assert!(!ansi_text.contains("FOREIGN_LEAK"));
+
+        // Verify session_info_update & available_commands_update were processed on the worker.
+        let worker = agy.get_live_worker("s-e2e").expect("worker alive");
+        assert_eq!(worker.snapshot().name, "Refactored Session");
+        assert_eq!(
+            worker.available_commands.lock().unwrap().as_slice(),
+            &[AcpCommandOption {
+                name: "lint".into(),
+                description: "Run lint".into(),
+            }]
+        );
+
+        agy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn managed_acp_session_closes_streams_on_cancel_process_crash_and_send_failure() {
+        use crate::acp::terminal::AcpEventNormalizer;
+        use crate::terminal::TerminalStepStatus;
+
+        let dir = tempdir().unwrap();
+        let script = write_streaming_events_stub_acp(dir.path());
+        let hub = TerminalHub::default();
+        let normalizer = Arc::new(AcpEventNormalizer::new(hub.clone()));
+
+        let agy = AcpRuntimeAdapter::new(
+            AntigravityDialect,
+            AcpLaunchConfig::new(vec!["python3".into(), script], "http://127.0.0.1:9081"),
+        )
+        .with_terminal_event_handler(normalizer.as_handler());
+
+        // 1. Cancel mid-tool -> ReasoningCompleted + StepFinished(Failed) + TurnFinished(Cancelled).
+        agy.deliver(&make_req("s-cancel-norm", 1, "CANCEL_MID_TOOL"))
+            .await
+            .unwrap();
+        // Wait until tool_call notification arrives so we know the turn is actively mid-tool.
+        for _ in 0..30 {
+            let sub = hub.subscribe_events("s-cancel-norm").unwrap();
+            if sub
+                .initial_events
+                .iter()
+                .any(|e| matches!(e, TerminalActivityEvent::StepStarted { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        agy.interrupt("s-cancel-norm").await.unwrap();
+        for _ in 0..40 {
+            let sub = hub.subscribe_events("s-cancel-norm").unwrap();
+            if sub
+                .initial_events
+                .iter()
+                .any(|e| matches!(e, TerminalActivityEvent::TurnFinished { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let cancel_evs = hub
+            .subscribe_events("s-cancel-norm")
+            .unwrap()
+            .initial_events
+            .clone();
+        let cancel_tid = event_turn_id(&cancel_evs[0]).unwrap().to_string();
+        for ev in &cancel_evs {
+            assert_eq!(event_turn_id(ev), Some(cancel_tid.as_str()));
+        }
+        assert!(cancel_evs.iter().any(|e| matches!(
+            e,
+            TerminalActivityEvent::StepFinished {
+                item_id,
+                status: TerminalStepStatus::Failed,
+                ..
+            } if item_id == "tc-long"
+        )));
+        assert!(matches!(
+            cancel_evs.last(),
+            Some(TerminalActivityEvent::TurnFinished {
+                status: TerminalTurnStatus::Cancelled,
+                duration_ms: Some(_),
+                ..
+            })
+        ));
+
+        // 2. Child process crashes/EOFs mid-turn -> background task closes turn as Failed.
+        agy.deliver(&make_req("s-crash", 1, "CRASH_MID_TURN"))
+            .await
+            .unwrap();
+        for _ in 0..40 {
+            let sub = hub.subscribe_events("s-crash").unwrap();
+            if sub
+                .initial_events
+                .iter()
+                .any(|e| matches!(e, TerminalActivityEvent::TurnFinished { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let crash_evs = hub
+            .subscribe_events("s-crash")
+            .unwrap()
+            .initial_events
+            .clone();
+        let crash_tid = event_turn_id(&crash_evs[0]).unwrap().to_string();
+        for ev in &crash_evs {
+            assert_eq!(event_turn_id(ev), Some(crash_tid.as_str()));
+        }
+        assert!(matches!(
+            crash_evs.last(),
+            Some(TerminalActivityEvent::TurnFinished {
+                status: TerminalTurnStatus::Failed,
+                error: Some(_),
+                duration_ms: Some(_),
+                ..
+            })
+        ));
+
+        // 3. send_request failure immediately backfills prompt_finished(failed) under same turn_id.
+        agy.open_session("s-sendfail", "/tmp").await.unwrap();
+        let dead_worker = agy.get_live_worker("s-sendfail").unwrap();
+        dead_worker.rpc.close().await;
+        let send_err = dead_worker.submit_prompt("will fail".into()).await;
+        assert!(matches!(send_err, Err(RuntimeError::Disconnected { .. })));
+        let fail_evs = hub
+            .subscribe_events("s-sendfail")
+            .unwrap()
+            .initial_events
+            .clone();
+        assert_eq!(fail_evs.len(), 2);
+        let fail_tid = event_turn_id(&fail_evs[0]).unwrap().to_string();
+        assert_eq!(event_turn_id(&fail_evs[1]), Some(fail_tid.as_str()));
+        assert!(matches!(
+            &fail_evs[0],
+            TerminalActivityEvent::TurnStarted { prompt: Some(p), .. } if p == "will fail"
+        ));
+        assert!(matches!(
+            &fail_evs[1],
+            TerminalActivityEvent::TurnFinished {
+                status: TerminalTurnStatus::Failed,
+                error: Some(_),
+                duration_ms: Some(_),
+                ..
+            }
+        ));
+
+        agy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn dynamic_terminal_event_handler_attaches_to_existing_worker_and_isolates_panics() {
+        use crate::acp::terminal::AcpEventNormalizer;
+
+        let dir = tempdir().unwrap();
+        let script = write_streaming_events_stub_acp(dir.path());
+        let hub = TerminalHub::default();
+        let normalizer = Arc::new(AcpEventNormalizer::new(hub.clone()));
+
+        let agy = AcpRuntimeAdapter::new(
+            AntigravityDialect,
+            AcpLaunchConfig::new(vec!["python3".into(), script], "http://127.0.0.1:9081"),
+        );
+        // Open worker BEFORE attaching handler.
+        agy.open_session("s-dyn", "/tmp").await.unwrap();
+        agy.set_terminal_event_handler(Some(normalizer.as_handler()));
+
+        agy.deliver(&make_req("s-dyn", 1, "hello")).await.unwrap();
+        for _ in 0..30 {
+            let sub = hub.subscribe_events("s-dyn").unwrap();
+            if sub
+                .initial_events
+                .iter()
+                .any(|e| matches!(e, TerminalActivityEvent::TurnFinished { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let types: Vec<&str> = hub
+            .subscribe_events("s-dyn")
+            .unwrap()
+            .initial_events
+            .iter()
+            .map(TerminalActivityEvent::event_type)
+            .collect();
+        assert_eq!(
+            types,
+            vec![
+                "turn_started",
+                "assistant_delta",
+                "assistant_completed",
+                "turn_finished",
+            ]
+        );
+
+        // Replace with a panicking handler; worker must isolate panic and still apply session_info_update.
+        agy.set_terminal_event_handler(Some(Arc::new(|_, _| {
+            panic!("simulated terminal handler panic");
+        })));
+        agy.deliver(&make_req("s-dyn", 2, "RENAME_ONLY"))
+            .await
+            .unwrap();
+        let worker = agy.get_live_worker("s-dyn").unwrap();
+        let mut renamed = false;
+        for _ in 0..30 {
+            if worker.snapshot().name == "Survived Panic" {
+                renamed = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            renamed,
+            "worker must survive panicking terminal handler and still apply session_info_update"
+        );
+        agy.shutdown().await;
     }
 }

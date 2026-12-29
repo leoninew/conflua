@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use conflua_domain::models::AgentRuntime;
 use conflua_domain::preferences::StoredPreferences;
@@ -10,17 +10,20 @@ use serde_json::{json, Value};
 use crate::acp::adapter::{AcpLaunchConfig, AcpRuntimeAdapter};
 use crate::acp::antigravity::AntigravityDialect;
 use crate::acp::grok::GrokDialect;
+use crate::acp::AcpEventNormalizer;
 use crate::agent_setup::{
     AgentPrefEntry, AgentSetupPreferencesProvider, AgentSetupService,
     LocalAgentEnvironmentInspector, LocalAgentInstaller,
 };
 use crate::claude::{ClaudeRuntimeAdapter, ClaudeRuntimeConfig};
-use crate::codex::{CodexAdapter, CodexConfig};
+use crate::codex::{
+    CodexAdapter, CodexConfig, CodexInputPage, CodexQueueHead, CodexQueuePage, CodexTerminalBridge,
+};
 use crate::plugin_sync::{
     deduplicate_skills, discover_skills_in_dir, is_newer, resolve_bundled_plugin_dir,
     workspace_skills_dir, DiscoveredSkill,
 };
-use crate::terminal::{TerminalActivityEvent, TerminalHub, TerminalTurnStatus};
+use crate::terminal::TerminalHub;
 use crate::traits::{
     apply_allowed_models_to_catalog, filter_allowed_models, AgentRuntimeAdapter, CatalogIssue,
     DeliveryReceipt, DeliveryRequest, InterruptResult, McpServerOption, McpToolOption, ModelInfo,
@@ -121,6 +124,8 @@ pub struct RuntimeManager {
     config: RuntimeManagerConfig,
     prefs_fn: PreferencesSnapshotFn,
     terminal_hub: TerminalHub,
+    codex_terminal_bridge: Arc<CodexTerminalBridge>,
+    acp_normalizer: Arc<AcpEventNormalizer>,
     agent_setup: AgentSetupService,
     adapters: Mutex<Option<CachedAdapters>>,
     session_runtimes: Mutex<HashMap<String, RuntimeKind>>,
@@ -133,10 +138,16 @@ impl RuntimeManager {
         let inspector = Arc::new(LocalAgentEnvironmentInspector::default());
         let installer = Arc::new(LocalAgentInstaller::default());
         let agent_setup = AgentSetupService::new(setup_prefs, inspector, installer);
+        let terminal_hub = TerminalHub::default();
+        let codex_terminal_bridge =
+            Arc::new(CodexTerminalBridge::new(Arc::new(terminal_hub.clone())));
+        let acp_normalizer = Arc::new(AcpEventNormalizer::new(terminal_hub.clone()));
         Self {
             config,
             prefs_fn,
-            terminal_hub: TerminalHub::default(),
+            terminal_hub,
+            codex_terminal_bridge,
+            acp_normalizer,
             agent_setup,
             adapters: Mutex::new(None),
             session_runtimes: Mutex::new(HashMap::new()),
@@ -259,31 +270,6 @@ impl RuntimeManager {
     }
 
     fn build_codex(&self, path: &str, perm: &str, proxy: &str) -> Arc<CodexAdapter> {
-        let hub = self.terminal_hub.clone();
-        let handler = Arc::new(move |method: &str, params: &Value| {
-            let sid = params
-                .get("threadId")
-                .or_else(|| params.get("sessionId"))
-                .and_then(Value::as_str)
-                .unwrap_or("codex");
-            let text = params
-                .get("delta")
-                .or_else(|| params.get("text"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if !text.is_empty() {
-                let _ = hub.append_event(
-                    sid,
-                    TerminalActivityEvent::AssistantDelta {
-                        seq: 0,
-                        ts: String::new(),
-                        turn_id: method.to_string(),
-                        item_id: method.to_string(),
-                        delta: text.to_string(),
-                    },
-                );
-            }
-        });
         Arc::new(
             CodexAdapter::new(CodexConfig {
                 command: Self::codex_command(path),
@@ -294,7 +280,7 @@ impl RuntimeManager {
                 https_proxy: proxy.to_string(),
                 session_name_max_length: self.config.session_name_max_length,
             })
-            .with_notification_handler(handler),
+            .with_notification_handler(self.codex_terminal_bridge.notification_handler()),
         )
     }
 
@@ -304,30 +290,6 @@ impl RuntimeManager {
         perm: &str,
         proxy: &str,
     ) -> Arc<AcpRuntimeAdapter<AntigravityDialect>> {
-        let hub = self.terminal_hub.clone();
-        let handler = Arc::new(move |method: &str, params: &Value| {
-            if let Some(sid) = params.get("sessionId").and_then(Value::as_str) {
-                let delta = params
-                    .get("update")
-                    .and_then(|u| u.get("content"))
-                    .and_then(|c| c.get("text"))
-                    .and_then(Value::as_str)
-                    .or_else(|| params.get("text").and_then(Value::as_str))
-                    .unwrap_or("");
-                if !delta.is_empty() {
-                    let _ = hub.append_event(
-                        sid,
-                        TerminalActivityEvent::AssistantDelta {
-                            seq: 0,
-                            ts: String::new(),
-                            turn_id: method.to_string(),
-                            item_id: method.to_string(),
-                            delta: delta.to_string(),
-                        },
-                    );
-                }
-            }
-        });
         Arc::new(
             AcpRuntimeAdapter::new(
                 AntigravityDialect,
@@ -341,8 +303,7 @@ impl RuntimeManager {
                     model_cache_ttl: self.config.model_cache_ttl,
                 },
             )
-            .with_notification_handler(handler)
-            .with_terminal_hub(self.terminal_hub.clone())
+            .with_terminal_event_handler(self.acp_normalizer.as_handler())
             .with_activity_callback(self.forwarding_activity_callback()),
         )
     }
@@ -353,30 +314,6 @@ impl RuntimeManager {
         perm: &str,
         proxy: &str,
     ) -> Arc<AcpRuntimeAdapter<GrokDialect>> {
-        let hub = self.terminal_hub.clone();
-        let handler = Arc::new(move |method: &str, params: &Value| {
-            if let Some(sid) = params.get("sessionId").and_then(Value::as_str) {
-                let delta = params
-                    .get("update")
-                    .and_then(|u| u.get("content"))
-                    .and_then(|c| c.get("text"))
-                    .and_then(Value::as_str)
-                    .or_else(|| params.get("text").and_then(Value::as_str))
-                    .unwrap_or("");
-                if !delta.is_empty() {
-                    let _ = hub.append_event(
-                        sid,
-                        TerminalActivityEvent::AssistantDelta {
-                            seq: 0,
-                            ts: String::new(),
-                            turn_id: method.to_string(),
-                            item_id: method.to_string(),
-                            delta: delta.to_string(),
-                        },
-                    );
-                }
-            }
-        });
         Arc::new(
             AcpRuntimeAdapter::new(
                 GrokDialect,
@@ -390,8 +327,7 @@ impl RuntimeManager {
                     model_cache_ttl: self.config.model_cache_ttl,
                 },
             )
-            .with_notification_handler(handler)
-            .with_terminal_hub(self.terminal_hub.clone())
+            .with_terminal_event_handler(self.acp_normalizer.as_handler())
             .with_activity_callback(self.forwarding_activity_callback()),
         )
     }
@@ -924,73 +860,36 @@ impl RuntimeManager {
         }
     }
 
+    pub async fn prepare_terminal(&self, kind: RuntimeKind, session_id: &str) -> RuntimeResult<()> {
+        if kind != RuntimeKind::Codex {
+            return Ok(());
+        }
+        let cached = self.snapshot_adapters();
+        cached
+            .codex
+            .ensure_stream_ready(session_id, &self.codex_terminal_bridge)
+            .await
+    }
+
     pub async fn deliver(&self, request: &DeliveryRequest) -> RuntimeResult<DeliveryReceipt> {
         let kind = self.runtime_for_session(&request.target_session_id);
         let cached = self.snapshot_adapters();
 
         match kind {
             RuntimeKind::Codex => {
-                let _ = self.terminal_hub.append_event(
-                    &request.target_session_id,
-                    TerminalActivityEvent::TurnStarted {
-                        seq: 0,
-                        ts: String::new(),
-                        turn_id: request.delivery_id.clone(),
-                        prompt: Some(request.render_text()),
-                        has_images: Some(false),
-                    },
-                );
-                let result = cached.codex.deliver(request).await;
-                let (status, error) = match &result {
-                    Ok(_) => (TerminalTurnStatus::Completed, None),
-                    Err(err) => (TerminalTurnStatus::Failed, Some(err.to_string())),
-                };
-                let _ = self.terminal_hub.append_event(
-                    &request.target_session_id,
-                    TerminalActivityEvent::TurnFinished {
-                        seq: 0,
-                        ts: String::new(),
-                        turn_id: request.delivery_id.clone(),
-                        status,
-                        error,
-                        duration_ms: None,
-                    },
-                );
-                result
+                // Real Codex turn/item/plan/error events stream via `CodexTerminalBridge`
+                // notifications and `ensure_stream_ready` backfill; never fabricate synthetic
+                // `TurnStarted`/`TurnFinished` on queue/steer submission.
+                cached.codex.deliver(request).await
             }
             RuntimeKind::Antigravity | RuntimeKind::Grok => {
-                // `ManagedAcpSession::submit_prompt` writes `TurnStarted` right before spawning
-                // the background waiter and writes `TurnFinished` only when the prompt genuinely ends.
-                let result = match kind {
+                // `ManagedAcpSession::submit_prompt` routes `prompt_submitted`, `session_update`,
+                // and `prompt_finished` (including send failures and disconnect) through
+                // `AcpEventNormalizer` under one unified `turn_id`.
+                match kind {
                     RuntimeKind::Antigravity => cached.agy.deliver(request).await,
                     _ => cached.grok.deliver(request).await,
-                };
-                if let Err(ref err) = result {
-                    if !matches!(err, RuntimeError::DeliveryDeferred { .. }) {
-                        let _ = self.terminal_hub.append_event(
-                            &request.target_session_id,
-                            TerminalActivityEvent::TurnStarted {
-                                seq: 0,
-                                ts: String::new(),
-                                turn_id: request.delivery_id.clone(),
-                                prompt: Some(request.render_text()),
-                                has_images: Some(false),
-                            },
-                        );
-                        let _ = self.terminal_hub.append_event(
-                            &request.target_session_id,
-                            TerminalActivityEvent::TurnFinished {
-                                seq: 0,
-                                ts: String::new(),
-                                turn_id: request.delivery_id.clone(),
-                                status: TerminalTurnStatus::Failed,
-                                error: Some(err.to_string()),
-                                duration_ms: None,
-                            },
-                        );
-                    }
                 }
-                result
             }
             RuntimeKind::Claude => {
                 let worker = cached
@@ -1002,35 +901,10 @@ impl RuntimeManager {
                         None,
                     )
                     .await
-                    .map_err(|e| {
-                        let err = RuntimeError::SessionUnavailable {
-                            runtime: "claude".into(),
-                            message: e.to_string(),
-                        };
-                        let _ = self.terminal_hub.append_event(
-                            &request.target_session_id,
-                            TerminalActivityEvent::TurnStarted {
-                                seq: 0,
-                                ts: String::new(),
-                                turn_id: request.delivery_id.clone(),
-                                prompt: Some(request.render_text()),
-                                has_images: Some(false),
-                            },
-                        );
-                        let _ = self.terminal_hub.append_event(
-                            &request.target_session_id,
-                            TerminalActivityEvent::TurnFinished {
-                                seq: 0,
-                                ts: String::new(),
-                                turn_id: request.delivery_id.clone(),
-                                status: TerminalTurnStatus::Failed,
-                                error: Some(err.to_string()),
-                                duration_ms: None,
-                            },
-                        );
-                        err
+                    .map_err(|e| RuntimeError::SessionUnavailable {
+                        runtime: "claude".into(),
+                        message: e.to_string(),
                     })?;
-                let started = Instant::now();
                 match worker
                     .submit(vec![
                         json!({ "type": "text", "text": request.render_text() }),
@@ -1039,36 +913,20 @@ impl RuntimeManager {
                 {
                     Ok((turn_id, done_rx)) => {
                         self.notify_activity(&request.target_session_id);
-                        let hub = self.terminal_hub.clone();
                         let sid = request.target_session_id.clone();
                         let activity_ref = Arc::clone(&self.activity_cb);
                         let tid_bg = turn_id.clone();
                         tokio::spawn(async move {
-                            match done_rx.await {
-                                Ok(aborted) => {
-                                    // `ClaudeEventNormalizer` emits the authoritative `TurnFinished`
-                                    // with `duration_ms` and error details when handling `"result"`.
-                                    tracing::debug!(
-                                        session_id = %sid,
-                                        turn_id = %tid_bg,
-                                        aborted,
-                                        "Claude background turn completed"
-                                    );
-                                }
-                                Err(_) => {
-                                    let _ = hub.append_event(
-                                        &sid,
-                                        TerminalActivityEvent::TurnFinished {
-                                            seq: 0,
-                                            ts: String::new(),
-                                            turn_id: tid_bg,
-                                            status: TerminalTurnStatus::Failed,
-                                            error: Some("Claude Code 会话已断开".into()),
-                                            duration_ms: Some(started.elapsed().as_millis() as i64),
-                                        },
-                                    );
-                                }
-                            }
+                            // `ManagedClaudeSession` guarantees that both normal `"result"` frames
+                            // and mid-turn disconnects emit canonical `"result"` events through
+                            // `ClaudeEventNormalizer` under the exact active `claude-turn-N` ID.
+                            let aborted = done_rx.await.unwrap_or(true);
+                            tracing::debug!(
+                                session_id = %sid,
+                                turn_id = %tid_bg,
+                                aborted,
+                                "Claude background turn finished"
+                            );
                             let cb = activity_ref.read().ok().and_then(|g| g.clone());
                             if let Some(callback) = cb {
                                 callback(&sid);
@@ -1107,17 +965,6 @@ impl RuntimeManager {
                                 message: msg,
                             }
                         };
-                        let _ = self.terminal_hub.append_event(
-                            &request.target_session_id,
-                            TerminalActivityEvent::TurnFinished {
-                                seq: 0,
-                                ts: String::new(),
-                                turn_id: request.delivery_id.clone(),
-                                status: TerminalTurnStatus::Failed,
-                                error: Some(err.to_string()),
-                                duration_ms: None,
-                            },
-                        );
                         Err(err)
                     }
                 }
@@ -1283,6 +1130,49 @@ impl RuntimeManager {
             }
         }
         Ok(())
+    }
+
+    pub async fn rename_session(&self, session_id: &str, name: &str) -> RuntimeResult<SessionInfo> {
+        let cached = self.snapshot_adapters();
+        cached.codex.rename_session(session_id, name).await
+    }
+
+    pub async fn codex_activation_candidate(
+        &self,
+        thread_id: &str,
+    ) -> RuntimeResult<Option<CodexQueueHead>> {
+        let cached = self.snapshot_adapters();
+        cached.codex.activation_candidate(thread_id).await
+    }
+
+    pub async fn codex_activate_queued_submission(
+        &self,
+        thread_id: &str,
+        queued_submission_id: &str,
+    ) -> RuntimeResult<String> {
+        let cached = self.snapshot_adapters();
+        cached
+            .codex
+            .activate_queued_submission(thread_id, queued_submission_id)
+            .await
+    }
+
+    pub async fn codex_read_queue_page(
+        &self,
+        thread_id: &str,
+        cursor: Option<&str>,
+    ) -> RuntimeResult<CodexQueuePage> {
+        let cached = self.snapshot_adapters();
+        cached.codex.read_queue_page(thread_id, cursor).await
+    }
+
+    pub async fn codex_read_input_page(
+        &self,
+        thread_id: &str,
+        cursor: Option<&str>,
+    ) -> RuntimeResult<CodexInputPage> {
+        let cached = self.snapshot_adapters();
+        cached.codex.read_input_page(thread_id, cursor).await
     }
 
     pub async fn list_mcp_servers(&self, session_id: &str) -> RuntimeResult<Vec<McpServerOption>> {
@@ -2048,6 +1938,269 @@ for line in sys.stdin:
                 .await
                 .0,
             SessionStatus::Idle
+        );
+
+        mgr.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn manager_normalizes_acp_turn_under_single_turn_id_and_backfills_codex_via_prepare() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let agy_stub = dir.path().join("stub-agy-norm.py");
+        fs::write(
+            &agy_stub,
+            r#"#!/usr/bin/env python3
+import json, sys, time
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": "acp-norm-1"}})
+    elif method == "session/resume":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"configOptions": []}})
+    elif method == "session/prompt":
+        sid = params["sessionId"]
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking..."}}}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-1", "title": "conflua.room_list", "kind": "mcp", "status": "in_progress", "rawInput": {"toolName": "room_list"}}}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed", "rawOutput": {"rooms": [{"name": "Conflua"}]}}}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "just hi back"}}}})
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+    elif req_id is not None:
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+"#,
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&agy_stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&agy_stub, perms).unwrap();
+
+        let codex_stub = dir.path().join("stub-codex-norm.py");
+        fs::write(
+            &codex_stub,
+            r#"#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"serverInfo": {"name": "stub"}}})
+    elif method == "initialized":
+        continue
+    elif method == "thread/read":
+        tid = params["threadId"]
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"thread": {"id": tid, "modelProvider": "openai", "status": {"type": "idle"}}}})
+    elif method == "thread/resume":
+        tid = params["threadId"]
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"thread": {"id": tid, "modelProvider": "openai", "status": {"type": "idle"}}}})
+    elif method == "thread/queue/add":
+        cid = params.get("clientUserMessageId", "")
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"queuedSubmission": {"id": "qs-1", "clientUserMessageId": cid}}})
+    elif method == "thread/turns/list":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"data": [
+            {"id": "turn-hist-1", "status": "completed", "items": [
+                {"type": "userMessage", "id": "u1", "content": [{"type": "text", "text": "hist prompt"}]},
+                {"type": "agentMessage", "id": "a1", "text": "hist answer"}
+            ]}
+        ]}})
+    elif req_id is not None:
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+"#,
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&codex_stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&codex_stub, perms).unwrap();
+
+        let agy_path = agy_stub.to_string_lossy().to_string();
+        let codex_path = codex_stub.to_string_lossy().to_string();
+        let prefs_fn: PreferencesSnapshotFn = Arc::new(move || StoredPreferences {
+            agents: Some(conflua_domain::preferences::StoredAgentsPreferences {
+                antigravity: Some(conflua_domain::preferences::AgentPreferences {
+                    path: Some(agy_path.clone()),
+                    permission: Some("full-access".into()),
+                    ..Default::default()
+                }),
+                codex: Some(conflua_domain::preferences::AgentPreferences {
+                    path: Some(codex_path.clone()),
+                    permission: Some("full-access".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+
+        let mgr = RuntimeManager::new(
+            RuntimeManagerConfig::new("http://127.0.0.1:9081", dir.path().to_path_buf()),
+            prefs_fn,
+        );
+
+        // 1. ACP turn: single turn_id across prompt/reasoning/tool/assistant/finished, zero "session/update"
+        let agy = mgr
+            .create_session(RuntimeKind::Antigravity, "/tmp", None, None)
+            .await
+            .unwrap();
+        let req = DeliveryRequest {
+            delivery_id: "del-acp-1".into(),
+            channel_id: "ch-1".into(),
+            message_seq: 1,
+            sender: "user".into(),
+            recipient: "agy".into(),
+            target_session_id: agy.id.clone(),
+            client_message_id: "cm-acp-1".into(),
+            workspace_path: "/tmp".into(),
+            content: "just hi".into(),
+            refer_message_seq: None,
+            capabilities: Vec::new(),
+            steer_if_active: false,
+        };
+        mgr.deliver(&req).await.unwrap();
+
+        let mut agy_events = Vec::new();
+        for _ in 0..40 {
+            let sub = mgr.terminal_hub().subscribe_events(&agy.id).unwrap();
+            agy_events = sub.initial_events.clone();
+            if agy_events.iter().any(|e| {
+                matches!(
+                    e,
+                    crate::terminal::TerminalActivityEvent::TurnFinished { .. }
+                )
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            agy_events.iter().any(|e| matches!(
+                e,
+                crate::terminal::TerminalActivityEvent::ReasoningDelta { .. }
+            )),
+            "expected reasoning delta in {agy_events:?}"
+        );
+        assert!(
+            agy_events.iter().any(|e| matches!(
+                e,
+                crate::terminal::TerminalActivityEvent::ReasoningCompleted { .. }
+            )),
+            "expected closed reasoning stream in {agy_events:?}"
+        );
+        assert!(
+            agy_events.iter().any(|e| matches!(
+                e,
+                crate::terminal::TerminalActivityEvent::AssistantCompleted { .. }
+            )),
+            "expected closed assistant stream in {agy_events:?}"
+        );
+        assert!(
+            agy_events.iter().any(|e| matches!(
+                e,
+                crate::terminal::TerminalActivityEvent::TurnFinished {
+                    status: crate::terminal::TerminalTurnStatus::Completed,
+                    ..
+                }
+            )),
+            "expected completed TurnFinished in {agy_events:?}"
+        );
+        let turn_ids: std::collections::HashSet<&str> = agy_events
+            .iter()
+            .filter_map(|e| match e {
+                crate::terminal::TerminalActivityEvent::TurnStarted { turn_id, .. }
+                | crate::terminal::TerminalActivityEvent::TurnFinished { turn_id, .. }
+                | crate::terminal::TerminalActivityEvent::ReasoningDelta { turn_id, .. }
+                | crate::terminal::TerminalActivityEvent::ReasoningCompleted { turn_id, .. }
+                | crate::terminal::TerminalActivityEvent::AssistantDelta { turn_id, .. }
+                | crate::terminal::TerminalActivityEvent::AssistantCompleted { turn_id, .. }
+                | crate::terminal::TerminalActivityEvent::StepStarted { turn_id, .. }
+                | crate::terminal::TerminalActivityEvent::StepFinished { turn_id, .. } => {
+                    Some(turn_id.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            turn_ids.len(),
+            1,
+            "all ACP events must share one turn_id: {turn_ids:?}"
+        );
+        assert!(!turn_ids.contains("session/update"));
+
+        // 2. Codex deliver does NOT fabricate synthetic TurnStarted/TurnFinished; prepare_terminal backfills history.
+        mgr.remember_session_runtime("codex-th-1", RuntimeKind::Codex);
+        let codex_req = DeliveryRequest {
+            delivery_id: "del-codex-1".into(),
+            channel_id: "ch-1".into(),
+            message_seq: 2,
+            sender: "user".into(),
+            recipient: "codex".into(),
+            target_session_id: "codex-th-1".into(),
+            client_message_id: "cm-codex-1".into(),
+            workspace_path: "/tmp".into(),
+            content: "hello codex".into(),
+            refer_message_seq: None,
+            capabilities: Vec::new(),
+            steer_if_active: false,
+        };
+        mgr.deliver(&codex_req).await.unwrap();
+        let before_prepare = mgr
+            .terminal_hub()
+            .subscribe_events("codex-th-1")
+            .unwrap()
+            .initial_events
+            .clone();
+        assert!(
+            before_prepare.is_empty(),
+            "Codex deliver must not fabricate synthetic turn events: {before_prepare:?}"
+        );
+
+        mgr.prepare_terminal(RuntimeKind::Codex, "codex-th-1")
+            .await
+            .unwrap();
+        let after_prepare = mgr
+            .terminal_hub()
+            .subscribe_events("codex-th-1")
+            .unwrap()
+            .initial_events
+            .clone();
+        assert!(
+            after_prepare.iter().any(|e| matches!(
+                e,
+                crate::terminal::TerminalActivityEvent::TurnStarted { turn_id, .. }
+                if turn_id == "turn-hist-1"
+            )),
+            "prepare_terminal must seed backfill history: {after_prepare:?}"
+        );
+        assert!(
+            after_prepare.iter().any(|e| matches!(
+                e,
+                crate::terminal::TerminalActivityEvent::TurnFinished { turn_id, .. }
+                if turn_id == "turn-hist-1"
+            )),
+            "backfilled completed turn must include TurnFinished: {after_prepare:?}"
         );
 
         mgr.shutdown().await;

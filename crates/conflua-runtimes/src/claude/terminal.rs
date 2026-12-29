@@ -328,6 +328,7 @@ struct SessionState {
     open_assistant: Vec<String>,
     streamed_text_in_turn: bool,
     emitted_tool_ids: HashSet<String>,
+    active_tool_order: Vec<String>,
     active_tools: HashMap<String, ActiveTool>,
 }
 
@@ -388,14 +389,89 @@ impl SessionState {
         out
     }
 
+    fn close_active_tools(
+        &mut self,
+        status: TerminalStepStatus,
+        error: Option<&str>,
+    ) -> Vec<TerminalActivityEvent> {
+        if self.active_tool_order.is_empty() {
+            self.active_tools.clear();
+            return Vec::new();
+        }
+        let turn_id = self.ensure_turn_id();
+        let ids = std::mem::take(&mut self.active_tool_order);
+        let mut out = Vec::with_capacity(ids.len());
+        for item_id in ids {
+            let Some(active) = self.active_tools.remove(&item_id) else {
+                continue;
+            };
+            out.push(TerminalActivityEvent::StepFinished {
+                seq: 0,
+                ts: String::new(),
+                turn_id: turn_id.clone(),
+                item_id,
+                kind: active.kind,
+                status,
+                title: None,
+                exit_code: None,
+                duration_ms: None,
+                output: None,
+                truncated: None,
+                error: (status == TerminalStepStatus::Failed)
+                    .then(|| error.unwrap_or("tool error").to_string()),
+                files: None,
+                conflua_summary: None,
+            });
+        }
+        self.active_tools.clear();
+        out
+    }
+
     fn clear_turn(&mut self) {
         self.blocks_by_index.clear();
         self.open_reasoning.clear();
         self.open_assistant.clear();
         self.streamed_text_in_turn = false;
         self.emitted_tool_ids.clear();
+        self.active_tool_order.clear();
         self.active_tools.clear();
     }
+}
+
+fn extract_result_error(data: &Value, reason: &str) -> String {
+    if let Some(msg) = data
+        .get("error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return msg.to_string();
+    }
+    if let Some(msg) = data
+        .get("result")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return msg.to_string();
+    }
+    if let Some(msg) = data
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+        })
+    {
+        return msg.to_string();
+    }
+    let trimmed_reason = reason.trim();
+    if !trimmed_reason.is_empty() {
+        return trimmed_reason.to_string();
+    }
+    "error".to_string()
 }
 
 struct NormalizerInner {
@@ -445,6 +521,61 @@ impl ClaudeEventNormalizer {
         }
     }
 
+    /// Build the canonical Claude stream-json error `"result"` frame used for synthetic
+    /// submission failures and unexpected subprocess disconnects.
+    pub fn build_error_result_frame(error: &str, duration_ms: Option<i64>) -> Value {
+        let mut map = serde_json::Map::new();
+        map.insert("type".to_string(), Value::String("result".to_string()));
+        map.insert("is_error".to_string(), Value::Bool(true));
+        map.insert(
+            "subtype".to_string(),
+            Value::String("error_during_execution".to_string()),
+        );
+        map.insert("result".to_string(), Value::String(error.to_string()));
+        if let Some(ms) = duration_ms {
+            map.insert("duration_ms".to_string(), Value::from(ms));
+        }
+        Value::Object(map)
+    }
+
+    /// Return whether the given session currently has an unclosed `claude-turn-N` turn.
+    pub fn has_active_turn(&self, session_id: &str) -> bool {
+        self.inner
+            .lock()
+            .ok()
+            .and_then(|inner| inner.sessions.get(session_id).map(|s| s.turn_id.is_some()))
+            .unwrap_or(false)
+    }
+
+    /// Close all open reasoning/assistant/tool streams and finish the active `claude-turn-N`
+    /// as `Failed` without publishing to the hub. Returns an empty `Vec` when no turn is active
+    /// so callers never fabricate orphan turns.
+    pub fn finish_active_turn_with_error(
+        &self,
+        session_id: &str,
+        error: &str,
+    ) -> Vec<TerminalActivityEvent> {
+        let frame = Self::build_error_result_frame(error, None);
+        self.normalize_event(session_id, "result", &frame)
+    }
+
+    /// Normalize a canonical error `"result"` for an active turn and append the resulting closing
+    /// events to the attached `TerminalHub`. Returns `true` if an active turn was closed.
+    pub fn handle_active_turn_error(
+        &self,
+        session_id: &str,
+        error: &str,
+        duration_ms: Option<i64>,
+    ) -> bool {
+        let frame = Self::build_error_result_frame(error, duration_ms);
+        let events = self.normalize_event(session_id, "result", &frame);
+        if events.is_empty() {
+            return false;
+        }
+        self.hub.append_events(session_id, events);
+        true
+    }
+
     pub fn handle_event(&self, session_id: &str, event: &str, data: &Value) {
         let events = self.normalize_event(session_id, event, data);
         if !events.is_empty() {
@@ -465,6 +596,9 @@ impl ClaudeEventNormalizer {
         match event {
             "prompt_submitted" => {
                 let mut events = state.close_open_streams();
+                events.extend(
+                    state.close_active_tools(TerminalStepStatus::Failed, Some("interrupted")),
+                );
                 state.clear_turn();
                 state.turn_counter += 1;
                 let tid = format!("claude-turn-{}", state.turn_counter);
@@ -483,8 +617,11 @@ impl ClaudeEventNormalizer {
             "assistant" => normalize_assistant(state, data),
             "user" => normalize_user(state, data),
             "result" => {
+                let Some(turn_id) = state.turn_id.clone() else {
+                    state.clear_turn();
+                    return Vec::new();
+                };
                 let mut events = state.close_open_streams();
-                let turn_id = state.ensure_turn_id();
                 let is_error = data
                     .get("is_error")
                     .and_then(Value::as_bool)
@@ -496,23 +633,28 @@ impl ClaudeEventNormalizer {
                     .unwrap_or("");
                 let duration_ms = data.get("duration_ms").and_then(Value::as_i64);
                 let (status, error) = if is_error {
-                    let msg = data
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| (!reason.is_empty()).then_some(reason))
-                        .or_else(|| {
-                            data.get("result")
-                                .and_then(Value::as_str)
-                                .filter(|s| !s.is_empty())
-                        })
-                        .unwrap_or("error");
-                    (TerminalTurnStatus::Failed, Some(msg.to_string()))
+                    (
+                        TerminalTurnStatus::Failed,
+                        Some(extract_result_error(data, reason)),
+                    )
                 } else if CANCEL_REASONS.contains(&reason) {
                     (TerminalTurnStatus::Cancelled, None)
                 } else {
                     (TerminalTurnStatus::Completed, None)
                 };
+                match status {
+                    TerminalTurnStatus::Failed => {
+                        events.extend(
+                            state.close_active_tools(TerminalStepStatus::Failed, error.as_deref()),
+                        );
+                    }
+                    TerminalTurnStatus::Cancelled => {
+                        events.extend(
+                            state.close_active_tools(TerminalStepStatus::Failed, Some("cancelled")),
+                        );
+                    }
+                    TerminalTurnStatus::Completed => {}
+                }
                 events.push(TerminalActivityEvent::TurnFinished {
                     seq: 0,
                     ts: String::new(),
@@ -742,6 +884,7 @@ fn normalize_assistant(state: &mut SessionState, data: &Value) -> Vec<TerminalAc
                 let tool_input = obj.get("input");
                 let (kind, title, server, tool_name, summary) =
                     classify_claude_tool(&name, tool_input);
+                state.active_tool_order.push(tool_id.clone());
                 state.active_tools.insert(
                     tool_id.clone(),
                     ActiveTool {
@@ -807,6 +950,7 @@ fn normalize_user(state: &mut SessionState, data: &Value) -> Vec<TerminalActivit
         }
         let tool_use_id = obj.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
         let cached = if !tool_use_id.is_empty() {
+            state.active_tool_order.retain(|id| id != tool_use_id);
             state.active_tools.remove(tool_use_id)
         } else {
             None
@@ -868,4 +1012,274 @@ fn normalize_user(state: &mut SessionState, data: &Value) -> Vec<TerminalActivit
         });
     }
     events
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn event_turn_id(ev: &TerminalActivityEvent) -> Option<&str> {
+        match ev {
+            TerminalActivityEvent::TurnStarted { turn_id, .. }
+            | TerminalActivityEvent::TurnFinished { turn_id, .. }
+            | TerminalActivityEvent::ReasoningDelta { turn_id, .. }
+            | TerminalActivityEvent::ReasoningCompleted { turn_id, .. }
+            | TerminalActivityEvent::StepStarted { turn_id, .. }
+            | TerminalActivityEvent::StepOutputDelta { turn_id, .. }
+            | TerminalActivityEvent::StepFinished { turn_id, .. }
+            | TerminalActivityEvent::PlanUpdated { turn_id, .. }
+            | TerminalActivityEvent::AssistantDelta { turn_id, .. }
+            | TerminalActivityEvent::AssistantCompleted { turn_id, .. } => Some(turn_id.as_str()),
+            TerminalActivityEvent::Error { turn_id, .. } => turn_id.as_deref(),
+        }
+    }
+
+    #[test]
+    fn normal_flow_keeps_all_events_under_single_claude_turn_id() {
+        let hub = TerminalHub::default();
+        let normalizer = ClaudeEventNormalizer::new(hub.clone());
+        let sid = "claude-normal";
+
+        assert!(!normalizer.has_active_turn(sid));
+        normalizer.handle_event(
+            sid,
+            "prompt_submitted",
+            &json!({ "prompt": [{ "type": "text", "text": "run cargo test" }] }),
+        );
+        assert!(normalizer.has_active_turn(sid));
+
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_start", "index": 0, "content_block": { "type": "thinking" } } }),
+        );
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "checking crate" } } }),
+        );
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_stop", "index": 0 } }),
+        );
+        normalizer.handle_event(
+            sid,
+            "assistant",
+            &json!({
+                "message": {
+                    "content": [
+                        { "type": "tool_use", "id": "tu-1", "name": "Bash", "input": { "command": "cargo test" } }
+                    ]
+                }
+            }),
+        );
+        normalizer.handle_event(
+            sid,
+            "user",
+            &json!({
+                "message": {
+                    "content": [
+                        { "type": "tool_result", "tool_use_id": "tu-1", "content": "ok", "is_error": false }
+                    ]
+                }
+            }),
+        );
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_start", "index": 1, "content_block": { "type": "text" } } }),
+        );
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": "All passed." } } }),
+        );
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_stop", "index": 1 } }),
+        );
+        normalizer.handle_event(
+            sid,
+            "result",
+            &json!({ "is_error": false, "subtype": "success", "duration_ms": 120 }),
+        );
+        assert!(!normalizer.has_active_turn(sid));
+
+        let sub = hub.subscribe_events(sid).unwrap();
+        let events = &sub.initial_events;
+        assert!(!events.is_empty());
+        assert!(events
+            .iter()
+            .all(|ev| event_turn_id(ev) == Some("claude-turn-1")));
+        assert!(matches!(
+            events.first(),
+            Some(TerminalActivityEvent::TurnStarted { turn_id, .. }) if turn_id == "claude-turn-1"
+        ));
+        assert!(matches!(
+            events.last(),
+            Some(TerminalActivityEvent::TurnFinished {
+                turn_id,
+                status: TerminalTurnStatus::Completed,
+                error: None,
+                duration_ms: Some(120),
+                ..
+            }) if turn_id == "claude-turn-1"
+        ));
+    }
+
+    #[test]
+    fn error_result_closes_open_reasoning_assistant_and_tools_with_result_message() {
+        let hub = TerminalHub::default();
+        let normalizer = ClaudeEventNormalizer::new(hub.clone());
+        let sid = "claude-error";
+
+        normalizer.handle_event(
+            sid,
+            "prompt_submitted",
+            &json!({ "prompt": [{ "type": "text", "text": "deploy" }] }),
+        );
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_start", "index": 0, "content_block": { "type": "thinking" } } }),
+        );
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "planning..." } } }),
+        );
+        // Open tool_use without receiving tool_result
+        normalizer.handle_event(
+            sid,
+            "assistant",
+            &json!({
+                "message": {
+                    "content": [
+                        { "type": "tool_use", "id": "tu-hang", "name": "Bash", "input": { "command": "sleep 60" } }
+                    ]
+                }
+            }),
+        );
+        // Open thinking + text streams left unclosed before error result arrives
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_start", "index": 1, "content_block": { "type": "thinking" } } }),
+        );
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_delta", "index": 1, "delta": { "type": "thinking_delta", "thinking": "waiting" } } }),
+        );
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_start", "index": 2, "content_block": { "type": "text" } } }),
+        );
+        normalizer.handle_event(
+            sid,
+            "stream_event",
+            &json!({ "event": { "type": "content_block_delta", "index": 2, "delta": { "type": "text_delta", "text": "partial reply" } } }),
+        );
+
+        let err_frame = json!({
+            "type": "result",
+            "is_error": true,
+            "subtype": "error_during_execution",
+            "result": "Claude Code 会话已断开",
+            "duration_ms": 345,
+        });
+        normalizer.handle_event(sid, "result", &err_frame);
+        assert!(!normalizer.has_active_turn(sid));
+
+        let sub = hub.subscribe_events(sid).unwrap();
+        let events = &sub.initial_events;
+        assert!(events
+            .iter()
+            .all(|ev| event_turn_id(ev) == Some("claude-turn-1")));
+
+        // Every started reasoning/assistant/tool item has a matching completion event.
+        assert!(events
+            .iter()
+            .any(|ev| matches!(ev, TerminalActivityEvent::AssistantCompleted { .. })));
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            TerminalActivityEvent::StepFinished {
+                item_id,
+                kind: TerminalStepKind::Command,
+                status: TerminalStepStatus::Failed,
+                error: Some(msg),
+                ..
+            } if item_id == "tu-hang" && msg == "Claude Code 会话已断开"
+        )));
+        assert!(matches!(
+            events.last(),
+            Some(TerminalActivityEvent::TurnFinished {
+                turn_id,
+                status: TerminalTurnStatus::Failed,
+                error: Some(msg),
+                duration_ms: Some(345),
+                ..
+            }) if turn_id == "claude-turn-1" && msg == "Claude Code 会话已断开"
+        ));
+    }
+
+    #[test]
+    fn error_result_without_active_turn_is_ignored_and_finish_helper_is_idempotent() {
+        let hub = TerminalHub::default();
+        let normalizer = ClaudeEventNormalizer::new(hub.clone());
+        let sid = "claude-idle";
+
+        // No active turn yet: neither raw error result nor helper fabricates an orphan turn.
+        assert!(normalizer
+            .normalize_event(
+                sid,
+                "result",
+                &ClaudeEventNormalizer::build_error_result_frame("stale error", None),
+            )
+            .is_empty());
+        assert!(normalizer
+            .finish_active_turn_with_error(sid, "stale error")
+            .is_empty());
+        assert!(!normalizer.handle_active_turn_error(sid, "stale error", None));
+        assert!(!hub.has_buffer(sid));
+
+        // First real turn still starts cleanly at claude-turn-1.
+        normalizer.handle_event(
+            sid,
+            "prompt_submitted",
+            &json!({ "prompt": [{ "type": "text", "text": "hello" }] }),
+        );
+        assert!(normalizer.has_active_turn(sid));
+        assert!(normalizer.handle_active_turn_error(sid, "stream broken", Some(17)));
+        assert!(!normalizer.has_active_turn(sid));
+
+        // Second call is an idempotent no-op and produces no claude-turn-2.
+        assert!(!normalizer.handle_active_turn_error(sid, "duplicate", None));
+        assert!(normalizer
+            .finish_active_turn_with_error(sid, "duplicate")
+            .is_empty());
+
+        let sub = hub.subscribe_events(sid).unwrap();
+        let events = &sub.initial_events;
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            &events[0],
+            TerminalActivityEvent::TurnStarted { turn_id, .. } if turn_id == "claude-turn-1"
+        ));
+        assert!(matches!(
+            &events[1],
+            TerminalActivityEvent::TurnFinished {
+                turn_id,
+                status: TerminalTurnStatus::Failed,
+                error: Some(msg),
+                duration_ms: Some(17),
+                ..
+            } if turn_id == "claude-turn-1" && msg == "stream broken"
+        ));
+    }
 }
