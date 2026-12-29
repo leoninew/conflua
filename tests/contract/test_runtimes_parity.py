@@ -346,7 +346,7 @@ def test_session_lifecycle_delivery_and_terminal_streams(
         core_server,
         "POST",
         f"/api/channel/{channel_id}/member/{member_id}/bind",
-        expected_status=200,
+        expected_status=201,
         body={"sessionId": session_id},
     )
 
@@ -396,7 +396,7 @@ def test_session_lifecycle_delivery_and_terminal_streams(
     assert ws_payload["type"] == "snapshot"
     assert len(ws_payload["events"]) >= 1
 
-    # Interrupt & close session cleanly.
+    # Interrupt & verify session close is protected while still bound, then unbind & close cleanly.
     intr = _api_json(
         core_server,
         "POST",
@@ -404,6 +404,19 @@ def test_session_lifecycle_delivery_and_terminal_streams(
         expected_status=200,
     )
     assert intr["interrupted"] is True
+    bound_err = _api_json(
+        core_server,
+        "POST",
+        f"/api/session/{session_id}/close",
+        expected_status=409,
+    )
+    assert bound_err["code"] == "session_bound_elsewhere"
+    _api_json(
+        core_server,
+        "POST",
+        f"/api/channel/{channel_id}/member/{member_id}/unbind",
+        expected_status=200,
+    )
     closed = _api_json(
         core_server,
         "POST",
