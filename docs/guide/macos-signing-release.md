@@ -105,8 +105,8 @@ CONFLUA_MACOS_SIGNING_P12_PASSWORD=<p12-export-password>
 
 ```bash
 make desktop-build
+make desktop-build restart=1
 make desktop-smoke
-make desktop-restart
 ```
 
 ### 方式 B：终端临时环境变量

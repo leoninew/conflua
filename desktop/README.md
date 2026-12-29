@@ -51,10 +51,10 @@ desktop/
 # 开发、构建、打包、冒烟与重启（仓库根目录）
 make desktop                        # 构建前端并启动 Tauri 2 外壳 + 源码 sidecar
 make desktop-build                  # 默认构建 Rust sidecar 版：Windows dist/conflua/ + windows-x64.zip；macOS dist/Conflua.app + macos-{arm64,amd64}.zip
+make desktop-build restart=1        # 构建后关闭运行中的 Conflua 并重启（macOS 自动原子替换至 /Applications/Conflua.app，支持 fast=1/skip_web=1/detach=1/target=PATH；Windows 就地重建 dist/conflua 并重启）
 make desktop-build sidecar=python   # 应急回退 PyInstaller Python sidecar（等价于 CONFLUA_DESKTOP_SIDECAR=python）
 make desktop-bundle                 # Windows NSIS 安装包（读取 .env.release / env：有私钥签 5 件套，本地无私钥自动回退未签名 NSIS）
 make desktop-smoke                  # 校验产物并执行 CLI + stdio MCP + sidecar 冒烟
-make desktop-restart                # 停止 dist 进程、重建并重启
 
 # Rust 质量检查与单元测试（无需 tauri-cli）
 cd desktop

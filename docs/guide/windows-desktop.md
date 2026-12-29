@@ -55,10 +55,10 @@ Windows x64 发布 **Tauri 2** 正式版，同时提供**按用户安装 NSIS �
 # 需 Rust 1.90+ MSVC 工具链
 make desktop
 make desktop-build                    # 默认构建 Rust sidecar 版 dist/conflua 目录，归档 dist/conflua-<ver>-windows-x64.zip 与 .sha256
+make desktop-build restart=1          # 停止 dist/conflua 进程、重建并重启（不执行应用目录复制，支持 fast=1/skip_web=1/detach=1/delay=N）
 make desktop-build sidecar=python     # 应急回退至 PyInstaller Python sidecar（等价于 CONFLUA_DESKTOP_SIDECAR=python）
 make desktop-bundle                   # 读取 .env.release / 环境变量；已配私钥出签名 5 件套，本地无私钥自动回退未签名 NSIS（严格模式设 CONFLUA_WINDOWS_REQUIRE_SIGNED=1）
 make desktop-smoke
-make desktop-restart                  # 停止 dist 进程、重建并重启
 ```
 
 - **排查启动失败**：优先查看 `~/.conflua/logs/conflua.log`（或原生错误弹窗中的日志路径）。端口被占用时可确认 `~/.conflua/.env` 中的 `CONFLUA_SERVER__PORT`；缺少 WebView2 Runtime 时按系统提示安装。

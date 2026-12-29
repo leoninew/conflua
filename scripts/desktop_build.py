@@ -2237,6 +2237,36 @@ def write_sha256_file(archive: Path) -> Path:
     return sha_path
 
 
+def _build_restart_argv(arguments: argparse.Namespace) -> list[str]:
+    restart_argv: list[str] = []
+    if arguments.sidecar is not None:
+        restart_argv.extend(["--sidecar", arguments.sidecar])
+    if arguments.detach:
+        restart_argv.append("--detach")
+    if arguments.delay is not None:
+        restart_argv.extend(["--delay", str(arguments.delay)])
+    if arguments.fast:
+        restart_argv.append("--fast")
+    if arguments.skip_web_build:
+        restart_argv.append("--skip-web-build")
+    if arguments.install_dir is not None:
+        restart_argv.extend(["--install-dir", str(arguments.install_dir)])
+    if arguments.no_restart:
+        restart_argv.append("--no-restart")
+    if arguments.log_file is not None:
+        restart_argv.extend(["--log-file", str(arguments.log_file)])
+    return restart_argv
+
+
+def _run_desktop_restart(argv: Sequence[str]) -> int:
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import desktop_restart
+
+    return int(desktop_restart.main(argv))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Build, validate, smoke-test, and archive native desktop binaries"
@@ -2308,8 +2338,77 @@ def main() -> None:
         action="store_true",
         help="Smoke-test the built CLI and stdio MCP server without creating a ZIP",
     )
+    parser.add_argument(
+        "--restart",
+        action="store_true",
+        help=(
+            "Rebuild desktop package, stop running Conflua processes, install/replace "
+            "the macOS .app bundle in Applications, and relaunch"
+        ),
+    )
+    parser.add_argument(
+        "--fast",
+        action="store_true",
+        help="With --restart, run smoke validation instead of archiving the release ZIP",
+    )
+    parser.add_argument(
+        "--detach",
+        action="store_true",
+        help="With --restart, run rebuild/update/relaunch in a detached background process",
+    )
+    parser.add_argument(
+        "--delay",
+        type=int,
+        default=None,
+        help="With --restart, seconds to wait before stopping running Conflua processes",
+    )
+    parser.add_argument(
+        "--install-dir",
+        type=Path,
+        default=None,
+        help=(
+            "With --restart on macOS, destination directory or .app bundle path "
+            "(default: /Applications/Conflua.app, fallback ~/Applications/Conflua.app)"
+        ),
+    )
+    parser.add_argument(
+        "--no-restart",
+        action="store_true",
+        help="With --restart, rebuild and install (macOS) without launching Conflua afterward",
+    )
+    parser.add_argument(
+        "--log-file",
+        type=Path,
+        default=None,
+        help="With --restart, transcript log path (default: build/desktop-restart.log)",
+    )
     arguments = parser.parse_args()
-    effective_sidecar = resolve_desktop_sidecar(arguments.sidecar)
+    restart_only_used = any(
+        (
+            arguments.fast,
+            arguments.detach,
+            arguments.delay is not None,
+            arguments.install_dir is not None,
+            arguments.no_restart,
+            arguments.log_file is not None,
+        )
+    )
+    if restart_only_used and not arguments.restart:
+        parser.error(
+            "--fast, --detach, --delay, --install-dir, --no-restart, and --log-file "
+            "require --restart"
+        )
+    if arguments.delay is not None and arguments.delay < 0:
+        parser.error("--delay must be >= 0")
+    if arguments.restart and (
+        arguments.check_version
+        or arguments.bundle
+        or arguments.smoke
+        or arguments.package is not None
+    ):
+        parser.error(
+            "--restart cannot be combined with --check-version, --bundle, --smoke, or --package"
+        )
     if arguments.check_version and (
         arguments.build or arguments.bundle or arguments.smoke or arguments.skip_web_build
     ):
@@ -2320,8 +2419,16 @@ def main() -> None:
         parser.error("--bundle cannot be combined with --build or --smoke")
     if arguments.unsigned_bundle and not arguments.bundle:
         parser.error("--unsigned-bundle requires --bundle")
-    if arguments.skip_web_build and not (arguments.build or arguments.bundle):
-        parser.error("--skip-web-build requires --build or --bundle")
+    if arguments.skip_web_build and not (arguments.build or arguments.bundle or arguments.restart):
+        parser.error("--skip-web-build requires --build, --bundle, or --restart")
+
+    if arguments.restart:
+        rc = _run_desktop_restart(_build_restart_argv(arguments))
+        if rc != 0:
+            raise SystemExit(rc)
+        return
+
+    effective_sidecar = resolve_desktop_sidecar(arguments.sidecar)
 
     version = project_version()
     if arguments.check_version:

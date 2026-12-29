@@ -41,10 +41,10 @@ macOS（`amd64` / `arm64`）仅发布 **Tauri 2** 正式版（GitHub Release 已
 ```bash
 # 需 Rust 1.90+ 工具链，在原生 x86_64 或 arm64 Python 环境下运行
 make desktop
-make desktop-build                  # 默认构建 Rust sidecar 版 dist/Conflua.app
+make desktop-build                  # 默认构建 Rust sidecar 版 dist/Conflua.app 并归档 ZIP
+make desktop-build restart=1        # 构建并校验 dist/Conflua.app 后关闭旧实例、原子替换 /Applications/Conflua.app（不可写时回退 ~/Applications/Conflua.app，可用 target=PATH 指定）并重启；加 fast=1 跳过 ZIP 归档仅做冒烟
 make desktop-build sidecar=python   # 应急回退至 PyInstaller Python sidecar（等价于 CONFLUA_DESKTOP_SIDECAR=python）
 make desktop-smoke
-make desktop-restart
 ```
 
 - 在 `macos-15-intel`（`amd64`）上构建需使用静态 OpenSSL 链接 `cryptography`（参考 `.github/workflows/build-desktop.yml` 中的 `build-macos-tauri` 步骤）。

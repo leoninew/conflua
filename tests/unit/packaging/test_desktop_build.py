@@ -1825,3 +1825,77 @@ def test_verify_macos_code_signature_enforces_strict_and_certificate_dr(
 
         with pytest.raises(ValueError, match=match):
             binary.verify_macos_code_signature(app, signing_config=signed_cfg, runner=bad_runner)
+
+
+def test_main_restart_delegates_to_desktop_restart_and_validates_flags(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    captured: list[list[str]] = []
+
+    def fake_run_restart(argv: list[str]) -> int:
+        captured.append(list(argv))
+        return 0
+
+    monkeypatch.setattr(binary, "_run_desktop_restart", fake_run_restart)
+    install_dir = tmp_path / "Applications"
+    log_file = tmp_path / "restart.log"
+    monkeypatch.setattr(
+        binary.sys,
+        "argv",
+        [
+            "desktop_build.py",
+            "--build",
+            "--restart",
+            "--sidecar",
+            "python",
+            "--fast",
+            "--skip-web-build",
+            "--detach",
+            "--delay",
+            "5",
+            "--install-dir",
+            str(install_dir),
+            "--no-restart",
+            "--log-file",
+            str(log_file),
+        ],
+    )
+
+    binary.main()
+
+    assert captured == [
+        [
+            "--sidecar",
+            "python",
+            "--detach",
+            "--delay",
+            "5",
+            "--fast",
+            "--skip-web-build",
+            "--install-dir",
+            str(install_dir),
+            "--no-restart",
+            "--log-file",
+            str(log_file),
+        ]
+    ]
+
+    monkeypatch.setattr(binary, "_run_desktop_restart", lambda _argv: 7)
+    monkeypatch.setattr(binary.sys, "argv", ["desktop_build.py", "--build", "--restart"])
+    with pytest.raises(SystemExit) as exc_info:
+        binary.main()
+    assert exc_info.value.code == 7
+
+    for invalid_argv in (
+        ["desktop_build.py", "--build", "--fast"],
+        ["desktop_build.py", "--build", "--install-dir", str(install_dir)],
+        ["desktop_build.py", "--restart", "--bundle"],
+        ["desktop_build.py", "--restart", "--smoke"],
+        ["desktop_build.py", "--restart", "--check-version"],
+        ["desktop_build.py", "--restart", "--package", str(tmp_path)],
+        ["desktop_build.py", "--restart", "--delay", "-1"],
+    ):
+        monkeypatch.setattr(binary.sys, "argv", invalid_argv)
+        with pytest.raises(SystemExit) as exc_info:
+            binary.main()
+        assert exc_info.value.code == 2
