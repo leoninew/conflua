@@ -61,6 +61,7 @@ export type WorkspaceOpenFileOptions = {
   line?: number;
   column?: number;
   viewKind?: "preview" | "source";
+  initialFileData?: WorkspaceFileResponse;
 };
 
 export type WorkspaceExternalOpenPayload = {
@@ -536,6 +537,27 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     setSearchQuery("");
   }
 
+  function applySearchResults(
+    query: string,
+    matches: WorkspaceSearchMatch[],
+    truncated = false,
+  ): void {
+    if (searchTimer) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+    }
+    searchController?.abort();
+    releaseController(searchController);
+    searchController = null;
+    searchRequestSeq += 1;
+    sidebarMode.value = "files";
+    searchQuery.value = query;
+    searchMatches.value = [...matches];
+    searchTruncated.value = truncated;
+    searchError.value = null;
+    searchLoading.value = false;
+  }
+
   async function loadTabContent(tab: WorkspaceTab, force = false): Promise<void> {
     const roomId = activeRoomId.value;
     if (!roomId) {
@@ -599,6 +621,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     rawPath: string,
     viewKind: WorkspaceTabViewKind,
     target?: WorkspaceTabTarget,
+    initialFileData?: WorkspaceFileResponse,
   ): WorkspaceTab {
     const path = normalizeRelativePath(rawPath);
     const key = makeTabKey(rootId, path, viewKind);
@@ -622,6 +645,19 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
       tab.target = { ...target };
     }
     activeTabKey.value = key;
+    if (initialFileData && viewKind !== "diff") {
+      const previousController = tabAbortControllers.get(tab.key);
+      if (previousController) {
+        previousController.abort();
+        releaseController(previousController);
+        tabAbortControllers.delete(tab.key);
+      }
+      tab.requestSeq += 1;
+      tab.loading = false;
+      tab.error = null;
+      tab.fileData = initialFileData;
+      return tab;
+    }
     void loadTabContent(tab, false);
     return tab;
   }
@@ -642,7 +678,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
       openOptions.line !== undefined || openOptions.column !== undefined
         ? { line: openOptions.line, column: openOptions.column }
         : undefined;
-    return ensureAndActivateTab(rootId, rawPath, viewKind, target);
+    return ensureAndActivateTab(rootId, rawPath, viewKind, target, openOptions.initialFileData);
   }
 
   function openMarkdownSource(tab: Pick<WorkspaceTab, "rootId" | "path">): WorkspaceTab {
@@ -767,6 +803,7 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     runSearch,
     setSearchQuery,
     clearSearch,
+    applySearchResults,
     openFile,
     openMarkdownSource,
     openMarkdownPreview,

@@ -22,6 +22,16 @@ export type {
 } from "./useWorkspaceMultiRoot";
 
 export {
+  isWorkspaceFileNotFoundError,
+  isWorkspaceRequestCanceledError,
+  resolveWorkspaceFileLink,
+} from "./resolveWorkspaceFileLink";
+export type {
+  ResolveWorkspaceFileLinkParams,
+  ResolveWorkspaceFileLinkResult,
+} from "./resolveWorkspaceFileLink";
+
+export {
   WORKSPACE_DEFAULT_MESSAGES,
   WORKSPACE_I18N_KEYS,
   WORKSPACE_TRANSLATE_KEY,
@@ -44,6 +54,7 @@ export {
   makeDirKey,
   makeTabKey,
   normalizeRelativePath,
+  parseMarkdownLineFragment,
   resolveRelativeAssetPath,
   shortRootBadge,
   statusTone,

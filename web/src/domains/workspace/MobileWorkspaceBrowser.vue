@@ -804,6 +804,15 @@
     searchInputRef.value?.focus();
   }
 
+  function showSearchResults(query: string): void {
+    clearSearchTimer();
+    if (isChangesMode.value) {
+      props.workspace.setSidebarMode("files");
+    }
+    searchExpanded.value = true;
+    localSearchQuery.value = query;
+  }
+
   function toggleSearch(): void {
     if (searchExpanded.value && !isChangesMode.value) {
       closeSearch();
@@ -968,6 +977,7 @@
 
   defineExpose({
     openSearch,
+    showSearchResults,
     closeSearch,
     navigateDir,
     goParentDir,

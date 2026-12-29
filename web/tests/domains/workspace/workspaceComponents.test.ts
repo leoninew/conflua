@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createSSRApp, h } from "vue";
 import { renderToString } from "vue/server-renderer";
 
+import { ApiClientError } from "@/services/api";
 import WorkspaceDiffView from "@/domains/workspace/WorkspaceDiffView.vue";
 import WorkspaceEditorStage from "@/domains/workspace/WorkspaceEditorStage.vue";
 import WorkspaceMarkdownView from "@/domains/workspace/WorkspaceMarkdownView.vue";
@@ -557,5 +558,47 @@ describe("workspace components and monaco config", () => {
     );
     expect(mobileHtml).toContain("is-mobile");
     expect(mobileHtml).toContain("<table>");
+  });
+
+  it("renders dedicated 404 error state, disables external IDE button, and omits stray status dot", async () => {
+    const store = createPopulatedStore();
+    store.tabs.value = [
+      {
+        key: "main\0src/missing.vue\0source",
+        rootId: "main",
+        path: "src/missing.vue",
+        viewKind: "source",
+        name: "missing.vue",
+        loading: false,
+        error: new ApiClientError("Path not found", "http_error", {
+          code: "workspace_file_not_found",
+          status: 404,
+        }),
+        fileData: null,
+        diffData: null,
+        requestSeq: 1,
+      },
+    ];
+    store.activeTabKey.value = "main\0src/missing.vue\0source";
+
+    const html = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(WorkspaceEditorStage, {
+            workspace: store,
+            showExternalIdeButton: true,
+            externalIdeLabel: "VS Code",
+          }),
+      }),
+    );
+
+    expect(html).toContain('data-testid="ws-stage-error"');
+    expect(html).toContain("File does not exist or is outside the current workspace.");
+    expect(html).toContain('data-testid="ws-stage-error-path"');
+    expect(html).toContain("src/missing.vue");
+    expect(html).toContain('data-testid="ws-stage-error-close"');
+    expect(html).toMatch(/disabled\b[^>]*data-testid="ws-open-external"/);
+    expect(html).not.toContain("ws-status-sep");
+    expect(html).toContain("Read-only mode");
   });
 });

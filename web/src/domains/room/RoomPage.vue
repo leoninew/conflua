@@ -455,6 +455,7 @@
         </TabsContent>
         <TabsContent v-if="mobile" value="files" class="conversation-tab-content">
           <MobileWorkspaceBrowser
+            ref="mobileWorkspaceBrowserRef"
             :workspace="workspaceStore"
             :active-channel-id="currentChannelId"
             :active="active && mobile && activeMainTab === 'files' && !mobileViewerOpen"
@@ -591,6 +592,7 @@
     nextTick,
     onActivated,
     onBeforeUnmount,
+    onDeactivated,
     onMounted,
     provide,
     ref,
@@ -608,6 +610,8 @@
     WorkspaceEditorStage,
     WorkspaceMultiRootSidebar,
     isPreviewablePath,
+    isWorkspaceRequestCanceledError,
+    resolveWorkspaceFileLink,
     useWorkspaceMultiRoot,
     type MobileViewerEntry,
     type WorkspaceExternalOpenPayload,
@@ -775,6 +779,15 @@
   const mobileViewerOpen = ref(false);
   const mobileViewerEntry = ref<MobileViewerEntry | null>(null);
   const workspaceSidebarRef = ref<InstanceType<typeof WorkspaceMultiRootSidebar>>();
+  const mobileWorkspaceBrowserRef = ref<InstanceType<typeof MobileWorkspaceBrowser>>();
+  let workspaceLinkJumpController: AbortController | null = null;
+  let workspaceLinkJumpSeq = 0;
+
+  function cancelPendingWorkspaceLinkJump(): void {
+    workspaceLinkJumpSeq += 1;
+    workspaceLinkJumpController?.abort();
+    workspaceLinkJumpController = null;
+  }
   const workspaceStore = useWorkspaceMultiRoot({
     roomId: () => {
       const roomId = currentRoomId.value ?? "";
@@ -881,6 +894,7 @@
     currentRoomId,
     (nextRoomId, prevRoomId) => {
       if (nextRoomId !== prevRoomId) {
+        cancelPendingWorkspaceLinkJump();
         mobileWorkspaceActivatedRoomId.value = "";
         closeMobileViewer();
         const nextSidebarView = nextRoomId
@@ -1139,11 +1153,13 @@
     },
     onBeforeOpenChannel: () => {
       closeMobileViewer();
+      cancelPendingWorkspaceLinkJump();
       mutations.resetChannelScopedState();
       messageDelete.reset();
     },
     onPauseReads: () => {
       closeMobileViewer();
+      cancelPendingWorkspaceLinkJump();
       mutations.abortSessionReads();
       capabilities.pause();
     },
@@ -1477,35 +1493,120 @@
     });
   }
 
-  function handleOpenWorkspaceFile(payload: {
+  async function handleOpenWorkspaceFile(payload: {
     path: string;
     line?: number;
     column?: number;
-  }): void {
-    if (mobile.value) {
-      const viewKind =
-        payload.line !== undefined
-          ? "source"
-          : isPreviewablePath(payload.path)
-            ? "preview"
-            : "source";
-      openMobileViewer({
-        rootId: resolveMobileWorkspaceRootId(),
-        path: payload.path,
-        viewKind,
-        ...(payload.line !== undefined ? { line: payload.line } : {}),
-        ...(payload.column !== undefined ? { column: payload.column } : {}),
-        source: "chat",
-      });
+  }): Promise<void> {
+    const roomId = currentRoomId.value;
+    if (!roomId) {
       return;
     }
-    sidebarView.value = "files";
-    const rootId = resolveChannelWorkspaceRootId();
-    workspaceStore.openFile(rootId, payload.path, {
-      line: payload.line,
-      column: payload.column,
-      ...(payload.line !== undefined ? { viewKind: "source" as const } : {}),
-    });
+
+    cancelPendingWorkspaceLinkJump();
+    const controller = new AbortController();
+    workspaceLinkJumpController = controller;
+    const seq = workspaceLinkJumpSeq;
+    const preferredRootId = mobile.value
+      ? resolveMobileWorkspaceRootId()
+      : resolveChannelWorkspaceRootId();
+
+    try {
+      const result = await resolveWorkspaceFileLink({
+        roomId,
+        preferredRootId,
+        path: payload.path,
+        signal: controller.signal,
+      });
+      if (
+        seq !== workspaceLinkJumpSeq ||
+        currentRoomId.value !== roomId ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+
+      if (result.kind === "resolved") {
+        const viewKind =
+          payload.line !== undefined
+            ? "source"
+            : isPreviewablePath(result.path)
+              ? "preview"
+              : "source";
+        if (mobile.value) {
+          openMobileViewer({
+            rootId: result.rootId,
+            path: result.path,
+            viewKind,
+            ...(payload.line !== undefined ? { line: payload.line } : {}),
+            ...(payload.column !== undefined ? { column: payload.column } : {}),
+            source: "chat",
+            initialFileData: result.fileData,
+          });
+          return;
+        }
+        sidebarView.value = "files";
+        workspaceStore.openFile(result.rootId, result.path, {
+          line: payload.line,
+          column: payload.column,
+          viewKind,
+          initialFileData: result.fileData,
+        });
+        return;
+      }
+
+      if (result.kind === "ambiguous") {
+        if (mobile.value) {
+          mobileWorkspaceActivatedRoomId.value = roomId;
+          activeMainTab.value = "files";
+          await nextTick();
+          if (
+            seq !== workspaceLinkJumpSeq ||
+            currentRoomId.value !== roomId ||
+            controller.signal.aborted
+          ) {
+            return;
+          }
+          workspaceStore.applySearchResults(result.query, result.matches, false);
+          mobileWorkspaceBrowserRef.value?.showSearchResults(result.query);
+          toasts.info({ key: "workspace.link.multipleMatches" });
+          return;
+        }
+        workbench.value?.expandNavigation();
+        sidebarView.value = "files";
+        workspaceStore.applySearchResults(result.query, result.matches, false);
+        void nextTick(() => {
+          void workspaceSidebarRef.value?.focusSearch();
+        });
+        toasts.info({ key: "workspace.link.multipleMatches" });
+        return;
+      }
+
+      if (result.kind === "not_found") {
+        toasts.info({
+          key: "workspace.link.notFound",
+          params: { path: result.path || payload.path },
+        });
+        return;
+      }
+
+      toasts.error({
+        key: "workspace.link.openFailed",
+        params: { path: result.path || payload.path },
+      });
+    } catch (error) {
+      if (controller.signal.aborted || isWorkspaceRequestCanceledError(error)) {
+        return;
+      }
+      toasts.error({
+        key: "workspace.link.openFailed",
+        params: { path: payload.path },
+      });
+    } finally {
+      if (workspaceLinkJumpController === controller) {
+        workspaceLinkJumpController = null;
+      }
+    }
   }
 
   async function openExternalEditorTarget(payload: {
@@ -1837,7 +1938,12 @@
     markWorkspaceFrameMounted();
   });
 
+  onDeactivated(() => {
+    cancelPendingWorkspaceLinkJump();
+  });
+
   onBeforeUnmount(() => {
+    cancelPendingWorkspaceLinkJump();
     mobileQuery.removeEventListener("change", syncMobileViewport);
     window.removeEventListener("keydown", handleWorkspaceShortcuts);
     stopAndroidShareListener?.();

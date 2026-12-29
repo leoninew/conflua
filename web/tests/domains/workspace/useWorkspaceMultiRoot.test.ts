@@ -224,4 +224,47 @@ describe("useWorkspaceMultiRoot", () => {
     expect(store.roots.value).toHaveLength(0);
     expect(store.searchMatches.value).toHaveLength(0);
   });
+
+  it("reuses initialFileData in openFile without refetching and applies precomputed search matches", async () => {
+    const store = useWorkspaceMultiRoot({ roomId: "room-1", autoLoad: false });
+    const preloaded = {
+      rootId: "main",
+      path: "src/app.ts",
+      content: "export const ok = true;\n",
+      size: 24,
+      mtimeMs: 2,
+      isBinary: false,
+      truncated: false,
+      encoding: "utf-8",
+      lineEnding: "lf",
+      languageHint: "typescript",
+    };
+
+    const tab = store.openFile("main", "src/app.ts", {
+      line: 1,
+      initialFileData: preloaded,
+    });
+    await Promise.resolve();
+
+    expect(tab.fileData).toEqual(preloaded);
+    expect(tab.loading).toBe(false);
+    expect(tab.error).toBeNull();
+    expect(mockedFile).not.toHaveBeenCalled();
+
+    store.sidebarMode.value = "changes";
+    store.applySearchResults("index.ts", [
+      {
+        rootId: "main",
+        rootLabel: "conflua",
+        path: "web/src/i18n/index.ts",
+        name: "index.ts",
+        directory: "web/src/i18n",
+      },
+    ]);
+    expect(store.sidebarMode.value).toBe("files");
+    expect(store.searchQuery.value).toBe("index.ts");
+    expect(store.searchMatches.value).toHaveLength(1);
+    expect(store.searchLoading.value).toBe(false);
+    expect(store.searchError.value).toBeNull();
+  });
 });
