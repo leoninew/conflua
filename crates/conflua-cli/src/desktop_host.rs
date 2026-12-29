@@ -1,28 +1,36 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use conflua_desktop_host::update::{
+    detect_desktop_target, detect_install_capability, DesktopUpdateManager, ReqwestHttpTransport,
+};
 use conflua_desktop_host::{
     clear_desktop_exited_marker, clear_runtime_endpoint, generate_desktop_token, is_process_alive,
-    write_desktop_exited_marker, write_runtime_endpoint, DesktopEventBus, DesktopHostService,
-    DesktopInstanceLock, DesktopWindowStateStore, ResolvedLanguage, RuntimeError, UpdaterMode,
-    WINDOW_STATE_FILENAME,
+    write_desktop_exited_marker, write_runtime_endpoint, DesktopEventBus,
+    DesktopExitSessionFailure, DesktopHostService, DesktopInstanceLock, DesktopWindowStateStore,
+    ExitSessionPort, ExternalEditorPreference, ResolvedLanguage, RuntimeError, UpdaterMode,
+    WorkspaceActionResult, WorkspaceDirectoryResolver, WINDOW_STATE_FILENAME,
 };
 use conflua_domain::config::{default_user_data_root, AppPaths};
+use conflua_domain::domain_error::DomainErrorKind;
+use conflua_domain::models::MemberKind;
 use conflua_domain::sidecar::{
     shell_messages, ErrorPayload, ReadyPayload, SidecarEvent, WindowGeometry,
     DEFAULT_BACKGROUND_COLOR, DEFAULT_LANGUAGE, DEFAULT_WINDOW_REVEAL_TIMEOUT_SECONDS,
 };
 use conflua_domain::tsid::configure_tsid_node;
 use conflua_domain::VERSION;
+use conflua_http::ports::RuntimeAdapterPort;
 use conflua_http::runtime_adapter::start_live_runtimes_with_schema;
+use conflua_http::state::resolve_git_worktree_path;
 use conflua_http::{build_app, prepare_remote_access, AppConfig, AppState};
 use conflua_storage::{
     migrate_postgres, migrate_sqlite, normalize_database_url, open_postgres_pool_with_config,
-    open_sqlite_pool, DbPool, ParsedDatabaseUrl, PostgresPoolConfig, Storage,
+    open_sqlite_pool, DbPool, ParsedDatabaseUrl, PostgresPoolConfig, PreferencesStore, Storage,
     DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
 };
 use tokio::net::TcpListener;
@@ -59,6 +67,246 @@ impl ShutdownSignal {
         }
         self.notify.notified().await;
     }
+}
+
+fn run_async_blocking<F, T>(handle: &tokio::runtime::Handle, fut: F) -> T
+where
+    F: std::future::Future<Output = T> + Send,
+    T: Send,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(curr) if curr.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| handle.block_on(fut))
+        }
+        Ok(_) => {
+            let h = handle.clone();
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(move || h.block_on(fut))
+                    .join()
+                    .expect("desktop host blocking bridge thread panicked")
+            })
+        }
+        Err(_) => handle.block_on(fut),
+    }
+}
+
+struct StorageWorkspaceDirectoryResolver {
+    storage: Storage,
+    preferences: Arc<PreferencesStore>,
+    handle: tokio::runtime::Handle,
+}
+
+impl StorageWorkspaceDirectoryResolver {
+    fn new(
+        storage: Storage,
+        preferences: Arc<PreferencesStore>,
+        handle: tokio::runtime::Handle,
+    ) -> Self {
+        Self {
+            storage,
+            preferences,
+            handle,
+        }
+    }
+}
+
+impl WorkspaceDirectoryResolver for StorageWorkspaceDirectoryResolver {
+    fn resolve_workspace_directory(
+        &self,
+        room_id: &str,
+        channel_id: Option<&str>,
+    ) -> Result<PathBuf, WorkspaceActionResult> {
+        let storage = self.storage.clone();
+        let room_id = room_id.to_string();
+        let channel_id = channel_id.map(ToOwned::to_owned);
+        run_async_blocking(&self.handle, async move {
+            let room = storage.get_room(&room_id).await.map_err(|err| {
+                if err.kind == DomainErrorKind::NotFound {
+                    WorkspaceActionResult::err("not_found", "room_not_found")
+                } else {
+                    WorkspaceActionResult::err("error", "database_unavailable")
+                }
+            })?;
+            if let Some(cid) = channel_id {
+                let ch = storage
+                    .find_channel(&cid)
+                    .await
+                    .map_err(|_| WorkspaceActionResult::err("error", "database_unavailable"))?;
+                let Some(ch) = ch.filter(|c| c.room_id == room.id) else {
+                    return Err(WorkspaceActionResult::err("not_found", "channel_not_found"));
+                };
+                if !ch.working_path.trim().is_empty() {
+                    return Ok(PathBuf::from(ch.working_path));
+                }
+            }
+            Ok(PathBuf::from(room.workspace_path))
+        })
+    }
+
+    fn resolve_git_worktree_directory(
+        &self,
+        room_id: &str,
+        worktree_root_id: &str,
+    ) -> Result<PathBuf, WorkspaceActionResult> {
+        let storage = self.storage.clone();
+        let room_id = room_id.to_string();
+        let worktree_root_id = worktree_root_id.to_string();
+        run_async_blocking(&self.handle, async move {
+            let room = storage.get_room(&room_id).await.map_err(|err| {
+                if err.kind == DomainErrorKind::NotFound {
+                    WorkspaceActionResult::err("not_found", "room_not_found")
+                } else {
+                    WorkspaceActionResult::err("error", "database_unavailable")
+                }
+            })?;
+            resolve_git_worktree_path(&room.workspace_path, &worktree_root_id)
+                .ok_or_else(|| WorkspaceActionResult::err("not_found", "worktree_not_found"))
+        })
+    }
+
+    fn editor_preferences(&self) -> (ExternalEditorPreference, String) {
+        let prefs = self.preferences.load().unwrap_or_default();
+        let pref = match prefs.external_editor.as_deref() {
+            Some("vscode") => ExternalEditorPreference::Vscode,
+            Some("cursor") => ExternalEditorPreference::Cursor,
+            Some("windsurf") => ExternalEditorPreference::Windsurf,
+            Some("custom") => ExternalEditorPreference::Custom,
+            _ => ExternalEditorPreference::Auto,
+        };
+        let custom_cmd = prefs.external_editor_command.unwrap_or_default();
+        (pref, custom_cmd)
+    }
+}
+
+struct LiveExitSessionPort {
+    storage: Storage,
+    runtime_adapter: Arc<dyn RuntimeAdapterPort>,
+    handle: tokio::runtime::Handle,
+}
+
+impl LiveExitSessionPort {
+    fn new(
+        storage: Storage,
+        runtime_adapter: Arc<dyn RuntimeAdapterPort>,
+        handle: tokio::runtime::Handle,
+    ) -> Self {
+        Self {
+            storage,
+            runtime_adapter,
+            handle,
+        }
+    }
+}
+
+impl ExitSessionPort for LiveExitSessionPort {
+    fn active_session_ids(&self) -> Vec<String> {
+        let storage = self.storage.clone();
+        run_async_blocking(&self.handle, async move {
+            let Ok(rooms) = storage.list_rooms().await else {
+                return Vec::new();
+            };
+            let mut active = BTreeSet::new();
+            for room in rooms {
+                let Ok(channels) = storage.list_channels(&room.id, Some("active")).await else {
+                    continue;
+                };
+                for ch in channels {
+                    let Ok(members) = storage.list_members(&room.id, &ch.id, false).await else {
+                        continue;
+                    };
+                    for member in members {
+                        if member.kind == MemberKind::Agent && member.deleted_at.is_none() {
+                            if let Some(sid) = member.session_id {
+                                let trimmed = sid.trim();
+                                if !trimmed.is_empty() {
+                                    active.insert(trimmed.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            active.into_iter().collect()
+        })
+    }
+
+    fn close_active_sessions(&self) -> Result<Vec<DesktopExitSessionFailure>, String> {
+        let session_ids = self.active_session_ids();
+        if session_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let storage = self.storage.clone();
+        let runtime_adapter = Arc::clone(&self.runtime_adapter);
+        run_async_blocking(&self.handle, async move {
+            let mut failures = Vec::new();
+            for sid in session_ids {
+                if let Ok(Some(runtime)) = storage.find_session_runtime(&sid).await {
+                    let trimmed = runtime.trim();
+                    if !trimmed.is_empty() {
+                        runtime_adapter.remember_session_runtime(&sid, trimmed);
+                    }
+                }
+                match runtime_adapter.close_session(&sid).await {
+                    Ok(_) => {}
+                    Err(err)
+                        if err.code == "session_not_found"
+                            || err.kind == DomainErrorKind::NotFound => {}
+                    Err(err) => {
+                        let status = if matches!(
+                            err.kind,
+                            DomainErrorKind::Unavailable | DomainErrorKind::Internal
+                        ) || err.code == "session_close_unknown"
+                        {
+                            "unknown"
+                        } else {
+                            "rejected"
+                        };
+                        failures.push(DesktopExitSessionFailure::new(sid, err.code, status));
+                    }
+                }
+            }
+            Ok(failures)
+        })
+    }
+}
+
+fn build_bridge_update_manager(
+    user_root: &Path,
+    parent_pid: Option<u32>,
+    event_bus: &DesktopEventBus,
+    shutdown: Arc<ShutdownSignal>,
+    runtime_handle: tokio::runtime::Handle,
+) -> Option<DesktopUpdateManager> {
+    let transport = match ReqwestHttpTransport::new(runtime_handle) {
+        Ok(t) => Arc::new(t),
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to initialize desktop update HTTP transport");
+            return None;
+        }
+    };
+    let manager = DesktopUpdateManager::with_options(
+        user_root,
+        VERSION,
+        detect_desktop_target(None, None),
+        detect_install_capability(false, None, None),
+        transport,
+        None,
+        None,
+        parent_pid,
+    );
+    manager.cleanup_stale_downloads();
+    manager.attach_event_sink(Some(Arc::new(event_bus.clone())));
+    manager.set_exit_trigger(Some(Arc::new(move || {
+        let signal = Arc::clone(&shutdown);
+        let _ = std::thread::Builder::new()
+            .name("conflua-update-exit".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                signal.request();
+            });
+    })));
+    Some(manager)
 }
 
 fn emit_event(event: &SidecarEvent) {
@@ -421,26 +669,7 @@ pub async fn run(
 
     let shutdown_cb = Arc::clone(&shutdown);
     let event_bus_activate = event_bus.clone();
-    let desktop_service = Arc::new(
-        DesktopHostService::builder()
-            .current_version(VERSION)
-            .window_state_store(Arc::clone(&window_state_store))
-            .event_bus(event_bus.clone())
-            .language(language_provider)
-            .background_color(Arc::new(|| DEFAULT_BACKGROUND_COLOR.to_string()))
-            .tray_icon_path(tray_icon_path)
-            .tray_available(Some(true))
-            .updater_mode(parsed_updater_mode)
-            .user_root(paths.user_root.clone())
-            .on_shutdown(Arc::new(move |_notify_offline| {
-                shutdown_cb.request();
-            }))
-            .on_activate(Arc::new(move || {
-                emit_event(&SidecarEvent::Activate);
-                event_bus_activate.publish_event("conflua-activate", serde_json::json!({}));
-            }))
-            .build(),
-    );
+    let runtime_handle_tokio = tokio::runtime::Handle::current();
 
     let remote_auto_enable = env_or_dotenv("CONFLUA_REMOTE_ACCESS__ENABLED", &dotenv)
         .map(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
@@ -449,7 +678,7 @@ pub async fn run(
     let mut app_config = AppConfig::new(paths.user_root.clone(), static_dir);
     app_config.remote_access_visible = true;
     let storage = Storage::new(pool.clone());
-    let (app_state, runtime_handle, remote_handle) =
+    let (app_state, runtime_handle, remote_handle, update_manager) =
         match AppState::new(app_config, storage.clone()) {
             Ok(s) => {
                 let remote_handle = match prepare_remote_access(
@@ -473,10 +702,57 @@ pub async fn run(
                 let (rt_adapter, rt_handle) = start_live_runtimes_with_schema(
                     &url,
                     paths.user_root.clone(),
-                    storage,
+                    storage.clone(),
                     s.preferences.clone(),
                     Some(pg_schema.clone()),
                 );
+
+                let workspace_resolver = Arc::new(StorageWorkspaceDirectoryResolver::new(
+                    storage.clone(),
+                    s.preferences.clone(),
+                    runtime_handle_tokio.clone(),
+                ));
+                let exit_sessions = Arc::new(LiveExitSessionPort::new(
+                    storage,
+                    rt_adapter.clone(),
+                    runtime_handle_tokio.clone(),
+                ));
+                let update_manager = if parsed_updater_mode == UpdaterMode::Bridge {
+                    build_bridge_update_manager(
+                        &paths.user_root,
+                        parent_pid,
+                        &event_bus,
+                        Arc::clone(&shutdown),
+                        runtime_handle_tokio,
+                    )
+                } else {
+                    None
+                };
+
+                let mut desktop_builder = DesktopHostService::builder()
+                    .current_version(VERSION)
+                    .window_state_store(Arc::clone(&window_state_store))
+                    .event_bus(event_bus.clone())
+                    .workspace_resolver(workspace_resolver)
+                    .exit_sessions(exit_sessions)
+                    .language(language_provider)
+                    .background_color(Arc::new(|| DEFAULT_BACKGROUND_COLOR.to_string()))
+                    .tray_icon_path(tray_icon_path)
+                    .tray_available(Some(true))
+                    .updater_mode(parsed_updater_mode)
+                    .user_root(paths.user_root.clone())
+                    .on_shutdown(Arc::new(move |_notify_offline| {
+                        shutdown_cb.request();
+                    }))
+                    .on_activate(Arc::new(move || {
+                        emit_event(&SidecarEvent::Activate);
+                        event_bus_activate.publish_event("conflua-activate", serde_json::json!({}));
+                    }));
+                if let Some(ref mgr) = update_manager {
+                    desktop_builder = desktop_builder.update_manager(mgr.clone());
+                }
+                let desktop_service = Arc::new(desktop_builder.build());
+
                 (
                     s.with_desktop(desktop_service, desktop_token.clone())
                         .with_remote_access(remote_handle.port())
@@ -484,6 +760,7 @@ pub async fn run(
                         .with_runtime_adapter(rt_adapter),
                     rt_handle,
                     remote_handle,
+                    update_manager,
                 )
             }
             Err(err) => {
@@ -577,6 +854,9 @@ pub async fn run(
         })
         .await;
 
+    if let Some(ref mgr) = update_manager {
+        mgr.close();
+    }
     event_bus.close();
     remote_handle.shutdown().await;
     runtime_handle.shutdown().await;
@@ -644,5 +924,233 @@ mod tests {
 
         let tray = resolve_bundled_tray_icon_path(Some(&exe_path)).expect("must find tray icon");
         assert!(tray.starts_with(&packaged_assets));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn desktop_ports_resolve_workspaces_list_and_close_active_sessions_and_init_updater() {
+        use conflua_domain::models::{
+            Channel, ChannelStatus, Member, Presence, Room, Session, WorkspaceKind,
+        };
+        use conflua_http::ports::NoopRuntimeAdapterPort;
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("desktop_ports.db");
+        let ws_root = dir.path().join("ws_main");
+        let wt_dir = dir.path().join("ws_wt");
+        std::fs::create_dir_all(&ws_root).unwrap();
+        std::fs::create_dir_all(&wt_dir).unwrap();
+
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "Room 1".into(),
+                workspace_path: ws_root.to_string_lossy().to_string(),
+                raw_workspace_path: ws_root.to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: None,
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c_default".into(),
+                room_id: "r1".into(),
+                name: "默认".into(),
+                description: String::new(),
+                working_path: String::new(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: None,
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c_wt".into(),
+                room_id: "r1".into(),
+                name: "WT".into(),
+                description: String::new(),
+                working_path: wt_dir.to_string_lossy().to_string(),
+                is_default: false,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Worktree,
+                branch: Some("conflua/wt".into()),
+                base_branch: Some("main".into()),
+                base_commit: None,
+                created_at: None,
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c_arch".into(),
+                room_id: "r1".into(),
+                name: "Archived".into(),
+                description: String::new(),
+                working_path: ws_root.to_string_lossy().to_string(),
+                is_default: false,
+                status: ChannelStatus::Archived,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: None,
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        for sid in ["sess-active", "sess-archived"] {
+            storage
+                .upsert_session(
+                    "r1",
+                    &Session {
+                        id: sid.into(),
+                        name: sid.into(),
+                        provider: "codex".into(),
+                        runtime: "codex".into(),
+                        model: None,
+                        presence: Presence::Available,
+                        observed_at: None,
+                        can_rename: true,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        storage
+            .insert_member(
+                "r1",
+                "c_default",
+                &Member {
+                    id: "m1".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-active".into()),
+                    group_id: None,
+                    name: "Bot1".into(),
+                    initials: "B1".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: None,
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c_wt",
+                &Member {
+                    id: "m2".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-active".into()),
+                    group_id: None,
+                    name: "Bot1WT".into(),
+                    initials: "BW".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: None,
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c_arch",
+                &Member {
+                    id: "m3".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-archived".into()),
+                    group_id: None,
+                    name: "ArchivedBot".into(),
+                    initials: "AB".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: None,
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let handle = tokio::runtime::Handle::current();
+        let prefs = Arc::new(PreferencesStore::new(dir.path().join("preferences.json")));
+        let resolver =
+            StorageWorkspaceDirectoryResolver::new(storage.clone(), prefs, handle.clone());
+
+        // Room fallback, empty channel working_path fallback, explicit worktree path, missing errors
+        assert_eq!(
+            resolver.resolve_workspace_directory("r1", None).unwrap(),
+            ws_root
+        );
+        assert_eq!(
+            resolver
+                .resolve_workspace_directory("r1", Some("c_default"))
+                .unwrap(),
+            ws_root
+        );
+        assert_eq!(
+            resolver
+                .resolve_workspace_directory("r1", Some("c_wt"))
+                .unwrap(),
+            wt_dir
+        );
+        assert_eq!(
+            resolver
+                .resolve_workspace_directory("missing", None)
+                .unwrap_err()
+                .code
+                .as_deref(),
+            Some("room_not_found")
+        );
+        assert_eq!(
+            resolver
+                .resolve_workspace_directory("r1", Some("missing_ch"))
+                .unwrap_err()
+                .code
+                .as_deref(),
+            Some("channel_not_found")
+        );
+
+        // ExitSessionPort deduplicates active sessions and excludes archived channels
+        let exit_port = LiveExitSessionPort::new(
+            storage.clone(),
+            Arc::new(NoopRuntimeAdapterPort),
+            handle.clone(),
+        );
+        assert_eq!(
+            exit_port.active_session_ids(),
+            vec!["sess-active".to_string()]
+        );
+        assert!(exit_port.close_active_sessions().unwrap().is_empty());
+
+        // Bridge update manager initializes cleanly and exposes state
+        let event_bus = DesktopEventBus::default();
+        let shutdown = Arc::new(ShutdownSignal::new());
+        let update_mgr =
+            build_bridge_update_manager(dir.path(), None, &event_bus, shutdown, handle)
+                .expect("bridge update manager must initialize");
+        let snap = update_mgr.get_state();
+        assert_eq!(snap.current_version, VERSION);
+        update_mgr.close();
+
+        storage.pool().close().await;
     }
 }
