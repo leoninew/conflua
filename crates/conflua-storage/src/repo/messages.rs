@@ -3292,6 +3292,108 @@ impl Storage {
         Ok(())
     }
 
+    /// Atomically defer a `submitting` delivery back to `pending` with a retry note and
+    /// `next_attempt_at` timestamp, appending a `'delivery'` room event when transitioned.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn defer_delivery_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        message_id: &str,
+        delivery_id: &str,
+        reason: &str,
+        next_attempt_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let next_str = format_ts(next_attempt_at);
+                let now_str = format_ts(now);
+                let affected = sqlx::query(
+                    "UPDATE deliveries
+                     SET status = 'pending',
+                         note = ?,
+                         next_attempt_at = ?,
+                         updated_at = ?
+                     WHERE room_id = ?
+                       AND channel_id = ?
+                       AND message_id = ?
+                       AND id = ?
+                       AND is_deleted = 0
+                       AND status = 'submitting'",
+                )
+                .bind(reason)
+                .bind(&next_str)
+                .bind(&now_str)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .bind(delivery_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                if affected > 0 {
+                    append_room_event_sqlite_conn(
+                        &mut tx,
+                        room_id,
+                        channel_id,
+                        "delivery",
+                        delivery_id,
+                        Some(message_id),
+                        now,
+                    )
+                    .await?;
+                }
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(affected > 0)
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                let affected = sqlx::query(
+                    "UPDATE deliveries
+                     SET status = 'pending',
+                         note = $1,
+                         next_attempt_at = $2,
+                         updated_at = $3
+                     WHERE room_id = $4
+                       AND channel_id = $5
+                       AND message_id = $6
+                       AND id = $7
+                       AND NOT is_deleted
+                       AND status = 'submitting'",
+                )
+                .bind(reason)
+                .bind(next_attempt_at)
+                .bind(now)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .bind(delivery_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                if affected > 0 {
+                    append_room_event_pg_conn(
+                        &mut tx,
+                        room_id,
+                        channel_id,
+                        "delivery",
+                        delivery_id,
+                        Some(message_id),
+                        now,
+                    )
+                    .await?;
+                }
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(affected > 0)
+            }
+        }
+    }
+
     pub async fn update_delivery(
         &self,
         room_id: &str,
@@ -5066,5 +5168,226 @@ mod tests {
                 .code,
             "publication_cleared"
         );
+    }
+
+    #[tokio::test]
+    async fn defer_delivery_atomic_defers_submitting_with_next_attempt_at_gating() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("defer_delivery.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: dir.path().to_string_lossy().to_string(),
+                raw_workspace_path: dir.path().to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "default".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "s1".into(),
+                    name: "s1".into(),
+                    provider: "antigravity".into(),
+                    runtime: "antigravity".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "User".into(),
+                    initials: "U".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "ui".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "a1".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("s1".into()),
+                    group_id: None,
+                    name: "AgyBot".into(),
+                    initials: "AB".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "antigravity".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let mut msg = Message {
+            id: "m1".into(),
+            publication_id: Some("pub-defer-1".into()),
+            seq: 0,
+            sender_id: "u1".into(),
+            sender_name: "User".into(),
+            content: "hello".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec!["a1".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["a1".into()],
+            reply_to_message_id: None,
+            created_at: now,
+            deliveries: vec![Delivery {
+                id: "d1".into(),
+                target_member_id: "a1".into(),
+                target_session_id: "s1".into(),
+                client_message_id: "cm-1".into(),
+                status: DeliveryStatus::Pending,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: None,
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+            }],
+        };
+        storage
+            .publish_message_atomic("r1", "c1", &mut msg)
+            .await
+            .unwrap();
+
+        // Deferring while still `pending` (not `submitting`) must return false and emit no event.
+        assert!(!storage
+            .defer_delivery_atomic(
+                "r1",
+                "c1",
+                "m1",
+                "d1",
+                "not submitting",
+                now + chrono::Duration::seconds(30),
+                now,
+            )
+            .await
+            .unwrap());
+
+        // Claim delivery -> transitions to `submitting`.
+        let claimed = storage
+            .claim_next_pending_delivery_in_channel("r1", "c1", &HashSet::new(), now)
+            .await
+            .unwrap()
+            .expect("must claim pending delivery");
+        assert_eq!(claimed.delivery.id, "d1");
+        assert_eq!(claimed.delivery.status, DeliveryStatus::Submitting);
+
+        let before_ev = storage.latest_event_id("r1", "c1").await.unwrap();
+        let next_at = now + chrono::Duration::seconds(60);
+        assert!(storage
+            .defer_delivery_atomic(
+                "r1",
+                "c1",
+                "m1",
+                "d1",
+                "等待当前会话轮次结束后投递",
+                next_at,
+                now,
+            )
+            .await
+            .unwrap());
+
+        // Delivery reverted to pending with retry note and delivery event recorded.
+        let loaded = storage
+            .find_message("r1", "c1", "m1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.deliveries[0].status, DeliveryStatus::Pending);
+        assert_eq!(
+            loaded.deliveries[0].note.as_deref(),
+            Some("等待当前会话轮次结束后投递")
+        );
+        let events = storage
+            .list_room_events_after("r1", "c1", before_ev, 10)
+            .await
+            .unwrap();
+        assert!(events
+            .iter()
+            .any(|e| e.kind == "delivery" && e.entity_id == "d1"));
+
+        // Before `next_attempt_at`: gated out of claim!
+        assert!(storage
+            .claim_next_pending_delivery_in_channel(
+                "r1",
+                "c1",
+                &HashSet::new(),
+                now + chrono::Duration::seconds(10),
+            )
+            .await
+            .unwrap()
+            .is_none());
+
+        // At/after `next_attempt_at`: eligible to claim again!
+        let reclaimed = storage
+            .claim_next_pending_delivery_in_channel(
+                "r1",
+                "c1",
+                &HashSet::new(),
+                next_at + chrono::Duration::seconds(1),
+            )
+            .await
+            .unwrap()
+            .expect("must re-claim after next_attempt_at");
+        assert_eq!(reclaimed.delivery.id, "d1");
+        assert_eq!(reclaimed.delivery.status, DeliveryStatus::Submitting);
     }
 }

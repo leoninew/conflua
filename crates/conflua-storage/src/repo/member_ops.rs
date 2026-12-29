@@ -39,6 +39,19 @@ pub struct ActiveSessionBinding {
     pub member_name: String,
 }
 
+/// Active bound agent member joined with its session runtime across non-deleted rooms
+/// and active channels (single-query projection avoiding N+1 lookups).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveBoundSessionRow {
+    pub room_id: String,
+    pub channel_id: String,
+    pub member_id: String,
+    pub session_id: String,
+    pub runtime: String,
+    pub current_presence: Presence,
+    pub current_activity: String,
+}
+
 /// Session record joined with its owning non-deleted room's workspace path.
 #[derive(Debug, Clone)]
 pub struct GlobalSessionRecord {
@@ -1008,6 +1021,101 @@ impl Storage {
         }
     }
 
+    /// List all non-deleted bound agent members across non-deleted rooms and active channels
+    /// joined with their session runtime, current presence, and current activity in a single query.
+    pub async fn list_active_bound_sessions(
+        &self,
+    ) -> Result<Vec<ActiveBoundSessionRow>, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let rows = sqlx::query(
+                    "SELECT m.room_id,
+                            m.channel_id,
+                            m.id AS member_id,
+                            m.session_id,
+                            COALESCE(NULLIF(TRIM(s.runtime), ''), 'codex') AS runtime,
+                            m.presence AS current_presence,
+                            m.activity AS current_activity
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id AND c.id = m.channel_id
+                      AND c.is_deleted = 0 AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id AND r.is_deleted = 0
+                     LEFT JOIN sessions s
+                       ON s.room_id = m.room_id AND LOWER(s.id) = LOWER(m.session_id)
+                     WHERE m.is_deleted = 0
+                       AND m.kind = 'agent'
+                       AND m.session_id IS NOT NULL
+                       AND TRIM(m.session_id) != ''
+                     ORDER BY m.room_id ASC, m.channel_id ASC, m.id ASC",
+                )
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| {
+                        let presence_raw: String = r.get("current_presence");
+                        ActiveBoundSessionRow {
+                            room_id: r.get("room_id"),
+                            channel_id: r.get("channel_id"),
+                            member_id: r.get("member_id"),
+                            session_id: r.get("session_id"),
+                            runtime: r.get("runtime"),
+                            current_presence: Presence::parse(&presence_raw)
+                                .unwrap_or(Presence::Unknown),
+                            current_activity: r.get("current_activity"),
+                        }
+                    })
+                    .collect())
+            }
+            DbPool::Postgres(p) => {
+                let rows = sqlx::query(
+                    "SELECT m.room_id,
+                            m.channel_id,
+                            m.id AS member_id,
+                            m.session_id,
+                            COALESCE(NULLIF(TRIM(s.runtime), ''), 'codex') AS runtime,
+                            m.presence AS current_presence,
+                            m.activity AS current_activity
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id AND c.id = m.channel_id
+                      AND NOT c.is_deleted AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id AND NOT r.is_deleted
+                     LEFT JOIN sessions s
+                       ON s.room_id = m.room_id AND LOWER(s.id) = LOWER(m.session_id)
+                     WHERE NOT m.is_deleted
+                       AND m.kind = 'agent'
+                       AND m.session_id IS NOT NULL
+                       AND TRIM(m.session_id) != ''
+                     ORDER BY m.room_id ASC, m.channel_id ASC, m.id ASC",
+                )
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| {
+                        let presence_raw: String = r.get("current_presence");
+                        ActiveBoundSessionRow {
+                            room_id: r.get("room_id"),
+                            channel_id: r.get("channel_id"),
+                            member_id: r.get("member_id"),
+                            session_id: r.get("session_id"),
+                            runtime: r.get("runtime"),
+                            current_presence: Presence::parse(&presence_raw)
+                                .unwrap_or(Presence::Unknown),
+                            current_activity: r.get("current_activity"),
+                        }
+                    })
+                    .collect())
+            }
+        }
+    }
+
     /// Update a session's stored name across all rooms where it exists and append `session`
     /// room events for every active channel referencing it.
     pub async fn update_session_name_globally(
@@ -1325,6 +1433,34 @@ impl Storage {
             }
         }
         Ok(())
+    }
+
+    /// Mark a closed session and all of its active bound members `offline` using the current UTC
+    /// timestamp (aligned with desktop-exit persistence).
+    pub async fn mark_session_and_members_offline_now(
+        &self,
+        session_id: &str,
+        activity: &str,
+        activity_source: &str,
+    ) -> Result<(), DomainError> {
+        let now = Utc::now();
+        let bindings = self.list_active_session_bindings(session_id).await?;
+        if let Some(first) = bindings.first() {
+            self.update_member_and_session_presence_atomic(
+                &first.room_id,
+                &first.channel_id,
+                &first.member_id,
+                session_id,
+                Presence::Offline,
+                activity,
+                activity_source,
+                None,
+                None,
+                now,
+            )
+            .await?;
+        }
+        self.mark_session_offline_globally(session_id, now).await
     }
 
     /// Atomically update a session's presence (plus optional name/model) and all active members
@@ -2073,5 +2209,95 @@ mod tests {
                 ("r2".to_string(), "c2".to_string()),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn list_active_bound_sessions_filters_active_agents_with_runtime() {
+        let (_dir, storage) = setup_storage().await;
+        let now = Utc::now();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "sess-agy".into(),
+                    name: "Agy".into(),
+                    provider: "antigravity".into(),
+                    runtime: "antigravity".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+        for (cid, mid, kind, sid, name, presence, activity) in [
+            (
+                "c1",
+                "u1",
+                MemberKind::Human,
+                None,
+                "User",
+                Presence::Available,
+                "online",
+            ),
+            (
+                "c1",
+                "m-unbound",
+                MemberKind::Agent,
+                None,
+                "Unbound",
+                Presence::Unknown,
+                "未绑定",
+            ),
+            (
+                "c1",
+                "m-agy",
+                MemberKind::Agent,
+                Some("sess-agy".to_string()),
+                "AgyBot",
+                Presence::Busy,
+                "Antigravity 会话忙碌",
+            ),
+            (
+                "c3",
+                "m-arch",
+                MemberKind::Agent,
+                Some("sess-agy".to_string()),
+                "ArchBot",
+                Presence::Available,
+                "idle",
+            ),
+        ] {
+            storage
+                .insert_member(
+                    "r1",
+                    cid,
+                    &Member {
+                        id: mid.into(),
+                        kind,
+                        session_id: sid,
+                        group_id: None,
+                        name: name.into(),
+                        initials: "MB".into(),
+                        presence,
+                        activity: activity.into(),
+                        activity_source: "antigravity".into(),
+                        observed_at: Some(now),
+                        deleted_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let rows = storage.list_active_bound_sessions().await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].room_id, "r1");
+        assert_eq!(rows[0].channel_id, "c1");
+        assert_eq!(rows[0].member_id, "m-agy");
+        assert_eq!(rows[0].session_id, "sess-agy");
+        assert_eq!(rows[0].runtime, "antigravity");
+        assert_eq!(rows[0].current_presence, Presence::Busy);
+        assert_eq!(rows[0].current_activity, "Antigravity 会话忙碌");
     }
 }

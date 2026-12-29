@@ -5,20 +5,30 @@ use std::time::Duration;
 
 use chrono::Utc;
 use conflua_domain::domain_error::DomainError;
-use conflua_domain::models::{CapabilityReference, Delivery, DeliveryStatus, SubmissionMethod};
+use conflua_domain::models::{
+    CapabilityReference, Delivery, DeliveryStatus, Presence, SubmissionMethod,
+};
 use conflua_runtimes::agent_setup::AgentSetupService;
 use conflua_runtimes::dispatch::{
-    ActivationWork, ClaimedDelivery, DeliveryCoordinator, DeliveryOutcome, DeliveryRunner,
-    DeliveryRunnerConfig, DispatchLock, FileDispatchLock, PostgresDispatchLease,
+    ActivationWork, ClaimedDelivery, DeliveryCoordinator, DeliveryOutcome, DeliveryOutcomeKind,
+    DeliveryRunner, DeliveryRunnerConfig, DispatchLock, FileDispatchLock, PostgresDispatchLease,
     PostgresLeaseStore, PresenceRefresher, PresenceRunner,
 };
 use conflua_runtimes::manager::{RuntimeManager, RuntimeManagerConfig};
 use conflua_runtimes::terminal::TerminalHub;
-use conflua_runtimes::traits::{CapabilityRef, DeliveryRequest, RuntimeError, RuntimeKind};
+use conflua_runtimes::traits::{
+    CapabilityRef, DeliveryRequest, RuntimeError, RuntimeKind, SessionActivityCallback,
+    SessionStatus,
+};
+use conflua_storage::repo::member_ops::ActiveBoundSessionRow;
 use conflua_storage::{DbPool, PreferencesStore, Storage};
 use serde_json::{json, Value};
 
 use crate::ports::{BoxFuture, RuntimeAdapterPort};
+
+const UNCERTAIN_SUBMISSION_ERROR: &str = "提交结果未知，请先核查会话再决定是否重发";
+const DEFAULT_DEFERRED_REASON: &str = "投递暂时不可用，稍后重试";
+const DEFER_RETRY_MAX_SECONDS: i64 = 30;
 
 fn map_runtime_error(err: RuntimeError) -> DomainError {
     match err {
@@ -30,6 +40,9 @@ fn map_runtime_error(err: RuntimeError) -> DomainError {
         }
         RuntimeError::DeliveryRejected { message, .. } => {
             DomainError::invalid_input("delivery_rejected", message)
+        }
+        RuntimeError::DeliveryDeferred { message, .. } => {
+            DomainError::unavailable("delivery_deferred", message)
         }
         RuntimeError::Timeout { operation, .. } => {
             DomainError::unavailable("runtime_timeout", format!("Timed out during {operation}"))
@@ -218,7 +231,17 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .interrupt(session_id)
                 .await
                 .map_err(map_runtime_error)?;
-            Ok(serde_json::to_value(res).unwrap_or_else(|_| json!({ "status": "idle" })))
+            let status = if res.interrupted {
+                "interrupted"
+            } else {
+                "not_running"
+            };
+            Ok(json!({
+                "status": status,
+                "turnId": res.detail,
+                "sessionId": res.session_id,
+                "interrupted": res.interrupted,
+            }))
         })
     }
 
@@ -397,6 +420,8 @@ pub struct StorageDeliveryCoordinator {
     storage: Storage,
     manager: Arc<RuntimeManager>,
     delivery_contexts: Mutex<HashMap<String, (String, String, String, Delivery)>>,
+    retry_counts: Mutex<HashMap<String, u32>>,
+    request_presence: Mutex<Option<SessionActivityCallback>>,
 }
 
 impl StorageDeliveryCoordinator {
@@ -405,6 +430,41 @@ impl StorageDeliveryCoordinator {
             storage,
             manager,
             delivery_contexts: Mutex::new(HashMap::new()),
+            retry_counts: Mutex::new(HashMap::new()),
+            request_presence: Mutex::new(None),
+        }
+    }
+
+    pub fn set_request_presence(&self, callback: SessionActivityCallback) {
+        if let Ok(mut guard) = self.request_presence.lock() {
+            *guard = Some(callback);
+        }
+    }
+
+    fn next_defer_backoff_seconds(&self, delivery_id: &str) -> i64 {
+        let attempt = self
+            .retry_counts
+            .lock()
+            .map(|mut map| {
+                let entry = map.entry(delivery_id.to_string()).or_insert(0);
+                let current = *entry;
+                *entry = current.saturating_add(1);
+                current
+            })
+            .unwrap_or(0);
+        (1_i64 << attempt.min(5)).min(DEFER_RETRY_MAX_SECONDS)
+    }
+
+    fn clear_retry_count(&self, delivery_id: &str) {
+        if let Ok(mut map) = self.retry_counts.lock() {
+            map.remove(delivery_id);
+        }
+    }
+
+    fn notify_presence_refresh(&self, session_id: &str) {
+        let cb = self.request_presence.lock().ok().and_then(|g| g.clone());
+        if let Some(callback) = cb {
+            callback(session_id);
         }
     }
 }
@@ -542,12 +602,39 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                 Ok(receipt) => Some(DeliveryOutcome {
                     delivery_id,
                     target_session_id: sid,
+                    kind: DeliveryOutcomeKind::Submitted,
                     receipt: Some(receipt),
                     error: None,
+                }),
+                Err(RuntimeError::DeliveryDeferred { message, .. }) => Some(DeliveryOutcome {
+                    delivery_id,
+                    target_session_id: sid,
+                    kind: DeliveryOutcomeKind::Deferred,
+                    receipt: None,
+                    error: Some(message),
+                }),
+                Err(RuntimeError::SubmissionUnknown { message, .. }) => Some(DeliveryOutcome {
+                    delivery_id,
+                    target_session_id: sid,
+                    kind: DeliveryOutcomeKind::Unknown,
+                    receipt: None,
+                    error: Some(if message.trim().is_empty() {
+                        UNCERTAIN_SUBMISSION_ERROR.to_string()
+                    } else {
+                        message
+                    }),
+                }),
+                Err(RuntimeError::Timeout { .. }) => Some(DeliveryOutcome {
+                    delivery_id,
+                    target_session_id: sid,
+                    kind: DeliveryOutcomeKind::Unknown,
+                    receipt: None,
+                    error: Some(UNCERTAIN_SUBMISSION_ERROR.to_string()),
                 }),
                 Err(err) => Some(DeliveryOutcome {
                     delivery_id,
                     target_session_id: sid,
+                    kind: DeliveryOutcomeKind::Rejected,
                     receipt: None,
                     error: Some(err.to_string()),
                 }),
@@ -567,35 +654,126 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
             };
             let now = Utc::now();
             delivery.updated_at = now;
-            if let Some(receipt) = outcome.receipt {
-                let method = match receipt.method {
-                    conflua_runtimes::traits::SubmissionMethod::Queue => {
-                        Some(SubmissionMethod::Queue)
+
+            match outcome.kind {
+                DeliveryOutcomeKind::Deferred => {
+                    let delay_secs = self.next_defer_backoff_seconds(&delivery.id);
+                    let reason = outcome
+                        .error
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(DEFAULT_DEFERRED_REASON);
+                    let next_attempt_at = now + chrono::Duration::seconds(delay_secs);
+                    if let Err(err) = self
+                        .storage
+                        .defer_delivery_atomic(
+                            &room_id,
+                            &channel_id,
+                            &msg_id,
+                            &delivery.id,
+                            reason,
+                            next_attempt_at,
+                            now,
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            delivery_id = %delivery.id,
+                            error = %err,
+                            "unable to persist deferred delivery"
+                        );
                     }
-                    conflua_runtimes::traits::SubmissionMethod::Steer => {
-                        Some(SubmissionMethod::Steer)
-                    }
-                    conflua_runtimes::traits::SubmissionMethod::Prompt => None,
-                };
-                if method.is_some() {
-                    delivery.status = DeliveryStatus::Queued;
-                    delivery.queued_at = Some(now);
-                    delivery.queued_submission_id = Some(receipt.submission_id);
-                    delivery.submission_method = method;
-                    delivery.receipt = (!receipt.raw.is_null()).then_some(receipt.raw);
-                } else {
-                    delivery.status = DeliveryStatus::Received;
-                    delivery.received_at = Some(now);
-                    delivery.received_turn_id = Some(receipt.submission_id);
+                    return;
                 }
-            } else {
-                delivery.status = DeliveryStatus::Rejected;
-                delivery.error = outcome.error;
+                DeliveryOutcomeKind::Unknown => {
+                    self.clear_retry_count(&delivery.id);
+                    delivery.status = DeliveryStatus::Unknown;
+                    delivery.error = Some(
+                        outcome
+                            .error
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or_else(|| UNCERTAIN_SUBMISSION_ERROR.to_string()),
+                    );
+                }
+                DeliveryOutcomeKind::Rejected => {
+                    self.clear_retry_count(&delivery.id);
+                    delivery.status = DeliveryStatus::Rejected;
+                    delivery.error = outcome.error;
+                }
+                DeliveryOutcomeKind::Submitted => {
+                    self.clear_retry_count(&delivery.id);
+                    if let Some(receipt) = outcome.receipt {
+                        match receipt.method {
+                            conflua_runtimes::traits::SubmissionMethod::Queue => {
+                                delivery.status = DeliveryStatus::Queued;
+                                delivery.queued_at = Some(now);
+                                delivery.queued_submission_id = Some(receipt.submission_id);
+                                delivery.submission_method = Some(SubmissionMethod::Queue);
+                                delivery.receipt = (!receipt.raw.is_null()).then_some(receipt.raw);
+                            }
+                            conflua_runtimes::traits::SubmissionMethod::Steer => {
+                                delivery.status = DeliveryStatus::Queued;
+                                delivery.submission_method = Some(SubmissionMethod::Steer);
+                                delivery.steered_turn_id =
+                                    Some(if receipt.submission_id.trim().is_empty() {
+                                        delivery.client_message_id.clone()
+                                    } else {
+                                        receipt.submission_id
+                                    });
+                                delivery.queued_at = None;
+                                delivery.queued_submission_id = None;
+                                delivery.receipt = None;
+                                delivery.activation_attempted_at = None;
+                            }
+                            conflua_runtimes::traits::SubmissionMethod::Prompt => {
+                                let turn_id = if receipt.submission_id.trim().is_empty() {
+                                    delivery.client_message_id.clone()
+                                } else {
+                                    receipt.submission_id
+                                };
+                                delivery.status = DeliveryStatus::Received;
+                                delivery.submission_method = Some(SubmissionMethod::Prompt);
+                                delivery.received_at = Some(now);
+                                delivery.received_item_id =
+                                    Some(delivery.client_message_id.clone());
+                                delivery.received_turn_id = Some(turn_id);
+                                delivery.queued_at = None;
+                                delivery.queued_submission_id = None;
+                                delivery.receipt = None;
+                                delivery.activation_attempted_at = None;
+                                delivery.steered_turn_id = None;
+                            }
+                        }
+                    } else {
+                        delivery.status = DeliveryStatus::Rejected;
+                        delivery.error = outcome.error;
+                    }
+                }
             }
-            let _ = self
+
+            let is_prompt_received = delivery.status == DeliveryStatus::Received
+                && delivery.submission_method == Some(SubmissionMethod::Prompt);
+            let target_session_id = delivery.target_session_id.clone();
+
+            match self
                 .storage
                 .complete_delivery_atomic(&room_id, &channel_id, &msg_id, &delivery)
-                .await;
+                .await
+            {
+                Ok(()) => {
+                    if is_prompt_received {
+                        self.notify_presence_refresh(&target_session_id);
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        delivery_id = %delivery.id,
+                        error = %err,
+                        "unable to persist completed delivery"
+                    );
+                }
+            }
         })
     }
 
@@ -610,15 +788,104 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
     }
 }
 
-struct NoopPresenceRefresher;
+/// Persisted-storage-backed `PresenceRefresher` inspecting live runtime status and persisting
+/// changes atomically (only when `presence` or `activity` actually changed).
+pub struct StoragePresenceRefresher {
+    storage: Storage,
+    manager: Arc<RuntimeManager>,
+}
 
-impl PresenceRefresher for NoopPresenceRefresher {
-    fn refresh_all<'a>(&'a self, _full: bool) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
+impl StoragePresenceRefresher {
+    pub fn new(storage: Storage, manager: Arc<RuntimeManager>) -> Self {
+        Self { storage, manager }
     }
 
-    fn refresh_session<'a>(&'a self, _session_id: &'a str) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
+    async fn refresh_rows(&self, rows: Vec<ActiveBoundSessionRow>) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut grouped: HashMap<String, Vec<ActiveBoundSessionRow>> = HashMap::new();
+        for row in rows {
+            let key = row.session_id.to_ascii_lowercase();
+            grouped.entry(key).or_default().push(row);
+        }
+
+        for (_key, group) in grouped {
+            let Some(first) = group.first() else {
+                continue;
+            };
+            let kind = RuntimeKind::parse(&first.runtime).unwrap_or(RuntimeKind::Codex);
+            let sid = first.session_id.clone();
+            let (status, activity) = self.manager.inspect_session_presence(kind, &sid).await;
+            let next_presence = match status {
+                SessionStatus::Active => Presence::Busy,
+                SessionStatus::Idle => Presence::Available,
+                SessionStatus::Unavailable | SessionStatus::Error => Presence::Offline,
+            };
+            let changed = group.iter().any(|row| {
+                row.current_presence != next_presence || row.current_activity != activity
+            });
+            if !changed {
+                continue;
+            }
+            if let Err(err) = self
+                .storage
+                .update_member_and_session_presence_atomic(
+                    &first.room_id,
+                    &first.channel_id,
+                    &first.member_id,
+                    &sid,
+                    next_presence,
+                    &activity,
+                    kind.as_str(),
+                    None,
+                    None,
+                    Utc::now(),
+                )
+                .await
+            {
+                tracing::warn!(
+                    session_id = %sid,
+                    error = %err,
+                    "unable to persist refreshed session presence"
+                );
+            }
+        }
+    }
+}
+
+impl PresenceRefresher for StoragePresenceRefresher {
+    fn refresh_all<'a>(&'a self, _full: bool) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            match self.storage.list_active_bound_sessions().await {
+                Ok(rows) => self.refresh_rows(rows).await,
+                Err(err) => {
+                    tracing::warn!(error = %err, "unable to list active bound sessions for presence refresh");
+                }
+            }
+        })
+    }
+
+    fn refresh_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, ()> {
+        let target = session_id.to_string();
+        Box::pin(async move {
+            match self.storage.list_active_bound_sessions().await {
+                Ok(rows) => {
+                    let filtered: Vec<ActiveBoundSessionRow> = rows
+                        .into_iter()
+                        .filter(|r| r.session_id.eq_ignore_ascii_case(&target))
+                        .collect();
+                    self.refresh_rows(filtered).await;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        session_id = %target,
+                        error = %err,
+                        "unable to list active bound sessions for targeted presence refresh"
+                    );
+                }
+            }
+        })
     }
 }
 
@@ -626,7 +893,7 @@ impl PresenceRefresher for NoopPresenceRefresher {
 pub struct RuntimeBackgroundHandle {
     manager: Arc<RuntimeManager>,
     delivery_runner: Option<DeliveryRunner>,
-    presence_runner: Option<PresenceRunner>,
+    presence_runner: Arc<Mutex<Option<PresenceRunner>>>,
 }
 
 impl RuntimeBackgroundHandle {
@@ -635,7 +902,12 @@ impl RuntimeBackgroundHandle {
         if let Some(runner) = self.delivery_runner.take() {
             runner.close().await;
         }
-        if let Some(presence) = self.presence_runner.take() {
+        let taken_presence = self
+            .presence_runner
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some(presence) = taken_presence {
             presence.close().await;
         }
         self.manager.shutdown().await;
@@ -693,10 +965,29 @@ pub fn start_live_runtimes_with_schema(
             }
         };
 
+    let presence_refresher = Arc::new(StoragePresenceRefresher::new(
+        storage.clone(),
+        Arc::clone(&manager),
+    ));
+    let presence_runner = Arc::new(Mutex::new(Some(PresenceRunner::start(
+        presence_refresher,
+        Duration::from_secs(30),
+    ))));
+    let presence_slot = Arc::clone(&presence_runner);
+    let request_presence: SessionActivityCallback = Arc::new(move |sid: &str| {
+        if let Ok(guard) = presence_slot.lock() {
+            if let Some(ref runner) = *guard {
+                runner.request_session_refresh(sid.to_string());
+            }
+        }
+    });
+    manager.set_activity_callback(Arc::clone(&request_presence));
+
     let coord = Arc::new(StorageDeliveryCoordinator::new(
         storage,
         Arc::clone(&manager),
     ));
+    coord.set_request_presence(request_presence);
     let runner = DeliveryRunner::start(
         coord,
         dispatch_lock,
@@ -710,11 +1001,6 @@ pub fn start_live_runtimes_with_schema(
     );
     adapter.set_dispatcher_wake(runner.wake_handle());
     let delivery_runner = Some(runner);
-
-    let presence_runner = Some(PresenceRunner::start(
-        Arc::new(NoopPresenceRefresher),
-        Duration::from_secs(30),
-    ));
 
     (
         adapter,
@@ -978,6 +1264,7 @@ mod tests {
             .complete(DeliveryOutcome {
                 delivery_id: delivery_id.clone(),
                 target_session_id: "sess-1".into(),
+                kind: DeliveryOutcomeKind::Submitted,
                 receipt: Some(DeliveryReceipt {
                     submission_id: "sub-coord-1".into(),
                     method: RtSubmissionMethod::Queue,
@@ -1032,6 +1319,303 @@ mod tests {
         );
         adapter.wake_dispatcher();
         handle.shutdown().await;
+        storage.pool().close().await;
+    }
+
+    #[tokio::test]
+    async fn delivery_outcome_4_state_classification_and_presence_refresher_work() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("phase5_coord.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: dir.path().to_string_lossy().to_string(),
+                raw_workspace_path: dir.path().to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "default".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "sess-agy".into(),
+                    name: "Agy".into(),
+                    provider: "antigravity".into(),
+                    runtime: "antigravity".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "User".into(),
+                    initials: "U".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "ui".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "a1".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-agy".into()),
+                    group_id: None,
+                    name: "AgyBot".into(),
+                    initials: "AB".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "antigravity".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let prefs = Arc::new(PreferencesStore::new(dir.path().join("prefs.json")));
+        let prefs_fn = Arc::new(move || prefs.load().unwrap_or_default());
+        let manager = Arc::new(RuntimeManager::new(
+            RuntimeManagerConfig::new("http://127.0.0.1:0", dir.path().to_path_buf()),
+            prefs_fn,
+        ));
+        let coord = StorageDeliveryCoordinator::new(storage.clone(), Arc::clone(&manager));
+        let presence_pings: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let pings_clone = Arc::clone(&presence_pings);
+        coord.set_request_presence(Arc::new(move |sid: &str| {
+            pings_clone.lock().unwrap().push(sid.to_string());
+        }));
+
+        // Verify exponential backoff sequence: 1, 2, 4, 8, 16, 30, 30
+        let seq: Vec<i64> = (0..7)
+            .map(|_| coord.next_defer_backoff_seconds("d-backoff"))
+            .collect();
+        assert_eq!(seq, vec![1, 2, 4, 8, 16, 30, 30]);
+
+        let publish_one = |id: &str, pub_id: &str| {
+            let storage = storage.clone();
+            let id = id.to_string();
+            let pub_id = pub_id.to_string();
+            async move {
+                let mut msg = Message {
+                    id: format!("m-{id}"),
+                    publication_id: Some(pub_id),
+                    seq: 0,
+                    sender_id: "u1".into(),
+                    sender_name: "User".into(),
+                    content: format!("msg {id}"),
+                    capabilities: vec![],
+                    mentioned_member_ids: vec!["a1".into()],
+                    mentioned_group_ids: vec![],
+                    group_mentions: vec![],
+                    recipient_ids: vec!["a1".into()],
+                    reply_to_message_id: None,
+                    created_at: now,
+                    deliveries: vec![Delivery {
+                        id: id.clone(),
+                        target_member_id: "a1".into(),
+                        target_session_id: "sess-agy".into(),
+                        client_message_id: format!("cm-{id}"),
+                        status: DeliveryStatus::Pending,
+                        updated_at: now,
+                        deleted_at: None,
+                        queued_at: None,
+                        received_at: None,
+                        received_item_id: None,
+                        received_turn_id: None,
+                        activation_attempted_at: None,
+                        note: None,
+                        queued_submission_id: None,
+                        receipt: None,
+                        error: None,
+                        submission_method: None,
+                        steered_turn_id: None,
+                    }],
+                };
+                storage
+                    .publish_message_atomic("r1", "c1", &mut msg)
+                    .await
+                    .unwrap();
+            }
+        };
+
+        // 1. Prompt Submitted -> Received + submission_method=Prompt + wakes presence refresh!
+        publish_one("d-prompt", "pub-p1").await;
+        let c1 = coord
+            .claim_delivery(&HashSet::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(c1.request.delivery_id, "d-prompt");
+        coord
+            .complete(DeliveryOutcome {
+                delivery_id: "d-prompt".into(),
+                target_session_id: "sess-agy".into(),
+                kind: DeliveryOutcomeKind::Submitted,
+                receipt: Some(DeliveryReceipt {
+                    submission_id: "acp-turn-1".into(),
+                    method: RtSubmissionMethod::Prompt,
+                    raw: json!({ "accepted": true }),
+                }),
+                error: None,
+            })
+            .await;
+        let m_prompt = storage
+            .find_message("r1", "c1", "m-d-prompt")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(m_prompt.deliveries[0].status, DeliveryStatus::Received);
+        assert_eq!(
+            m_prompt.deliveries[0].submission_method,
+            Some(SubmissionMethod::Prompt)
+        );
+        assert_eq!(
+            m_prompt.deliveries[0].received_turn_id.as_deref(),
+            Some("acp-turn-1")
+        );
+        assert_eq!(presence_pings.lock().unwrap().as_slice(), &["sess-agy"]);
+
+        // 2. Deferred -> reverts to Pending with retry note (NOT Rejected)!
+        publish_one("d-defer", "pub-p2").await;
+        let c2 = coord
+            .claim_delivery(&HashSet::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(c2.request.delivery_id, "d-defer");
+        coord
+            .complete(DeliveryOutcome {
+                delivery_id: "d-defer".into(),
+                target_session_id: "sess-agy".into(),
+                kind: DeliveryOutcomeKind::Deferred,
+                receipt: None,
+                error: Some("等待当前会话轮次结束后投递".into()),
+            })
+            .await;
+        let m_defer = storage
+            .find_message("r1", "c1", "m-d-defer")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(m_defer.deliveries[0].status, DeliveryStatus::Pending);
+        assert_eq!(
+            m_defer.deliveries[0].note.as_deref(),
+            Some("等待当前会话轮次结束后投递")
+        );
+
+        // 3. Unknown -> DeliveryStatus::Unknown
+        publish_one("d-unk", "pub-p3").await;
+        let c3 = coord
+            .claim_delivery(&HashSet::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(c3.request.delivery_id, "d-unk");
+        coord
+            .complete(DeliveryOutcome {
+                delivery_id: "d-unk".into(),
+                target_session_id: "sess-agy".into(),
+                kind: DeliveryOutcomeKind::Unknown,
+                receipt: None,
+                error: Some(UNCERTAIN_SUBMISSION_ERROR.into()),
+            })
+            .await;
+        let m_unk = storage
+            .find_message("r1", "c1", "m-d-unk")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(m_unk.deliveries[0].status, DeliveryStatus::Unknown);
+
+        // 4. Rejected -> DeliveryStatus::Rejected
+        publish_one("d-rej", "pub-p4").await;
+        let c4 = coord
+            .claim_delivery(&HashSet::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(c4.request.delivery_id, "d-rej");
+        coord
+            .complete(DeliveryOutcome {
+                delivery_id: "d-rej".into(),
+                target_session_id: "sess-agy".into(),
+                kind: DeliveryOutcomeKind::Rejected,
+                receipt: None,
+                error: Some("bad input".into()),
+            })
+            .await;
+        let m_rej = storage
+            .find_message("r1", "c1", "m-d-rej")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(m_rej.deliveries[0].status, DeliveryStatus::Rejected);
+
+        // 5. StoragePresenceRefresher transitions unmanaged ACP session to Offline once, then is no-op.
+        let refresher = StoragePresenceRefresher::new(storage.clone(), Arc::clone(&manager));
+        let ev_before = storage.latest_event_id("r1", "c1").await.unwrap();
+        refresher.refresh_session("sess-agy").await;
+        let member_after = storage
+            .find_member("r1", "c1", "a1")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(member_after.presence, Presence::Offline);
+        let ev_after_first = storage.latest_event_id("r1", "c1").await.unwrap();
+        assert!(ev_after_first > ev_before);
+
+        // Second refresh with unchanged presence & activity must NOT write redundant room events.
+        refresher.refresh_all(false).await;
+        let ev_after_second = storage.latest_event_id("r1", "c1").await.unwrap();
+        assert_eq!(ev_after_second, ev_after_first);
+
         storage.pool().close().await;
     }
 }
