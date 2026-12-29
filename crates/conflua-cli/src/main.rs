@@ -2,6 +2,7 @@ pub mod client;
 mod commands;
 mod desktop_host;
 pub mod local;
+mod logging;
 mod mcp;
 mod migrate;
 
@@ -9,7 +10,6 @@ pub use commands::OutputFormat;
 
 use clap::{Parser, Subcommand};
 use conflua_domain::cli_version_line;
-use tracing_subscriber::EnvFilter;
 
 use crate::client::{
     default_session_id, resolve_base_url, ApiResult, ConfluaClient, ConfluaClientError,
@@ -137,15 +137,6 @@ enum Commands {
     Image(image::ImageArgs),
 }
 
-fn init_stderr_logging() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .try_init();
-}
-
 fn build_client_with_default_session(
     session_id: Option<String>,
     base_url: Option<&str>,
@@ -249,8 +240,6 @@ fn finish_opt_api(
 
 #[tokio::main]
 async fn main() {
-    init_stderr_logging();
-
     let cli = match Cli::try_parse() {
         Ok(parsed) => parsed,
         Err(err) => {
@@ -271,6 +260,12 @@ async fn main() {
     if cli.version {
         println!("{}", cli_version_line());
         return;
+    }
+
+    // Defer global subscriber initialization for `desktop-host` so it can attach
+    // the rotating `~/.conflua/logs/conflua.log` writer before any tracing event.
+    if !matches!(cli.command, Some(Commands::DesktopHost { .. })) {
+        logging::init_stderr_logging();
     }
 
     let output = cli.output;

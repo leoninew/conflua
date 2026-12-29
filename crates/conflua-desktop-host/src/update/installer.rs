@@ -203,6 +203,43 @@ fn has_nsis_uninstaller(directory: &Path) -> bool {
     directory.join("uninstall.exe").is_file() || directory.join("Uninstall.exe").is_file()
 }
 
+/// Detect whether the running pure-Rust executable resides inside a packaged desktop bundle
+/// (macOS `.app` bundle or Windows packaged install directory) as opposed to a dev build.
+pub fn is_packaged_desktop_executable(
+    executable: Option<&Path>,
+    platform_name: Option<&str>,
+) -> bool {
+    let plat = platform_name
+        .unwrap_or(std::env::consts::OS)
+        .to_ascii_lowercase();
+    let exe_path = match executable {
+        Some(p) => p.to_path_buf(),
+        None => match env::current_exe() {
+            Ok(p) => p,
+            Err(_) => return false,
+        },
+    };
+    let exe_path = exe_path.canonicalize().unwrap_or(exe_path);
+
+    if matches!(plat.as_str(), "darwin" | "macos") {
+        return exe_path.ancestors().any(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("app"))
+        });
+    }
+    if matches!(plat.as_str(), "win32" | "windows") {
+        let Some(dir) = exe_path.parent() else {
+            return false;
+        };
+        return dir.join("conflua.exe").is_file()
+            && (dir.join("_internal").is_dir()
+                || has_nsis_uninstaller(dir)
+                || dir.parent().is_some_and(has_nsis_uninstaller));
+    }
+    false
+}
+
 pub fn detect_install_capability(
     frozen: bool,
     executable: Option<&Path>,

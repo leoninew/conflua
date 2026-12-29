@@ -17,9 +17,10 @@ pub use bridge::{
 };
 pub use installer::{
     build_macos_updater_script, build_windows_updater_script, clear_last_update_error,
-    detect_install_capability, is_directory_writable, launch_external_updater, open_file_location,
-    ps_quote, read_last_update_error, sanitized_updater_env, sh_quote, InstallCapability,
-    PersistedApplyError, UpdaterScriptParams, LAST_UPDATE_ERROR_FILENAME,
+    detect_install_capability, is_directory_writable, is_packaged_desktop_executable,
+    launch_external_updater, open_file_location, ps_quote, read_last_update_error,
+    sanitized_updater_env, sh_quote, InstallCapability, PersistedApplyError, UpdaterScriptParams,
+    LAST_UPDATE_ERROR_FILENAME,
 };
 pub use manager::{
     DesktopUpdateManager, CHECK_COOLDOWN_SECONDS, PROGRESS_EMIT_INTERVAL_MS, UPDATE_EVENT_NAME,

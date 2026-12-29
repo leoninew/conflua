@@ -9,8 +9,9 @@ use conflua_desktop_host::update::bridge::{
 };
 use conflua_desktop_host::update::installer::{
     build_macos_updater_script, build_windows_updater_script, clear_last_update_error,
-    detect_install_capability, ps_quote, read_last_update_error, sanitized_updater_env, sh_quote,
-    InstallCapability, UpdaterScriptParams, LAST_UPDATE_ERROR_FILENAME,
+    detect_install_capability, is_packaged_desktop_executable, ps_quote, read_last_update_error,
+    sanitized_updater_env, sh_quote, InstallCapability, UpdaterScriptParams,
+    LAST_UPDATE_ERROR_FILENAME,
 };
 use conflua_desktop_host::update::manager::DesktopUpdateManager;
 use conflua_desktop_host::update::operations::download_and_verify_archive;
@@ -24,7 +25,7 @@ use conflua_desktop_host::update::release::{
 use conflua_desktop_host::update::state::UpdateStatus;
 use conflua_desktop_host::update::transport::{
     download_archive_stream, fetch_latest_candidate, parse_content_range, HttpRequest,
-    HttpResponseStream, TransportError, UpdateHttpTransport,
+    HttpResponseStream, ReqwestHttpTransport, TransportError, UpdateHttpTransport,
 };
 use conflua_desktop_host::{
     CloseBehaviorRequest, DesktopEventBus, DesktopHostService, DesktopWindowStateStore,
@@ -924,4 +925,201 @@ fn sanitized_updater_env_strips_pyinstaller_and_orca_host_vars() {
             .map(String::as_str),
         Some("20260101")
     );
+}
+
+#[test]
+fn reqwest_transport_fetches_and_times_out_from_non_tokio_thread() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("build tokio runtime");
+
+    let addr = rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local test server");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("GET /ok ") {
+                        let body = r#"{"ok":true}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                    } else if req.starts_with("GET /notfound ") {
+                        let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                    } else if req.starts_with("GET /slow ") {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                    }
+                });
+            }
+        });
+        addr
+    });
+
+    let transport = Arc::new(
+        ReqwestHttpTransport::new(rt.handle().clone()).expect("init ReqwestHttpTransport"),
+    );
+
+    // Run every transport call from a plain OS thread with NO Tokio runtime entered,
+    // reproducing `conflua-desktop-update-check`'s exact threading model.
+    let t_ok = Arc::clone(&transport);
+    let ok_body = std::thread::spawn(move || {
+        let mut stream = t_ok
+            .get(HttpRequest {
+                url: format!("http://{addr}/ok"),
+                headers: BTreeMap::new(),
+                timeout: Duration::from_secs(5),
+            })
+            .expect("GET /ok should succeed from non-tokio OS thread");
+        assert_eq!(stream.status(), 200);
+        let mut out = Vec::new();
+        while let Some(chunk) = stream.next_chunk().expect("read chunk") {
+            out.extend_from_slice(&chunk);
+        }
+        String::from_utf8(out).expect("utf8 body")
+    })
+    .join()
+    .expect("ok worker thread must not panic");
+    assert_eq!(ok_body, r#"{"ok":true}"#);
+
+    let t_404 = Arc::clone(&transport);
+    let err_404 = std::thread::spawn(move || {
+        t_404
+            .get(HttpRequest {
+                url: format!("http://{addr}/notfound"),
+                headers: BTreeMap::new(),
+                timeout: Duration::from_secs(5),
+            })
+            .err()
+            .expect("404 should return HttpStatus error")
+    })
+    .join()
+    .expect("404 worker thread must not panic");
+    assert!(matches!(
+        err_404,
+        TransportError::HttpStatus { status: 404, .. }
+    ));
+
+    let t_slow = Arc::clone(&transport);
+    let err_timeout = std::thread::spawn(move || {
+        t_slow
+            .get(HttpRequest {
+                url: format!("http://{addr}/slow"),
+                headers: BTreeMap::new(),
+                timeout: Duration::from_millis(200),
+            })
+            .err()
+            .expect("slow endpoint should time out")
+    })
+    .join()
+    .expect("timeout worker thread must not panic");
+    assert!(matches!(err_timeout, TransportError::Timeout));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn update_manager_recovers_from_panicking_transport_and_emits_error_event() {
+    let tmp = TempDir::new().expect("tempdir");
+    let bus = DesktopEventBus::new(16, Duration::from_secs(2));
+    let sub = bus.subscribe().expect("subscribe SSE");
+
+    let transport = MockTransport::new(
+        |_req| -> Result<Box<dyn HttpResponseStream>, TransportError> {
+            panic!("simulated reactor panic in update transport");
+        },
+    );
+
+    let mgr = DesktopUpdateManager::with_options(
+        tmp.path().join("user"),
+        "0.247.3",
+        Some(DesktopPlatformTarget::macos_arm64()),
+        InstallCapability::denied(None, "not_frozen"),
+        transport,
+        Some(Arc::new(|| 1_700_000_000_000)),
+        None,
+        None,
+    );
+    mgr.attach_event_sink(Some(Arc::new(bus.clone())));
+
+    let initial = mgr.check_for_update(true);
+    assert_eq!(initial.status, UpdateStatus::Checking);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while mgr.get_state().status == UpdateStatus::Checking && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let settled = mgr.get_state();
+    assert_eq!(settled.status, UpdateStatus::Error);
+    assert_eq!(settled.error_code.as_deref(), Some("check_failed"));
+    assert!(settled
+        .error_message
+        .as_deref()
+        .is_some_and(|m| m.contains("simulated reactor panic")));
+
+    // Event bus must receive both the initial `checking` frame and the terminal `error` frame.
+    let frame1 = sub.next_frame().await.expect("checking SSE frame");
+    let frame2 = sub.next_frame().await.expect("error SSE frame");
+    assert!(frame1.contains("\"status\":\"checking\""));
+    assert!(frame2.contains("\"status\":\"error\""));
+    assert!(frame2.contains("\"errorCode\":\"check_failed\""));
+}
+
+#[test]
+fn packaged_desktop_executable_detection_distinguishes_bundles_from_dev_builds() {
+    let tmp = TempDir::new().expect("tempdir");
+
+    // macOS .app bundle sidecar -> packaged.
+    let mac_sidecar = tmp
+        .path()
+        .join("Conflua.app/Contents/Resources/backend/conflua-cli");
+    fs::create_dir_all(mac_sidecar.parent().unwrap()).unwrap();
+    fs::write(&mac_sidecar, b"bin").unwrap();
+    assert!(is_packaged_desktop_executable(
+        Some(&mac_sidecar),
+        Some("macos")
+    ));
+
+    // macOS dev build in target/debug -> NOT packaged.
+    let mac_dev = tmp.path().join("target/debug/conflua-cli");
+    fs::create_dir_all(mac_dev.parent().unwrap()).unwrap();
+    fs::write(&mac_dev, b"bin").unwrap();
+    assert!(!is_packaged_desktop_executable(
+        Some(&mac_dev),
+        Some("macos")
+    ));
+
+    // Windows portable install dir with conflua.exe + _internal -> packaged.
+    let win_dir = tmp.path().join("win-portable");
+    fs::create_dir_all(win_dir.join("_internal")).unwrap();
+    fs::write(win_dir.join("conflua.exe"), b"exe").unwrap();
+    let win_cli = win_dir.join("conflua-cli.exe");
+    fs::write(&win_cli, b"cli").unwrap();
+    assert!(is_packaged_desktop_executable(
+        Some(&win_cli),
+        Some("windows")
+    ));
+
+    // Windows dev dir without conflua.exe -> NOT packaged.
+    let win_dev = tmp.path().join("win-dev/conflua-cli.exe");
+    fs::create_dir_all(win_dev.parent().unwrap()).unwrap();
+    fs::write(&win_dev, b"cli").unwrap();
+    assert!(!is_packaged_desktop_executable(
+        Some(&win_dev),
+        Some("windows")
+    ));
 }

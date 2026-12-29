@@ -69,6 +69,38 @@ pub trait UpdateHttpTransport: Send + Sync {
     fn get(&self, request: HttpRequest) -> Result<Box<dyn HttpResponseStream>, TransportError>;
 }
 
+fn block_on_runtime<F, T>(runtime: &tokio::runtime::Handle, fut: F) -> T
+where
+    F: std::future::Future<Output = T> + Send,
+    T: Send,
+{
+    match tokio::runtime::Handle::try_current() {
+        Ok(curr) if curr.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(|| runtime.block_on(fut))
+        }
+        Ok(_) => {
+            let h = runtime.clone();
+            std::thread::scope(|s| {
+                s.spawn(move || h.block_on(fut))
+                    .join()
+                    .expect("desktop update HTTP transport thread panicked")
+            })
+        }
+        Err(_) => runtime.block_on(fut),
+    }
+}
+
+fn error_chain_contains(err: &(dyn std::error::Error + 'static), needle: &str) -> bool {
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(err);
+    while let Some(e) = cur {
+        if e.to_string().contains(needle) {
+            return true;
+        }
+        cur = e.source();
+    }
+    false
+}
+
 /// Production `reqwest` + `rustls` (ring) transport enforcing trusted GitHub redirects.
 pub struct ReqwestHttpTransport {
     client: reqwest::Client,
@@ -79,6 +111,7 @@ impl ReqwestHttpTransport {
     pub fn new(runtime: tokio::runtime::Handle) -> Result<Self, TransportError> {
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
+        let _guard = runtime.enter();
         let redirect = reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 10 {
                 return attempt.error("Too many redirects");
@@ -101,8 +134,18 @@ impl ReqwestHttpTransport {
 struct ReqwestStream {
     status: u16,
     headers: reqwest::header::HeaderMap,
-    response: reqwest::Response,
+    response: Option<reqwest::Response>,
+    timeout: Duration,
     runtime: tokio::runtime::Handle,
+}
+
+impl Drop for ReqwestStream {
+    fn drop(&mut self) {
+        if let Some(resp) = self.response.take() {
+            let _guard = self.runtime.enter();
+            drop(resp);
+        }
+    }
 }
 
 impl HttpResponseStream for ReqwestStream {
@@ -118,12 +161,18 @@ impl HttpResponseStream for ReqwestStream {
     }
 
     fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, TransportError> {
-        let resp = &mut self.response;
-        let res = self.runtime.block_on(resp.chunk());
+        let Some(resp) = self.response.as_mut() else {
+            return Ok(None);
+        };
+        let timeout = self.timeout;
+        let res = block_on_runtime(&self.runtime, async {
+            tokio::time::timeout(timeout, resp.chunk()).await
+        });
         match res {
-            Ok(Some(bytes)) => Ok(Some(bytes.to_vec())),
-            Ok(None) => Ok(None),
-            Err(err) => {
+            Err(_) => Err(TransportError::Timeout),
+            Ok(Ok(Some(bytes))) => Ok(Some(bytes.to_vec())),
+            Ok(Ok(None)) => Ok(None),
+            Ok(Err(err)) => {
                 if err.is_timeout() {
                     Err(TransportError::Timeout)
                 } else {
@@ -136,13 +185,24 @@ impl HttpResponseStream for ReqwestStream {
 
 impl UpdateHttpTransport for ReqwestHttpTransport {
     fn get(&self, request: HttpRequest) -> Result<Box<dyn HttpResponseStream>, TransportError> {
-        let mut builder = self.client.get(&request.url).timeout(request.timeout);
-        for (k, v) in request.headers {
-            builder = builder.header(&k, &v);
-        }
-        let response = self.runtime.block_on(builder.send()).map_err(|err| {
+        let client = self.client.clone();
+        let timeout = request.timeout;
+        let url_for_err = request.url.clone();
+        let url = request.url;
+        let headers = request.headers;
+        // Evaluate `builder.send()` inside the async block so reqwest/tokio timers and I/O
+        // reactor hooks execute within the Tokio runtime context even from plain OS threads.
+        let response = block_on_runtime(&self.runtime, async move {
+            let mut builder = client.get(&url);
+            for (k, v) in headers {
+                builder = builder.header(&k, &v);
+            }
+            tokio::time::timeout(timeout, builder.send()).await
+        })
+        .map_err(|_| TransportError::Timeout)?
+        .map_err(|err| {
             let msg = err.to_string();
-            if msg.contains("Refused redirect to untrusted host") {
+            if error_chain_contains(&err, "Refused redirect to untrusted host") {
                 TransportError::UntrustedUrl(msg)
             } else if err.is_timeout() {
                 TransportError::Timeout
@@ -153,17 +213,18 @@ impl UpdateHttpTransport for ReqwestHttpTransport {
             }
         })?;
         let status = response.status().as_u16();
-        let headers = response.headers().clone();
+        let resp_headers = response.headers().clone();
         if status >= 400 {
             return Err(TransportError::HttpStatus {
                 status,
-                url: request.url,
+                url: url_for_err,
             });
         }
         Ok(Box::new(ReqwestStream {
             status,
-            headers,
-            response,
+            headers: resp_headers,
+            response: Some(response),
+            timeout,
             runtime: self.runtime.clone(),
         }))
     }

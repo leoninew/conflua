@@ -193,9 +193,21 @@ impl DesktopUpdateManager {
         self.emit_snapshot(&snapshot);
         if let Some((generation, target)) = generation_and_target {
             let mgr = self.clone();
-            let _ = thread::Builder::new()
+            if let Err(err) = thread::Builder::new()
                 .name("conflua-desktop-update-check".to_string())
-                .spawn(move || mgr.run_check(generation, target));
+                .spawn(move || mgr.run_check(generation, target))
+            {
+                tracing::error!(error = %err, "failed to spawn desktop update check thread");
+                let now = (self.inner.now_ms)();
+                self.commit_generation(generation, None, |state| {
+                    state.mark_check_error(
+                        now,
+                        "check_failed".to_string(),
+                        format!("Failed to start update check: {err}"),
+                    );
+                });
+                return self.get_state();
+            }
         }
         snapshot
     }
@@ -261,10 +273,9 @@ impl DesktopUpdateManager {
             };
             self.emit_snapshot(&snap);
             if let Some((gen, cand, tgt, cancel)) = job {
-                let mgr = self.clone();
-                let _ = thread::Builder::new()
-                    .name("conflua-desktop-update-download".to_string())
-                    .spawn(move || mgr.run_download(gen, cand, tgt, cancel));
+                if let Some(failed) = self.spawn_download_worker(gen, cand, tgt, cancel) {
+                    return failed;
+                }
             }
             return snap;
         }
@@ -272,10 +283,9 @@ impl DesktopUpdateManager {
         let snap = early_snap.unwrap();
         self.emit_snapshot(&snap);
         if let Some((gen, cand, tgt, cancel)) = start_job {
-            let mgr = self.clone();
-            let _ = thread::Builder::new()
-                .name("conflua-desktop-update-download".to_string())
-                .spawn(move || mgr.run_download(gen, cand, tgt, cancel));
+            if let Some(failed) = self.spawn_download_worker(gen, cand, tgt, cancel) {
+                return failed;
+            }
         }
         snap
     }
@@ -429,24 +439,77 @@ impl DesktopUpdateManager {
         (self.snapshot_locked(g), (gen, candidate, target, cancel))
     }
 
+    fn spawn_download_worker(
+        &self,
+        generation: u64,
+        candidate: ReleaseAssetCandidate,
+        target: DesktopPlatformTarget,
+        cancel_flag: Arc<AtomicBool>,
+    ) -> Option<UpdateSnapshot> {
+        let mgr = self.clone();
+        if let Err(err) = thread::Builder::new()
+            .name("conflua-desktop-update-download".to_string())
+            .spawn(move || mgr.run_download(generation, candidate, target, cancel_flag))
+        {
+            tracing::error!(error = %err, "failed to spawn desktop update download thread");
+            self.commit_generation(generation, None, |state| {
+                state.set_error(
+                    "download_failed",
+                    format!("Failed to start update download: {err}"),
+                );
+            });
+            return Some(self.get_state());
+        }
+        None
+    }
+
     fn run_check(&self, generation: u64, target: DesktopPlatformTarget) {
-        match operations::fetch_and_probe_latest(
-            target,
-            self.inner.transport.as_ref(),
-            &self.inner.current_version,
-            &self.inner.updates_root,
-        ) {
-            Ok((candidate, is_newer, cached_ready)) => {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            operations::fetch_and_probe_latest(
+                target,
+                self.inner.transport.as_ref(),
+                &self.inner.current_version,
+                &self.inner.updates_root,
+            )
+        }));
+        match outcome {
+            Ok(Ok((candidate, is_newer, cached_ready))) => {
+                tracing::info!(
+                    current_version = %self.inner.current_version,
+                    latest_version = candidate.as_ref().map(|c| c.version.as_str()).unwrap_or(""),
+                    is_newer,
+                    "desktop update check completed"
+                );
                 let now = (self.inner.now_ms)();
                 self.commit_generation(generation, None, |state| {
                     state.apply_check_result(now, candidate, is_newer, cached_ready);
                 });
             }
-            Err(err) => {
+            Ok(Err(err)) => {
                 let (code, msg) = classify_check_error(&err);
+                tracing::warn!(
+                    error_code = code,
+                    error = %msg,
+                    "failed to check GitHub Releases for desktop update"
+                );
                 let now = (self.inner.now_ms)();
                 self.commit_generation(generation, None, |state| {
                     state.mark_check_error(now, code.to_string(), msg);
+                });
+            }
+            Err(payload) => {
+                let panic_msg = panic_payload_message(payload.as_ref());
+                tracing::error!(
+                    panic = %panic_msg,
+                    "desktop update check worker panicked"
+                );
+                let now = (self.inner.now_ms)();
+                self.commit_generation(generation, None, |state| {
+                    state.mark_check_error(
+                        now,
+                        "check_failed".to_string(),
+                        format!("Unexpected error while checking for updates: {panic_msg}"),
+                    );
                 });
             }
         }
@@ -470,18 +533,27 @@ impl DesktopUpdateManager {
                 state.apply_verifying(dl, tot);
             });
         };
-        match operations::download_and_verify_archive(
-            &self.inner.updates_root,
-            &candidate,
-            target,
-            self.inner.transport.as_ref(),
-            &self.inner.current_version,
-            &cancel_check,
-            &on_progress,
-            &on_verifying,
-            Duration::from_millis(PROGRESS_EMIT_INTERVAL_MS),
-        ) {
-            Ok(Some(archive)) => {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            operations::download_and_verify_archive(
+                &self.inner.updates_root,
+                &candidate,
+                target,
+                self.inner.transport.as_ref(),
+                &self.inner.current_version,
+                &cancel_check,
+                &on_progress,
+                &on_verifying,
+                Duration::from_millis(PROGRESS_EMIT_INTERVAL_MS),
+            )
+        }));
+        match outcome {
+            Ok(Ok(Some(archive))) => {
+                tracing::info!(
+                    version = %candidate.version,
+                    asset = %candidate.asset_name,
+                    size = archive.size,
+                    "desktop update archive downloaded and verified"
+                );
                 self.commit_generation(generation, Some(&cancel_flag), |state| {
                     state.apply_download_ready(
                         &candidate,
@@ -492,11 +564,33 @@ impl DesktopUpdateManager {
                     );
                 });
             }
-            Ok(None) => {}
-            Err(err) => {
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
                 let (code, msg) = classify_download_error(&err);
+                tracing::warn!(
+                    version = %candidate.version,
+                    asset = %candidate.asset_name,
+                    error_code = code,
+                    error = %msg,
+                    "desktop update download failed"
+                );
                 self.commit_generation(generation, Some(&cancel_flag), |state| {
                     state.set_error(code, msg);
+                });
+            }
+            Err(payload) => {
+                let panic_msg = panic_payload_message(payload.as_ref());
+                tracing::error!(
+                    version = %candidate.version,
+                    asset = %candidate.asset_name,
+                    panic = %panic_msg,
+                    "desktop update download worker panicked"
+                );
+                self.commit_generation(generation, Some(&cancel_flag), |state| {
+                    state.set_error(
+                        "download_failed",
+                        format!("Unexpected error while downloading update: {panic_msg}"),
+                    );
                 });
             }
         }
@@ -548,5 +642,15 @@ impl DesktopUpdateManager {
                 sink.publish(UPDATE_EVENT_NAME, value);
             }
         }
+    }
+}
+
+fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
     }
 }

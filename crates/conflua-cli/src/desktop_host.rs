@@ -6,7 +6,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use conflua_desktop_host::update::{
-    detect_desktop_target, detect_install_capability, DesktopUpdateManager, ReqwestHttpTransport,
+    detect_current_install_dir, detect_desktop_target, detect_install_capability,
+    is_packaged_desktop_executable, DesktopUpdateManager, ReqwestHttpTransport,
 };
 use conflua_desktop_host::{
     clear_desktop_exited_marker, clear_runtime_endpoint, generate_desktop_token, is_process_alive,
@@ -302,6 +303,7 @@ fn build_bridge_update_manager(
     event_bus: &DesktopEventBus,
     shutdown: Arc<ShutdownSignal>,
     runtime_handle: tokio::runtime::Handle,
+    current_exe: Option<&Path>,
 ) -> Option<DesktopUpdateManager> {
     let transport = match ReqwestHttpTransport::new(runtime_handle) {
         Ok(t) => Arc::new(t),
@@ -310,11 +312,12 @@ fn build_bridge_update_manager(
             return None;
         }
     };
+    let packaged = is_packaged_desktop_executable(current_exe, None);
     let manager = DesktopUpdateManager::with_options(
         user_root,
         VERSION,
         detect_desktop_target(None, None),
-        detect_install_capability(false, None, None),
+        detect_install_capability(packaged, current_exe, None),
         transport,
         None,
         None,
@@ -549,6 +552,15 @@ pub async fn run(
     let _ = std::fs::create_dir_all(&paths.logs_dir);
     let log_path = paths.logs_dir.join("conflua.log");
     let log_path_str = log_path.display().to_string();
+    crate::logging::init_desktop_host_logging(&log_path);
+    tracing::info!(
+        shell,
+        ?parent_pid,
+        updater_mode,
+        version = VERSION,
+        log_path = %log_path_str,
+        "starting desktop host sidecar"
+    );
 
     let mut lock = DesktopInstanceLock::new(&paths.user_root);
     if let Err(err) = lock.acquire() {
@@ -556,6 +568,7 @@ pub async fn run(
             RuntimeError::AlreadyRunning { .. } => "already_running",
             RuntimeError::Io(_) => "startup_failed",
         };
+        tracing::warn!(code, error = %err, "desktop host instance lock failed");
         emit_event(&SidecarEvent::Error(ErrorPayload {
             code: code.into(),
             message: err.to_string(),
@@ -615,6 +628,7 @@ pub async fn run(
     {
         Ok(p) => p,
         Err(msg) => {
+            tracing::error!(error = %msg, "desktop host database initialization failed");
             emit_event(&SidecarEvent::Error(ErrorPayload {
                 code: "startup_failed".into(),
                 message: msg,
@@ -653,6 +667,7 @@ pub async fn run(
     let listener = match TcpListener::bind(bind_addr).await {
         Ok(l) => l,
         Err(err) => {
+            tracing::error!(port, error = %err, "desktop host failed to bind local port");
             pool.close().await;
             emit_event(&SidecarEvent::Error(ErrorPayload {
                 code: "port_bind_failed".into(),
@@ -742,6 +757,7 @@ pub async fn run(
                     rt_adapter.clone(),
                     runtime_handle_tokio.clone(),
                 ));
+                let packaged = is_packaged_desktop_executable(current_exe.as_deref(), None);
                 let update_manager = if parsed_updater_mode == UpdaterMode::Bridge {
                     build_bridge_update_manager(
                         &paths.user_root,
@@ -749,6 +765,7 @@ pub async fn run(
                         &event_bus,
                         Arc::clone(&shutdown),
                         runtime_handle_tokio,
+                        current_exe.as_deref(),
                     )
                 } else {
                     None
@@ -766,6 +783,10 @@ pub async fn run(
                     .tray_available(Some(true))
                     .updater_mode(parsed_updater_mode)
                     .user_root(paths.user_root.clone())
+                    .current_install_dir(detect_current_install_dir(
+                        packaged,
+                        current_exe.as_deref(),
+                    ))
                     .on_shutdown(Arc::new(move |_notify_offline| {
                         shutdown_cb.request();
                     }))
@@ -832,6 +853,13 @@ pub async fn run(
         min_height: WindowGeometry::default().min_height,
     };
 
+    tracing::info!(
+        url = %url,
+        backend = pool.backend().as_str(),
+        updater_mode = parsed_updater_mode.as_str(),
+        "desktop host sidecar ready"
+    );
+
     emit_event(&SidecarEvent::Ready(Box::new(ReadyPayload {
         url,
         activation_token,
@@ -890,6 +918,7 @@ pub async fn run(
     let _ = write_desktop_exited_marker(&paths.user_root);
     lock.release();
 
+    tracing::info!("desktop host sidecar stopped");
     emit_event(&SidecarEvent::Stopped);
 
     if let Err(err) = serve_result {
@@ -1198,7 +1227,7 @@ mod tests {
         let event_bus = DesktopEventBus::default();
         let shutdown = Arc::new(ShutdownSignal::new());
         let update_mgr =
-            build_bridge_update_manager(dir.path(), None, &event_bus, shutdown, handle)
+            build_bridge_update_manager(dir.path(), None, &event_bus, shutdown, handle, None)
                 .expect("bridge update manager must initialize");
         let snap = update_mgr.get_state();
         assert_eq!(snap.current_version, VERSION);
