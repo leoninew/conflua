@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path as FsPath, PathBuf};
 use std::sync::OnceLock;
 
 use axum::extract::{Extension, Multipart, Path, Query, State};
@@ -12,10 +13,10 @@ use conflua_domain::preferences::{
 };
 use conflua_domain::ui_order::UpdateUiOrder;
 use conflua_workspace::{
-    build_workspace_roots, WorkspaceChannelRef, WorkspaceRoot, DEFAULT_SEARCH_LIMIT,
-    DEFAULT_TREE_LIMIT,
+    build_workspace_roots, normalize_workspace_path, WorkspaceChannelRef, WorkspaceRoot,
+    DEFAULT_SEARCH_LIMIT, DEFAULT_TREE_LIMIT,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::error::{
@@ -420,6 +421,8 @@ async fn upload_image(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
 
     let mut content: Option<Vec<u8>> = None;
     while let Some(field) = multipart.next_field().await.map_err(|_| {
@@ -505,6 +508,352 @@ async fn read_image(
         bytes,
     )
         .into_response())
+}
+
+// -------------------- Host Directory Browser --------------------
+
+const DIR_DEFAULT_LIMIT: usize = 200;
+const DIR_MAX_LIMIT: usize = 500;
+const DIR_MAX_PATH_LEN: usize = 1000;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectoryRootDto {
+    name: String,
+    path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectoryEntryDto {
+    name: String,
+    path: String,
+    hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectoryListingDto {
+    current_path: String,
+    raw_current_path: String,
+    parent_path: Option<String>,
+    home_path: String,
+    roots: Vec<DirectoryRootDto>,
+    entries: Vec<DirectoryEntryDto>,
+    truncated: bool,
+    fallback_from: Option<String>,
+}
+
+fn resolve_host_home_dir() -> PathBuf {
+    #[cfg(windows)]
+    let raw = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let raw = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+
+    let fallback = raw.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    match normalize_workspace_path(&fallback.to_string_lossy()) {
+        Ok(norm) => PathBuf::from(norm),
+        Err(_) => fallback,
+    }
+}
+
+fn normalize_host_path(path: &FsPath) -> String {
+    let text = path.to_string_lossy();
+    normalize_workspace_path(&text).unwrap_or_else(|_| text.replace('\\', "/"))
+}
+
+fn format_raw_host_path(normalized: &str) -> String {
+    #[cfg(windows)]
+    {
+        normalized.replace('/', "\\")
+    }
+    #[cfg(not(windows))]
+    {
+        normalized.to_string()
+    }
+}
+
+fn is_invalid_path_io_error(err: &std::io::Error) -> bool {
+    if let Some(code) = err.raw_os_error() {
+        #[cfg(unix)]
+        if code == 22 || code == 63 || code == 36 {
+            // EINVAL (22), ENAMETOOLONG (63 macOS / 36 Linux)
+            return true;
+        }
+        #[cfg(windows)]
+        if code == 123 || code == 161 {
+            return true;
+        }
+    }
+    false
+}
+
+fn fallback_to_existing_parent(
+    candidate: &FsPath,
+    home_dir: &FsPath,
+) -> Result<PathBuf, DomainError> {
+    for parent in candidate.ancestors().skip(1) {
+        match std::fs::metadata(parent) {
+            Ok(meta) => {
+                if meta.is_dir() {
+                    return Ok(parent.to_path_buf());
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(DomainError::forbidden(
+                    "directory_permission_denied",
+                    "Directory permission denied",
+                ));
+            }
+            Err(_) => continue,
+        }
+    }
+    Ok(home_dir.to_path_buf())
+}
+
+fn resolve_directory_target(
+    path: Option<&str>,
+    home_dir: &FsPath,
+) -> Result<(PathBuf, Option<String>), DomainError> {
+    let Some(raw_input) = path else {
+        return Ok((home_dir.to_path_buf(), None));
+    };
+    if raw_input.contains('\0') {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            "Validation error",
+        ));
+    }
+
+    let mut raw = raw_input.trim().to_string();
+    if raw.len() >= 2
+        && ((raw.starts_with('"') && raw.ends_with('"'))
+            || (raw.starts_with('\'') && raw.ends_with('\'')))
+    {
+        raw = raw[1..raw.len() - 1].trim().to_string();
+    }
+    if raw.is_empty() || raw == "~" {
+        return Ok((home_dir.to_path_buf(), None));
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        raw = home_dir.join(rest).to_string_lossy().into_owned();
+    }
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return Err(DomainError::invalid_input(
+            "directory_path_unsupported",
+            "Windows UNC paths are not supported",
+        ));
+    }
+
+    let normalized_input = match normalize_workspace_path(&raw) {
+        Ok(norm) => norm,
+        Err(_) => return Ok((home_dir.to_path_buf(), Some(raw))),
+    };
+    let fallback_display = format_raw_host_path(&normalized_input);
+    let candidate = PathBuf::from(&normalized_input);
+    if !candidate.is_absolute() {
+        return Ok((home_dir.to_path_buf(), Some(fallback_display)));
+    }
+
+    match std::fs::metadata(&candidate) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                let fb = fallback_to_existing_parent(&candidate, home_dir)?;
+                return Ok((fb, Some(fallback_display)));
+            }
+            Ok((candidate, None))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Err(
+            DomainError::forbidden("directory_permission_denied", "Directory permission denied"),
+        ),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) || is_invalid_path_io_error(&err) =>
+        {
+            let fb = fallback_to_existing_parent(&candidate, home_dir)?;
+            Ok((fb, Some(fallback_display)))
+        }
+        Err(_) => Err(DomainError::invalid_input(
+            "directory_unreadable",
+            "Directory cannot be read",
+        )),
+    }
+}
+
+fn is_hidden_dir_entry(name: &str, entry: &std::fs::DirEntry) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+        if let Ok(meta) = entry.metadata() {
+            let attrs = meta.file_attributes();
+            if (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0 {
+                return true;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = entry;
+    false
+}
+
+fn list_host_roots() -> Vec<DirectoryRootDto> {
+    #[cfg(windows)]
+    {
+        let mut roots = Vec::new();
+        for letter in b'A'..=b'Z' {
+            let drive_path = format!("{}:/", letter as char);
+            if FsPath::new(&drive_path).exists() {
+                roots.push(DirectoryRootDto {
+                    name: format!("{}:", letter as char),
+                    path: drive_path,
+                });
+            }
+        }
+        roots
+    }
+    #[cfg(not(windows))]
+    {
+        vec![DirectoryRootDto {
+            name: "/".to_string(),
+            path: "/".to_string(),
+        }]
+    }
+}
+
+fn browse_directories_sync(
+    path: Option<String>,
+    include_hidden: bool,
+    limit: usize,
+) -> Result<DirectoryListingDto, DomainError> {
+    if !(1..=DIR_MAX_LIMIT).contains(&limit) {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            "Validation error",
+        ));
+    }
+    if let Some(ref p) = path {
+        if p.chars().count() > DIR_MAX_PATH_LEN || p.contains('\0') {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "Validation error",
+            ));
+        }
+    }
+
+    let home_dir = resolve_host_home_dir();
+    let (target, fallback_from) = resolve_directory_target(path.as_deref(), &home_dir)?;
+    let current_path = normalize_host_path(&target);
+    let read_dir = std::fs::read_dir(&target).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::PermissionDenied {
+            DomainError::forbidden("directory_permission_denied", "Directory permission denied")
+        } else {
+            DomainError::invalid_input("directory_unreadable", "Directory cannot be read")
+        }
+    })?;
+
+    let mut entries = Vec::new();
+    for item in read_dir {
+        let Ok(entry) = item else {
+            continue;
+        };
+        // Follow symlinks to match Python os.DirEntry.is_dir(follow_symlinks=True).
+        let is_dir = std::fs::metadata(entry.path())
+            .map(|m| m.is_dir())
+            .unwrap_or(false);
+        if !is_dir {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let hidden = is_hidden_dir_entry(&name, &entry);
+        if !include_hidden && hidden {
+            continue;
+        }
+        let entry_path = if current_path.ends_with('/') {
+            format!("{current_path}{name}")
+        } else {
+            format!("{current_path}/{name}")
+        };
+        entries.push(DirectoryEntryDto {
+            name,
+            path: entry_path,
+            hidden,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let truncated = entries.len() > limit;
+    entries.truncate(limit);
+
+    let parent_path = target
+        .parent()
+        .filter(|p| *p != target.as_path())
+        .map(normalize_host_path);
+
+    Ok(DirectoryListingDto {
+        raw_current_path: format_raw_host_path(&current_path),
+        current_path,
+        parent_path,
+        home_path: normalize_host_path(&home_dir),
+        roots: list_host_roots(),
+        entries,
+        truncated,
+        fallback_from,
+    })
+}
+
+fn parse_bool_query(raw: &str) -> Result<bool, DomainError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(true),
+        "false" | "0" | "no" | "off" => Ok(false),
+        _ => Err(DomainError::invalid_input(
+            "validation_error",
+            "Validation error",
+        )),
+    }
+}
+
+async fn list_directories(
+    Query(raw): Query<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let path = raw.get("path").cloned();
+    let include_hidden = match raw.get("include_hidden") {
+        Some(v) => parse_bool_query(v).map_err(|e| AppError::new(e, rid.clone()))?,
+        None => false,
+    };
+    let limit = match raw.get("limit") {
+        Some(v) => v.trim().parse::<usize>().map_err(|_| {
+            AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid.clone(),
+            )
+        })?,
+        None => DIR_DEFAULT_LIMIT,
+    };
+    let listing =
+        tokio::task::spawn_blocking(move || browse_directories_sync(path, include_hidden, limit))
+            .await
+            .map_err(|err| {
+                AppError::new(
+                    DomainError::internal("internal_error", format!("browse task failed: {err}")),
+                    rid.clone(),
+                )
+            })?
+            .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(listing).into_response())
 }
 
 // -------------------- Workspace Files --------------------
@@ -767,6 +1116,7 @@ pub fn router() -> Router<AppState> {
         .route("/ui-order", get(get_ui_order).patch(update_ui_order))
         .route("/channel/{channel_id}/image", post(upload_image))
         .route("/channel/{channel_id}/image/{image_id}", get(read_image))
+        .route("/filesystem/directories", get(list_directories))
         .route("/room/{room_id}/workspace/roots", get(workspace_roots))
         .route("/room/{room_id}/workspace/tree", get(workspace_tree))
         .route("/room/{room_id}/workspace/search", get(workspace_search))
@@ -927,5 +1277,161 @@ mod tests {
             ok_body["agents"]["codex"]["HTTPS_PROXY"],
             "http://127.0.0.1:7890"
         );
+    }
+
+    #[tokio::test]
+    async fn filesystem_directories_browser_supports_sorting_hidden_fallback_and_errors() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+        use tower::ServiceExt;
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("fs.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let browse_root = dir.path().join("browse");
+        std::fs::create_dir_all(browse_root.join("Beta")).unwrap();
+        std::fs::create_dir_all(browse_root.join("alpha")).unwrap();
+        std::fs::create_dir_all(browse_root.join(".hidden_dir")).unwrap();
+        std::fs::write(browse_root.join("plain.txt"), "hi").unwrap();
+
+        let encoded = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", &browse_root.to_string_lossy())
+            .finish();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/filesystem/directories?{encoded}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let names: Vec<&str> = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["alpha", "Beta"]);
+        assert_eq!(body["truncated"], false);
+        assert!(body["fallbackFrom"].is_null());
+
+        // include_hidden=true & limit=2 -> includes .hidden_dir and truncates
+        let resp_hidden = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/filesystem/directories?{encoded}&include_hidden=true&limit=2"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_hidden.status(), StatusCode::OK);
+        let hidden_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp_hidden.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(hidden_body["truncated"], true);
+        assert_eq!(hidden_body["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(hidden_body["entries"][0]["name"], ".hidden_dir");
+        assert_eq!(hidden_body["entries"][0]["hidden"], true);
+
+        // Missing child path falls back to nearest existing parent with fallbackFrom set
+        let missing = browse_root.join("missing/nested");
+        let missing_q = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", &missing.to_string_lossy())
+            .finish();
+        let fb_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/filesystem/directories?{missing_q}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fb_resp.status(), StatusCode::OK);
+        let fb_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(fb_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            fb_body["currentPath"],
+            normalize_workspace_path(&browse_root.to_string_lossy()).unwrap()
+        );
+        assert_eq!(
+            fb_body["fallbackFrom"],
+            normalize_workspace_path(&missing.to_string_lossy()).unwrap()
+        );
+
+        // UNC path rejected with 422 directory_path_unsupported
+        let unc_q = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", "\\\\server\\share")
+            .finish();
+        let unc_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/filesystem/directories?{unc_q}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unc_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let unc_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(unc_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unc_body["code"], "directory_path_unsupported");
+
+        // limit out of range -> 422 validation_error
+        let bad_limit = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/filesystem/directories?limit=501")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_limit.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bad_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(bad_limit.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bad_body["code"], "validation_error");
     }
 }
