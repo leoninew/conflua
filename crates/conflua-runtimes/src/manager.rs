@@ -16,7 +16,10 @@ use crate::agent_setup::{
 };
 use crate::claude::{ClaudeRuntimeAdapter, ClaudeRuntimeConfig};
 use crate::codex::{CodexAdapter, CodexConfig};
-use crate::plugin_sync::{deduplicate_skills, discover_skills_in_dir, workspace_skills_dir};
+use crate::plugin_sync::{
+    deduplicate_skills, discover_skills_in_dir, is_newer, resolve_bundled_plugin_dir,
+    workspace_skills_dir, DiscoveredSkill,
+};
 use crate::terminal::{TerminalActivityEvent, TerminalHub, TerminalTurnStatus};
 use crate::traits::{
     apply_allowed_models_to_catalog, filter_allowed_models, AgentRuntimeAdapter, CatalogIssue,
@@ -1151,59 +1154,31 @@ impl RuntimeManager {
     }
 
     pub fn list_channel_skills(&self, workspace_path: &str) -> Vec<SkillOption> {
-        let ws = std::path::Path::new(workspace_path);
+        self.list_channel_skills_for_runtimes(workspace_path, &[], false)
+    }
+
+    /// Discover channel skills for the requested target runtimes, matching Python
+    /// `RouterAdapter.list_skills` and `infrastructure/runtimes/skills.py`:
+    /// - Empty `runtimes`: fallback mode (`.agents/skills` in workspace + bundled Conflua plugin skills).
+    /// - Single runtime: skills available to that runtime across workspace, user home, system, and plugins.
+    /// - Multiple runtimes: intersection by canonical lowercase skill name across all target runtimes,
+    ///   selecting the freshest entry via `is_newer` and sorting `repo` before global then by name.
+    pub fn list_channel_skills_for_runtimes(
+        &self,
+        workspace_path: &str,
+        runtimes: &[RuntimeKind],
+        _force_reload: bool,
+    ) -> Vec<SkillOption> {
+        let mut targets: Vec<RuntimeKind> = Vec::new();
+        for &rt in runtimes {
+            if !targets.contains(&rt) {
+                targets.push(rt);
+            }
+        }
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from);
-        let mut all = Vec::new();
-        all.extend(discover_skills_in_dir(
-            &ws.join(".agents").join("skills"),
-            "repo",
-            "repo",
-            None,
-        ));
-        for kind in [
-            RuntimeKind::Codex,
-            RuntimeKind::Antigravity,
-            RuntimeKind::Grok,
-            RuntimeKind::Claude,
-        ] {
-            let repo_dir = workspace_skills_dir(ws, kind);
-            all.extend(discover_skills_in_dir(&repo_dir, "repo", "repo", None));
-            if let Some(ref h) = home {
-                let global_dir = workspace_skills_dir(h, kind);
-                all.extend(discover_skills_in_dir(&global_dir, "user", "user", None));
-            }
-        }
-        if let Some(ref h) = home {
-            all.extend(discover_skills_in_dir(
-                &h.join(".agents").join("skills"),
-                "user",
-                "user",
-                None,
-            ));
-            for plugin_root in [
-                h.join(".gemini").join("config").join("plugins"),
-                h.join(".claude").join("plugins"),
-            ] {
-                if let Ok(entries) = std::fs::read_dir(&plugin_root) {
-                    for entry in entries.flatten() {
-                        let plugin_path = entry.path();
-                        let skills_dir = plugin_path.join("skills");
-                        if skills_dir.is_dir() {
-                            let pid = entry.file_name().to_string_lossy().to_string();
-                            all.extend(discover_skills_in_dir(
-                                &skills_dir,
-                                "user",
-                                "plugin",
-                                Some(&pid),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        deduplicate_skills(all)
+        discover_channel_skills_with_home(workspace_path, &targets, home.as_deref())
     }
 
     pub async fn apply_codex_proxy(&self) -> RuntimeResult<()> {
@@ -1226,5 +1201,495 @@ impl RuntimeManager {
             cached.claude.close_all();
         }
         self.terminal_hub.close_all();
+    }
+}
+
+fn qualify_plugin_skills(
+    mut skills: Vec<DiscoveredSkill>,
+    plugin_name: &str,
+) -> Vec<DiscoveredSkill> {
+    let prefix = format!("{plugin_name}:");
+    for item in &mut skills {
+        if !item.option.name.starts_with(&prefix) {
+            item.option.name = format!("{prefix}{}", item.option.name);
+            item.option.display_name = item.option.name.clone();
+            item.option.id = format!(
+                "skill:{}:{}:{}",
+                item.option.scope, item.option.source, item.option.name
+            );
+        }
+    }
+    skills
+}
+
+fn runtime_home_dir(base_home: &std::path::Path, kind: RuntimeKind, use_env: bool) -> PathBuf {
+    let env_override = |var: &str| -> Option<PathBuf> {
+        if !use_env {
+            return None;
+        }
+        let raw = std::env::var(var).ok()?;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(rest) = trimmed.strip_prefix("~/") {
+            Some(base_home.join(rest))
+        } else {
+            Some(PathBuf::from(trimmed))
+        }
+    };
+    match kind {
+        RuntimeKind::Codex => {
+            env_override("CODEX_HOME").unwrap_or_else(|| base_home.join(".codex"))
+        }
+        RuntimeKind::Claude => {
+            env_override("CLAUDE_CONFIG_DIR").unwrap_or_else(|| base_home.join(".claude"))
+        }
+        RuntimeKind::Grok => env_override("GROK_HOME").unwrap_or_else(|| base_home.join(".grok")),
+        RuntimeKind::Antigravity => env_override("AGY_CONFIG_DIR")
+            .or_else(|| env_override("GEMINI_CONFIG_DIR"))
+            .unwrap_or_else(|| base_home.join(".gemini").join("config")),
+    }
+}
+
+fn discover_antigravity_plugins(agy_home: &std::path::Path) -> Vec<DiscoveredSkill> {
+    let mut out = Vec::new();
+    let config_plugins = std::fs::read_to_string(agy_home.join("config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("plugins").cloned());
+    let Ok(entries) = std::fs::read_dir(agy_home.join("plugins")) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().to_string();
+        if dir_name.starts_with('.') {
+            continue;
+        }
+        let disabled = config_plugins
+            .as_ref()
+            .and_then(|p| p.get(&dir_name))
+            .and_then(|e| e.get("enabled"))
+            .and_then(Value::as_bool)
+            == Some(false);
+        if disabled {
+            continue;
+        }
+        let skills_dir = dir.join("skills");
+        if skills_dir.is_dir() {
+            out.extend(qualify_plugin_skills(
+                discover_skills_in_dir(&skills_dir, "user", "plugin", Some(&dir_name)),
+                &dir_name,
+            ));
+        }
+    }
+    out
+}
+
+fn discover_claude_plugins(claude_home: &std::path::Path) -> Vec<DiscoveredSkill> {
+    let mut out = Vec::new();
+    let installed_path = claude_home.join("plugins").join("installed_plugins.json");
+    let Some(plugins_obj) = std::fs::read_to_string(&installed_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("plugins").and_then(Value::as_object).cloned())
+    else {
+        return out;
+    };
+    let enabled_plugins = std::fs::read_to_string(claude_home.join("settings.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("enabledPlugins").and_then(Value::as_object).cloned())
+        .unwrap_or_default();
+    let mut keys: Vec<String> = plugins_obj.keys().cloned().collect();
+    keys.sort();
+    for plugin_key in keys {
+        if enabled_plugins.get(&plugin_key).and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let Some(entries) = plugins_obj.get(&plugin_key).and_then(Value::as_array) else {
+            continue;
+        };
+        let install_dir = entries.iter().rev().find_map(|entry| {
+            let p = entry
+                .get("installPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let path = PathBuf::from(p);
+            path.is_dir().then_some(path)
+        });
+        let Some(install_dir) = install_dir else {
+            continue;
+        };
+        let plugin_name = plugin_key.split('@').next().unwrap_or(&plugin_key);
+        let skills_dir = install_dir.join("skills");
+        if skills_dir.is_dir() {
+            out.extend(qualify_plugin_skills(
+                discover_skills_in_dir(&skills_dir, "user", "plugin", Some(&plugin_key)),
+                plugin_name,
+            ));
+        }
+    }
+    out
+}
+
+fn discover_codex_plugins(codex_home: &std::path::Path) -> Vec<DiscoveredSkill> {
+    let mut out = Vec::new();
+    let cache_root = codex_home.join("plugins").join("cache");
+    let Ok(marketplaces) = std::fs::read_dir(&cache_root) else {
+        return out;
+    };
+    for mp in marketplaces.flatten() {
+        let mp_dir = mp.path();
+        let mp_name = mp.file_name().to_string_lossy().to_string();
+        if !mp_dir.is_dir() || mp_name.starts_with('.') {
+            continue;
+        }
+        let Ok(plugins) = std::fs::read_dir(&mp_dir) else {
+            continue;
+        };
+        for plugin in plugins.flatten() {
+            let plugin_dir = plugin.path();
+            let plugin_name = plugin.file_name().to_string_lossy().to_string();
+            if !plugin_dir.is_dir() || plugin_name.starts_with('.') {
+                continue;
+            }
+            let Ok(versions) = std::fs::read_dir(&plugin_dir) else {
+                continue;
+            };
+            let mut version_dirs: Vec<PathBuf> = versions
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && !p
+                            .file_name()
+                            .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                })
+                .collect();
+            version_dirs.sort();
+            if let Some(active) = version_dirs.last() {
+                let skills_dir = active.join("skills");
+                if skills_dir.is_dir() {
+                    let plugin_key = format!("{plugin_name}@{mp_name}");
+                    out.extend(qualify_plugin_skills(
+                        discover_skills_in_dir(&skills_dir, "user", "plugin", Some(&plugin_key)),
+                        &plugin_name,
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn discover_grok_plugins(grok_home: &std::path::Path) -> Vec<DiscoveredSkill> {
+    let mut out = Vec::new();
+    let registry_path = grok_home.join("installed-plugins").join("registry.json");
+    let Some(repos) = std::fs::read_to_string(&registry_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("repos").and_then(Value::as_object).cloned())
+    else {
+        return out;
+    };
+    let mut keys: Vec<String> = repos.keys().cloned().collect();
+    keys.sort();
+    for key in keys {
+        let Some(entry) = repos.get(&key).and_then(Value::as_object) else {
+            continue;
+        };
+        let Some(raw_path) = entry
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let root = PathBuf::from(raw_path);
+        if !root.is_dir() {
+            continue;
+        }
+        let plugin_name = entry
+            .get("plugins")
+            .and_then(Value::as_object)
+            .and_then(|m| m.keys().next().cloned())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                root.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| key.clone())
+            });
+        let skills_dir = root.join("skills");
+        if skills_dir.is_dir() {
+            out.extend(qualify_plugin_skills(
+                discover_skills_in_dir(&skills_dir, "user", "plugin", Some(&plugin_name)),
+                &plugin_name,
+            ));
+        }
+    }
+    out
+}
+
+fn discover_bundled_skills() -> Vec<DiscoveredSkill> {
+    let exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().ok();
+    let Some(plugin_dir) = resolve_bundled_plugin_dir(exe.as_deref(), cwd.as_deref()) else {
+        return Vec::new();
+    };
+    let skills_dir = plugin_dir.join("skills");
+    if !skills_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut discovered = qualify_plugin_skills(
+        discover_skills_in_dir(&skills_dir, "user", "plugin", Some("conflua")),
+        "conflua",
+    );
+    for item in &mut discovered {
+        item.is_bundled = true;
+    }
+    discovered
+}
+
+fn discover_single_runtime_skills(
+    workspace_path: &str,
+    runtime: RuntimeKind,
+    home: Option<&std::path::Path>,
+    use_env_overrides: bool,
+) -> HashMap<String, DiscoveredSkill> {
+    let ws = std::path::Path::new(workspace_path);
+    let mut candidates = Vec::new();
+    if ws.is_dir() {
+        candidates.extend(discover_skills_in_dir(
+            &ws.join(".agents").join("skills"),
+            "repo",
+            "repo",
+            None,
+        ));
+        candidates.extend(discover_skills_in_dir(
+            &workspace_skills_dir(ws, runtime),
+            "repo",
+            "repo",
+            None,
+        ));
+    }
+    if let Some(base_home) = home {
+        candidates.extend(discover_skills_in_dir(
+            &base_home.join(".agents").join("skills"),
+            "user",
+            "user",
+            None,
+        ));
+        let rt_home = runtime_home_dir(base_home, runtime, use_env_overrides);
+        candidates.extend(discover_skills_in_dir(
+            &rt_home.join("skills"),
+            "user",
+            "user",
+            None,
+        ));
+        match runtime {
+            RuntimeKind::Antigravity => {
+                if let Some(parent) = rt_home.parent() {
+                    candidates.extend(discover_skills_in_dir(
+                        &parent
+                            .join("antigravity-cli")
+                            .join("builtin")
+                            .join("skills"),
+                        "system",
+                        "system",
+                        None,
+                    ));
+                }
+                candidates.extend(discover_antigravity_plugins(&rt_home));
+            }
+            RuntimeKind::Codex => {
+                candidates.extend(discover_skills_in_dir(
+                    &rt_home.join("skills").join(".system"),
+                    "system",
+                    "system",
+                    None,
+                ));
+                candidates.extend(discover_codex_plugins(&rt_home));
+            }
+            RuntimeKind::Claude => {
+                candidates.extend(discover_claude_plugins(&rt_home));
+            }
+            RuntimeKind::Grok => {
+                candidates.extend(discover_grok_plugins(&rt_home));
+            }
+        }
+    }
+
+    let mut selected: HashMap<String, DiscoveredSkill> = HashMap::new();
+    for cand in candidates {
+        if !cand.option.enabled {
+            continue;
+        }
+        let key = cand.option.name.to_lowercase();
+        let replace = match selected.get(&key) {
+            None => true,
+            Some(current) => is_newer(&cand, current),
+        };
+        if replace {
+            selected.insert(key, cand);
+        }
+    }
+    selected
+}
+
+fn sort_skill_options(mut skills: Vec<SkillOption>) -> Vec<SkillOption> {
+    skills.sort_by(|a, b| {
+        let rank = |s: &str| if s == "repo" { 0u8 } else { 1u8 };
+        (rank(&a.scope), a.name.to_lowercase()).cmp(&(rank(&b.scope), b.name.to_lowercase()))
+    });
+    skills
+}
+
+fn discover_channel_skills_with_home(
+    workspace_path: &str,
+    runtimes: &[RuntimeKind],
+    home: Option<&std::path::Path>,
+) -> Vec<SkillOption> {
+    discover_channel_skills_impl(workspace_path, runtimes, home, true)
+}
+
+fn discover_channel_skills_impl(
+    workspace_path: &str,
+    runtimes: &[RuntimeKind],
+    home: Option<&std::path::Path>,
+    use_env_overrides: bool,
+) -> Vec<SkillOption> {
+    if runtimes.is_empty() {
+        let ws = std::path::Path::new(workspace_path);
+        let mut fallback = Vec::new();
+        if ws.is_dir() {
+            fallback.extend(discover_skills_in_dir(
+                &ws.join(".agents").join("skills"),
+                "repo",
+                "repo",
+                None,
+            ));
+        }
+        fallback.extend(discover_bundled_skills());
+        let enabled_only: Vec<DiscoveredSkill> =
+            fallback.into_iter().filter(|d| d.option.enabled).collect();
+        return deduplicate_skills(enabled_only);
+    }
+
+    if runtimes.len() == 1 {
+        let map =
+            discover_single_runtime_skills(workspace_path, runtimes[0], home, use_env_overrides);
+        return sort_skill_options(map.into_values().map(|d| d.option).collect());
+    }
+
+    let mut ordered = runtimes.to_vec();
+    ordered.sort_by_key(|k| k.as_str());
+    ordered.dedup();
+
+    let per_runtime: Vec<HashMap<String, DiscoveredSkill>> = ordered
+        .iter()
+        .map(|&rt| discover_single_runtime_skills(workspace_path, rt, home, use_env_overrides))
+        .collect();
+
+    let Some((first, rest)) = per_runtime.split_first() else {
+        return Vec::new();
+    };
+    let mut intersected = Vec::new();
+    for (key, first_item) in first {
+        if rest.iter().all(|m| m.contains_key(key)) {
+            let mut winner = first_item;
+            for other in rest {
+                if let Some(cand) = other.get(key) {
+                    if is_newer(cand, winner) {
+                        winner = cand;
+                    }
+                }
+            }
+            intersected.push(winner.option.clone());
+        }
+    }
+    sort_skill_options(intersected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn write_skill(root: &std::path::Path, rel: &str, name: &str, desc: &str) {
+        let dir = root.join(rel).join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: {desc}\n---\nbody\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn multi_runtime_skills_computes_exact_intersection_and_excludes_runtime_exclusive() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("workspace");
+        let home = dir.path().join("home");
+        fs::create_dir_all(&ws).unwrap();
+        fs::create_dir_all(&home).unwrap();
+
+        write_skill(&ws, ".agents/skills", "shared-skill", "shared");
+        write_skill(&ws, ".claude/skills", "claude-only", "claude");
+        write_skill(&ws, ".codex/skills", "codex-only", "codex");
+        write_skill(&home, ".agents/skills", "global-shared", "global");
+
+        let ws_str = ws.to_string_lossy().to_string();
+
+        // Single runtime: claude sees shared + claude-only + global-shared
+        let claude_names: Vec<String> =
+            discover_channel_skills_impl(&ws_str, &[RuntimeKind::Claude], Some(&home), false)
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
+        assert_eq!(
+            claude_names,
+            vec!["claude-only", "shared-skill", "global-shared"]
+        );
+
+        // Single runtime: codex sees shared + codex-only + global-shared
+        let codex_names: Vec<String> =
+            discover_channel_skills_impl(&ws_str, &[RuntimeKind::Codex], Some(&home), false)
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
+        assert_eq!(
+            codex_names,
+            vec!["codex-only", "shared-skill", "global-shared"]
+        );
+
+        // Intersection: claude ∩ codex excludes both claude-only and codex-only
+        let both_names: Vec<String> = discover_channel_skills_impl(
+            &ws_str,
+            &[RuntimeKind::Claude, RuntimeKind::Codex],
+            Some(&home),
+            false,
+        )
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+        assert_eq!(both_names, vec!["shared-skill", "global-shared"]);
+
+        // Empty runtimes fallback includes workspace .agents/skills and excludes runtime-exclusive
+        let fallback_names: Vec<String> =
+            discover_channel_skills_impl(&ws_str, &[], Some(&home), false)
+                .into_iter()
+                .map(|s| s.name)
+                .collect();
+        assert!(fallback_names.contains(&"shared-skill".to_string()));
+        assert!(!fallback_names.contains(&"claude-only".to_string()));
+        assert!(!fallback_names.contains(&"codex-only".to_string()));
     }
 }

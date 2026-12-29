@@ -292,7 +292,25 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
     ) -> BoxFuture<'a, Result<Value, DomainError>> {
         Box::pin(async move {
             let skills = self.manager.list_channel_skills(cwd);
-            Ok(json!({ "skills": skills }))
+            Ok(json!({ "skills": skills, "errors": [] }))
+        })
+    }
+
+    fn list_channel_skills_for_runtimes<'a>(
+        &'a self,
+        cwd: &'a str,
+        runtimes: &'a [String],
+        force_reload: bool,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async move {
+            let mut kinds = Vec::with_capacity(runtimes.len());
+            for rt in runtimes {
+                kinds.push(parse_runtime(rt)?);
+            }
+            let skills = self
+                .manager
+                .list_channel_skills_for_runtimes(cwd, &kinds, force_reload);
+            Ok(json!({ "skills": skills, "errors": [] }))
         })
     }
 

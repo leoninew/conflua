@@ -160,6 +160,15 @@ pub trait RuntimeAdapterPort: Send + Sync {
     fn list_channel_skills<'a>(&'a self, cwd: &'a str)
         -> BoxFuture<'a, Result<Value, DomainError>>;
 
+    fn list_channel_skills_for_runtimes<'a>(
+        &'a self,
+        cwd: &'a str,
+        _runtimes: &'a [String],
+        _force_reload: bool,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        self.list_channel_skills(cwd)
+    }
+
     fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>>;
 
     fn terminal_hub(&self) -> Option<TerminalHub> {

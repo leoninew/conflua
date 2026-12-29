@@ -1,5 +1,5 @@
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Extension, Path, Query, State};
+use axum::extract::{Extension, Path, Query, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::routing::{get, patch, post};
@@ -414,11 +414,14 @@ async fn ensure_human_member(
 
 async fn list_rooms(State(state): State<AppState>, ext: Option<Extension<RequestId>>) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let rooms = state
+    let mut rooms = state
         .storage
         .list_rooms()
         .await
         .map_err(|e| AppError::new(e, rid))?;
+    for room in &mut rooms {
+        state.attach_room_repository_key(room);
+    }
     Ok(Json(rooms).into_response())
 }
 
@@ -444,7 +447,7 @@ async fn create_room(
     }
     let ws_norm = normalize_ws_path(raw_ws);
     let now = Utc::now();
-    let room = Room {
+    let mut room = Room {
         id: new_tsid(),
         name: name.to_string(),
         workspace_path: ws_norm.clone(),
@@ -488,6 +491,7 @@ async fn create_room(
         .await
         .map_err(|e| AppError::new(e, rid))?;
 
+    state.attach_room_repository_key(&mut room);
     Ok((StatusCode::CREATED, Json(room)).into_response())
 }
 
@@ -571,6 +575,7 @@ async fn update_room(
         };
         AppError::new(mapped, rid)
     })?;
+    state.attach_room_repository_key(&mut room);
     Ok(Json(room).into_response())
 }
 
@@ -1575,7 +1580,8 @@ async fn build_metadata_object(
     state: &AppState,
     ch: &Channel,
 ) -> Result<serde_json::Map<String, serde_json::Value>, DomainError> {
-    let room = state.storage.get_room(&ch.room_id).await?;
+    let mut room = state.storage.get_room(&ch.room_id).await?;
+    state.attach_room_repository_key(&mut room);
     let (summary, event_id) = build_activity_fields(state, &ch.room_id, &ch.id).await?;
     let mut groups = state
         .storage
@@ -1965,12 +1971,60 @@ async fn update_read_cursors(
     Ok(Json(updated).into_response())
 }
 
+const VALID_SKILL_RUNTIMES: &[&str] = &["codex", "antigravity", "grok", "claude"];
+
+fn parse_skills_query(raw_qs: Option<&str>) -> Result<(Option<Vec<String>>, bool), DomainError> {
+    let mut explicit_runtimes: Option<Vec<String>> = None;
+    let mut force_reload = false;
+    for (k, v) in url::form_urlencoded::parse(raw_qs.unwrap_or("").as_bytes()) {
+        let key = k.as_ref();
+        let val = v.into_owned();
+        if val.contains('\0') {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "Validation error",
+            ));
+        }
+        match key {
+            "runtime" => {
+                if !VALID_SKILL_RUNTIMES.contains(&val.as_str()) {
+                    return Err(DomainError::invalid_input(
+                        "validation_error",
+                        format!("Unsupported runtime: {val}"),
+                    ));
+                }
+                let list = explicit_runtimes.get_or_insert_with(Vec::new);
+                if !list.contains(&val) {
+                    list.push(val);
+                }
+            }
+            "force_reload" => {
+                force_reload = match val.trim().to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" | "on" => true,
+                    "false" | "0" | "no" | "off" => false,
+                    _ => {
+                        return Err(DomainError::invalid_input(
+                            "validation_error",
+                            "Validation error",
+                        ));
+                    }
+                };
+            }
+            _ => {}
+        }
+    }
+    Ok((explicit_runtimes, force_reload))
+}
+
 async fn channel_skills(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
+    RawQuery(raw_qs): RawQuery,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    let (explicit_runtimes, force_reload) =
+        parse_skills_query(raw_qs.as_deref()).map_err(|e| AppError::new(e, rid.clone()))?;
     let ch = state
         .storage
         .get_channel(&channel_id)
@@ -1982,9 +2036,48 @@ async fn channel_skills(
             cwd = room.workspace_path;
         }
     }
+
+    let target_runtimes = match explicit_runtimes {
+        Some(list) => list,
+        None => {
+            let members = state
+                .storage
+                .list_members(&ch.room_id, &ch.id, false)
+                .await
+                .map_err(|e| AppError::new(e, rid.clone()))?;
+            let bound_sids: Vec<String> = members
+                .into_iter()
+                .filter(|m| m.kind == MemberKind::Agent)
+                .filter_map(|m| m.session_id)
+                .collect();
+            if bound_sids.is_empty() {
+                Vec::new()
+            } else {
+                let sessions = state
+                    .storage
+                    .list_sessions(&ch.room_id)
+                    .await
+                    .map_err(|e| AppError::new(e, rid.clone()))?;
+                let by_id: std::collections::HashMap<String, String> =
+                    sessions.into_iter().map(|s| (s.id, s.runtime)).collect();
+                let mut resolved: std::collections::BTreeSet<String> =
+                    std::collections::BTreeSet::new();
+                for sid in bound_sids {
+                    let candidate = by_id
+                        .get(&sid)
+                        .filter(|rt| VALID_SKILL_RUNTIMES.contains(&rt.as_str()))
+                        .cloned()
+                        .unwrap_or_else(|| "codex".to_string());
+                    resolved.insert(candidate);
+                }
+                resolved.into_iter().collect()
+            }
+        }
+    };
+
     let payload = state
         .runtime_adapter
-        .list_channel_skills(&cwd)
+        .list_channel_skills_for_runtimes(&cwd, &target_runtimes, force_reload)
         .await
         .map_err(|e| AppError::new(e, rid))?;
     let skills = payload.get("skills").cloned().unwrap_or_else(|| json!([]));
@@ -3359,6 +3452,222 @@ mod tests {
         let moved = read_json(ok_new).await;
         assert_eq!(moved["name"], "Room B Moved");
         assert!(moved["workspacePath"].as_str().unwrap().ends_with("dir-c"));
+
+        storage.pool().close().await;
+    }
+
+    #[tokio::test]
+    async fn repository_key_and_multi_runtime_channel_skills_contracts_work_end_to_end() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("phase4_http.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let cfg = AppConfig::new(dir.path().to_path_buf(), dir.path().join("static"));
+        let prefs = std::sync::Arc::new(conflua_storage::PreferencesStore::new(
+            dir.path().join("preferences.json"),
+        ));
+        let manager = std::sync::Arc::new(conflua_runtimes::manager::RuntimeManager::new(
+            conflua_runtimes::manager::RuntimeManagerConfig::new(
+                "http://127.0.0.1:0",
+                dir.path().to_path_buf(),
+            ),
+            std::sync::Arc::new(move || prefs.load().unwrap_or_default()),
+        ));
+        let live_adapter =
+            std::sync::Arc::new(crate::runtime_adapter::LiveRuntimeAdapter::new(manager));
+        let state = AppState::new(cfg, storage.clone())
+            .unwrap()
+            .with_runtime_adapter(live_adapter);
+        let app = build_app(state);
+
+        let repo = dir.path().join("repo-shuttle");
+        init_git_repo(&repo);
+        let status = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "git@GitHub.com:LeonineW/Conflua.git",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        for (rel, name) in [
+            (".agents/skills", "shared-skill"),
+            (".claude/skills", "claude-only"),
+            (".codex/skills", "codex-only"),
+        ] {
+            let sdir = repo.join(rel).join(name);
+            std::fs::create_dir_all(&sdir).unwrap();
+            std::fs::write(
+                sdir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: {name} desc\n---\nbody\n"),
+            )
+            .unwrap();
+        }
+
+        let created_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/room")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "Shuttle", "workspacePath": repo.to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created_resp.status(), StatusCode::CREATED);
+        let created_room = read_json(created_resp).await;
+        assert_eq!(created_room["repositoryKey"], "github.com/leoninew/conflua");
+        let room_id = created_room["id"].as_str().unwrap().to_string();
+
+        let rooms_json = read_json(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri("/api/room")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            rooms_json[0]["repositoryKey"],
+            "github.com/leoninew/conflua"
+        );
+
+        let ch_list = read_json(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/api/room/{room_id}/channel"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        let ch_id = ch_list["channels"][0]["id"].as_str().unwrap().to_string();
+
+        let meta = read_json(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/api/channel/{ch_id}/metadata"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(meta["room"]["repositoryKey"], "github.com/leoninew/conflua");
+
+        let snap = read_json(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/api/channel/{ch_id}/snapshot"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(snap["room"]["repositoryKey"], "github.com/leoninew/conflua");
+
+        // Multi-runtime skills intersection & validation
+        let bad_rt = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/channel/{ch_id}/skills?runtime=unknown"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_rt.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let bad_bool = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/channel/{ch_id}/skills?force_reload=maybe"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_bool.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let claude_only = read_json(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!(
+                            "/api/channel/{ch_id}/skills?runtime=claude&force_reload=true"
+                        ))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        let claude_names: Vec<&str> = claude_only["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["name"].as_str())
+            .collect();
+        assert!(claude_names.contains(&"shared-skill"));
+        assert!(claude_names.contains(&"claude-only"));
+        assert!(!claude_names.contains(&"codex-only"));
+
+        let intersected = read_json(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!(
+                            "/api/channel/{ch_id}/skills?runtime=claude&runtime=codex"
+                        ))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        let inter_names: Vec<&str> = intersected["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|s| s["name"].as_str())
+            .collect();
+        assert!(inter_names.contains(&"shared-skill"));
+        assert!(!inter_names.contains(&"claude-only"));
+        assert!(!inter_names.contains(&"codex-only"));
 
         storage.pool().close().await;
     }
