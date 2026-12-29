@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::DomainError;
-use conflua_domain::models::{Member, MemberGroup, MemberKind, Presence};
+use conflua_domain::models::{Member, MemberGroup, MemberKind, Presence, Session};
 use sqlx::{postgres::PgRow, sqlite::SqliteRow, Row};
 
 use super::locks::{
@@ -36,6 +36,14 @@ pub struct ActiveSessionBinding {
     pub channel_id: String,
     pub member_id: String,
     pub member_name: String,
+}
+
+/// Session record joined with its owning non-deleted room's workspace path.
+#[derive(Debug, Clone)]
+pub struct GlobalSessionRecord {
+    pub room_id: String,
+    pub workspace_path: String,
+    pub session: Session,
 }
 
 /// Normalize a workspace/working path into a canonical identity for equality comparison,
@@ -1106,6 +1114,373 @@ impl Storage {
             }
         }
     }
+
+    /// Look up a session by ID (case-insensitive) across all non-deleted rooms.
+    pub async fn find_session_globally(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<GlobalSessionRecord>, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let row = sqlx::query(
+                    "SELECT s.id, s.room_id, s.name, s.provider, s.runtime, s.presence, s.model, s.observed_at, r.workspace_path
+                     FROM sessions s
+                     INNER JOIN rooms r ON r.id = s.room_id AND r.is_deleted = 0
+                     WHERE LOWER(s.id) = LOWER(?)
+                     ORDER BY s.rowid DESC
+                     LIMIT 1",
+                )
+                .bind(session_id)
+                .fetch_optional(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(row.map(|r| {
+                    let runtime: String = r.get("runtime");
+                    let presence_raw: String = r.get("presence");
+                    GlobalSessionRecord {
+                        room_id: r.get("room_id"),
+                        workspace_path: r.get("workspace_path"),
+                        session: Session {
+                            id: r.get("id"),
+                            name: r.get("name"),
+                            provider: r.get("provider"),
+                            can_rename: runtime == "codex",
+                            runtime,
+                            model: r.get("model"),
+                            presence: Presence::parse(&presence_raw).unwrap_or(Presence::Unknown),
+                            observed_at: r
+                                .get::<Option<String>, _>("observed_at")
+                                .map(|s| parse_ts(&s)),
+                        },
+                    }
+                }))
+            }
+            DbPool::Postgres(p) => {
+                let row = sqlx::query(
+                    "SELECT s.id, s.room_id, s.name, s.provider, s.runtime, s.presence, s.model, s.observed_at, r.workspace_path
+                     FROM sessions s
+                     INNER JOIN rooms r ON r.id = s.room_id AND NOT r.is_deleted
+                     WHERE LOWER(s.id) = LOWER($1)
+                     ORDER BY s.insertion_order DESC
+                     LIMIT 1",
+                )
+                .bind(session_id)
+                .fetch_optional(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(row.map(|r| {
+                    let runtime: String = r.get("runtime");
+                    let presence_raw: String = r.get("presence");
+                    GlobalSessionRecord {
+                        room_id: r.get("room_id"),
+                        workspace_path: r.get("workspace_path"),
+                        session: Session {
+                            id: r.get("id"),
+                            name: r.get("name"),
+                            provider: r.get("provider"),
+                            can_rename: runtime == "codex",
+                            runtime,
+                            model: r.get("model"),
+                            presence: Presence::parse(&presence_raw).unwrap_or(Presence::Unknown),
+                            observed_at: r.get("observed_at"),
+                        },
+                    }
+                }))
+            }
+        }
+    }
+
+    /// Mark a session `offline` across all stored room session rows (case-insensitive).
+    pub async fn mark_session_offline_globally(
+        &self,
+        session_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let ts = format_ts(now);
+                sqlx::query(
+                    "UPDATE sessions
+                     SET presence = 'offline', observed_at = ?, updated_at = ?
+                     WHERE LOWER(id) = LOWER(?)",
+                )
+                .bind(&ts)
+                .bind(&ts)
+                .bind(session_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                sqlx::query(
+                    "UPDATE sessions
+                     SET presence = 'offline', observed_at = $1, updated_at = $1
+                     WHERE LOWER(id) = LOWER($2)",
+                )
+                .bind(now)
+                .bind(session_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                tx.commit().await.map_err(map_sqlx_error)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Atomically update a session's presence (plus optional name/model) and all active members
+    /// bound to that session, append `'room'` events, and return the refreshed member.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_member_and_session_presence_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        member_id: &str,
+        session_id: &str,
+        presence: Presence,
+        activity: &str,
+        activity_source: &str,
+        session_name: Option<&str>,
+        session_model: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Member, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let ts = format_ts(now);
+
+                sqlx::query(
+                    "UPDATE sessions
+                     SET presence = ?,
+                         observed_at = ?,
+                         updated_at = ?,
+                         name = COALESCE(?, name),
+                         model = COALESCE(?, model)
+                     WHERE LOWER(id) = LOWER(?)",
+                )
+                .bind(presence.as_str())
+                .bind(&ts)
+                .bind(&ts)
+                .bind(session_name)
+                .bind(session_model)
+                .bind(session_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let bound_rows = sqlx::query(
+                    "SELECT m.room_id, m.channel_id, m.id AS member_id
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id AND c.id = m.channel_id
+                      AND c.is_deleted = 0 AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id AND r.is_deleted = 0
+                     WHERE m.is_deleted = 0
+                       AND m.session_id IS NOT NULL
+                       AND LOWER(m.session_id) = LOWER(?)",
+                )
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let mut event_channels: HashSet<(String, String)> = HashSet::new();
+                event_channels.insert((room_id.to_string(), channel_id.to_string()));
+                for r in &bound_rows {
+                    let b_room: String = r.get("room_id");
+                    let b_ch: String = r.get("channel_id");
+                    let b_mid: String = r.get("member_id");
+                    sqlx::query(
+                        "UPDATE members
+                         SET presence = ?, activity = ?, activity_source = ?, observed_at = ?, updated_at = ?
+                         WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                    )
+                    .bind(presence.as_str())
+                    .bind(activity)
+                    .bind(activity_source)
+                    .bind(&ts)
+                    .bind(&ts)
+                    .bind(&b_room)
+                    .bind(&b_ch)
+                    .bind(&b_mid)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                    event_channels.insert((b_room, b_ch));
+                }
+
+                // Ensure the target member itself is updated even if session_id casing/state differed.
+                sqlx::query(
+                    "UPDATE members
+                     SET presence = ?, activity = ?, activity_source = ?, observed_at = ?, updated_at = ?
+                     WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(presence.as_str())
+                .bind(activity)
+                .bind(activity_source)
+                .bind(&ts)
+                .bind(&ts)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(member_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let mut sorted_channels: Vec<(String, String)> =
+                    event_channels.into_iter().collect();
+                sorted_channels.sort();
+                for (r_id, c_id) in sorted_channels {
+                    sqlx::query(
+                        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                         VALUES (?, ?, 'room', ?, NULL, ?)",
+                    )
+                    .bind(&r_id)
+                    .bind(&c_id)
+                    .bind(&r_id)
+                    .bind(&ts)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+
+                let row = sqlx::query(
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                     FROM members
+                     WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(member_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("member_not_found", "成员不存在"))?;
+                let refreshed = member_from_sqlite(&row);
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(refreshed)
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_room_pg(&mut tx, room_id).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+
+                sqlx::query(
+                    "UPDATE sessions
+                     SET presence = $1,
+                         observed_at = $2,
+                         updated_at = $2,
+                         name = COALESCE($3, name),
+                         model = COALESCE($4, model)
+                     WHERE LOWER(id) = LOWER($5)",
+                )
+                .bind(presence.as_str())
+                .bind(now)
+                .bind(session_name)
+                .bind(session_model)
+                .bind(session_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let bound_rows = sqlx::query(
+                    "SELECT m.room_id, m.channel_id, m.id AS member_id
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id AND c.id = m.channel_id
+                      AND NOT c.is_deleted AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id AND NOT r.is_deleted
+                     WHERE NOT m.is_deleted
+                       AND m.session_id IS NOT NULL
+                       AND LOWER(m.session_id) = LOWER($1)",
+                )
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let mut event_channels: HashSet<(String, String)> = HashSet::new();
+                event_channels.insert((room_id.to_string(), channel_id.to_string()));
+                for r in &bound_rows {
+                    let b_room: String = r.get("room_id");
+                    let b_ch: String = r.get("channel_id");
+                    let b_mid: String = r.get("member_id");
+                    sqlx::query(
+                        "UPDATE members
+                         SET presence = $1, activity = $2, activity_source = $3, observed_at = $4, updated_at = $4
+                         WHERE room_id = $5 AND channel_id = $6 AND id = $7 AND NOT is_deleted",
+                    )
+                    .bind(presence.as_str())
+                    .bind(activity)
+                    .bind(activity_source)
+                    .bind(now)
+                    .bind(&b_room)
+                    .bind(&b_ch)
+                    .bind(&b_mid)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                    event_channels.insert((b_room, b_ch));
+                }
+
+                sqlx::query(
+                    "UPDATE members
+                     SET presence = $1, activity = $2, activity_source = $3, observed_at = $4, updated_at = $4
+                     WHERE room_id = $5 AND channel_id = $6 AND id = $7 AND NOT is_deleted",
+                )
+                .bind(presence.as_str())
+                .bind(activity)
+                .bind(activity_source)
+                .bind(now)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(member_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let mut sorted_channels: Vec<(String, String)> =
+                    event_channels.into_iter().collect();
+                sorted_channels.sort();
+                for (r_id, c_id) in sorted_channels {
+                    sqlx::query(
+                        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                         VALUES ($1, $2, 'room', $3, NULL, $4)",
+                    )
+                    .bind(&r_id)
+                    .bind(&c_id)
+                    .bind(&r_id)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+
+                let row = sqlx::query(
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                     FROM members
+                     WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(member_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("member_not_found", "成员不存在"))?;
+                let refreshed = member_from_pg(&row);
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(refreshed)
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1417,5 +1792,127 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn global_session_lookup_offline_and_atomic_presence_sync() {
+        let (_dir, storage) = setup_storage().await;
+        let now = Utc::now();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "sess-sync".into(),
+                    name: "sync-title".into(),
+                    provider: "openai".into(),
+                    runtime: "codex".into(),
+                    model: Some("gpt-5.4".into()),
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+        for (cid, mid, name) in [("c1", "m-c1", "BotA"), ("c2", "m-c2", "BotB")] {
+            storage
+                .insert_member(
+                    "r1",
+                    cid,
+                    &Member {
+                        id: mid.into(),
+                        kind: MemberKind::Agent,
+                        session_id: Some("sess-sync".into()),
+                        group_id: None,
+                        name: name.into(),
+                        initials: "BO".into(),
+                        presence: Presence::Available,
+                        activity: "idle".into(),
+                        activity_source: "codex".into(),
+                        observed_at: Some(now),
+                        deleted_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        let found = storage
+            .find_session_globally("SESS-SYNC")
+            .await
+            .unwrap()
+            .expect("session must be found globally");
+        assert_eq!(found.room_id, "r1");
+        assert_eq!(found.workspace_path, "/tmp/ws1");
+        assert_eq!(found.session.runtime, "codex");
+
+        // Atomic presence sync updates session + all active bound members + room events
+        let refreshed = storage
+            .update_member_and_session_presence_atomic(
+                "r1",
+                "c1",
+                "m-c1",
+                "sess-sync",
+                Presence::Offline,
+                "共享 Codex 会话离线",
+                "codex",
+                None,
+                None,
+                now,
+            )
+            .await
+            .unwrap();
+        assert_eq!(refreshed.presence, Presence::Offline);
+        let peer = storage
+            .find_member("r1", "c2", "m-c2")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(peer.presence, Presence::Offline);
+        let sess = storage
+            .find_session("r1", "sess-sync")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sess.presence, Presence::Offline);
+        assert!(!storage
+            .list_room_events_after("r1", "c1", 0, 20)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(!storage
+            .list_room_events_after("r1", "c2", 0, 20)
+            .await
+            .unwrap()
+            .is_empty());
+
+        // Resume back to available, then mark offline globally
+        let resumed = storage
+            .update_member_and_session_presence_atomic(
+                "r1",
+                "c1",
+                "m-c1",
+                "sess-sync",
+                Presence::Available,
+                "共享 Codex 会话空闲",
+                "codex",
+                Some("renamed-on-resume"),
+                None,
+                now,
+            )
+            .await
+            .unwrap();
+        assert_eq!(resumed.presence, Presence::Available);
+        storage
+            .mark_session_offline_globally("sess-sync", now)
+            .await
+            .unwrap();
+        let sess_after = storage
+            .find_session("r1", "sess-sync")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(sess_after.presence, Presence::Offline);
+        assert_eq!(sess_after.name, "renamed-on-resume");
     }
 }

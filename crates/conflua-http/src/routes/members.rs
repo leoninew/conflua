@@ -1,6 +1,6 @@
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, Query, State};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
@@ -11,6 +11,7 @@ use conflua_domain::models::{
     Presence, Session,
 };
 use conflua_domain::tsid::new_tsid;
+use conflua_storage::repo::member_ops::normalize_workspace_identity;
 use conflua_storage::MessageFilter;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -39,6 +40,40 @@ struct UpdateGroupBody {
 struct CreateMemberBody {
     name: String,
     group_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum AddMemberSessionBody {
+    #[serde(rename_all = "camelCase")]
+    Existing {
+        id: String,
+        #[serde(default = "default_codex")]
+        runtime: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    New {
+        model: String,
+        #[serde(default = "default_codex")]
+        runtime: String,
+        #[serde(default)]
+        reasoning_effort: Option<String>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddMemberBody {
+    name: String,
+    #[serde(default)]
+    group_id: Option<String>,
+    session: AddMemberSessionBody,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameSessionBody {
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -159,8 +194,10 @@ async fn create_group(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
     let name = body.name.trim();
-    if name.is_empty() {
+    if name.is_empty() || name.contains('\0') {
         return Err(AppError::new(
             DomainError::invalid_input("validation_error", "Validation error"),
             rid,
@@ -188,7 +225,14 @@ async fn create_group(
         .storage
         .insert_member_group(&group)
         .await
-        .map_err(|e| AppError::new(e, rid))?;
+        .map_err(|e| {
+            let mapped = if e.code == "resource_conflict" {
+                DomainError::conflict("member_group_name_conflict", "同级分组名称已存在")
+            } else {
+                e
+            };
+            AppError::new(mapped, rid)
+        })?;
     Ok((StatusCode::CREATED, Json(group)).into_response())
 }
 
@@ -203,6 +247,8 @@ async fn update_group(
         .storage
         .get_channel(&channel_id)
         .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let groups = state
         .storage
@@ -219,7 +265,7 @@ async fn update_group(
     })?;
     if let Some(name) = body.name {
         let trimmed = name.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.contains('\0') {
             return Err(AppError::new(
                 DomainError::invalid_input("validation_error", "Validation error"),
                 rid,
@@ -236,7 +282,14 @@ async fn update_group(
         .storage
         .update_member_group(&group)
         .await
-        .map_err(|e| AppError::new(e, rid))?;
+        .map_err(|e| {
+            let mapped = if e.code == "resource_conflict" {
+                DomainError::conflict("member_group_name_conflict", "同级分组名称已存在")
+            } else {
+                e
+            };
+            AppError::new(mapped, rid)
+        })?;
     Ok(Json(group).into_response())
 }
 
@@ -447,32 +500,27 @@ impl SessionRenameErr {
     }
 }
 
-async fn rename_codex_session_for_member(
+struct CodexRenamedSnapshot {
+    id: String,
+    provider: Option<String>,
+    name: String,
+    status: String,
+    archived: bool,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+    cwd: Option<String>,
+    usable: bool,
+}
+
+async fn rename_codex_session_rpc(
     state: &AppState,
-    room_id: &str,
     session_id: &str,
     new_name: &str,
-) -> Result<(), SessionRenameErr> {
+) -> Result<CodexRenamedSnapshot, SessionRenameErr> {
     use conflua_runtimes::codex::rpc::CodexStdioClient;
     use conflua_runtimes::process::https_proxy_overrides;
     use conflua_runtimes::traits::RuntimeError;
     use std::time::Duration;
-
-    let stored = state
-        .storage
-        .find_session(room_id, session_id)
-        .await
-        .map_err(|_| SessionRenameErr::Unavailable("无法读取会话信息，请稍后重试".into()))?;
-    let runtime = stored
-        .as_ref()
-        .map(|s| s.runtime.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "codex".to_string());
-    if runtime != "codex" {
-        return Err(SessionRenameErr::Unsupported(
-            "当前智能体运行时不支持修改会话名称".into(),
-        ));
-    }
 
     let prefs = state.preferences.load().unwrap_or_default();
     let codex_prefs = prefs.agents.and_then(|a| a.codex);
@@ -558,8 +606,12 @@ async fn rename_codex_session_for_member(
     };
 
     let thread = read_payload.get("thread").unwrap_or(&read_payload);
-    let returned_id = thread.get("id").and_then(Value::as_str).unwrap_or("");
-    if !returned_id.is_empty() && !returned_id.eq_ignore_ascii_case(session_id) {
+    let returned_id = thread
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(session_id);
+    if !returned_id.eq_ignore_ascii_case(session_id) {
         return Err(SessionRenameErr::Unavailable(
             "无法连接 Codex 共享 daemon，请稍后重试".into(),
         ));
@@ -576,10 +628,89 @@ async fn rename_codex_session_for_member(
         ));
     }
 
+    let raw_status = thread
+        .get("status")
+        .and_then(|s| s.as_str().or_else(|| s.get("type").and_then(Value::as_str)))
+        .unwrap_or("idle");
+    let status = match raw_status {
+        "active" | "busy" => "active",
+        "offline" | "notLoaded" | "not_loaded" => "offline",
+        "error" | "systemError" => "error",
+        "unavailable" => "unavailable",
+        _ => "idle",
+    }
+    .to_string();
+    let archived = thread
+        .get("archived")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let usable = !archived && matches!(status.as_str(), "idle" | "active" | "offline");
+    let provider = thread
+        .get("modelProvider")
+        .or_else(|| thread.get("provider"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let model = thread
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let reasoning_effort = thread
+        .get("reasoningEffort")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let cwd = thread
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
     let _ = state
         .storage
         .update_session_name_globally(session_id, new_name, Utc::now())
         .await;
+
+    Ok(CodexRenamedSnapshot {
+        id: returned_id.to_string(),
+        provider,
+        name: new_name.to_string(),
+        status,
+        archived,
+        model,
+        reasoning_effort,
+        cwd,
+        usable,
+    })
+}
+
+async fn rename_codex_session_for_member(
+    state: &AppState,
+    room_id: &str,
+    session_id: &str,
+    new_name: &str,
+) -> Result<(), SessionRenameErr> {
+    let stored = state
+        .storage
+        .find_session(room_id, session_id)
+        .await
+        .map_err(|_| SessionRenameErr::Unavailable("无法读取会话信息，请稍后重试".into()))?;
+    let runtime = stored
+        .as_ref()
+        .map(|s| s.runtime.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "codex".to_string());
+    if runtime != "codex" {
+        return Err(SessionRenameErr::Unsupported(
+            "当前智能体运行时不支持修改会话名称".into(),
+        ));
+    }
+    let _ = rename_codex_session_rpc(state, session_id, new_name).await?;
     Ok(())
 }
 
@@ -1307,6 +1438,481 @@ async fn remove_member(
         .into_response())
 }
 
+fn parse_strict_runtime(raw: &str) -> Result<AgentRuntime, DomainError> {
+    AgentRuntime::parse(raw.trim()).ok_or_else(|| {
+        DomainError::invalid_input("validation_error", format!("Unsupported runtime: {raw}"))
+    })
+}
+
+fn session_activity_for(runtime: &str, presence: Presence) -> String {
+    let rt = runtime.trim().to_ascii_lowercase();
+    match (rt.as_str(), presence) {
+        ("antigravity", Presence::Available) => "Antigravity 会话空闲".into(),
+        ("antigravity", Presence::Busy) => "Antigravity 会话忙碌，消息可直接投递".into(),
+        ("antigravity", Presence::Offline) => {
+            "Antigravity 会话离线，当前未建立托管连接；可恢复会话或发送消息自动接管".into()
+        }
+        ("grok", Presence::Available) => "Grok Build 会话空闲".into(),
+        ("grok", Presence::Busy) => "Grok Build 会话忙碌，消息将在当前轮次结束后投递".into(),
+        ("grok", Presence::Offline) => {
+            "Grok Build 会话离线；可恢复会话或发送消息建立托管连接".into()
+        }
+        ("claude", Presence::Available) => "Claude Code 会话空闲".into(),
+        ("claude", Presence::Busy) => "Claude Code 会话忙碌，消息将在当前轮次结束后投递".into(),
+        ("claude", Presence::Offline) => {
+            "Claude Code 会话离线；可恢复会话或发送消息建立托管连接".into()
+        }
+        (_, Presence::Available) => "共享 Codex 会话空闲".into(),
+        (_, Presence::Busy) => "共享 Codex 会话忙碌，消息可排队".into(),
+        (_, Presence::Offline) => "共享 Codex 会话离线".into(),
+        _ => "未绑定会话".into(),
+    }
+}
+
+fn presence_from_session_status(status: &str, archived: bool) -> Presence {
+    if archived {
+        return Presence::Unknown;
+    }
+    match status {
+        "idle" => Presence::Available,
+        "active" | "busy" => Presence::Busy,
+        "offline" => Presence::Offline,
+        _ => Presence::Unknown,
+    }
+}
+
+async fn find_runtime_session_candidate(
+    state: &AppState,
+    runtime: &str,
+    cwd: &str,
+    session_id: &str,
+) -> Option<Value> {
+    if let Ok(raw) = state.runtime_adapter.list_sessions(runtime, cwd).await {
+        if let Some(found) = raw.as_array().and_then(|arr| {
+            arr.iter().find(|item| {
+                item.get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.eq_ignore_ascii_case(session_id))
+            })
+        }) {
+            return Some(found.clone());
+        }
+    }
+    if !cwd.is_empty() {
+        if let Ok(raw) = state.runtime_adapter.list_sessions(runtime, "").await {
+            if let Some(found) = raw.as_array().and_then(|arr| {
+                arr.iter().find(|item| {
+                    item.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| id.eq_ignore_ascii_case(session_id))
+                })
+            }) {
+                return Some(found.clone());
+            }
+        }
+    }
+    None
+}
+
+async fn add_member(
+    State(state): State<AppState>,
+    Path(channel_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<AddMemberBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let name = validate_member_name(&body.name).map_err(|e| AppError::new(e, rid.clone()))?;
+    let group_id = match body.group_id {
+        None => None,
+        Some(raw) => {
+            if raw.contains('\0') {
+                return Err(AppError::new(
+                    DomainError::invalid_input("validation_error", "Validation error"),
+                    rid,
+                ));
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 128 {
+                return Err(AppError::new(
+                    DomainError::invalid_input("validation_error", "Validation error"),
+                    rid,
+                ));
+            }
+            Some(trimmed.to_string())
+        }
+    };
+
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let room = state
+        .storage
+        .get_room(&ch.room_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let cwd = if ch.working_path.is_empty() {
+        room.workspace_path.clone()
+    } else {
+        ch.working_path.clone()
+    };
+
+    if let Some(ref gid) = group_id {
+        let groups = state
+            .storage
+            .list_member_groups(&ch.room_id, &ch.id)
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?;
+        let by_id: HashMap<String, MemberGroup> =
+            groups.into_iter().map(|g| (g.id.clone(), g)).collect();
+        validate_group_parent(&by_id, Some(gid.as_str()), None)
+            .map_err(|e| AppError::new(e, rid.clone()))?;
+    }
+
+    let existing_members = state
+        .storage
+        .list_members(&ch.room_id, &ch.id, false)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if existing_members.iter().any(|m| m.name == name) {
+        return Err(AppError::new(
+            DomainError::conflict("member_name_conflict", "聊天室中已有同名成员"),
+            rid,
+        ));
+    }
+
+    let now = Utc::now();
+    let (session, created_new_session) = match body.session {
+        AddMemberSessionBody::Existing { id, runtime } => {
+            if id.contains('\0') {
+                return Err(AppError::new(
+                    DomainError::invalid_input("validation_error", "Validation error"),
+                    rid,
+                ));
+            }
+            let sid = id.trim().to_string();
+            if sid.is_empty() || sid.chars().count() > 128 {
+                return Err(AppError::new(
+                    DomainError::invalid_input("validation_error", "Session ID cannot be blank"),
+                    rid,
+                ));
+            }
+            let rt = parse_strict_runtime(&runtime).map_err(|e| AppError::new(e, rid.clone()))?;
+            if existing_members.iter().any(|m| {
+                m.session_id
+                    .as_deref()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(&sid))
+            }) {
+                return Err(AppError::new(
+                    DomainError::conflict("member_session_conflict", "该会话已加入本频道"),
+                    rid,
+                ));
+            }
+
+            let rt_candidate =
+                find_runtime_session_candidate(&state, rt.as_str(), &cwd, &sid).await;
+            let stored_global = state
+                .storage
+                .find_session_globally(&sid)
+                .await
+                .map_err(|e| AppError::new(e, rid.clone()))?;
+
+            let session = if let Some(item) = rt_candidate {
+                let archived = item
+                    .get("archived")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let status = item.get("status").and_then(Value::as_str).unwrap_or("idle");
+                if archived {
+                    return Err(AppError::new(
+                        DomainError::conflict(
+                            "session_archived",
+                            "会话已归档；请在原会话客户端恢复后刷新",
+                        )
+                        .with_extra("sessionId", json!(sid)),
+                        rid,
+                    ));
+                }
+                if status == "error" {
+                    return Err(AppError::new(
+                        DomainError::conflict("session_error", "会话状态异常；请检查原会话后刷新")
+                            .with_extra("sessionId", json!(sid)),
+                        rid,
+                    ));
+                }
+                if !matches!(status, "idle" | "active" | "offline") {
+                    return Err(AppError::new(
+                        DomainError::conflict(
+                            "session_not_connected",
+                            "未接入当前消息通道，请刷新后重试",
+                        )
+                        .with_extra("sessionId", json!(sid)),
+                        rid,
+                    ));
+                }
+                if let Some(item_cwd) = item
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if normalize_workspace_identity(item_cwd) != normalize_workspace_identity(&cwd)
+                    {
+                        return Err(AppError::new(
+                            DomainError::conflict(
+                                "session_directory_mismatch",
+                                "会话工作目录与频道工作目录不一致或无法核验",
+                            )
+                            .with_extra("sessionId", json!(sid)),
+                            rid,
+                        ));
+                    }
+                }
+                let item_rt = item
+                    .get("runtime")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(rt.as_str())
+                    .to_string();
+                let item_provider = item
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&item_rt)
+                    .to_string();
+                let item_name = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&sid)
+                    .to_string();
+                let item_model = item
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .or_else(|| stored_global.as_ref().and_then(|g| g.session.model.clone()));
+                Session {
+                    id: sid.clone(),
+                    name: item_name,
+                    provider: item_provider,
+                    can_rename: item_rt == "codex",
+                    runtime: item_rt,
+                    model: item_model,
+                    presence: presence_from_session_status(status, archived),
+                    observed_at: Some(now),
+                }
+            } else if let Some(rec) = stored_global {
+                if normalize_workspace_identity(&rec.workspace_path)
+                    != normalize_workspace_identity(&cwd)
+                {
+                    return Err(AppError::new(
+                        DomainError::conflict(
+                            "session_directory_mismatch",
+                            "会话工作目录与频道工作目录不一致或无法核验",
+                        )
+                        .with_extra("sessionId", json!(sid)),
+                        rid,
+                    ));
+                }
+                let mut sess = rec.session;
+                sess.observed_at = Some(now);
+                sess
+            } else {
+                return Err(AppError::new(
+                    DomainError::not_found("session_not_found", "会话不存在或无法查询"),
+                    rid,
+                ));
+            };
+            (session, false)
+        }
+        AddMemberSessionBody::New {
+            model,
+            runtime,
+            reasoning_effort,
+        } => {
+            if model.contains('\0') {
+                return Err(AppError::new(
+                    DomainError::invalid_input("validation_error", "Validation error"),
+                    rid,
+                ));
+            }
+            let model_trimmed = model.trim().to_string();
+            if model_trimmed.is_empty() || model_trimmed.chars().count() > 200 {
+                return Err(AppError::new(
+                    DomainError::invalid_input("validation_error", "Model cannot be blank"),
+                    rid,
+                ));
+            }
+            let rt = parse_strict_runtime(&runtime).map_err(|e| AppError::new(e, rid.clone()))?;
+            let effort = match reasoning_effort {
+                None => None,
+                Some(raw) => {
+                    if raw.contains('\0') {
+                        return Err(AppError::new(
+                            DomainError::invalid_input("validation_error", "Validation error"),
+                            rid,
+                        ));
+                    }
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+                        return Err(AppError::new(
+                            DomainError::invalid_input(
+                                "validation_error",
+                                "Reasoning effort cannot be blank",
+                            ),
+                            rid,
+                        ));
+                    }
+                    Some(trimmed.to_string())
+                }
+            };
+
+            let created = state
+                .runtime_adapter
+                .create_session(rt.as_str(), &cwd, Some(&model_trimmed), effort.as_deref())
+                .await
+                .map_err(|e| AppError::new(e, rid.clone()))?;
+            let sid = created
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::new(
+                        DomainError::unavailable("session_create_unknown", "创建会话未返回会话 ID"),
+                        rid.clone(),
+                    )
+                })?
+                .to_string();
+            let item_rt = created
+                .get("runtime")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(rt.as_str())
+                .to_string();
+            let item_provider = created
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&item_rt)
+                .to_string();
+            let item_name = created
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&sid)
+                .to_string();
+            let status = created
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("idle");
+            let item_model = created
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or(Some(model_trimmed));
+            let presence = match presence_from_session_status(status, false) {
+                Presence::Unknown => Presence::Available,
+                other => other,
+            };
+            (
+                Session {
+                    id: sid,
+                    name: item_name,
+                    provider: item_provider,
+                    can_rename: item_rt == "codex",
+                    runtime: item_rt,
+                    model: item_model,
+                    presence,
+                    observed_at: Some(now),
+                },
+                true,
+            )
+        }
+    };
+
+    state
+        .storage
+        .upsert_session(&ch.room_id, &session)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    state
+        .runtime_adapter
+        .remember_session_runtime(&session.id, &session.runtime);
+
+    let initials: String = name.chars().take(2).collect::<String>().to_uppercase();
+    let activity = session_activity_for(&session.runtime, session.presence);
+    let member = Member {
+        id: new_tsid(),
+        kind: MemberKind::Agent,
+        session_id: Some(session.id.clone()),
+        group_id,
+        name,
+        initials,
+        presence: session.presence,
+        activity,
+        activity_source: session.runtime.clone(),
+        observed_at: Some(now),
+        deleted_at: None,
+    };
+
+    if let Err(err) = state
+        .storage
+        .insert_member(&ch.room_id, &ch.id, &member)
+        .await
+    {
+        if created_new_session {
+            return Ok(json_error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "code": "member_add_failed",
+                    "error": "会话已创建，添加成员失败",
+                    "requestId": rid,
+                    "outcome": "partial",
+                    "sessionId": session.id,
+                }),
+                &rid,
+            ));
+        }
+        let mapped = if err.code == "resource_conflict" {
+            if err.message.to_ascii_lowercase().contains("session") {
+                DomainError::conflict("member_session_conflict", "该会话已加入本频道")
+            } else {
+                DomainError::conflict("member_name_conflict", "聊天室中已有同名成员")
+            }
+        } else {
+            err
+        };
+        return Err(AppError::new(mapped, rid));
+    }
+
+    let _ = state
+        .storage
+        .append_room_event(&ch.room_id, &ch.id, "room", &ch.room_id, None)
+        .await;
+    let metadata = build_member_metadata(&state, &ch.room_id, &ch.id)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok((
+        StatusCode::CREATED,
+        Json(changed_member_json(&member, None, metadata, None)),
+    )
+        .into_response())
+}
+
 async fn bind_member(
     State(state): State<AppState>,
     Path((channel_id, member_id)): Path<(String, String)>,
@@ -1314,87 +1920,250 @@ async fn bind_member(
     JsonBody(body): JsonBody<BindMemberBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    if body.session_id.contains('\0') {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
+    let sid = body.session_id.trim().to_string();
+    if sid.is_empty() || sid.chars().count() > 128 {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Session ID cannot be blank"),
+            rid,
+        ));
+    }
+    let explicit_runtime = match body.runtime.as_deref() {
+        Some(raw) => Some(parse_strict_runtime(raw).map_err(|e| AppError::new(e, rid.clone()))?),
+        None => None,
+    };
+
     let ch = state
         .storage
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let mut member = state
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let room = state
         .storage
-        .find_member(&ch.room_id, &ch.id, &member_id)
+        .get_room(&ch.room_id)
         .await
-        .map_err(|e| AppError::new(e, rid.clone()))?
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let cwd = if ch.working_path.is_empty() {
+        room.workspace_path.clone()
+    } else {
+        ch.working_path.clone()
+    };
+
+    let active_members = state
+        .storage
+        .list_members(&ch.room_id, &ch.id, false)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let mut member = active_members
+        .iter()
+        .find(|m| m.id == member_id)
+        .cloned()
         .ok_or_else(|| {
             AppError::new(
                 DomainError::not_found("member_not_found", "成员不存在"),
                 rid.clone(),
             )
         })?;
+    if member.kind == MemberKind::Human {
+        return Err(AppError::new(
+            DomainError::invalid_input("human_member_bind_forbidden", "不能给固定用户成员绑定会话"),
+            rid,
+        ));
+    }
+    if member.session_id.is_some() {
+        return Err(AppError::new(
+            DomainError::conflict("member_session_conflict", "该成员已绑定会话，请先解绑"),
+            rid,
+        ));
+    }
+    if active_members.iter().any(|m| {
+        m.id != member.id
+            && m.session_id
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&sid))
+    }) {
+        return Err(AppError::new(
+            DomainError::conflict("member_session_conflict", "该会话已加入本频道"),
+            rid,
+        ));
+    }
+
     let now = Utc::now();
-    if state
+    let existing_session = state
         .storage
-        .find_session(&ch.room_id, &body.session_id)
+        .find_session(&ch.room_id, &sid)
         .await
-        .map_err(|e| AppError::new(e, rid.clone()))?
-        .is_none()
-    {
-        let rt = body
-            .runtime
-            .as_deref()
-            .and_then(|r| match r.trim().to_ascii_lowercase().as_str() {
-                "antigravity" | "agy" => Some(AgentRuntime::Antigravity),
-                "grok" => Some(AgentRuntime::Grok),
-                "claude" | "claude-code" => Some(AgentRuntime::Claude),
-                "codex" => Some(AgentRuntime::Codex),
-                _ => None,
-            })
-            .unwrap_or(AgentRuntime::Codex);
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let probe_runtime = explicit_runtime
+        .map(AgentRuntime::as_str)
+        .or_else(|| {
+            existing_session
+                .as_ref()
+                .map(|s| s.runtime.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("codex");
+
+    let rt_candidate = find_runtime_session_candidate(&state, probe_runtime, &cwd, &sid).await;
+    if let Some(ref item) = rt_candidate {
+        if let Some(item_cwd) = item
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if normalize_workspace_identity(item_cwd) != normalize_workspace_identity(&cwd) {
+                return Err(AppError::new(
+                    DomainError::conflict(
+                        "session_directory_mismatch",
+                        "会话工作目录与频道工作目录不一致或无法核验",
+                    )
+                    .with_extra("sessionId", json!(sid)),
+                    rid,
+                ));
+            }
+        }
+    }
+
+    let (bound_runtime, presence) = if let Some(item) = rt_candidate {
+        let rt_str = item
+            .get("runtime")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(probe_runtime)
+            .to_string();
         let provider = body
             .provider
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| rt.as_str().to_string());
-        let name = body
+            .or_else(|| {
+                item.get("provider")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| rt_str.clone());
+        let sess_name = body
             .name
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| body.session_id.clone());
+            .or_else(|| {
+                item.get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| sid.clone());
+        let sess_model = body.model.or_else(|| {
+            item.get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        });
+        let status = item.get("status").and_then(Value::as_str).unwrap_or("idle");
+        let archived = item
+            .get("archived")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let p = match presence_from_session_status(status, archived) {
+            Presence::Unknown => Presence::Available,
+            other => other,
+        };
         state
             .storage
             .upsert_session(
                 &ch.room_id,
                 &Session {
-                    id: body.session_id.clone(),
-                    name,
+                    id: sid.clone(),
+                    name: sess_name,
                     provider,
-                    runtime: rt.as_str().to_string(),
-                    presence: Presence::Available,
-                    model: body.model,
+                    can_rename: rt_str == "codex",
+                    runtime: rt_str.clone(),
+                    presence: p,
+                    model: sess_model,
                     observed_at: Some(now),
-                    can_rename: false,
                 },
             )
             .await
             .map_err(|e| AppError::new(e, rid.clone()))?;
-    }
-    let bound_runtime = state
-        .storage
-        .find_session(&ch.room_id, &body.session_id)
-        .await
-        .ok()
-        .flatten()
-        .map(|s| s.runtime)
-        .unwrap_or_else(|| "codex".to_string());
+        (rt_str, p)
+    } else if let Some(sess) = existing_session {
+        let p = match sess.presence {
+            Presence::Unknown => Presence::Available,
+            other => other,
+        };
+        (sess.runtime, p)
+    } else {
+        let rt_str = probe_runtime.to_string();
+        let provider = body
+            .provider
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| rt_str.clone());
+        let sess_name = body
+            .name
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| sid.clone());
+        state
+            .storage
+            .upsert_session(
+                &ch.room_id,
+                &Session {
+                    id: sid.clone(),
+                    name: sess_name,
+                    provider,
+                    can_rename: rt_str == "codex",
+                    runtime: rt_str.clone(),
+                    presence: Presence::Available,
+                    model: body.model,
+                    observed_at: Some(now),
+                },
+            )
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?;
+        (rt_str, Presence::Available)
+    };
+
     state
         .runtime_adapter
-        .remember_session_runtime(&body.session_id, &bound_runtime);
-    member.session_id = Some(body.session_id);
-    member.presence = Presence::Available;
+        .remember_session_runtime(&sid, &bound_runtime);
+    member.session_id = Some(sid);
+    member.presence = presence;
+    member.activity = session_activity_for(&bound_runtime, presence);
+    member.activity_source = bound_runtime;
     member.observed_at = Some(now);
     state
         .storage
         .update_member(&ch.room_id, &ch.id, &member)
         .await
+        .map_err(|e| {
+            let mapped = if e.code == "resource_conflict" {
+                DomainError::conflict("member_session_conflict", "该会话已加入本频道")
+            } else {
+                e
+            };
+            AppError::new(mapped, rid.clone())
+        })?;
+    let _ = state
+        .storage
+        .append_room_event(&ch.room_id, &ch.id, "room", &ch.room_id, None)
+        .await;
+    let metadata = build_member_metadata(&state, &ch.room_id, &ch.id)
+        .await
         .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(member).into_response())
+    Ok((
+        StatusCode::CREATED,
+        Json(changed_member_json(&member, None, metadata, None)),
+    )
+        .into_response())
 }
 
 async fn unbind_member(
@@ -1714,13 +2483,100 @@ async fn member_resume(
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let resolved = resolve_member_session(&state, &channel_id, &member_id, &rid).await?;
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let member = state
+        .storage
+        .find_member(&ch.room_id, &ch.id, &member_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?
+        .ok_or_else(|| {
+            AppError::new(
+                DomainError::not_found("member_not_found", "成员不存在"),
+                rid.clone(),
+            )
+        })?;
+    let sid = match (&member.kind, member.session_id.as_deref()) {
+        (MemberKind::Agent, Some(s)) if !s.is_empty() => s.to_string(),
+        _ => {
+            return Err(AppError::new(
+                DomainError::conflict("member_resume_unsupported", "该成员不支持恢复会话"),
+                rid,
+            ));
+        }
+    };
+    let cwd = if ch.working_path.is_empty() {
+        state
+            .storage
+            .get_room(&ch.room_id)
+            .await
+            .map(|r| r.workspace_path)
+            .unwrap_or_default()
+    } else {
+        ch.working_path.clone()
+    };
+    let stored_session = state
+        .storage
+        .find_session(&ch.room_id, &sid)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let runtime = stored_session
+        .as_ref()
+        .map(|s| s.runtime.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("codex")
+        .to_string();
+    state
+        .runtime_adapter
+        .remember_session_runtime(&sid, &runtime);
+
     let res = state
         .runtime_adapter
-        .resume_session(&resolved.session_id, &resolved.cwd)
+        .resume_session(&sid, &cwd)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+
+    let status = res.get("status").and_then(Value::as_str).unwrap_or("idle");
+    let presence = match presence_from_session_status(status, false) {
+        Presence::Unknown => Presence::Available,
+        other => other,
+    };
+    let resumed_name = res
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let resumed_model = res
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let activity = session_activity_for(&runtime, presence);
+    let refreshed = state
+        .storage
+        .update_member_and_session_presence_atomic(
+            &ch.room_id,
+            &ch.id,
+            &member_id,
+            &sid,
+            presence,
+            &activity,
+            &runtime,
+            resumed_name,
+            resumed_model,
+            Utc::now(),
+        )
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let metadata = build_member_metadata(&state, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(res).into_response())
+    Ok(Json(changed_member_json(&refreshed, None, metadata, None)).into_response())
 }
 
 async fn member_close_session(
@@ -1729,13 +2585,81 @@ async fn member_close_session(
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let resolved = resolve_member_session(&state, &channel_id, &member_id, &rid).await?;
-    let res = state
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let member = state
+        .storage
+        .find_member(&ch.room_id, &ch.id, &member_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?
+        .ok_or_else(|| {
+            AppError::new(
+                DomainError::not_found("member_not_found", "成员不存在"),
+                rid.clone(),
+            )
+        })?;
+    let sid = match (&member.kind, member.session_id.as_deref()) {
+        (MemberKind::Agent, Some(s)) if !s.is_empty() => s.to_string(),
+        _ => {
+            return Err(AppError::new(
+                DomainError::conflict("member_close_session_unsupported", "该成员不支持关闭会话"),
+                rid,
+            ));
+        }
+    };
+    if member.presence == Presence::Busy {
+        return Err(AppError::new(
+            DomainError::conflict("member_busy", "该成员正在忙碌，请先打断再关闭会话"),
+            rid,
+        ));
+    }
+    let stored_session = state
+        .storage
+        .find_session(&ch.room_id, &sid)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let runtime = stored_session
+        .as_ref()
+        .map(|s| s.runtime.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("codex")
+        .to_string();
+    state
         .runtime_adapter
-        .close_session(&resolved.session_id)
+        .remember_session_runtime(&sid, &runtime);
+
+    if let Err(err) = state.runtime_adapter.close_session(&sid).await {
+        if !is_session_not_found_error(&err) {
+            return Err(AppError::new(err, rid));
+        }
+    }
+
+    let activity = session_activity_for(&runtime, Presence::Offline);
+    let refreshed = state
+        .storage
+        .update_member_and_session_presence_atomic(
+            &ch.room_id,
+            &ch.id,
+            &member_id,
+            &sid,
+            Presence::Offline,
+            &activity,
+            &runtime,
+            None,
+            None,
+            Utc::now(),
+        )
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let metadata = build_member_metadata(&state, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(res).into_response())
+    Ok(Json(changed_member_json(&refreshed, None, metadata, None)).into_response())
 }
 
 async fn member_get_models(
@@ -1834,20 +2758,68 @@ async fn patch_session(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
     ext: Option<Extension<RequestId>>,
-    JsonBody(body): JsonBody<UpdateSessionModelBody>,
+    JsonBody(body): JsonBody<RenameSessionBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    remember_runtime_from_storage(&state, &session_id).await;
-    let updated = state
-        .runtime_adapter
-        .update_session_model(
-            &session_id,
-            body.model.as_deref(),
-            body.reasoning_effort.as_deref(),
-        )
+    let new_name = normalize_session_name(&body.name, state.config.session_name_max_length)
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let stored = state
+        .storage
+        .find_session_globally(&session_id)
         .await
-        .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(updated).into_response())
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if let Some(ref rec) = stored {
+        let rt = rec.session.runtime.trim().to_ascii_lowercase();
+        if !rt.is_empty() && rt != "codex" {
+            return Ok(json_error_response(
+                StatusCode::BAD_REQUEST,
+                json!({
+                    "code": "session_rename_unsupported",
+                    "error": "当前智能体运行时不支持修改会话名称",
+                    "requestId": rid,
+                }),
+                &rid,
+            ));
+        }
+    }
+
+    match rename_codex_session_rpc(&state, &session_id, &new_name).await {
+        Ok(snapshot) => {
+            let provider = snapshot
+                .provider
+                .or_else(|| stored.as_ref().map(|r| r.session.provider.clone()))
+                .unwrap_or_else(|| "codex".to_string());
+            let model = snapshot
+                .model
+                .or_else(|| stored.as_ref().and_then(|r| r.session.model.clone()));
+            let cwd = snapshot
+                .cwd
+                .or_else(|| stored.as_ref().map(|r| r.workspace_path.clone()));
+            Ok(Json(json!({
+                "id": snapshot.id,
+                "provider": provider,
+                "runtime": "codex",
+                "name": snapshot.name,
+                "status": snapshot.status,
+                "archived": snapshot.archived,
+                "model": model,
+                "reasoningEffort": snapshot.reasoning_effort,
+                "cwd": cwd,
+                "usable": snapshot.usable,
+                "canRename": true,
+            }))
+            .into_response())
+        }
+        Err(rename_err) => Ok(json_error_response(
+            rename_err.status(),
+            json!({
+                "code": rename_err.code(),
+                "error": rename_err.direct_message(),
+                "requestId": rid,
+            }),
+            &rid,
+        )),
+    }
 }
 
 async fn list_session_candidates(
@@ -2068,16 +3040,88 @@ async fn session_models(
 async fn session_close(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
+    uri: Uri,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    remember_runtime_from_storage(&state, &session_id).await;
-    let result = state
-        .runtime_adapter
-        .close_session(&session_id)
+    if uri.query().is_some_and(|q| !q.is_empty()) {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "关闭会话不接受查询参数"),
+            rid,
+        ));
+    }
+    let bindings = state
+        .storage
+        .list_active_session_bindings(&session_id)
         .await
-        .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(result).into_response())
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if !bindings.is_empty() {
+        let serialized_bindings: Vec<Value> = bindings
+            .into_iter()
+            .map(|b| {
+                json!({
+                    "roomId": b.room_id,
+                    "channelId": b.channel_id,
+                    "memberId": b.member_id,
+                    "memberName": b.member_name,
+                })
+            })
+            .collect();
+        return Ok(json_error_response(
+            StatusCode::CONFLICT,
+            json!({
+                "code": "session_bound_elsewhere",
+                "error": "该会话仍有绑定，请先解绑或删除相关成员再关闭",
+                "requestId": rid,
+                "outcome": "rejected",
+                "sessionId": session_id,
+                "bindings": serialized_bindings,
+            }),
+            &rid,
+        ));
+    }
+
+    remember_runtime_from_storage(&state, &session_id).await;
+    let status_label = match state.runtime_adapter.close_session(&session_id).await {
+        Ok(_) => "closed",
+        Err(err) if is_session_not_found_error(&err) => "not_found",
+        Err(err) => {
+            let (status, code, outcome) = if matches!(
+                err.kind,
+                DomainErrorKind::Conflict | DomainErrorKind::InvalidInput
+            ) || err.code == "runtime_rpc_rejected"
+            {
+                (StatusCode::CONFLICT, "session_close_rejected", "rejected")
+            } else {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "session_close_unknown",
+                    "unknown",
+                )
+            };
+            return Ok(json_error_response(
+                status,
+                json!({
+                    "code": code,
+                    "error": err.message,
+                    "requestId": rid,
+                    "outcome": outcome,
+                    "sessionId": session_id,
+                    "recovery": "query_session",
+                }),
+                &rid,
+            ));
+        }
+    };
+    let _ = state
+        .storage
+        .mark_session_offline_globally(&session_id, Utc::now())
+        .await;
+    Ok(Json(json!({
+        "sessionId": session_id,
+        "status": status_label,
+    }))
+    .into_response())
 }
 
 async fn session_bindings(
@@ -2111,7 +3155,7 @@ pub fn router() -> Router<AppState> {
             patch(update_group).delete(delete_group),
         )
         .route("/channel/{channel_id}/member", post(create_member))
-        .route("/channel/{channel_id}/member/add", post(create_member))
+        .route("/channel/{channel_id}/member/add", post(add_member))
         .route(
             "/channel/{channel_id}/member/{member_id}",
             patch(update_member).delete(delete_member),
@@ -2452,7 +3496,7 @@ mod tests {
             Some(json!({ "sessionId": "sess-agy", "runtime": "antigravity" })),
         )
         .await;
-        assert_eq!(st, StatusCode::OK);
+        assert_eq!(st, StatusCode::CREATED);
 
         // Update member name + sessionName on non-codex -> 409 member_update_partial!
         let (st, partial) = json_req(
@@ -2503,7 +3547,7 @@ mod tests {
             Some(json!({ "sessionId": "sess-agy", "runtime": "antigravity" })),
         )
         .await;
-        assert_eq!(st, StatusCode::OK);
+        assert_eq!(st, StatusCode::CREATED);
 
         // DELETE group without confirm_contents -> 409 member_group_not_empty
         let (st, err) = json_req(
@@ -2547,7 +3591,7 @@ mod tests {
             Some(json!({ "sessionId": "sess-keep", "runtime": "antigravity" })),
         )
         .await;
-        assert_eq!(st, StatusCode::OK);
+        assert_eq!(st, StatusCode::CREATED);
         let (st, plain_del) = json_req(
             &app,
             "DELETE",
@@ -2571,5 +3615,478 @@ mod tests {
         assert_eq!(removed_resp["sessionClose"]["sessionId"], "sess-agy");
         assert_eq!(removed_resp["sessionClose"]["status"], "closed");
         assert_eq!(*adapter.closed_sessions.lock().unwrap(), vec!["sess-agy"]);
+    }
+
+    #[tokio::test]
+    async fn member_add_bind_archived_guards_and_session_control_contracts() {
+        #[derive(Default)]
+        struct FullMockAdapter {
+            closed: Mutex<Vec<String>>,
+            created_counter: Mutex<u64>,
+            sessions: Mutex<Vec<Value>>,
+        }
+
+        impl RuntimeAdapterPort for FullMockAdapter {
+            fn list_models<'a>(
+                &'a self,
+                runtime: &'a str,
+                session_id: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_models(runtime, session_id)
+            }
+
+            fn list_sessions<'a>(
+                &'a self,
+                _runtime: &'a str,
+                _cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                let list = self.sessions.lock().unwrap().clone();
+                Box::pin(async move { Ok(Value::Array(list)) })
+            }
+
+            fn create_session<'a>(
+                &'a self,
+                runtime: &'a str,
+                cwd: &'a str,
+                model: Option<&'a str>,
+                effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                let mut cnt = self.created_counter.lock().unwrap();
+                *cnt += 1;
+                let id = format!("00000000-0000-4000-8000-0000000000{:02}", *cnt);
+                let rt = runtime.to_string();
+                let cwd_s = cwd.to_string();
+                let m = model.unwrap_or("gpt-5.4").to_string();
+                let e = effort.map(ToOwned::to_owned);
+                let entry = json!({
+                    "id": id,
+                    "provider": "openai",
+                    "runtime": rt,
+                    "name": "New Mock Session",
+                    "status": "idle",
+                    "archived": false,
+                    "model": m,
+                    "reasoningEffort": e,
+                    "cwd": cwd_s,
+                });
+                self.sessions.lock().unwrap().push(entry.clone());
+                Box::pin(async move { Ok(entry) })
+            }
+
+            fn resume_session<'a>(
+                &'a self,
+                session_id: &'a str,
+                cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                let sid = session_id.to_string();
+                let cwd_s = cwd.to_string();
+                Box::pin(async move {
+                    Ok(json!({
+                        "id": sid,
+                        "provider": "openai",
+                        "runtime": "codex",
+                        "name": "Resumed Session",
+                        "status": "idle",
+                        "cwd": cwd_s,
+                    }))
+                })
+            }
+
+            fn interrupt_session<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.interrupt_session(session_id)
+            }
+
+            fn close_session<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                let sid = session_id.to_string();
+                self.closed.lock().unwrap().push(sid.clone());
+                Box::pin(async move { Ok(json!({ "sessionId": sid, "status": "closed" })) })
+            }
+
+            fn update_session_model<'a>(
+                &'a self,
+                session_id: &'a str,
+                model: Option<&'a str>,
+                reasoning_effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.update_session_model(session_id, model, reasoning_effort)
+            }
+
+            fn list_member_mcp<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_member_mcp(session_id)
+            }
+
+            fn list_channel_skills<'a>(
+                &'a self,
+                cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_channel_skills(cwd)
+            }
+
+            fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>> {
+                NoopRuntimeAdapterPort.apply_codex_proxy()
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("phase2_members.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+        let ws = dir.path().to_string_lossy().to_string();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: ws.clone(),
+                raw_workspace_path: ws.clone(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        for (cid, name, is_def, status) in [
+            ("c1", "default", true, ChannelStatus::Active),
+            ("c2", "dev", false, ChannelStatus::Active),
+            ("c_arch", "arch", false, ChannelStatus::Archived),
+        ] {
+            storage
+                .insert_channel(&Channel {
+                    id: cid.into(),
+                    room_id: "r1".into(),
+                    name: name.into(),
+                    description: String::new(),
+                    working_path: ws.clone(),
+                    is_default: is_def,
+                    status,
+                    workspace_kind: WorkspaceKind::Existing,
+                    branch: None,
+                    base_branch: None,
+                    base_commit: None,
+                    created_at: Some(now),
+                    archived_at: (status == ChannelStatus::Archived).then_some(now),
+                })
+                .await
+                .unwrap();
+        }
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "用户".into(),
+                    initials: "用".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "user".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member_group(&MemberGroup {
+                id: "g_arch".into(),
+                room_id: "r1".into(),
+                channel_id: "c_arch".into(),
+                name: "ExistingArchGroup".into(),
+                parent_group_id: None,
+                deleted_at: None,
+            })
+            .await
+            .unwrap();
+
+        let adapter = Arc::new(FullMockAdapter::default());
+        adapter.sessions.lock().unwrap().push(json!({
+            "id": "11111111-1111-4111-8111-111111111111",
+            "provider": "openai",
+            "runtime": "codex",
+            "name": "Existing Session",
+            "status": "idle",
+            "archived": false,
+            "model": "gpt-5.4",
+            "cwd": ws,
+        }));
+        adapter.sessions.lock().unwrap().push(json!({
+            "id": "22222222-2222-4222-8222-222222222222",
+            "provider": "openai",
+            "runtime": "codex",
+            "name": "Wrong Dir Session",
+            "status": "idle",
+            "archived": false,
+            "model": "gpt-5.4",
+            "cwd": "/tmp/some-other-dir-for-mismatch",
+        }));
+
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage.clone(),
+        )
+        .unwrap()
+        .with_runtime_adapter(adapter.clone());
+        let app = crate::build_app(state);
+
+        // 1. Archived channel rejects group create & update with 409 channel_archived
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c_arch/member/group",
+            Some(json!({ "name": "Nope" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err["code"], "channel_archived");
+
+        let (st, err) = json_req(
+            &app,
+            "PATCH",
+            "/api/channel/c_arch/member/group/g_arch",
+            Some(json!({ "name": "Nope2" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err["code"], "channel_archived");
+
+        // 2. POST /member/add with kind="new" creates session and returns 201 ChangedMember
+        let (st, added_new) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c1/member/add",
+            Some(json!({
+                "name": "NewBot",
+                "session": { "kind": "new", "model": "gpt-5.4", "runtime": "codex" }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(added_new["name"], "NewBot");
+        assert!(added_new["metadata"]["room"]["id"] == "r1");
+        let new_sid = added_new["sessionId"].as_str().unwrap().to_string();
+        let new_mid = added_new["id"].as_str().unwrap().to_string();
+
+        // POST /member/add with kind="existing" (matching cwd) -> 201
+        let (st, added_existing) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c1/member/add",
+            Some(json!({
+                "name": "ExistingBot",
+                "session": {
+                    "kind": "existing",
+                    "id": "11111111-1111-4111-8111-111111111111",
+                    "runtime": "codex"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(
+            added_existing["sessionId"],
+            "11111111-1111-4111-8111-111111111111"
+        );
+
+        // Duplicate session in same channel -> 409 member_session_conflict
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c1/member/add",
+            Some(json!({
+                "name": "DupSessBot",
+                "session": {
+                    "kind": "existing",
+                    "id": "11111111-1111-4111-8111-111111111111",
+                    "runtime": "codex"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err["code"], "member_session_conflict");
+
+        // Mismatched cwd -> 409 session_directory_mismatch
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c1/member/add",
+            Some(json!({
+                "name": "WrongDirBot",
+                "session": {
+                    "kind": "existing",
+                    "id": "22222222-2222-4222-8222-222222222222",
+                    "runtime": "codex"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err["code"], "session_directory_mismatch");
+
+        // 3. POST /bind rejects human member (422) and archived channel (409)
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c1/member/u1/bind",
+            Some(json!({ "sessionId": "11111111-1111-4111-8111-111111111111" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err["code"], "human_member_bind_forbidden");
+
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c_arch/member/any/bind",
+            Some(json!({ "sessionId": "11111111-1111-4111-8111-111111111111" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err["code"], "channel_archived");
+
+        // Bind new_sid into c2 too (shared across c1 & c2)
+        let (st, c2_m) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c2/member",
+            Some(json!({ "name": "C2Peer" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let c2_mid = c2_m["id"].as_str().unwrap().to_string();
+        let (st, bound_c2) = json_req(
+            &app,
+            "POST",
+            &format!("/api/channel/c2/member/{c2_mid}/bind"),
+            Some(json!({ "sessionId": new_sid, "runtime": "codex" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert!(bound_c2["metadata"]["room"]["id"] == "r1");
+
+        // 4. PATCH /api/session/{id} rejects non-codex with 400 session_rename_unsupported
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "33333333-3333-4333-8333-333333333333".into(),
+                    name: "Agy".into(),
+                    provider: "antigravity".into(),
+                    runtime: "antigravity".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+        let (st, err) = json_req(
+            &app,
+            "PATCH",
+            "/api/session/33333333-3333-4333-8333-333333333333",
+            Some(json!({ "name": "NewName" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(err["code"], "session_rename_unsupported");
+
+        // 5. POST /api/session/{id}/close rejects query params (422) & active bindings (409)
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            &format!("/api/session/{new_sid}/close?force=true"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err["code"], "validation_error");
+
+        let (st, err) =
+            json_req(&app, "POST", &format!("/api/session/{new_sid}/close"), None).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err["code"], "session_bound_elsewhere");
+        assert_eq!(err["bindings"].as_array().unwrap().len(), 2);
+
+        // 6. POST /member/{id}/close-session closes session, marks ALL bound members offline, returns ChangedMember
+        let (st, closed_m) = json_req(
+            &app,
+            "POST",
+            &format!("/api/channel/c1/member/{new_mid}/close-session"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(closed_m["id"], new_mid);
+        assert_eq!(closed_m["presence"], "offline");
+        assert!(closed_m["metadata"]["room"]["id"] == "r1");
+        assert_eq!(
+            storage
+                .find_member("r1", "c2", &c2_mid)
+                .await
+                .unwrap()
+                .unwrap()
+                .presence,
+            Presence::Offline
+        );
+
+        // POST /member/{id}/resume marks member available and returns ChangedMember
+        let (st, resumed_m) = json_req(
+            &app,
+            "POST",
+            &format!("/api/channel/c1/member/{new_mid}/resume"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(resumed_m["id"], new_mid);
+        assert_eq!(resumed_m["presence"], "available");
+        assert!(resumed_m["metadata"]["room"]["id"] == "r1");
+
+        // Unbind both members, then POST /api/session/{id}/close succeeds with 200 closed
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/channel/c1/member/{new_mid}/unbind"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = json_req(
+            &app,
+            "POST",
+            &format!("/api/channel/c2/member/{c2_mid}/unbind"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, closed_s) =
+            json_req(&app, "POST", &format!("/api/session/{new_sid}/close"), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(closed_s["status"], "closed");
+        assert_eq!(
+            storage
+                .find_session("r1", &new_sid)
+                .await
+                .unwrap()
+                .unwrap()
+                .presence,
+            Presence::Offline
+        );
     }
 }
