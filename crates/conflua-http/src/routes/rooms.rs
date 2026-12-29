@@ -278,14 +278,85 @@ fn validate_worktree_removal_preview(
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
 struct SnapshotQuery {
     member_id: Option<String>,
     keyword: Option<String>,
     before_seq: Option<i64>,
     after_seq: Option<i64>,
-    #[serde(default = "default_limit_50")]
+    around_seq: Option<i64>,
     limit: i64,
+}
+
+fn parse_snapshot_query(
+    raw: &std::collections::HashMap<String, String>,
+) -> Result<SnapshotQuery, DomainError> {
+    let parse_opt_pos_i64 = |key: &str| -> Result<Option<i64>, DomainError> {
+        let Some(val) = raw.get(key).filter(|s| !s.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let n = val
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| DomainError::invalid_input("validation_error", "Validation error"))?;
+        if n < 1 {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "Validation error",
+            ));
+        }
+        Ok(Some(n))
+    };
+
+    let member_id = raw.get("member_id").filter(|s| !s.is_empty()).cloned();
+    let keyword = match raw.get("keyword") {
+        Some(k) => {
+            if k.contains('\0') || k.chars().count() > 200 {
+                return Err(DomainError::invalid_input(
+                    "validation_error",
+                    "Validation error",
+                ));
+            }
+            Some(k.clone())
+        }
+        None => None,
+    };
+    let before_seq = parse_opt_pos_i64("before_seq")?;
+    let after_seq = parse_opt_pos_i64("after_seq")?;
+    let around_seq = parse_opt_pos_i64("around_seq")?;
+    let cursor_count = usize::from(before_seq.is_some())
+        + usize::from(after_seq.is_some())
+        + usize::from(around_seq.is_some());
+    if cursor_count > 1 {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            "before_seq、after_seq、around_seq 只能指定一个",
+        ));
+    }
+    let limit = match raw.get("limit").filter(|s| !s.trim().is_empty()) {
+        Some(v) => {
+            let n = v
+                .trim()
+                .parse::<i64>()
+                .map_err(|_| DomainError::invalid_input("validation_error", "Validation error"))?;
+            if !(1..=200).contains(&n) {
+                return Err(DomainError::invalid_input(
+                    "validation_error",
+                    "Validation error",
+                ));
+            }
+            n
+        }
+        None => default_limit_50(),
+    };
+
+    Ok(SnapshotQuery {
+        member_id,
+        keyword,
+        before_seq,
+        after_seq,
+        around_seq,
+        limit,
+    })
 }
 
 fn default_limit_50() -> i64 {
@@ -1544,54 +1615,68 @@ async fn build_metadata_object(
 async fn channel_snapshot(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
-    Query(query): Query<SnapshotQuery>,
+    Query(raw_query): Query<std::collections::HashMap<String, String>>,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let ch = state
+    let query = parse_snapshot_query(&raw_query).map_err(|e| AppError::new(e, rid.clone()))?;
+    let mut ch = state
         .storage
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    fill_channel_working_path(&state, &mut ch).await;
     let mut map = build_metadata_object(&state, &ch)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let limit = query.limit.clamp(1, 200);
-    let mut messages = state
-        .storage
-        .select_message_window(
-            &ch.room_id,
-            &ch.id,
-            &MessageFilter {
-                member_id: query.member_id,
-                keyword: query.keyword,
-                before_seq: query.before_seq,
-                after_seq: query.after_seq,
-                limit: (limit + 1).min(200),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|e| AppError::new(e, rid))?;
-    let has_more = messages.len() > limit as usize;
-    if has_more {
-        let excess = messages.len() - limit as usize;
-        messages.drain(..excess);
-    }
-    let next_before_seq = if has_more {
-        messages.first().map(|m| m.seq)
+
+    let filter = MessageFilter {
+        member_id: query.member_id,
+        keyword: query.keyword,
+        before_seq: query.before_seq,
+        after_seq: query.after_seq,
+        limit: query.limit,
+        ..Default::default()
+    };
+    let page = if let Some(around_seq) = query.around_seq {
+        state
+            .storage
+            .select_around_message_window(&ch.room_id, &ch.id, around_seq, &filter)
+            .await
+            .map_err(|e| AppError::new(e, rid))?
+    } else if query.after_seq.is_some() {
+        state
+            .storage
+            .select_message_window_page(&ch.room_id, &ch.id, &filter, true)
+            .await
+            .map_err(|e| AppError::new(e, rid))?
+    } else {
+        state
+            .storage
+            .select_message_window_page(&ch.room_id, &ch.id, &filter, false)
+            .await
+            .map_err(|e| AppError::new(e, rid))?
+    };
+
+    let next_before_seq = if page.has_more {
+        page.messages.first().map(|m| m.seq)
+    } else {
+        None
+    };
+    let next_after_seq = if page.has_newer {
+        page.messages.last().map(|m| m.seq)
     } else {
         None
     };
 
     map.insert(
         "messages".into(),
-        serde_json::to_value(&messages).unwrap_or(json!([])),
+        serde_json::to_value(&page.messages).unwrap_or(json!([])),
     );
-    map.insert("hasMore".into(), json!(has_more));
+    map.insert("hasMore".into(), json!(page.has_more));
     map.insert("nextBeforeSeq".into(), json!(next_before_seq));
-    map.insert("hasNewer".into(), json!(false));
-    map.insert("nextAfterSeq".into(), serde_json::Value::Null);
+    map.insert("hasNewer".into(), json!(page.has_newer));
+    map.insert("nextAfterSeq".into(), json!(next_after_seq));
     map.insert("channelId".into(), json!(ch.id));
     map.insert("workingPath".into(), json!(ch.working_path));
     map.insert("status".into(), json!(ch.status));

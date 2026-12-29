@@ -393,7 +393,20 @@ impl StorageDeliveryCoordinator {
 
 impl DeliveryCoordinator for StorageDeliveryCoordinator {
     fn recover<'a>(&'a self) -> BoxFuture<'a, Result<(), String>> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            let interrupted = self
+                .storage
+                .interrupt_submitting_deliveries(Utc::now())
+                .await
+                .map_err(|e| e.to_string())?;
+            if !interrupted.is_empty() {
+                tracing::info!(
+                    count = interrupted.len(),
+                    "recovered interrupted submitting deliveries as unknown"
+                );
+            }
+            Ok(())
+        })
     }
 
     fn claim_activation<'a>(
@@ -883,6 +896,63 @@ mod tests {
             .await
             .unwrap()
             .is_none());
+
+        // Simulate crash recovery on a second submitting delivery
+        let crash_delivery_id = new_tsid();
+        let mut crash_msg = Message {
+            id: new_tsid(),
+            publication_id: Some("pub-coord-crash".into()),
+            seq: 0,
+            sender_id: "u1".into(),
+            sender_name: "用户".into(),
+            content: "interrupted".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec!["a1".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["a1".into()],
+            reply_to_message_id: None,
+            created_at: now,
+            deliveries: vec![Delivery {
+                id: crash_delivery_id.clone(),
+                target_member_id: "a1".into(),
+                target_session_id: "sess-1".into(),
+                client_message_id: "cm-coord-crash".into(),
+                status: DeliveryStatus::Submitting,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: None,
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+            }],
+        };
+        let crash_created = match storage
+            .publish_message_atomic("r1", "c1", &mut crash_msg)
+            .await
+            .unwrap()
+        {
+            PublishOutcome::Created(m) => m,
+            PublishOutcome::Existing(_) => panic!("expected created"),
+        };
+        coord.recover().await.expect("recover must succeed");
+        let crash_loaded = storage
+            .find_message("r1", "c1", &crash_created.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(crash_loaded.deliveries[0].status, DeliveryStatus::Unknown);
+        assert_eq!(
+            crash_loaded.deliveries[0].error.as_deref(),
+            Some(conflua_storage::repo::messages::INTERRUPTED_SUBMISSION_ERROR)
+        );
 
         // Complete updates delivery + appends room_event atomically.
         let before_ev = storage.latest_event_id("r1", "c1").await.unwrap();
