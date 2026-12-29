@@ -20,6 +20,29 @@ use std::collections::{HashMap, HashSet};
 use crate::error::{deserialize_some, get_req_id, AppError, AppResult, JsonBody, RequestId};
 use crate::state::AppState;
 
+/// Compare two workspace paths, tolerating OS symlink aliases (e.g. macOS `/tmp` vs `/private/tmp`).
+fn workspace_paths_match(left: &str, right: &str) -> bool {
+    let left_trimmed = left.trim();
+    let right_trimmed = right.trim();
+    if left_trimmed.is_empty() || right_trimmed.is_empty() {
+        return false;
+    }
+    if normalize_workspace_identity(left_trimmed) == normalize_workspace_identity(right_trimmed) {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(left_trimmed),
+        std::fs::canonicalize(right_trimmed),
+    ) {
+        (Ok(a), Ok(b)) => {
+            a == b
+                || normalize_workspace_identity(&a.to_string_lossy())
+                    == normalize_workspace_identity(&b.to_string_lossy())
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateGroupBody {
@@ -518,120 +541,44 @@ async fn rename_codex_session_rpc(
     session_id: &str,
     new_name: &str,
 ) -> Result<CodexRenamedSnapshot, SessionRenameErr> {
-    use conflua_runtimes::codex::rpc::CodexStdioClient;
-    use conflua_runtimes::process::https_proxy_overrides;
-    use conflua_runtimes::traits::RuntimeError;
-    use std::time::Duration;
-
-    let prefs = state.preferences.load().unwrap_or_default();
-    let codex_prefs = prefs.agents.and_then(|a| a.codex);
-    let codex_path = codex_prefs
-        .as_ref()
-        .and_then(|c| c.path.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("codex")
-        .to_string();
-    let proxy = codex_prefs
-        .as_ref()
-        .and_then(|c| c.https_proxy.as_deref())
-        .map(str::trim)
-        .unwrap_or("");
-    let env = https_proxy_overrides(proxy);
-    let env_opt = (!env.is_empty()).then_some(&env);
-    let command = vec![
-        codex_path,
-        "app-server".to_string(),
-        "--listen".to_string(),
-        "stdio://".to_string(),
-    ];
-
-    let client = CodexStdioClient::spawn(&command, Duration::from_secs(15), env_opt, None)
+    let payload = match state
+        .runtime_adapter
+        .rename_session(session_id, new_name)
         .await
-        .map_err(|_| {
-            SessionRenameErr::Unavailable("无法连接 Codex 共享 daemon，请稍后重试".into())
-        })?;
-
-    let rpc_result = async {
-        client
-            .call(
-                "initialize",
-                json!({
-                    "clientInfo": {
-                        "name": "conflua",
-                        "version": state.config.version,
-                    }
-                }),
-            )
-            .await?;
-        client.notify("initialized", json!({})).await?;
-        client
-            .call(
-                "thread/name/set",
-                json!({ "threadId": session_id, "name": new_name }),
-            )
-            .await?;
-        client
-            .call(
-                "thread/read",
-                json!({ "threadId": session_id, "includeTurns": false }),
-            )
-            .await
-    }
-    .await;
-    client.close().await;
-
-    let read_payload = match rpc_result {
+    {
         Ok(val) => val,
-        Err(RuntimeError::RpcRejected { code, message, .. }) => {
-            let detail = message.to_ascii_lowercase();
-            if code != -32601
-                && [
-                    "not found",
-                    "no rollout found",
-                    "unknown thread",
-                    "does not exist",
-                ]
-                .iter()
-                .any(|tok| detail.contains(tok))
-            {
-                return Err(SessionRenameErr::NotFound("会话不存在或无法查询".into()));
-            }
-            return Err(SessionRenameErr::Rejected("Codex 拒绝修改会话名称".into()));
-        }
-        Err(_) => {
-            return Err(SessionRenameErr::Unavailable(
-                "无法连接 Codex 共享 daemon，请稍后重试".into(),
-            ));
+        Err(err) => {
+            return Err(match err.code.as_str() {
+                "session_not_found" => SessionRenameErr::NotFound(err.message),
+                "session_rename_rejected" => SessionRenameErr::Rejected(err.message),
+                "session_rename_unsupported" => SessionRenameErr::Unsupported(err.message),
+                _ => match err.kind {
+                    DomainErrorKind::NotFound => SessionRenameErr::NotFound(err.message),
+                    DomainErrorKind::Conflict => SessionRenameErr::Rejected(err.message),
+                    DomainErrorKind::InvalidInput => SessionRenameErr::Unsupported(err.message),
+                    _ => SessionRenameErr::Unavailable(err.message),
+                },
+            });
         }
     };
 
-    let thread = read_payload.get("thread").unwrap_or(&read_payload);
-    let returned_id = thread
+    let returned_id = payload
         .get("id")
         .and_then(Value::as_str)
+        .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(session_id);
-    if !returned_id.eq_ignore_ascii_case(session_id) {
-        return Err(SessionRenameErr::Unavailable(
-            "无法连接 Codex 共享 daemon，请稍后重试".into(),
-        ));
-    }
-    let returned_name = thread
+        .unwrap_or(session_id)
+        .to_string();
+    let returned_name = payload
         .get("name")
-        .or_else(|| thread.get("title"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .unwrap_or("");
-    if returned_name != new_name {
-        return Err(SessionRenameErr::Rejected(
-            "Codex 未确认会话的新名称".into(),
-        ));
-    }
-
-    let raw_status = thread
+        .filter(|s| !s.is_empty())
+        .unwrap_or(new_name)
+        .to_string();
+    let raw_status = payload
         .get("status")
-        .and_then(|s| s.as_str().or_else(|| s.get("type").and_then(Value::as_str)))
+        .and_then(Value::as_str)
         .unwrap_or("idle");
     let status = match raw_status {
         "active" | "busy" => "active",
@@ -641,31 +588,33 @@ async fn rename_codex_session_rpc(
         _ => "idle",
     }
     .to_string();
-    let archived = thread
+    let archived = payload
         .get("archived")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let usable = !archived && matches!(status.as_str(), "idle" | "active" | "offline");
-    let provider = thread
-        .get("modelProvider")
-        .or_else(|| thread.get("provider"))
+    let usable = payload
+        .get("usable")
+        .and_then(Value::as_bool)
+        .unwrap_or(!archived && matches!(status.as_str(), "idle" | "active" | "offline"));
+    let provider = payload
+        .get("provider")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    let model = thread
+    let model = payload
         .get("model")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    let reasoning_effort = thread
+    let reasoning_effort = payload
         .get("reasoningEffort")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    let cwd = thread
+    let cwd = payload
         .get("cwd")
         .and_then(Value::as_str)
         .map(str::trim)
@@ -674,13 +623,13 @@ async fn rename_codex_session_rpc(
 
     let _ = state
         .storage
-        .update_session_name_globally(session_id, new_name, Utc::now())
+        .update_session_name_globally(session_id, &returned_name, Utc::now())
         .await;
 
     Ok(CodexRenamedSnapshot {
-        id: returned_id.to_string(),
+        id: returned_id,
         provider,
-        name: new_name.to_string(),
+        name: returned_name,
         status,
         archived,
         model,
@@ -1660,8 +1609,7 @@ async fn add_member(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                 {
-                    if normalize_workspace_identity(item_cwd) != normalize_workspace_identity(&cwd)
-                    {
+                    if !workspace_paths_match(item_cwd, &cwd) {
                         return Err(AppError::new(
                             DomainError::conflict(
                                 "session_directory_mismatch",
@@ -1711,9 +1659,7 @@ async fn add_member(
                     observed_at: Some(now),
                 }
             } else if let Some(rec) = stored_global {
-                if normalize_workspace_identity(&rec.workspace_path)
-                    != normalize_workspace_identity(&cwd)
-                {
+                if !workspace_paths_match(&rec.workspace_path, &cwd) {
                     return Err(AppError::new(
                         DomainError::conflict(
                             "session_directory_mismatch",
@@ -2025,7 +1971,7 @@ async fn bind_member(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if normalize_workspace_identity(item_cwd) != normalize_workspace_identity(&cwd) {
+            if !workspace_paths_match(item_cwd, &cwd) {
                 return Err(AppError::new(
                     DomainError::conflict(
                         "session_directory_mismatch",
@@ -2979,6 +2925,11 @@ async fn list_session_candidates(
             .cloned()
             .unwrap_or(serde_json::Value::Null);
         let item_cwd = item.get("cwd").cloned().unwrap_or(serde_json::Value::Null);
+        if let Some(candidate_cwd) = item_cwd.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if !cwd.trim().is_empty() && !workspace_paths_match(candidate_cwd, &cwd) {
+                continue;
+            }
+        }
 
         let usable = !archived && matches!(status.as_str(), "idle" | "active" | "offline");
         let presence = if !usable {
@@ -4645,5 +4596,360 @@ mod tests {
         assert_eq!(err["code"], "member_add_failed");
         assert_eq!(err["outcome"], "partial");
         assert_eq!(err["sessionId"], "66666666-6666-4666-8666-666666666666");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlink_workspace_paths_match_for_candidates_add_existing_and_bind_member() {
+        use crate::ports::{BoxFuture, NoopRuntimeAdapterPort, RuntimeAdapterPort};
+        use conflua_domain::models::{Channel, ChannelStatus, Room, Session, WorkspaceKind};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use std::os::unix::fs::symlink;
+        use std::sync::{Arc, Mutex};
+        use tempfile::tempdir;
+
+        #[derive(Default)]
+        struct CandidateMockAdapter {
+            sessions: Mutex<Vec<Value>>,
+        }
+
+        impl RuntimeAdapterPort for CandidateMockAdapter {
+            fn list_models<'a>(
+                &'a self,
+                runtime: &'a str,
+                session_id: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_models(runtime, session_id)
+            }
+
+            fn list_sessions<'a>(
+                &'a self,
+                _runtime: &'a str,
+                _cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                let items = self.sessions.lock().unwrap().clone();
+                Box::pin(async move { Ok(Value::Array(items)) })
+            }
+
+            fn create_session<'a>(
+                &'a self,
+                runtime: &'a str,
+                cwd: &'a str,
+                model: Option<&'a str>,
+                effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.create_session(runtime, cwd, model, effort)
+            }
+
+            fn resume_session<'a>(
+                &'a self,
+                session_id: &'a str,
+                cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.resume_session(session_id, cwd)
+            }
+
+            fn interrupt_session<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.interrupt_session(session_id)
+            }
+
+            fn close_session<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.close_session(session_id)
+            }
+
+            fn update_session_model<'a>(
+                &'a self,
+                session_id: &'a str,
+                model: Option<&'a str>,
+                reasoning_effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.update_session_model(session_id, model, reasoning_effort)
+            }
+
+            fn list_member_mcp<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_member_mcp(session_id)
+            }
+
+            fn list_channel_skills<'a>(
+                &'a self,
+                cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_channel_skills(cwd)
+            }
+
+            fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>> {
+                NoopRuntimeAdapterPort.apply_codex_proxy()
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let real_ws = dir.path().join("real-workspace");
+        let link_ws = dir.path().join("link-workspace");
+        let other_ws = dir.path().join("other-workspace");
+        std::fs::create_dir_all(&real_ws).unwrap();
+        std::fs::create_dir_all(&other_ws).unwrap();
+        symlink(&real_ws, &link_ws).unwrap();
+
+        let canonical_ws = std::fs::canonicalize(&real_ws)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let link_ws_str = link_ws.to_string_lossy().to_string();
+        let other_ws_str = std::fs::canonicalize(&other_ws)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert_ne!(
+            normalize_workspace_identity(&link_ws_str),
+            normalize_workspace_identity(&canonical_ws),
+            "test requires distinct lexical paths pointing to the same canonical directory"
+        );
+
+        let db = dir.path().join("symlink_match.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r_link".into(),
+                name: "symlink-room".into(),
+                workspace_path: link_ws_str.clone(),
+                raw_workspace_path: link_ws_str.clone(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c_link".into(),
+                room_id: "r_link".into(),
+                name: "default".into(),
+                description: String::new(),
+                working_path: link_ws_str.clone(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+
+        // Also seed a second room using the canonical path to exercise `add_member`'s
+        // stored_global fallback path when the session is absent from runtime candidates.
+        storage
+            .insert_room(&Room {
+                id: "r_canon".into(),
+                name: "canonical-room".into(),
+                workspace_path: canonical_ws.clone(),
+                raw_workspace_path: canonical_ws.clone(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .upsert_session(
+                "r_canon",
+                &Session {
+                    id: "33333333-3333-4333-8333-333333333333".into(),
+                    name: "Stored Canonical Session".into(),
+                    provider: "openai".into(),
+                    runtime: "codex".into(),
+                    model: Some("gpt-5.4".into()),
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+
+        let adapter = Arc::new(CandidateMockAdapter::default());
+        adapter.sessions.lock().unwrap().extend([
+            json!({
+                "id": "11111111-1111-4111-8111-111111111111",
+                "provider": "openai",
+                "runtime": "codex",
+                "name": "Canonical Add Session",
+                "status": "idle",
+                "archived": false,
+                "model": "gpt-5.4",
+                "cwd": canonical_ws,
+            }),
+            json!({
+                "id": "22222222-2222-4222-8222-222222222222",
+                "provider": "openai",
+                "runtime": "codex",
+                "name": "Canonical Bind Session",
+                "status": "idle",
+                "archived": false,
+                "model": "gpt-5.4",
+                "cwd": canonical_ws,
+            }),
+            json!({
+                "id": "44444444-4444-4444-8444-444444444444",
+                "provider": "openai",
+                "runtime": "codex",
+                "name": "Different Dir Session",
+                "status": "idle",
+                "archived": false,
+                "model": "gpt-5.4",
+                "cwd": other_ws_str,
+            }),
+        ]);
+
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap()
+        .with_runtime_adapter(adapter);
+        let app = crate::build_app(state);
+
+        // 1. Candidate listing keeps symlink-equivalent canonical sessions and filters out true mismatches.
+        let (st, candidates) = json_req(
+            &app,
+            "GET",
+            "/api/channel/c_link/session?runtime=codex",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let cand_ids: Vec<&str> = candidates
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.get("id").and_then(Value::as_str))
+            .collect();
+        assert!(cand_ids.contains(&"11111111-1111-4111-8111-111111111111"));
+        assert!(cand_ids.contains(&"22222222-2222-4222-8222-222222222222"));
+        assert!(!cand_ids.contains(&"44444444-4444-4444-8444-444444444444"));
+
+        // 2. add_member(existing) with runtime candidate canonical cwd -> 201 Created.
+        let (st, added) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c_link/member/add",
+            Some(json!({
+                "name": "SymlinkAddBot",
+                "session": {
+                    "kind": "existing",
+                    "id": "11111111-1111-4111-8111-111111111111",
+                    "runtime": "codex"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "unexpected response: {added}");
+        assert_eq!(added["sessionId"], "11111111-1111-4111-8111-111111111111");
+
+        // 3. add_member(existing) via stored_global canonical workspace_path -> 201 Created.
+        let (st, added_stored) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c_link/member/add",
+            Some(json!({
+                "name": "SymlinkStoredBot",
+                "session": {
+                    "kind": "existing",
+                    "id": "33333333-3333-4333-8333-333333333333",
+                    "runtime": "codex"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::CREATED,
+            "unexpected response: {added_stored}"
+        );
+        assert_eq!(
+            added_stored["sessionId"],
+            "33333333-3333-4333-8333-333333333333"
+        );
+
+        // 4. bind_member with runtime candidate canonical cwd -> 201 Created.
+        let (st, created_member) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c_link/member",
+            Some(json!({ "name": "SymlinkBindBot" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let bind_mid = created_member["id"].as_str().unwrap().to_string();
+        let (st, bound) = json_req(
+            &app,
+            "POST",
+            &format!("/api/channel/c_link/member/{bind_mid}/bind"),
+            Some(json!({
+                "sessionId": "22222222-2222-4222-8222-222222222222",
+                "runtime": "codex"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "unexpected response: {bound}");
+        assert_eq!(bound["sessionId"], "22222222-2222-4222-8222-222222222222");
+
+        // 5. Truly different directory STILL strictly returns 409 session_directory_mismatch
+        //    for both add_member(existing) and bind_member.
+        let (st, err_add) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c_link/member/add",
+            Some(json!({
+                "name": "OtherDirAddBot",
+                "session": {
+                    "kind": "existing",
+                    "id": "44444444-4444-4444-8444-444444444444",
+                    "runtime": "codex"
+                }
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err_add["code"], "session_directory_mismatch");
+
+        let (st, other_member) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c_link/member",
+            Some(json!({ "name": "OtherDirBindBot" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let other_mid = other_member["id"].as_str().unwrap().to_string();
+        let (st, err_bind) = json_req(
+            &app,
+            "POST",
+            &format!("/api/channel/c_link/member/{other_mid}/bind"),
+            Some(json!({
+                "sessionId": "44444444-4444-4444-8444-444444444444",
+                "runtime": "codex"
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err_bind["code"], "session_directory_mismatch");
     }
 }

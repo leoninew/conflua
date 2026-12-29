@@ -135,6 +135,19 @@ pub trait RuntimeAdapterPort: Send + Sync {
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<Value, DomainError>>;
 
+    fn rename_session<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _name: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async {
+            Err(DomainError::unavailable(
+                "codex_unavailable",
+                "无法连接 Codex 共享 daemon，请稍后重试",
+            ))
+        })
+    }
+
     fn update_session_model<'a>(
         &'a self,
         session_id: &'a str,
@@ -173,6 +186,14 @@ pub trait RuntimeAdapterPort: Send + Sync {
 
     fn terminal_hub(&self) -> Option<TerminalHub> {
         None
+    }
+
+    fn prepare_terminal<'a>(
+        &'a self,
+        _runtime: &'a str,
+        _session_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), DomainError>> {
+        Box::pin(async { Ok(()) })
     }
 
     fn agent_setup(&self) -> Option<Arc<AgentSetupService>> {

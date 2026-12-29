@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use conflua_domain::domain_error::DomainError;
@@ -9,6 +9,7 @@ use conflua_domain::models::{
     CapabilityReference, Delivery, DeliveryStatus, Presence, SubmissionMethod,
 };
 use conflua_runtimes::agent_setup::AgentSetupService;
+use conflua_runtimes::codex::CodexQueueHead;
 use conflua_runtimes::dispatch::{
     ActivationWork, ClaimedDelivery, DeliveryCoordinator, DeliveryOutcome, DeliveryOutcomeKind,
     DeliveryRunner, DeliveryRunnerConfig, DispatchLock, FileDispatchLock, PostgresDispatchLease,
@@ -21,7 +22,7 @@ use conflua_runtimes::traits::{
     SessionStatus,
 };
 use conflua_storage::repo::member_ops::ActiveBoundSessionRow;
-use conflua_storage::{DbPool, PreferencesStore, Storage};
+use conflua_storage::{DbPool, PreferencesStore, QueuedActivationCandidate, Storage, QUEUED_NOTE};
 use serde_json::{json, Value};
 
 use crate::ports::{BoxFuture, RuntimeAdapterPort};
@@ -29,6 +30,11 @@ use crate::ports::{BoxFuture, RuntimeAdapterPort};
 const UNCERTAIN_SUBMISSION_ERROR: &str = "提交结果未知，请先核查会话再决定是否重发";
 const DEFAULT_DEFERRED_REASON: &str = "投递暂时不可用，稍后重试";
 const DEFER_RETRY_MAX_SECONDS: i64 = 30;
+const ACTIVATION_CHECK_COOLDOWN: Duration = Duration::from_secs(2);
+const ACTIVATION_CHECK_PRUNE_AFTER: Duration = Duration::from_secs(60);
+const ACTIVATION_REQUESTED_NOTE: &str = "已请求启动原队列首项，等待接收确认";
+const ACTIVATION_REJECTED_NOTE: &str = "已入队；启动请求未被接受，继续核验原会话输入";
+const ACTIVATION_UNKNOWN_NOTE: &str = "已入队；无法确认队列启动结果，不重复启动或提交";
 
 fn map_runtime_error(err: RuntimeError) -> DomainError {
     match err {
@@ -261,6 +267,55 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
         })
     }
 
+    fn rename_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async move {
+            let info = self
+                .manager
+                .rename_session(session_id, name)
+                .await
+                .map_err(|err| match err {
+                    RuntimeError::SessionUnavailable { .. } => {
+                        DomainError::not_found("session_not_found", "会话不存在或无法查询")
+                    }
+                    RuntimeError::RpcRejected { message, .. } => {
+                        let msg = if message.trim().is_empty() {
+                            "Codex 拒绝修改会话名称".to_string()
+                        } else {
+                            message
+                        };
+                        DomainError::conflict("session_rename_rejected", msg)
+                    }
+                    _ => DomainError::unavailable(
+                        "codex_unavailable",
+                        "无法连接 Codex 共享 daemon，请稍后重试",
+                    ),
+                })?;
+            let status = match info.status {
+                SessionStatus::Active => "active",
+                SessionStatus::Idle => "idle",
+                SessionStatus::Unavailable => "unavailable",
+                SessionStatus::Error => "error",
+            };
+            Ok(json!({
+                "id": info.id,
+                "provider": info.provider,
+                "runtime": "codex",
+                "name": info.name,
+                "status": status,
+                "archived": info.archived,
+                "model": info.model,
+                "reasoningEffort": info.reasoning_effort,
+                "cwd": info.cwd,
+                "usable": info.is_usable(),
+                "canRename": true,
+            }))
+        })
+    }
+
     fn update_session_model<'a>(
         &'a self,
         session_id: &'a str,
@@ -350,6 +405,20 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
         Some(self.manager.terminal_hub().clone())
     }
 
+    fn prepare_terminal<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: &'a str,
+    ) -> BoxFuture<'a, Result<(), DomainError>> {
+        Box::pin(async move {
+            let kind = parse_runtime(runtime)?;
+            self.manager
+                .prepare_terminal(kind, session_id)
+                .await
+                .map_err(|err| DomainError::unavailable("terminal_unavailable", err.to_string()))
+        })
+    }
+
     fn agent_setup(&self) -> Option<Arc<AgentSetupService>> {
         Some(Arc::clone(&self.agent_setup))
     }
@@ -422,6 +491,12 @@ pub struct StorageDeliveryCoordinator {
     delivery_contexts: Mutex<HashMap<String, (String, String, String, Delivery)>>,
     retry_counts: Mutex<HashMap<String, u32>>,
     request_presence: Mutex<Option<SessionActivityCallback>>,
+    activation_contexts: Mutex<HashMap<String, QueuedActivationCandidate>>,
+    activation_checked_at: Mutex<HashMap<String, Instant>>,
+    queue_cursors: Mutex<HashMap<String, String>>,
+    history_cursors: Mutex<HashMap<String, String>>,
+    unavailable_queue_sessions: Mutex<HashSet<String>>,
+    unavailable_history_sessions: Mutex<HashSet<String>>,
 }
 
 impl StorageDeliveryCoordinator {
@@ -432,6 +507,12 @@ impl StorageDeliveryCoordinator {
             delivery_contexts: Mutex::new(HashMap::new()),
             retry_counts: Mutex::new(HashMap::new()),
             request_presence: Mutex::new(None),
+            activation_contexts: Mutex::new(HashMap::new()),
+            activation_checked_at: Mutex::new(HashMap::new()),
+            queue_cursors: Mutex::new(HashMap::new()),
+            history_cursors: Mutex::new(HashMap::new()),
+            unavailable_queue_sessions: Mutex::new(HashSet::new()),
+            unavailable_history_sessions: Mutex::new(HashSet::new()),
         }
     }
 
@@ -467,6 +548,297 @@ impl StorageDeliveryCoordinator {
             callback(session_id);
         }
     }
+
+    async fn claim_activation_if_dispatchable(
+        &self,
+        session_id: &str,
+        head: &CodexQueueHead,
+        channel_hint: Option<(&str, &str)>,
+    ) -> bool {
+        let now = Utc::now();
+        if let Some((room_id, channel_id)) = channel_hint {
+            match self
+                .storage
+                .claim_activation_atomic(
+                    room_id,
+                    channel_id,
+                    session_id,
+                    &head.id,
+                    head.client_message_id.as_deref(),
+                    now,
+                )
+                .await
+            {
+                Ok(true) => return true,
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        queued_submission_id = %head.id,
+                        error = %err,
+                        "unable to claim Codex queue activation on channel hint"
+                    );
+                    return false;
+                }
+            }
+        }
+
+        // Fallback lookup across active channels in case the FIFO head belongs to another channel.
+        let candidates = match self
+            .storage
+            .list_queued_activation_candidates(&HashSet::new(), now)
+            .await
+        {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    error = %err,
+                    "unable to list queued activation candidates"
+                );
+                return false;
+            }
+        };
+        let matched = candidates.into_iter().find(|cand| {
+            cand.target_session_id == session_id
+                && cand.queued_submission_id == head.id
+                && head
+                    .client_message_id
+                    .as_deref()
+                    .is_none_or(|cid| cand.client_message_id == cid)
+        });
+        let Some(cand) = matched else {
+            return false;
+        };
+        if channel_hint == Some((cand.room_id.as_str(), cand.channel_id.as_str())) {
+            return false;
+        }
+        match self
+            .storage
+            .claim_activation_atomic(
+                &cand.room_id,
+                &cand.channel_id,
+                session_id,
+                &head.id,
+                head.client_message_id.as_deref(),
+                now,
+            )
+            .await
+        {
+            Ok(claimed) => claimed,
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    queued_submission_id = %head.id,
+                    error = %err,
+                    "unable to claim Codex queue activation"
+                );
+                false
+            }
+        }
+    }
+
+    pub(crate) async fn activate_after_submission(
+        &self,
+        session_id: &str,
+        client_message_id: &str,
+        submission_note: Option<&str>,
+        expected_head: Option<&CodexQueueHead>,
+        channel_hint: Option<(&str, &str)>,
+    ) {
+        let trimmed_note = submission_note.map(str::trim).filter(|s| !s.is_empty());
+        let prefix = trimmed_note.map(|s| format!("{s}；")).unwrap_or_default();
+        let fallback_note = trimmed_note.unwrap_or(QUEUED_NOTE);
+
+        let head = match self.manager.codex_activation_candidate(session_id).await {
+            Ok(Some(head)) => head,
+            Ok(None) => {
+                let _ = self
+                    .storage
+                    .set_delivery_note_atomic(
+                        session_id,
+                        client_message_id,
+                        fallback_note,
+                        Utc::now(),
+                    )
+                    .await;
+                return;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    client_message_id = %client_message_id,
+                    error = %err,
+                    "unable to inspect Codex queue activation candidate"
+                );
+                let note = format!("{prefix}{ACTIVATION_UNKNOWN_NOTE}");
+                let _ = self
+                    .storage
+                    .set_delivery_note_atomic(session_id, client_message_id, &note, Utc::now())
+                    .await;
+                return;
+            }
+        };
+
+        if let Some(expected) = expected_head {
+            if head != *expected {
+                let _ = self
+                    .storage
+                    .set_delivery_note_atomic(
+                        session_id,
+                        client_message_id,
+                        fallback_note,
+                        Utc::now(),
+                    )
+                    .await;
+                return;
+            }
+        }
+
+        if !self
+            .claim_activation_if_dispatchable(session_id, &head, channel_hint)
+            .await
+        {
+            let _ = self
+                .storage
+                .set_delivery_note_atomic(session_id, client_message_id, fallback_note, Utc::now())
+                .await;
+            return;
+        }
+
+        let note_client_id = head
+            .client_message_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(client_message_id);
+
+        match self
+            .manager
+            .codex_activate_queued_submission(session_id, &head.id)
+            .await
+        {
+            Ok(_turn_id) => {
+                let note = format!("{prefix}{ACTIVATION_REQUESTED_NOTE}");
+                let _ = self
+                    .storage
+                    .set_delivery_note_atomic(session_id, note_client_id, &note, Utc::now())
+                    .await;
+                self.notify_presence_refresh(session_id);
+            }
+            Err(RuntimeError::RpcRejected { message, .. }) => {
+                tracing::info!(
+                    session_id = %session_id,
+                    queued_submission_id = %head.id,
+                    error = %message,
+                    "Codex queue activation rejected"
+                );
+                let note = format!("{prefix}{ACTIVATION_REJECTED_NOTE}");
+                let _ = self
+                    .storage
+                    .set_delivery_note_atomic(session_id, client_message_id, &note, Utc::now())
+                    .await;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    queued_submission_id = %head.id,
+                    error = %err,
+                    "Codex queue activation outcome unknown"
+                );
+                let note = format!("{prefix}{ACTIVATION_UNKNOWN_NOTE}");
+                let _ = self
+                    .storage
+                    .set_delivery_note_atomic(session_id, client_message_id, &note, Utc::now())
+                    .await;
+            }
+        }
+    }
+
+    async fn observe_queue(&self, session_id: &str, target_ids: &HashSet<String>) {
+        let latest = match self.manager.codex_read_queue_page(session_id, None).await {
+            Ok(page) => page,
+            Err(err) => {
+                let first_time = self
+                    .unavailable_queue_sessions
+                    .lock()
+                    .map(|mut set| set.insert(session_id.to_string()))
+                    .unwrap_or(false);
+                if first_time {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        error = %err,
+                        "queue receipt observation unavailable"
+                    );
+                }
+                return;
+            }
+        };
+
+        let mut inputs = latest.inputs;
+        let saved_cursor = self
+            .queue_cursors
+            .lock()
+            .ok()
+            .and_then(|map| map.get(session_id).cloned());
+        let next_cursor = if let Some(cursor) = saved_cursor {
+            match self
+                .manager
+                .codex_read_queue_page(session_id, Some(&cursor))
+                .await
+            {
+                Ok(older) => {
+                    inputs.extend(older.inputs);
+                    older.next_cursor
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        session_id = %session_id,
+                        error = %err,
+                        "resetting stale Codex queue cursor"
+                    );
+                    latest.next_cursor
+                }
+            }
+        } else {
+            latest.next_cursor
+        };
+
+        if let Ok(mut cursors) = self.queue_cursors.lock() {
+            if let Some(next) = next_cursor {
+                cursors.insert(session_id.to_string(), next);
+            } else {
+                cursors.remove(session_id);
+            }
+        }
+        if let Ok(mut unavail) = self.unavailable_queue_sessions.lock() {
+            unavail.remove(session_id);
+        }
+
+        let now = Utc::now();
+        for queued in inputs {
+            if !target_ids.contains(&queued.client_message_id) {
+                continue;
+            }
+            if let Err(err) = self
+                .storage
+                .confirm_delivery_queued_atomic(
+                    session_id,
+                    &queued.client_message_id,
+                    &queued.submission_id,
+                    &queued.receipt,
+                    now,
+                )
+                .await
+            {
+                tracing::warn!(
+                    session_id = %session_id,
+                    client_message_id = %queued.client_message_id,
+                    error = %err,
+                    "unable to confirm queued Codex delivery"
+                );
+            }
+        }
+    }
 }
 
 impl DeliveryCoordinator for StorageDeliveryCoordinator {
@@ -489,13 +861,77 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
 
     fn claim_activation<'a>(
         &'a self,
-        _excluded_sessions: &'a HashSet<String>,
+        excluded_sessions: &'a HashSet<String>,
     ) -> BoxFuture<'a, Result<Option<ActivationWork>, String>> {
-        Box::pin(async { Ok(None) })
+        Box::pin(async move {
+            let candidates = self
+                .storage
+                .list_queued_activation_candidates(excluded_sessions, Utc::now())
+                .await
+                .map_err(|e| e.to_string())?;
+            if candidates.is_empty() {
+                return Ok(None);
+            }
+
+            let now_inst = Instant::now();
+            let chosen = {
+                let mut checked = self
+                    .activation_checked_at
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                checked.retain(|_, ts| now_inst.duration_since(*ts) < ACTIVATION_CHECK_PRUNE_AFTER);
+                let mut found = None;
+                for cand in candidates {
+                    if checked
+                        .get(&cand.delivery_id)
+                        .is_some_and(|ts| now_inst.duration_since(*ts) < ACTIVATION_CHECK_COOLDOWN)
+                    {
+                        continue;
+                    }
+                    checked.insert(cand.delivery_id.clone(), now_inst);
+                    found = Some(cand);
+                    break;
+                }
+                found
+            };
+
+            let Some(cand) = chosen else {
+                return Ok(None);
+            };
+            let work = ActivationWork {
+                session_id: cand.target_session_id.clone(),
+                delivery_id: cand.delivery_id.clone(),
+            };
+            if let Ok(mut map) = self.activation_contexts.lock() {
+                map.insert(cand.delivery_id.clone(), cand);
+            }
+            Ok(Some(work))
+        })
     }
 
-    fn check_activation<'a>(&'a self, _work: ActivationWork) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
+    fn check_activation<'a>(&'a self, work: ActivationWork) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let cand = self
+                .activation_contexts
+                .lock()
+                .ok()
+                .and_then(|mut map| map.remove(&work.delivery_id));
+            let Some(cand) = cand else {
+                return;
+            };
+            let expected = CodexQueueHead {
+                id: cand.queued_submission_id.clone(),
+                client_message_id: Some(cand.client_message_id.clone()),
+            };
+            self.activate_after_submission(
+                &cand.target_session_id,
+                &cand.client_message_id,
+                None,
+                Some(&expected),
+                Some((&cand.room_id, &cand.channel_id)),
+            )
+            .await;
+        })
     }
 
     fn claim_delivery<'a>(
@@ -586,7 +1022,7 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                         content: claimed.message_content,
                         refer_message_seq: claimed.reply_to_message_seq,
                         capabilities,
-                        steer_if_active: false,
+                        steer_if_active: true,
                     },
                 }));
             }
@@ -754,7 +1190,11 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
 
             let is_prompt_received = delivery.status == DeliveryStatus::Received
                 && delivery.submission_method == Some(SubmissionMethod::Prompt);
+            let is_queued_queue = delivery.status == DeliveryStatus::Queued
+                && delivery.submission_method == Some(SubmissionMethod::Queue);
             let target_session_id = delivery.target_session_id.clone();
+            let client_message_id = delivery.client_message_id.clone();
+            let submission_note = delivery.note.clone();
 
             match self
                 .storage
@@ -762,7 +1202,16 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                 .await
             {
                 Ok(()) => {
-                    if is_prompt_received {
+                    if is_queued_queue {
+                        self.activate_after_submission(
+                            &target_session_id,
+                            &client_message_id,
+                            submission_note.as_deref(),
+                            None,
+                            Some((&room_id, &channel_id)),
+                        )
+                        .await;
+                    } else if is_prompt_received {
                         self.notify_presence_refresh(&target_session_id);
                     }
                 }
@@ -780,11 +1229,127 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
     fn unconfirmed_inputs<'a>(
         &'a self,
     ) -> BoxFuture<'a, Result<HashMap<String, Vec<String>>, String>> {
-        Box::pin(async { Ok(HashMap::new()) })
+        Box::pin(async move {
+            self.storage
+                .list_unconfirmed_codex_inputs()
+                .await
+                .map_err(|e| e.to_string())
+        })
     }
 
-    fn observe<'a>(&'a self, _session_id: String, _client_ids: Vec<String>) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
+    fn observe<'a>(&'a self, session_id: String, client_ids: Vec<String>) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if client_ids.is_empty() {
+                return;
+            }
+            let target_ids: HashSet<String> = client_ids.into_iter().collect();
+            self.observe_queue(&session_id, &target_ids).await;
+
+            let latest = match self.manager.codex_read_input_page(&session_id, None).await {
+                Ok(page) => page,
+                Err(err) => {
+                    let first_time = self
+                        .unavailable_history_sessions
+                        .lock()
+                        .map(|mut set| set.insert(session_id.clone()))
+                        .unwrap_or(false);
+                    if first_time {
+                        if matches!(
+                            err,
+                            RuntimeError::SessionUnavailable { .. }
+                                | RuntimeError::RpcRejected { code: -32601, .. }
+                        ) {
+                            tracing::info!(
+                                session_id = %session_id,
+                                error = %err,
+                                "input receipt observation unavailable"
+                            );
+                        } else {
+                            tracing::warn!(
+                                session_id = %session_id,
+                                error = %err,
+                                "input receipt observation unavailable"
+                            );
+                        }
+                    }
+                    return;
+                }
+            };
+
+            let mut inputs = latest.inputs;
+            let saved_cursor = self
+                .history_cursors
+                .lock()
+                .ok()
+                .and_then(|map| map.get(&session_id).cloned());
+            let next_cursor = if let Some(cursor) = saved_cursor {
+                match self
+                    .manager
+                    .codex_read_input_page(&session_id, Some(&cursor))
+                    .await
+                {
+                    Ok(older) => {
+                        inputs.extend(older.inputs);
+                        older.next_cursor
+                    }
+                    Err(err) => {
+                        tracing::debug!(
+                            session_id = %session_id,
+                            error = %err,
+                            "resetting stale Codex input history cursor"
+                        );
+                        latest.next_cursor
+                    }
+                }
+            } else {
+                latest.next_cursor
+            };
+
+            if let Ok(mut cursors) = self.history_cursors.lock() {
+                if let Some(next) = next_cursor {
+                    cursors.insert(session_id.clone(), next);
+                } else {
+                    cursors.remove(&session_id);
+                }
+            }
+            if let Ok(mut unavail) = self.unavailable_history_sessions.lock() {
+                unavail.remove(&session_id);
+            }
+
+            let now = Utc::now();
+            let mut confirmed = false;
+            for received in inputs {
+                if !target_ids.contains(&received.client_message_id) {
+                    continue;
+                }
+                match self
+                    .storage
+                    .confirm_delivery_received_atomic(
+                        &session_id,
+                        &received.client_message_id,
+                        &received.item_id,
+                        &received.turn_id,
+                        now,
+                    )
+                    .await
+                {
+                    Ok(true) => confirmed = true,
+                    Ok(false) => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            client_message_id = %received.client_message_id,
+                            error = %err,
+                            "unable to confirm received Codex delivery"
+                        );
+                    }
+                }
+            }
+
+            if confirmed {
+                self.notify_presence_refresh(&session_id);
+            }
+        })
     }
 }
 
@@ -1116,7 +1681,20 @@ mod tests {
             .await
             .unwrap();
 
-        let prefs = Arc::new(PreferencesStore::new(dir.path().join("prefs.json")));
+        let prefs_path = dir.path().join("prefs.json");
+        std::fs::write(
+            &prefs_path,
+            serde_json::to_string(&json!({
+                "agents": {
+                    "codex": {
+                        "path": dir.path().join("missing-codex-bin").to_string_lossy()
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let prefs = Arc::new(PreferencesStore::new(prefs_path));
         let prefs_fn = Arc::new(move || prefs.load().unwrap_or_default());
         let manager = Arc::new(RuntimeManager::new(
             RuntimeManagerConfig::new("http://127.0.0.1:0", dir.path().to_path_buf()),
@@ -1194,6 +1772,7 @@ mod tests {
         assert_eq!(claimed.request.recipient, "Bot（a1）");
         assert_eq!(claimed.request.capabilities.len(), 1);
         assert_eq!(claimed.request.capabilities[0].kind, "skill");
+        assert!(claimed.request.steer_if_active);
         // Second claim while submitting returns None.
         assert!(coord
             .claim_delivery(&HashSet::new())
@@ -1284,13 +1863,18 @@ mod tests {
             loaded.deliveries[0].queued_submission_id.as_deref(),
             Some("sub-coord-1")
         );
+        assert_eq!(
+            loaded.deliveries[0].note.as_deref(),
+            Some(ACTIVATION_UNKNOWN_NOTE)
+        );
         let events = storage
             .list_room_events_after("r1", "c1", before_ev, 10)
             .await
             .unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].kind, "delivery");
-        assert_eq!(events[0].entity_id, delivery_id);
+        assert_eq!(events.len(), 2);
+        assert!(events
+            .iter()
+            .all(|ev| ev.kind == "delivery" && ev.entity_id == delivery_id));
 
         storage.pool().close().await;
     }
@@ -1616,6 +2200,571 @@ mod tests {
         let ev_after_second = storage.latest_event_id("r1", "c1").await.unwrap();
         assert_eq!(ev_after_second, ev_after_first);
 
+        storage.pool().close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_rename_queue_activation_and_observe_reconcile_end_to_end() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let workspace = dir.path().join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let state_file = dir.path().join("stub_codex_state.json");
+        let stub_script = dir.path().join("stub-codex");
+
+        let sid_main = "11111111-1111-4111-8111-111111111111";
+        let sid_unpersisted = "22222222-2222-4222-8222-222222222222";
+        let sid_rejected = "33333333-3333-4333-8333-333333333333";
+
+        let initial_state = json!({
+            "threads": {
+                sid_main: {
+                    "id": sid_main,
+                    "modelProvider": "openai",
+                    "status": { "type": "idle" },
+                    "name": "Main Thread",
+                    "preview": "Main Thread",
+                    "model": "gpt-5.4",
+                    "cwd": workspace.to_string_lossy(),
+                    "archived": false,
+                    "loaded": true,
+                    "unpersisted": false,
+                    "queue": [
+                        { "id": "qs-act-1", "clientUserMessageId": "cm-act-1" }
+                    ],
+                    "items": []
+                },
+                sid_unpersisted: {
+                    "id": sid_unpersisted,
+                    "modelProvider": "openai",
+                    "status": { "type": "idle" },
+                    "name": "Fresh Unpersisted",
+                    "preview": "Fresh Unpersisted",
+                    "model": "gpt-5.4",
+                    "cwd": workspace.to_string_lossy(),
+                    "archived": false,
+                    "loaded": true,
+                    "unpersisted": true,
+                    "queue": [],
+                    "items": []
+                },
+                sid_rejected: {
+                    "id": sid_rejected,
+                    "modelProvider": "openai",
+                    "status": { "type": "idle" },
+                    "name": "Locked Thread",
+                    "preview": "Locked Thread",
+                    "model": "gpt-5.4",
+                    "cwd": workspace.to_string_lossy(),
+                    "archived": false,
+                    "loaded": true,
+                    "rejectRename": true,
+                    "queue": [],
+                    "items": []
+                }
+            },
+            "turnSeq": 0
+        });
+        std::fs::write(&state_file, serde_json::to_string(&initial_state).unwrap()).unwrap();
+
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json
+import sys
+from pathlib import Path
+
+STATE = Path({state_path:?})
+
+if "--version" in sys.argv:
+    print("codex-cli 0.99.0")
+    raise SystemExit(0)
+
+def load():
+    return json.loads(STATE.read_text(encoding="utf-8"))
+
+def save(st):
+    STATE.write_text(json.dumps(st), encoding="utf-8")
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {{}}
+    if method == "initialized" or req_id is None:
+        continue
+    st = load()
+    threads = st["threads"]
+    resp = None
+    if method == "initialize":
+        resp = {{"result": {{"serverInfo": {{"name": "stub-codex"}}}}}}
+    elif method == "thread/list":
+        want_archived = params.get("archived")
+        rows = [
+            th
+            for th in threads.values()
+            if want_archived is None or bool(th.get("archived", False)) == bool(want_archived)
+        ]
+        resp = {{"result": {{"data": rows, "nextCursor": None}}}}
+    elif method == "thread/loaded/list":
+        loaded = [tid for tid, th in threads.items() if th.get("loaded")]
+        resp = {{"result": {{"data": loaded}}}}
+    elif method == "thread/read":
+        tid = params.get("threadId", "")
+        th = threads.get(tid)
+        if th is None:
+            resp = {{"error": {{"code": -32000, "message": "thread not found"}}}}
+        elif th.get("unpersisted"):
+            resp = {{"error": {{"code": -32600, "message": f"no rollout found for thread id {{tid}}"}}}}
+        else:
+            resp = {{"result": {{"thread": th}}}}
+    elif method == "thread/name/set":
+        tid = params.get("threadId", "")
+        th = threads.get(tid)
+        if th is None:
+            resp = {{"error": {{"code": -32000, "message": "thread not found"}}}}
+        elif th.get("rejectRename"):
+            resp = {{"error": {{"code": -32001, "message": "rename forbidden by policy"}}}}
+        else:
+            th["name"] = params.get("name", th.get("name", ""))
+            save(st)
+            resp = {{"result": {{}}}}
+    elif method == "thread/queue/list":
+        tid = params.get("threadId", "")
+        th = threads.get(tid)
+        if th is None:
+            resp = {{"error": {{"code": -32000, "message": "thread not found"}}}}
+        else:
+            resp = {{"result": {{"data": th.get("queue", []), "nextCursor": None}}}}
+    elif method == "thread/queue/start":
+        tid = params.get("threadId", "")
+        qsid = params.get("queuedSubmissionId", "")
+        th = threads.get(tid)
+        if th is None:
+            resp = {{"error": {{"code": -32000, "message": "thread not found"}}}}
+        else:
+            queue = th.get("queue", [])
+            idx = next((i for i, row in enumerate(queue) if row.get("id") == qsid), None)
+            if idx is None:
+                resp = {{"error": {{"code": -32002, "message": "queued item not found"}}}}
+            else:
+                popped = queue.pop(idx)
+                st["turnSeq"] = int(st.get("turnSeq", 0)) + 1
+                seq = st["turnSeq"]
+                turn_id = f"turn-stub-{{seq}}"
+                item_id = f"item-stub-{{seq}}"
+                th.setdefault("items", []).insert(0, {{
+                    "turnId": turn_id,
+                    "item": {{
+                        "type": "userMessage",
+                        "id": item_id,
+                        "clientId": popped.get("clientUserMessageId"),
+                    }},
+                }})
+                save(st)
+                resp = {{"result": {{"turn": {{"id": turn_id}}}}}}
+    elif method == "thread/items/list":
+        tid = params.get("threadId", "")
+        th = threads.get(tid)
+        if th is None:
+            resp = {{"error": {{"code": -32000, "message": "thread not found"}}}}
+        else:
+            resp = {{"result": {{"data": th.get("items", []), "nextCursor": None}}}}
+    else:
+        resp = {{"result": {{}}}}
+
+    out = {{"jsonrpc": "2.0", "id": req_id}}
+    out.update(resp)
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#,
+            state_path = state_file.to_string_lossy()
+        );
+        std::fs::write(&stub_script, script).unwrap();
+        let mut perms = std::fs::metadata(&stub_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&stub_script, perms).unwrap();
+
+        let prefs_path = dir.path().join("prefs.json");
+        std::fs::write(
+            &prefs_path,
+            serde_json::to_string(&json!({
+                "agents": {
+                    "codex": {
+                        "path": stub_script.to_string_lossy()
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let prefs = Arc::new(PreferencesStore::new(prefs_path));
+        let prefs_fn = Arc::new(move || prefs.load().unwrap_or_default());
+        let manager = Arc::new(RuntimeManager::new(
+            RuntimeManagerConfig::new("http://127.0.0.1:0", dir.path().to_path_buf()),
+            prefs_fn,
+        ));
+        let adapter = LiveRuntimeAdapter::new(Arc::clone(&manager));
+
+        // 1. LiveRuntimeAdapter::rename_session handles unpersisted loaded thread + error mappings.
+        let renamed = adapter
+            .rename_session(sid_unpersisted, "Renamed Unpersisted")
+            .await
+            .expect("unpersisted loaded thread rename must succeed");
+        assert_eq!(renamed["id"], sid_unpersisted);
+        assert_eq!(renamed["name"], "Renamed Unpersisted");
+        assert_eq!(renamed["runtime"], "codex");
+        assert_eq!(renamed["canRename"], true);
+
+        let not_found_err = adapter
+            .rename_session("99999999-9999-4999-8999-999999999999", "Nope")
+            .await
+            .unwrap_err();
+        assert_eq!(not_found_err.code, "session_not_found");
+
+        let rejected_err = adapter
+            .rename_session(sid_rejected, "Blocked")
+            .await
+            .unwrap_err();
+        assert_eq!(rejected_err.code, "session_rename_rejected");
+        assert!(rejected_err.message.contains("rename forbidden by policy"));
+
+        // 2. StorageDeliveryCoordinator: complete() auto-activation + observe() queued -> received.
+        let db_path = dir.path().join("reconcile.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: workspace.to_string_lossy().to_string(),
+                raw_workspace_path: workspace.to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "general".into(),
+                description: String::new(),
+                working_path: workspace.to_string_lossy().to_string(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: sid_main.into(),
+                    name: "Main Thread".into(),
+                    provider: "openai".into(),
+                    runtime: "codex".into(),
+                    model: Some("gpt-5.4".into()),
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "User".into(),
+                    initials: "U".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "ui".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "a1".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some(sid_main.into()),
+                    group_id: None,
+                    name: "CodexBot".into(),
+                    initials: "CB".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let coord = StorageDeliveryCoordinator::new(storage.clone(), Arc::clone(&manager));
+        let presence_pings: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let pings_clone = Arc::clone(&presence_pings);
+        coord.set_request_presence(Arc::new(move |sid: &str| {
+            pings_clone.lock().unwrap().push(sid.to_string());
+        }));
+
+        let mut msg1 = Message {
+            id: "m-act-1".into(),
+            publication_id: Some("pub-act-1".into()),
+            seq: 0,
+            sender_id: "u1".into(),
+            sender_name: "User".into(),
+            content: "hello codex".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec!["a1".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["a1".into()],
+            reply_to_message_id: None,
+            created_at: now,
+            deliveries: vec![Delivery {
+                id: "d-act-1".into(),
+                target_member_id: "a1".into(),
+                target_session_id: sid_main.into(),
+                client_message_id: "cm-act-1".into(),
+                status: DeliveryStatus::Pending,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: None,
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+            }],
+        };
+        storage
+            .publish_message_atomic("r1", "c1", &mut msg1)
+            .await
+            .unwrap();
+
+        let claimed = coord
+            .claim_delivery(&HashSet::new())
+            .await
+            .unwrap()
+            .expect("must claim d-act-1");
+        assert!(claimed.request.steer_if_active);
+
+        // complete() persists Queued and immediately triggers activate_after_submission().
+        coord
+            .complete(DeliveryOutcome {
+                delivery_id: "d-act-1".into(),
+                target_session_id: sid_main.into(),
+                kind: DeliveryOutcomeKind::Submitted,
+                receipt: Some(DeliveryReceipt {
+                    submission_id: "qs-act-1".into(),
+                    method: RtSubmissionMethod::Queue,
+                    raw: json!({ "id": "qs-act-1", "clientUserMessageId": "cm-act-1" }),
+                }),
+                error: None,
+            })
+            .await;
+
+        let after_complete = storage
+            .find_message("r1", "c1", "m-act-1")
+            .await
+            .unwrap()
+            .unwrap();
+        let d1 = &after_complete.deliveries[0];
+        assert_eq!(d1.status, DeliveryStatus::Queued);
+        assert!(
+            d1.activation_attempted_at.is_some(),
+            "complete() must claim one-time queue activation"
+        );
+        assert_eq!(d1.note.as_deref(), Some(ACTIVATION_REQUESTED_NOTE));
+        assert_eq!(presence_pings.lock().unwrap().as_slice(), &[sid_main]);
+
+        // unconfirmed_inputs() reports cm-act-1; observe() reconciles Queued -> Received.
+        let unconfirmed = coord.unconfirmed_inputs().await.unwrap();
+        assert_eq!(
+            unconfirmed.get(sid_main).map(Vec::as_slice),
+            Some(["cm-act-1".to_string()].as_slice())
+        );
+
+        coord
+            .observe(sid_main.into(), vec!["cm-act-1".into()])
+            .await;
+        let after_observe = storage
+            .find_message("r1", "c1", "m-act-1")
+            .await
+            .unwrap()
+            .unwrap();
+        let d1_rec = &after_observe.deliveries[0];
+        assert_eq!(d1_rec.status, DeliveryStatus::Received);
+        assert!(d1_rec.received_at.is_some());
+        assert_eq!(d1_rec.received_item_id.as_deref(), Some("item-stub-1"));
+        assert_eq!(d1_rec.received_turn_id.as_deref(), Some("turn-stub-1"));
+        assert_eq!(presence_pings.lock().unwrap().len(), 2);
+        assert!(coord.unconfirmed_inputs().await.unwrap().is_empty());
+
+        // 3. Unknown -> Queued (via observe_queue) -> busy cooldown -> idle check_activation -> Received.
+        let mut st: Value =
+            serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+        st["threads"][sid_main]["status"] = json!({ "type": "active" });
+        st["threads"][sid_main]["queue"] =
+            json!([{ "id": "qs-unk-2", "clientUserMessageId": "cm-unk-2" }]);
+        std::fs::write(&state_file, serde_json::to_string(&st).unwrap()).unwrap();
+
+        let mut msg2 = Message {
+            id: "m-unk-2".into(),
+            publication_id: Some("pub-unk-2".into()),
+            seq: 0,
+            sender_id: "u1".into(),
+            sender_name: "User".into(),
+            content: "uncertain codex".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec!["a1".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["a1".into()],
+            reply_to_message_id: None,
+            created_at: now,
+            deliveries: vec![Delivery {
+                id: "d-unk-2".into(),
+                target_member_id: "a1".into(),
+                target_session_id: sid_main.into(),
+                client_message_id: "cm-unk-2".into(),
+                status: DeliveryStatus::Unknown,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: None,
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: Some(UNCERTAIN_SUBMISSION_ERROR.into()),
+                submission_method: None,
+                steered_turn_id: None,
+            }],
+        };
+        storage
+            .publish_message_atomic("r1", "c1", &mut msg2)
+            .await
+            .unwrap();
+
+        // observe() recovers Unknown -> Queued via thread/queue/list.
+        coord
+            .observe(sid_main.into(), vec!["cm-unk-2".into()])
+            .await;
+        let d2_queued = storage
+            .find_message("r1", "c1", "m-unk-2")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(d2_queued.deliveries[0].status, DeliveryStatus::Queued);
+        assert_eq!(
+            d2_queued.deliveries[0].queued_submission_id.as_deref(),
+            Some("qs-unk-2")
+        );
+
+        // claim_activation claims d-unk-2 once and enforces cooldown on immediate repeat.
+        let act_work = coord
+            .claim_activation(&HashSet::new())
+            .await
+            .unwrap()
+            .expect("must claim queued activation candidate");
+        assert_eq!(act_work.delivery_id, "d-unk-2");
+        assert!(
+            coord
+                .claim_activation(&HashSet::new())
+                .await
+                .unwrap()
+                .is_none(),
+            "cooldown must prevent tight-loop activation checks while session is busy"
+        );
+
+        // check_activation while session is active writes QUEUED_NOTE without claiming activation.
+        coord.check_activation(act_work).await;
+        let d2_busy = storage
+            .find_message("r1", "c1", "m-unk-2")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(d2_busy.deliveries[0].activation_attempted_at.is_none());
+        assert_eq!(d2_busy.deliveries[0].note.as_deref(), Some(QUEUED_NOTE));
+
+        // Once session turns idle and cooldown elapses, claim_activation + check_activation fires!
+        st["threads"][sid_main]["status"] = json!({ "type": "idle" });
+        std::fs::write(&state_file, serde_json::to_string(&st).unwrap()).unwrap();
+        coord.activation_checked_at.lock().unwrap().clear();
+
+        let act_work_2 = coord
+            .claim_activation(&HashSet::new())
+            .await
+            .unwrap()
+            .expect("must claim activation after cooldown");
+        coord.check_activation(act_work_2).await;
+        let d2_act = storage
+            .find_message("r1", "c1", "m-unk-2")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(d2_act.deliveries[0].activation_attempted_at.is_some());
+        assert_eq!(
+            d2_act.deliveries[0].note.as_deref(),
+            Some(ACTIVATION_REQUESTED_NOTE)
+        );
+
+        // Final observe() confirms d-unk-2 as Received.
+        coord
+            .observe(sid_main.into(), vec!["cm-unk-2".into()])
+            .await;
+        let d2_rec = storage
+            .find_message("r1", "c1", "m-unk-2")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(d2_rec.deliveries[0].status, DeliveryStatus::Received);
+        assert_eq!(
+            d2_rec.deliveries[0].received_item_id.as_deref(),
+            Some("item-stub-2")
+        );
+        assert_eq!(
+            d2_rec.deliveries[0].received_turn_id.as_deref(),
+            Some("turn-stub-2")
+        );
+
+        manager.shutdown().await;
         storage.pool().close().await;
     }
 }
