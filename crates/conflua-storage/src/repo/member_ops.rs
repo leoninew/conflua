@@ -1,0 +1,1421 @@
+// Atomic member migration, recursive member group deletion, and session-binding helpers.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use conflua_domain::domain_error::DomainError;
+use conflua_domain::models::{Member, MemberGroup, MemberKind, Presence};
+use sqlx::{postgres::PgRow, sqlite::SqliteRow, Row};
+
+use super::locks::{
+    begin_pg_write, begin_sqlite_write, lock_channel_pg, lock_room_channels_pg, lock_room_pg,
+};
+use super::{format_ts, map_sqlx_error, parse_ts, Storage};
+use crate::pool::DbPool;
+
+/// Result of atomically migrating a member across two active same-directory channels in a room.
+#[derive(Debug, Clone)]
+pub struct MigratedMemberResult {
+    pub migrated: Member,
+    pub retired_member_id: String,
+    pub source_channel_id: String,
+    pub target_channel_id: String,
+}
+
+/// Result of atomically deleting a member group and its descendant subtree.
+#[derive(Debug, Clone)]
+pub struct DeletedGroupSubtree {
+    pub deleted_group_ids: Vec<String>,
+    pub removed_members: Vec<Member>,
+}
+
+/// Active global session binding across non-deleted rooms and active channels.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveSessionBinding {
+    pub room_id: String,
+    pub channel_id: String,
+    pub member_id: String,
+    pub member_name: String,
+}
+
+/// Normalize a workspace/working path into a canonical identity for equality comparison,
+/// aligned with Python `normalize_workspace_identity`.
+pub fn normalize_workspace_identity(raw: &str) -> String {
+    let trimmed = raw.trim().replace('\\', "/");
+    let bytes = trimmed.as_bytes();
+    let is_windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+
+    let (prefix, rest) = if is_windows_drive {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let after_colon = &trimmed[2..];
+        let rest = after_colon.trim_start_matches('/');
+        (format!("{drive}:/"), rest)
+    } else if let Some(after_root) = trimmed.strip_prefix('/') {
+        ("/".to_string(), after_root)
+    } else {
+        (String::new(), trimmed.as_str())
+    };
+
+    let mut stack: Vec<&str> = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => continue,
+            ".." => {
+                if !stack.is_empty() && stack.last() != Some(&"..") {
+                    stack.pop();
+                } else if prefix.is_empty() {
+                    stack.push("..");
+                }
+            }
+            other => stack.push(other),
+        }
+    }
+
+    if is_windows_drive {
+        let joined = stack.join("/").to_ascii_lowercase();
+        format!("{prefix}{joined}")
+    } else if prefix == "/" {
+        if stack.is_empty() {
+            "/".to_string()
+        } else {
+            format!("/{}", stack.join("/"))
+        }
+    } else {
+        stack.join("/")
+    }
+}
+
+fn member_from_sqlite(row: &SqliteRow) -> Member {
+    let kind_raw: String = row.get("kind");
+    let presence_raw: String = row.get("presence");
+    Member {
+        id: row.get("id"),
+        kind: MemberKind::parse(&kind_raw).unwrap_or(MemberKind::Agent),
+        session_id: row.get("session_id"),
+        group_id: row.get("group_id"),
+        name: row.get("name"),
+        initials: row.get("initials"),
+        presence: Presence::parse(&presence_raw).unwrap_or(Presence::Unknown),
+        activity: row.get("activity"),
+        activity_source: row.get("activity_source"),
+        observed_at: row
+            .get::<Option<String>, _>("observed_at")
+            .map(|s| parse_ts(&s)),
+        deleted_at: row
+            .get::<Option<String>, _>("deleted_at")
+            .map(|s| parse_ts(&s)),
+    }
+}
+
+fn member_from_pg(row: &PgRow) -> Member {
+    let kind_raw: String = row.get("kind");
+    let presence_raw: String = row.get("presence");
+    Member {
+        id: row.get("id"),
+        kind: MemberKind::parse(&kind_raw).unwrap_or(MemberKind::Agent),
+        session_id: row.get("session_id"),
+        group_id: row.get("group_id"),
+        name: row.get("name"),
+        initials: row.get("initials"),
+        presence: Presence::parse(&presence_raw).unwrap_or(Presence::Unknown),
+        activity: row.get("activity"),
+        activity_source: row.get("activity_source"),
+        observed_at: row.get("observed_at"),
+        deleted_at: row.get("deleted_at"),
+    }
+}
+
+fn group_from_sqlite(row: &SqliteRow) -> MemberGroup {
+    MemberGroup {
+        id: row.get("id"),
+        room_id: row.get("room_id"),
+        channel_id: row.get("channel_id"),
+        name: row.get("name"),
+        parent_group_id: row.get("parent_group_id"),
+        deleted_at: row
+            .get::<Option<String>, _>("deleted_at")
+            .map(|s| parse_ts(&s)),
+    }
+}
+
+fn group_from_pg(row: &PgRow) -> MemberGroup {
+    MemberGroup {
+        id: row.get("id"),
+        room_id: row.get("room_id"),
+        channel_id: row.get("channel_id"),
+        name: row.get("name"),
+        parent_group_id: row.get("parent_group_id"),
+        deleted_at: row.get("deleted_at"),
+    }
+}
+
+fn validate_member_tree(
+    groups: &HashMap<String, MemberGroup>,
+    members: &[Member],
+) -> Result<(), DomainError> {
+    let mut checked: HashSet<&str> = HashSet::new();
+    for gid in groups.keys() {
+        let mut visited: HashSet<&str> = HashSet::new();
+        let mut cur = Some(gid.as_str());
+        while let Some(id) = cur {
+            if checked.contains(id) {
+                break;
+            }
+            if !visited.insert(id) {
+                return Err(DomainError::conflict(
+                    "member_tree_corrupt",
+                    "成员分组树已损坏",
+                ));
+            }
+            let Some(group) = groups.get(id) else {
+                return Err(DomainError::conflict(
+                    "member_tree_corrupt",
+                    "成员分组树已损坏",
+                ));
+            };
+            cur = group.parent_group_id.as_deref();
+        }
+        checked.extend(visited);
+    }
+    for member in members {
+        if let Some(ref gid) = member.group_id {
+            if member.kind == MemberKind::Human || !groups.contains_key(gid) {
+                return Err(DomainError::conflict(
+                    "member_tree_corrupt",
+                    "成员分组树已损坏",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Walk subtree rooted at `root_id` in parent-before-child order so reversing yields
+/// child-before-parent deletion order (honoring parent FK constraints).
+fn walk_group_subtree_ordered(groups: &HashMap<String, MemberGroup>, root_id: &str) -> Vec<String> {
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for group in groups.values() {
+        if let Some(pid) = group.parent_group_id.as_deref() {
+            children.entry(pid).or_default().push(group.id.as_str());
+        }
+    }
+    for kids in children.values_mut() {
+        kids.sort_unstable();
+    }
+    let mut order = Vec::new();
+    let mut seen = HashSet::new();
+    let mut stack = vec![root_id];
+    while let Some(gid) = stack.pop() {
+        if seen.insert(gid) {
+            order.push(gid.to_string());
+            if let Some(kids) = children.get(gid) {
+                for &kid in kids.iter().rev() {
+                    stack.push(kid);
+                }
+            }
+        }
+    }
+    order
+}
+
+fn validate_migration_target(
+    source_status: &str,
+    target_status: &str,
+    source_working_path: &str,
+    target_working_path: &str,
+    source_member: &Member,
+    target_members: &[Member],
+    next_name: &str,
+) -> Result<(), DomainError> {
+    if source_status != "active" || target_status != "active" {
+        return Err(DomainError::conflict(
+            "channel_archived",
+            "频道已归档，当前为只读",
+        ));
+    }
+    if normalize_workspace_identity(source_working_path)
+        != normalize_workspace_identity(target_working_path)
+    {
+        return Err(DomainError::conflict(
+            "channel_directory_mismatch",
+            "目标频道工作目录与当前频道不一致，无法迁移",
+        ));
+    }
+    if source_member.kind == MemberKind::Human {
+        return Err(DomainError::invalid_input(
+            "human_member_edit_forbidden",
+            "不能编辑固定用户成员",
+        ));
+    }
+    if target_members.iter().any(|m| m.name == next_name) {
+        return Err(DomainError::conflict(
+            "member_name_conflict",
+            "目标频道中已有同名成员",
+        ));
+    }
+    if let Some(ref sid) = source_member.session_id {
+        if target_members.iter().any(|m| {
+            m.session_id
+                .as_deref()
+                .is_some_and(|other| other.eq_ignore_ascii_case(sid))
+        }) {
+            return Err(DomainError::conflict(
+                "member_session_conflict",
+                "目标频道中已有绑定同一会话的成员",
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl Storage {
+    /// Atomically migrate an active agent member from `source_channel_id` to `target_channel_id`
+    /// within the same room and matching working directory.
+    ///
+    /// Soft-deletes the source member, inserts a fresh member in `target_channel_id` with
+    /// `group_id = None` preserving its bound session (without closing the session), and appends
+    /// room events for both channels.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn migrate_member_atomic(
+        &self,
+        room_id: &str,
+        source_channel_id: &str,
+        target_channel_id: &str,
+        member_id: &str,
+        new_member_id: &str,
+        requested_name: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<MigratedMemberResult, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let now_str = format_ts(now);
+
+                let room_ws: String = sqlx::query_scalar(
+                    "SELECT workspace_path FROM rooms WHERE id = ? AND is_deleted = 0",
+                )
+                .bind(room_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("room_not_found", "聊天室不存在"))?;
+
+                let src_ch = sqlx::query(
+                    "SELECT status, worktree_path FROM channels
+                     WHERE room_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(room_id)
+                .bind(source_channel_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("channel_not_found", "频道不存在"))?;
+                let src_status: String = src_ch.get("status");
+                let src_worktree: Option<String> = src_ch.get("worktree_path");
+                let src_working_path = src_worktree
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| room_ws.clone());
+
+                let dst_ch = sqlx::query(
+                    "SELECT status, worktree_path FROM channels
+                     WHERE room_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(room_id)
+                .bind(target_channel_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("channel_not_found", "频道不存在"))?;
+                let dst_status: String = dst_ch.get("status");
+                let dst_worktree: Option<String> = dst_ch.get("worktree_path");
+                let dst_working_path = dst_worktree.filter(|s| !s.is_empty()).unwrap_or(room_ws);
+
+                let src_row = sqlx::query(
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                     FROM members
+                     WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(room_id)
+                .bind(source_channel_id)
+                .bind(member_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("member_not_found", "成员不存在"))?;
+                let source_member = member_from_sqlite(&src_row);
+
+                let dst_rows = sqlx::query(
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                     FROM members
+                     WHERE room_id = ? AND channel_id = ? AND is_deleted = 0",
+                )
+                .bind(room_id)
+                .bind(target_channel_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let target_members: Vec<Member> = dst_rows.iter().map(member_from_sqlite).collect();
+
+                let next_name = requested_name.unwrap_or(&source_member.name);
+                validate_migration_target(
+                    &src_status,
+                    &dst_status,
+                    &src_working_path,
+                    &dst_working_path,
+                    &source_member,
+                    &target_members,
+                    next_name,
+                )?;
+
+                let retired = sqlx::query(
+                    "UPDATE members SET is_deleted = 1, deleted_at = ?, updated_at = ?
+                     WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(&now_str)
+                .bind(&now_str)
+                .bind(room_id)
+                .bind(source_channel_id)
+                .bind(member_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                if retired != 1 {
+                    return Err(DomainError::not_found("member_not_found", "成员不存在"));
+                }
+
+                let initials: String = next_name.chars().take(2).collect::<String>().to_uppercase();
+                let observed_at = source_member.observed_at.unwrap_or(now);
+                let migrated = Member {
+                    id: new_member_id.to_string(),
+                    kind: MemberKind::Agent,
+                    session_id: source_member.session_id.clone(),
+                    group_id: None,
+                    name: next_name.to_string(),
+                    initials,
+                    presence: source_member.presence,
+                    activity: source_member.activity.clone(),
+                    activity_source: source_member.activity_source.clone(),
+                    observed_at: Some(observed_at),
+                    deleted_at: None,
+                };
+                migrated.validate()?;
+
+                sqlx::query(
+                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, created_at, is_deleted)
+                     VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                )
+                .bind(&migrated.id)
+                .bind(room_id)
+                .bind(target_channel_id)
+                .bind(&migrated.session_id)
+                .bind(&migrated.name)
+                .bind(migrated.kind.as_str())
+                .bind(&migrated.initials)
+                .bind(migrated.presence.as_str())
+                .bind(&migrated.activity)
+                .bind(&migrated.activity_source)
+                .bind(format_ts(observed_at))
+                .bind(&now_str)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                for ch_id in [source_channel_id, target_channel_id] {
+                    sqlx::query(
+                        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                         VALUES (?, ?, 'room', ?, NULL, ?)",
+                    )
+                    .bind(room_id)
+                    .bind(ch_id)
+                    .bind(room_id)
+                    .bind(&now_str)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(MigratedMemberResult {
+                    migrated,
+                    retired_member_id: member_id.to_string(),
+                    source_channel_id: source_channel_id.to_string(),
+                    target_channel_id: target_channel_id.to_string(),
+                })
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_room_pg(&mut tx, room_id).await?;
+                lock_room_channels_pg(&mut tx, room_id).await?;
+
+                let room_ws: String = sqlx::query_scalar(
+                    "SELECT workspace_path FROM rooms WHERE id = $1 AND NOT is_deleted",
+                )
+                .bind(room_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("room_not_found", "聊天室不存在"))?;
+
+                let src_ch = sqlx::query(
+                    "SELECT status, worktree_path FROM channels
+                     WHERE room_id = $1 AND id = $2 AND NOT is_deleted",
+                )
+                .bind(room_id)
+                .bind(source_channel_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("channel_not_found", "频道不存在"))?;
+                let src_status: String = src_ch.get("status");
+                let src_worktree: Option<String> = src_ch.get("worktree_path");
+                let src_working_path = src_worktree
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| room_ws.clone());
+
+                let dst_ch = sqlx::query(
+                    "SELECT status, worktree_path FROM channels
+                     WHERE room_id = $1 AND id = $2 AND NOT is_deleted",
+                )
+                .bind(room_id)
+                .bind(target_channel_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("channel_not_found", "频道不存在"))?;
+                let dst_status: String = dst_ch.get("status");
+                let dst_worktree: Option<String> = dst_ch.get("worktree_path");
+                let dst_working_path = dst_worktree.filter(|s| !s.is_empty()).unwrap_or(room_ws);
+
+                let src_row = sqlx::query(
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                     FROM members
+                     WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
+                )
+                .bind(room_id)
+                .bind(source_channel_id)
+                .bind(member_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("member_not_found", "成员不存在"))?;
+                let source_member = member_from_pg(&src_row);
+
+                let dst_rows = sqlx::query(
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                     FROM members
+                     WHERE room_id = $1 AND channel_id = $2 AND NOT is_deleted",
+                )
+                .bind(room_id)
+                .bind(target_channel_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let target_members: Vec<Member> = dst_rows.iter().map(member_from_pg).collect();
+
+                let next_name = requested_name.unwrap_or(&source_member.name);
+                validate_migration_target(
+                    &src_status,
+                    &dst_status,
+                    &src_working_path,
+                    &dst_working_path,
+                    &source_member,
+                    &target_members,
+                    next_name,
+                )?;
+
+                let retired = sqlx::query(
+                    "UPDATE members SET is_deleted = true, deleted_at = $1, updated_at = $1
+                     WHERE room_id = $2 AND channel_id = $3 AND id = $4 AND NOT is_deleted",
+                )
+                .bind(now)
+                .bind(room_id)
+                .bind(source_channel_id)
+                .bind(member_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                if retired != 1 {
+                    return Err(DomainError::not_found("member_not_found", "成员不存在"));
+                }
+
+                let initials: String = next_name.chars().take(2).collect::<String>().to_uppercase();
+                let observed_at = source_member.observed_at.unwrap_or(now);
+                let migrated = Member {
+                    id: new_member_id.to_string(),
+                    kind: MemberKind::Agent,
+                    session_id: source_member.session_id.clone(),
+                    group_id: None,
+                    name: next_name.to_string(),
+                    initials,
+                    presence: source_member.presence,
+                    activity: source_member.activity.clone(),
+                    activity_source: source_member.activity_source.clone(),
+                    observed_at: Some(observed_at),
+                    deleted_at: None,
+                };
+                migrated.validate()?;
+
+                sqlx::query(
+                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, created_at, is_deleted)
+                     VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, $12, false)",
+                )
+                .bind(&migrated.id)
+                .bind(room_id)
+                .bind(target_channel_id)
+                .bind(&migrated.session_id)
+                .bind(&migrated.name)
+                .bind(migrated.kind.as_str())
+                .bind(&migrated.initials)
+                .bind(migrated.presence.as_str())
+                .bind(&migrated.activity)
+                .bind(&migrated.activity_source)
+                .bind(observed_at)
+                .bind(now)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                for ch_id in [source_channel_id, target_channel_id] {
+                    sqlx::query(
+                        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                         VALUES ($1, $2, 'room', $3, NULL, $4)",
+                    )
+                    .bind(room_id)
+                    .bind(ch_id)
+                    .bind(room_id)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(MigratedMemberResult {
+                    migrated,
+                    retired_member_id: member_id.to_string(),
+                    source_channel_id: source_channel_id.to_string(),
+                    target_channel_id: target_channel_id.to_string(),
+                })
+            }
+        }
+    }
+
+    /// Atomically inspect a member group subtree, enforce `confirm_contents` when child groups
+    /// or members exist, and recursively soft-delete all members and descendant groups.
+    pub async fn delete_member_group_subtree_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        group_id: &str,
+        confirm_contents: bool,
+        deleted_at: DateTime<Utc>,
+    ) -> Result<DeletedGroupSubtree, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let ts = format_ts(deleted_at);
+
+                let ch_status: String = sqlx::query_scalar(
+                    "SELECT status FROM channels WHERE room_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("channel_not_found", "频道不存在"))?;
+                if ch_status != "active" {
+                    return Err(DomainError::conflict(
+                        "channel_archived",
+                        "频道已归档，当前为只读",
+                    ));
+                }
+
+                let group_rows = sqlx::query(
+                    "SELECT id, room_id, channel_id, name, parent_group_id, deleted_at
+                     FROM member_groups
+                     WHERE room_id = ? AND channel_id = ? AND is_deleted = 0",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let groups: HashMap<String, MemberGroup> = group_rows
+                    .iter()
+                    .map(group_from_sqlite)
+                    .map(|g| (g.id.clone(), g))
+                    .collect();
+
+                if !groups.contains_key(group_id) {
+                    return Err(DomainError::not_found(
+                        "member_group_not_found",
+                        "成员分组不存在",
+                    ));
+                }
+
+                let member_rows = sqlx::query(
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                     FROM members
+                     WHERE room_id = ? AND channel_id = ? AND is_deleted = 0",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let active_members: Vec<Member> =
+                    member_rows.iter().map(member_from_sqlite).collect();
+
+                let group_order = walk_group_subtree_ordered(&groups, group_id);
+                let subtree_ids: HashSet<&str> = group_order.iter().map(String::as_str).collect();
+                let removed_members: Vec<Member> = active_members
+                    .iter()
+                    .filter(|m| {
+                        m.group_id
+                            .as_deref()
+                            .is_some_and(|gid| subtree_ids.contains(gid))
+                    })
+                    .cloned()
+                    .collect();
+
+                if (group_order.len() > 1 || !removed_members.is_empty()) && !confirm_contents {
+                    return Err(DomainError::conflict(
+                        "member_group_not_empty",
+                        "分组仍有子组或成员，请确认一并删除",
+                    ));
+                }
+                validate_member_tree(&groups, &active_members)?;
+
+                for member in &removed_members {
+                    sqlx::query(
+                        "UPDATE members SET is_deleted = 1, deleted_at = ?, updated_at = ?
+                         WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                    )
+                    .bind(&ts)
+                    .bind(&ts)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(&member.id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+
+                for gid in group_order.iter().rev() {
+                    sqlx::query(
+                        "UPDATE member_groups SET is_deleted = 1, deleted_at = ?, updated_at = ?
+                         WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                    )
+                    .bind(&ts)
+                    .bind(&ts)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(gid)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+
+                sqlx::query(
+                    "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                     VALUES (?, ?, 'room', ?, NULL, ?)",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(room_id)
+                .bind(&ts)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(DeletedGroupSubtree {
+                    deleted_group_ids: group_order,
+                    removed_members,
+                })
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_room_pg(&mut tx, room_id).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+
+                let ch_status: String = sqlx::query_scalar(
+                    "SELECT status FROM channels WHERE room_id = $1 AND id = $2 AND NOT is_deleted",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("channel_not_found", "频道不存在"))?;
+                if ch_status != "active" {
+                    return Err(DomainError::conflict(
+                        "channel_archived",
+                        "频道已归档，当前为只读",
+                    ));
+                }
+
+                let group_rows = sqlx::query(
+                    "SELECT id, room_id, channel_id, name, parent_group_id, deleted_at
+                     FROM member_groups
+                     WHERE room_id = $1 AND channel_id = $2 AND NOT is_deleted",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let groups: HashMap<String, MemberGroup> = group_rows
+                    .iter()
+                    .map(group_from_pg)
+                    .map(|g| (g.id.clone(), g))
+                    .collect();
+
+                if !groups.contains_key(group_id) {
+                    return Err(DomainError::not_found(
+                        "member_group_not_found",
+                        "成员分组不存在",
+                    ));
+                }
+
+                let member_rows = sqlx::query(
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                     FROM members
+                     WHERE room_id = $1 AND channel_id = $2 AND NOT is_deleted",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let active_members: Vec<Member> = member_rows.iter().map(member_from_pg).collect();
+
+                let group_order = walk_group_subtree_ordered(&groups, group_id);
+                let subtree_ids: HashSet<&str> = group_order.iter().map(String::as_str).collect();
+                let removed_members: Vec<Member> = active_members
+                    .iter()
+                    .filter(|m| {
+                        m.group_id
+                            .as_deref()
+                            .is_some_and(|gid| subtree_ids.contains(gid))
+                    })
+                    .cloned()
+                    .collect();
+
+                if (group_order.len() > 1 || !removed_members.is_empty()) && !confirm_contents {
+                    return Err(DomainError::conflict(
+                        "member_group_not_empty",
+                        "分组仍有子组或成员，请确认一并删除",
+                    ));
+                }
+                validate_member_tree(&groups, &active_members)?;
+
+                for member in &removed_members {
+                    sqlx::query(
+                        "UPDATE members SET is_deleted = true, deleted_at = $1, updated_at = $1
+                         WHERE room_id = $2 AND channel_id = $3 AND id = $4 AND NOT is_deleted",
+                    )
+                    .bind(deleted_at)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(&member.id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+
+                for gid in group_order.iter().rev() {
+                    sqlx::query(
+                        "UPDATE member_groups SET is_deleted = true, deleted_at = $1, updated_at = $1
+                         WHERE room_id = $2 AND channel_id = $3 AND id = $4 AND NOT is_deleted",
+                    )
+                    .bind(deleted_at)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(gid)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+
+                sqlx::query(
+                    "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                     VALUES ($1, $2, 'room', $3, NULL, $4)",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(room_id)
+                .bind(deleted_at)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(DeletedGroupSubtree {
+                    deleted_group_ids: group_order,
+                    removed_members,
+                })
+            }
+        }
+    }
+
+    /// Count remaining active members across all non-deleted rooms and active channels
+    /// that are bound to `session_id` (case-insensitive).
+    pub async fn count_active_session_bindings(
+        &self,
+        session_id: &str,
+    ) -> Result<i64, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => sqlx::query_scalar(
+                "SELECT COUNT(*)
+                 FROM members m
+                 INNER JOIN channels c
+                   ON c.room_id = m.room_id
+                  AND c.id = m.channel_id
+                  AND c.is_deleted = 0
+                  AND c.status = 'active'
+                 INNER JOIN rooms r
+                   ON r.id = m.room_id
+                  AND r.is_deleted = 0
+                 WHERE m.is_deleted = 0
+                   AND m.session_id IS NOT NULL
+                   AND LOWER(m.session_id) = LOWER(?)",
+            )
+            .bind(session_id)
+            .fetch_one(p)
+            .await
+            .map_err(map_sqlx_error),
+            DbPool::Postgres(p) => sqlx::query_scalar(
+                "SELECT COUNT(*)
+                 FROM members m
+                 INNER JOIN channels c
+                   ON c.room_id = m.room_id
+                  AND c.id = m.channel_id
+                  AND NOT c.is_deleted
+                  AND c.status = 'active'
+                 INNER JOIN rooms r
+                   ON r.id = m.room_id
+                  AND NOT r.is_deleted
+                 WHERE NOT m.is_deleted
+                   AND m.session_id IS NOT NULL
+                   AND LOWER(m.session_id) = LOWER($1)",
+            )
+            .bind(session_id)
+            .fetch_one(p)
+            .await
+            .map_err(map_sqlx_error),
+        }
+    }
+
+    /// List all remaining active member bindings for `session_id` across all non-deleted rooms
+    /// and active channels.
+    pub async fn list_active_session_bindings(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<ActiveSessionBinding>, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let rows = sqlx::query(
+                    "SELECT m.room_id, m.channel_id, m.id AS member_id, m.name AS member_name
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id
+                      AND c.id = m.channel_id
+                      AND c.is_deleted = 0
+                      AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id
+                      AND r.is_deleted = 0
+                     WHERE m.is_deleted = 0
+                       AND m.session_id IS NOT NULL
+                       AND LOWER(m.session_id) = LOWER(?)
+                     ORDER BY m.room_id ASC, m.channel_id ASC, m.id ASC",
+                )
+                .bind(session_id)
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| ActiveSessionBinding {
+                        room_id: r.get("room_id"),
+                        channel_id: r.get("channel_id"),
+                        member_id: r.get("member_id"),
+                        member_name: r.get("member_name"),
+                    })
+                    .collect())
+            }
+            DbPool::Postgres(p) => {
+                let rows = sqlx::query(
+                    "SELECT m.room_id, m.channel_id, m.id AS member_id, m.name AS member_name
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id
+                      AND c.id = m.channel_id
+                      AND NOT c.is_deleted
+                      AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id
+                      AND NOT r.is_deleted
+                     WHERE NOT m.is_deleted
+                       AND m.session_id IS NOT NULL
+                       AND LOWER(m.session_id) = LOWER($1)
+                     ORDER BY m.room_id ASC, m.channel_id ASC, m.id ASC",
+                )
+                .bind(session_id)
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| ActiveSessionBinding {
+                        room_id: r.get("room_id"),
+                        channel_id: r.get("channel_id"),
+                        member_id: r.get("member_id"),
+                        member_name: r.get("member_name"),
+                    })
+                    .collect())
+            }
+        }
+    }
+
+    /// Update a session's stored name across all rooms where it exists and append `session`
+    /// room events for every active channel referencing it.
+    pub async fn update_session_name_globally(
+        &self,
+        session_id: &str,
+        new_name: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<String>, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let now_str = format_ts(now);
+                let updated_rooms: Vec<String> = sqlx::query_scalar(
+                    "UPDATE sessions SET name = ?, updated_at = ?
+                     WHERE LOWER(id) = LOWER(?)
+                     RETURNING room_id",
+                )
+                .bind(new_name)
+                .bind(&now_str)
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                if !updated_rooms.is_empty() {
+                    let room_set: HashSet<&str> =
+                        updated_rooms.iter().map(String::as_str).collect();
+                    let bound_rows = sqlx::query(
+                        "SELECT DISTINCT m.room_id, m.channel_id
+                         FROM members m
+                         INNER JOIN channels c
+                           ON c.room_id = m.room_id AND c.id = m.channel_id
+                          AND c.is_deleted = 0 AND c.status = 'active'
+                         INNER JOIN rooms r
+                           ON r.id = m.room_id AND r.is_deleted = 0
+                         WHERE m.is_deleted = 0
+                           AND m.session_id IS NOT NULL
+                           AND LOWER(m.session_id) = LOWER(?)
+                         ORDER BY m.room_id ASC, m.channel_id ASC",
+                    )
+                    .bind(session_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+
+                    for row in bound_rows {
+                        let r_id: String = row.get("room_id");
+                        let c_id: String = row.get("channel_id");
+                        if room_set.contains(r_id.as_str()) {
+                            sqlx::query(
+                                "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                                 VALUES (?, ?, 'session', ?, NULL, ?)",
+                            )
+                            .bind(&r_id)
+                            .bind(&c_id)
+                            .bind(session_id)
+                            .bind(&now_str)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(map_sqlx_error)?;
+                        }
+                    }
+                }
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(updated_rooms)
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                let updated_rooms: Vec<String> = sqlx::query_scalar(
+                    "UPDATE sessions SET name = $1, updated_at = $2
+                     WHERE LOWER(id) = LOWER($3)
+                     RETURNING room_id",
+                )
+                .bind(new_name)
+                .bind(now)
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                if !updated_rooms.is_empty() {
+                    let room_set: HashSet<&str> =
+                        updated_rooms.iter().map(String::as_str).collect();
+                    let bound_rows = sqlx::query(
+                        "SELECT DISTINCT m.room_id, m.channel_id
+                         FROM members m
+                         INNER JOIN channels c
+                           ON c.room_id = m.room_id AND c.id = m.channel_id
+                          AND NOT c.is_deleted AND c.status = 'active'
+                         INNER JOIN rooms r
+                           ON r.id = m.room_id AND NOT r.is_deleted
+                         WHERE NOT m.is_deleted
+                           AND m.session_id IS NOT NULL
+                           AND LOWER(m.session_id) = LOWER($1)
+                         ORDER BY m.room_id ASC, m.channel_id ASC",
+                    )
+                    .bind(session_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+
+                    for row in bound_rows {
+                        let r_id: String = row.get("room_id");
+                        let c_id: String = row.get("channel_id");
+                        if room_set.contains(r_id.as_str()) {
+                            sqlx::query(
+                                "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                                 VALUES ($1, $2, 'session', $3, NULL, $4)",
+                            )
+                            .bind(&r_id)
+                            .bind(&c_id)
+                            .bind(session_id)
+                            .bind(now)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(map_sqlx_error)?;
+                        }
+                    }
+                }
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(updated_rooms)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{migrate_sqlite, open_sqlite_pool};
+    use conflua_domain::models::{Channel, ChannelStatus, Room, Session, WorkspaceKind};
+    use tempfile::tempdir;
+
+    async fn setup_storage() -> (tempfile::TempDir, Storage) {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("member_ops.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room1".into(),
+                workspace_path: "/tmp/ws1".into(),
+                raw_workspace_path: "/tmp/ws1".into(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        for (cid, name, status, kind, wp) in [
+            (
+                "c1",
+                "default",
+                ChannelStatus::Active,
+                WorkspaceKind::Existing,
+                "/tmp/ws1",
+            ),
+            (
+                "c2",
+                "dev",
+                ChannelStatus::Active,
+                WorkspaceKind::Existing,
+                "/tmp/ws1",
+            ),
+            (
+                "c3",
+                "archived",
+                ChannelStatus::Archived,
+                WorkspaceKind::Existing,
+                "/tmp/ws1",
+            ),
+            (
+                "c4",
+                "wt",
+                ChannelStatus::Active,
+                WorkspaceKind::Worktree,
+                "/tmp/ws1-wt",
+            ),
+        ] {
+            storage
+                .insert_channel(&Channel {
+                    id: cid.into(),
+                    room_id: "r1".into(),
+                    name: name.into(),
+                    description: String::new(),
+                    working_path: wp.into(),
+                    is_default: cid == "c1",
+                    status,
+                    workspace_kind: kind,
+                    branch: None,
+                    base_branch: None,
+                    base_commit: None,
+                    created_at: Some(now),
+                    archived_at: (status == ChannelStatus::Archived).then_some(now),
+                })
+                .await
+                .unwrap();
+        }
+        (dir, storage)
+    }
+
+    #[test]
+    fn normalizes_workspace_identities_consistently() {
+        assert_eq!(
+            normalize_workspace_identity("/tmp/a/b/../c/"),
+            normalize_workspace_identity("/tmp/a/c")
+        );
+        assert_eq!(
+            normalize_workspace_identity("C:\\Work\\Repo\\"),
+            normalize_workspace_identity("c:/work/repo")
+        );
+    }
+
+    #[tokio::test]
+    async fn migrate_member_atomic_enforces_invariants_and_moves_member() {
+        let (_dir, storage) = setup_storage().await;
+        let now = Utc::now();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "sess-1".into(),
+                    name: "s1".into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member_group(&MemberGroup {
+                id: "g1".into(),
+                room_id: "r1".into(),
+                channel_id: "c1".into(),
+                name: "Backend".into(),
+                parent_group_id: None,
+                deleted_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "m1".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-1".into()),
+                    group_id: Some("g1".into()),
+                    name: "Alice".into(),
+                    initials: "AL".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Reject archived target channel
+        let err = storage
+            .migrate_member_atomic("r1", "c1", "c3", "m1", "m-new", None, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "channel_archived");
+
+        // Reject different working_path (worktree channel)
+        let err = storage
+            .migrate_member_atomic("r1", "c1", "c4", "m1", "m-new", None, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "channel_directory_mismatch");
+
+        // Valid migration c1 -> c2 clears group_id, preserves session_id, retires m1
+        let res = storage
+            .migrate_member_atomic("r1", "c1", "c2", "m1", "m2", Some("AliceMoved"), now)
+            .await
+            .unwrap();
+        assert_eq!(res.migrated.id, "m2");
+        assert_eq!(res.migrated.name, "AliceMoved");
+        assert_eq!(res.migrated.group_id, None);
+        assert_eq!(res.migrated.session_id.as_deref(), Some("sess-1"));
+        assert!(storage
+            .find_member("r1", "c1", "m1")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(storage
+            .find_member("r1", "c2", "m2")
+            .await
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            storage
+                .count_active_session_bindings("sess-1")
+                .await
+                .unwrap(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_group_subtree_and_active_session_bindings() {
+        let (_dir, storage) = setup_storage().await;
+        let now = Utc::now();
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "sess-shared".into(),
+                    name: "shared".into(),
+                    provider: "antigravity".into(),
+                    runtime: "antigravity".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+
+        storage
+            .insert_member_group(&MemberGroup {
+                id: "g-root".into(),
+                room_id: "r1".into(),
+                channel_id: "c1".into(),
+                name: "Root".into(),
+                parent_group_id: None,
+                deleted_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_member_group(&MemberGroup {
+                id: "g-child".into(),
+                room_id: "r1".into(),
+                channel_id: "c1".into(),
+                name: "Child".into(),
+                parent_group_id: Some("g-root".into()),
+                deleted_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "m-in-child".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-shared".into()),
+                    group_id: Some("g-child".into()),
+                    name: "Worker1".into(),
+                    initials: "WO".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "antigravity".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        // Also bind sess-shared in c2 (active) and c3 (archived - must NOT count!)
+        for (cid, mid) in [("c2", "m-c2"), ("c3", "m-c3")] {
+            storage
+                .insert_member(
+                    "r1",
+                    cid,
+                    &Member {
+                        id: mid.into(),
+                        kind: MemberKind::Agent,
+                        session_id: Some("sess-shared".into()),
+                        group_id: None,
+                        name: mid.into(),
+                        initials: "MC".into(),
+                        presence: Presence::Available,
+                        activity: "idle".into(),
+                        activity_source: "antigravity".into(),
+                        observed_at: Some(now),
+                        deleted_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        // Only c1 + c2 count (c3 is archived)
+        assert_eq!(
+            storage
+                .count_active_session_bindings("sess-shared")
+                .await
+                .unwrap(),
+            2
+        );
+
+        // Refuses non-empty group without confirm_contents
+        let err = storage
+            .delete_member_group_subtree_atomic("r1", "c1", "g-root", false, now)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "member_group_not_empty");
+
+        // Cascades with confirm_contents = true
+        let deleted = storage
+            .delete_member_group_subtree_atomic("r1", "c1", "g-root", true, now)
+            .await
+            .unwrap();
+        assert_eq!(deleted.deleted_group_ids.len(), 2);
+        assert_eq!(deleted.removed_members.len(), 1);
+        assert_eq!(deleted.removed_members[0].id, "m-in-child");
+        assert!(storage
+            .list_member_groups("r1", "c1")
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            storage
+                .count_active_session_bindings("sess-shared")
+                .await
+                .unwrap(),
+            1
+        );
+    }
+}

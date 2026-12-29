@@ -1,5 +1,6 @@
 pub mod leases;
 pub mod locks;
+pub mod member_ops;
 pub mod messages;
 pub mod rooms;
 pub mod tasks;
