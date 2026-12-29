@@ -2,10 +2,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use conflua_desktop_host::DesktopHostService;
+use conflua_domain::models::Room;
 use conflua_domain::VERSION;
 use conflua_remote::RemoteAccessManager;
 use conflua_storage::{LocalImageStore, PreferencesStore, ReadCursorsStore, Storage, UiOrderStore};
-use conflua_workspace::WorkspaceFilesService;
+use conflua_workspace::{
+    build_workspace_roots, resolve_workspace_root, GitRepositoryResolver, WorkspaceFilesService,
+};
 
 use crate::ports::{
     NoopRemoteAccessPort, NoopRuntimeAdapterPort, RemoteAccessPort, RuntimeAdapterPort,
@@ -45,6 +48,7 @@ pub struct AppState {
     pub read_cursors: Arc<ReadCursorsStore>,
     pub images: Arc<LocalImageStore>,
     pub workspace: Arc<WorkspaceFilesService>,
+    pub repository_resolver: Arc<GitRepositoryResolver>,
     pub desktop: Option<Arc<DesktopHostService>>,
     pub desktop_token: Option<Arc<str>>,
     pub remote_access: Arc<dyn RemoteAccessPort>,
@@ -70,6 +74,7 @@ impl AppState {
             read_cursors: Arc::new(ReadCursorsStore::new(read_cursors_path)),
             images: Arc::new(images),
             workspace: Arc::new(WorkspaceFilesService::default()),
+            repository_resolver: Arc::new(GitRepositoryResolver::default()),
             desktop: None,
             desktop_token: None,
             remote_access: Arc::new(NoopRemoteAccessPort),
@@ -102,4 +107,18 @@ impl AppState {
         self.runtime_adapter = port;
         self
     }
+
+    pub fn attach_room_repository_key(&self, room: &mut Room) {
+        room.repository_key = self.repository_resolver.resolve(&room.workspace_path);
+    }
+}
+
+/// Resolve a `worktree:<12hex>` workspace root ID under `workspace_path` via Git worktree discovery.
+pub fn resolve_git_worktree_path(workspace_path: &str, worktree_root_id: &str) -> Option<PathBuf> {
+    let service = WorkspaceFilesService::default();
+    let discovered = service.discover_git_worktrees(workspace_path);
+    let roots = build_workspace_roots(workspace_path, &[], &discovered);
+    resolve_workspace_root(&roots, worktree_root_id)
+        .ok()
+        .map(|root| PathBuf::from(&root.path))
 }

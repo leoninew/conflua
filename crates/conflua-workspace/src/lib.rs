@@ -6,6 +6,7 @@ pub mod local_files;
 pub mod local_git;
 pub mod models;
 pub mod path_policy;
+pub mod repository;
 pub mod service;
 pub mod worktree;
 
@@ -30,6 +31,9 @@ pub use path_policy::{
     DEFAULT_GIT_TIMEOUT_SECONDS, DEFAULT_RAW_IMAGE_MAX_BYTES, DEFAULT_SEARCH_LIMIT,
     DEFAULT_SEARCH_MAX_NODES, DEFAULT_SEARCH_TIMEOUT_SECONDS, DEFAULT_TREE_LIMIT,
     DEFAULT_UNIFIED_DIFF_MAX_CHARS, IGNORED_DIR_NAMES, MAX_SEARCH_LIMIT, MAX_TREE_LIMIT,
+};
+pub use repository::{
+    normalize_repository_url, GitRepositoryResolver, DEFAULT_NEGATIVE_CACHE_TTL_SECONDS,
 };
 pub use service::WorkspaceFilesService;
 pub use worktree::{
