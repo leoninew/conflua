@@ -1,5 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, type SetupContext } from "vue";
+import {
+  createRenderer,
+  createSSRApp,
+  h,
+  nextTick,
+  ref,
+  ssrContextKey,
+  type Component,
+  type SetupContext,
+  type VNode,
+} from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
@@ -7,11 +17,33 @@ import { appCacheKey } from "@/services/cacheKeys";
 import { resetRemoteContextForTest } from "@/services/remoteContext";
 import type { Room } from "@/services/roomApi";
 
-const pushMock = vi.hoisted(() => vi.fn());
+type CapturedMenuItem = {
+  menuLabel?: string;
+  label: string;
+  disabled: boolean;
+  onSelect?: () => void;
+};
 
-vi.mock("vue-router", () => ({
-  useRouter: () => ({ push: pushMock }),
-}));
+const capturedMenuItems: CapturedMenuItem[] = [];
+let currentMenuLabel: string | undefined;
+
+function extractVNodeText(nodes: readonly VNode[] | undefined): string {
+  if (!nodes) {
+    return "";
+  }
+  return nodes
+    .map((node) => {
+      if (typeof node.children === "string") {
+        return node.children;
+      }
+      if (Array.isArray(node.children)) {
+        return extractVNodeText(node.children as VNode[]);
+      }
+      return "";
+    })
+    .join("")
+    .trim();
+}
 
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -33,8 +65,31 @@ vi.mock("reka-ui", async (importOriginal) => {
     DialogTitle: renderDiv(),
     DialogTrigger: passthrough,
     DropdownMenuCheckboxItem: renderDiv("menuitemcheckbox"),
-    DropdownMenuContent: renderDiv("menu"),
-    DropdownMenuItem: renderDiv("menuitem"),
+    DropdownMenuContent: (props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
+      const label = attrs["aria-label"] ?? props["aria-label"];
+      currentMenuLabel = typeof label === "string" ? label : undefined;
+      return h("div", { ...attrs, role: "menu" }, slots.default?.());
+    },
+    DropdownMenuItem: (props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
+      const rendered = slots.default?.() ?? [];
+      const disabled = Boolean(props.disabled ?? attrs.disabled);
+      const onSelect = attrs.onSelect ?? props.onSelect;
+      capturedMenuItems.push({
+        menuLabel: currentMenuLabel,
+        label: extractVNodeText(rendered),
+        disabled,
+        onSelect: typeof onSelect === "function" ? (onSelect as () => void) : undefined,
+      });
+      return h(
+        "div",
+        {
+          ...attrs,
+          role: "menuitem",
+          ...(disabled ? { "data-disabled": "" } : {}),
+        },
+        rendered,
+      );
+    },
     DropdownMenuItemIndicator: passthrough,
     DropdownMenuPortal: passthrough,
     DropdownMenuRadioGroup: renderDiv(),
@@ -78,17 +133,73 @@ function extractRenderedProjectNames(html: string): string[] {
   );
 }
 
+interface MockNode {
+  tag: string;
+  parent: MockNode | null;
+  children: MockNode[];
+}
+
+function mountMobileRoomPicker(renderProps: () => Record<string, unknown>) {
+  const renderer = createRenderer<MockNode, MockNode>({
+    patchProp: () => undefined,
+    insert: (child, parent) => {
+      child.parent = parent;
+      parent.children.push(child);
+    },
+    remove: () => undefined,
+    createElement: (tag): MockNode => ({ tag, parent: null, children: [] }),
+    createText: (): MockNode => ({ tag: "#text", parent: null, children: [] }),
+    createComment: (): MockNode => ({ tag: "#comment", parent: null, children: [] }),
+    setText: () => undefined,
+    setElementText: () => undefined,
+    parentNode: (node) => node.parent,
+    nextSibling: () => null,
+  });
+
+  let setupState: Record<string, unknown> | undefined;
+  let exposed: InstanceType<typeof MobileRoomPicker> | null = null;
+  const PickerMount = {
+    ...MobileRoomPicker,
+    ssrRender: undefined,
+    render: () => null,
+  } as unknown as Component;
+
+  const app = renderer.createApp({
+    setup: () => () =>
+      h(PickerMount, {
+        ...renderProps(),
+        ref: (instance: unknown) => {
+          exposed = instance as InstanceType<typeof MobileRoomPicker> | null;
+        },
+        onVnodeMounted: (vnode: VNode) => {
+          setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
+            ?.setupState;
+        },
+      }),
+  });
+  app.provide(ssrContextKey, { modules: new Set() });
+  app.use(createAppI18n("zh-CN"));
+  app.mount({ tag: "root", parent: null, children: [] });
+
+  return {
+    app,
+    exposed: exposed!,
+    state: setupState!,
+  };
+}
+
 describe("MobileRoomPicker", () => {
   let local: Storage;
 
   beforeEach(() => {
     resetRemoteContextForTest();
     local = memoryStorage();
+    capturedMenuItems.length = 0;
+    currentMenuLabel = undefined;
     vi.stubGlobal("window", { localStorage: local });
   });
 
   afterEach(() => {
-    pushMock.mockReset();
     resetRemoteContextForTest();
     vi.unstubAllGlobals();
   });
@@ -141,6 +252,7 @@ describe("MobileRoomPicker", () => {
     expect(html).toContain("创建时间正序");
     expect(html).toContain("创建时间倒序");
     expect(html).toContain("未读优先");
+    expect(html).toContain("显示折叠项目");
     expect(extractRenderedProjectNames(html)).toEqual(["Delta", "Alpha", "Bravo", "Zebra"]);
   });
 
@@ -169,6 +281,7 @@ describe("MobileRoomPicker", () => {
     expect(html).toContain("Created (oldest first)");
     expect(html).toContain("Created (newest first)");
     expect(html).toContain("Unread first");
+    expect(html).toContain("Show collapsed projects");
     expect(extractRenderedProjectNames(html)).toEqual(["Beta", "app-10", "app-2"]);
   });
 
@@ -264,5 +377,130 @@ describe("MobileRoomPicker", () => {
     const unreadEnHtml = await renderToString(unreadEnApp);
     expect(unreadEnHtml).toContain("Mark as read");
     expect(unreadEnHtml).toContain("Mark all as read");
+  });
+
+  it("hides collapsed projects by default, keeps the sort entry visible with unread cues, and disables collapse on the last visible project", async () => {
+    const rooms = [makeRoom("r1", "Alpha"), makeRoom("r2", "Beta")];
+    const onCollapse = vi.fn();
+
+    const zhApp = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms,
+          activeRoomId: "r1",
+          hasActivity: (roomId) => roomId === "r2",
+          collapsedRoomIds: new Set(["r2"]),
+          canCollapseRoom: () => false,
+          onCollapse,
+        }),
+    });
+    zhApp.use(createAppI18n("zh-CN"));
+    const zhHtml = await renderToString(zhApp);
+
+    expect(extractRenderedProjectNames(zhHtml)).toEqual(["Alpha"]);
+    expect(zhHtml).toContain("mobile-project-sort-trigger");
+    expect(zhHtml).toContain("mobile-project-sort-collapsed-dot");
+    expect(zhHtml).toContain("mobile-project-sort-collapsed-option-dot");
+    expect(zhHtml).toContain('aria-label="项目排序：默认 · 折叠项目有新消息"');
+    expect(zhHtml).toContain('aria-label="显示折叠项目（1） · 折叠项目有新消息"');
+    expect(zhHtml).toContain("显示折叠项目（1）");
+    const alphaCollapse = capturedMenuItems.find(
+      (item) => item.menuLabel === "管理项目：Alpha" && item.label === "折叠",
+    );
+    expect(alphaCollapse?.disabled).toBe(true);
+    alphaCollapse?.onSelect?.();
+    expect(onCollapse).not.toHaveBeenCalled();
+
+    capturedMenuItems.length = 0;
+    const enApp = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms,
+          activeRoomId: "r1",
+          hasActivity: (roomId) => roomId === "r2",
+          collapsedRoomIds: new Set(["r2"]),
+          canCollapseRoom: () => false,
+        }),
+    });
+    enApp.use(createAppI18n("en"));
+    const enHtml = await renderToString(enApp);
+    expect(enHtml).toContain("Show collapsed projects (1)");
+    expect(enHtml).toContain(
+      'aria-label="Show collapsed projects (1) · collapsed projects have new messages"',
+    );
+    expect(enHtml).toContain(
+      'aria-label="Sort projects: Default · collapsed projects have new messages"',
+    );
+  });
+
+  it("toggles showing collapsed projects without persisting, penetrates search, emits collapse/uncollapse/select, and resets on reopen", async () => {
+    const rooms = [makeRoom("r1", "Alpha"), makeRoom("r2", "Beta"), makeRoom("r3", "Gamma")];
+    const collapsed = ref(new Set(["r2"]));
+    const onSelect = vi.fn();
+    const onCollapse = vi.fn();
+    const onUncollapse = vi.fn();
+
+    const { app, exposed, state } = mountMobileRoomPicker(() => ({
+      rooms,
+      activeRoomId: "r1",
+      hasActivity: (roomId: string) => roomId === "r2",
+      collapsedRoomIds: collapsed.value,
+      canCollapseRoom: (roomId: string) => !collapsed.value.has(roomId),
+      onSelect,
+      onCollapse,
+      onUncollapse,
+    }));
+
+    const displayedNames = () => (state.displayedRooms as Room[]).map((room) => room.name);
+
+    // Open sheet: hides collapsed Beta by default and flags hidden collapsed unread activity
+    exposed.openSheet();
+    await nextTick();
+    expect(state.open).toBe(true);
+    expect(state.showCollapsed).toBe(false);
+    expect(displayedNames()).toEqual(["Alpha", "Gamma"]);
+    expect(state.hasHiddenCollapsedActivity).toBe(true);
+    expect(state.isSortTriggerActive).toBe(false);
+
+    // Toggle "显示折叠项目" on -> shows Beta, clears hidden unread dot, highlights button, announces, does not persist
+    (state.handleToggleShowCollapsed as (checked: boolean) => void)(true);
+    await nextTick();
+    expect(state.showCollapsed).toBe(true);
+    expect(displayedNames()).toEqual(["Alpha", "Beta", "Gamma"]);
+    expect((state.isRoomCollapsed as (roomId: string) => boolean)("r2")).toBe(true);
+    expect(state.hasHiddenCollapsedActivity).toBe(false);
+    expect(state.isSortTriggerActive).toBe(true);
+    expect(state.sortTriggerAriaLabel).toBe("项目排序：默认 · 含折叠项目");
+    expect(state.sortAnnouncement).toBe("已显示折叠项目，共 3 个项目");
+    expect(local.getItem(appCacheKey("mobile-projects-sort"))).toBeNull();
+
+    // Row actions emit uncollapse / collapse while keeping the sheet open
+    (state.triggerUncollapse as (room: Room) => void)(rooms[1]);
+    expect(onUncollapse).toHaveBeenCalledWith(rooms[1]);
+    expect(state.open).toBe(true);
+
+    (state.triggerCollapse as (room: Room) => void)(rooms[0]);
+    expect(onCollapse).toHaveBeenCalledWith(rooms[0]);
+    expect(state.open).toBe(true);
+
+    // Selecting a collapsed room emits select and closes the sheet
+    (state.selectRoom as (room: Room) => void)(rooms[1]);
+    await nextTick();
+    expect(onSelect).toHaveBeenCalledWith(rooms[1]);
+    expect(state.open).toBe(false);
+
+    // Reopening resets showCollapsed to false (Beta hidden again)
+    exposed.openSheet();
+    await nextTick();
+    expect(state.showCollapsed).toBe(false);
+    expect(displayedNames()).toEqual(["Alpha", "Gamma"]);
+
+    // Search penetrates collapsed projects even while showCollapsed is false
+    state.searchQuery = "beta";
+    await nextTick();
+    expect(displayedNames()).toEqual(["Beta"]);
+    expect((state.isRoomCollapsed as (roomId: string) => boolean)("r2")).toBe(true);
+
+    app.unmount();
   });
 });
