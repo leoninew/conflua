@@ -20,7 +20,8 @@ pub use pool::{
 };
 pub use repo::{
     validate_publication_replay, ClaimedDeliveryRow, MessageFilter, MessageSearchFilter,
-    MessageWindowPage, PublicationRecord, PublishOutcome, QueueMessagePage, Storage, UnitOfWork,
+    MessageWindowPage, PublicationRecord, PublishOutcome, QueueMessagePage,
+    QueuedActivationCandidate, Storage, UnitOfWork, QUEUED_NOTE,
 };
 pub use url::{normalize_database_url, redact_secrets, ParsedDatabaseUrl};
 

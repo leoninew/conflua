@@ -257,6 +257,16 @@ fn walk_group_subtree_ordered(groups: &HashMap<String, MemberGroup>, root_id: &s
     order
 }
 
+fn workspace_paths_match(left: &str, right: &str) -> bool {
+    if normalize_workspace_identity(left) == normalize_workspace_identity(right) {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
 fn validate_migration_target(
     source_status: &str,
     target_status: &str,
@@ -272,9 +282,7 @@ fn validate_migration_target(
             "频道已归档，当前为只读",
         ));
     }
-    if normalize_workspace_identity(source_working_path)
-        != normalize_workspace_identity(target_working_path)
-    {
+    if !workspace_paths_match(source_working_path, target_working_path) {
         return Err(DomainError::conflict(
             "channel_directory_mismatch",
             "目标频道工作目录与当前频道不一致，无法迁移",

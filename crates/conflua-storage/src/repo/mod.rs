@@ -7,7 +7,7 @@ pub mod tasks;
 
 pub use messages::{
     validate_publication_replay, ClaimedDeliveryRow, MessageWindowPage, PublicationRecord,
-    PublishOutcome, QueueMessagePage,
+    PublishOutcome, QueueMessagePage, QueuedActivationCandidate, QUEUED_NOTE,
 };
 
 use chrono::{DateTime, Utc};
