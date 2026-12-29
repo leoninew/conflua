@@ -1844,11 +1844,12 @@ async fn add_member(
         }
     };
 
-    state
-        .storage
-        .upsert_session(&ch.room_id, &session)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if let Err(err) = state.storage.upsert_session(&ch.room_id, &session).await {
+        if created_new_session {
+            return Ok(member_add_partial_response(&session.id, &rid));
+        }
+        return Err(AppError::new(err, rid));
+    }
     state
         .runtime_adapter
         .remember_session_runtime(&session.id, &session.runtime);
@@ -1875,17 +1876,7 @@ async fn add_member(
         .await
     {
         if created_new_session {
-            return Ok(json_error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                json!({
-                    "code": "member_add_failed",
-                    "error": "会话已创建，添加成员失败",
-                    "requestId": rid,
-                    "outcome": "partial",
-                    "sessionId": session.id,
-                }),
-                &rid,
-            ));
+            return Ok(member_add_partial_response(&session.id, &rid));
         }
         let mapped = if err.code == "resource_conflict" {
             if err.message.to_ascii_lowercase().contains("session") {
@@ -1911,6 +1902,20 @@ async fn add_member(
         Json(changed_member_json(&member, None, metadata, None)),
     )
         .into_response())
+}
+
+fn member_add_partial_response(session_id: &str, rid: &str) -> Response {
+    json_error_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        json!({
+            "code": "member_add_failed",
+            "error": "会话已创建，添加成员失败",
+            "requestId": rid,
+            "outcome": "partial",
+            "sessionId": session_id,
+        }),
+        rid,
+    )
 }
 
 async fn bind_member(
@@ -2177,6 +2182,8 @@ async fn unbind_member(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
     let mut member = state
         .storage
         .find_member(&ch.room_id, &ch.id, &member_id)
@@ -2188,15 +2195,43 @@ async fn unbind_member(
                 rid.clone(),
             )
         })?;
+    if member.kind == MemberKind::Human {
+        return Err(AppError::new(
+            DomainError::conflict("human_member_unbind_forbidden", "不能解绑固定用户成员"),
+            rid,
+        ));
+    }
+    if member
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_none()
+    {
+        return Err(AppError::new(
+            DomainError::conflict("member_not_bound", "该成员当前未绑定会话"),
+            rid,
+        ));
+    }
+    let now = Utc::now();
     member.session_id = None;
     member.presence = Presence::Unknown;
-    member.observed_at = Some(Utc::now());
+    member.activity = "未绑定会话".to_string();
+    member.activity_source = "member".to_string();
+    member.observed_at = Some(now);
     state
         .storage
         .update_member(&ch.room_id, &ch.id, &member)
         .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let _ = state
+        .storage
+        .append_room_event(&ch.room_id, &ch.id, "room", &ch.room_id, None)
+        .await;
+    let metadata = build_member_metadata(&state, &ch.room_id, &ch.id)
+        .await
         .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(member).into_response())
+    Ok(Json(changed_member_json(&member, None, metadata, None)).into_response())
 }
 
 async fn member_catalog(
@@ -2370,12 +2405,18 @@ async fn resolve_member_session(
     channel_id: &str,
     member_id: &str,
     rid: &str,
+    active_only: bool,
+    unsupported_conflict: Option<(&str, &str)>,
 ) -> Result<ResolvedMemberSession, AppError> {
     let ch = state
         .storage
         .get_channel(channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.to_string()))?;
+    if active_only {
+        ch.require_active()
+            .map_err(|e| AppError::new(e, rid.to_string()))?;
+    }
     let member = state
         .storage
         .find_member(&ch.room_id, &ch.id, member_id)
@@ -2387,12 +2428,16 @@ async fn resolve_member_session(
                 rid.to_string(),
             )
         })?;
-    let sid = member.session_id.ok_or_else(|| {
-        AppError::new(
-            DomainError::invalid_input("member_not_bound", "成员未绑定会话"),
-            rid.to_string(),
-        )
-    })?;
+    let sid = match (&member.kind, member.session_id.as_deref()) {
+        (MemberKind::Agent, Some(s)) if !s.trim().is_empty() => s.trim().to_string(),
+        _ => {
+            let err = match unsupported_conflict {
+                Some((code, msg)) => DomainError::conflict(code, msg),
+                None => DomainError::invalid_input("member_not_bound", "成员未绑定会话"),
+            };
+            return Err(AppError::new(err, rid.to_string()));
+        }
+    };
     let mut cwd = ch.working_path;
     if cwd.is_empty() {
         if let Ok(room) = state.storage.get_room(&ch.room_id).await {
@@ -2468,7 +2513,15 @@ async fn member_interrupt(
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let resolved = resolve_member_session(&state, &channel_id, &member_id, &rid).await?;
+    let resolved = resolve_member_session(
+        &state,
+        &channel_id,
+        &member_id,
+        &rid,
+        true,
+        Some(("member_interrupt_unsupported", "该成员不支持打断")),
+    )
+    .await?;
     let res = state
         .runtime_adapter
         .interrupt_session(&resolved.session_id)
@@ -2668,7 +2721,15 @@ async fn member_get_models(
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let resolved = resolve_member_session(&state, &channel_id, &member_id, &rid).await?;
+    let resolved = resolve_member_session(
+        &state,
+        &channel_id,
+        &member_id,
+        &rid,
+        true,
+        Some(("member_model_unsupported", "该成员不支持模型切换")),
+    )
+    .await?;
     let res = state
         .runtime_adapter
         .member_model_catalog(
@@ -2691,7 +2752,15 @@ async fn member_patch_model(
     JsonBody(body): JsonBody<UpdateSessionModelBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let resolved = resolve_member_session(&state, &channel_id, &member_id, &rid).await?;
+    let resolved = resolve_member_session(
+        &state,
+        &channel_id,
+        &member_id,
+        &rid,
+        true,
+        Some(("member_model_unsupported", "该成员不支持模型切换")),
+    )
+    .await?;
     if let Some(expected) = body
         .session_id
         .as_deref()
@@ -2726,7 +2795,8 @@ async fn member_list_mcp(
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let resolved = resolve_member_session(&state, &channel_id, &member_id, &rid).await?;
+    let resolved =
+        resolve_member_session(&state, &channel_id, &member_id, &rid, false, None).await?;
     let res = state
         .runtime_adapter
         .list_member_mcp_for_runtime(&resolved.runtime, &resolved.session_id, &resolved.cwd)
@@ -4088,5 +4158,491 @@ mod tests {
                 .presence,
             Presence::Offline
         );
+    }
+
+    #[tokio::test]
+    async fn phase3_unbind_member_guards_and_new_session_partial_failures() {
+        use crate::ports::{BoxFuture, NoopRuntimeAdapterPort, RuntimeAdapterPort};
+        use axum::body::Body;
+        use axum::http::{header, Request};
+        use conflua_domain::models::{Channel, ChannelStatus, Room, WorkspaceKind};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use std::sync::{Arc, Mutex};
+        use tempfile::tempdir;
+        use tower::ServiceExt;
+
+        enum FailAfterCreate {
+            ClosePool,
+            InsertSameNameMember {
+                storage: Storage,
+                room_id: String,
+                channel_id: String,
+                name: String,
+            },
+        }
+
+        struct Phase3StubAdapter {
+            session_id: String,
+            action: Mutex<Option<FailAfterCreate>>,
+            pool_to_close: Mutex<Option<DbPool>>,
+        }
+
+        impl RuntimeAdapterPort for Phase3StubAdapter {
+            fn list_models<'a>(
+                &'a self,
+                runtime: &'a str,
+                session_id: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_models(runtime, session_id)
+            }
+
+            fn list_sessions<'a>(
+                &'a self,
+                runtime: &'a str,
+                cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_sessions(runtime, cwd)
+            }
+
+            fn create_session<'a>(
+                &'a self,
+                runtime: &'a str,
+                cwd: &'a str,
+                model: Option<&'a str>,
+                _reasoning_effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                let sid = self.session_id.clone();
+                let rt = runtime.to_string();
+                let cwd_s = cwd.to_string();
+                let mdl = model.unwrap_or("gpt-5.4").to_string();
+                let action = self.action.lock().unwrap().take();
+                let pool_opt = self.pool_to_close.lock().unwrap().take();
+                Box::pin(async move {
+                    if let Some(act) = action {
+                        match act {
+                            FailAfterCreate::ClosePool => {
+                                if let Some(DbPool::Sqlite(p)) = pool_opt {
+                                    p.close().await;
+                                }
+                            }
+                            FailAfterCreate::InsertSameNameMember {
+                                storage,
+                                room_id,
+                                channel_id,
+                                name,
+                            } => {
+                                storage
+                                    .insert_member(
+                                        &room_id,
+                                        &channel_id,
+                                        &Member {
+                                            id: "m-race-dup".into(),
+                                            kind: MemberKind::Agent,
+                                            session_id: None,
+                                            group_id: None,
+                                            name,
+                                            initials: "RD".into(),
+                                            presence: Presence::Unknown,
+                                            activity: "未绑定会话".into(),
+                                            activity_source: "member".into(),
+                                            observed_at: Some(Utc::now()),
+                                            deleted_at: None,
+                                        },
+                                    )
+                                    .await
+                                    .unwrap();
+                            }
+                        }
+                    }
+                    Ok(json!({
+                        "id": sid,
+                        "provider": "openai",
+                        "runtime": rt,
+                        "name": "Created Session",
+                        "status": "idle",
+                        "model": mdl,
+                        "cwd": cwd_s,
+                    }))
+                })
+            }
+
+            fn resume_session<'a>(
+                &'a self,
+                session_id: &'a str,
+                cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.resume_session(session_id, cwd)
+            }
+
+            fn interrupt_session<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.interrupt_session(session_id)
+            }
+
+            fn close_session<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.close_session(session_id)
+            }
+
+            fn update_session_model<'a>(
+                &'a self,
+                session_id: &'a str,
+                model: Option<&'a str>,
+                reasoning_effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.update_session_model(session_id, model, reasoning_effort)
+            }
+
+            fn list_member_mcp<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_member_mcp(session_id)
+            }
+
+            fn list_channel_skills<'a>(
+                &'a self,
+                cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_channel_skills(cwd)
+            }
+
+            fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>> {
+                NoopRuntimeAdapterPort.apply_codex_proxy()
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("phase3_members.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+        let ws = dir.path().to_string_lossy().to_string();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: ws.clone(),
+                raw_workspace_path: ws.clone(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        for (cid, name, is_def, status) in [
+            ("c1", "default", true, ChannelStatus::Active),
+            ("c_arch", "arch", false, ChannelStatus::Archived),
+        ] {
+            storage
+                .insert_channel(&Channel {
+                    id: cid.into(),
+                    room_id: "r1".into(),
+                    name: name.into(),
+                    description: String::new(),
+                    working_path: ws.clone(),
+                    is_default: is_def,
+                    status,
+                    workspace_kind: WorkspaceKind::Existing,
+                    branch: None,
+                    base_branch: None,
+                    base_commit: None,
+                    created_at: Some(now),
+                    archived_at: (status == ChannelStatus::Archived).then_some(now),
+                })
+                .await
+                .unwrap();
+        }
+
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: "sess-bound".into(),
+                    name: "Bound".into(),
+                    provider: "openai".into(),
+                    runtime: "codex".into(),
+                    model: Some("gpt-5.4".into()),
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: true,
+                },
+            )
+            .await
+            .unwrap();
+        for (cid, mid, kind, sid, name) in [
+            ("c1", "m-human", MemberKind::Human, None, "用户"),
+            ("c1", "m-unbound", MemberKind::Agent, None, "IdleBot"),
+            (
+                "c1",
+                "m-bound",
+                MemberKind::Agent,
+                Some("sess-bound".to_string()),
+                "BoundBot",
+            ),
+            (
+                "c_arch",
+                "m-arch-bound",
+                MemberKind::Agent,
+                Some("sess-bound".to_string()),
+                "ArchBot",
+            ),
+        ] {
+            storage
+                .insert_member(
+                    "r1",
+                    cid,
+                    &Member {
+                        id: mid.into(),
+                        kind,
+                        session_id: sid,
+                        group_id: None,
+                        name: name.into(),
+                        initials: "MB".into(),
+                        presence: Presence::Available,
+                        activity: "空闲".into(),
+                        activity_source: "codex".into(),
+                        observed_at: Some(now),
+                        deleted_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage.clone(),
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let json_req = |app: &Router, method: &str, uri: &str, body: Option<Value>| {
+            let app = app.clone();
+            let method = method.to_string();
+            let uri = uri.to_string();
+            async move {
+                let mut builder = Request::builder().method(method.as_str()).uri(&uri);
+                let req = if let Some(b) = body {
+                    builder = builder.header(header::CONTENT_TYPE, "application/json");
+                    builder.body(Body::from(b.to_string())).unwrap()
+                } else {
+                    builder.body(Body::empty()).unwrap()
+                };
+                let resp = app.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let val: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                (st, val)
+            }
+        };
+
+        // 1. unbind guards & ChangedMember contract
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c_arch/member/m-arch-bound/unbind",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err["code"], "channel_archived");
+
+        let (st, err) = json_req(&app, "POST", "/api/channel/c1/member/m-human/unbind", None).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err["code"], "human_member_unbind_forbidden");
+
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c1/member/m-unbound/unbind",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err["code"], "member_not_bound");
+
+        let before_events = storage
+            .list_room_events_after("r1", "c1", 0, 50)
+            .await
+            .unwrap()
+            .len();
+        let (st, unbound) =
+            json_req(&app, "POST", "/api/channel/c1/member/m-bound/unbind", None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(unbound["id"], "m-bound");
+        assert!(unbound["sessionId"].is_null());
+        assert_eq!(unbound["presence"], "unknown");
+        assert_eq!(unbound["activity"], "未绑定会话");
+        assert_eq!(unbound["activitySource"], "member");
+        assert!(unbound["observedAt"].as_str().is_some());
+        assert_eq!(unbound["metadata"]["room"]["id"], "r1");
+        let after_events = storage
+            .list_room_events_after("r1", "c1", 0, 50)
+            .await
+            .unwrap()
+            .len();
+        assert!(after_events > before_events);
+
+        // Second unbind on the now-unbound member must return 409 member_not_bound
+        let (st, err) = json_req(&app, "POST", "/api/channel/c1/member/m-bound/unbind", None).await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(err["code"], "member_not_bound");
+
+        // 2. interrupt & GET/PATCH model archived + human/unbound guards
+        for (method, uri, body) in [
+            (
+                "POST",
+                "/api/channel/c_arch/member/m-arch-bound/interrupt",
+                None,
+            ),
+            ("GET", "/api/channel/c_arch/member/m-arch-bound/model", None),
+            (
+                "PATCH",
+                "/api/channel/c_arch/member/m-arch-bound/model",
+                Some(json!({ "model": "gpt-5.4" })),
+            ),
+        ] {
+            let (st, err) = json_req(&app, method, uri, body).await;
+            assert_eq!(st, StatusCode::CONFLICT, "{method} {uri}");
+            assert_eq!(err["code"], "channel_archived", "{method} {uri}");
+        }
+
+        for mid in ["m-human", "m-unbound"] {
+            let (st, err) = json_req(
+                &app,
+                "POST",
+                &format!("/api/channel/c1/member/{mid}/interrupt"),
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::CONFLICT);
+            assert_eq!(err["code"], "member_interrupt_unsupported");
+
+            let (st, err) = json_req(
+                &app,
+                "GET",
+                &format!("/api/channel/c1/member/{mid}/model"),
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::CONFLICT);
+            assert_eq!(err["code"], "member_model_unsupported");
+
+            let (st, err) = json_req(
+                &app,
+                "PATCH",
+                &format!("/api/channel/c1/member/{mid}/model"),
+                Some(json!({ "model": "gpt-5.4" })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::CONFLICT);
+            assert_eq!(err["code"], "member_model_unsupported");
+        }
+
+        // 3a. add_member (kind=new) insert_member failure -> 503 member_add_failed (outcome=partial)
+        let adapter_insert_fail = Arc::new(Phase3StubAdapter {
+            session_id: "55555555-5555-4555-8555-555555555555".into(),
+            action: Mutex::new(Some(FailAfterCreate::InsertSameNameMember {
+                storage: storage.clone(),
+                room_id: "r1".into(),
+                channel_id: "c1".into(),
+                name: "RaceBot".into(),
+            })),
+            pool_to_close: Mutex::new(None),
+        });
+        let state_insert_fail = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage.clone(),
+        )
+        .unwrap()
+        .with_runtime_adapter(adapter_insert_fail);
+        let app_insert_fail = crate::build_app(state_insert_fail);
+        let (st, err) = json_req(
+            &app_insert_fail,
+            "POST",
+            "/api/channel/c1/member/add",
+            Some(json!({
+                "name": "RaceBot",
+                "session": { "kind": "new", "model": "gpt-5.4", "runtime": "codex" },
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(err["code"], "member_add_failed");
+        assert_eq!(err["outcome"], "partial");
+        assert_eq!(err["sessionId"], "55555555-5555-4555-8555-555555555555");
+
+        // 3b. add_member (kind=new) upsert_session failure -> 503 member_add_failed (outcome=partial)
+        let db2 = dir.path().join("phase3_upsert_fail.db");
+        let pool2 = open_sqlite_pool(Some(&db2), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool2).await.unwrap();
+        let storage2 = Storage::new(DbPool::Sqlite(pool2.clone()));
+        storage2
+            .insert_room(&Room {
+                id: "r2".into(),
+                name: "room2".into(),
+                workspace_path: ws.clone(),
+                raw_workspace_path: ws.clone(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage2
+            .insert_channel(&Channel {
+                id: "c2".into(),
+                room_id: "r2".into(),
+                name: "default".into(),
+                description: String::new(),
+                working_path: ws.clone(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        let adapter_upsert_fail = Arc::new(Phase3StubAdapter {
+            session_id: "66666666-6666-4666-8666-666666666666".into(),
+            action: Mutex::new(Some(FailAfterCreate::ClosePool)),
+            pool_to_close: Mutex::new(Some(DbPool::Sqlite(pool2))),
+        });
+        let state_upsert_fail = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage2,
+        )
+        .unwrap()
+        .with_runtime_adapter(adapter_upsert_fail);
+        let app_upsert_fail = crate::build_app(state_upsert_fail);
+        let (st, err) = json_req(
+            &app_upsert_fail,
+            "POST",
+            "/api/channel/c2/member/add",
+            Some(json!({
+                "name": "UpsertFailBot",
+                "session": { "kind": "new", "model": "gpt-5.4", "runtime": "codex" },
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(err["code"], "member_add_failed");
+        assert_eq!(err["outcome"], "partial");
+        assert_eq!(err["sessionId"], "66666666-6666-4666-8666-666666666666");
     }
 }

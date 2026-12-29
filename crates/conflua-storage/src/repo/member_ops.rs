@@ -8,7 +8,8 @@ use conflua_domain::models::{Member, MemberGroup, MemberKind, Presence, Session}
 use sqlx::{postgres::PgRow, sqlite::SqliteRow, Row};
 
 use super::locks::{
-    begin_pg_write, begin_sqlite_write, lock_channel_pg, lock_room_channels_pg, lock_room_pg,
+    begin_pg_write, begin_sqlite_write, lock_channel_pg, lock_channels_pg, lock_room_channels_pg,
+    lock_room_pg,
 };
 use super::{format_ts, map_sqlx_error, parse_ts, Storage};
 use crate::pool::DbPool;
@@ -44,6 +45,23 @@ pub struct GlobalSessionRecord {
     pub room_id: String,
     pub workspace_path: String,
     pub session: Session,
+}
+
+/// Collect unique, ascending-sorted room IDs and `(room_id, channel_id)` targets so PostgreSQL
+/// multi-channel transactions always acquire Level 1 (`rooms`) locks in ascending `room_id` order
+/// followed by Level 2 (`channels`) locks in ascending `(room_id, channel_id)` order.
+fn collect_ordered_room_and_channel_locks(
+    extra_rooms: impl IntoIterator<Item = String>,
+    channel_targets: impl IntoIterator<Item = (String, String)>,
+) -> (Vec<String>, Vec<(String, String)>) {
+    let mut channels: Vec<(String, String)> = channel_targets.into_iter().collect();
+    channels.sort();
+    channels.dedup();
+    let mut rooms: Vec<String> = extra_rooms.into_iter().collect();
+    rooms.extend(channels.iter().map(|(r, _)| r.clone()));
+    rooms.sort();
+    rooms.dedup();
+    (rooms, channels)
 }
 
 /// Normalize a workspace/working path into a canonical identity for equality comparison,
@@ -1058,6 +1076,45 @@ impl Storage {
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
+                let session_rooms: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT room_id FROM sessions
+                     WHERE LOWER(id) = LOWER($1)
+                     ORDER BY room_id ASC",
+                )
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let pre_bound_rows = sqlx::query(
+                    "SELECT DISTINCT m.room_id, m.channel_id
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id AND c.id = m.channel_id
+                      AND NOT c.is_deleted AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id AND NOT r.is_deleted
+                     WHERE NOT m.is_deleted
+                       AND m.session_id IS NOT NULL
+                       AND LOWER(m.session_id) = LOWER($1)
+                     ORDER BY m.room_id ASC, m.channel_id ASC",
+                )
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let pre_targets: Vec<(String, String)> = pre_bound_rows
+                    .iter()
+                    .map(|row| (row.get("room_id"), row.get("channel_id")))
+                    .collect();
+                let (ordered_rooms, ordered_channels) =
+                    collect_ordered_room_and_channel_locks(session_rooms, pre_targets);
+                for r_id in &ordered_rooms {
+                    lock_room_pg(&mut tx, r_id).await?;
+                }
+                lock_channels_pg(&mut tx, &ordered_channels).await?;
+
                 let updated_rooms: Vec<String> = sqlx::query_scalar(
                     "UPDATE sessions SET name = $1, updated_at = $2
                      WHERE LOWER(id) = LOWER($3)
@@ -1215,6 +1272,45 @@ impl Storage {
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
+                let session_rooms: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT room_id FROM sessions
+                     WHERE LOWER(id) = LOWER($1)
+                     ORDER BY room_id ASC",
+                )
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let bound_rows = sqlx::query(
+                    "SELECT DISTINCT m.room_id, m.channel_id
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id AND c.id = m.channel_id
+                      AND NOT c.is_deleted AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id AND NOT r.is_deleted
+                     WHERE NOT m.is_deleted
+                       AND m.session_id IS NOT NULL
+                       AND LOWER(m.session_id) = LOWER($1)
+                     ORDER BY m.room_id ASC, m.channel_id ASC",
+                )
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let bound_targets: Vec<(String, String)> = bound_rows
+                    .iter()
+                    .map(|row| (row.get("room_id"), row.get("channel_id")))
+                    .collect();
+                let (ordered_rooms, ordered_channels) =
+                    collect_ordered_room_and_channel_locks(session_rooms, bound_targets);
+                for r_id in &ordered_rooms {
+                    lock_room_pg(&mut tx, r_id).await?;
+                }
+                lock_channels_pg(&mut tx, &ordered_channels).await?;
+
                 sqlx::query(
                     "UPDATE sessions
                      SET presence = 'offline', observed_at = $1, updated_at = $1
@@ -1367,8 +1463,47 @@ impl Storage {
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
-                lock_room_pg(&mut tx, room_id).await?;
-                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                let session_rooms: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT room_id FROM sessions
+                     WHERE LOWER(id) = LOWER($1)
+                     ORDER BY room_id ASC",
+                )
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let pre_bound_rows = sqlx::query(
+                    "SELECT m.room_id, m.channel_id, m.id AS member_id
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id AND c.id = m.channel_id
+                      AND NOT c.is_deleted AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id AND NOT r.is_deleted
+                     WHERE NOT m.is_deleted
+                       AND m.session_id IS NOT NULL
+                       AND LOWER(m.session_id) = LOWER($1)
+                     ORDER BY m.room_id ASC, m.channel_id ASC, m.id ASC",
+                )
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let mut channel_targets: Vec<(String, String)> =
+                    vec![(room_id.to_string(), channel_id.to_string())];
+                for r in &pre_bound_rows {
+                    channel_targets.push((r.get("room_id"), r.get("channel_id")));
+                }
+                let mut extra_rooms = session_rooms;
+                extra_rooms.push(room_id.to_string());
+                let (ordered_rooms, ordered_channels) =
+                    collect_ordered_room_and_channel_locks(extra_rooms, channel_targets);
+                for r_id in &ordered_rooms {
+                    lock_room_pg(&mut tx, r_id).await?;
+                }
+                lock_channels_pg(&mut tx, &ordered_channels).await?;
 
                 sqlx::query(
                     "UPDATE sessions
@@ -1398,7 +1533,8 @@ impl Storage {
                        ON r.id = m.room_id AND NOT r.is_deleted
                      WHERE NOT m.is_deleted
                        AND m.session_id IS NOT NULL
-                       AND LOWER(m.session_id) = LOWER($1)",
+                       AND LOWER(m.session_id) = LOWER($1)
+                     ORDER BY m.room_id ASC, m.channel_id ASC, m.id ASC",
                 )
                 .bind(session_id)
                 .fetch_all(&mut *tx)
@@ -1914,5 +2050,28 @@ mod tests {
             .unwrap();
         assert_eq!(sess_after.presence, Presence::Offline);
         assert_eq!(sess_after.name, "renamed-on-resume");
+    }
+
+    #[test]
+    fn ordered_room_and_channel_lock_targets_dedup_and_sort_ascending() {
+        let (rooms, channels) = collect_ordered_room_and_channel_locks(
+            vec!["r3".into(), "r1".into(), "r3".into()],
+            vec![
+                ("r2".into(), "c2".into()),
+                ("r1".into(), "c9".into()),
+                ("r1".into(), "c1".into()),
+                ("r2".into(), "c2".into()),
+                ("r1".into(), "c1".into()),
+            ],
+        );
+        assert_eq!(rooms, vec!["r1", "r2", "r3"]);
+        assert_eq!(
+            channels,
+            vec![
+                ("r1".to_string(), "c1".to_string()),
+                ("r1".to_string(), "c9".to_string()),
+                ("r2".to_string(), "c2".to_string()),
+            ]
+        );
     }
 }
