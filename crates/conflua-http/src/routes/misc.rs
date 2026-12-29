@@ -19,7 +19,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::error::{
-    get_req_id, workspace_error_response, AppError, AppResult, JsonBody, RequestId,
+    deserialize_some, get_req_id, workspace_error_response, AppError, AppResult, JsonBody,
+    RequestId,
 };
 use crate::state::AppState;
 
@@ -196,14 +197,112 @@ fn preferences_response(prefs: &StoredPreferences) -> Value {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields)]
+struct UpdateAgentSectionBody {
+    #[serde(default, deserialize_with = "deserialize_some")]
+    path: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    permission: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    models: Option<Option<Vec<String>>>,
+    #[serde(default, rename = "HTTPS_PROXY", deserialize_with = "deserialize_some")]
+    https_proxy: Option<Option<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateAgentsBody {
+    #[serde(default, deserialize_with = "deserialize_some")]
+    codex: Option<Option<UpdateAgentSectionBody>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    antigravity: Option<Option<UpdateAgentSectionBody>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    grok: Option<Option<UpdateAgentSectionBody>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    claude: Option<Option<UpdateAgentSectionBody>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdatePreferencesBody {
-    language: Option<String>,
-    theme: Option<String>,
-    user_name: Option<String>,
-    external_editor: Option<String>,
-    external_editor_command: Option<String>,
-    agents: Option<StoredAgentsPreferences>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    language: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    theme: Option<Option<String>>,
+    #[serde(default, alias = "user_name", deserialize_with = "deserialize_some")]
+    user_name: Option<Option<String>>,
+    #[serde(
+        default,
+        alias = "external_editor",
+        deserialize_with = "deserialize_some"
+    )]
+    external_editor: Option<Option<String>>,
+    #[serde(
+        default,
+        alias = "external_editor_command",
+        deserialize_with = "deserialize_some"
+    )]
+    external_editor_command: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    agents: Option<Option<UpdateAgentsBody>>,
+}
+
+fn reject_explicit_null<T>(
+    field: Option<Option<T>>,
+    message: &'static str,
+) -> Result<Option<T>, DomainError> {
+    match field {
+        None => Ok(None),
+        Some(None) => Err(DomainError::invalid_input("validation_error", message)),
+        Some(Some(val)) => Ok(Some(val)),
+    }
+}
+
+fn convert_agent_section_body(
+    section: UpdateAgentSectionBody,
+    runtime: &str,
+) -> Result<AgentPreferences, DomainError> {
+    let msg = "Agent preference values cannot be null";
+    let path = reject_explicit_null(section.path, msg)?;
+    let permission = reject_explicit_null(section.permission, msg)?;
+    let models = reject_explicit_null(section.models, msg)?;
+    let https_proxy = reject_explicit_null(section.https_proxy, msg)?;
+    if path.is_none() && permission.is_none() && models.is_none() && https_proxy.is_none() {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            format!("At least one {runtime} preference is required"),
+        ));
+    }
+    Ok(AgentPreferences {
+        path,
+        permission,
+        models,
+        https_proxy,
+        extra: Default::default(),
+    })
+}
+
+fn convert_agents_body(body: UpdateAgentsBody) -> Result<StoredAgentsPreferences, DomainError> {
+    let msg = "Agent preference sections cannot be null";
+    let codex = reject_explicit_null(body.codex, msg)?
+        .map(|s| convert_agent_section_body(s, "codex"))
+        .transpose()?;
+    let antigravity = reject_explicit_null(body.antigravity, msg)?
+        .map(|s| convert_agent_section_body(s, "antigravity"))
+        .transpose()?;
+    let grok = reject_explicit_null(body.grok, msg)?
+        .map(|s| convert_agent_section_body(s, "grok"))
+        .transpose()?;
+    let claude = reject_explicit_null(body.claude, msg)?
+        .map(|s| convert_agent_section_body(s, "claude"))
+        .transpose()?;
+    Ok(StoredAgentsPreferences {
+        codex,
+        antigravity,
+        grok,
+        claude,
+        extra: Default::default(),
+    })
 }
 
 async fn get_preferences(
@@ -224,17 +323,31 @@ async fn update_preferences(
     JsonBody(body): JsonBody<UpdatePreferencesBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let has_agents_patch = body.agents.is_some();
+    let null_msg = "Preference values cannot be null";
+    let raw_patch = PreferencesPatch {
+        language: reject_explicit_null(body.language, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        theme: reject_explicit_null(body.theme, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        user_name: reject_explicit_null(body.user_name, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        external_editor: reject_explicit_null(body.external_editor, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        external_editor_command: reject_explicit_null(body.external_editor_command, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        agents: reject_explicit_null(body.agents, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?
+            .map(convert_agents_body)
+            .transpose()
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+    };
+    let validated = raw_patch
+        .validate_and_normalize()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let has_agents_patch = validated.agents.is_some();
     let updated = state
         .preferences
-        .update(PreferencesPatch {
-            language: body.language,
-            theme: body.theme,
-            user_name: body.user_name,
-            external_editor: body.external_editor,
-            external_editor_command: body.external_editor_command,
-            agents: body.agents,
-        })
+        .update(validated)
         .map_err(|e| AppError::new(e, rid))?;
     if has_agents_patch {
         state.runtime_adapter.invalidate_agent_setup_cache();
@@ -732,6 +845,87 @@ mod tests {
         assert_eq!(
             first_apple_language("(\n    \"zh-Hans-CN\",\n    \"en-CN\"\n)"),
             Some("zh-Hans-CN")
+        );
+    }
+
+    #[tokio::test]
+    async fn patch_preferences_enforces_strict_422_validation() {
+        use axum::body::Body;
+        use axum::http::{header, Request};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+        use tower::ServiceExt;
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("prefs.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let send_patch = |payload: Value| {
+            let app = app.clone();
+            async move {
+                let req = Request::builder()
+                    .method("PATCH")
+                    .uri("/api/preferences")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                (status, body)
+            }
+        };
+
+        for bad in [
+            json!({}),
+            json!({"language": null}),
+            json!({"language": "fr"}),
+            json!({"theme": "neon"}),
+            json!({"externalEditor": "emacs"}),
+            json!({"userName": "a\x01b"}),
+            json!({"unknownField": true}),
+            json!({"agents": {}}),
+            json!({"agents": {"codex": {}}}),
+            json!({"agents": {"codex": {"path": null}}}),
+            json!({"agents": {"codex": {"permission": "plan"}}}),
+            json!({"agents": {"codex": {"HTTPS_PROXY": "ftp://127.0.0.1:21"}}}),
+            json!({"agents": {"codex": {"HTTPS_PROXY": "http://user:pass@127.0.0.1:7890"}}}),
+            json!({"agents": {"codex": {"HTTPS_PROXY": "http://127.0.0.1:7890/api"}}}),
+        ] {
+            let (status, body) = send_patch(bad.clone()).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "must reject {bad}"
+            );
+            assert_eq!(body["code"], "validation_error");
+        }
+
+        let (status, ok_body) = send_patch(json!({
+            "theme": "dark",
+            "agents": {
+                "codex": {
+                    "HTTPS_PROXY": "http://127.0.0.1:7890"
+                }
+            }
+        }))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ok_body["theme"], "dark");
+        assert_eq!(
+            ok_body["agents"]["codex"]["HTTPS_PROXY"],
+            "http://127.0.0.1:7890"
         );
     }
 }
