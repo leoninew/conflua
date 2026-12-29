@@ -1631,6 +1631,7 @@ export default {
       tabPreviewPrefix: "预览 {name}",
       tabDiffSuffix: "{name} (Diff)",
       closeTab: "关闭 {title}",
+      closeCurrentTab: "关闭标签",
       markdownBadge: "Markdown 预览页",
       readonlyBadge: "只读",
       viewSource: "查看源码",
@@ -1650,6 +1651,7 @@ export default {
       loadingDiff: "正在加载差异...",
       loadingEditor: "正在加载编辑器...",
       loadFileError: "加载文件内容失败。",
+      fileNotFoundError: "文件不存在或不在当前工作区内。",
       loadDiffError: "加载差异内容失败。",
       loadEditorError: "加载代码视图失败。",
       binaryTitle: "不支持在文本视图中直接预览此文件",
@@ -1671,6 +1673,11 @@ export default {
       copyCode: "复制",
       copiedCode: "已复制",
       empty: "该 Markdown 文档暂无内容。",
+    },
+    link: {
+      notFound: "当前工作区未找到文件：{path}",
+      multipleMatches: "找到多个匹配文件，请在文件列表中选择。",
+      openFailed: "打开文件失败：{path}",
     },
     mobile: {
       rootPickerTitle: "选择工作区",

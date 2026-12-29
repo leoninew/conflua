@@ -221,6 +221,27 @@ export function resolveRelativeAssetPath(baseFilePath: string, rawHref: string):
   return segments.join("/");
 }
 
+export function parseMarkdownLineFragment(href: string): { line: number; column?: number } | null {
+  const hashIndex = href.indexOf("#");
+  if (hashIndex < 0) {
+    return null;
+  }
+  const fragment = href.slice(hashIndex + 1).trim();
+  const match = /^L(\d+)(?:C(\d+))?(?:-L?\d+(?:C\d+)?)?$/i.exec(fragment);
+  if (!match) {
+    return null;
+  }
+  const line = Number(match[1]);
+  const column = match[2] ? Number(match[2]) : undefined;
+  if (!Number.isInteger(line) || line < 1 || line > 1_000_000) {
+    return null;
+  }
+  if (column !== undefined && (!Number.isInteger(column) || column < 1 || column > 100_000)) {
+    return null;
+  }
+  return column !== undefined ? { line, column } : { line };
+}
+
 export function inferLanguageFromPath(path: string, hint?: string | null): string {
   const normalizedHint = hint?.trim().toLowerCase();
   if (normalizedHint) {

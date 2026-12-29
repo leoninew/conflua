@@ -13,6 +13,7 @@ import {
 import { renderToString } from "vue/server-renderer";
 import { createI18n } from "vue-i18n";
 
+import { ApiClientError } from "@/services/api";
 import en from "@/i18n/en";
 import zhCN from "@/i18n/zh-CN";
 import { WORKSPACE_DEFAULT_MESSAGES, WORKSPACE_I18N_KEYS } from "@/domains/workspace/workspaceI18n";
@@ -884,5 +885,46 @@ describe("MobileWorkspaceViewer", () => {
     expect(truncMounted.state.canTogglePreviewSource).toBe(false);
     expect(truncMounted.state.statusBarRightItems).toEqual(["5.00 MB", "只读"]);
     truncMounted.unmount();
+  });
+
+  it("reuses initialFileData on open, renders 404 error copy, and supports encoded link line targets", async () => {
+    const preloaded = makeFileResponse({
+      path: "docs/设计.md",
+      content: "# 设计\n",
+      languageHint: "markdown",
+    });
+
+    const mounted = mountViewerState({
+      rootId: "main",
+      path: "docs/设计.md",
+      viewKind: "preview",
+      source: "chat",
+      initialFileData: preloaded,
+    });
+    await flushAsync();
+
+    expect(fetchWorkspaceFileMock).not.toHaveBeenCalled();
+    expect(mounted.state.fileData?.content).toBe("# 设计\n");
+
+    fetchWorkspaceFileMock.mockResolvedValueOnce(
+      makeFileResponse({ path: "docs/其他 文档.ts", content: "const x = 1;\n" }),
+    );
+    mounted.state.onMarkdownLinkNavigate("./%E5%85%B6%E4%BB%96%20%E6%96%87%E6%A1%A3.ts#L15C2");
+    await flushAsync();
+    expect(mounted.state.currentEntry?.path).toBe("docs/其他 文档.ts");
+    expect(mounted.state.currentEntry?.viewKind).toBe("source");
+    expect(mounted.state.currentEntry?.line).toBe(15);
+    expect(mounted.state.currentEntry?.column).toBe(2);
+
+    const notFoundErr = new ApiClientError("Path not found", "http_error", {
+      code: "workspace_file_not_found",
+      status: 404,
+    });
+    fetchWorkspaceFileMock.mockRejectedValueOnce(notFoundErr);
+    mounted.state.onMarkdownLinkNavigate("./missing.md");
+    await flushAsync();
+    expect(mounted.state.error).toBe(notFoundErr);
+    expect(mounted.state.canTogglePreviewSource).toBe(false);
+    mounted.unmount();
   });
 });

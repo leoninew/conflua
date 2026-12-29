@@ -67,22 +67,60 @@ describe("messageMarkdown", () => {
       line: 10,
     });
     expect(parseWorkspaceFileReference("./Makefile")).toEqual({ path: "Makefile" });
+    expect(parseWorkspaceFileReference("PipelineMksBindingSection.vue")).toBeNull();
+    expect(parseWorkspaceFileReference("README.md")).toBeNull();
+    expect(parseWorkspaceFileReference("Makefile")).toBeNull();
+    expect(parseWorkspaceFileReference("README.md", { allowBareFileName: true })).toEqual({
+      path: "README.md",
+    });
+    expect(
+      parseWorkspaceFileReference("docs/%E8%AE%BE%E8%AE%A1%20%E6%96%87%E6%A1%A3.md#L12C4", {
+        allowBareFileName: true,
+        decodePercent: true,
+      }),
+    ).toEqual({
+      path: "docs/设计 文档.md",
+      line: 12,
+      column: 4,
+    });
+    expect(
+      parseWorkspaceFileReference("%2e%2e/secret.env", {
+        allowBareFileName: true,
+        decodePercent: true,
+      }),
+    ).toBeNull();
+    expect(
+      parseWorkspaceFileReference("%2fetc/passwd", {
+        allowBareFileName: true,
+        decodePercent: true,
+      }),
+    ).toBeNull();
 
     expect(parseWorkspaceFileReference("https://example.com/a.ts")).toBeNull();
     expect(parseWorkspaceFileReference("mailto:a@b.com")).toBeNull();
     expect(parseWorkspaceFileReference("../secret.env")).toBeNull();
     expect(parseWorkspaceFileReference(".git/config")).toBeNull();
+    expect(parseWorkspaceFileReference("nested/.git/config")).toBeNull();
     expect(parseWorkspaceFileReference("/etc/passwd")).toBeNull();
     expect(parseWorkspaceFileReference("C:/Windows/win.ini")).toBeNull();
     expect(parseWorkspaceFileReference("pnpm run test")).toBeNull();
 
-    const enabled = renderMessage("See `src/foo.py:12` and [plan](docs/a.md#L5)", [], {
-      enableWorkspaceFileLinks: true,
-    });
+    const enabled = renderMessage(
+      "See `src/foo.py:12`, `PipelineMksBindingSection.vue`, [plan](docs/a.md#L5), [中文](docs/设计文档.md#L8) and [readme](README.md)",
+      [],
+      {
+        enableWorkspaceFileLinks: true,
+      },
+    );
     expect(enabled.html).toContain('data-workspace-file-path="src/foo.py"');
     expect(enabled.html).toContain('data-workspace-file-line="12"');
+    expect(enabled.html).toContain("<code>PipelineMksBindingSection.vue</code>");
+    expect(enabled.html).not.toContain('data-workspace-file-path="PipelineMksBindingSection.vue"');
     expect(enabled.html).toContain('data-workspace-file-path="docs/a.md"');
     expect(enabled.html).toContain('data-workspace-file-line="5"');
+    expect(enabled.html).toContain('data-workspace-file-path="docs/设计文档.md"');
+    expect(enabled.html).toContain('data-workspace-file-line="8"');
+    expect(enabled.html).toContain('data-workspace-file-path="README.md"');
 
     const disabled = renderMessage("See `src/foo.py:12`", [], {
       enableWorkspaceFileLinks: false,

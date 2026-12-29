@@ -206,12 +206,32 @@
           {{
             currentEntry.viewKind === "diff"
               ? t("workspace.stage.loadDiffError")
-              : t("workspace.stage.loadFileError")
+              : isFileNotFoundError
+                ? t("workspace.stage.fileNotFoundError")
+                : t("workspace.stage.loadFileError")
           }}
         </span>
-        <button type="button" class="ws-mv-state-btn" @click="loadCurrentEntry(true)">
-          {{ t("workspace.sidebar.retry") }}
-        </button>
+        <p
+          v-if="isFileNotFoundError"
+          class="ws-mv-error-path"
+          data-testid="ws-mobile-viewer-error-path"
+        >
+          {{ currentEntry.path }}
+        </p>
+        <div class="ws-mv-error-actions">
+          <button
+            v-if="isFileNotFoundError"
+            type="button"
+            class="ws-mv-state-btn"
+            data-testid="ws-mobile-viewer-error-back"
+            @click="handleBack"
+          >
+            {{ t("workspace.mobile.back") }}
+          </button>
+          <button type="button" class="ws-mv-state-btn" @click="loadCurrentEntry(true)">
+            {{ t("workspace.sidebar.retry") }}
+          </button>
+        </div>
       </div>
 
       <template v-else-if="currentEntry.viewKind === 'diff' && diffData">
@@ -405,6 +425,7 @@
     WorkspaceGitDiffResponse,
   } from "@/services/workspaceFilesApi";
   import { copyText } from "@/utils/clipboard";
+  import { isWorkspaceFileNotFoundError } from "./resolveWorkspaceFileLink";
   import type { WorkspaceMultiRootStore } from "./useWorkspaceMultiRoot";
   import WorkspaceDiffView from "./WorkspaceDiffView.vue";
   import { useWorkspaceText } from "./workspaceI18n";
@@ -420,6 +441,7 @@
     isPreviewablePath,
     isSvgPath,
     normalizeRelativePath,
+    parseMarkdownLineFragment,
     resolveRelativeAssetPath,
   } from "./workspacePaths";
   import type { WorkspaceTabViewKind } from "./workspacePaths";
@@ -431,6 +453,7 @@
     line?: number;
     column?: number;
     source?: "chat" | "browser" | "link";
+    initialFileData?: WorkspaceFileResponse;
   };
 
   const props = defineProps<{
@@ -617,9 +640,16 @@
     return formatLanguageLabel(entry.path, hint);
   });
 
+  const isFileNotFoundError = computed(
+    () =>
+      currentEntry.value !== null &&
+      currentEntry.value.viewKind !== "diff" &&
+      isWorkspaceFileNotFoundError(error.value),
+  );
+
   const canTogglePreviewSource = computed(() => {
     const entry = currentEntry.value;
-    if (!entry) {
+    if (!entry || Boolean(error.value)) {
       return false;
     }
     if (fileData.value && (fileData.value.isBinary || fileData.value.truncated)) {
@@ -739,6 +769,21 @@
 
     if (
       !force &&
+      entry.viewKind !== "diff" &&
+      entry.initialFileData &&
+      entry.initialFileData.rootId === entry.rootId &&
+      normalizeRelativePath(entry.initialFileData.path) === entry.path
+    ) {
+      diffData.value = null;
+      fileData.value = entry.initialFileData;
+      delete entry.initialFileData;
+      error.value = null;
+      loading.value = false;
+      return;
+    }
+
+    if (
+      !force &&
       entry.viewKind === "diff" &&
       diffData.value &&
       diffData.value.rootId === entry.rootId &&
@@ -833,10 +878,13 @@
     if (!resolved) {
       return;
     }
+    const lineTarget = parseMarkdownLineFragment(href);
     pushEntry({
       rootId: entry.rootId,
       path: resolved,
-      viewKind: isPreviewablePath(resolved) ? "preview" : "source",
+      viewKind: lineTarget ? "source" : isPreviewablePath(resolved) ? "preview" : "source",
+      ...(lineTarget ? { line: lineTarget.line } : {}),
+      ...(lineTarget?.column !== undefined ? { column: lineTarget.column } : {}),
       source: "link",
     });
   }
@@ -1220,6 +1268,24 @@
 
   .ws-mv-state.is-error {
     color: hsl(var(--destructive));
+  }
+
+  .ws-mv-error-path {
+    margin: 0;
+    max-width: 100%;
+    color: hsl(var(--muted-foreground));
+    font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    word-break: break-all;
+  }
+
+  .ws-mv-error-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .ws-mv-guard-card {

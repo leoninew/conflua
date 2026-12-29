@@ -1742,6 +1742,7 @@ export default {
       tabPreviewPrefix: "Preview {name}",
       tabDiffSuffix: "{name} (Diff)",
       closeTab: "Close {title}",
+      closeCurrentTab: "Close tab",
       markdownBadge: "Markdown preview",
       readonlyBadge: "Read-only",
       viewSource: "View source",
@@ -1761,6 +1762,7 @@ export default {
       loadingDiff: "Loading diff...",
       loadingEditor: "Loading editor...",
       loadFileError: "Failed to load file content.",
+      fileNotFoundError: "File does not exist or is outside the current workspace.",
       loadDiffError: "Failed to load diff content.",
       loadEditorError: "Failed to load code viewer.",
       binaryTitle: "Cannot preview this file as text",
@@ -1784,6 +1786,11 @@ export default {
       copyCode: "Copy",
       copiedCode: "Copied",
       empty: "This Markdown file is empty.",
+    },
+    link: {
+      notFound: "File not found in workspace: {path}",
+      multipleMatches: "Multiple matching files found. Select one from the list.",
+      openFailed: "Failed to open file: {path}",
     },
     mobile: {
       rootPickerTitle: "Select workspace",

@@ -13,6 +13,7 @@ import {
   isSvgPath,
   makeTabKey,
   normalizeRelativePath,
+  parseMarkdownLineFragment,
   resolveRelativeAssetPath,
   shortRootBadge,
   statusTone,
@@ -96,6 +97,11 @@ describe("workspacePaths", () => {
     expect(resolveRelativeAssetPath("docs/a.md", "../../outside.png")).toBeNull();
     expect(resolveRelativeAssetPath("", ".git/logo.png")).toBeNull();
     expect(resolveRelativeAssetPath("docs/a.md", "#only-hash")).toBeNull();
+
+    expect(parseMarkdownLineFragment("docs/a.ts#L42")).toEqual({ line: 42 });
+    expect(parseMarkdownLineFragment("docs/a.ts#L10C3-L20C5")).toEqual({ line: 10, column: 3 });
+    expect(parseMarkdownLineFragment("docs/a.ts#section-title")).toBeNull();
+    expect(parseMarkdownLineFragment("docs/a.ts")).toBeNull();
   });
 
   it("creates distinct tab keys per (rootId, path, viewKind)", () => {

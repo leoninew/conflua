@@ -58,6 +58,7 @@
           v-if="activeTab.viewKind === 'preview'"
           type="button"
           class="ws-icon-action"
+          :disabled="Boolean(activeTab.error)"
           :title="t('workspace.stage.viewSource')"
           :aria-label="t('workspace.stage.viewSource')"
           data-testid="ws-view-source"
@@ -70,6 +71,7 @@
           v-else-if="activeTab.viewKind === 'source' && isPreviewablePath(activeTab.path)"
           type="button"
           class="ws-icon-action"
+          :disabled="Boolean(activeTab.error)"
           :title="t('workspace.stage.openPreview')"
           :aria-label="t('workspace.stage.openPreview')"
           data-testid="ws-open-preview"
@@ -94,6 +96,7 @@
           v-if="showExternalIdeButton"
           type="button"
           class="ws-icon-action"
+          :disabled="Boolean(activeTab.error)"
           :title="externalIdeLabel || t('workspace.stage.openExternalIde')"
           :aria-label="externalIdeLabel || t('workspace.stage.openExternalIde')"
           data-testid="ws-open-external"
@@ -198,18 +201,42 @@
           </span>
         </div>
 
-        <div v-else-if="activeTab.error" class="ws-stage-state is-error">
+        <div
+          v-else-if="activeTab.error"
+          class="ws-stage-state is-error"
+          data-testid="ws-stage-error"
+        >
           <AlertCircle :size="20" aria-hidden="true" />
           <span>
             {{
               activeTab.viewKind === "diff"
                 ? t("workspace.stage.loadDiffError")
-                : t("workspace.stage.loadFileError")
+                : isActiveTabNotFoundError
+                  ? t("workspace.stage.fileNotFoundError")
+                  : t("workspace.stage.loadFileError")
             }}
           </span>
-          <button type="button" class="ws-state-btn" @click="workspace.refreshTab(activeTab.key)">
-            {{ t("workspace.sidebar.retry") }}
-          </button>
+          <p
+            v-if="isActiveTabNotFoundError"
+            class="ws-error-path"
+            data-testid="ws-stage-error-path"
+          >
+            {{ activeTab.path }}
+          </p>
+          <div class="ws-error-actions">
+            <button
+              v-if="isActiveTabNotFoundError"
+              type="button"
+              class="ws-state-btn"
+              data-testid="ws-stage-error-close"
+              @click="workspace.closeTab(activeTab.key)"
+            >
+              {{ t("workspace.stage.closeCurrentTab") }}
+            </button>
+            <button type="button" class="ws-state-btn" @click="workspace.refreshTab(activeTab.key)">
+              {{ t("workspace.sidebar.retry") }}
+            </button>
+          </div>
         </div>
 
         <template v-else-if="activeTab.viewKind === 'diff' && activeTab.diffData">
@@ -388,7 +415,7 @@
             <span class="ws-status-sep">·</span>
             <span>{{ activeTab.fileData.lineEnding.toUpperCase() }}</span>
           </template>
-          <span class="ws-status-sep">·</span>
+          <span v-if="hasStatusRightMeta" class="ws-status-sep">·</span>
           <span>{{ t("workspace.stage.statusReadonlyMode") }}</span>
         </div>
       </footer>
@@ -423,6 +450,7 @@
   import { computed, ref, watch } from "vue";
 
   import { buildWorkspaceRawUrl } from "@/services/workspaceFilesApi";
+  import { isWorkspaceFileNotFoundError } from "./resolveWorkspaceFileLink";
   import type {
     WorkspaceExternalOpenPayload,
     WorkspaceMultiRootStore,
@@ -433,7 +461,6 @@
   import WorkspaceMarkdownView from "./WorkspaceMarkdownView.vue";
   import WorkspaceMonacoEditor from "./WorkspaceMonacoEditor.vue";
   import {
-    fileParentDir,
     formatFileSize,
     formatLanguageLabel,
     inferLanguageFromPath,
@@ -441,6 +468,8 @@
     isPreviewablePath,
     isSvgPath,
     normalizeRelativePath,
+    parseMarkdownLineFragment,
+    resolveRelativeAssetPath,
   } from "./workspacePaths";
 
   const props = withDefaults(
@@ -468,6 +497,21 @@
   const imageLoadError = ref(false);
 
   const activeTab = computed(() => props.workspace.activeTab.value);
+
+  const isActiveTabNotFoundError = computed(
+    () =>
+      activeTab.value !== null &&
+      activeTab.value.viewKind !== "diff" &&
+      isWorkspaceFileNotFoundError(activeTab.value.error),
+  );
+
+  const hasStatusRightMeta = computed(() => {
+    const tab = activeTab.value;
+    if (!tab) {
+      return false;
+    }
+    return tab.viewKind === "diff" || tab.fileData !== null;
+  });
 
   const isInlineImagePreview = computed(() => {
     const tab = activeTab.value;
@@ -583,29 +627,15 @@
     if (!tab) {
       return;
     }
-    const cleanHref = href.split("#", 1)[0].split("?", 1)[0];
-    if (!cleanHref || /^[a-z]+:/i.test(cleanHref)) {
+    const resolved = resolveRelativeAssetPath(tab.path, href);
+    if (!resolved) {
       return;
     }
-    const baseDir = fileParentDir(tab.path);
-    const joined = baseDir ? `${baseDir}/${cleanHref}` : cleanHref;
-    const segments: string[] = [];
-    for (const part of joined.replace(/\\/g, "/").split("/")) {
-      if (!part || part === ".") {
-        continue;
-      }
-      if (part === "..") {
-        if (segments.length === 0) {
-          return;
-        }
-        segments.pop();
-      } else {
-        segments.push(part);
-      }
-    }
-    if (segments.length > 0) {
-      props.workspace.openFile(tab.rootId, segments.join("/"));
-    }
+    const lineTarget = parseMarkdownLineFragment(href);
+    props.workspace.openFile(tab.rootId, resolved, {
+      ...(lineTarget ? { line: lineTarget.line, viewKind: "source" as const } : {}),
+      ...(lineTarget?.column !== undefined ? { column: lineTarget.column } : {}),
+    });
   }
 
   watch(
@@ -894,6 +924,24 @@
 
   .ws-stage-state.is-error {
     color: hsl(var(--destructive));
+  }
+
+  .ws-error-path {
+    margin: 0;
+    max-width: 520px;
+    color: hsl(var(--muted-foreground));
+    font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    word-break: break-all;
+  }
+
+  .ws-error-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .ws-stage-empty-icon {

@@ -114,21 +114,42 @@ const FORBIDDEN_PATH_CHARS = /[\0<>\"'`*|;=()\[\]{}$%!~@&,]/;
 const PROTOCOL_PREFIX = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
 const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:[\\/]/;
 
-export function parseWorkspaceFileReference(raw: string): WorkspaceFileReference | null {
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export type ParseWorkspaceFileReferenceOptions = {
+  allowBareFileName?: boolean;
+  decodePercent?: boolean;
+};
+
+function hasUnsafePathPrefix(value: string): boolean {
+  return (
+    PROTOCOL_PREFIX.test(value) ||
+    value.toLowerCase().startsWith("mailto:") ||
+    value.startsWith("/") ||
+    value.startsWith("\\") ||
+    value.startsWith("#") ||
+    value.startsWith("-") ||
+    WINDOWS_DRIVE_PREFIX.test(value)
+  );
+}
+
+export function parseWorkspaceFileReference(
+  raw: string,
+  options: ParseWorkspaceFileReferenceOptions = {},
+): WorkspaceFileReference | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 240 || /\s/.test(trimmed)) {
     return null;
   }
-  if (
-    PROTOCOL_PREFIX.test(trimmed) ||
-    trimmed.toLowerCase().startsWith("mailto:") ||
-    trimmed.startsWith("/") ||
-    trimmed.startsWith("\\") ||
-    trimmed.startsWith("#") ||
-    trimmed.startsWith("-") ||
-    WINDOWS_DRIVE_PREFIX.test(trimmed) ||
-    FORBIDDEN_PATH_CHARS.test(trimmed)
-  ) {
+  if (hasUnsafePathPrefix(trimmed)) {
     return null;
   }
 
@@ -161,6 +182,26 @@ export function parseWorkspaceFileReference(raw: string): WorkspaceFileReference
     return null;
   }
 
+  if (options.decodePercent) {
+    try {
+      candidate = decodeURIComponent(candidate);
+    } catch {
+      return null;
+    }
+    if (!candidate || candidate.length > 240 || hasUnsafePathPrefix(candidate)) {
+      return null;
+    }
+  }
+
+  if (hasControlChars(candidate) || FORBIDDEN_PATH_CHARS.test(candidate)) {
+    return null;
+  }
+
+  const hasPathSeparator = candidate.includes("/") || candidate.includes("\\");
+  if (!hasPathSeparator && !options.allowBareFileName) {
+    return null;
+  }
+
   const normalized = candidate.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
   if (!normalized || normalized.endsWith("/") || normalized.includes(":")) {
     return null;
@@ -170,7 +211,7 @@ export function parseWorkspaceFileReference(raw: string): WorkspaceFileReference
   if (segments.some((seg) => !seg || seg === "." || seg === "..")) {
     return null;
   }
-  if (segments[0] === ".git") {
+  if (segments.some((seg) => seg.toLowerCase() === ".git")) {
     return null;
   }
 
@@ -233,7 +274,10 @@ markdown.renderer.rules.link_open = (tokens, index, options, environment, render
   const rawHref = token.attrGet("href");
   const href = typeof rawHref === "string" ? rawHref : "";
   if (env?.enableWorkspaceFileLinks) {
-    const fileRef = parseWorkspaceFileReference(href);
+    const fileRef = parseWorkspaceFileReference(href, {
+      allowBareFileName: true,
+      decodePercent: true,
+    });
     if (fileRef) {
       token.attrJoin("class", "message-workspace-file-link");
       token.attrSet("data-workspace-file-path", fileRef.path);
