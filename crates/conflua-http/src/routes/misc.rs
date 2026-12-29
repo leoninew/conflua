@@ -356,11 +356,27 @@ async fn update_preferences(
     Ok(Json(preferences_response(&updated)).into_response())
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyCodexProxyBody {
+    confirmed: bool,
+}
+
 async fn apply_codex_proxy(
     State(state): State<AppState>,
     ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<ApplyCodexProxyBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    if !body.confirmed {
+        return Err(AppError::new(
+            DomainError::invalid_input(
+                "validation_error",
+                "confirmed must be true to apply codex proxy",
+            ),
+            rid,
+        ));
+    }
     state
         .runtime_adapter
         .apply_codex_proxy()
@@ -1433,5 +1449,67 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bad_body["code"], "validation_error");
+    }
+
+    #[tokio::test]
+    async fn apply_codex_proxy_requires_confirmed_true_body() {
+        use axum::body::Body;
+        use axum::http::{header, Request};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+        use tower::ServiceExt;
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("proxy_apply.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let send = |uri: &str, body: Option<Value>| {
+            let app = app.clone();
+            let uri = uri.to_string();
+            async move {
+                let mut builder = Request::builder().method("POST").uri(&uri);
+                let req = if let Some(b) = body {
+                    builder = builder.header(header::CONTENT_TYPE, "application/json");
+                    builder.body(Body::from(b.to_string())).unwrap()
+                } else {
+                    builder.body(Body::empty()).unwrap()
+                };
+                let resp = app.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let val: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                (st, val)
+            }
+        };
+
+        for uri in [
+            "/api/preferences/codex-proxy/apply",
+            "/api/preferences/apply-codex-proxy",
+        ] {
+            for bad in [
+                None,
+                Some(json!({})),
+                Some(json!({ "confirmed": false })),
+                Some(json!({ "confirmed": null })),
+                Some(json!({ "confirmed": true, "extra": 1 })),
+            ] {
+                let (st, val) = send(uri, bad.clone()).await;
+                assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri} {bad:?}");
+                assert_eq!(val["code"], "validation_error", "{uri} {bad:?}");
+            }
+
+            let (st, _val) = send(uri, Some(json!({ "confirmed": true }))).await;
+            assert_eq!(st, StatusCode::NO_CONTENT, "{uri}");
+        }
     }
 }
