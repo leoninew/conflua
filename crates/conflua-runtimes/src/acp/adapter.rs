@@ -139,6 +139,23 @@ impl ManagedAcpSession {
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = next;
     }
 
+    fn snapshot(&self) -> SessionInfo {
+        let state = self.open_state();
+        SessionInfo {
+            id: self.session_id.clone(),
+            runtime: self.runtime,
+            provider: self.runtime.as_str().to_string(),
+            name: "未命名会话".to_string(),
+            status: self.status(),
+            archived: false,
+            model: state.current_model_id,
+            reasoning_effort: state.current_reasoning_effort,
+            cwd: Some(self.cwd.clone()),
+            updated_at: None,
+            extra: Value::Null,
+        }
+    }
+
     async fn submit_prompt(&self, text: String) -> RuntimeResult<DeliveryReceipt> {
         let was_empty = {
             let mut tracker = self.prompts.lock().unwrap_or_else(|e| e.into_inner());
@@ -260,7 +277,17 @@ impl ManagedAcpSession {
         })
     }
 
-    async fn close(&self) {
+    async fn close(&self, close_remote: bool, close_timeout: Duration) {
+        if close_remote && !self.rpc.is_closed() {
+            let _ = self
+                .rpc
+                .call_with_timeout(
+                    "session/close",
+                    json!({ "sessionId": self.session_id }),
+                    close_timeout,
+                )
+                .await;
+        }
         self.rpc.close().await;
     }
 }
@@ -341,12 +368,16 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         }
     }
 
+    fn close_timeout(&self) -> Duration {
+        self.config.timeout.min(Duration::from_secs(5))
+    }
+
     async fn spawn_initialized_rpc(
         &self,
         command: &[String],
         on_notification: Option<AcpNotificationHandler>,
         on_close: Option<AcpCloseHandler>,
-    ) -> RuntimeResult<Arc<AcpRpcClient>> {
+    ) -> RuntimeResult<(Arc<AcpRpcClient>, Value)> {
         let mut env: BTreeMap<String, String> = self.dialect.child_env_defaults();
         env.extend(https_proxy_overrides(&self.config.https_proxy));
         let env_opt = (!env.is_empty()).then_some(&env);
@@ -362,7 +393,7 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             )
             .await?,
         );
-        if let Err(err) = client
+        let init_result = match client
             .call(
                 "initialize",
                 json!({
@@ -373,26 +404,74 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             )
             .await
         {
-            client.close().await;
-            return Err(err);
-        }
-        Ok(client)
+            Ok(res) => res,
+            Err(err) => {
+                client.close().await;
+                return Err(err);
+            }
+        };
+        Ok((client, init_result))
     }
 
-    async fn ensure_worker(
+    async fn allocate_session(&self, working_path: &str) -> RuntimeResult<String> {
+        let (rpc, _init) = self
+            .spawn_initialized_rpc(&self.config.command, None, None)
+            .await?;
+        let created = match rpc
+            .call(
+                "session/new",
+                json!({
+                    "cwd": working_path,
+                    "mcpServers": [],
+                }),
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                rpc.close().await;
+                return Err(err);
+            }
+        };
+        let Some(raw_id) = created
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            rpc.close().await;
+            return Err(RuntimeError::Disconnected {
+                runtime: self.dialect.display_name().to_string(),
+                message: format!(
+                    "{} session/new did not return a sessionId",
+                    self.dialect.display_name()
+                ),
+            });
+        };
+        let session_id = uuid::Uuid::parse_str(raw_id)
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| raw_id.to_string());
+        let close_res = rpc
+            .call("session/close", json!({ "sessionId": session_id }))
+            .await;
+        rpc.close().await;
+        close_res?;
+        Ok(session_id)
+    }
+
+    async fn open_worker_locked(
         &self,
         session_id: &str,
         cwd: &str,
+        model: Option<&str>,
+        reasoning_effort: Option<&str>,
     ) -> RuntimeResult<Arc<ManagedAcpSession>> {
-        if let Some(worker) = self.get_live_worker(session_id) {
-            return Ok(worker);
+        if self.config.conflua_url.trim().is_empty() {
+            return Err(RuntimeError::Configuration {
+                runtime: self.dialect.display_name().to_string(),
+                message: "Conflua server URL is required to host ACP sessions".into(),
+            });
         }
-        let lock = self.session_open_lock(session_id).await;
-        let _guard = lock.lock().await;
-        if let Some(worker) = self.get_live_worker(session_id) {
-            return Ok(worker);
-        }
-
         let launch_cmd = self
             .dialect
             .transform_worker_command(&self.config.command, &self.config.permission)?;
@@ -401,7 +480,7 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         let on_close: AcpCloseHandler = Arc::new(move || {
             invoke_activity(&close_activity, &close_sid);
         });
-        let rpc = self
+        let (rpc, init_result) = self
             .spawn_initialized_rpc(&launch_cmd, self.on_notification.clone(), Some(on_close))
             .await?;
 
@@ -420,7 +499,28 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
                 return Err(err);
             }
         };
-        let state = self.dialect.parse_open_state(&Value::Null, &resume_res);
+        let mut state = self.dialect.parse_open_state(&init_result, &resume_res);
+        if let Some(mode) = self.dialect.session_mode(&self.config.permission) {
+            if let Err(err) = self.dialect.apply_mode(&rpc, session_id, mode).await {
+                rpc.close().await;
+                return Err(err);
+            }
+        }
+        let req_model = model.map(str::trim).filter(|s| !s.is_empty());
+        let req_effort = reasoning_effort.map(str::trim).filter(|s| !s.is_empty());
+        if req_model.is_some() || req_effort.is_some() {
+            state = match self
+                .dialect
+                .apply_model_and_effort(&rpc, session_id, state, req_model, req_effort)
+                .await
+            {
+                Ok(next) => next,
+                Err(err) => {
+                    rpc.close().await;
+                    return Err(err);
+                }
+            };
+        }
         if !state.available_models.is_empty() {
             let models: Vec<ModelInfo> = state
                 .available_models
@@ -452,10 +552,44 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             .unwrap_or_else(|e| e.into_inner())
             .insert(session_id.to_string(), Arc::clone(&worker));
         if let Some(prev) = previous {
-            prev.close().await;
+            prev.close(false, self.close_timeout()).await;
         }
         self.notify_activity(session_id);
         Ok(worker)
+    }
+
+    async fn ensure_worker(
+        &self,
+        session_id: &str,
+        cwd: &str,
+    ) -> RuntimeResult<Arc<ManagedAcpSession>> {
+        if let Some(worker) = self.get_live_worker(session_id) {
+            return Ok(worker);
+        }
+        let lock = self.session_open_lock(session_id).await;
+        let _guard = lock.lock().await;
+        if let Some(worker) = self.get_live_worker(session_id) {
+            return Ok(worker);
+        }
+        self.open_worker_locked(session_id, cwd, None, None).await
+    }
+
+    /// Allocate a brand-new ACP session via `session/new`, close the metadata handle,
+    /// and immediately open a hosted worker with Conflua MCP, system prompt append,
+    /// permission mode, and requested model/reasoning effort.
+    pub async fn create_session(
+        &self,
+        working_path: &str,
+        model: Option<&str>,
+        reasoning_effort: Option<&str>,
+    ) -> RuntimeResult<SessionInfo> {
+        let session_id = self.allocate_session(working_path).await?;
+        let lock = self.session_open_lock(&session_id).await;
+        let _guard = lock.lock().await;
+        let worker = self
+            .open_worker_locked(&session_id, working_path, model, reasoning_effort)
+            .await?;
+        Ok(worker.snapshot())
     }
 
     pub fn session_presence(&self, session_id: &str) -> (SessionStatus, String) {
@@ -568,7 +702,7 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
     ) -> BoxFuture<'a, RuntimeResult<Vec<SessionInfo>>> {
         Box::pin(async move {
             // Short-lived metadata RPC process; always closed immediately after session/list.
-            let rpc = self
+            let (rpc, _init) = self
                 .spawn_initialized_rpc(&self.config.command, None, None)
                 .await?;
             let mut params = json!({});
@@ -768,7 +902,7 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(session_id);
             if let Some(worker) = removed {
-                worker.close().await;
+                worker.close(true, self.close_timeout()).await;
             }
             self.notify_activity(session_id);
             Ok(())
@@ -784,8 +918,10 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
                 .drain()
                 .map(|(_, w)| w)
                 .collect();
+            let close_remote = self.dialect.runtime() == RuntimeKind::Grok;
+            let timeout = self.close_timeout();
             for worker in all_workers {
-                worker.close().await;
+                worker.close(close_remote, timeout).await;
             }
         })
     }
@@ -1122,5 +1258,509 @@ for line in sys.stdin:
             "401 Unauthorized: invalid API key"
         ));
         assert!(!GrokDialect::is_auth_failure_output("network timeout"));
+    }
+
+    fn write_strict_stateful_stub_acp(dir: &std::path::Path) -> (String, std::path::PathBuf) {
+        let state_path = dir.join("strict_sessions.json");
+        let calls_path = dir.join("strict_calls.jsonl");
+        let lock_path = dir.join("strict_sessions.lock");
+        fs::write(&state_path, r#"{"sessions":{}}"#).unwrap();
+
+        let script = dir.join("strict_stub_acp.py");
+        let body = format!(
+            r#"import fcntl, json, os, sys, threading, time, uuid
+from pathlib import Path
+
+STATE_FILE = Path({state:?})
+CALLS_FILE = Path({calls:?})
+LOCK_FILE = Path({lock:?})
+
+is_grok = "agent" in sys.argv
+thought_key = "reasoning_effort" if is_grok else "thought_level"
+default_model = "grok-3-mini" if is_grok else "gemini-4-carbon"
+model_options = (
+    [{{"value": "grok-3-mini", "name": "Grok 3 Mini"}}, {{"value": "grok-4", "name": "Grok 4"}}]
+    if is_grok
+    else [
+        {{"value": "gemini-4-carbon", "name": "Gemini 4 Carbon"}},
+        {{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}},
+    ]
+)
+
+write_lock = threading.Lock()
+pending_prompts = {{}}
+pending_lock = threading.Lock()
+
+def send(obj):
+    line = json.dumps(obj) + "\n"
+    with write_lock:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+def record_call(method, params):
+    with LOCK_FILE.open("a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            with CALLS_FILE.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({{
+                    "pid": os.getpid(),
+                    "argv": sys.argv[1:],
+                    "method": method,
+                    "params": params,
+                }}) + "\n")
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+def update_state(fn):
+    with LOCK_FILE.open("a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            doc = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            res = fn(doc)
+            STATE_FILE.write_text(json.dumps(doc), encoding="utf-8")
+            return res
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+def make_config_options(rec):
+    return [
+        {{"id": "model", "currentValue": rec["model"], "options": model_options}},
+        {{
+            "id": thought_key,
+            "currentValue": rec["effort"],
+            "options": [{{"value": "low"}}, {{"value": "medium"}}, {{"value": "high"}}, {{"value": "xhigh"}}],
+        }},
+    ]
+
+def handle_delayed_prompt(req_id, delay):
+    time.sleep(delay)
+    send({{"jsonrpc": "2.0", "id": req_id, "result": {{"stopReason": "end_turn"}}}})
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {{}}
+    record_call(method, params)
+
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"protocolVersion": 1}}}})
+    elif method == "session/new":
+        if "--omit-session-id" in sys.argv:
+            send({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}})
+            continue
+        def _create(doc):
+            sid = str(uuid.uuid4())
+            doc["sessions"][sid] = {{
+                "cwd": params.get("cwd", ""),
+                "model": default_model,
+                "effort": "high",
+                "mode": None,
+                "closed": False,
+            }}
+            return sid
+        sid = update_state(_create)
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"sessionId": sid}}}})
+    elif method == "session/resume":
+        sid = str(params.get("sessionId") or "")
+        def _resume(doc):
+            rec = doc["sessions"].get(sid)
+            if rec is None:
+                return None
+            rec["closed"] = False
+            return dict(rec)
+        rec = update_state(_resume)
+        if rec is None:
+            send({{
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {{
+                    "code": -32000,
+                    "message": f"Failed to read session {{sid}}; retry, or load it with session/load",
+                }},
+            }})
+        else:
+            send({{
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {{"configOptions": make_config_options(rec)}},
+            }})
+    elif method == "session/set_config_option":
+        sid = str(params.get("sessionId") or "")
+        cid = params.get("configId")
+        val = params.get("value")
+        def _set_opt(doc):
+            rec = doc["sessions"].get(sid)
+            if rec is None:
+                return None
+            if cid == "model":
+                rec["model"] = val
+            elif cid == thought_key:
+                rec["effort"] = val
+            elif cid == "mode":
+                rec["mode"] = val
+            return dict(rec)
+        rec = update_state(_set_opt)
+        if rec is None:
+            send({{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32000, "message": "Unknown session"}}}})
+        else:
+            send({{
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {{"configOptions": make_config_options(rec)}},
+            }})
+    elif method == "session/close":
+        sid = str(params.get("sessionId") or "")
+        def _close(doc):
+            rec = doc["sessions"].get(sid)
+            if rec is None:
+                return False
+            rec["closed"] = True
+            return True
+        ok = update_state(_close)
+        if ok:
+            send({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}})
+        else:
+            send({{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32000, "message": "Unknown session"}}}})
+    elif method == "session/prompt":
+        prompt_text = ((params.get("prompt") or [{{}}])[0]).get("text", "")
+        sid = str(params.get("sessionId") or "")
+        if "HANG_UNTIL_CANCEL" in prompt_text:
+            with pending_lock:
+                pending_prompts.setdefault(sid, []).append(req_id)
+        elif "SLOW_PROMPT" in prompt_text:
+            threading.Thread(target=handle_delayed_prompt, args=(req_id, 0.4), daemon=True).start()
+        else:
+            send({{"jsonrpc": "2.0", "id": req_id, "result": {{"stopReason": "end_turn"}}}})
+    elif method == "session/cancel":
+        sid = str(params.get("sessionId") or "")
+        with pending_lock:
+            waiting = pending_prompts.pop(sid, [])
+        for wid in waiting:
+            send({{"jsonrpc": "2.0", "id": wid, "result": {{"stopReason": "cancelled"}}}})
+    else:
+        if req_id is not None:
+            send({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}})
+"#,
+            state = state_path.to_string_lossy(),
+            calls = calls_path.to_string_lossy(),
+            lock = lock_path.to_string_lossy(),
+        );
+        fs::write(&script, body).unwrap();
+        (script.display().to_string(), calls_path)
+    }
+
+    fn read_logged_calls(path: &std::path::Path) -> Vec<Value> {
+        fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn create_session_antigravity_uses_session_new_applies_mode_model_effort_and_delivers_nonblocking(
+    ) {
+        let dir = tempdir().unwrap();
+        let (script, calls_path) = write_strict_stateful_stub_acp(dir.path());
+        let mut cfg = AcpLaunchConfig::new(vec!["python3".into(), script], "http://127.0.0.1:9081");
+        cfg.permission = "sandbox-auto".into();
+        let agy = AcpRuntimeAdapter::new(AntigravityDialect, cfg);
+
+        // Sanity check: calling open_session/session/resume with a fabricated UUID fails just like real `agy`.
+        let fake_sid = crate::agent_setup::types::new_uuid_v4().to_string();
+        let resume_err = agy
+            .open_session(&fake_sid, "/tmp/ws-agy")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                resume_err,
+                RuntimeError::RpcRejected { ref message, .. }
+                    if message.contains("Failed to read session")
+            ),
+            "expected RpcRejected for unknown session ID, got {resume_err:?}"
+        );
+
+        let info = agy
+            .create_session("/tmp/ws-agy", Some("gemini-4-neon"), Some("low"))
+            .await
+            .unwrap();
+        assert!(
+            uuid::Uuid::parse_str(&info.id).is_ok(),
+            "expected real UUID from session/new, got {}",
+            info.id
+        );
+        assert_eq!(info.runtime, RuntimeKind::Antigravity);
+        assert_eq!(info.provider, "antigravity");
+        assert_eq!(info.status, SessionStatus::Idle);
+        assert_eq!(info.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(info.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(info.cwd.as_deref(), Some("/tmp/ws-agy"));
+        assert_eq!(agy.session_presence(&info.id).0, SessionStatus::Idle);
+
+        // Immediately deliver a slow prompt without spawning/resuming a new session.
+        let mut req = make_req(&info.id, 1, "SLOW_PROMPT");
+        req.workspace_path = "/tmp/ws-agy".into();
+        let start = Instant::now();
+        let receipt = agy.deliver(&req).await.unwrap();
+        assert!(receipt.submission_id.starts_with("acp-"));
+        assert!(start.elapsed() < Duration::from_millis(250));
+        assert_eq!(agy.session_presence(&info.id).0, SessionStatus::Active);
+
+        let mut finished = false;
+        for _ in 0..30 {
+            if agy.session_presence(&info.id).0 == SessionStatus::Idle {
+                finished = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(finished, "slow prompt should complete and return to Idle");
+
+        agy.close_session(&info.id).await.unwrap();
+        assert_eq!(agy.session_presence(&info.id).0, SessionStatus::Unavailable);
+
+        let calls = read_logged_calls(&calls_path);
+        // Filter out the initial negative open_session attempt on fake_sid.
+        let new_call = calls
+            .iter()
+            .find(|c| c.get("method").and_then(Value::as_str) == Some("session/new"))
+            .expect("session/new must be called");
+        let alloc_pid = new_call.get("pid").and_then(Value::as_i64).unwrap();
+        let alloc_argv: Vec<&str> = new_call["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(!alloc_argv.contains(&"--sandbox"));
+        assert_eq!(new_call["params"]["cwd"].as_str(), Some("/tmp/ws-agy"));
+        assert_eq!(new_call["params"]["mcpServers"], json!([]));
+
+        // Allocator process must close its temporary session handle before worker resumes it.
+        assert!(calls.iter().any(|c| {
+            c.get("pid").and_then(Value::as_i64) == Some(alloc_pid)
+                && c.get("method").and_then(Value::as_str) == Some("session/close")
+                && c["params"]["sessionId"].as_str() == Some(info.id.as_str())
+        }));
+
+        // Exactly one session/resume for the real session ID on the worker process (not re-resumed on deliver).
+        let resume_calls: Vec<&Value> = calls
+            .iter()
+            .filter(|c| {
+                c.get("method").and_then(Value::as_str) == Some("session/resume")
+                    && c["params"]["sessionId"].as_str() == Some(info.id.as_str())
+            })
+            .collect();
+        assert_eq!(resume_calls.len(), 1);
+        let worker_resume = resume_calls[0];
+        let worker_pid = worker_resume.get("pid").and_then(Value::as_i64).unwrap();
+        assert_ne!(worker_pid, alloc_pid);
+        let worker_argv: Vec<&str> = worker_resume["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(worker_argv.contains(&"--sandbox"));
+        assert_eq!(
+            worker_resume["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
+                .as_str()
+                .map(|s| !s.is_empty()),
+            Some(true)
+        );
+        let mcp_env = worker_resume["params"]["mcpServers"][0]["env"]
+            .as_array()
+            .unwrap();
+        assert!(mcp_env
+            .iter()
+            .any(|e| e["name"] == "CONFLUA_SESSION_ID" && e["value"] == info.id));
+        assert!(mcp_env
+            .iter()
+            .any(|e| e["name"] == "CONFLUA_URL" && e["value"] == "http://127.0.0.1:9081"));
+
+        let worker_config_calls: Vec<(&str, &str)> = calls
+            .iter()
+            .filter(|c| {
+                c.get("pid").and_then(Value::as_i64) == Some(worker_pid)
+                    && c.get("method").and_then(Value::as_str) == Some("session/set_config_option")
+            })
+            .map(|c| {
+                (
+                    c["params"]["configId"].as_str().unwrap_or(""),
+                    c["params"]["value"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert_eq!(
+            worker_config_calls,
+            vec![
+                ("mode", "auto"),
+                ("model", "gemini-4-neon"),
+                ("thought_level", "low"),
+            ]
+        );
+
+        // Worker also called session/close when close_session ran.
+        assert!(calls.iter().any(|c| {
+            c.get("pid").and_then(Value::as_i64) == Some(worker_pid)
+                && c.get("method").and_then(Value::as_str) == Some("session/close")
+                && c["params"]["sessionId"].as_str() == Some(info.id.as_str())
+        }));
+    }
+
+    #[tokio::test]
+    async fn create_session_grok_uses_session_new_applies_model_effort_and_keeps_worker_ready() {
+        let dir = tempdir().unwrap();
+        let (script, calls_path) = write_strict_stateful_stub_acp(dir.path());
+        let grok = AcpRuntimeAdapter::new(
+            GrokDialect,
+            AcpLaunchConfig::new(
+                vec!["python3".into(), script, "agent".into()],
+                "http://127.0.0.1:9081",
+            ),
+        );
+
+        let fake_sid = crate::agent_setup::types::new_uuid_v4().to_string();
+        assert!(matches!(
+            grok.open_session(&fake_sid, "/tmp/ws-grok").await,
+            Err(RuntimeError::RpcRejected { .. })
+        ));
+
+        let info = grok
+            .create_session("/tmp/ws-grok", Some("grok-4"), Some("low"))
+            .await
+            .unwrap();
+        assert!(uuid::Uuid::parse_str(&info.id).is_ok());
+        assert_eq!(info.runtime, RuntimeKind::Grok);
+        assert_eq!(info.provider, "grok");
+        assert_eq!(info.status, SessionStatus::Idle);
+        assert_eq!(info.model.as_deref(), Some("grok-4"));
+        assert_eq!(info.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(info.cwd.as_deref(), Some("/tmp/ws-grok"));
+
+        // New Grok worker handles non-blocking prompt immediately and still defers concurrent prompts.
+        let mut req1 = make_req(&info.id, 1, "HANG_UNTIL_CANCEL");
+        req1.workspace_path = "/tmp/ws-grok".into();
+        let receipt = grok.deliver(&req1).await.unwrap();
+        assert!(receipt.submission_id.starts_with("acp-"));
+        assert_eq!(grok.session_presence(&info.id).0, SessionStatus::Active);
+
+        let mut req2 = make_req(&info.id, 2, "second");
+        req2.workspace_path = "/tmp/ws-grok".into();
+        assert!(matches!(
+            grok.deliver(&req2).await,
+            Err(RuntimeError::DeliveryDeferred { ref runtime, .. }) if runtime == "grok"
+        ));
+
+        grok.interrupt(&info.id).await.unwrap();
+        for _ in 0..30 {
+            if grok.session_presence(&info.id).0 == SessionStatus::Idle {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(grok.session_presence(&info.id).0, SessionStatus::Idle);
+        grok.shutdown().await;
+
+        let calls = read_logged_calls(&calls_path);
+        let new_call = calls
+            .iter()
+            .find(|c| c.get("method").and_then(Value::as_str) == Some("session/new"))
+            .expect("Grok create_session must call session/new");
+        let alloc_argv: Vec<&str> = new_call["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(!alloc_argv.contains(&"--always-approve"));
+
+        let worker_resume = calls
+            .iter()
+            .find(|c| {
+                c.get("method").and_then(Value::as_str) == Some("session/resume")
+                    && c["params"]["sessionId"].as_str() == Some(info.id.as_str())
+            })
+            .expect("Grok worker must resume allocated session");
+        let worker_pid = worker_resume.get("pid").and_then(Value::as_i64).unwrap();
+        let worker_argv: Vec<&str> = worker_resume["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(worker_argv.contains(&"--always-approve"));
+        assert!(worker_resume["params"]["_meta"]["rules"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty()));
+
+        let worker_config_calls: Vec<(&str, &str)> = calls
+            .iter()
+            .filter(|c| {
+                c.get("pid").and_then(Value::as_i64) == Some(worker_pid)
+                    && c.get("method").and_then(Value::as_str) == Some("session/set_config_option")
+            })
+            .map(|c| {
+                (
+                    c["params"]["configId"].as_str().unwrap_or(""),
+                    c["params"]["value"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert_eq!(
+            worker_config_calls,
+            vec![("model", "grok-4"), ("reasoning_effort", "low")]
+        );
+        // Shutdown closes remote Grok session cleanly.
+        assert!(calls.iter().any(|c| {
+            c.get("pid").and_then(Value::as_i64) == Some(worker_pid)
+                && c.get("method").and_then(Value::as_str) == Some("session/close")
+                && c["params"]["sessionId"].as_str() == Some(info.id.as_str())
+        }));
+    }
+
+    #[tokio::test]
+    async fn create_session_rejects_invalid_effort_without_leaking_worker_and_rejects_missing_id() {
+        let dir = tempdir().unwrap();
+        let (script, _calls_path) = write_strict_stateful_stub_acp(dir.path());
+        let agy = AcpRuntimeAdapter::new(
+            AntigravityDialect,
+            AcpLaunchConfig::new(
+                vec!["python3".into(), script.clone()],
+                "http://127.0.0.1:9081",
+            ),
+        );
+        let err = agy
+            .create_session("/tmp", Some("gemini-4-neon"), Some("bogus-effort"))
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            RuntimeError::RpcRejected { code: -32602, .. }
+        ));
+        assert!(agy.workers.lock().unwrap().is_empty());
+
+        let broken_agy = AcpRuntimeAdapter::new(
+            AntigravityDialect,
+            AcpLaunchConfig::new(
+                vec!["python3".into(), script, "--omit-session-id".into()],
+                "http://127.0.0.1:9081",
+            ),
+        );
+        let missing_err = broken_agy
+            .create_session("/tmp", Some("gemini-4-neon"), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            missing_err,
+            RuntimeError::Disconnected { ref message, .. }
+                if message.contains("did not return a sessionId")
+        ));
     }
 }

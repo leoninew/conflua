@@ -854,46 +854,22 @@ impl RuntimeManager {
                 }
             }
             RuntimeKind::Codex => {
-                let sid = crate::agent_setup::types::new_uuid_v4().to_string();
-                let mut s = cached.codex.resume_thread(&sid, working_path).await?;
-                if s.id.is_empty() {
-                    s.id = sid;
-                }
-                s
+                cached
+                    .codex
+                    .create_session(working_path, model, effort)
+                    .await?
             }
             RuntimeKind::Antigravity => {
-                let sid = crate::agent_setup::types::new_uuid_v4().to_string();
-                let st = cached.agy.open_session(&sid, working_path).await?;
-                SessionInfo {
-                    id: sid.clone(),
-                    runtime: RuntimeKind::Antigravity,
-                    provider: "antigravity".into(),
-                    name: sid,
-                    status: SessionStatus::Idle,
-                    archived: false,
-                    model: st.current_model_id,
-                    reasoning_effort: st.current_reasoning_effort,
-                    cwd: Some(working_path.to_string()),
-                    updated_at: None,
-                    extra: Value::Null,
-                }
+                cached
+                    .agy
+                    .create_session(working_path, model, effort)
+                    .await?
             }
             RuntimeKind::Grok => {
-                let sid = crate::agent_setup::types::new_uuid_v4().to_string();
-                let st = cached.grok.open_session(&sid, working_path).await?;
-                SessionInfo {
-                    id: sid.clone(),
-                    runtime: RuntimeKind::Grok,
-                    provider: "grok".into(),
-                    name: sid,
-                    status: SessionStatus::Idle,
-                    archived: false,
-                    model: st.current_model_id,
-                    reasoning_effort: st.current_reasoning_effort,
-                    cwd: Some(working_path.to_string()),
-                    updated_at: None,
-                    extra: Value::Null,
-                }
+                cached
+                    .grok
+                    .create_session(working_path, model, effort)
+                    .await?
             }
         };
         self.remember_session_runtime(&info.id, kind);
@@ -1911,5 +1887,169 @@ mod tests {
         assert!(fallback_names.contains(&"shared-skill".to_string()));
         assert!(!fallback_names.contains(&"claude-only".to_string()));
         assert!(!fallback_names.contains(&"codex-only".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn create_session_for_antigravity_and_grok_uses_session_new_and_wires_runtime() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let state_path = dir.path().join("mgr_acp_state.json");
+        let lock_path = dir.path().join("mgr_acp_state.lock");
+        fs::write(&state_path, r#"{"sessions":{}}"#).unwrap();
+
+        let stub_script = dir.path().join("strict-acp-cli");
+        let body = format!(
+            r#"#!/usr/bin/env python3
+import fcntl, json, sys, uuid
+from pathlib import Path
+
+STATE_FILE = Path({state:?})
+LOCK_FILE = Path({lock:?})
+is_grok = "agent" in sys.argv
+thought_key = "reasoning_effort" if is_grok else "thought_level"
+default_model = "grok-3-mini" if is_grok else "gemini-4-carbon"
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def update_state(fn):
+    with LOCK_FILE.open("a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            doc = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            res = fn(doc)
+            STATE_FILE.write_text(json.dumps(doc), encoding="utf-8")
+            return res
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+def make_opts(rec):
+    models = (
+        [{{"value": "grok-3-mini"}}, {{"value": "grok-4"}}]
+        if is_grok
+        else [{{"value": "gemini-4-carbon"}}, {{"value": "gemini-4-neon"}}]
+    )
+    return [
+        {{"id": "model", "currentValue": rec["model"], "options": models}},
+        {{"id": thought_key, "currentValue": rec["effort"], "options": [{{"value": "low"}}, {{"value": "high"}}]}},
+    ]
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {{}}
+    if method == "initialize":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"protocolVersion": 1}}}})
+    elif method == "session/new":
+        def _new(doc):
+            sid = str(uuid.uuid4())
+            doc["sessions"][sid] = {{"model": default_model, "effort": "high"}}
+            return sid
+        sid = update_state(_new)
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"sessionId": sid}}}})
+    elif method == "session/resume":
+        sid = str(params.get("sessionId") or "")
+        rec = update_state(lambda doc: dict(doc["sessions"][sid]) if sid in doc["sessions"] else None)
+        if rec is None:
+            send({{"jsonrpc": "2.0", "id": req_id, "error": {{"code": -32000, "message": f"Failed to read session {{sid}}; retry, or load it with session/load"}}}})
+        else:
+            send({{"jsonrpc": "2.0", "id": req_id, "result": {{"configOptions": make_opts(rec)}}}})
+    elif method == "session/set_config_option":
+        sid = str(params.get("sessionId") or "")
+        cid = params.get("configId")
+        val = params.get("value")
+        def _set(doc):
+            rec = doc["sessions"][sid]
+            if cid == "model":
+                rec["model"] = val
+            elif cid == thought_key:
+                rec["effort"] = val
+            return dict(rec)
+        rec = update_state(_set)
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"configOptions": make_opts(rec)}}}})
+    elif method == "session/prompt":
+        send({{"jsonrpc": "2.0", "id": req_id, "result": {{"stopReason": "end_turn"}}}})
+    else:
+        if req_id is not None:
+            send({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}})
+"#,
+            state = state_path.to_string_lossy(),
+            lock = lock_path.to_string_lossy(),
+        );
+        fs::write(&stub_script, body).unwrap();
+        let mut perms = fs::metadata(&stub_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stub_script, perms).unwrap();
+
+        let stub_path_str = stub_script.to_string_lossy().to_string();
+        let prefs_fn: PreferencesSnapshotFn = Arc::new(move || {
+            let mut prefs = StoredPreferences::default();
+            let agents = conflua_domain::preferences::StoredAgentsPreferences {
+                antigravity: Some(conflua_domain::preferences::AgentPreferences {
+                    path: Some(stub_path_str.clone()),
+                    permission: Some("full-access".into()),
+                    ..Default::default()
+                }),
+                grok: Some(conflua_domain::preferences::AgentPreferences {
+                    path: Some(stub_path_str.clone()),
+                    permission: Some("full-access".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            prefs.agents = Some(agents);
+            prefs
+        });
+
+        let mgr = RuntimeManager::new(
+            RuntimeManagerConfig::new("http://127.0.0.1:9081", dir.path().to_path_buf()),
+            prefs_fn,
+        );
+
+        let agy = mgr
+            .create_session(
+                RuntimeKind::Antigravity,
+                "/tmp",
+                Some("gemini-4-neon"),
+                Some("low"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(agy.runtime, RuntimeKind::Antigravity);
+        assert_eq!(agy.model.as_deref(), Some("gemini-4-neon"));
+        assert_eq!(agy.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(agy.cwd.as_deref(), Some("/tmp"));
+        assert_eq!(mgr.runtime_for_session(&agy.id), RuntimeKind::Antigravity);
+        assert_eq!(
+            mgr.inspect_session_presence(RuntimeKind::Antigravity, &agy.id)
+                .await
+                .0,
+            SessionStatus::Idle
+        );
+
+        let grok = mgr
+            .create_session(RuntimeKind::Grok, "/tmp", Some("grok-4"), Some("low"))
+            .await
+            .unwrap();
+        assert_eq!(grok.runtime, RuntimeKind::Grok);
+        assert_eq!(grok.model.as_deref(), Some("grok-4"));
+        assert_eq!(grok.reasoning_effort.as_deref(), Some("low"));
+        assert_eq!(grok.cwd.as_deref(), Some("/tmp"));
+        assert_eq!(mgr.runtime_for_session(&grok.id), RuntimeKind::Grok);
+        assert_eq!(
+            mgr.inspect_session_presence(RuntimeKind::Grok, &grok.id)
+                .await
+                .0,
+            SessionStatus::Idle
+        );
+
+        mgr.shutdown().await;
     }
 }

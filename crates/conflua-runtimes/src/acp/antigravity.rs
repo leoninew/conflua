@@ -174,6 +174,24 @@ pub fn parse_cli_models_output(stdout: &str) -> Vec<AcpModelOption> {
     group_flat_models(&entries)
 }
 
+fn resolve_flat_model_variant(
+    model_id: &str,
+    models: &[AcpModelOption],
+) -> (String, Option<String>) {
+    if models.iter().any(|m| m.model_id == model_id) {
+        return (model_id.to_string(), None);
+    }
+    if let Some((base, _, effort)) = split_effort_variant(model_id, model_id) {
+        if models
+            .iter()
+            .any(|m| m.model_id == base && m.supported_reasoning_efforts.contains(&effort))
+        {
+            return (base, Some(effort));
+        }
+    }
+    (model_id.to_string(), None)
+}
+
 fn parse_grouped_models(
     raw_models: Option<&Value>,
 ) -> (Option<String>, Option<String>, Vec<AcpModelOption>) {
@@ -238,20 +256,8 @@ fn parse_grouped_models(
     };
     let (normalized_current, parsed_effort) = match current {
         Some(cur) => {
-            if grouped.iter().any(|m| m.model_id == cur) {
-                (Some(cur), None)
-            } else if let Some((base, _, effort)) = split_effort_variant(&cur, &cur) {
-                if grouped
-                    .iter()
-                    .any(|m| m.model_id == base && m.supported_reasoning_efforts.contains(&effort))
-                {
-                    (Some(base), Some(effort))
-                } else {
-                    (Some(cur), None)
-                }
-            } else {
-                (Some(cur), None)
-            }
+            let (norm, eff) = resolve_flat_model_variant(&cur, &grouped);
+            (Some(norm), eff)
         }
         None => (None, None),
     };
@@ -297,6 +303,10 @@ impl AcpDialect for AntigravityDialect {
         Ok(cmd)
     }
 
+    fn session_mode(&self, permission: &str) -> Option<&'static str> {
+        permission_launch_options(permission).1
+    }
+
     fn build_resume_params(
         &self,
         session_id: &str,
@@ -329,10 +339,10 @@ impl AcpDialect for AntigravityDialect {
             .as_ref()
             .and_then(|s| s.current_model_id.clone())
             .or(parsed_model);
-        let current_reasoning_effort = snapshot
-            .as_ref()
-            .and_then(|s| s.current_thought_level.clone())
-            .or(parsed_effort);
+        let current_reasoning_effort = match snapshot.as_ref() {
+            Some(s) => s.current_thought_level.clone(),
+            None => parsed_effort,
+        };
         let thought_levels = snapshot
             .as_ref()
             .map(|s| s.thought_levels.clone())
@@ -367,27 +377,29 @@ impl AcpDialect for AntigravityDialect {
         Box::pin(async move {
             if let Some(target_model) = model {
                 let in_config = state.config_model_ids.iter().any(|id| id == target_model);
-                if in_config && state.current_model_id.as_deref() != Some(target_model) {
-                    let updated = rpc
-                        .call(
-                            "session/set_config_option",
-                            json!({
-                                "sessionId": session_id,
-                                "configId": "model",
-                                "value": target_model,
-                            }),
-                        )
-                        .await?;
-                    if let Some(snap) =
-                        parse_config_options(updated.get("configOptions"), "thought_level")
-                    {
-                        state.current_model_id = snap
-                            .current_model_id
-                            .or_else(|| Some(target_model.to_string()));
-                        state.current_reasoning_effort = snap.current_thought_level;
-                        state.thought_levels = snap.thought_levels;
-                    } else {
-                        state.current_model_id = Some(target_model.to_string());
+                if in_config {
+                    if state.current_model_id.as_deref() != Some(target_model) {
+                        let updated = rpc
+                            .call(
+                                "session/set_config_option",
+                                json!({
+                                    "sessionId": session_id,
+                                    "configId": "model",
+                                    "value": target_model,
+                                }),
+                            )
+                            .await?;
+                        if let Some(snap) =
+                            parse_config_options(updated.get("configOptions"), "thought_level")
+                        {
+                            state.current_model_id = snap
+                                .current_model_id
+                                .or_else(|| Some(target_model.to_string()));
+                            state.current_reasoning_effort = snap.current_thought_level;
+                            state.thought_levels = snap.thought_levels;
+                        } else {
+                            state.current_model_id = Some(target_model.to_string());
+                        }
                     }
                 } else if state.current_model_id.as_deref() != Some(target_model) {
                     let _ = rpc
@@ -399,7 +411,12 @@ impl AcpDialect for AntigravityDialect {
                             }),
                         )
                         .await?;
-                    state.current_model_id = Some(target_model.to_string());
+                    let (normalized, effort_from_slug) =
+                        resolve_flat_model_variant(target_model, &state.available_models);
+                    state.current_model_id = Some(normalized);
+                    if let Some(eff) = effort_from_slug {
+                        state.current_reasoning_effort = Some(eff);
+                    }
                 }
             }
 

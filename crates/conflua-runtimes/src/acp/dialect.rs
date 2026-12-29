@@ -34,6 +34,10 @@ pub trait AcpDialect: Send + Sync {
         Ok(base_command.to_vec())
     }
 
+    fn session_mode(&self, _permission: &str) -> Option<&'static str> {
+        None
+    }
+
     fn build_resume_params(
         &self,
         session_id: &str,

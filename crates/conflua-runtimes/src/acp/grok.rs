@@ -178,7 +178,11 @@ impl AcpDialect for GrokDialect {
                             }),
                         )
                         .await?;
-                    state = self.parse_open_state(&Value::Null, &resp);
+                    if resp.get("configOptions").is_some() {
+                        state = self.parse_open_state(&Value::Null, &resp);
+                    } else {
+                        state.current_model_id = Some(target_model.to_string());
+                    }
                 }
             }
             if let Some(effort) = reasoning_effort {
@@ -201,7 +205,11 @@ impl AcpDialect for GrokDialect {
                             }),
                         )
                         .await?;
-                    state = self.parse_open_state(&Value::Null, &resp);
+                    if resp.get("configOptions").is_some() {
+                        state = self.parse_open_state(&Value::Null, &resp);
+                    } else {
+                        state.current_reasoning_effort = Some(effort.to_string());
+                    }
                 }
             }
             Ok(state)
