@@ -44,24 +44,27 @@ fn workspace_paths_match(left: &str, right: &str) -> bool {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateGroupBody {
     name: String,
+    #[serde(default)]
     parent_group_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateGroupBody {
+    #[serde(default)]
     name: Option<String>,
     #[serde(default, deserialize_with = "deserialize_some")]
     parent_group_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateMemberBody {
     name: String,
+    #[serde(default)]
     group_id: Option<String>,
 }
 
@@ -134,22 +137,31 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct BindMemberBody {
     session_id: String,
+    #[serde(default)]
     runtime: Option<String>,
+    #[serde(default)]
     provider: Option<String>,
+    #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
     model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ContextBody {
+    #[serde(default)]
     message_id: Option<String>,
+    #[serde(default)]
     message_seq: Option<i64>,
+    #[serde(default)]
     keyword: Option<String>,
+    #[serde(default)]
     before_seq: Option<i64>,
+    #[serde(default)]
     after_seq: Option<i64>,
     #[serde(default = "default_limit_50")]
     limit: i64,
@@ -163,6 +175,12 @@ fn default_limit_50() -> i64 {
 struct RuntimeQuery {
     #[serde(default = "default_codex")]
     runtime: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct GetSessionQuery {
+    #[serde(default)]
+    runtime: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2322,20 +2340,26 @@ async fn get_session_member(
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateSessionBody {
+    #[serde(default = "default_codex")]
     runtime: String,
     #[serde(alias = "cwd")]
     working_path: String,
+    #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
     reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateSessionModelBody {
+    #[serde(default)]
     session_id: Option<String>,
+    #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
     reasoning_effort: Option<String>,
 }
 
@@ -2758,14 +2782,50 @@ async fn create_session(
     JsonBody(body): JsonBody<CreateSessionBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    if body.runtime.contains('\0') || body.working_path.contains('\0') {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
+    let runtime = parse_strict_runtime(&body.runtime).map_err(|e| AppError::new(e, rid.clone()))?;
+    let cwd = body.working_path.trim();
+    if cwd.is_empty() || cwd.chars().count() > 500 {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Working path cannot be blank"),
+            rid,
+        ));
+    }
+    let model = match body.model.as_deref() {
+        Some(raw) => {
+            if raw.contains('\0') || raw.trim().is_empty() || raw.trim().chars().count() > 200 {
+                return Err(AppError::new(
+                    DomainError::invalid_input("validation_error", "Model cannot be blank"),
+                    rid,
+                ));
+            }
+            Some(raw.trim())
+        }
+        None => None,
+    };
+    let effort = match body.reasoning_effort.as_deref() {
+        Some(raw) => {
+            if raw.contains('\0') || raw.trim().is_empty() || raw.trim().chars().count() > 64 {
+                return Err(AppError::new(
+                    DomainError::invalid_input(
+                        "validation_error",
+                        "Reasoning effort cannot be blank",
+                    ),
+                    rid,
+                ));
+            }
+            Some(raw.trim())
+        }
+        None => None,
+    };
     let created = state
         .runtime_adapter
-        .create_session(
-            &body.runtime,
-            &body.working_path,
-            body.model.as_deref(),
-            body.reasoning_effort.as_deref(),
-        )
+        .create_session(runtime.as_str(), cwd, model, effort)
         .await
         .map_err(|e| AppError::new(e, rid))?;
     Ok((StatusCode::CREATED, Json(created)).into_response())
@@ -3007,38 +3067,184 @@ async fn list_session_candidates(
     Ok(Json(candidates).into_response())
 }
 
+fn build_session_snapshot_from_runtime(
+    requested_id: &str,
+    requested_runtime: Option<&str>,
+    item: &Value,
+) -> Value {
+    let id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(requested_id);
+    let runtime = item
+        .get("runtime")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or(requested_runtime)
+        .unwrap_or("codex");
+    let provider = item
+        .get("provider")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(runtime);
+    let name = item
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(id);
+    let status = item
+        .get("status")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("idle");
+    let archived = item
+        .get("archived")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let model = item.get("model").cloned().unwrap_or(Value::Null);
+    let reasoning_effort = item.get("reasoningEffort").cloned().unwrap_or(Value::Null);
+    let cwd = item.get("cwd").cloned().unwrap_or(Value::Null);
+    let usable = item
+        .get("usable")
+        .and_then(Value::as_bool)
+        .unwrap_or(!archived && matches!(status, "idle" | "active" | "offline"));
+    let presence = item
+        .get("presence")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(if !usable {
+            "unknown"
+        } else if status == "offline" {
+            "offline"
+        } else if status == "active" {
+            "busy"
+        } else {
+            "available"
+        });
+    let observed_at = item
+        .get("observedAt")
+        .or_else(|| item.get("updatedAt"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let can_rename = item
+        .get("canRename")
+        .and_then(Value::as_bool)
+        .unwrap_or(runtime == "codex");
+
+    json!({
+        "id": id,
+        "provider": provider,
+        "runtime": runtime,
+        "name": name,
+        "status": status,
+        "archived": archived,
+        "model": model,
+        "reasoningEffort": reasoning_effort,
+        "cwd": cwd,
+        "presence": presence,
+        "observedAt": observed_at,
+        "usable": usable,
+        "canRename": can_rename,
+    })
+}
+
 async fn get_session(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
+    query: Result<Query<GetSessionQuery>, axum::extract::rejection::QueryRejection>,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    if let Ok(rooms) = state.storage.list_rooms().await {
-        for room in rooms {
-            if let Ok(Some(sess)) = state.storage.find_session(&room.id, &session_id).await {
-                let status = match sess.presence {
-                    Presence::Busy => "active",
-                    Presence::Available => "idle",
-                    Presence::Offline => "offline",
-                    Presence::Unknown => "unavailable",
-                };
-                return Ok(Json(json!({
-                    "id": sess.id,
-                    "provider": sess.provider,
-                    "runtime": sess.runtime,
-                    "name": sess.name,
-                    "status": status,
-                    "archived": false,
-                    "model": sess.model,
-                    "reasoningEffort": serde_json::Value::Null,
-                    "cwd": room.workspace_path,
-                    "usable": status != "unavailable",
-                    "canRename": sess.can_rename,
-                }))
-                .into_response());
+    let Query(query) = query.map_err(|_| {
+        AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid.clone(),
+        )
+    })?;
+    if session_id.contains('\0') || session_id.trim().is_empty() {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
+    let requested_runtime = match query.runtime.as_deref() {
+        Some(raw) => {
+            if raw.contains('\0') {
+                return Err(AppError::new(
+                    DomainError::invalid_input("validation_error", "Validation error"),
+                    rid,
+                ));
+            }
+            Some(parse_strict_runtime(raw).map_err(|e| AppError::new(e, rid.clone()))?)
+        }
+        None => None,
+    };
+
+    let stored = state
+        .storage
+        .find_session_globally(&session_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if requested_runtime.is_none() {
+        if let Some(ref rec) = stored {
+            let rt = rec.session.runtime.trim();
+            if !rt.is_empty() {
+                state
+                    .runtime_adapter
+                    .remember_session_runtime(&session_id, rt);
             }
         }
     }
+
+    let live = state
+        .runtime_adapter
+        .find_session(&session_id, requested_runtime.map(AgentRuntime::as_str))
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if let Some(item) = live {
+        return Ok(Json(build_session_snapshot_from_runtime(
+            &session_id,
+            requested_runtime.map(AgentRuntime::as_str),
+            &item,
+        ))
+        .into_response());
+    }
+
+    if let Some(rec) = stored {
+        let effective_rt = if rec.session.runtime.trim().is_empty() {
+            "codex"
+        } else {
+            rec.session.runtime.trim()
+        };
+        let runtime_matches =
+            requested_runtime.is_none_or(|rt| effective_rt.eq_ignore_ascii_case(rt.as_str()));
+        if runtime_matches {
+            let status = match rec.session.presence {
+                Presence::Busy => "active",
+                Presence::Available => "idle",
+                Presence::Offline => "offline",
+                Presence::Unknown => "unavailable",
+            };
+            return Ok(Json(json!({
+                "id": rec.session.id,
+                "provider": rec.session.provider,
+                "runtime": effective_rt,
+                "name": rec.session.name,
+                "status": status,
+                "archived": false,
+                "model": rec.session.model,
+                "reasoningEffort": Value::Null,
+                "cwd": rec.workspace_path,
+                "presence": rec.session.presence,
+                "observedAt": rec.session.observed_at,
+                "usable": status != "unavailable",
+                "canRename": rec.session.can_rename,
+            }))
+            .into_response());
+        }
+    }
+
     Err(AppError::new(
         DomainError::not_found("session_not_found", "会话不存在"),
         rid,
@@ -4951,5 +5157,445 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::CONFLICT);
         assert_eq!(err_bind["code"], "session_directory_mismatch");
+    }
+
+    #[tokio::test]
+    async fn get_session_hits_unbound_runtime_falls_back_to_db_and_validates_runtime_query() {
+        use crate::ports::{BoxFuture, RuntimeAdapterPort};
+        use conflua_domain::models::{Channel, ChannelStatus, Room, WorkspaceKind};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct LookupMockAdapter {
+            sessions: Mutex<Vec<Value>>,
+        }
+
+        impl RuntimeAdapterPort for LookupMockAdapter {
+            fn list_models<'a>(
+                &'a self,
+                _runtime: &'a str,
+                _session_id: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!([])) })
+            }
+            fn list_session_models<'a>(
+                &'a self,
+                _runtime: &'a str,
+                _include_all: bool,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!([])) })
+            }
+            fn list_sessions<'a>(
+                &'a self,
+                _runtime: &'a str,
+                _cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!([])) })
+            }
+            fn find_session<'a>(
+                &'a self,
+                session_id: &'a str,
+                runtime: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Option<Value>, DomainError>> {
+                let rows = self.sessions.lock().unwrap().clone();
+                let target_id = session_id.to_string();
+                let target_rt = runtime.map(ToOwned::to_owned);
+                Box::pin(async move {
+                    let found = rows.into_iter().find(|row| {
+                        let id_ok = row
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| id.eq_ignore_ascii_case(&target_id));
+                        if !id_ok {
+                            return false;
+                        }
+                        match target_rt.as_deref() {
+                            Some(rt) => row
+                                .get("runtime")
+                                .and_then(Value::as_str)
+                                .unwrap_or("codex")
+                                .eq_ignore_ascii_case(rt),
+                            None => true,
+                        }
+                    });
+                    Ok(found)
+                })
+            }
+            fn create_session<'a>(
+                &'a self,
+                _runtime: &'a str,
+                _cwd: &'a str,
+                _model: Option<&'a str>,
+                _effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn resume_session<'a>(
+                &'a self,
+                _session_id: &'a str,
+                _cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn interrupt_session<'a>(
+                &'a self,
+                _session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn close_session<'a>(
+                &'a self,
+                _session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn update_session_model<'a>(
+                &'a self,
+                _session_id: &'a str,
+                _model: Option<&'a str>,
+                _effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn list_member_mcp<'a>(
+                &'a self,
+                _session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!([])) })
+            }
+            fn list_channel_skills<'a>(
+                &'a self,
+                _cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!([])) })
+            }
+            fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("get_session.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let ws_str = ws.to_string_lossy().to_string();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room1".into(),
+                workspace_path: ws_str.clone(),
+                raw_workspace_path: ws_str.clone(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "default".into(),
+                description: String::new(),
+                working_path: ws_str.clone(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+
+        let db_only_sid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        storage
+            .upsert_session(
+                "r1",
+                &Session {
+                    id: db_only_sid.into(),
+                    name: "Stored Antigravity".into(),
+                    provider: "antigravity".into(),
+                    runtime: "antigravity".into(),
+                    model: Some("gemini-3-pro".into()),
+                    presence: Presence::Offline,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+
+        let live_unbound_sid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let adapter = Arc::new(LookupMockAdapter::default());
+        adapter.sessions.lock().unwrap().push(json!({
+            "id": live_unbound_sid,
+            "provider": "openai",
+            "runtime": "codex",
+            "name": "Fresh Unbound Codex",
+            "status": "idle",
+            "archived": false,
+            "model": "gpt-5.4",
+            "reasoningEffort": "high",
+            "cwd": ws_str,
+            "updatedAt": "2026-12-29T12:00:00Z",
+        }));
+
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap()
+        .with_runtime_adapter(adapter);
+        let app = crate::build_app(state);
+
+        // 1. Live unbound session not in DB -> 200 OK with full SessionSnapshot fields.
+        let (st, snap) = json_req(
+            &app,
+            "GET",
+            &format!("/api/session/{live_unbound_sid}"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "unexpected response: {snap}");
+        assert_eq!(snap["id"], live_unbound_sid);
+        assert_eq!(snap["provider"], "openai");
+        assert_eq!(snap["runtime"], "codex");
+        assert_eq!(snap["name"], "Fresh Unbound Codex");
+        assert_eq!(snap["status"], "idle");
+        assert_eq!(snap["archived"], false);
+        assert_eq!(snap["model"], "gpt-5.4");
+        assert_eq!(snap["reasoningEffort"], "high");
+        assert_eq!(snap["cwd"], ws_str);
+        assert_eq!(snap["presence"], "available");
+        assert_eq!(snap["observedAt"], "2026-12-29T12:00:00Z");
+        assert_eq!(snap["usable"], true);
+        assert_eq!(snap["canRename"], true);
+
+        // 2. Explicit matching ?runtime=codex -> 200 OK; mismatched ?runtime=claude -> 404.
+        let (st, snap_rt) = json_req(
+            &app,
+            "GET",
+            &format!("/api/session/{live_unbound_sid}?runtime=codex"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(snap_rt["id"], live_unbound_sid);
+
+        let (st, err_mismatch) = json_req(
+            &app,
+            "GET",
+            &format!("/api/session/{live_unbound_sid}?runtime=claude"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        assert_eq!(err_mismatch["code"], "session_not_found");
+
+        // 3. Invalid ?runtime=bogus and empty ?runtime= -> 422 validation_error.
+        let (st, err_bogus) = json_req(
+            &app,
+            "GET",
+            &format!("/api/session/{live_unbound_sid}?runtime=bogus"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err_bogus["code"], "validation_error");
+
+        let (st, err_blank) = json_req(
+            &app,
+            "GET",
+            &format!("/api/session/{live_unbound_sid}?runtime="),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err_blank["code"], "validation_error");
+
+        // 4. DB fallback when runtime returns Ok(None), respecting ?runtime= filter.
+        let (st, db_snap) =
+            json_req(&app, "GET", &format!("/api/session/{db_only_sid}"), None).await;
+        assert_eq!(st, StatusCode::OK, "unexpected response: {db_snap}");
+        assert_eq!(db_snap["id"], db_only_sid);
+        assert_eq!(db_snap["runtime"], "antigravity");
+        assert_eq!(db_snap["status"], "offline");
+        assert_eq!(db_snap["presence"], "offline");
+        assert_eq!(db_snap["usable"], true);
+        assert_eq!(db_snap["canRename"], false);
+        assert!(!db_snap["observedAt"].is_null());
+
+        let (st, db_rt_mismatch) = json_req(
+            &app,
+            "GET",
+            &format!("/api/session/{db_only_sid}?runtime=codex"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        assert_eq!(db_rt_mismatch["code"], "session_not_found");
+
+        // 5. Missing session -> 404 session_not_found.
+        let (st, err_missing) = json_req(
+            &app,
+            "GET",
+            "/api/session/cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NOT_FOUND);
+        assert_eq!(err_missing["code"], "session_not_found");
+    }
+
+    #[tokio::test]
+    async fn member_and_group_dtos_reject_unknown_fields_with_422() {
+        use conflua_domain::models::{Channel, ChannelStatus, Room, WorkspaceKind};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("dto_strict.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let ws_str = ws.to_string_lossy().to_string();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room1".into(),
+                workspace_path: ws_str.clone(),
+                raw_workspace_path: ws_str.clone(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "default".into(),
+                description: String::new(),
+                working_path: ws_str.clone(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        // Seed one valid group & member for PATCH / bind / context checks.
+        let (st, group) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c1/member/group",
+            Some(json!({ "name": "Alpha" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let gid = group["id"].as_str().unwrap().to_string();
+
+        let (st, member) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c1/member",
+            Some(json!({ "name": "StrictBot" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        let mid = member["id"].as_str().unwrap().to_string();
+
+        // 1. UpdateGroupBody rejects unknown field `parentId` with 422 validation_error.
+        let (st, err) = json_req(
+            &app,
+            "PATCH",
+            &format!("/api/channel/c1/member/group/{gid}"),
+            Some(json!({ "parentId": gid })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err["code"], "validation_error");
+
+        // 2. CreateGroupBody rejects unknown field.
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c1/member/group",
+            Some(json!({ "name": "Beta", "parentId": gid })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err["code"], "validation_error");
+
+        // 3. CreateMemberBody rejects unknown field.
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            "/api/channel/c1/member",
+            Some(json!({ "name": "OtherBot", "unknownField": 123 })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err["code"], "validation_error");
+
+        // 4. BindMemberBody rejects unknown field.
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            &format!("/api/channel/c1/member/{mid}/bind"),
+            Some(json!({ "sessionId": "11111111-1111-4111-8111-111111111111", "extra": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err["code"], "validation_error");
+
+        // 5. ContextBody rejects unknown field.
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            &format!("/api/channel/c1/member/{mid}/context"),
+            Some(json!({ "limit": 10, "unknownCursor": 1 })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err["code"], "validation_error");
+
+        // 6. CreateSessionBody rejects unknown field.
+        let (st, err) = json_req(
+            &app,
+            "POST",
+            "/api/session",
+            Some(json!({ "cwd": ws_str, "model": "gpt-5.4", "unknownFlag": true })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err["code"], "validation_error");
     }
 }

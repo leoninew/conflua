@@ -111,6 +111,14 @@ pub trait RuntimeAdapterPort: Send + Sync {
         cwd: &'a str,
     ) -> BoxFuture<'a, Result<Value, DomainError>>;
 
+    fn find_session<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _runtime: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<Value>, DomainError>> {
+        Box::pin(async { Ok(None) })
+    }
+
     fn create_session<'a>(
         &'a self,
         runtime: &'a str,

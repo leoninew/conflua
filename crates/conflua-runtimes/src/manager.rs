@@ -422,14 +422,237 @@ impl RuntimeManager {
         }
     }
 
+    fn same_session_id(left: &str, right: &str) -> bool {
+        let l = left.trim();
+        let r = right.trim();
+        match (uuid::Uuid::parse_str(l), uuid::Uuid::parse_str(r)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => l.eq_ignore_ascii_case(r),
+        }
+    }
+
+    fn is_codex_session_missing_error(err: &RuntimeError) -> bool {
+        match err {
+            RuntimeError::SessionUnavailable { .. } => true,
+            RuntimeError::RpcRejected { code, message, .. } if *code != -32601 => {
+                let lower = message.to_ascii_lowercase();
+                lower.contains("not found")
+                    || lower.contains("no rollout found")
+                    || lower.contains("thread not loaded")
+                    || lower.contains("unknown thread")
+                    || lower.contains("does not exist")
+            }
+            _ => false,
+        }
+    }
+
     pub fn runtime_for_session(&self, session_id: &str) -> RuntimeKind {
         if let Ok(map) = self.session_runtimes.lock() {
             if let Some(kind) = map.get(session_id) {
                 return *kind;
             }
+            if let Some((_, kind)) = map
+                .iter()
+                .find(|(k, _)| Self::same_session_id(k, session_id))
+            {
+                return *kind;
+            }
         }
         // Default heuristic when runtime wasn't registered yet.
         RuntimeKind::Codex
+    }
+
+    async fn find_session_in_runtime(
+        &self,
+        cached: &CachedAdapters,
+        kind: RuntimeKind,
+        session_id: &str,
+    ) -> RuntimeResult<Option<SessionInfo>> {
+        match kind {
+            RuntimeKind::Codex => match cached.codex.read_thread(session_id).await {
+                Ok(info) => Ok(Some(info)),
+                Err(err) if Self::is_codex_session_missing_error(&err) => {
+                    let sessions = cached.codex.list_sessions(None).await?;
+                    Ok(sessions
+                        .into_iter()
+                        .find(|s| Self::same_session_id(&s.id, session_id)))
+                }
+                Err(err) => Err(err),
+            },
+            RuntimeKind::Antigravity => {
+                let (live_status, _) = cached.agy.session_presence(session_id);
+                if live_status != SessionStatus::Unavailable {
+                    let open_state = cached.agy.open_session(session_id, "").await.ok();
+                    if let Ok(sessions) = cached.agy.list_sessions(None).await {
+                        if let Some(mut found) = sessions
+                            .into_iter()
+                            .find(|s| Self::same_session_id(&s.id, session_id))
+                        {
+                            found.status = live_status;
+                            if found.model.is_none() {
+                                found.model =
+                                    open_state.as_ref().and_then(|s| s.current_model_id.clone());
+                            }
+                            if found.reasoning_effort.is_none() {
+                                found.reasoning_effort = open_state
+                                    .as_ref()
+                                    .and_then(|s| s.current_reasoning_effort.clone());
+                            }
+                            return Ok(Some(found));
+                        }
+                    }
+                    return Ok(Some(SessionInfo {
+                        id: session_id.to_string(),
+                        runtime: RuntimeKind::Antigravity,
+                        provider: "antigravity".into(),
+                        name: session_id.to_string(),
+                        status: live_status,
+                        archived: false,
+                        model: open_state.as_ref().and_then(|s| s.current_model_id.clone()),
+                        reasoning_effort: open_state
+                            .as_ref()
+                            .and_then(|s| s.current_reasoning_effort.clone()),
+                        cwd: None,
+                        updated_at: None,
+                        extra: Value::Null,
+                    }));
+                }
+                let sessions = cached.agy.list_sessions(None).await?;
+                Ok(sessions
+                    .into_iter()
+                    .find(|s| Self::same_session_id(&s.id, session_id)))
+            }
+            RuntimeKind::Grok => {
+                let (live_status, _) = cached.grok.session_presence(session_id);
+                if live_status != SessionStatus::Unavailable {
+                    let open_state = cached.grok.open_session(session_id, "").await.ok();
+                    if let Ok(sessions) = cached.grok.list_sessions(None).await {
+                        if let Some(mut found) = sessions
+                            .into_iter()
+                            .find(|s| Self::same_session_id(&s.id, session_id))
+                        {
+                            found.status = live_status;
+                            if found.model.is_none() {
+                                found.model =
+                                    open_state.as_ref().and_then(|s| s.current_model_id.clone());
+                            }
+                            if found.reasoning_effort.is_none() {
+                                found.reasoning_effort = open_state
+                                    .as_ref()
+                                    .and_then(|s| s.current_reasoning_effort.clone());
+                            }
+                            return Ok(Some(found));
+                        }
+                    }
+                    return Ok(Some(SessionInfo {
+                        id: session_id.to_string(),
+                        runtime: RuntimeKind::Grok,
+                        provider: "grok".into(),
+                        name: session_id.to_string(),
+                        status: live_status,
+                        archived: false,
+                        model: open_state.as_ref().and_then(|s| s.current_model_id.clone()),
+                        reasoning_effort: open_state
+                            .as_ref()
+                            .and_then(|s| s.current_reasoning_effort.clone()),
+                        cwd: None,
+                        updated_at: None,
+                        extra: Value::Null,
+                    }));
+                }
+                let sessions = cached.grok.list_sessions(None).await?;
+                Ok(sessions
+                    .into_iter()
+                    .find(|s| Self::same_session_id(&s.id, session_id)))
+            }
+            RuntimeKind::Claude => Ok(cached.claude.find_session(session_id).map(|c| {
+                let extra = if c.status == "offline" {
+                    json!({ "status": "offline" })
+                } else {
+                    Value::Null
+                };
+                SessionInfo {
+                    id: c.id,
+                    runtime: RuntimeKind::Claude,
+                    provider: if c.provider.trim().is_empty() {
+                        "claude".into()
+                    } else {
+                        c.provider
+                    },
+                    name: c.name,
+                    status: match c.status.as_str() {
+                        "active" | "busy" => SessionStatus::Active,
+                        "idle" => SessionStatus::Idle,
+                        "error" => SessionStatus::Error,
+                        _ => SessionStatus::Unavailable,
+                    },
+                    archived: false,
+                    model: c.model,
+                    reasoning_effort: c.reasoning_effort,
+                    cwd: c.cwd,
+                    updated_at: None,
+                    extra,
+                }
+            })),
+        }
+    }
+
+    pub async fn find_session(
+        &self,
+        session_id: &str,
+        runtime: Option<RuntimeKind>,
+    ) -> RuntimeResult<Option<SessionInfo>> {
+        let cached = self.snapshot_adapters();
+        if let Some(kind) = runtime {
+            let found = self
+                .find_session_in_runtime(&cached, kind, session_id)
+                .await?;
+            if let Some(ref info) = found {
+                self.remember_session_runtime(&info.id, kind);
+            }
+            return Ok(found);
+        }
+
+        let primary = self.runtime_for_session(session_id);
+        let mut candidates = Vec::with_capacity(4);
+        candidates.push(primary);
+        for kind in [
+            RuntimeKind::Codex,
+            RuntimeKind::Antigravity,
+            RuntimeKind::Grok,
+            RuntimeKind::Claude,
+        ] {
+            if !candidates.contains(&kind) {
+                candidates.push(kind);
+            }
+        }
+
+        let mut any_succeeded = false;
+        let mut last_error: Option<RuntimeError> = None;
+        for kind in candidates {
+            match self
+                .find_session_in_runtime(&cached, kind, session_id)
+                .await
+            {
+                Ok(Some(info)) => {
+                    self.remember_session_runtime(&info.id, kind);
+                    return Ok(Some(info));
+                }
+                Ok(None) => {
+                    any_succeeded = true;
+                }
+                Err(err) => {
+                    last_error = Some(err);
+                }
+            }
+        }
+
+        if !any_succeeded {
+            if let Some(err) = last_error {
+                return Err(err);
+            }
+        }
+        Ok(None)
     }
 
     pub async fn list_sessions(

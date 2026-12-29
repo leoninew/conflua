@@ -194,6 +194,36 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
         })
     }
 
+    fn find_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        runtime: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<Value>, DomainError>> {
+        Box::pin(async move {
+            let kind = match runtime {
+                Some(raw) => Some(parse_runtime(raw)?),
+                None => None,
+            };
+            let found = self
+                .manager
+                .find_session(session_id, kind)
+                .await
+                .map_err(map_runtime_error)?;
+            Ok(found.map(|info| {
+                let is_offline = info
+                    .extra
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s == "offline");
+                let mut val = serde_json::to_value(&info).unwrap_or_else(|_| json!({}));
+                if is_offline {
+                    val["status"] = json!("offline");
+                }
+                val
+            }))
+        })
+    }
+
     fn create_session<'a>(
         &'a self,
         runtime: &'a str,

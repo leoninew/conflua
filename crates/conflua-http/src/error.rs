@@ -1,8 +1,9 @@
 use std::time::Instant;
 
 use axum::body::Bytes;
-use axum::extract::{FromRequest, Request};
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::extract::ws::{CloseFrame, Message as WsMessage, WebSocketUpgrade};
+use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -209,7 +210,107 @@ pub fn extract_request_id(request: &Request) -> String {
         .unwrap_or_else(|| RequestId::generate().0)
 }
 
-/// Strict JSON body extractor mapping ANY parse/validation failure to
+/// Return `true` if a single-pass RFC 3986 percent-decoding of `raw` contains a NUL byte (`0x00`).
+///
+/// Double-encoded `%2500` decodes to the literal characters `"%00"` (no NUL byte) and returns
+/// `false`, matching Starlette/FastAPI parameter decoding semantics.
+pub fn percent_decoded_contains_nul(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0 {
+            return true;
+        }
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && bytes[i + 1].is_ascii_hexdigit()
+            && bytes[i + 2].is_ascii_hexdigit()
+        {
+            if bytes[i + 1] == b'0' && bytes[i + 2] == b'0' {
+                return true;
+            }
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn header_bytes_contain_nul(raw: &[u8]) -> bool {
+    raw.contains(&0)
+}
+
+fn request_contains_nul(request: &Request) -> bool {
+    if percent_decoded_contains_nul(request.uri().path()) {
+        return true;
+    }
+    if let Some(query) = request.uri().query() {
+        if percent_decoded_contains_nul(query)
+            || url::form_urlencoded::parse(query.as_bytes())
+                .any(|(k, v)| k.as_bytes().contains(&0) || v.as_bytes().contains(&0))
+        {
+            return true;
+        }
+    }
+    request
+        .headers()
+        .get_all("x-conflua-session-id")
+        .iter()
+        .any(|val| header_bytes_contain_nul(val.as_bytes()))
+}
+
+/// Reject NUL bytes (`\x00` / `%00`) in API path, query parameters, or `X-Conflua-Session-Id`
+/// before any handler or SQL query executes (prevents PostgreSQL UTF-8 0x00 500 errors).
+///
+/// Mirrors Python `reject_nul_in_connection_parameters`:
+/// - HTTP requests receive `422 {"code":"validation_error","error":"Validation error","requestId":"..."}`.
+/// - Valid WebSocket upgrade requests close with `1008` (`Validation error`).
+pub async fn reject_nul_in_connection_parameters(request: Request, next: Next) -> Response {
+    if !request_contains_nul(&request) {
+        return next.run(request).await;
+    }
+
+    let rid = extract_request_id(&request);
+    let (mut parts, _body) = request.into_parts();
+    if let Ok(ws) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
+        return ws.on_upgrade(|mut socket| async move {
+            let _ = socket
+                .send(WsMessage::Close(Some(CloseFrame {
+                    code: 1008,
+                    reason: "Validation error".into(),
+                })))
+                .await;
+        });
+    }
+
+    AppError::new(
+        DomainError::invalid_input("validation_error", "Validation error"),
+        rid,
+    )
+    .into_response()
+}
+
+fn is_json_content_type(raw: &str) -> bool {
+    let media_type = raw
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if media_type == "application/json" {
+        return true;
+    }
+    if let Some((type_part, subtype)) = media_type.split_once('/') {
+        return !type_part.is_empty()
+            && !subtype.contains('/')
+            && subtype.ends_with("+json")
+            && subtype.len() > "+json".len();
+    }
+    false
+}
+
+/// Strict JSON body extractor mapping ANY parse/validation/content-type failure to
 /// `422 {"code":"validation_error","error":"Validation error","requestId":"..."}`.
 pub struct JsonBody<T>(pub T);
 
@@ -222,6 +323,17 @@ where
 
     async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
         let rid = extract_request_id(&req);
+        let content_type_ok = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|val| val.to_str().ok())
+            .is_some_and(is_json_content_type);
+        if !content_type_ok {
+            return Err(AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid,
+            ));
+        }
         let bytes = Bytes::from_request(req, state).await.map_err(|_| {
             AppError::new(
                 DomainError::invalid_input("validation_error", "Validation error"),
@@ -401,6 +513,149 @@ mod tests {
                 header_rid.starts_with("req_"),
                 "expected generated req_ prefix, got {header_rid:?}"
             );
+        }
+    }
+
+    #[test]
+    fn percent_decoded_nul_detection_distinguishes_encoded_nul_from_double_encoding() {
+        assert!(percent_decoded_contains_nul("/room/bad%00id/channel"));
+        assert!(percent_decoded_contains_nul("keyword=foo%00bar"));
+        assert!(percent_decoded_contains_nul("bad%00key=1"));
+        assert!(percent_decoded_contains_nul("/room/%2F%00"));
+        assert!(percent_decoded_contains_nul("%%00"));
+        assert!(percent_decoded_contains_nul("raw\0nul"));
+        assert!(!percent_decoded_contains_nul("/room/ok%2500id/channel"));
+        assert!(!percent_decoded_contains_nul("keyword=%2500&limit=10"));
+        assert!(!percent_decoded_contains_nul("/room/abc-123/channel"));
+    }
+
+    #[tokio::test]
+    async fn reject_nul_middleware_blocks_path_query_and_session_header_with_422() {
+        // Transport-level http::HeaderValue already forbids raw NUL bytes, and our byte guard
+        // provides defense-in-depth for any raw header buffer.
+        assert!(HeaderValue::from_bytes(b"sess\x00bad").is_err());
+        assert!(header_bytes_contain_nul(b"sess\x00bad"));
+        assert!(!header_bytes_contain_nul(b"sess-ok-1"));
+
+        let app = Router::new()
+            .route("/room/{id}/channel", get(|| async { StatusCode::OK }))
+            .layer(middleware::from_fn(reject_nul_in_connection_parameters))
+            .layer(middleware::from_fn(request_id_middleware));
+
+        for uri in [
+            "/room/bad%00id/channel",
+            "/room/ok/channel?keyword=bad%00val",
+            "/room/ok/channel?bad%00key=val",
+            "/room/ok/channel?a=1&b=%00",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .header("x-request-id", "req_nul_1")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "uri={uri}");
+            assert_eq!(
+                resp.headers()
+                    .get("x-request-id")
+                    .and_then(|v| v.to_str().ok()),
+                Some("req_nul_1")
+            );
+            let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(payload["code"], "validation_error");
+            assert_eq!(payload["error"], "Validation error");
+            assert_eq!(payload["requestId"], "req_nul_1");
+        }
+
+        // Double-encoded %2500 decodes to literal "%00" (no NUL) and passes through.
+        let ok_resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/room/ok%2500id/channel?keyword=%2500")
+                    .header("x-conflua-session-id", "sess-ok-1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn json_body_rejects_non_json_or_missing_content_type_and_accepts_json_media_types() {
+        #[derive(serde::Deserialize)]
+        struct Payload {
+            name: String,
+        }
+
+        let app = Router::new()
+            .route(
+                "/submit",
+                post(
+                    |JsonBody(body): JsonBody<Payload>| async move { (StatusCode::OK, body.name) },
+                ),
+            )
+            .layer(middleware::from_fn(request_id_middleware));
+
+        for bad_ct in [
+            None,
+            Some(""),
+            Some("text/plain"),
+            Some("text/plain; charset=utf-8"),
+            Some("application/x-www-form-urlencoded"),
+            Some("application/+json"),
+        ] {
+            let mut builder = Request::builder()
+                .method(Method::POST)
+                .uri("/submit")
+                .header("x-request-id", "req_ct_bad");
+            if let Some(ct) = bad_ct {
+                builder = builder.header(header::CONTENT_TYPE, ct);
+            }
+            let resp = app
+                .clone()
+                .oneshot(builder.body(Body::from(r#"{"name":"ok"}"#)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "content-type={bad_ct:?}"
+            );
+            let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(payload["code"], "validation_error");
+            assert_eq!(payload["error"], "Validation error");
+            assert_eq!(payload["requestId"], "req_ct_bad");
+        }
+
+        for good_ct in [
+            "application/json",
+            "APPLICATION/JSON; charset=utf-8",
+            "application/problem+json",
+            "application/vnd.conflua+json; charset=utf-8",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(Method::POST)
+                        .uri("/submit")
+                        .header(header::CONTENT_TYPE, good_ct)
+                        .body(Body::from(r#"{"name":"alice"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "content-type={good_ct}");
+            let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            assert_eq!(bytes.as_ref(), b"alice");
         }
     }
 }

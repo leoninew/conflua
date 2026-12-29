@@ -491,6 +491,18 @@ impl TerminalHub {
             .unwrap_or(0)
     }
 
+    /// Return whether `subscribe` / `subscribe_events` currently has capacity for `session_id`
+    /// without mutating hub state or evicting any session buffer.
+    pub fn has_subscriber_capacity(&self, session_id: &str) -> bool {
+        let Ok(inner) = self.inner.lock() else {
+            return false;
+        };
+        if inner.buffers.contains_key(session_id) || inner.buffers.len() < inner.max_sessions {
+            return true;
+        }
+        inner.buffers.values().any(|buf| !buf.has_subscribers())
+    }
+
     pub fn subscribe(
         &self,
         session_id: &str,
@@ -867,5 +879,29 @@ mod tests {
             drain_available(&mut fresh_sub),
             render_events_to_ansi(&[fresh_start])
         );
+    }
+
+    #[test]
+    fn has_subscriber_capacity_matches_eviction_and_full_hub_rules() {
+        let hub = TerminalHub::new(1024, 2, 8);
+        assert!(hub.has_subscriber_capacity("s1"));
+
+        // Idle (unsubscribed) buffers remain evictable so capacity stays true.
+        hub.append("s1", b"one");
+        hub.append("s2", b"two");
+        assert!(hub.has_subscriber_capacity("s3"));
+
+        // Once all slots hold active subscribers, new sessions have no capacity,
+        // while already-buffered sessions still allow additional subscribers.
+        let sub1 = hub.subscribe("s1").unwrap();
+        let _sub2 = hub.subscribe_events("s2").unwrap();
+        assert!(hub.has_subscriber_capacity("s1"));
+        assert!(hub.has_subscriber_capacity("s2"));
+        assert!(!hub.has_subscriber_capacity("s3"));
+        assert!(hub.subscribe("s3").is_err());
+
+        // Dropping a subscriber makes its slot evictable again.
+        drop(sub1);
+        assert!(hub.has_subscriber_capacity("s3"));
     }
 }

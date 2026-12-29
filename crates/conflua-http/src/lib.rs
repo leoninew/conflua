@@ -126,7 +126,7 @@ async fn serve_spa_static(static_dir: PathBuf, rel_path: String, request: Reques
     response
 }
 
-pub use error::{request_id_middleware, AppError, RequestId};
+pub use error::{reject_nul_in_connection_parameters, request_id_middleware, AppError, RequestId};
 pub use ports::{
     NoopRemoteAccessPort, NoopRuntimeAdapterPort, RemoteAccessPort, RuntimeAdapterPort,
 };
@@ -155,6 +155,7 @@ pub fn build_app(state: AppState) -> Router {
         .merge(routes::tasks::router())
         .merge(routes::misc::router())
         .merge(routes::runtimes::router())
+        .layer(middleware::from_fn(reject_nul_in_connection_parameters))
         .with_state(state.clone());
 
     let mut app = Router::new()
@@ -433,5 +434,76 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn api_rejects_nul_bytes_and_non_json_content_type_with_422() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("nul-ct.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = build_app(state);
+
+        // NUL in path and query keys/values all fail with 422 before hitting DB.
+        for req in [
+            Request::builder()
+                .uri("/api/room/bad%00id/channel")
+                .header("x-request-id", "req_api_nul")
+                .body(Body::empty())
+                .unwrap(),
+            Request::builder()
+                .uri("/api/app?probe=bad%00val")
+                .header("x-request-id", "req_api_nul")
+                .body(Body::empty())
+                .unwrap(),
+            Request::builder()
+                .uri("/api/app?bad%00key=1")
+                .header("x-request-id", "req_api_nul")
+                .body(Body::empty())
+                .unwrap(),
+        ] {
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(
+                resp.headers()
+                    .get("x-request-id")
+                    .and_then(|v| v.to_str().ok()),
+                Some("req_api_nul")
+            );
+            let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+            let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(payload["code"], "validation_error");
+            assert_eq!(payload["error"], "Validation error");
+            assert_eq!(payload["requestId"], "req_api_nul");
+        }
+
+        // text/plain Content-Type on JSON route fails with 422 validation_error.
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method(axum::http::Method::POST)
+                    .uri("/api/room")
+                    .header(header::CONTENT_TYPE, "text/plain")
+                    .header("x-request-id", "req_api_ct")
+                    .body(Body::from(
+                        json!({"name": "r", "workspacePath": dir.path().to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(payload["code"], "validation_error");
+        assert_eq!(payload["error"], "Validation error");
+        assert_eq!(payload["requestId"], "req_api_ct");
     }
 }

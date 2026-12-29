@@ -370,6 +370,19 @@ async fn handle_terminal_ws(
         return;
     };
 
+    if !hub.has_subscriber_capacity(&session_id) {
+        send_ws_error(
+            &mut socket,
+            &WsErrorPayload {
+                code: "terminal_capacity_exceeded".into(),
+                message: "Terminal subscriber capacity exceeded".into(),
+                close_code: 4429,
+            },
+        )
+        .await;
+        return;
+    }
+
     let normalized_runtime = match runtime.trim().to_ascii_lowercase().as_str() {
         "antigravity" | "agy" => "antigravity",
         "grok" => "grok",
@@ -1140,6 +1153,85 @@ mod tests {
             *prepared.lock().unwrap(),
             vec![("codex".to_string(), "sess-1".to_string())]
         );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ws_member_terminal_rejects_4429_before_calling_prepare_when_hub_full() {
+        let (_dir, mut state, prepared) = setup_ws_state(false, false).await;
+        let full_hub = TerminalHub::new(64 * 1024, 1, 16);
+        // Occupy the sole session slot with an active subscriber for another session.
+        let _active_sub = full_hub.subscribe_events("occupied-session").unwrap();
+        assert!(!full_hub.has_subscriber_capacity("sess-1"));
+        assert!(full_hub.has_subscriber_capacity("occupied-session"));
+
+        let rt = Arc::new(MockTerminalRuntime {
+            hub: full_hub,
+            prepared: Arc::clone(&prepared),
+            fail_prepare: false,
+            seed_on_prepare: false,
+        });
+        state = state.with_runtime_adapter(rt);
+
+        let app = build_app(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut ws = connect_ws(
+            addr,
+            "/api/channel/ch1/member/m_agent/terminal/stream?format=events",
+        )
+        .await;
+        let (op1, payload1) = read_ws_frame(&mut ws).await;
+        assert_eq!(op1, 1);
+        let err_json: Value = serde_json::from_slice(&payload1).unwrap();
+        assert_eq!(err_json["type"], "error");
+        assert_eq!(err_json["code"], "terminal_capacity_exceeded");
+        let (op2, close_payload) = read_ws_frame(&mut ws).await;
+        assert_eq!(op2, 8);
+        assert_eq!(
+            u16::from_be_bytes([close_payload[0], close_payload[1]]),
+            4429
+        );
+        assert!(
+            prepared.lock().unwrap().is_empty(),
+            "prepare_terminal must NOT be invoked when TerminalHub is already at subscriber capacity"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ws_api_rejects_nul_in_path_with_close_1008_before_handler() {
+        let (_dir, state, prepared) = setup_ws_state(false, false).await;
+        let app = build_app(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut ws = connect_ws(
+            addr,
+            "/api/channel/bad%00ch/member/m_agent/terminal/stream?format=events",
+        )
+        .await;
+        let (op, close_payload) = read_ws_frame(&mut ws).await;
+        assert_eq!(op, 8, "expected WebSocket Close frame");
+        assert!(close_payload.len() >= 2);
+        assert_eq!(
+            u16::from_be_bytes([close_payload[0], close_payload[1]]),
+            1008
+        );
+        assert_eq!(
+            std::str::from_utf8(&close_payload[2..]).unwrap(),
+            "Validation error"
+        );
+        assert!(prepared.lock().unwrap().is_empty());
 
         server.abort();
     }
