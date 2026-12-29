@@ -2,13 +2,22 @@ pub mod agy;
 pub mod codex;
 pub mod worktree;
 
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Output, Stdio};
+use std::time::Duration;
 
+use conflua_domain::config::default_user_data_root;
+use conflua_domain::host_env::collect_stripped_host_terminal_env_keys;
+use conflua_domain::preferences::StoredPreferences;
 use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use uuid::Uuid;
 
 use crate::client::ConfluaClientError;
+
+pub(crate) const DEFAULT_LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
+const CHILD_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) fn validate_existing_dir(
     cwd: &str,
@@ -28,7 +37,16 @@ pub(crate) fn validate_existing_dir(
 
 pub(crate) fn normalize_workspace_path(raw: &str) -> String {
     let normalized = raw.replace('\\', "/");
-    let trimmed = normalized.trim_end_matches('/');
+    let stripped = if normalized.len() >= 3
+        && normalized.as_bytes()[0] == b'/'
+        && normalized.as_bytes()[1].is_ascii_alphabetic()
+        && normalized.as_bytes()[2] == b':'
+    {
+        &normalized[1..]
+    } else {
+        normalized.as_str()
+    };
+    let trimmed = stripped.trim_end_matches('/');
     if trimmed.is_empty() {
         "/".to_string()
     } else if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
@@ -40,7 +58,10 @@ pub(crate) fn normalize_workspace_path(raw: &str) -> String {
 
 pub(crate) fn normalize_workspace_identity(raw: &str) -> String {
     let normalized = normalize_workspace_path(raw);
-    if cfg!(windows) {
+    let is_windows_drive = normalized.len() >= 2
+        && normalized.as_bytes()[0].is_ascii_alphabetic()
+        && normalized.as_bytes()[1] == b':';
+    if cfg!(windows) || is_windows_drive {
         normalized.to_ascii_lowercase()
     } else {
         normalized
@@ -58,68 +79,267 @@ pub(crate) fn sanitize_display(value: Option<&str>) -> String {
 }
 
 pub(crate) fn directory_matches(session_cwd: Option<&str>, target_dir: &Path) -> bool {
-    let Some(cwd) = session_cwd else {
+    let Some(cwd) = session_cwd.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
     };
-    normalize_workspace_identity(cwd) == normalize_workspace_identity(&target_dir.to_string_lossy())
+    if normalize_workspace_identity(cwd)
+        == normalize_workspace_identity(&target_dir.to_string_lossy())
+    {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(cwd),
+        std::fs::canonicalize(target_dir),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+pub(crate) fn same_session_id(left: &str, right: &str) -> bool {
+    let l = left.trim();
+    let r = right.trim();
+    match (Uuid::parse_str(l), Uuid::parse_str(r)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => l == r,
+    }
+}
+
+pub(crate) fn canonical_session_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    Uuid::parse_str(trimmed)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| trimmed.to_string())
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LocalAgentConfig {
+    pub program: String,
+    pub https_proxy: String,
+    pub timeout: Duration,
+}
+
+fn expand_tilde(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            return PathBuf::from(home)
+                .join(rest)
+                .to_string_lossy()
+                .into_owned();
+        }
+    }
+    raw.to_string()
+}
+
+pub(crate) fn load_local_agent_config_from_path(
+    prefs_path: &Path,
+    runtime: &str,
+    default_program: &str,
+    timeout: Duration,
+) -> LocalAgentConfig {
+    let parsed = std::fs::read_to_string(prefs_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<StoredPreferences>(&raw).ok());
+    let entry = parsed
+        .and_then(|prefs| prefs.agents)
+        .and_then(|agents| match runtime {
+            "codex" => agents.codex,
+            "antigravity" => agents.antigravity,
+            "grok" => agents.grok,
+            "claude" => agents.claude,
+            _ => None,
+        });
+    let program = entry
+        .as_ref()
+        .and_then(|e| e.path.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(expand_tilde)
+        .unwrap_or_else(|| default_program.to_string());
+    let https_proxy = entry
+        .as_ref()
+        .and_then(|e| e.https_proxy.as_deref())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    LocalAgentConfig {
+        program,
+        https_proxy,
+        timeout,
+    }
+}
+
+pub(crate) fn load_local_agent_config(runtime: &str, default_program: &str) -> LocalAgentConfig {
+    let Some(root) = default_user_data_root() else {
+        return LocalAgentConfig {
+            program: default_program.to_string(),
+            https_proxy: String::new(),
+            timeout: DEFAULT_LOCAL_TIMEOUT,
+        };
+    };
+    load_local_agent_config_from_path(
+        &root.join("preferences.json"),
+        runtime,
+        default_program,
+        DEFAULT_LOCAL_TIMEOUT,
+    )
+}
+
+pub(crate) fn proxy_env_overrides(https_proxy: &str) -> Vec<(String, String)> {
+    let trimmed = https_proxy.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    vec![
+        ("HTTPS_PROXY".to_string(), trimmed.to_string()),
+        ("https_proxy".to_string(), trimmed.to_string()),
+    ]
+}
+
+fn configure_tokio_command(cmd: &mut Command, extra_env: &[(String, String)]) {
+    for key in collect_stripped_host_terminal_env_keys(std::env::vars_os()) {
+        cmd.env_remove(key);
+    }
+    for (key, value) in extra_env {
+        cmd.env(key, value);
+    }
+    cmd.kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
+/// Run a short-lived async operation from synchronous CLI commands safely even when called inside
+/// `#[tokio::main]` (avoids nested runtime panics).
+pub(crate) fn run_local_async<F, T>(fut: F) -> T
+where
+    F: std::future::Future<Output = T> + Send,
+    T: Send,
+{
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("local CLI tokio runtime");
+                rt.block_on(fut)
+            })
+            .join()
+            .expect("local CLI async worker panicked")
+    })
 }
 
 #[derive(Debug)]
 #[allow(dead_code)]
 pub(crate) enum StdioRpcError {
     Io(String),
+    Timeout,
     Rejected { code: i64, message: String },
 }
 
-/// Minimal stdio JSON-RPC 2.0 single-shot session helper for local CLI diagnostics.
-pub(crate) fn stdio_rpc_session(
-    program: &str,
-    args: &[&str],
-    requests: &[(&str, Value)],
-) -> Result<Vec<Value>, StdioRpcError> {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    conflua_domain::host_env::strip_host_terminal_env_from_command(&mut cmd, std::env::vars_os());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+/// Timeout-protected async stdio JSON-RPC 2.0 session for local CLI diagnostics.
+/// Guarantees child process termination and reaping on close or drop (no orphan processes).
+pub(crate) struct LocalRpcSession {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    reader: BufReader<ChildStdout>,
+    next_id: i64,
+    timeout: Duration,
+}
+
+impl LocalRpcSession {
+    pub(crate) async fn spawn(
+        program: &str,
+        args: &[&str],
+        extra_env: &[(String, String)],
+        timeout: Duration,
+    ) -> Result<Self, StdioRpcError> {
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        configure_tokio_command(&mut cmd, extra_env);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|err| StdioRpcError::Io(format!("spawn {program} failed: {err}")))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| StdioRpcError::Io("missing stdin pipe".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| StdioRpcError::Io("missing stdout pipe".into()))?;
+
+        Ok(Self {
+            child,
+            stdin: Some(stdin),
+            reader: BufReader::new(stdout),
+            next_id: 1,
+            timeout,
+        })
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| StdioRpcError::Io(format!("spawn {program} failed: {err}")))?;
+    pub(crate) async fn notify(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<(), StdioRpcError> {
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        });
+        let mut encoded =
+            serde_json::to_vec(&payload).map_err(|err| StdioRpcError::Io(err.to_string()))?;
+        encoded.push(b'\n');
 
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| StdioRpcError::Io("missing stdin pipe".into()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| StdioRpcError::Io("missing stdout pipe".into()))?;
-    let mut reader = BufReader::new(stdout);
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(StdioRpcError::Io("stdin closed".into()));
+        };
+        tokio::time::timeout(self.timeout, async {
+            stdin.write_all(&encoded).await?;
+            stdin.flush().await
+        })
+        .await
+        .map_err(|_| StdioRpcError::Timeout)?
+        .map_err(|err| StdioRpcError::Io(err.to_string()))
+    }
 
-    let result = (|| -> Result<Vec<Value>, StdioRpcError> {
-        let mut results = Vec::with_capacity(requests.len());
-        for (idx, (method, params)) in requests.iter().enumerate() {
-            let id = (idx + 1) as i64;
-            let req = json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "method": method,
-                "params": params,
-            });
-            let line =
-                serde_json::to_string(&req).map_err(|err| StdioRpcError::Io(err.to_string()))?;
+    pub(crate) async fn call(
+        &mut self,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, StdioRpcError> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let mut encoded =
+            serde_json::to_vec(&payload).map_err(|err| StdioRpcError::Io(err.to_string()))?;
+        encoded.push(b'\n');
+
+        let Some(stdin) = self.stdin.as_mut() else {
+            return Err(StdioRpcError::Io("stdin closed".into()));
+        };
+        let reader = &mut self.reader;
+        tokio::time::timeout(self.timeout, async {
             stdin
-                .write_all(line.as_bytes())
-                .and_then(|_| stdin.write_all(b"\n"))
-                .and_then(|_| stdin.flush())
+                .write_all(&encoded)
+                .await
+                .map_err(|err| StdioRpcError::Io(err.to_string()))?;
+            stdin
+                .flush()
+                .await
                 .map_err(|err| StdioRpcError::Io(err.to_string()))?;
 
             let mut buf = String::new();
@@ -127,6 +347,7 @@ pub(crate) fn stdio_rpc_session(
                 buf.clear();
                 let n = reader
                     .read_line(&mut buf)
+                    .await
                     .map_err(|err| StdioRpcError::Io(err.to_string()))?;
                 if n == 0 {
                     return Err(StdioRpcError::Io("unexpected EOF from RPC peer".into()));
@@ -149,15 +370,109 @@ pub(crate) fn stdio_rpc_session(
                         .to_string();
                     return Err(StdioRpcError::Rejected { code, message });
                 }
-                results.push(val.get("result").cloned().unwrap_or(Value::Null));
-                break;
+                return Ok(val.get("result").cloned().unwrap_or(Value::Null));
             }
-        }
-        Ok(results)
-    })();
+        })
+        .await
+        .map_err(|_| StdioRpcError::Timeout)?
+    }
 
-    drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
-    result
+    pub(crate) async fn close(mut self) {
+        self.stdin.take();
+        if self.child.try_wait().ok().flatten().is_none() {
+            let _ = self.child.start_kill();
+            let _ = tokio::time::timeout(CHILD_WAIT_TIMEOUT, self.child.wait()).await;
+        }
+    }
+}
+
+pub(crate) async fn run_cli_command_with_timeout(
+    program: &str,
+    args: &[&str],
+    extra_env: &[(String, String)],
+    timeout: Duration,
+) -> Result<Output, StdioRpcError> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_tokio_command(&mut cmd, extra_env);
+
+    let child = cmd
+        .spawn()
+        .map_err(|err| StdioRpcError::Io(format!("spawn {program} failed: {err}")))?;
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(output)) => Ok(output),
+        Ok(Err(err)) => Err(StdioRpcError::Io(err.to_string())),
+        Err(_) => Err(StdioRpcError::Timeout),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_agent_path_and_proxy_from_preferences_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefs_file = dir.path().join("preferences.json");
+        std::fs::write(
+            &prefs_file,
+            r#"{
+                "agents": {
+                    "codex": {
+                        "path": "/custom/bin/codex",
+                        "HTTPS_PROXY": "http://127.0.0.1:7890"
+                    },
+                    "antigravity": {
+                        "path": "/custom/bin/agy",
+                        "HTTPS_PROXY": "http://127.0.0.1:7891"
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let codex_cfg = load_local_agent_config_from_path(
+            &prefs_file,
+            "codex",
+            "codex",
+            Duration::from_secs(10),
+        );
+        assert_eq!(codex_cfg.program, "/custom/bin/codex");
+        assert_eq!(codex_cfg.https_proxy, "http://127.0.0.1:7890");
+        assert_eq!(
+            proxy_env_overrides(&codex_cfg.https_proxy),
+            vec![
+                (
+                    "HTTPS_PROXY".to_string(),
+                    "http://127.0.0.1:7890".to_string()
+                ),
+                (
+                    "https_proxy".to_string(),
+                    "http://127.0.0.1:7890".to_string()
+                ),
+            ]
+        );
+
+        let agy_cfg = load_local_agent_config_from_path(
+            &prefs_file,
+            "antigravity",
+            "agy",
+            Duration::from_secs(10),
+        );
+        assert_eq!(agy_cfg.program, "/custom/bin/agy");
+        assert_eq!(agy_cfg.https_proxy, "http://127.0.0.1:7891");
+
+        // Missing file falls back cleanly to default program and empty proxy.
+        let fallback = load_local_agent_config_from_path(
+            &dir.path().join("missing.json"),
+            "antigravity",
+            "agy",
+            Duration::from_secs(5),
+        );
+        assert_eq!(fallback.program, "agy");
+        assert!(fallback.https_proxy.is_empty());
+    }
 }
