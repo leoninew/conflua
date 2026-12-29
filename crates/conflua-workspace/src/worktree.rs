@@ -246,16 +246,36 @@ fn normalize_slashes_and_dots(raw: &str, is_windows: bool) -> Result<String, Dom
     }
 }
 
+/// Strip Windows verbatim path prefixes (`\\?\`, `\\?\UNC\`, `//?/`, `//?/UNC/`),
+/// commonly emitted by `std::fs::canonicalize` on Windows.
+pub fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix("\\\\?\\") {
+        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("unc\\") {
+            return format!("\\\\{}", &rest[4..]);
+        }
+        return rest.to_string();
+    }
+    if let Some(rest) = raw.strip_prefix("//?/") {
+        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("unc/") {
+            return format!("//{}", &rest[4..]);
+        }
+        return rest.to_string();
+    }
+    raw.to_string()
+}
+
 /// Normalize an absolute POSIX or Windows workspace path.
 pub fn normalize_workspace_path(value: &str) -> Result<String, DomainError> {
-    let trimmed = value.trim();
+    let stripped = strip_windows_verbatim_prefix(value.trim());
+    let trimmed = stripped.trim();
     let is_windows = has_windows_drive(trimmed);
     normalize_slashes_and_dots(trimmed, is_windows)
 }
 
 /// Canonical identity for comparing workspace paths (case-folded on Windows drive paths).
 pub fn normalize_workspace_identity(value: &str) -> String {
-    match normalize_workspace_path(value) {
+    let stripped = strip_windows_verbatim_prefix(value.trim());
+    match normalize_workspace_path(&stripped) {
         Ok(path) => {
             if has_windows_drive(&path) {
                 path.to_ascii_lowercase()
@@ -263,16 +283,25 @@ pub fn normalize_workspace_identity(value: &str) -> String {
                 path
             }
         }
-        Err(_) => value.trim().replace('\\', "/"),
+        Err(_) => {
+            let replaced = stripped.trim().replace('\\', "/");
+            if replaced.starts_with("//") {
+                replaced.to_ascii_lowercase()
+            } else {
+                replaced
+            }
+        }
     }
 }
 
 /// Resolve a path on disk via canonicalize when possible (matching `Path(p).resolve()`),
 /// falling back to lexical normalization for non-existent paths.
 fn resolve_disk_identity(path: &str) -> String {
-    let p = Path::new(path);
+    let cleaned_input = strip_windows_verbatim_prefix(path.trim());
+    let p = Path::new(&cleaned_input);
     if let Ok(canon) = fs::canonicalize(p) {
-        return normalize_workspace_identity(&canon.to_string_lossy());
+        let stripped = strip_windows_verbatim_prefix(&canon.to_string_lossy());
+        return normalize_workspace_identity(&stripped);
     }
     // Resolve longest existing ancestor so symlinked prefixes like /var -> /private/var match.
     let mut missing_tail: Vec<String> = Vec::new();
@@ -291,7 +320,8 @@ fn resolve_disk_identity(path: &str) -> String {
             for seg in missing_tail.into_iter().rev() {
                 resolved.push(seg);
             }
-            return normalize_workspace_identity(&resolved.to_string_lossy());
+            let stripped = strip_windows_verbatim_prefix(&resolved.to_string_lossy());
+            return normalize_workspace_identity(&stripped);
         }
     }
     // Lexical cleanup using Path components if needed.
@@ -305,7 +335,8 @@ fn resolve_disk_identity(path: &str) -> String {
             other => clean.push(other),
         }
     }
-    normalize_workspace_identity(&clean.to_string_lossy())
+    let stripped = strip_windows_verbatim_prefix(&clean.to_string_lossy());
+    normalize_workspace_identity(&stripped)
 }
 
 pub fn workspace_in_use(workspace_path: &str, existing_paths: &[String]) -> bool {
@@ -1597,5 +1628,42 @@ impl GitWorktreeDriver {
             "worktree_branch_delete_failed",
             "删除 Worktree 关联分支失败",
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_verbatim_prefix_is_stripped_and_identities_match() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\Users\Dev\Repo"),
+            r"C:\Users\Dev\Repo"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("//?/D:/Projects/conflua"),
+            "D:/Projects/conflua"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\repo"),
+            r"\\server\share\repo"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("//?/unc/server/share/repo"),
+            "//server/share/repo"
+        );
+        assert_eq!(
+            normalize_workspace_path(r"\\?\C:\Users\Dev\Repo\").unwrap(),
+            "C:/Users/Dev/Repo"
+        );
+        assert_eq!(
+            normalize_workspace_identity(r"\\?\C:\Users\Dev\Repo"),
+            normalize_workspace_identity("c:/users/dev/repo/")
+        );
+        assert_eq!(
+            resolve_disk_identity(r"\\?\C:\NonExistent\Sub\..\Repo"),
+            "c:/nonexistent/repo"
+        );
     }
 }

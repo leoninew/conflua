@@ -572,6 +572,55 @@ impl RemotePeerClient {
         Ok(ticket)
     }
 
+    pub async fn get_pairing_status(
+        &self,
+        target: &RemotePeerTarget,
+        request_id: &str,
+    ) -> Result<PeerPairingTicket, RemoteAccessError> {
+        let key = (target.target_id.clone(), request_id.to_string());
+        let (claim_header, cookie_hdr, expected_sid) = {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(session) = map.get(&key) else {
+                return Err(RemoteAccessError::peer(410, "pairing_expired"));
+            };
+            if session.expires_at <= Utc::now() {
+                map.remove(&key);
+                return Err(RemoteAccessError::peer(410, "pairing_expired"));
+            }
+            let cookie = session
+                .cookies
+                .get("conflua_claim")
+                .map(|v| format!("conflua_claim={v}"));
+            (
+                session.claim_header.clone(),
+                cookie,
+                session.server_device_id.clone(),
+            )
+        };
+        let (body, _headers) = self
+            .request_json(
+                target,
+                Method::GET,
+                &format!("pairing/{request_id}"),
+                cookie_hdr.as_deref(),
+                claim_header.as_deref(),
+                false,
+                false,
+                None,
+                DEFAULT_REQUEST_TIMEOUT_SECONDS,
+            )
+            .await?;
+        let ticket = parse_ticket(&body, &expected_sid)?;
+        if ticket.request_id != request_id {
+            return Err(RemoteAccessError::peer(502, "invalid_peer_response"));
+        }
+        if matches!(ticket.status.as_str(), "expired" | "rejected") {
+            let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&key);
+        }
+        Ok(ticket)
+    }
+
     pub async fn claim_pairing(
         &self,
         target: &RemotePeerTarget,

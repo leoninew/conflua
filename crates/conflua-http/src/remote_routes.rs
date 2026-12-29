@@ -945,6 +945,24 @@ async fn create_peer_pairing(
     }
 }
 
+async fn get_peer_pairing_status(
+    State(mgr): State<RemoteAccessManager>,
+    AxumPath((target_id, request_id)): AxumPath<(String, String)>,
+) -> Response {
+    let target = match mgr.store().get_peer(&target_id).await {
+        Ok(t) => t,
+        Err(err) => return map_remote_error(err),
+    };
+    match mgr
+        .peer_client()
+        .get_pairing_status(&target, &request_id)
+        .await
+    {
+        Ok(ticket) => Json(ticket).into_response(),
+        Err(err) => map_remote_error(err),
+    }
+}
+
 async fn claim_peer_pairing(
     State(mgr): State<RemoteAccessManager>,
     AxumPath((target_id, request_id)): AxumPath<(String, String)>,
@@ -987,6 +1005,10 @@ pub fn local_remote_peers_router(manager: RemoteAccessManager, app_state: AppSta
         .route("/{target_id}", patch(rename_peer).delete(delete_peer))
         .route("/{target_id}/access", get(check_peer_access))
         .route("/{target_id}/pairing", post(create_peer_pairing))
+        .route(
+            "/{target_id}/pairing/{request_id}",
+            get(get_peer_pairing_status),
+        )
         .route(
             "/{target_id}/pairing/{request_id}/claim",
             post(claim_peer_pairing),
