@@ -14,7 +14,7 @@ use conflua_domain::tsid::new_tsid;
 use conflua_storage::MessageFilter;
 use conflua_workspace::{
     normalize_workspace_path, normalize_worktree_base_branch, normalize_worktree_name,
-    GitWorktreeDriver, WorktreeRemovalState,
+    workspace_in_use, GitWorktreeDriver, WorktreeRemovalState,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -505,7 +505,7 @@ async fn update_room(
         .map_err(|e| AppError::new(e, rid.clone()))?;
     if let Some(name) = body.name {
         let trimmed = name.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || name.contains('\0') {
             return Err(AppError::new(
                 DomainError::invalid_input("validation_error", "Validation error"),
                 rid,
@@ -514,20 +514,63 @@ async fn update_room(
         room.name = trimmed.to_string();
     }
     if let Some(ws) = body.workspace_path {
-        let trimmed = ws.trim();
-        if !trimmed.is_empty() {
-            room.raw_workspace_path = trimmed.to_string();
-            room.workspace_path = normalize_ws_path(trimmed);
+        if ws.contains('\0') {
+            return Err(AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid,
+            ));
         }
+        let trimmed = ws.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 500 {
+            return Err(AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid,
+            ));
+        }
+        let ws_norm =
+            normalize_workspace_path(trimmed).map_err(|e| AppError::new(e, rid.clone()))?;
+        let rooms = state
+            .storage
+            .list_rooms()
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?;
+        let mut existing_paths: Vec<String> = rooms
+            .iter()
+            .filter(|r| r.id != room.id)
+            .map(|r| r.workspace_path.clone())
+            .collect();
+        for r in &rooms {
+            let channels = state
+                .storage
+                .list_channels(&r.id, None)
+                .await
+                .map_err(|e| AppError::new(e, rid.clone()))?;
+            for ch in channels {
+                if ch.workspace_kind == WorkspaceKind::Worktree && !ch.working_path.is_empty() {
+                    existing_paths.push(ch.working_path);
+                }
+            }
+        }
+        if workspace_in_use(&ws_norm, &existing_paths) {
+            return Err(AppError::new(
+                DomainError::conflict("workspace_room_exists", "该路径已有聊天室，请直接打开"),
+                rid,
+            ));
+        }
+        room.raw_workspace_path = trimmed.to_string();
+        room.workspace_path = ws_norm;
     }
     if let Some(desc) = body.description {
         room.description = desc;
     }
-    state
-        .storage
-        .update_room(&room)
-        .await
-        .map_err(|e| AppError::new(e, rid))?;
+    state.storage.update_room(&room).await.map_err(|e| {
+        let mapped = if e.code == "resource_conflict" {
+            DomainError::conflict("workspace_room_exists", "该路径已有聊天室，请直接打开")
+        } else {
+            e
+        };
+        AppError::new(mapped, rid)
+    })?;
     Ok(Json(room).into_response())
 }
 
@@ -3138,6 +3181,184 @@ mod tests {
             read_json(missing_unarch).await["code"],
             "channel_directory_missing"
         );
+
+        storage.pool().close().await;
+    }
+
+    #[tokio::test]
+    async fn update_room_rejects_relative_and_conflicting_workspace_paths() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("room_patch.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let cfg = AppConfig::new(dir.path().to_path_buf(), dir.path().join("static"));
+        let state = AppState::new(cfg, storage.clone()).unwrap();
+        let app = build_app(state);
+
+        let repo_a = dir.path().join("repo-a");
+        init_git_repo(&repo_a);
+        let dir_b = dir.path().join("dir-b");
+        let dir_c = dir.path().join("dir-c");
+        std::fs::create_dir_all(&dir_b).unwrap();
+        std::fs::create_dir_all(&dir_c).unwrap();
+
+        let room_a_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/room")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "Room A", "workspacePath": repo_a.to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(room_a_resp.status(), StatusCode::CREATED);
+        let room_a = read_json(room_a_resp).await;
+        let room_a_id = room_a["id"].as_str().unwrap().to_string();
+
+        let wt_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/room/{room_a_id}/channel"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "WT", "useWorktree": true, "worktreeName": "wt-conflict"})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wt_resp.status(), StatusCode::CREATED);
+        let wt_path = read_json(wt_resp).await["workingPath"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let room_b_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/room")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "Room B", "workspacePath": dir_b.to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(room_b_resp.status(), StatusCode::CREATED);
+        let room_b_id = read_json(room_b_resp).await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // 1. Relative workspacePath -> 422 workspace_path_not_absolute
+        let rel = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/room/{room_b_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "Room B", "workspacePath": "relative/path"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rel.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(read_json(rel).await["code"], "workspace_path_not_absolute");
+
+        // 2. Collides with Room A -> 409 workspace_room_exists
+        let collide_room = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/room/{room_b_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "Room B", "workspacePath": repo_a.to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(collide_room.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            read_json(collide_room).await["code"],
+            "workspace_room_exists"
+        );
+
+        // 3. Collides with Room A's worktree channel path -> 409 workspace_room_exists
+        let collide_wt = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/room/{room_b_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "Room B", "workspacePath": wt_path}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(collide_wt.status(), StatusCode::CONFLICT);
+        assert_eq!(read_json(collide_wt).await["code"], "workspace_room_exists");
+
+        // 4. Own current path or new unused absolute path -> 200 OK
+        let ok_same = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/room/{room_b_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "Room B Renamed", "workspacePath": dir_b.to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_same.status(), StatusCode::OK);
+
+        let ok_new = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/room/{room_b_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "Room B Moved", "workspacePath": dir_c.to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_new.status(), StatusCode::OK);
+        let moved = read_json(ok_new).await;
+        assert_eq!(moved["name"], "Room B Moved");
+        assert!(moved["workspacePath"].as_str().unwrap().ends_with("dir-c"));
 
         storage.pool().close().await;
     }
