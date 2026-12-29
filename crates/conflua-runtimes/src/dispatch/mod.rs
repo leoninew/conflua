@@ -9,6 +9,6 @@ pub use lock::{
 };
 pub use presence::{PresenceRefresher, PresenceRunner};
 pub use scheduler::{
-    ActivationWork, ClaimedDelivery, DeliveryCoordinator, DeliveryOutcome, DeliveryRunner,
-    DeliveryRunnerConfig,
+    ActivationWork, ClaimedDelivery, DeliveryCoordinator, DeliveryOutcome, DeliveryOutcomeKind,
+    DeliveryRunner, DeliveryRunnerConfig,
 };

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use conflua_domain::models::AgentRuntime;
 use conflua_domain::preferences::StoredPreferences;
@@ -24,8 +24,8 @@ use crate::terminal::{TerminalActivityEvent, TerminalHub, TerminalTurnStatus};
 use crate::traits::{
     apply_allowed_models_to_catalog, filter_allowed_models, AgentRuntimeAdapter, CatalogIssue,
     DeliveryReceipt, DeliveryRequest, InterruptResult, McpServerOption, McpToolOption, ModelInfo,
-    RuntimeError, RuntimeKind, RuntimeResult, SessionInfo, SessionModelCatalog, SessionModelOption,
-    SessionStatus, SkillOption,
+    RuntimeError, RuntimeKind, RuntimeResult, SessionActivityCallback, SessionInfo,
+    SessionModelCatalog, SessionModelOption, SessionStatus, SkillOption,
 };
 
 pub fn runtime_to_domain(kind: RuntimeKind) -> AgentRuntime {
@@ -124,6 +124,7 @@ pub struct RuntimeManager {
     agent_setup: AgentSetupService,
     adapters: Mutex<Option<CachedAdapters>>,
     session_runtimes: Mutex<HashMap<String, RuntimeKind>>,
+    activity_cb: Arc<RwLock<Option<SessionActivityCallback>>>,
 }
 
 impl RuntimeManager {
@@ -139,6 +140,38 @@ impl RuntimeManager {
             agent_setup,
             adapters: Mutex::new(None),
             session_runtimes: Mutex::new(HashMap::new()),
+            activity_cb: Arc::new(RwLock::new(None)),
+        }
+    }
+
+    pub fn set_activity_callback(&self, callback: SessionActivityCallback) {
+        if let Ok(mut guard) = self.activity_cb.write() {
+            *guard = Some(callback);
+        }
+        let fwd = self.forwarding_activity_callback();
+        if let Ok(guard) = self.adapters.lock() {
+            if let Some(ref cached) = *guard {
+                cached.agy.set_activity_callback(Some(Arc::clone(&fwd)));
+                cached.grok.set_activity_callback(Some(Arc::clone(&fwd)));
+                cached.claude.set_activity_callback(Some(fwd));
+            }
+        }
+    }
+
+    fn forwarding_activity_callback(&self) -> SessionActivityCallback {
+        let slot = Arc::clone(&self.activity_cb);
+        Arc::new(move |session_id: &str| {
+            let cb = slot.read().ok().and_then(|g| g.clone());
+            if let Some(callback) = cb {
+                callback(session_id);
+            }
+        })
+    }
+
+    fn notify_activity(&self, session_id: &str) {
+        let cb = self.activity_cb.read().ok().and_then(|g| g.clone());
+        if let Some(callback) = cb {
+            callback(session_id);
         }
     }
 
@@ -308,7 +341,9 @@ impl RuntimeManager {
                     model_cache_ttl: self.config.model_cache_ttl,
                 },
             )
-            .with_notification_handler(handler),
+            .with_notification_handler(handler)
+            .with_terminal_hub(self.terminal_hub.clone())
+            .with_activity_callback(self.forwarding_activity_callback()),
         )
     }
 
@@ -355,7 +390,9 @@ impl RuntimeManager {
                     model_cache_ttl: self.config.model_cache_ttl,
                 },
             )
-            .with_notification_handler(handler),
+            .with_notification_handler(handler)
+            .with_terminal_hub(self.terminal_hub.clone())
+            .with_activity_callback(self.forwarding_activity_callback()),
         )
     }
 
@@ -379,6 +416,7 @@ impl RuntimeManager {
         adapter.set_terminal_event_callback(Some(Arc::new(move |sid, event, data| {
             normalizer.handle_event(sid, event, data);
         })));
+        adapter.set_activity_callback(Some(self.forwarding_activity_callback()));
         adapter
     }
 
@@ -862,25 +900,122 @@ impl RuntimeManager {
         Ok(info)
     }
 
+    pub async fn inspect_session_presence(
+        &self,
+        kind: RuntimeKind,
+        session_id: &str,
+    ) -> (SessionStatus, String) {
+        let cached = self.snapshot_adapters();
+        match kind {
+            RuntimeKind::Antigravity => cached.agy.session_presence(session_id),
+            RuntimeKind::Grok => cached.grok.session_presence(session_id),
+            RuntimeKind::Claude => {
+                let is_live = cached
+                    .claude
+                    .active_worker_session_ids()
+                    .iter()
+                    .any(|id| id == session_id);
+                if !is_live {
+                    return (
+                        SessionStatus::Unavailable,
+                        "Claude Code 会话离线；可恢复会话或发送消息建立托管连接".into(),
+                    );
+                }
+                match cached.claude.find_session(session_id) {
+                    Some(info) if info.status == "active" => (
+                        SessionStatus::Active,
+                        "Claude Code 会话忙碌，消息将在当前轮次结束后投递".into(),
+                    ),
+                    Some(info) if info.status == "idle" => {
+                        (SessionStatus::Idle, "Claude Code 会话空闲".into())
+                    }
+                    _ => (
+                        SessionStatus::Unavailable,
+                        "Claude Code 会话离线；可恢复会话或发送消息建立托管连接".into(),
+                    ),
+                }
+            }
+            RuntimeKind::Codex => match cached.codex.read_thread(session_id).await {
+                Ok(info) if info.status == SessionStatus::Active => (
+                    SessionStatus::Active,
+                    "共享 Codex 会话忙碌，消息可排队".into(),
+                ),
+                Ok(info) if info.status == SessionStatus::Idle => {
+                    (SessionStatus::Idle, "共享 Codex 会话空闲".into())
+                }
+                _ => (SessionStatus::Unavailable, "共享 Codex 会话离线".into()),
+            },
+        }
+    }
+
     pub async fn deliver(&self, request: &DeliveryRequest) -> RuntimeResult<DeliveryReceipt> {
         let kind = self.runtime_for_session(&request.target_session_id);
         let cached = self.snapshot_adapters();
 
-        let _ = self.terminal_hub.append_event(
-            &request.target_session_id,
-            TerminalActivityEvent::TurnStarted {
-                seq: 0,
-                ts: String::new(),
-                turn_id: request.delivery_id.clone(),
-                prompt: Some(request.render_text()),
-                has_images: Some(false),
-            },
-        );
-
-        let result = match kind {
-            RuntimeKind::Codex => cached.codex.deliver(request).await,
-            RuntimeKind::Antigravity => cached.agy.deliver(request).await,
-            RuntimeKind::Grok => cached.grok.deliver(request).await,
+        match kind {
+            RuntimeKind::Codex => {
+                let _ = self.terminal_hub.append_event(
+                    &request.target_session_id,
+                    TerminalActivityEvent::TurnStarted {
+                        seq: 0,
+                        ts: String::new(),
+                        turn_id: request.delivery_id.clone(),
+                        prompt: Some(request.render_text()),
+                        has_images: Some(false),
+                    },
+                );
+                let result = cached.codex.deliver(request).await;
+                let (status, error) = match &result {
+                    Ok(_) => (TerminalTurnStatus::Completed, None),
+                    Err(err) => (TerminalTurnStatus::Failed, Some(err.to_string())),
+                };
+                let _ = self.terminal_hub.append_event(
+                    &request.target_session_id,
+                    TerminalActivityEvent::TurnFinished {
+                        seq: 0,
+                        ts: String::new(),
+                        turn_id: request.delivery_id.clone(),
+                        status,
+                        error,
+                        duration_ms: None,
+                    },
+                );
+                result
+            }
+            RuntimeKind::Antigravity | RuntimeKind::Grok => {
+                // `ManagedAcpSession::submit_prompt` writes `TurnStarted` right before spawning
+                // the background waiter and writes `TurnFinished` only when the prompt genuinely ends.
+                let result = match kind {
+                    RuntimeKind::Antigravity => cached.agy.deliver(request).await,
+                    _ => cached.grok.deliver(request).await,
+                };
+                if let Err(ref err) = result {
+                    if !matches!(err, RuntimeError::DeliveryDeferred { .. }) {
+                        let _ = self.terminal_hub.append_event(
+                            &request.target_session_id,
+                            TerminalActivityEvent::TurnStarted {
+                                seq: 0,
+                                ts: String::new(),
+                                turn_id: request.delivery_id.clone(),
+                                prompt: Some(request.render_text()),
+                                has_images: Some(false),
+                            },
+                        );
+                        let _ = self.terminal_hub.append_event(
+                            &request.target_session_id,
+                            TerminalActivityEvent::TurnFinished {
+                                seq: 0,
+                                ts: String::new(),
+                                turn_id: request.delivery_id.clone(),
+                                status: TerminalTurnStatus::Failed,
+                                error: Some(err.to_string()),
+                                duration_ms: None,
+                            },
+                        );
+                    }
+                }
+                result
+            }
             RuntimeKind::Claude => {
                 let worker = cached
                     .claude
@@ -891,43 +1026,127 @@ impl RuntimeManager {
                         None,
                     )
                     .await
-                    .map_err(|e| RuntimeError::SessionUnavailable {
-                        runtime: "claude".into(),
-                        message: e.to_string(),
+                    .map_err(|e| {
+                        let err = RuntimeError::SessionUnavailable {
+                            runtime: "claude".into(),
+                            message: e.to_string(),
+                        };
+                        let _ = self.terminal_hub.append_event(
+                            &request.target_session_id,
+                            TerminalActivityEvent::TurnStarted {
+                                seq: 0,
+                                ts: String::new(),
+                                turn_id: request.delivery_id.clone(),
+                                prompt: Some(request.render_text()),
+                                has_images: Some(false),
+                            },
+                        );
+                        let _ = self.terminal_hub.append_event(
+                            &request.target_session_id,
+                            TerminalActivityEvent::TurnFinished {
+                                seq: 0,
+                                ts: String::new(),
+                                turn_id: request.delivery_id.clone(),
+                                status: TerminalTurnStatus::Failed,
+                                error: Some(err.to_string()),
+                                duration_ms: None,
+                            },
+                        );
+                        err
                     })?;
-                let (turn_id, _done_rx) = worker
+                let started = Instant::now();
+                match worker
                     .submit(vec![
                         json!({ "type": "text", "text": request.render_text() }),
                     ])
                     .await
-                    .map_err(|e| RuntimeError::DeliveryRejected {
-                        runtime: "claude".into(),
-                        message: e.to_string(),
-                    })?;
-                Ok(DeliveryReceipt {
-                    submission_id: turn_id,
-                    method: crate::traits::SubmissionMethod::Prompt,
-                    raw: Value::Null,
-                })
+                {
+                    Ok((turn_id, done_rx)) => {
+                        self.notify_activity(&request.target_session_id);
+                        let hub = self.terminal_hub.clone();
+                        let sid = request.target_session_id.clone();
+                        let activity_ref = Arc::clone(&self.activity_cb);
+                        let tid_bg = turn_id.clone();
+                        tokio::spawn(async move {
+                            match done_rx.await {
+                                Ok(aborted) => {
+                                    // `ClaudeEventNormalizer` emits the authoritative `TurnFinished`
+                                    // with `duration_ms` and error details when handling `"result"`.
+                                    tracing::debug!(
+                                        session_id = %sid,
+                                        turn_id = %tid_bg,
+                                        aborted,
+                                        "Claude background turn completed"
+                                    );
+                                }
+                                Err(_) => {
+                                    let _ = hub.append_event(
+                                        &sid,
+                                        TerminalActivityEvent::TurnFinished {
+                                            seq: 0,
+                                            ts: String::new(),
+                                            turn_id: tid_bg,
+                                            status: TerminalTurnStatus::Failed,
+                                            error: Some("Claude Code 会话已断开".into()),
+                                            duration_ms: Some(started.elapsed().as_millis() as i64),
+                                        },
+                                    );
+                                }
+                            }
+                            let cb = activity_ref.read().ok().and_then(|g| g.clone());
+                            if let Some(callback) = cb {
+                                callback(&sid);
+                            }
+                        });
+                        Ok(DeliveryReceipt {
+                            submission_id: turn_id,
+                            method: crate::traits::SubmissionMethod::Prompt,
+                            raw: Value::Null,
+                        })
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        let is_busy_deferred = worker.is_alive()
+                            && matches!(
+                                &e,
+                                crate::claude::ClaudeError::Rejected(reason)
+                                    if reason.contains("空闲")
+                                        || reason.contains("等待")
+                                        || reason.to_ascii_lowercase().contains("busy")
+                            );
+                        if is_busy_deferred {
+                            return Err(RuntimeError::DeliveryDeferred {
+                                runtime: "claude".into(),
+                                message: msg,
+                            });
+                        }
+                        let err = if worker.is_alive() {
+                            RuntimeError::DeliveryRejected {
+                                runtime: "claude".into(),
+                                message: msg,
+                            }
+                        } else {
+                            RuntimeError::SessionUnavailable {
+                                runtime: "claude".into(),
+                                message: msg,
+                            }
+                        };
+                        let _ = self.terminal_hub.append_event(
+                            &request.target_session_id,
+                            TerminalActivityEvent::TurnFinished {
+                                seq: 0,
+                                ts: String::new(),
+                                turn_id: request.delivery_id.clone(),
+                                status: TerminalTurnStatus::Failed,
+                                error: Some(err.to_string()),
+                                duration_ms: None,
+                            },
+                        );
+                        Err(err)
+                    }
+                }
             }
-        };
-
-        let (status, error) = match &result {
-            Ok(_) => (TerminalTurnStatus::Completed, None),
-            Err(err) => (TerminalTurnStatus::Failed, Some(err.to_string())),
-        };
-        let _ = self.terminal_hub.append_event(
-            &request.target_session_id,
-            TerminalActivityEvent::TurnFinished {
-                seq: 0,
-                ts: String::new(),
-                turn_id: request.delivery_id.clone(),
-                status,
-                error,
-                duration_ms: None,
-            },
-        );
-        result
+        }
     }
 
     pub async fn interrupt(&self, session_id: &str) -> RuntimeResult<InterruptResult> {
@@ -1084,6 +1303,7 @@ impl RuntimeManager {
             RuntimeKind::Grok => cached.grok.close_session(session_id).await?,
             RuntimeKind::Claude => {
                 cached.claude.close_session(session_id);
+                self.notify_activity(session_id);
             }
         }
         Ok(())

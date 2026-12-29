@@ -24,11 +24,23 @@ pub struct ClaimedDelivery {
     pub request: DeliveryRequest,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeliveryOutcomeKind {
+    #[default]
+    Submitted,
+    Deferred,
+    Unknown,
+    Rejected,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeliveryOutcome {
     pub delivery_id: String,
     pub target_session_id: String,
+    #[serde(default)]
+    pub kind: DeliveryOutcomeKind,
     pub receipt: Option<DeliveryReceipt>,
     pub error: Option<String>,
 }
@@ -462,6 +474,7 @@ mod tests {
                 Some(DeliveryOutcome {
                     delivery_id: work.request.delivery_id,
                     target_session_id: work.request.target_session_id,
+                    kind: DeliveryOutcomeKind::Submitted,
                     receipt: Some(DeliveryReceipt {
                         submission_id: "sub-1".into(),
                         method: SubmissionMethod::Queue,

@@ -1,5 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 
 use conflua_domain::VERSION;
@@ -7,12 +7,13 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use crate::acp::dialect::{AcpDialect, AcpOpenState};
-use crate::acp::rpc::{AcpNotificationHandler, AcpRpcClient};
+use crate::acp::rpc::{AcpCloseHandler, AcpNotificationHandler, AcpRpcClient};
 use crate::process::https_proxy_overrides;
+use crate::terminal::{TerminalActivityEvent, TerminalHub, TerminalTurnStatus};
 use crate::traits::{
     build_conflua_mcp_server, AgentRuntimeAdapter, BoxFuture, DeliveryReceipt, DeliveryRequest,
-    InterruptResult, ModelInfo, RuntimeKind, RuntimeResult, SessionInfo, SessionStatus,
-    SubmissionMethod, CONFLUA_SYSTEM_PROMPT_APPEND,
+    InterruptResult, ModelInfo, RuntimeError, RuntimeKind, RuntimeResult, SessionActivityCallback,
+    SessionInfo, SessionStatus, SubmissionMethod, CONFLUA_SYSTEM_PROMPT_APPEND,
 };
 
 #[derive(Debug, Clone)]
@@ -45,25 +46,254 @@ struct CachedModels {
     models: Vec<ModelInfo>,
 }
 
+#[derive(Default)]
+struct PromptTracker {
+    sending: usize,
+    active: HashSet<u64>,
+}
+
+impl PromptTracker {
+    fn is_busy(&self) -> bool {
+        self.sending > 0 || !self.active.is_empty()
+    }
+}
+
+fn activity_label(runtime: RuntimeKind, status: SessionStatus) -> String {
+    match (runtime, status) {
+        (RuntimeKind::Antigravity, SessionStatus::Active) => {
+            "Antigravity 会话忙碌，消息可直接投递".into()
+        }
+        (RuntimeKind::Antigravity, SessionStatus::Idle) => "Antigravity 会话空闲".into(),
+        (RuntimeKind::Antigravity, _) => {
+            "Antigravity 会话离线，当前未建立托管连接；可恢复会话或发送消息自动接管".into()
+        }
+        (RuntimeKind::Grok, SessionStatus::Active) => {
+            "Grok Build 会话忙碌，消息将在当前轮次结束后投递".into()
+        }
+        (RuntimeKind::Grok, SessionStatus::Idle) => "Grok Build 会话空闲".into(),
+        (RuntimeKind::Grok, _) => "Grok Build 会话离线；可恢复会话或发送消息建立托管连接".into(),
+        (_, SessionStatus::Active) => "会话忙碌".into(),
+        (_, SessionStatus::Idle) => "会话空闲".into(),
+        (_, _) => "会话离线".into(),
+    }
+}
+
+fn invoke_activity(slot: &RwLock<Option<SessionActivityCallback>>, session_id: &str) {
+    let cb = slot.read().ok().and_then(|g| g.clone());
+    if let Some(callback) = cb {
+        callback(session_id);
+    }
+}
+
+/// Per-session isolated ACP worker owning a dedicated subprocess (`AcpRpcClient`),
+/// open state, working directory, and non-blocking active prompt tracker.
+struct ManagedAcpSession {
+    session_id: String,
+    cwd: String,
+    runtime: RuntimeKind,
+    allow_busy: bool,
+    rpc: Arc<AcpRpcClient>,
+    state: StdMutex<AcpOpenState>,
+    prompts: Arc<StdMutex<PromptTracker>>,
+    activity_cb: Arc<RwLock<Option<SessionActivityCallback>>>,
+    terminal_hub: Option<TerminalHub>,
+}
+
+impl ManagedAcpSession {
+    fn is_alive(&self) -> bool {
+        !self.rpc.is_closed()
+    }
+
+    fn is_busy(&self) -> bool {
+        self.prompts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_busy()
+    }
+
+    fn last_active_prompt_id(&self) -> Option<u64> {
+        self.prompts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .iter()
+            .copied()
+            .max()
+    }
+
+    fn status(&self) -> SessionStatus {
+        if !self.is_alive() {
+            SessionStatus::Unavailable
+        } else if self.is_busy() {
+            SessionStatus::Active
+        } else {
+            SessionStatus::Idle
+        }
+    }
+
+    fn open_state(&self) -> AcpOpenState {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_open_state(&self, next: AcpOpenState) {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = next;
+    }
+
+    async fn submit_prompt(&self, text: String) -> RuntimeResult<DeliveryReceipt> {
+        let was_empty = {
+            let mut tracker = self.prompts.lock().unwrap_or_else(|e| e.into_inner());
+            let empty = !tracker.is_busy();
+            if !self.allow_busy && !empty {
+                return Err(RuntimeError::DeliveryDeferred {
+                    runtime: self.runtime.as_str().to_string(),
+                    message: "等待当前会话轮次结束后投递".into(),
+                });
+            }
+            tracker.sending += 1;
+            empty
+        };
+
+        if was_empty {
+            invoke_activity(&self.activity_cb, &self.session_id);
+        }
+
+        let started = Instant::now();
+        let send_res = self
+            .rpc
+            .send_request(
+                "session/prompt",
+                json!({
+                    "sessionId": self.session_id,
+                    "prompt": [{ "type": "text", "text": text }],
+                }),
+            )
+            .await;
+
+        let (req_id, rx) = match send_res {
+            Ok(pair) => pair,
+            Err(err) => {
+                let became_idle = {
+                    let mut tracker = self.prompts.lock().unwrap_or_else(|e| e.into_inner());
+                    tracker.sending = tracker.sending.saturating_sub(1);
+                    !tracker.is_busy()
+                };
+                if became_idle {
+                    invoke_activity(&self.activity_cb, &self.session_id);
+                }
+                return Err(err);
+            }
+        };
+
+        {
+            let mut tracker = self.prompts.lock().unwrap_or_else(|e| e.into_inner());
+            tracker.sending = tracker.sending.saturating_sub(1);
+            tracker.active.insert(req_id);
+        }
+
+        let turn_id = format!("acp-{req_id}");
+        if let Some(ref hub) = self.terminal_hub {
+            let _ = hub.append_event(
+                &self.session_id,
+                TerminalActivityEvent::TurnStarted {
+                    seq: 0,
+                    ts: String::new(),
+                    turn_id: turn_id.clone(),
+                    prompt: Some(text),
+                    has_images: Some(false),
+                },
+            );
+        }
+
+        let prompts_bg = Arc::clone(&self.prompts);
+        let activity_bg = Arc::clone(&self.activity_cb);
+        let hub_bg = self.terminal_hub.clone();
+        let sid_bg = self.session_id.clone();
+        let turn_id_bg = turn_id.clone();
+        tokio::spawn(async move {
+            // Intentionally await without a 30s timeout: ACP agent turns may run arbitrarily long.
+            let outcome = rx.await;
+            let duration_ms = started.elapsed().as_millis() as i64;
+            let (status, error) = match outcome {
+                Ok(Ok(result)) => {
+                    if result.get("stopReason").and_then(Value::as_str) == Some("cancelled") {
+                        (TerminalTurnStatus::Cancelled, None)
+                    } else {
+                        (TerminalTurnStatus::Completed, None)
+                    }
+                }
+                Ok(Err(err)) => (TerminalTurnStatus::Failed, Some(err.to_string())),
+                Err(_) => (
+                    TerminalTurnStatus::Failed,
+                    Some("ACP transport closed".into()),
+                ),
+            };
+
+            let became_idle = {
+                let mut tracker = prompts_bg.lock().unwrap_or_else(|e| e.into_inner());
+                let removed = tracker.active.remove(&req_id);
+                removed && !tracker.is_busy()
+            };
+
+            if let Some(hub) = hub_bg {
+                let _ = hub.append_event(
+                    &sid_bg,
+                    TerminalActivityEvent::TurnFinished {
+                        seq: 0,
+                        ts: String::new(),
+                        turn_id: turn_id_bg,
+                        status,
+                        error,
+                        duration_ms: Some(duration_ms),
+                    },
+                );
+            }
+
+            if became_idle {
+                invoke_activity(&activity_bg, &sid_bg);
+            }
+        });
+
+        Ok(DeliveryReceipt {
+            submission_id: turn_id,
+            method: SubmissionMethod::Prompt,
+            raw: Value::Null,
+        })
+    }
+
+    async fn close(&self) {
+        self.rpc.close().await;
+    }
+}
+
 /// Shared ACP JSON-RPC 2.0 adapter parameterized by `AcpDialect` (`AntigravityDialect` / `GrokDialect`).
+///
+/// Each hosted session runs inside an isolated `ManagedAcpSession` subprocess; `list_sessions`
+/// uses a short-lived metadata RPC process closed immediately after the call returns.
 pub struct AcpRuntimeAdapter<D: AcpDialect> {
     dialect: D,
     config: AcpLaunchConfig,
-    rpc: Mutex<Option<Arc<AcpRpcClient>>>,
-    session_states: Mutex<HashMap<String, AcpOpenState>>,
+    workers: StdMutex<HashMap<String, Arc<ManagedAcpSession>>>,
+    session_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     model_cache: Mutex<Option<CachedModels>>,
     on_notification: Option<AcpNotificationHandler>,
+    activity_cb: Arc<RwLock<Option<SessionActivityCallback>>>,
+    terminal_hub: Option<TerminalHub>,
+    allow_busy_prompt: bool,
 }
 
 impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
     pub fn new(dialect: D, config: AcpLaunchConfig) -> Self {
+        let allow_busy_prompt = dialect.runtime() != RuntimeKind::Grok;
         Self {
             dialect,
             config,
-            rpc: Mutex::new(None),
-            session_states: Mutex::new(HashMap::new()),
+            workers: StdMutex::new(HashMap::new()),
+            session_locks: Mutex::new(HashMap::new()),
             model_cache: Mutex::new(None),
             on_notification: None,
+            activity_cb: Arc::new(RwLock::new(None)),
+            terminal_hub: None,
+            allow_busy_prompt,
         }
     }
 
@@ -72,31 +302,67 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         self
     }
 
-    async fn ensure_rpc(&self) -> RuntimeResult<Arc<AcpRpcClient>> {
-        let mut guard = self.rpc.lock().await;
-        if let Some(existing) = guard.as_ref() {
-            if !existing.is_closed() {
-                return Ok(Arc::clone(existing));
-            }
+    pub fn with_terminal_hub(mut self, hub: TerminalHub) -> Self {
+        self.terminal_hub = Some(hub);
+        self
+    }
+
+    pub fn with_activity_callback(self, callback: SessionActivityCallback) -> Self {
+        self.set_activity_callback(Some(callback));
+        self
+    }
+
+    pub fn set_activity_callback(&self, callback: Option<SessionActivityCallback>) {
+        if let Ok(mut guard) = self.activity_cb.write() {
+            *guard = callback;
         }
-        let launch_cmd = self
-            .dialect
-            .transform_worker_command(&self.config.command, &self.config.permission)?;
+    }
+
+    fn notify_activity(&self, session_id: &str) {
+        invoke_activity(&self.activity_cb, session_id);
+    }
+
+    async fn session_open_lock(&self, session_id: &str) -> Arc<Mutex<()>> {
+        let mut map = self.session_locks.lock().await;
+        Arc::clone(
+            map.entry(session_id.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    fn get_live_worker(&self, session_id: &str) -> Option<Arc<ManagedAcpSession>> {
+        let mut map = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+        let existing = map.get(session_id).cloned()?;
+        if existing.is_alive() {
+            Some(existing)
+        } else {
+            map.remove(session_id);
+            None
+        }
+    }
+
+    async fn spawn_initialized_rpc(
+        &self,
+        command: &[String],
+        on_notification: Option<AcpNotificationHandler>,
+        on_close: Option<AcpCloseHandler>,
+    ) -> RuntimeResult<Arc<AcpRpcClient>> {
         let mut env: BTreeMap<String, String> = self.dialect.child_env_defaults();
         env.extend(https_proxy_overrides(&self.config.https_proxy));
         let env_opt = (!env.is_empty()).then_some(&env);
 
         let client = Arc::new(
-            AcpRpcClient::spawn(
-                &launch_cmd,
+            AcpRpcClient::spawn_with_close(
+                command,
                 self.dialect.display_name(),
                 self.config.timeout,
                 env_opt,
-                self.on_notification.clone(),
+                on_notification,
+                on_close,
             )
             .await?,
         );
-        let _ = client
+        if let Err(err) = client
             .call(
                 "initialize",
                 json!({
@@ -105,13 +371,40 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
                     "clientCapabilities": {}
                 }),
             )
-            .await?;
-        *guard = Some(Arc::clone(&client));
+            .await
+        {
+            client.close().await;
+            return Err(err);
+        }
         Ok(client)
     }
 
-    pub async fn open_session(&self, session_id: &str, cwd: &str) -> RuntimeResult<AcpOpenState> {
-        let rpc = self.ensure_rpc().await?;
+    async fn ensure_worker(
+        &self,
+        session_id: &str,
+        cwd: &str,
+    ) -> RuntimeResult<Arc<ManagedAcpSession>> {
+        if let Some(worker) = self.get_live_worker(session_id) {
+            return Ok(worker);
+        }
+        let lock = self.session_open_lock(session_id).await;
+        let _guard = lock.lock().await;
+        if let Some(worker) = self.get_live_worker(session_id) {
+            return Ok(worker);
+        }
+
+        let launch_cmd = self
+            .dialect
+            .transform_worker_command(&self.config.command, &self.config.permission)?;
+        let close_activity = Arc::clone(&self.activity_cb);
+        let close_sid = session_id.to_string();
+        let on_close: AcpCloseHandler = Arc::new(move || {
+            invoke_activity(&close_activity, &close_sid);
+        });
+        let rpc = self
+            .spawn_initialized_rpc(&launch_cmd, self.on_notification.clone(), Some(on_close))
+            .await?;
+
         let mcp = build_conflua_mcp_server(
             &self.config.cli_executable,
             session_id,
@@ -120,12 +413,14 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         let params =
             self.dialect
                 .build_resume_params(session_id, cwd, &mcp, CONFLUA_SYSTEM_PROMPT_APPEND);
-        let resume_res = rpc.call("session/resume", params).await?;
+        let resume_res = match rpc.call("session/resume", params).await {
+            Ok(res) => res,
+            Err(err) => {
+                rpc.close().await;
+                return Err(err);
+            }
+        };
         let state = self.dialect.parse_open_state(&Value::Null, &resume_res);
-        self.session_states
-            .lock()
-            .await
-            .insert(session_id.to_string(), state.clone());
         if !state.available_models.is_empty() {
             let models: Vec<ModelInfo> = state
                 .available_models
@@ -138,7 +433,43 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
                 models,
             });
         }
-        Ok(state)
+
+        let worker = Arc::new(ManagedAcpSession {
+            session_id: session_id.to_string(),
+            cwd: cwd.to_string(),
+            runtime: self.dialect.runtime(),
+            allow_busy: self.allow_busy_prompt,
+            rpc,
+            state: StdMutex::new(state),
+            prompts: Arc::new(StdMutex::new(PromptTracker::default())),
+            activity_cb: Arc::clone(&self.activity_cb),
+            terminal_hub: self.terminal_hub.clone(),
+        });
+
+        let previous = self
+            .workers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id.to_string(), Arc::clone(&worker));
+        if let Some(prev) = previous {
+            prev.close().await;
+        }
+        self.notify_activity(session_id);
+        Ok(worker)
+    }
+
+    pub fn session_presence(&self, session_id: &str) -> (SessionStatus, String) {
+        let rt = self.dialect.runtime();
+        let status = self
+            .get_live_worker(session_id)
+            .map(|w| w.status())
+            .unwrap_or(SessionStatus::Unavailable);
+        (status, activity_label(rt, status))
+    }
+
+    pub async fn open_session(&self, session_id: &str, cwd: &str) -> RuntimeResult<AcpOpenState> {
+        let worker = self.ensure_worker(session_id, cwd).await?;
+        Ok(worker.open_state())
     }
 
     pub async fn session_model_state(
@@ -146,14 +477,14 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         session_id: &str,
         cwd: Option<&str>,
     ) -> RuntimeResult<(Option<String>, Option<String>, Vec<ModelInfo>)> {
-        let existing = self.session_states.lock().await.get(session_id).cloned();
-        let state = match existing {
-            Some(st) => st,
+        let worker = match self.get_live_worker(session_id) {
+            Some(w) => w,
             None => {
                 let resolved_cwd = cwd.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
-                self.open_session(session_id, resolved_cwd).await?
+                self.ensure_worker(session_id, resolved_cwd).await?
             }
         };
+        let state = worker.open_state();
         let mut models: Vec<ModelInfo> = state
             .available_models
             .into_iter()
@@ -176,22 +507,19 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         model: Option<&str>,
         reasoning_effort: Option<&str>,
     ) -> RuntimeResult<(Option<String>, Option<String>, Vec<ModelInfo>)> {
-        let current = match self.session_states.lock().await.get(session_id).cloned() {
-            Some(st) => st,
+        let worker = match self.get_live_worker(session_id) {
+            Some(w) => w,
             None => {
                 let resolved_cwd = cwd.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
-                self.open_session(session_id, resolved_cwd).await?
+                self.ensure_worker(session_id, resolved_cwd).await?
             }
         };
-        let rpc = self.ensure_rpc().await?;
+        let current = worker.open_state();
         let updated = self
             .dialect
-            .apply_model_and_effort(&rpc, session_id, current, model, reasoning_effort)
+            .apply_model_and_effort(&worker.rpc, session_id, current, model, reasoning_effort)
             .await?;
-        self.session_states
-            .lock()
-            .await
-            .insert(session_id.to_string(), updated.clone());
+        worker.set_open_state(updated.clone());
         let mut models: Vec<ModelInfo> = updated
             .available_models
             .into_iter()
@@ -208,16 +536,21 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
     }
 
     fn state_to_session_info(&self, session_id: &str, state: &AcpOpenState) -> SessionInfo {
+        let live_status = self
+            .get_live_worker(session_id)
+            .map(|w| w.status())
+            .unwrap_or(SessionStatus::Idle);
+        let cwd = self.get_live_worker(session_id).map(|w| w.cwd.clone());
         SessionInfo {
             id: session_id.to_string(),
             runtime: self.dialect.runtime(),
             provider: self.dialect.runtime().as_str().to_string(),
             name: session_id.to_string(),
-            status: SessionStatus::Idle,
+            status: live_status,
             archived: false,
             model: state.current_model_id.clone(),
             reasoning_effort: state.current_reasoning_effort.clone(),
-            cwd: None,
+            cwd,
             updated_at: None,
             extra: Value::Null,
         }
@@ -234,12 +567,18 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
         workspace_path: Option<&'a str>,
     ) -> BoxFuture<'a, RuntimeResult<Vec<SessionInfo>>> {
         Box::pin(async move {
-            let rpc = self.ensure_rpc().await?;
+            // Short-lived metadata RPC process; always closed immediately after session/list.
+            let rpc = self
+                .spawn_initialized_rpc(&self.config.command, None, None)
+                .await?;
             let mut params = json!({});
             if let Some(cwd) = workspace_path {
                 params["cwd"] = Value::String(cwd.to_string());
             }
-            let resp = rpc.call("session/list", params).await?;
+            let resp_res = rpc.call("session/list", params).await;
+            rpc.close().await;
+            let resp = resp_res?;
+
             let mut out = Vec::new();
             if let Some(items) = resp.get("sessions").and_then(Value::as_array) {
                 for item in items {
@@ -256,12 +595,16 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
                         .and_then(Value::as_str)
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or(id);
+                    let live_status = self
+                        .get_live_worker(id)
+                        .map(|w| w.status())
+                        .unwrap_or(SessionStatus::Idle);
                     out.push(SessionInfo {
                         id: id.to_string(),
                         runtime: self.dialect.runtime(),
                         provider: self.dialect.runtime().as_str().to_string(),
                         name: title.to_string(),
-                        status: SessionStatus::Idle,
+                        status: live_status,
                         archived: false,
                         model: item
                             .get("model")
@@ -293,9 +636,9 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
     ) -> BoxFuture<'a, RuntimeResult<Vec<ModelInfo>>> {
         Box::pin(async move {
             if let Some(sid) = session_id {
-                let state = self.session_states.lock().await.get(sid).cloned();
-                if let Some(st) = state {
-                    let models: Vec<ModelInfo> = st
+                if let Some(worker) = self.get_live_worker(sid) {
+                    let models: Vec<ModelInfo> = worker
+                        .open_state()
                         .available_models
                         .into_iter()
                         .map(ModelInfo::from)
@@ -315,14 +658,19 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
                 }
             }
             {
-                let states = self.session_states.lock().await;
-                if let Some(st) = states.values().find(|s| !s.available_models.is_empty()) {
-                    let models: Vec<ModelInfo> = st
-                        .available_models
-                        .iter()
-                        .cloned()
-                        .map(ModelInfo::from)
-                        .collect();
+                let live_models: Option<Vec<ModelInfo>> = {
+                    let map = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+                    map.values().filter(|w| w.is_alive()).find_map(|w| {
+                        let st = w.open_state();
+                        (!st.available_models.is_empty()).then(|| {
+                            st.available_models
+                                .into_iter()
+                                .map(ModelInfo::from)
+                                .collect()
+                        })
+                    })
+                };
+                if let Some(models) = live_models {
                     *self.model_cache.lock().await = Some(CachedModels {
                         fetched_at: Instant::now(),
                         models: models.clone(),
@@ -350,38 +698,10 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
         request: &'a DeliveryRequest,
     ) -> BoxFuture<'a, RuntimeResult<DeliveryReceipt>> {
         Box::pin(async move {
-            let rpc = self.ensure_rpc().await?;
-            let has_state = self
-                .session_states
-                .lock()
-                .await
-                .contains_key(&request.target_session_id);
-            if !has_state {
-                let _ = self
-                    .open_session(&request.target_session_id, &request.workspace_path)
-                    .await?;
-            }
-            let text = request.render_text();
-            let resp = rpc
-                .call(
-                    "session/prompt",
-                    json!({
-                        "sessionId": request.target_session_id,
-                        "prompt": [{ "type": "text", "text": text }],
-                    }),
-                )
+            let worker = self
+                .ensure_worker(&request.target_session_id, &request.workspace_path)
                 .await?;
-            let sub_id = resp
-                .get("turnId")
-                .or_else(|| resp.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or(&request.client_message_id)
-                .to_string();
-            Ok(DeliveryReceipt {
-                submission_id: sub_id,
-                method: SubmissionMethod::Prompt,
-                raw: resp,
-            })
+            worker.submit_prompt(request.render_text()).await
         })
     }
 
@@ -390,13 +710,31 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
         session_id: &'a str,
     ) -> BoxFuture<'a, RuntimeResult<InterruptResult>> {
         Box::pin(async move {
-            let rpc = self.ensure_rpc().await?;
-            rpc.notify("session/cancel", json!({ "sessionId": session_id }))
+            let Some(worker) = self.get_live_worker(session_id) else {
+                return Ok(InterruptResult {
+                    session_id: session_id.to_string(),
+                    interrupted: false,
+                    detail: None,
+                });
+            };
+            if !worker.is_busy() {
+                return Ok(InterruptResult {
+                    session_id: session_id.to_string(),
+                    interrupted: false,
+                    detail: None,
+                });
+            }
+            let turn_id = worker
+                .last_active_prompt_id()
+                .map(|req_id| format!("acp-{req_id}"));
+            worker
+                .rpc
+                .notify("session/cancel", json!({ "sessionId": session_id }))
                 .await?;
             Ok(InterruptResult {
                 session_id: session_id.to_string(),
                 interrupted: true,
-                detail: None,
+                detail: turn_id,
             })
         })
     }
@@ -408,39 +746,46 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
         reasoning_effort: Option<&'a str>,
     ) -> BoxFuture<'a, RuntimeResult<SessionInfo>> {
         Box::pin(async move {
-            let rpc = self.ensure_rpc().await?;
-            let current = self
-                .session_states
-                .lock()
-                .await
-                .get(session_id)
-                .cloned()
-                .unwrap_or_default();
+            let worker = match self.get_live_worker(session_id) {
+                Some(w) => w,
+                None => self.ensure_worker(session_id, ".").await?,
+            };
+            let current = worker.open_state();
             let updated = self
                 .dialect
-                .apply_model_and_effort(&rpc, session_id, current, model, reasoning_effort)
+                .apply_model_and_effort(&worker.rpc, session_id, current, model, reasoning_effort)
                 .await?;
-            self.session_states
-                .lock()
-                .await
-                .insert(session_id.to_string(), updated.clone());
+            worker.set_open_state(updated.clone());
             Ok(self.state_to_session_info(session_id, &updated))
         })
     }
 
     fn close_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, RuntimeResult<()>> {
         Box::pin(async move {
-            self.session_states.lock().await.remove(session_id);
+            let removed = self
+                .workers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(session_id);
+            if let Some(worker) = removed {
+                worker.close().await;
+            }
+            self.notify_activity(session_id);
             Ok(())
         })
     }
 
     fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            self.session_states.lock().await.clear();
-            let rpc = self.rpc.lock().await.take();
-            if let Some(client) = rpc {
-                client.close().await;
+            let all_workers: Vec<Arc<ManagedAcpSession>> = self
+                .workers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .drain()
+                .map(|(_, w)| w)
+                .collect();
+            for worker in all_workers {
+                worker.close().await;
             }
         })
     }
@@ -451,14 +796,45 @@ mod tests {
     use super::*;
     use crate::acp::antigravity::AntigravityDialect;
     use crate::acp::grok::GrokDialect;
-    use crate::traits::RuntimeError;
     use std::fs;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::tempdir;
+
+    fn make_req(sid: &str, seq: i64, content: &str) -> DeliveryRequest {
+        DeliveryRequest {
+            delivery_id: format!("d-{sid}-{seq}"),
+            channel_id: "c1".into(),
+            message_seq: seq,
+            sender: "u".into(),
+            recipient: "a".into(),
+            target_session_id: sid.into(),
+            client_message_id: format!("cm-{sid}-{seq}"),
+            workspace_path: "/tmp".into(),
+            content: content.into(),
+            refer_message_seq: None,
+            capabilities: vec![],
+            steer_if_active: false,
+        }
+    }
 
     fn write_stub_acp(dir: &std::path::Path) -> String {
         let script = dir.join("stub_acp.py");
-        let body = r#"import json, sys
+        let body = r#"import json, os, sys, threading, time
 thought_key = "reasoning_effort" if "--always-approve" in sys.argv else "thought_level"
+write_lock = threading.Lock()
+pending_prompts = {}
+pending_lock = threading.Lock()
+
+def send(obj):
+    line = json.dumps(obj) + "\n"
+    with write_lock:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+def handle_delayed_prompt(req_id, delay):
+    time.sleep(delay)
+    send({"jsonrpc": "2.0", "id": req_id, "result": {"turnId": f"t-{req_id}", "pid": os.getpid()}})
+
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -468,23 +844,36 @@ for line in sys.stdin:
     req_id = msg.get("id")
     params = msg.get("params") or {}
     if method == "initialize":
-        sys.stdout.write("NOISY LOG LINE\n")
-        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"protocolVersion":1,"unknown":True}}) + "\n")
+        with write_lock:
+            sys.stdout.write("NOISY LOG LINE\n")
+            sys.stdout.flush()
+        send({"jsonrpc":"2.0","id":req_id,"result":{"protocolVersion":1,"unknown":True,"pid":os.getpid()}})
     elif method == "session/list":
-        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"sessions":[{"sessionId":"s-1","title":"Demo","cwd":"/tmp","extra":1}]}}) + "\n")
+        send({"jsonrpc":"2.0","id":req_id,"result":{"sessions":[{"sessionId":"s-1","title":"Demo","cwd":"/tmp","extra":1}]}})
     elif method == "session/resume":
-        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"configOptions":[{"id":"model","currentValue":"m-a","options":[{"value":"m-a","name":"Model A"},{"value":"m-b","name":"Model B"}]},{"id":thought_key,"currentValue":"medium","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}}) + "\n")
+        send({"jsonrpc":"2.0","id":req_id,"result":{"pid":os.getpid(),"configOptions":[{"id":"model","currentValue":"m-a","options":[{"value":"m-a","name":"Model A"},{"value":"m-b","name":"Model B"}]},{"id":thought_key,"currentValue":"medium","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}})
     elif method == "session/set_config_option":
         cid = params.get("configId")
         val = params.get("value")
-        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"configOptions":[{"id":"model","currentValue":val if cid=="model" else "m-a","options":[{"value":"m-a"},{"value":"m-b"}]},{"id":thought_key,"currentValue":val if cid==thought_key else "medium","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}}) + "\n")
+        send({"jsonrpc":"2.0","id":req_id,"result":{"configOptions":[{"id":"model","currentValue":val if cid=="model" else "m-a","options":[{"value":"m-a"},{"value":"m-b"}]},{"id":thought_key,"currentValue":val if cid==thought_key else "medium","options":[{"value":"low"},{"value":"medium"},{"value":"high"}]}]}})
     elif method == "session/prompt":
-        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"turnId":"t-42"}}) + "\n")
+        prompt_text = ((params.get("prompt") or [{}])[0]).get("text", "")
+        if "HANG_UNTIL_CANCEL" in prompt_text:
+            sid = params.get("sessionId")
+            with pending_lock:
+                pending_prompts.setdefault(sid, []).append(req_id)
+        elif "SLOW_PROMPT" in prompt_text:
+            threading.Thread(target=handle_delayed_prompt, args=(req_id, 1.2), daemon=True).start()
+        else:
+            send({"jsonrpc":"2.0","id":req_id,"result":{"turnId":"t-42","pid":os.getpid()}})
     elif method == "session/cancel":
-        continue
+        sid = params.get("sessionId")
+        with pending_lock:
+            waiting = pending_prompts.pop(sid, [])
+        for wid in waiting:
+            send({"jsonrpc":"2.0","id":wid,"result":{"stopReason":"cancelled"}})
     else:
-        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{}}) + "\n")
-    sys.stdout.flush()
+        send({"jsonrpc":"2.0","id":req_id,"result":{}})
 "#;
         fs::write(&script, body).unwrap();
         script.display().to_string()
@@ -505,23 +894,13 @@ for line in sys.stdin:
         let sessions = agy.list_sessions(Some("/tmp")).await.unwrap();
         assert_eq!(sessions[0].id, "s-1");
 
-        let req = DeliveryRequest {
-            delivery_id: "d1".into(),
-            channel_id: "c1".into(),
-            message_seq: 1,
-            sender: "u".into(),
-            recipient: "a".into(),
-            target_session_id: "s-1".into(),
-            client_message_id: "cm-1".into(),
-            workspace_path: "/tmp".into(),
-            content: "hello".into(),
-            refer_message_seq: None,
-            capabilities: vec![],
-            steer_if_active: false,
-        };
-        let receipt = agy.deliver(&req).await.unwrap();
+        let receipt = agy.deliver(&make_req("s-1", 1, "hello")).await.unwrap();
         assert_eq!(receipt.method, SubmissionMethod::Prompt);
-        assert_eq!(receipt.submission_id, "t-42");
+        assert!(
+            receipt.submission_id.starts_with("acp-"),
+            "expected acp-<req_id>, got {}",
+            receipt.submission_id
+        );
 
         let models = agy.list_models(Some("s-1")).await.unwrap();
         assert_eq!(models.len(), 2);
@@ -559,6 +938,178 @@ for line in sys.stdin:
             .await
             .unwrap();
         assert_eq!(g_upd.reasoning_effort.as_deref(), Some("high"));
+        grok.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn slow_prompt_returns_immediately_and_finishes_in_background_beyond_timeout() {
+        let dir = tempdir().unwrap();
+        let script = write_stub_acp(dir.path());
+        let hub = TerminalHub::default();
+        let activity_hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&activity_hits);
+
+        let mut cfg = AcpLaunchConfig::new(vec!["python3".into(), script], "http://127.0.0.1:9081");
+        cfg.timeout = Duration::from_millis(200);
+        let agy = AcpRuntimeAdapter::new(AntigravityDialect, cfg)
+            .with_terminal_hub(hub.clone())
+            .with_activity_callback(Arc::new(move |_| {
+                hits_cb.fetch_add(1, Ordering::SeqCst);
+            }));
+
+        // Warm session so we measure pure deliver() latency.
+        agy.open_session("s-slow", "/tmp").await.unwrap();
+        let start = Instant::now();
+        let receipt = agy
+            .deliver(&make_req("s-slow", 1, "SLOW_PROMPT"))
+            .await
+            .unwrap();
+        let elapsed = start.elapsed();
+
+        assert!(receipt.submission_id.starts_with("acp-"));
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "deliver must return immediately without waiting for prompt, took {elapsed:?}"
+        );
+        assert_eq!(agy.session_presence("s-slow").0, SessionStatus::Active);
+
+        // Wait for the 1.2s slow prompt to complete in the background (> 6x config.timeout).
+        let mut finished = false;
+        for _ in 0..40 {
+            if agy.session_presence("s-slow").0 == SessionStatus::Idle {
+                finished = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(finished, "slow prompt should complete and return to Idle");
+        assert!(activity_hits.load(Ordering::SeqCst) >= 2);
+
+        let sub = hub.subscribe_events("s-slow").unwrap();
+        assert!(sub.initial_events.iter().any(|ev| matches!(
+            ev,
+            TerminalActivityEvent::TurnFinished {
+                turn_id,
+                status: TerminalTurnStatus::Completed,
+                duration_ms: Some(ms),
+                ..
+            } if turn_id == &receipt.submission_id && *ms >= 900
+        )));
+        agy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn hanging_prompt_cancel_emits_turn_finished_cancelled_and_restores_idle() {
+        let dir = tempdir().unwrap();
+        let script = write_stub_acp(dir.path());
+        let hub = TerminalHub::default();
+
+        let agy = AcpRuntimeAdapter::new(
+            AntigravityDialect,
+            AcpLaunchConfig::new(vec!["python3".into(), script], "http://127.0.0.1:9081"),
+        )
+        .with_terminal_hub(hub.clone());
+
+        let receipt = agy
+            .deliver(&make_req("s-cancel", 1, "HANG_UNTIL_CANCEL"))
+            .await
+            .unwrap();
+        assert_eq!(agy.session_presence("s-cancel").0, SessionStatus::Active);
+
+        let intr = agy.interrupt("s-cancel").await.unwrap();
+        assert!(intr.interrupted);
+        assert_eq!(intr.detail.as_deref(), Some(receipt.submission_id.as_str()));
+
+        let mut became_idle = false;
+        for _ in 0..30 {
+            if agy.session_presence("s-cancel").0 == SessionStatus::Idle {
+                became_idle = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(became_idle, "cancelled prompt must restore Idle state");
+
+        let idle_intr = agy.interrupt("s-cancel").await.unwrap();
+        assert!(!idle_intr.interrupted);
+        assert!(idle_intr.detail.is_none());
+
+        let sub = hub.subscribe_events("s-cancel").unwrap();
+        assert!(sub.initial_events.iter().any(|ev| matches!(
+            ev,
+            TerminalActivityEvent::TurnFinished {
+                turn_id,
+                status: TerminalTurnStatus::Cancelled,
+                ..
+            } if turn_id == &receipt.submission_id
+        )));
+        agy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_sessions_are_isolated_closing_one_keeps_other_alive() {
+        let dir = tempdir().unwrap();
+        let script = write_stub_acp(dir.path());
+        let agy = AcpRuntimeAdapter::new(
+            AntigravityDialect,
+            AcpLaunchConfig::new(vec!["python3".into(), script], "http://127.0.0.1:9081"),
+        );
+
+        agy.open_session("s-a", "/tmp").await.unwrap();
+        agy.open_session("s-b", "/tmp").await.unwrap();
+        assert_eq!(agy.session_presence("s-a").0, SessionStatus::Idle);
+        assert_eq!(agy.session_presence("s-b").0, SessionStatus::Idle);
+
+        agy.close_session("s-a").await.unwrap();
+        assert_eq!(agy.session_presence("s-a").0, SessionStatus::Unavailable);
+        assert_eq!(agy.session_presence("s-b").0, SessionStatus::Idle);
+
+        let receipt = agy
+            .deliver(&make_req("s-b", 2, "still alive"))
+            .await
+            .unwrap();
+        assert!(receipt.submission_id.starts_with("acp-"));
+        agy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn grok_defers_second_delivery_while_prompt_is_active() {
+        let dir = tempdir().unwrap();
+        let script = write_stub_acp(dir.path());
+        let grok = AcpRuntimeAdapter::new(
+            GrokDialect,
+            AcpLaunchConfig::new(
+                vec!["python3".into(), script, "agent".into()],
+                "http://127.0.0.1:9081",
+            ),
+        );
+
+        let first = grok
+            .deliver(&make_req("s-grok", 1, "HANG_UNTIL_CANCEL"))
+            .await
+            .unwrap();
+        assert!(first.submission_id.starts_with("acp-"));
+        assert_eq!(grok.session_presence("s-grok").0, SessionStatus::Active);
+
+        let second_err = grok
+            .deliver(&make_req("s-grok", 2, "queued follow-up"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(second_err, RuntimeError::DeliveryDeferred { ref runtime, .. } if runtime == "grok"),
+            "expected DeliveryDeferred for grok while busy, got {second_err:?}"
+        );
+
+        grok.interrupt("s-grok").await.unwrap();
+        let mut became_idle = false;
+        for _ in 0..30 {
+            if grok.session_presence("s-grok").0 == SessionStatus::Idle {
+                became_idle = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(became_idle);
         grok.shutdown().await;
     }
 

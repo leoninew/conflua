@@ -17,6 +17,7 @@ use crate::process::{
 use crate::traits::{RuntimeError, RuntimeResult};
 
 pub type AcpNotificationHandler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
+pub type AcpCloseHandler = Arc<dyn Fn() + Send + Sync>;
 
 struct Inner {
     runtime_label: String,
@@ -41,6 +42,25 @@ impl AcpRpcClient {
         default_timeout: Duration,
         env_overrides: Option<&BTreeMap<String, String>>,
         on_notification: Option<AcpNotificationHandler>,
+    ) -> RuntimeResult<Self> {
+        Self::spawn_with_close(
+            command,
+            runtime_label,
+            default_timeout,
+            env_overrides,
+            on_notification,
+            None,
+        )
+        .await
+    }
+
+    pub async fn spawn_with_close(
+        command: &[String],
+        runtime_label: impl Into<String>,
+        default_timeout: Duration,
+        env_overrides: Option<&BTreeMap<String, String>>,
+        on_notification: Option<AcpNotificationHandler>,
+        on_close: Option<AcpCloseHandler>,
     ) -> RuntimeResult<Self> {
         let label = runtime_label.into();
         let Some((program, args)) = command.split_first() else {
@@ -175,6 +195,9 @@ impl AcpRpcClient {
                     }));
                 }
             }
+            if let Some(ref cb) = on_close {
+                cb();
+            }
         });
 
         Ok(Self {
@@ -194,23 +217,21 @@ impl AcpRpcClient {
             .await
     }
 
-    pub async fn call_with_timeout(
+    pub fn cancel_pending(&self, id: u64) {
+        if let Ok(mut m) = self.inner.pending.lock() {
+            m.remove(&id);
+        }
+    }
+
+    /// Non-blocking JSON-RPC request dispatch: allocate `id`, register the pending waiter,
+    /// write and flush the frame to stdin, then immediately return `(id, rx)` without waiting
+    /// for the response.
+    pub async fn send_request(
         &self,
         method: &str,
         params: Value,
-        timeout: Duration,
-    ) -> RuntimeResult<Value> {
-        if self.inner.closed.load(Ordering::SeqCst) {
-            return Err(RuntimeError::Disconnected {
-                runtime: self.inner.runtime_label.clone(),
-                message: "ACP transport is closed".into(),
-            });
-        }
+    ) -> RuntimeResult<(u64, oneshot::Receiver<RuntimeResult<Value>>)> {
         let id = self.inner.next_id.fetch_add(1, Ordering::SeqCst);
-        let (tx, rx) = oneshot::channel();
-        if let Ok(mut m) = self.inner.pending.lock() {
-            m.insert(id, tx);
-        }
         let payload = json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -222,6 +243,19 @@ impl AcpRpcClient {
             message: format!("failed to encode ACP request: {e}"),
         })?;
         encoded.push(b'\n');
+
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut m = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if self.inner.closed.load(Ordering::SeqCst) {
+                return Err(RuntimeError::Disconnected {
+                    runtime: self.inner.runtime_label.clone(),
+                    message: "ACP transport is closed".into(),
+                });
+            }
+            m.insert(id, tx);
+        }
+
         let write_res = {
             let mut guard = self.inner.stdin.lock().await;
             match guard.as_mut() {
@@ -240,14 +274,22 @@ impl AcpRpcClient {
             }
         };
         if let Err(err) = write_res {
-            if let Ok(mut m) = self.inner.pending.lock() {
-                m.remove(&id);
-            }
+            self.cancel_pending(id);
             return Err(RuntimeError::Disconnected {
                 runtime: self.inner.runtime_label.clone(),
                 message: format!("failed to write to ACP stdin: {err}"),
             });
         }
+        Ok((id, rx))
+    }
+
+    pub async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> RuntimeResult<Value> {
+        let (id, rx) = self.send_request(method, params).await?;
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(res)) => res,
             Ok(Err(_)) => Err(RuntimeError::Disconnected {
@@ -255,9 +297,7 @@ impl AcpRpcClient {
                 message: format!("ACP transport closed while awaiting {method}"),
             }),
             Err(_) => {
-                if let Ok(mut m) = self.inner.pending.lock() {
-                    m.remove(&id);
-                }
+                self.cancel_pending(id);
                 Err(RuntimeError::Timeout {
                     runtime: self.inner.runtime_label.clone(),
                     operation: method.to_string(),

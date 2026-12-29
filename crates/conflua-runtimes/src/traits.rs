@@ -1,12 +1,14 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use thiserror::Error;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub type SessionActivityCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub const CONFLUA_SYSTEM_PROMPT_APPEND: &str =
     "你正在 Conflua 协作聊天室中作为成员工作。收到聊天室投递消息时，元数据在正文末尾的空行之后，\
@@ -369,6 +371,8 @@ pub enum RuntimeError {
     SessionUnavailable { runtime: String, message: String },
     #[error("{runtime} delivery rejected: {message}")]
     DeliveryRejected { runtime: String, message: String },
+    #[error("{runtime} delivery deferred: {message}")]
+    DeliveryDeferred { runtime: String, message: String },
     #[error("{runtime} delivery outcome uncertain ({method}): {message}")]
     SubmissionUnknown {
         runtime: String,
