@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import subprocess
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from importlib import import_module
 from pathlib import Path
@@ -280,6 +281,81 @@ def test_install_macos_app_bundle_replaces_atomically_and_rolls_back_on_error(
                 logger,
                 runner=fake_runner,
             )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink macOS app bundle test")
+def test_install_macos_app_bundle_replaces_symlink_target_cleanly(
+    restart_script: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    source_app = tmp_path / "dist" / "Conflua.app"
+    (source_app / "Contents" / "MacOS").mkdir(parents=True)
+    (source_app / "Contents" / "MacOS" / "conflua").write_bytes(b"new-binary")
+
+    linked_old_app = tmp_path / "OldBundle" / "Conflua.app"
+    (linked_old_app / "Contents" / "MacOS").mkdir(parents=True)
+    (linked_old_app / "Contents" / "MacOS" / "conflua").write_bytes(b"linked-old-binary")
+
+    apps_dir = tmp_path / "Applications"
+    apps_dir.mkdir()
+    target_app = apps_dir / "Conflua.app"
+    target_app.symlink_to(linked_old_app)
+
+    def fake_runner(command: Sequence[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        cmd = list(command)
+        if cmd[0] == "/usr/bin/ditto":
+            restart_script.shutil.copytree(cmd[1], cmd[2])
+        return subprocess.CompletedProcess(cmd, 0)
+
+    # 1. Symlink pointing to an existing directory is replaced without deleting its target
+    #    and leaves no stale .Conflua.app.bak-* symlink behind.
+    with restart_script.Logger(None) as logger:
+        installed = restart_script.install_macos_app_bundle(
+            source_app, target_app, logger, runner=fake_runner
+        )
+
+    assert installed == target_app
+    assert not target_app.is_symlink()
+    assert (target_app / "Contents" / "MacOS" / "conflua").read_bytes() == b"new-binary"
+    assert (linked_old_app / "Contents" / "MacOS" / "conflua").read_bytes() == b"linked-old-binary"
+    assert not any(p.name.startswith(".Conflua.app.") for p in apps_dir.iterdir())
+
+    # 2. Dangling symlink target is also replaced cleanly with no leftover backup symlink.
+    dangling_target = apps_dir / "Dangling.app"
+    dangling_target.symlink_to(tmp_path / "missing" / "Conflua.app")
+    assert dangling_target.is_symlink() and not dangling_target.exists()
+
+    with restart_script.Logger(None) as logger:
+        restart_script.install_macos_app_bundle(
+            source_app, dangling_target, logger, runner=fake_runner
+        )
+
+    assert not dangling_target.is_symlink()
+    assert (dangling_target / "Contents" / "MacOS" / "conflua").read_bytes() == b"new-binary"
+    assert not any(p.name.startswith(".Dangling.app.") for p in apps_dir.iterdir())
+
+    # 3. Failed promotion rolls back a dangling symlink cleanly.
+    rollback_target = apps_dir / "Rollback.app"
+    missing_dest = tmp_path / "missing" / "Rollback.app"
+    rollback_target.symlink_to(missing_dest)
+    real_rename = restart_script.os.rename
+
+    def flaky_rename(src: Path | str, dst: Path | str) -> None:
+        if ".new-" in Path(src).name and Path(dst) == rollback_target:
+            raise OSError("simulated symlink promotion failure")
+        real_rename(src, dst)
+
+    monkeypatch.setattr(restart_script.os, "rename", flaky_rename)
+    with (
+        restart_script.Logger(None) as logger,
+        pytest.raises(OSError, match="simulated symlink promotion failure"),
+    ):
+        restart_script.install_macos_app_bundle(
+            source_app, rollback_target, logger, runner=fake_runner
+        )
+
+    assert rollback_target.is_symlink()
+    assert rollback_target.readlink() == missing_dest
+    assert not any(p.name.startswith(".Rollback.app.") for p in apps_dir.iterdir())
 
 
 def test_build_toolchain_env_deduplicates_entries(

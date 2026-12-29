@@ -106,6 +106,17 @@ def resolve_macos_install_app_path(
     return home / "Applications" / "Conflua.app"
 
 
+def _remove_bundle_path(path: Path, *, ignore_errors: bool = False) -> None:
+    if path.is_symlink() or path.is_file():
+        if ignore_errors:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+        else:
+            path.unlink(missing_ok=True)
+    elif path.exists():
+        shutil.rmtree(path, ignore_errors=ignore_errors)
+
+
 def install_macos_app_bundle(
     source_app: Path,
     target_app: Path,
@@ -135,10 +146,8 @@ def install_macos_app_bundle(
     staged_app = parent_dir / f".{target_app.name}.new-{stamp}"
     backup_app = parent_dir / f".{target_app.name}.bak-{stamp}"
 
-    if staged_app.exists():
-        shutil.rmtree(staged_app)
-    if backup_app.exists():
-        shutil.rmtree(backup_app)
+    _remove_bundle_path(staged_app)
+    _remove_bundle_path(backup_app)
 
     logger.step(f"Replacing {target_app} from {source_app} via ditto...")
     try:
@@ -158,17 +167,19 @@ def install_macos_app_bundle(
         try:
             os.rename(staged_app, target_app)
         except Exception:
-            if moved_existing and backup_app.exists() and not target_app.exists():
+            if (
+                moved_existing
+                and (backup_app.exists() or backup_app.is_symlink())
+                and not (target_app.exists() or target_app.is_symlink())
+            ):
                 with suppress(OSError):
                     os.rename(backup_app, target_app)
             raise
     except Exception:
-        if staged_app.exists():
-            shutil.rmtree(staged_app, ignore_errors=True)
+        _remove_bundle_path(staged_app, ignore_errors=True)
         raise
 
-    if backup_app.exists():
-        shutil.rmtree(backup_app, ignore_errors=True)
+    _remove_bundle_path(backup_app, ignore_errors=True)
 
     with suppress(OSError):
         os.utime(target_app, None)
