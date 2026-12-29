@@ -575,11 +575,13 @@ impl<R: WorkspaceDirectoryResolver> DesktopWorkspaceActionService<R> {
         };
         #[cfg(target_os = "macos")]
         {
-            match Command::new("/usr/bin/open")
-                .args(["-a", "Terminal"])
-                .arg(&resolved)
-                .spawn()
-            {
+            let mut cmd = Command::new("/usr/bin/open");
+            cmd.args(["-a", "Terminal"]).arg(&resolved);
+            conflua_domain::host_env::strip_host_terminal_env_from_command(
+                &mut cmd,
+                env::vars_os(),
+            );
+            match cmd.spawn() {
                 Ok(_) => WorkspaceActionResult::ok(),
                 Err(err) => {
                     tracing::error!("Failed to open workspace directory in terminal: {err}");
@@ -610,6 +612,10 @@ impl<R: WorkspaceDirectoryResolver> DesktopWorkspaceActionService<R> {
                     }
                     cmd.current_dir(&resolved)
                         .creation_flags(CREATE_NEW_CONSOLE);
+                    conflua_domain::host_env::strip_host_terminal_env_from_command(
+                        &mut cmd,
+                        env::vars_os(),
+                    );
                     return match cmd.spawn() {
                         Ok(_) => WorkspaceActionResult::ok(),
                         Err(err) => {
@@ -625,7 +631,13 @@ impl<R: WorkspaceDirectoryResolver> DesktopWorkspaceActionService<R> {
         {
             for candidate in LINUX_TERMINAL_CANDIDATES {
                 if let Some(exe) = find_executable_in_path(candidate) {
-                    return match Command::new(exe).current_dir(&resolved).spawn() {
+                    let mut cmd = Command::new(exe);
+                    cmd.current_dir(&resolved);
+                    conflua_domain::host_env::strip_host_terminal_env_from_command(
+                        &mut cmd,
+                        env::vars_os(),
+                    );
+                    return match cmd.spawn() {
                         Ok(_) => WorkspaceActionResult::ok(),
                         Err(err) => {
                             tracing::error!("Failed to open Linux terminal: {err}");
@@ -704,6 +716,10 @@ impl<R: WorkspaceDirectoryResolver> DesktopWorkspaceActionService<R> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        conflua_domain::host_env::strip_host_terminal_env_from_command(
+            &mut command,
+            env::vars_os(),
+        );
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;

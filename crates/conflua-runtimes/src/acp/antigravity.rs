@@ -9,7 +9,10 @@ use crate::acp::models::{
     merge_model_options, parse_config_options, sort_efforts, AcpModelOption, EFFORT_ORDER,
 };
 use crate::acp::rpc::AcpRpcClient;
-use crate::process::{child_environment, configure_tokio_process_group, resolve_executable_in_env};
+use crate::process::{
+    apply_clean_tokio_env, child_environment, configure_tokio_process_group,
+    resolve_executable_in_env,
+};
 use crate::traits::{BoxFuture, RuntimeError, RuntimeKind, RuntimeResult};
 
 /// Default env injected into Antigravity subprocesses to disable detached auto-updaters.
@@ -468,8 +471,8 @@ impl AcpDialect for AntigravityDialect {
             cmd.arg("models")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .envs(&env);
+                .stderr(Stdio::piped());
+            apply_clean_tokio_env(&mut cmd, &env);
             configure_tokio_process_group(&mut cmd);
             let output = tokio::time::timeout(timeout, cmd.output())
                 .await

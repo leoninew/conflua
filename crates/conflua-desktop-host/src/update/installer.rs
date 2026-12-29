@@ -276,10 +276,9 @@ pub fn sh_quote(value: &str) -> String {
 
 pub fn sanitized_updater_env(base_env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let blocked: HashSet<&str> = PYINSTALLER_ENV_KEYS.iter().copied().collect();
-    base_env
-        .iter()
+    conflua_domain::host_env::sanitize_host_terminal_env(base_env)
+        .into_iter()
         .filter(|(k, _)| !blocked.contains(k.as_str()))
-        .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
 

@@ -7,7 +7,10 @@ use serde_json::{json, Value};
 use crate::acp::dialect::{AcpDialect, AcpOpenState};
 use crate::acp::models::{parse_config_options, AcpModelOption};
 use crate::acp::rpc::AcpRpcClient;
-use crate::process::{child_environment, configure_tokio_process_group, resolve_executable_in_env};
+use crate::process::{
+    apply_clean_tokio_env, child_environment, configure_tokio_process_group,
+    resolve_executable_in_env,
+};
 use crate::traits::{BoxFuture, RuntimeError, RuntimeKind, RuntimeResult};
 
 /// Grok Build ACP dialect implementation.
@@ -228,8 +231,8 @@ impl AcpDialect for GrokDialect {
             cmd.args(["--no-auto-update", "models"])
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .envs(&env);
+                .stderr(Stdio::piped());
+            apply_clean_tokio_env(&mut cmd, &env);
             configure_tokio_process_group(&mut cmd);
             let output = tokio::time::timeout(timeout, cmd.output())
                 .await

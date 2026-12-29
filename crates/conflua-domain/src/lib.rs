@@ -1,6 +1,7 @@
 pub mod config;
 pub mod domain_error;
 pub mod errors;
+pub mod host_env;
 pub mod markdown;
 pub mod models;
 pub mod preferences;

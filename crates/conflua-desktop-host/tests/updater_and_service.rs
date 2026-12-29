@@ -864,3 +864,64 @@ fn desktop_host_service_covers_all_21_endpoint_behaviors() {
     std::thread::sleep(Duration::from_millis(120));
     assert!(shutdown_called.load(Ordering::SeqCst));
 }
+
+#[test]
+fn sanitized_updater_env_strips_pyinstaller_and_orca_host_vars() {
+    let mut base = BTreeMap::new();
+    base.insert("PATH".into(), "/usr/local/bin:/usr/bin".into());
+    base.insert("CONFLUA_PROFILE".into(), "prod".into());
+    base.insert("ORCA".into(), "keep-exact".into());
+    base.insert("MY_ORCA_FLAG".into(), "keep-non-prefix".into());
+    base.insert("_MEIPASS2".into(), "/tmp/meipass".into());
+    base.insert("PYTHONHOME".into(), "/tmp/py".into());
+    base.insert("ORCA_PANE_KEY".into(), "pane-1".into());
+    base.insert("orca_agent_hook_port".into(), "4321".into());
+    base.insert("TERM_PROGRAM".into(), "Orca".into());
+    base.insert("TERM_PROGRAM_VERSION".into(), "1.4.2".into());
+
+    let clean = sanitized_updater_env(&base);
+    assert_eq!(
+        clean.get("PATH").map(String::as_str),
+        Some("/usr/local/bin:/usr/bin")
+    );
+    assert_eq!(
+        clean.get("CONFLUA_PROFILE").map(String::as_str),
+        Some("prod")
+    );
+    assert_eq!(clean.get("ORCA").map(String::as_str), Some("keep-exact"));
+    assert_eq!(
+        clean.get("MY_ORCA_FLAG").map(String::as_str),
+        Some("keep-non-prefix")
+    );
+    for stripped in [
+        "_MEIPASS2",
+        "PYTHONHOME",
+        "ORCA_PANE_KEY",
+        "orca_agent_hook_port",
+        "TERM_PROGRAM",
+        "TERM_PROGRAM_VERSION",
+    ] {
+        assert!(
+            !clean.contains_key(stripped),
+            "expected {stripped} to be stripped from updater env"
+        );
+    }
+
+    let mut non_orca = BTreeMap::new();
+    non_orca.insert("PATH".into(), "/usr/bin".into());
+    non_orca.insert("ORCA_TAB_ID".into(), "tab-1".into());
+    non_orca.insert("TERM_PROGRAM".into(), "WezTerm".into());
+    non_orca.insert("TERM_PROGRAM_VERSION".into(), "20260101".into());
+    let clean_non_orca = sanitized_updater_env(&non_orca);
+    assert!(!clean_non_orca.contains_key("ORCA_TAB_ID"));
+    assert_eq!(
+        clean_non_orca.get("TERM_PROGRAM").map(String::as_str),
+        Some("WezTerm")
+    );
+    assert_eq!(
+        clean_non_orca
+            .get("TERM_PROGRAM_VERSION")
+            .map(String::as_str),
+        Some("20260101")
+    );
+}

@@ -82,6 +82,7 @@ pub(crate) fn stdio_rpc_session(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    conflua_domain::host_env::strip_host_terminal_env_from_command(&mut cmd, std::env::vars_os());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

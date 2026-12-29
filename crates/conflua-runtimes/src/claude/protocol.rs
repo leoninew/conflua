@@ -99,11 +99,11 @@ impl ClaudeStreamClient {
         let mut cmd = Command::new(&argv[0]);
         cmd.args(&argv[1..])
             .current_dir(cwd)
-            .envs(&merged_env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
+        crate::process::apply_clean_tokio_env(&mut cmd, &merged_env);
         #[cfg(windows)]
         {
             cmd.creation_flags(0x0800_0000);

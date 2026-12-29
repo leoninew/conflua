@@ -6,6 +6,21 @@ use std::time::Instant;
 
 use tokio::process::Child;
 
+pub use conflua_domain::host_env::sanitize_host_terminal_env;
+
+/// Replace a `std::process::Command`'s entire environment with a sanitized `env` map.
+///
+/// Using `.env_clear()` prevents inherited host terminal variables (such as `ORCA_*`)
+/// from leaking into child processes when keys are omitted from `env`.
+pub fn apply_clean_std_env(cmd: &mut Command, env: &BTreeMap<String, String>) {
+    cmd.env_clear().envs(env);
+}
+
+/// Replace a `tokio::process::Command`'s entire environment with a sanitized `env` map.
+pub fn apply_clean_tokio_env(cmd: &mut tokio::process::Command, env: &BTreeMap<String, String>) {
+    cmd.env_clear().envs(env);
+}
+
 /// Configure a `std::process::Command` so it leads its own process group (Unix)
 /// or runs without a visible console window (Windows).
 pub fn configure_process_group(cmd: &mut Command) {
@@ -211,15 +226,25 @@ pub fn https_proxy_overrides(https_proxy: &str) -> BTreeMap<String, String> {
     out
 }
 
-/// Build a child process environment map hydrated with the login shell environment and merged with optional overrides.
-pub fn child_environment(overrides: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
-    let mut env = crate::shell_env::cached_hydrated_env().clone();
+/// Build a child process environment from `base_env`, stripping host Orca terminal
+/// variables before merging optional `overrides`.
+pub fn build_child_environment(
+    base_env: &BTreeMap<String, String>,
+    overrides: Option<&BTreeMap<String, String>>,
+) -> BTreeMap<String, String> {
+    let mut env = sanitize_host_terminal_env(base_env);
     if let Some(extra) = overrides {
         for (k, v) in extra {
             env.insert(k.clone(), v.clone());
         }
     }
     env
+}
+
+/// Build a child process environment map hydrated with the login shell environment,
+/// sanitized against host Orca terminal variables, and merged with optional overrides.
+pub fn child_environment(overrides: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
+    build_child_environment(crate::shell_env::cached_hydrated_env(), overrides)
 }
 
 /// Resolve an agent executable against the hydrated `PATH` and platform fallback locations.
@@ -300,5 +325,69 @@ mod tests {
             map.get("https_proxy").map(String::as_str),
             Some("http://127.0.0.1:7890")
         );
+    }
+
+    #[test]
+    fn build_child_environment_strips_host_orca_env_and_applies_overrides() {
+        let mut base = BTreeMap::new();
+        base.insert("PATH".into(), "/usr/local/bin:/usr/bin".into());
+        base.insert("CONFLUA_URL".into(), "http://127.0.0.1:9081".into());
+        base.insert("ORCA".into(), "keep-exact".into());
+        base.insert("MY_ORCA_VAR".into(), "keep-non-prefix".into());
+        base.insert("ORCA_PANE_KEY".into(), "pane-1".into());
+        base.insert("orca_agent_hook_port".into(), "4321".into());
+        base.insert("TERM_PROGRAM".into(), "Orca".into());
+        base.insert("TERM_PROGRAM_VERSION".into(), "1.2.3".into());
+
+        let mut overrides = BTreeMap::new();
+        overrides.insert("HTTPS_PROXY".into(), "http://127.0.0.1:7890".into());
+        overrides.insert("CONFLUA_SESSION_ID".into(), "sess-1".into());
+
+        let clean = build_child_environment(&base, Some(&overrides));
+        assert_eq!(
+            clean.get("PATH").map(String::as_str),
+            Some("/usr/local/bin:/usr/bin")
+        );
+        assert_eq!(
+            clean.get("CONFLUA_URL").map(String::as_str),
+            Some("http://127.0.0.1:9081")
+        );
+        assert_eq!(clean.get("ORCA").map(String::as_str), Some("keep-exact"));
+        assert_eq!(
+            clean.get("MY_ORCA_VAR").map(String::as_str),
+            Some("keep-non-prefix")
+        );
+        assert_eq!(
+            clean.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            clean.get("CONFLUA_SESSION_ID").map(String::as_str),
+            Some("sess-1")
+        );
+        assert!(!clean.contains_key("ORCA_PANE_KEY"));
+        assert!(!clean.contains_key("orca_agent_hook_port"));
+        assert!(!clean.contains_key("TERM_PROGRAM"));
+        assert!(!clean.contains_key("TERM_PROGRAM_VERSION"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn apply_clean_tokio_env_clears_omitted_inherited_vars() {
+        let mut clean = BTreeMap::new();
+        clean.insert("PATH".into(), "/usr/bin:/bin".into());
+        clean.insert("CONFLUA_EXACT_ENV".into(), "ok".into());
+
+        let mut cmd = tokio::process::Command::new("/usr/bin/env");
+        // Seed a key before clearing to simulate an inherited parent variable.
+        cmd.env("ORCA_PANE_KEY", "should-be-cleared");
+        apply_clean_tokio_env(&mut cmd, &clean);
+        let output = cmd.output().await.expect("run /usr/bin/env");
+        assert!(output.status.success());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.lines().any(|line| line == "CONFLUA_EXACT_ENV=ok"));
+        assert!(!stdout
+            .lines()
+            .any(|line| line.starts_with("ORCA_PANE_KEY=")));
     }
 }

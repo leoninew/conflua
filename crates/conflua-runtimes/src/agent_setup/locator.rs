@@ -433,14 +433,14 @@ pub fn probe_agent_version_with_env(
     timeout_secs: f64,
     env: &BTreeMap<String, String>,
 ) -> Option<String> {
+    let clean_env = crate::process::sanitize_host_terminal_env(env);
     let mut cmd = Command::new(resolved_path);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env_clear()
-        .envs(env)
-        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+        .stderr(Stdio::piped());
+    crate::process::apply_clean_std_env(&mut cmd, &clean_env);
+    cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -483,4 +483,37 @@ pub fn probe_agent_version_with_env(
         return None;
     }
     parse_version_output(&stdout, &stderr)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn probe_agent_version_with_env_strips_host_orca_terminal_vars() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let script = dir.path().join("fake-agent.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             if [ -n \"$ORCA_PANE_KEY\" ] || [ -n \"$TERM_PROGRAM\" ]; then\n\
+               echo \"leaked-orca-env\" >&2\n\
+               exit 1\n\
+             fi\n\
+             echo \"fake-agent 2.3.4\"\n",
+        )
+        .expect("write script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod script");
+
+        let mut env = BTreeMap::new();
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        env.insert("ORCA_PANE_KEY".into(), "pane-leak".into());
+        env.insert("TERM_PROGRAM".into(), "Orca".into());
+        env.insert("TERM_PROGRAM_VERSION".into(), "1.0.0".into());
+
+        let version = probe_agent_version_with_env(&script.to_string_lossy(), 3.0, &env);
+        assert_eq!(version.as_deref(), Some("2.3.4"));
+    }
 }

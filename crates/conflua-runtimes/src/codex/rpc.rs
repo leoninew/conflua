@@ -11,7 +11,8 @@ use tokio::sync::{oneshot, Mutex as AsyncMutex};
 use tokio::task::JoinHandle;
 
 use crate::process::{
-    child_environment, configure_tokio_process_group, resolve_executable_in_env, ManagedProcess,
+    apply_clean_tokio_env, child_environment, configure_tokio_process_group,
+    resolve_executable_in_env, ManagedProcess,
 };
 use crate::traits::{RuntimeError, RuntimeResult};
 
@@ -57,8 +58,8 @@ impl CodexStdioClient {
         cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .envs(&env);
+            .stderr(Stdio::null());
+        apply_clean_tokio_env(&mut cmd, &env);
         configure_tokio_process_group(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|err| RuntimeError::Process {

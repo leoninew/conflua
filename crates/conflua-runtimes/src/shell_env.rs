@@ -53,7 +53,7 @@ const IGNORED_ENV_KEYS: &[&str] = &[
     "XPC_FLAGS",
     "XPC_SERVICE_NAME",
 ];
-const IGNORED_ENV_PREFIXES: &[&str] = &["_", "CONFLUA_", "PYINSTALLER_", "DYLD_", "LD_"];
+const IGNORED_ENV_PREFIXES: &[&str] = &["_", "CONFLUA_", "PYINSTALLER_", "DYLD_", "LD_", "ORCA_"];
 const PROBE_STRIPPED_KEYS: &[&str] = &["PYTHONHOME", "PYTHONPATH"];
 const PROBE_STRIPPED_PREFIXES: &[&str] = &["DYLD_", "_PYI_", "_MEIPASS"];
 
@@ -95,24 +95,27 @@ pub fn fallback_path_entries(home: &Path) -> Vec<String> {
 }
 
 pub fn should_import_env_key(key: &str) -> bool {
-    if key == "PATH" || IGNORED_ENV_KEYS.contains(&key) {
+    let upper = key.to_ascii_uppercase();
+    if upper == "PATH"
+        || IGNORED_ENV_KEYS.contains(&key)
+        || IGNORED_ENV_KEYS.contains(&upper.as_str())
+    {
         return false;
     }
     !IGNORED_ENV_PREFIXES
         .iter()
-        .any(|prefix| key.starts_with(prefix))
+        .any(|prefix| upper.starts_with(prefix))
 }
 
 pub fn sanitize_probe_env(environ: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    environ
-        .iter()
+    conflua_domain::host_env::sanitize_host_terminal_env(environ)
+        .into_iter()
         .filter(|(k, _)| {
             !PROBE_STRIPPED_KEYS.contains(&k.as_str())
                 && !PROBE_STRIPPED_PREFIXES
                     .iter()
                     .any(|prefix| k.starts_with(prefix))
         })
-        .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
 
@@ -320,11 +323,13 @@ pub fn hydrate_shell_environment(environ: &mut BTreeMap<String, String>, home: &
     changed
 }
 
-/// Build an environment map hydrated from the current process (macOS login shell).
+/// Build an environment map hydrated from the current process (macOS login shell),
+/// with host Orca terminal variables stripped.
 pub fn current_hydrated_env() -> BTreeMap<String, String> {
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    let raw: BTreeMap<String, String> = std::env::vars().collect();
+    let mut env = conflua_domain::host_env::sanitize_host_terminal_env(&raw);
     if cfg!(target_os = "macos") {
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if let Some(home) = env.get("HOME").map(PathBuf::from) {
             let _ = hydrate_shell_environment(&mut env, &home);
         }
     }
@@ -382,14 +387,24 @@ mod tests {
     #[test]
     fn env_key_filtering_and_sanitization() {
         assert!(should_import_env_key("HOMEBREW_PREFIX"));
+        assert!(should_import_env_key("ORCA"));
+        assert!(should_import_env_key("MY_ORCA_FLAG"));
         assert!(!should_import_env_key("PATH"));
+        assert!(!should_import_env_key("path"));
         assert!(!should_import_env_key("PWD"));
         assert!(!should_import_env_key("CONFLUA_URL"));
         assert!(!should_import_env_key("DYLD_LIBRARY_PATH"));
+        assert!(!should_import_env_key("ORCA_PANE_KEY"));
+        assert!(!should_import_env_key("orca_tab_id"));
+        assert!(!should_import_env_key("Orca_Agent_Hook_Port"));
 
         let mut raw = BTreeMap::new();
         raw.insert("PYTHONHOME".into(), "/bad".into());
         raw.insert("_MEIPASS2".into(), "/tmp".into());
+        raw.insert("ORCA_PANE_KEY".into(), "pane-1".into());
+        raw.insert("orca_tab_id".into(), "tab-1".into());
+        raw.insert("TERM_PROGRAM".into(), "Orca".into());
+        raw.insert("TERM_PROGRAM_VERSION".into(), "1.0".into());
         raw.insert("KEEP".into(), "yes".into());
         let cleaned = sanitize_probe_env(&raw);
         assert_eq!(cleaned.len(), 1);

@@ -33,7 +33,7 @@ pub fn build_install_env(
     https_proxy: &str,
     base_env: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
-    let mut env = base_env.clone();
+    let mut env = crate::process::sanitize_host_terminal_env(base_env);
     env.insert("NO_COLOR".to_string(), "1".to_string());
     env.insert("CI".to_string(), "1".to_string());
     let entry = get_catalog_entry(runtime);
@@ -54,7 +54,7 @@ pub fn build_proxy_env(
     https_proxy: &str,
     base_env: &BTreeMap<String, String>,
 ) -> BTreeMap<String, String> {
-    let mut env = base_env.clone();
+    let mut env = crate::process::sanitize_host_terminal_env(base_env);
     let proxy = https_proxy.trim();
     if !proxy.is_empty() {
         env.insert("HTTPS_PROXY".to_string(), proxy.to_string());
@@ -339,12 +339,13 @@ impl LocalAgentInstaller {
             };
         }
 
+        let clean_env = crate::process::sanitize_host_terminal_env(env);
         let mut cmd = Command::new(program);
         cmd.args(args)
-            .envs(env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        crate::process::apply_clean_std_env(&mut cmd, &clean_env);
         crate::process::configure_process_group(&mut cmd);
 
         let mut child = match cmd.spawn() {
@@ -655,33 +656,33 @@ impl AgentInstallerRunner for LocalAgentInstaller {
                     which_in_env("wt.exe", &env, self.platform),
                     find_windows_powershell(&env),
                 ) {
-                    let _ = Command::new(wt)
-                        .args([
-                            "new-tab",
-                            "--",
-                            &ps,
-                            "-NoExit",
-                            "-ExecutionPolicy",
-                            "Bypass",
-                            "-File",
-                        ])
-                        .arg(&script_path)
-                        .envs(&env)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn();
+                    let mut cmd = Command::new(wt);
+                    cmd.args([
+                        "new-tab",
+                        "--",
+                        &ps,
+                        "-NoExit",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                    ])
+                    .arg(&script_path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                    crate::process::apply_clean_std_env(&mut cmd, &env);
+                    let _ = cmd.spawn();
                     return Ok(entry.login_command.to_string());
                 }
                 if let Some(ps) = find_windows_powershell(&env) {
-                    let _ = Command::new(ps)
-                        .args(["-NoExit", "-ExecutionPolicy", "Bypass", "-File"])
+                    let mut cmd = Command::new(ps);
+                    cmd.args(["-NoExit", "-ExecutionPolicy", "Bypass", "-File"])
                         .arg(&script_path)
-                        .envs(&env)
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn();
+                        .stderr(Stdio::null());
+                    crate::process::apply_clean_std_env(&mut cmd, &env);
+                    let _ = cmd.spawn();
                     return Ok(entry.login_command.to_string());
                 }
                 Err(AgentSetupError::LoginTerminalUnavailable(
@@ -721,14 +722,14 @@ impl AgentInstallerRunner for LocalAgentInstaller {
                         std::fs::Permissions::from_mode(0o700),
                     );
                 }
-                let _ = Command::new(open_exe)
-                    .args(["-a", "Terminal"])
+                let mut cmd = Command::new(open_exe);
+                cmd.args(["-a", "Terminal"])
                     .arg(&script_path)
-                    .envs(&env)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
+                    .stderr(Stdio::null());
+                crate::process::apply_clean_std_env(&mut cmd, &env);
+                let _ = cmd.spawn();
                 Ok(entry.login_command.to_string())
             }
             AgentSetupPlatform::Linux => {
@@ -755,16 +756,73 @@ impl AgentInstallerRunner for LocalAgentInstaller {
                     "xfce4-terminal" => "-x",
                     _ => "-e",
                 };
-                let _ = Command::new(term_exe)
-                    .args([flag, "sh", "-c", &shell_cmd])
-                    .envs(&env)
+                let mut cmd = Command::new(term_exe);
+                cmd.args([flag, "sh", "-c", &shell_cmd])
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn();
+                    .stderr(Stdio::null());
+                crate::process::apply_clean_std_env(&mut cmd, &env);
+                let _ = cmd.spawn();
                 Ok(entry.login_command.to_string())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    #[test]
+    fn build_install_and_proxy_env_strip_host_orca_terminal_vars() {
+        let mut base = BTreeMap::new();
+        base.insert("PATH".into(), "/usr/local/bin:/usr/bin".into());
+        base.insert("ORCA".into(), "keep-exact".into());
+        base.insert("MY_ORCA_VAR".into(), "keep-non-prefix".into());
+        base.insert("ORCA_PANE_KEY".into(), "pane-1".into());
+        base.insert("orca_tab_id".into(), "tab-2".into());
+        base.insert("TERM_PROGRAM".into(), "Orca".into());
+        base.insert("TERM_PROGRAM_VERSION".into(), "1.4.0".into());
+
+        let install_env = build_install_env(AgentRuntime::Claude, "http://127.0.0.1:7890", &base);
+        assert_eq!(
+            install_env.get("PATH").map(String::as_str),
+            Some("/usr/local/bin:/usr/bin")
+        );
+        assert_eq!(
+            install_env.get("ORCA").map(String::as_str),
+            Some("keep-exact")
+        );
+        assert_eq!(
+            install_env.get("MY_ORCA_VAR").map(String::as_str),
+            Some("keep-non-prefix")
+        );
+        assert_eq!(
+            install_env.get("HTTPS_PROXY").map(String::as_str),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(install_env.get("NO_COLOR").map(String::as_str), Some("1"));
+        assert!(!install_env.contains_key("ORCA_PANE_KEY"));
+        assert!(!install_env.contains_key("orca_tab_id"));
+        assert!(!install_env.contains_key("TERM_PROGRAM"));
+        assert!(!install_env.contains_key("TERM_PROGRAM_VERSION"));
+
+        let mut non_orca = BTreeMap::new();
+        non_orca.insert("PATH".into(), "/usr/bin".into());
+        non_orca.insert("ORCA_AGENT_PANE".into(), "1".into());
+        non_orca.insert("TERM_PROGRAM".into(), "WezTerm".into());
+        non_orca.insert("TERM_PROGRAM_VERSION".into(), "2026".into());
+
+        let proxy_env = build_proxy_env("", &non_orca);
+        assert!(!proxy_env.contains_key("ORCA_AGENT_PANE"));
+        assert_eq!(
+            proxy_env.get("TERM_PROGRAM").map(String::as_str),
+            Some("WezTerm")
+        );
+        assert_eq!(
+            proxy_env.get("TERM_PROGRAM_VERSION").map(String::as_str),
+            Some("2026")
+        );
     }
 }
 
@@ -773,9 +831,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn run_command_with_logs_strips_orca_vars_from_child_process() {
+        let installer = LocalAgentInstaller::default();
+        let mut env = BTreeMap::new();
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+        env.insert("ORCA_PANE_KEY".into(), "pane-secret".into());
+        env.insert("TERM_PROGRAM".into(), "Orca".into());
+        env.insert("CONFLUA_KEEP_LOG_TEST".into(), "ok".into());
+        let cancel = InstallCancellation::new();
+        let logged = Arc::new(Mutex::new(Vec::<String>::new()));
+        let logged_cb = Arc::clone(&logged);
+
+        let result = installer.run_command_with_logs(
+            "/usr/bin/env",
+            &[],
+            &env,
+            Instant::now() + Duration::from_secs(5),
+            &move |line| {
+                if let Ok(mut list) = logged_cb.lock() {
+                    list.push(line.to_string());
+                }
+            },
+            &cancel,
+        );
+        assert_eq!(result.exit_code, Some(0));
+        let lines = logged.lock().unwrap().clone();
+        assert!(lines.iter().any(|l| l == "CONFLUA_KEEP_LOG_TEST=ok"));
+        assert!(!lines.iter().any(|l| l.starts_with("ORCA_PANE_KEY=")));
+        assert!(!lines.iter().any(|l| l.starts_with("TERM_PROGRAM=")));
+    }
+
+    #[test]
     fn run_command_with_logs_streams_immediately_times_out_and_kills_process_tree() {
         let installer = LocalAgentInstaller::default();
-        let env = BTreeMap::new();
+        let mut env = BTreeMap::new();
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
         let cancel = InstallCancellation::new();
         let logged = Arc::new(Mutex::new(Vec::<String>::new()));
         let logged_cb = Arc::clone(&logged);
