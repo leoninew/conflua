@@ -79,6 +79,22 @@ def record(entry):
 if "--version" in sys.argv:
     print("codex-cli 0.99.0")
     raise SystemExit(0)
+loaded = {{"stub-th-1"}}
+archived = set()
+active_turns = {{}}
+
+def thread_obj(tid):
+    status = "active" if tid in active_turns else "idle"
+    return {{
+        "id": tid,
+        "modelProvider": "openai",
+        "status": {{"type": status}},
+        "name": "Stub Codex Thread",
+        "preview": "Stub Codex Thread",
+        "model": "gpt-5.4",
+        "archived": tid in archived,
+    }}
+
 for raw in sys.stdin:
     line = raw.strip()
     if not line:
@@ -93,31 +109,50 @@ for raw in sys.stdin:
     elif method == "initialized":
         continue
     elif method == "thread/list":
-        result = {{
-            "data": [
-                {{
-                    "id": "stub-th-1",
-                    "modelProvider": "openai",
-                    "status": {{"type": "idle"}},
-                    "preview": "Stub Codex Thread",
-                    "model": "gpt-5.4",
-                }}
-            ]
-        }}
+        want_archived = bool(params.get("archived"))
+        if want_archived:
+            tids = sorted(archived)
+        else:
+            tids = ["stub-th-1"] if "stub-th-1" not in archived else []
+        result = {{"data": [thread_obj(t) for t in tids]}}
+    elif method == "thread/loaded/list":
+        result = {{"data": sorted(loaded)}}
+    elif method == "thread/read":
+        tid = params.get("threadId", "stub-th-1")
+        result = {{"thread": thread_obj(tid)}}
+    elif method == "thread/start":
+        tid = "stub-th-new"
+        loaded.add(tid)
+        archived.discard(tid)
+        result = {{"thread": thread_obj(tid)}}
     elif method == "thread/resume":
         tid = params.get("threadId", "stub-th-1")
-        result = {{
-            "thread": {{
-                "id": tid,
-                "modelProvider": "openai",
-                "status": {{"type": "idle"}},
-                "name": "Stub Codex Thread",
-            }}
-        }}
+        loaded.add(tid)
+        archived.discard(tid)
+        result = {{"thread": thread_obj(tid)}}
+    elif method == "thread/unarchive":
+        tid = params.get("threadId", "stub-th-1")
+        archived.discard(tid)
+        result = {{}}
+    elif method == "thread/archive":
+        tid = params.get("threadId", "stub-th-1")
+        loaded.discard(tid)
+        archived.add(tid)
+        active_turns.pop(tid, None)
+        result = {{}}
     elif method == "thread/queue/add":
+        tid = params.get("threadId", "stub-th-1")
         cid = params.get("clientUserMessageId", "")
+        active_turns[tid] = "turn-stub-1"
         result = {{"queuedSubmission": {{"id": "qs-stub-1", "clientUserMessageId": cid}}}}
+    elif method == "thread/turns/list":
+        tid = params.get("threadId", "stub-th-1")
+        turn_id = active_turns.get(tid)
+        turn_rows = [{{"id": turn_id, "status": "inProgress"}}] if turn_id else []
+        result = {{"data": turn_rows}}
     elif method == "turn/interrupt":
+        tid = params.get("threadId", "stub-th-1")
+        active_turns.pop(tid, None)
         result = {{"interrupted": True}}
     elif method == "model/list":
         result = {{"data": [{{"id": "gpt-5.4", "displayName": "GPT 5.4", "isDefault": True}}]}}

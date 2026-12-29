@@ -137,22 +137,24 @@ impl CodexStdioClient {
                     continue;
                 };
                 if let Some(err_val) = obj.get("error") {
-                    let code = err_val
-                        .get("code")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(-32000);
-                    let message = err_val
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Invalid Codex RPC error")
-                        .to_string();
-                    let data = err_val.get("data").cloned();
-                    let _ = tx.send(Err(RuntimeError::RpcRejected {
-                        runtime: "codex".into(),
-                        code,
-                        message,
-                        data,
-                    }));
+                    let parsed_err = err_val.as_object().and_then(|err_obj| {
+                        let code = err_obj.get("code").and_then(Value::as_i64)?;
+                        let message = err_obj.get("message").and_then(Value::as_str)?;
+                        Some((code, message.to_string(), err_obj.get("data").cloned()))
+                    });
+                    if let Some((code, message, data)) = parsed_err {
+                        let _ = tx.send(Err(RuntimeError::RpcRejected {
+                            runtime: "codex".into(),
+                            code,
+                            message,
+                            data,
+                        }));
+                    } else {
+                        let _ = tx.send(Err(RuntimeError::Disconnected {
+                            runtime: "codex".into(),
+                            message: "Invalid Codex RPC error".into(),
+                        }));
+                    }
                 } else if let Some(result) = obj.get("result") {
                     let _ = tx.send(Ok(result.clone()));
                 } else {

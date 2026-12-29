@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,15 +8,18 @@ use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
 use crate::codex::parsing::{
-    is_thread_not_loaded_error, parse_mcp_catalog, parse_model_list, parse_session,
-    parse_skill_list, permission_policy, CODEX_SOURCE_KINDS,
+    apply_thread_envelope, canonical_session_id_key, is_no_rollout_error,
+    is_thread_not_loaded_error, is_unmaterialized_thread_error, model_matches, parse_mcp_catalog,
+    parse_model_list, parse_session, parse_skill_list, parse_thread_response, permission_policy,
+    preview_title, same_session_id, workspace_paths_match, CODEX_SESSION_MISSING_MESSAGE,
+    CODEX_SOURCE_KINDS,
 };
 use crate::codex::rpc::{CodexNotificationHandler, CodexStdioClient};
 use crate::process::https_proxy_overrides;
 use crate::traits::{
-    build_conflua_mcp_server, AgentRuntimeAdapter, BoxFuture, DeliveryReceipt, DeliveryRequest,
-    InterruptResult, McpServerOption, ModelInfo, RuntimeError, RuntimeKind, RuntimeResult,
-    SessionInfo, SkillOption, SubmissionMethod,
+    AgentRuntimeAdapter, BoxFuture, DeliveryReceipt, DeliveryRequest, InterruptResult,
+    McpServerOption, ModelInfo, RuntimeError, RuntimeKind, RuntimeResult, SessionInfo,
+    SessionStatus, SkillOption, SubmissionMethod,
 };
 
 #[derive(Debug, Clone)]
@@ -52,6 +56,7 @@ impl Default for CodexConfig {
 pub struct CodexAdapter {
     config: CodexConfig,
     client: Mutex<Option<Arc<CodexStdioClient>>>,
+    known_sessions: std::sync::Mutex<HashMap<String, SessionInfo>>,
     on_notification: Option<CodexNotificationHandler>,
 }
 
@@ -60,6 +65,7 @@ impl CodexAdapter {
         Self {
             config,
             client: Mutex::new(None),
+            known_sessions: std::sync::Mutex::new(HashMap::new()),
             on_notification: None,
         }
     }
@@ -69,6 +75,126 @@ impl CodexAdapter {
         self
     }
 
+    fn remember_session(&self, info: &SessionInfo) {
+        if let Ok(mut map) = self.known_sessions.lock() {
+            map.insert(canonical_session_id_key(&info.id), info.clone());
+        }
+    }
+
+    fn get_remembered_session(&self, thread_id: &str) -> Option<SessionInfo> {
+        self.known_sessions
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&canonical_session_id_key(thread_id)).cloned())
+    }
+
+    fn forget_session(&self, thread_id: &str) {
+        if let Ok(mut map) = self.known_sessions.lock() {
+            map.remove(&canonical_session_id_key(thread_id));
+        }
+    }
+
+    fn clear_remembered_sessions(&self) {
+        if let Ok(mut map) = self.known_sessions.lock() {
+            map.clear();
+        }
+    }
+
+    fn fallback_loaded_session(&self, thread_id: &str) -> SessionInfo {
+        if let Some(mut cached) = self.get_remembered_session(thread_id) {
+            cached.archived = false;
+            if !cached.status.is_usable() {
+                cached.status = SessionStatus::Idle;
+            }
+            return cached;
+        }
+        SessionInfo {
+            id: canonical_session_id_key(thread_id),
+            runtime: RuntimeKind::Codex,
+            provider: "openai".to_string(),
+            name: "未命名会话".to_string(),
+            status: SessionStatus::Idle,
+            archived: false,
+            model: None,
+            reasoning_effort: None,
+            cwd: None,
+            updated_at: None,
+            extra: Value::Null,
+        }
+    }
+
+    fn synthesize_started_session(
+        payload: &Value,
+        thread_id: &str,
+        max_name_length: usize,
+    ) -> SessionInfo {
+        let thread = payload.get("thread").unwrap_or(payload);
+        let obj = thread.as_object();
+        let provider = obj
+            .and_then(|o| o.get("modelProvider"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("openai")
+            .to_string();
+        let explicit_name = obj
+            .and_then(|o| o.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        let name = if !explicit_name.is_empty() {
+            explicit_name.to_string()
+        } else if let Some(preview) = obj.and_then(|o| o.get("preview")).and_then(Value::as_str) {
+            let title = preview_title(preview, max_name_length);
+            if title.is_empty() {
+                "未命名会话".to_string()
+            } else {
+                title
+            }
+        } else {
+            "未命名会话".to_string()
+        };
+        let model = obj
+            .and_then(|o| o.get("model"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let reasoning_effort = obj
+            .and_then(|o| o.get("reasoningEffort"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let cwd = obj
+            .and_then(|o| o.get("cwd"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let updated_at = obj.and_then(|o| o.get("updatedAt")).and_then(|v| {
+            v.as_str()
+                .map(ToOwned::to_owned)
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        });
+        let mut info = SessionInfo {
+            id: canonical_session_id_key(thread_id),
+            runtime: RuntimeKind::Codex,
+            provider,
+            name,
+            status: SessionStatus::Idle,
+            archived: false,
+            model,
+            reasoning_effort,
+            cwd,
+            updated_at,
+            extra: thread.clone(),
+        };
+        apply_thread_envelope(payload, &mut info);
+        info
+    }
+
     async fn ensure_client(&self) -> RuntimeResult<Arc<CodexStdioClient>> {
         let mut guard = self.client.lock().await;
         if let Some(existing) = guard.as_ref() {
@@ -76,6 +202,7 @@ impl CodexAdapter {
                 return Ok(Arc::clone(existing));
             }
         }
+        self.clear_remembered_sessions();
         let env: BTreeMap<String, String> = https_proxy_overrides(&self.config.https_proxy);
         let env_opt = (!env.is_empty()).then_some(&env);
         let client = Arc::new(
@@ -91,13 +218,370 @@ impl CodexAdapter {
             .call(
                 "initialize",
                 json!({
-                    "clientInfo": { "name": "conflua", "version": VERSION }
+                    "clientInfo": { "name": "conflua", "version": VERSION },
+                    "capabilities": { "experimentalApi": true },
                 }),
             )
             .await?;
         client.notify("initialized", json!({})).await?;
         *guard = Some(Arc::clone(&client));
         Ok(client)
+    }
+
+    async fn list_loaded_thread_ids(client: &CodexStdioClient) -> RuntimeResult<Vec<String>> {
+        let mut loaded = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen = HashSet::new();
+        loop {
+            let page = client
+                .call(
+                    "thread/loaded/list",
+                    json!({
+                        "cursor": cursor,
+                        "limit": 100,
+                    }),
+                )
+                .await?;
+            let Some(ids) = page.get("data").and_then(Value::as_array) else {
+                return Err(RuntimeError::Disconnected {
+                    runtime: "codex".into(),
+                    message: "Invalid loaded Codex session list".into(),
+                });
+            };
+            for value in ids {
+                let Some(id) = value.as_str() else {
+                    return Err(RuntimeError::Disconnected {
+                        runtime: "codex".into(),
+                        message: "Invalid loaded Codex session list".into(),
+                    });
+                };
+                loaded.push(id.to_string());
+            }
+            match page.get("nextCursor") {
+                None | Some(Value::Null) => return Ok(loaded),
+                Some(Value::String(next)) if !next.is_empty() && seen.insert(next.clone()) => {
+                    cursor = Some(next.clone());
+                }
+                _ => {
+                    return Err(RuntimeError::Disconnected {
+                        runtime: "codex".into(),
+                        message: "Invalid loaded Codex pagination cursor".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    async fn has_loaded_thread(client: &CodexStdioClient, thread_id: &str) -> RuntimeResult<bool> {
+        let mut cursor: Option<String> = None;
+        let mut seen = HashSet::new();
+        loop {
+            let page = client
+                .call(
+                    "thread/loaded/list",
+                    json!({
+                        "cursor": cursor,
+                        "limit": 100,
+                    }),
+                )
+                .await?;
+            let Some(ids) = page.get("data").and_then(Value::as_array) else {
+                return Err(RuntimeError::Disconnected {
+                    runtime: "codex".into(),
+                    message: "Invalid loaded Codex session list".into(),
+                });
+            };
+            for value in ids {
+                let Some(id) = value.as_str() else {
+                    return Err(RuntimeError::Disconnected {
+                        runtime: "codex".into(),
+                        message: "Invalid loaded Codex session list".into(),
+                    });
+                };
+                if same_session_id(id, thread_id) {
+                    return Ok(true);
+                }
+            }
+            match page.get("nextCursor") {
+                None | Some(Value::Null) => return Ok(false),
+                Some(Value::String(next)) if !next.is_empty() && seen.insert(next.clone()) => {
+                    cursor = Some(next.clone());
+                }
+                _ => {
+                    return Err(RuntimeError::Disconnected {
+                        runtime: "codex".into(),
+                        message: "Invalid loaded Codex pagination cursor".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    async fn list_history_threads(
+        client: &CodexStdioClient,
+        working_path: Option<&str>,
+        archived: bool,
+        max_name_length: usize,
+    ) -> RuntimeResult<Vec<SessionInfo>> {
+        let mut items = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen = HashSet::new();
+        loop {
+            let mut params = json!({
+                "cursor": cursor,
+                "limit": 100,
+                "modelProviders": [],
+                "sourceKinds": CODEX_SOURCE_KINDS,
+                "archived": archived,
+                "useStateDbOnly": true,
+            });
+            if let Some(cwd) = working_path {
+                params["cwd"] = Value::String(cwd.to_string());
+            }
+            let page = client.call("thread/list", params).await?;
+            let Some(rows) = page.get("data").and_then(Value::as_array) else {
+                return Err(RuntimeError::Disconnected {
+                    runtime: "codex".into(),
+                    message: "Missing Codex session list".into(),
+                });
+            };
+            for row in rows {
+                items.push(parse_session(row, max_name_length, archived)?);
+            }
+            match page.get("nextCursor") {
+                None | Some(Value::Null) => return Ok(items),
+                Some(Value::String(next)) if !next.is_empty() && seen.insert(next.clone()) => {
+                    cursor = Some(next.clone());
+                }
+                _ => {
+                    return Err(RuntimeError::Disconnected {
+                        runtime: "codex".into(),
+                        message: "Invalid Codex pagination cursor".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    async fn has_thread_history(
+        client: &CodexStdioClient,
+        thread_id: &str,
+        working_path: Option<&str>,
+        archived: bool,
+    ) -> RuntimeResult<bool> {
+        let mut cursor: Option<String> = None;
+        let mut seen = HashSet::new();
+        loop {
+            let mut params = json!({
+                "cursor": cursor,
+                "limit": 100,
+                "modelProviders": [],
+                "sourceKinds": CODEX_SOURCE_KINDS,
+                "archived": archived,
+                "useStateDbOnly": true,
+            });
+            if let Some(cwd) = working_path {
+                params["cwd"] = Value::String(cwd.to_string());
+            }
+            let page = client.call("thread/list", params).await?;
+            let Some(rows) = page.get("data").and_then(Value::as_array) else {
+                return Err(RuntimeError::Disconnected {
+                    runtime: "codex".into(),
+                    message: "Missing Codex session list".into(),
+                });
+            };
+            for row in rows {
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    if same_session_id(id, thread_id) {
+                        return Ok(true);
+                    }
+                }
+            }
+            match page.get("nextCursor") {
+                None | Some(Value::Null) => return Ok(false),
+                Some(Value::String(next)) if !next.is_empty() && seen.insert(next.clone()) => {
+                    cursor = Some(next.clone());
+                }
+                _ => {
+                    return Err(RuntimeError::Disconnected {
+                        runtime: "codex".into(),
+                        message: "Invalid Codex pagination cursor".into(),
+                    });
+                }
+            }
+        }
+    }
+
+    async fn read_thread_raw(
+        client: &CodexStdioClient,
+        thread_id: &str,
+        max_name_length: usize,
+    ) -> RuntimeResult<SessionInfo> {
+        let payload = client
+            .call(
+                "thread/read",
+                json!({
+                    "threadId": thread_id,
+                    "includeTurns": false
+                }),
+            )
+            .await?;
+        parse_thread_response(&payload, max_name_length, false)
+    }
+
+    async fn active_turn(
+        client: &CodexStdioClient,
+        thread_id: &str,
+    ) -> RuntimeResult<Option<String>> {
+        let result = match client
+            .call(
+                "thread/turns/list",
+                json!({
+                    "threadId": thread_id,
+                    "limit": 1,
+                    "sortDirection": "desc",
+                    "itemsView": "notLoaded",
+                }),
+            )
+            .await
+        {
+            Ok(val) => val,
+            Err(RuntimeError::RpcRejected { code: -32601, .. }) => return Ok(None),
+            Err(ref err) if is_unmaterialized_thread_error(err) || is_no_rollout_error(err) => {
+                return Ok(None);
+            }
+            Err(err) => return Err(err),
+        };
+        let Some(data) = result.get("data").and_then(Value::as_array) else {
+            return Err(RuntimeError::Disconnected {
+                runtime: "codex".into(),
+                message: "Missing Codex turn page".into(),
+            });
+        };
+        let Some(turn) = data.first() else {
+            return Ok(None);
+        };
+        let Some(obj) = turn.as_object() else {
+            return Err(RuntimeError::Disconnected {
+                runtime: "codex".into(),
+                message: "Invalid Codex turn".into(),
+            });
+        };
+        if obj.get("status").and_then(Value::as_str) != Some("inProgress") {
+            return Ok(None);
+        }
+        let turn_id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RuntimeError::Disconnected {
+                runtime: "codex".into(),
+                message: "Missing Codex active turn identity".into(),
+            })?;
+        Ok(Some(turn_id.to_string()))
+    }
+
+    /// Create a brand-new Codex session via `thread/start`, matching Python `sessions.create_session`.
+    pub async fn create_session(
+        &self,
+        working_path: &str,
+        model: Option<&str>,
+        reasoning_effort: Option<&str>,
+    ) -> RuntimeResult<SessionInfo> {
+        let client = self.ensure_client().await?;
+        let (approval_policy, sandbox) = permission_policy(&self.config.permission);
+        let mut start_params = json!({
+            "cwd": working_path,
+            "approvalPolicy": approval_policy,
+            "sandbox": sandbox,
+        });
+        let requested_model = model.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(m) = requested_model {
+            start_params["model"] = Value::String(m.to_string());
+        }
+        let requested_effort = reasoning_effort.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(e) = requested_effort {
+            start_params["config"] = json!({ "model_reasoning_effort": e });
+        }
+
+        let result = client.call("thread/start", start_params).await?;
+
+        let mut info = match parse_thread_response(
+            &result,
+            self.config.session_name_max_length,
+            false,
+        ) {
+            Ok(parsed) => parsed,
+            Err(parse_err) => {
+                let raw_id = result
+                    .get("thread")
+                    .and_then(|t| t.get("id"))
+                    .or_else(|| result.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let Some(thread_id) = raw_id else {
+                    return Err(parse_err);
+                };
+                match Self::read_thread_raw(&client, thread_id, self.config.session_name_max_length)
+                    .await
+                {
+                    Ok(mut read_info) => {
+                        apply_thread_envelope(&result, &mut read_info);
+                        read_info
+                    }
+                    Err(ref err) if is_no_rollout_error(err) => {
+                        tracing::debug!(
+                            thread_id,
+                            reason = %err,
+                            "thread/read returned no rollout right after thread/start; using thread/start payload"
+                        );
+                        Self::synthesize_started_session(
+                            &result,
+                            thread_id,
+                            self.config.session_name_max_length,
+                        )
+                    }
+                    Err(read_err) => return Err(read_err),
+                }
+            }
+        };
+
+        info.id = canonical_session_id_key(&info.id);
+
+        let actual_cwd = info
+            .cwd
+            .as_deref()
+            .ok_or_else(|| RuntimeError::Disconnected {
+                runtime: "codex".into(),
+                message: "Created Codex session has no working directory".into(),
+            })?;
+        if !workspace_paths_match(actual_cwd, working_path) {
+            return Err(RuntimeError::Disconnected {
+                runtime: "codex".into(),
+                message: "Created Codex session directory does not match".into(),
+            });
+        }
+        if let Some(req_model) = requested_model {
+            if !model_matches(req_model, &info) {
+                return Err(RuntimeError::Disconnected {
+                    runtime: "codex".into(),
+                    message: "Created Codex session model does not match".into(),
+                });
+            }
+        }
+        if let Some(req_effort) = requested_effort {
+            if info.reasoning_effort.as_deref() != Some(req_effort) {
+                return Err(RuntimeError::Disconnected {
+                    runtime: "codex".into(),
+                    message: "Created Codex session reasoning effort does not match".into(),
+                });
+            }
+        }
+
+        self.remember_session(&info);
+        Ok(info)
     }
 
     /// Persist a single Codex config key via `config/batchWrite`.
@@ -144,17 +628,47 @@ impl CodexAdapter {
 
     pub async fn read_thread(&self, thread_id: &str) -> RuntimeResult<SessionInfo> {
         let client = self.ensure_client().await?;
-        let payload = client
-            .call(
-                "thread/read",
-                json!({
-                    "threadId": thread_id,
-                    "includeTurns": false
-                }),
-            )
-            .await?;
-        let thread = payload.get("thread").unwrap_or(&payload);
-        parse_session(thread, self.config.session_name_max_length, false)
+        match Self::read_thread_raw(&client, thread_id, self.config.session_name_max_length).await {
+            Ok(info) => {
+                if !same_session_id(&info.id, thread_id) {
+                    return Err(RuntimeError::Disconnected {
+                        runtime: "codex".into(),
+                        message: "Codex session identity mismatch".into(),
+                    });
+                }
+                self.remember_session(&info);
+                Ok(info)
+            }
+            Err(err) if is_no_rollout_error(&err) => {
+                match Self::has_loaded_thread(&client, thread_id).await {
+                    Ok(true) => {
+                        let fallback = self.fallback_loaded_session(thread_id);
+                        self.remember_session(&fallback);
+                        Ok(fallback)
+                    }
+                    Ok(false) => {
+                        self.forget_session(thread_id);
+                        Err(RuntimeError::SessionUnavailable {
+                            runtime: "codex".into(),
+                            message: format!(
+                                "no rollout found for thread id {thread_id}: {CODEX_SESSION_MISSING_MESSAGE}"
+                            ),
+                        })
+                    }
+                    Err(_) => Err(err),
+                }
+            }
+            Err(err) if is_thread_not_loaded_error(&err, thread_id) => {
+                self.forget_session(thread_id);
+                Err(RuntimeError::SessionUnavailable {
+                    runtime: "codex".into(),
+                    message: format!(
+                        "thread not loaded: {thread_id}: {CODEX_SESSION_MISSING_MESSAGE}"
+                    ),
+                })
+            }
+            Err(err) => Err(err),
+        }
     }
 
     pub async fn list_models_for_provider(
@@ -164,7 +678,7 @@ impl CodexAdapter {
         let client = self.ensure_client().await?;
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         loop {
             let mut params = json!({
                 "includeHidden": false,
@@ -263,36 +777,335 @@ impl CodexAdapter {
             }
             Err(err) => return Err(err),
         };
-        let thread = res.get("thread").unwrap_or(&res);
-        if let Ok(parsed) = parse_session(thread, self.config.session_name_max_length, false) {
+        if let Ok(parsed) = parse_thread_response(&res, self.config.session_name_max_length, false)
+        {
+            self.remember_session(&parsed);
             return Ok(parsed);
         }
-        self.read_thread(session_id).await
+        match Self::read_thread_raw(&client, session_id, self.config.session_name_max_length).await
+        {
+            Ok(parsed) => {
+                self.remember_session(&parsed);
+                Ok(parsed)
+            }
+            Err(ref err) if is_no_rollout_error(err) => {
+                if Self::has_loaded_thread(&client, session_id)
+                    .await
+                    .unwrap_or(false)
+                {
+                    let mut updated = self.fallback_loaded_session(session_id);
+                    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+                        updated.model = Some(m.to_string());
+                    }
+                    if let Some(e) = reasoning_effort.map(str::trim).filter(|s| !s.is_empty()) {
+                        updated.reasoning_effort = Some(e.to_string());
+                    }
+                    self.remember_session(&updated);
+                    return Ok(updated);
+                }
+                self.read_thread(session_id).await
+            }
+            Err(_) => self.read_thread(session_id).await,
+        }
     }
 
-    /// Resume a thread injecting the `conflua` MCP server and permission policy.
+    async fn resume_load(
+        &self,
+        client: &CodexStdioClient,
+        thread_id: &str,
+        cwd: &str,
+    ) -> RuntimeResult<SessionInfo> {
+        let mut params = json!({
+            "threadId": thread_id,
+            "excludeTurns": true,
+        });
+        let trimmed_cwd = cwd.trim();
+        if !trimmed_cwd.is_empty() {
+            let (approval, sandbox) = permission_policy(&self.config.permission);
+            params["cwd"] = Value::String(trimmed_cwd.to_string());
+            params["approvalPolicy"] = Value::String(approval.to_string());
+            params["sandbox"] = Value::String(sandbox.to_string());
+        }
+        let result = client.call("thread/resume", params).await?;
+        let mut info = parse_thread_response(&result, self.config.session_name_max_length, false)?;
+        if !same_session_id(&info.id, thread_id) {
+            return Err(RuntimeError::Disconnected {
+                runtime: "codex".into(),
+                message: "Codex session identity mismatch".into(),
+            });
+        }
+        if info.status == SessionStatus::Error {
+            self.forget_session(thread_id);
+            return Err(RuntimeError::SessionUnavailable {
+                runtime: "codex".into(),
+                message: "会话状态异常，无法恢复".into(),
+            });
+        }
+        if !info.status.is_usable() {
+            self.forget_session(thread_id);
+            return Err(RuntimeError::SessionUnavailable {
+                runtime: "codex".into(),
+                message: "Codex 拒绝恢复该会话".into(),
+            });
+        }
+        info.id = canonical_session_id_key(thread_id);
+        self.remember_session(&info);
+        Ok(info)
+    }
+
+    async fn unarchive_and_load(
+        &self,
+        client: &CodexStdioClient,
+        thread_id: &str,
+        cwd: &str,
+    ) -> RuntimeResult<SessionInfo> {
+        self.forget_session(thread_id);
+        let result = client
+            .call("thread/unarchive", json!({ "threadId": thread_id }))
+            .await?;
+        let info = if let Some(raw_thread) = result.get("thread") {
+            if raw_thread.is_object() {
+                parse_session(raw_thread, self.config.session_name_max_length, false)?
+            } else {
+                Self::read_thread_raw(client, thread_id, self.config.session_name_max_length)
+                    .await?
+            }
+        } else {
+            Self::read_thread_raw(client, thread_id, self.config.session_name_max_length).await?
+        };
+        if !same_session_id(&info.id, thread_id) {
+            return Err(RuntimeError::Disconnected {
+                runtime: "codex".into(),
+                message: "无法核验会话身份".into(),
+            });
+        }
+        if info.status == SessionStatus::Error {
+            self.forget_session(thread_id);
+            return Err(RuntimeError::SessionUnavailable {
+                runtime: "codex".into(),
+                message: "会话已取消归档，但当前状态异常，无法恢复".into(),
+            });
+        }
+        self.resume_load(client, thread_id, cwd).await
+    }
+
+    /// Resume an existing Codex thread, transparently unarchiving archived threads and handling
+    /// loaded empty threads without persisted rollouts, matching Python `resume.resume_session`.
     pub async fn resume_thread(&self, thread_id: &str, cwd: &str) -> RuntimeResult<SessionInfo> {
         let client = self.ensure_client().await?;
-        let (approval, sandbox) = permission_policy(&self.config.permission);
-        let mcp = build_conflua_mcp_server(
-            &self.config.cli_executable,
-            thread_id,
-            &self.config.conflua_url,
-        );
-        let result = client
-            .call(
-                "thread/resume",
-                json!({
-                    "threadId": thread_id,
-                    "cwd": cwd,
-                    "approvalPolicy": approval,
-                    "sandboxPolicy": sandbox,
-                    "mcpServers": [mcp],
-                }),
-            )
-            .await?;
-        let thread = result.get("thread").unwrap_or(&result);
-        parse_session(thread, self.config.session_name_max_length, false)
+        match Self::read_thread_raw(&client, thread_id, self.config.session_name_max_length).await {
+            Ok(mut info) => {
+                if !same_session_id(&info.id, thread_id) {
+                    return Err(RuntimeError::Disconnected {
+                        runtime: "codex".into(),
+                        message: "无法核验会话身份".into(),
+                    });
+                }
+                if info.status == SessionStatus::Error {
+                    self.forget_session(thread_id);
+                    return Err(RuntimeError::SessionUnavailable {
+                        runtime: "codex".into(),
+                        message: "会话状态异常，无法恢复".into(),
+                    });
+                }
+                if info.status.is_usable() {
+                    match self.resume_load(&client, thread_id, cwd).await {
+                        Ok(resumed) => return Ok(resumed),
+                        Err(err)
+                            if matches!(
+                                err,
+                                RuntimeError::RpcRejected { .. }
+                                    | RuntimeError::SessionUnavailable { .. }
+                            ) =>
+                        {
+                            if Self::has_thread_history(&client, thread_id, None, true)
+                                .await
+                                .unwrap_or(false)
+                            {
+                                return self.unarchive_and_load(&client, thread_id, cwd).await;
+                            }
+                            if is_no_rollout_error(&err)
+                                && Self::has_loaded_thread(&client, thread_id)
+                                    .await
+                                    .unwrap_or(false)
+                            {
+                                info.id = canonical_session_id_key(thread_id);
+                                self.remember_session(&info);
+                                return Ok(info);
+                            }
+                            return Err(err);
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                if Self::has_thread_history(&client, thread_id, None, true).await? {
+                    return self.unarchive_and_load(&client, thread_id, cwd).await;
+                }
+                self.resume_load(&client, thread_id, cwd).await
+            }
+            Err(read_err) if matches!(read_err, RuntimeError::RpcRejected { .. }) => {
+                if Self::has_thread_history(&client, thread_id, None, true).await? {
+                    return self.unarchive_and_load(&client, thread_id, cwd).await;
+                }
+                if is_no_rollout_error(&read_err)
+                    && Self::has_loaded_thread(&client, thread_id)
+                        .await
+                        .unwrap_or(false)
+                {
+                    let fallback = self.fallback_loaded_session(thread_id);
+                    self.remember_session(&fallback);
+                    return Ok(fallback);
+                }
+                if !Self::has_thread_history(&client, thread_id, None, false).await? {
+                    self.forget_session(thread_id);
+                    return Err(RuntimeError::SessionUnavailable {
+                        runtime: "codex".into(),
+                        message: format!(
+                            "no rollout found for thread id {thread_id}: {CODEX_SESSION_MISSING_MESSAGE}"
+                        ),
+                    });
+                }
+                self.resume_load(&client, thread_id, cwd).await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    async fn confirm_closed(client: &CodexStdioClient, thread_id: &str) -> RuntimeResult<()> {
+        let loaded = Self::has_loaded_thread(client, thread_id)
+            .await
+            .map_err(|_| RuntimeError::SubmissionUnknown {
+                runtime: "codex".into(),
+                method: "close".into(),
+                message: "已发出关闭请求，但无法确认会话已卸载；请先查询原会话，不要重复关闭"
+                    .into(),
+            })?;
+        let archived = if loaded {
+            false
+        } else {
+            Self::has_thread_history(client, thread_id, None, true)
+                .await
+                .map_err(|_| RuntimeError::SubmissionUnknown {
+                    runtime: "codex".into(),
+                    method: "close".into(),
+                    message: "已发出关闭请求，但无法确认会话已卸载；请先查询原会话，不要重复关闭"
+                        .into(),
+                })?
+        };
+        if !archived || loaded {
+            return Err(RuntimeError::SubmissionUnknown {
+                runtime: "codex".into(),
+                method: "close".into(),
+                message: "无法确认会话已卸载且保留归档历史；请查询原会话，不要重复关闭".into(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn handle_close_rejection(
+        &self,
+        client: &CodexStdioClient,
+        thread_id: &str,
+        code: i64,
+        message: &str,
+        data: Option<Value>,
+    ) -> RuntimeResult<()> {
+        let no_rollout = message.to_ascii_lowercase().contains("no rollout found");
+        let loaded = match Self::has_loaded_thread(client, thread_id).await {
+            Ok(flag) => flag,
+            Err(_) => {
+                return Err(RuntimeError::RpcRejected {
+                    runtime: "codex".into(),
+                    code,
+                    message: "Codex 拒绝关闭会话".into(),
+                    data,
+                });
+            }
+        };
+        let (unarchived, archived) = if loaded && !no_rollout {
+            (false, false)
+        } else {
+            let unarchived = match Self::has_thread_history(client, thread_id, None, false).await {
+                Ok(flag) => flag,
+                Err(_) => {
+                    return Err(RuntimeError::RpcRejected {
+                        runtime: "codex".into(),
+                        code,
+                        message: "Codex 拒绝关闭会话".into(),
+                        data,
+                    });
+                }
+            };
+            let archived = if unarchived {
+                false
+            } else {
+                match Self::has_thread_history(client, thread_id, None, true).await {
+                    Ok(flag) => flag,
+                    Err(_) => {
+                        return Err(RuntimeError::RpcRejected {
+                            runtime: "codex".into(),
+                            code,
+                            message: "Codex 拒绝关闭会话".into(),
+                            data,
+                        });
+                    }
+                }
+            };
+            (unarchived, archived)
+        };
+
+        if !loaded && !unarchived {
+            self.forget_session(thread_id);
+            if archived {
+                return Ok(());
+            }
+            return Err(RuntimeError::SessionUnavailable {
+                runtime: "codex".into(),
+                message: format!(
+                    "Codex 中不存在该会话或会话已失效，无需归档 (session not found: {thread_id})"
+                ),
+            });
+        }
+        if !unarchived && !archived && no_rollout {
+            tracing::warn!(
+                session_id = thread_id,
+                reason = %message,
+                "Codex loaded session has no persisted rollout during close"
+            );
+            self.forget_session(thread_id);
+            return Err(RuntimeError::SessionUnavailable {
+                runtime: "codex".into(),
+                message: format!(
+                    "Codex 会话尚未持久化且无法归档，无需关闭 (no rollout found: {thread_id})"
+                ),
+            });
+        }
+        Err(RuntimeError::RpcRejected {
+            runtime: "codex".into(),
+            code,
+            message: "Codex 拒绝关闭会话".into(),
+            data,
+        })
+    }
+
+    async fn steer_fallback_allowed(
+        &self,
+        client: &CodexStdioClient,
+        thread_id: &str,
+        expected_turn_id: &str,
+    ) -> bool {
+        let Ok(info) =
+            Self::read_thread_raw(client, thread_id, self.config.session_name_max_length).await
+        else {
+            return false;
+        };
+        if info.status == SessionStatus::Idle {
+            return true;
+        }
+        matches!(
+            Self::active_turn(client, thread_id).await,
+            Ok(Some(ref current)) if current != expected_turn_id
+        )
     }
 
     async fn enqueue_or_steer(
@@ -304,34 +1117,52 @@ impl CodexAdapter {
         let input = json!([{ "type": "text", "text": text }]);
 
         if request.steer_if_active {
-            let steer_res = client
-                .call(
-                    "turn/steer",
-                    json!({
-                        "threadId": request.target_session_id,
-                        "clientUserMessageId": request.client_message_id,
-                        "input": input,
-                    }),
-                )
-                .await;
-            match steer_res {
-                Ok(val) => {
-                    let sub_id = val
-                        .get("turnId")
-                        .or_else(|| val.get("id"))
-                        .and_then(Value::as_str)
-                        .unwrap_or(&request.client_message_id)
-                        .to_string();
-                    return Ok(DeliveryReceipt {
-                        submission_id: sub_id,
-                        method: SubmissionMethod::Steer,
-                        raw: val,
-                    });
+            if let Ok(Some(expected_turn_id)) =
+                Self::active_turn(client, &request.target_session_id).await
+            {
+                let steer_res = client
+                    .call(
+                        "turn/steer",
+                        json!({
+                            "threadId": request.target_session_id,
+                            "expectedTurnId": expected_turn_id,
+                            "clientUserMessageId": request.client_message_id,
+                            "input": input,
+                        }),
+                    )
+                    .await;
+                match steer_res {
+                    Ok(val) => {
+                        let sub_id = val
+                            .get("turnId")
+                            .or_else(|| val.get("id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or(&expected_turn_id)
+                            .to_string();
+                        return Ok(DeliveryReceipt {
+                            submission_id: sub_id,
+                            method: SubmissionMethod::Steer,
+                            raw: val,
+                        });
+                    }
+                    Err(RuntimeError::RpcRejected { code: -32601, .. }) => {
+                        // Fall back to thread/queue/add if server does not implement turn/steer.
+                    }
+                    Err(RuntimeError::RpcRejected {
+                        code: -32600 | -32602,
+                        ..
+                    }) if self
+                        .steer_fallback_allowed(
+                            client,
+                            &request.target_session_id,
+                            &expected_turn_id,
+                        )
+                        .await =>
+                    {
+                        // Active turn changed or finished; fall through to queue.
+                    }
+                    Err(err) => return Err(err),
                 }
-                Err(RuntimeError::RpcRejected { code: -32601, .. }) => {
-                    // Fall back to thread/queue/add if server does not implement turn/steer.
-                }
-                Err(err) => return Err(err),
             }
         }
 
@@ -399,25 +1230,117 @@ impl AgentRuntimeAdapter for CodexAdapter {
     ) -> BoxFuture<'a, RuntimeResult<Vec<SessionInfo>>> {
         Box::pin(async move {
             let client = self.ensure_client().await?;
-            let mut params = json!({
-                "sourceKinds": CODEX_SOURCE_KINDS,
-                "limit": 100
-            });
-            if let Some(cwd) = workspace_path {
-                params["cwd"] = Value::String(cwd.to_string());
-            }
-            let payload = client.call("thread/list", params).await?;
-            let mut sessions = Vec::new();
-            if let Some(items) = payload.get("data").and_then(Value::as_array) {
-                for item in items {
-                    if let Ok(info) =
-                        parse_session(item, self.config.session_name_max_length, false)
-                    {
-                        sessions.push(info);
+            let mut order: Vec<String> = Vec::new();
+            let mut result: HashMap<String, SessionInfo> = HashMap::new();
+
+            for archived in [false, true] {
+                for info in Self::list_history_threads(
+                    &client,
+                    workspace_path,
+                    archived,
+                    self.config.session_name_max_length,
+                )
+                .await?
+                {
+                    let key = canonical_session_id_key(&info.id);
+                    if let Entry::Vacant(slot) = result.entry(key.clone()) {
+                        order.push(key);
+                        slot.insert(info);
                     }
                 }
             }
-            Ok(sessions)
+
+            let loaded_ids = match Self::list_loaded_thread_ids(&client).await {
+                Ok(ids) => ids,
+                Err(RuntimeError::RpcRejected { code: -32601, .. }) => {
+                    return Ok(order
+                        .into_iter()
+                        .filter_map(|k| result.remove(&k))
+                        .collect());
+                }
+                Err(err) => return Err(err),
+            };
+
+            let loaded_set: HashSet<String> = loaded_ids
+                .iter()
+                .map(|id| canonical_session_id_key(id))
+                .collect();
+
+            for (key, info) in &mut result {
+                if !loaded_set.contains(key) {
+                    info.status = SessionStatus::Unavailable;
+                }
+            }
+
+            let mut sorted_loaded: Vec<String> = loaded_ids;
+            sorted_loaded.sort();
+            sorted_loaded.dedup_by(|a, b| same_session_id(a, b));
+
+            for sid in sorted_loaded {
+                let key = canonical_session_id_key(&sid);
+                let mut info =
+                    match Self::read_thread_raw(&client, &sid, self.config.session_name_max_length)
+                        .await
+                    {
+                        Ok(read_info) => {
+                            if !same_session_id(&read_info.id, &sid) {
+                                return Err(RuntimeError::Disconnected {
+                                    runtime: "codex".into(),
+                                    message: "Loaded Codex session identity mismatch".into(),
+                                });
+                            }
+                            self.remember_session(&read_info);
+                            read_info
+                        }
+                        Err(ref err) if is_no_rollout_error(err) => {
+                            if let Some(cached) = self.get_remembered_session(&sid) {
+                                let mut info = cached;
+                                info.archived = false;
+                                if !info.status.is_usable() {
+                                    info.status = SessionStatus::Idle;
+                                }
+                                info
+                            } else if let Some(existing) = result.get(&key) {
+                                let mut info = existing.clone();
+                                if !info.status.is_usable() {
+                                    info.status = SessionStatus::Idle;
+                                }
+                                info
+                            } else {
+                                self.fallback_loaded_session(&sid)
+                            }
+                        }
+                        Err(err) => return Err(err),
+                    };
+
+                if let Some(wp) = workspace_path {
+                    match info.cwd.as_deref() {
+                        None => {
+                            if !result.contains_key(&key) {
+                                continue;
+                            }
+                        }
+                        Some(cwd) => {
+                            if !workspace_paths_match(cwd, wp) {
+                                result.remove(&key);
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                if let Some(existing) = result.get(&key) {
+                    info.archived = existing.archived;
+                } else {
+                    order.push(key.clone());
+                }
+                result.insert(key, info);
+            }
+
+            Ok(order
+                .into_iter()
+                .filter_map(|k| result.remove(&k))
+                .collect())
         })
     }
 
@@ -451,8 +1374,26 @@ impl AgentRuntimeAdapter for CodexAdapter {
     ) -> BoxFuture<'a, RuntimeResult<InterruptResult>> {
         Box::pin(async move {
             let client = self.ensure_client().await?;
+            let current = self.read_thread(session_id).await?;
+            if current.status == SessionStatus::Idle {
+                return Ok(InterruptResult {
+                    session_id: session_id.to_string(),
+                    interrupted: false,
+                    detail: None,
+                });
+            }
+            let Some(turn_id) = Self::active_turn(&client, session_id).await? else {
+                return Ok(InterruptResult {
+                    session_id: session_id.to_string(),
+                    interrupted: false,
+                    detail: None,
+                });
+            };
             let res = client
-                .call("turn/interrupt", json!({ "threadId": session_id }))
+                .call(
+                    "turn/interrupt",
+                    json!({ "threadId": session_id, "turnId": turn_id }),
+                )
                 .await?;
             Ok(InterruptResult {
                 session_id: session_id.to_string(),
@@ -460,7 +1401,7 @@ impl AgentRuntimeAdapter for CodexAdapter {
                     .get("interrupted")
                     .and_then(Value::as_bool)
                     .unwrap_or(true),
-                detail: None,
+                detail: Some(turn_id),
             })
         })
     }
@@ -480,15 +1421,60 @@ impl AgentRuntimeAdapter for CodexAdapter {
     fn close_session<'a>(&'a self, session_id: &'a str) -> BoxFuture<'a, RuntimeResult<()>> {
         Box::pin(async move {
             let client = self.ensure_client().await?;
-            let _ = client
-                .call("thread/unsubscribe", json!({ "threadId": session_id }))
-                .await?;
-            Ok(())
+            match client
+                .call("thread/archive", json!({ "threadId": session_id }))
+                .await
+            {
+                Ok(_) => {
+                    Self::confirm_closed(&client, session_id).await?;
+                    self.forget_session(session_id);
+                    Ok(())
+                }
+                Err(RuntimeError::RpcRejected {
+                    code,
+                    message,
+                    data,
+                    ..
+                }) => {
+                    tracing::warn!(
+                        session_id,
+                        code,
+                        message = %message,
+                        ?data,
+                        "Codex rejected thread/archive"
+                    );
+                    if !matches!(code, -32602..=-32600) {
+                        return Err(RuntimeError::SubmissionUnknown {
+                            runtime: "codex".into(),
+                            method: "close".into(),
+                            message: "Codex 关闭结果待确认，请查询原会话，不要重复关闭".into(),
+                        });
+                    }
+                    if code == -32601 {
+                        return Err(RuntimeError::RpcRejected {
+                            runtime: "codex".into(),
+                            code,
+                            message: "当前 Codex 版本不支持关闭会话".into(),
+                            data,
+                        });
+                    }
+                    self.handle_close_rejection(&client, session_id, code, &message, data)
+                        .await
+                }
+                Err(err) => Err(RuntimeError::SubmissionUnknown {
+                    runtime: "codex".into(),
+                    method: "close".into(),
+                    message: format!(
+                        "Codex 会话关闭结果待确认，请先查询原会话，不要重复关闭: {err}"
+                    ),
+                }),
+            }
         })
     }
 
     fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            self.clear_remembered_sessions();
             let client = self.client.lock().await.take();
             if let Some(c) = client {
                 c.close().await;
@@ -503,9 +1489,17 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
+    fn write_stub_script(dir: &std::path::Path, name: &str, body: &str) -> String {
+        let script = dir.join(name);
+        fs::write(&script, body).unwrap();
+        script.display().to_string()
+    }
+
     fn write_stub_codex(dir: &std::path::Path) -> String {
-        let script = dir.join("stub_codex.py");
-        let body = r#"import json, sys, time
+        write_stub_script(
+            dir,
+            "stub_codex.py",
+            r#"import json, sys, time
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -515,20 +1509,33 @@ for line in sys.stdin:
     req_id = msg.get("id")
     params = msg.get("params") or {}
     if method == "initialize":
+        assert params.get("capabilities", {}).get("experimentalApi") is True
         sys.stdout.write("NON-JSON BANNER LINE\n")
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"serverInfo":{"name":"stub-codex"},"unknownField":42}}) + "\n")
     elif method == "initialized":
         continue
     elif method == "thread/list":
-        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":[{"id":"th-1","modelProvider":"openai","status":{"type":"idle"},"preview":"Hello\n\nchannelId:ch1 messageSeq:1 sender:u recipient:a","extra":True}]}}) + "\n")
+        if params.get("archived"):
+            data = []
+        else:
+            data = [{"id":"th-1","modelProvider":"openai","status":{"type":"idle"},"cwd":"/tmp/ws","preview":"Hello\n\nchannelId:ch1 messageSeq:1 sender:u recipient:a","extra":True}]
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":data,"nextCursor":None}}) + "\n")
+    elif method == "thread/loaded/list":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":["th-1"],"nextCursor":None}}) + "\n")
+    elif method == "thread/read":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"thread":{"id":"th-1","modelProvider":"openai","status":{"type":"active"},"cwd":"/tmp/ws","preview":"Hello\n\nchannelId:ch1 messageSeq:1 sender:u recipient:a"}}}) + "\n")
+    elif method == "thread/turns/list":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":[{"id":"turn-7","status":"inProgress"}]}}) + "\n")
     elif method == "model/list":
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":[{"id":"gpt-5.4","displayName":"GPT 5.4","isDefault":True,"supportedReasoningEfforts":["low","high"]}]}}) + "\n")
     elif method == "thread/queue/add":
         cid = params.get("clientUserMessageId")
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"queuedSubmission":{"id":"qs-99","clientUserMessageId":cid,"futureField":"ok"}}}) + "\n")
     elif method == "turn/steer":
+        assert params.get("expectedTurnId") == "turn-7"
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"turnId":"turn-7","ok":True}}) + "\n")
     elif method == "turn/interrupt":
+        assert params.get("turnId") == "turn-7"
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"interrupted":True}}) + "\n")
     elif method == "config/batchWrite":
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"status":"ok"}}) + "\n")
@@ -538,9 +1545,8 @@ for line in sys.stdin:
     else:
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{}}) + "\n")
     sys.stdout.flush()
-"#;
-        fs::write(&script, body).unwrap();
-        script.display().to_string()
+"#,
+        )
     }
 
     #[tokio::test]
@@ -556,6 +1562,7 @@ for line in sys.stdin:
         let sessions = adapter.list_sessions(Some("/tmp/ws")).await.unwrap();
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].name, "Hello");
+        assert_eq!(sessions[0].status, SessionStatus::Active);
 
         let models = adapter.list_models(None).await.unwrap();
         assert_eq!(models[0].model_id, "gpt-5.4");
@@ -590,6 +1597,7 @@ for line in sys.stdin:
 
         let intr = adapter.interrupt("th-1").await.unwrap();
         assert!(intr.interrupted);
+        assert_eq!(intr.detail.as_deref(), Some("turn-7"));
 
         adapter
             .write_config("model", json!("gpt-5.4"))
@@ -602,6 +1610,403 @@ for line in sys.stdin:
             .await
             .unwrap_err();
         assert!(matches!(err, RuntimeError::Timeout { .. }));
+
+        adapter.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn create_session_succeeds_and_falls_back_when_thread_read_reports_no_rollout() {
+        let dir = tempdir().unwrap();
+        let script = write_stub_script(
+            dir.path(),
+            "stub_no_rollout_create.py",
+            r#"import json, sys
+tid_full = "01a1ec8f-5e4b-7db1-a81b-ad4de5dad3bb"
+tid_minimal = "01a1ec8f-5e4b-7db1-a81b-ad4de5dad3bc"
+loaded = []
+start_calls = 0
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{}}) + "\n")
+    elif method == "initialized":
+        continue
+    elif method == "thread/start":
+        start_calls += 1
+        assert params.get("cwd") == "/tmp/project"
+        assert params.get("approvalPolicy") == "never"
+        assert params.get("sandbox") == "danger-full-access"
+        assert params.get("model") == "group/free"
+        assert params.get("config") == {"model_reasoning_effort": "high"}
+        if start_calls == 1:
+            loaded.append(tid_full)
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "model": "free",
+                    "modelProvider": "group",
+                    "reasoningEffort": "high",
+                    "cwd": "/tmp/project",
+                    "thread": {
+                        "id": tid_full,
+                        "modelProvider": "group",
+                        "model": "free",
+                        "cwd": "/tmp/project",
+                        "status": {"type": "idle"},
+                        "preview": ""
+                    }
+                }
+            }) + "\n")
+        else:
+            loaded.append(tid_minimal)
+            # Minimal thread payload omitting status so create_session probes thread/read,
+            # which fails with "no rollout found" and must gracefully fall back.
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "model": "group/free",
+                    "modelProvider": "openai",
+                    "reasoningEffort": "high",
+                    "cwd": "/tmp/project",
+                    "thread": {
+                        "id": tid_minimal,
+                        "modelProvider": "openai",
+                        "preview": ""
+                    }
+                }
+            }) + "\n")
+    elif method == "thread/read":
+        tid = params.get("threadId")
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32600, "message": f"no rollout found for thread id {tid}"}
+        }) + "\n")
+    elif method == "thread/loaded/list":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":loaded,"nextCursor":None}}) + "\n")
+    elif method == "thread/list":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":[],"nextCursor":None}}) + "\n")
+    elif method == "thread/settings/update":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{}}) + "\n")
+    elif method == "malformed/error":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"error":{"message":"missing code"}}) + "\n")
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{}}) + "\n")
+    sys.stdout.flush()
+"#,
+        );
+
+        let adapter = CodexAdapter::new(CodexConfig {
+            command: vec!["python3".into(), script],
+            timeout: Duration::from_secs(3),
+            ..Default::default()
+        });
+
+        // Case 1: Full thread/start payload (plus top-level reasoningEffort fallback).
+        let created = adapter
+            .create_session("/tmp/project", Some("group/free"), Some("high"))
+            .await
+            .unwrap();
+        assert_eq!(created.id, "01a1ec8f-5e4b-7db1-a81b-ad4de5dad3bb");
+        assert_eq!(created.provider, "group");
+        assert_eq!(created.model.as_deref(), Some("free"));
+        assert_eq!(created.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(created.status, SessionStatus::Idle);
+
+        // Subsequent read_thread right after thread/start must succeed even when thread/read returns
+        // "no rollout found", because thread/loaded/list confirms the thread is loaded.
+        let read_back = adapter.read_thread(&created.id).await.unwrap();
+        assert_eq!(read_back.id, created.id);
+        assert_eq!(read_back.status, SessionStatus::Idle);
+        assert_eq!(read_back.model.as_deref(), Some("free"));
+        assert_eq!(read_back.reasoning_effort.as_deref(), Some("high"));
+
+        // Case 2: Minimal thread/start payload triggers thread/read -> "no rollout found" -> falls back.
+        let created_minimal = adapter
+            .create_session("/tmp/project", Some("group/free"), Some("high"))
+            .await
+            .unwrap();
+        assert_eq!(created_minimal.id, "01a1ec8f-5e4b-7db1-a81b-ad4de5dad3bc");
+        assert_eq!(created_minimal.model.as_deref(), Some("group/free"));
+        assert_eq!(created_minimal.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(created_minimal.status, SessionStatus::Idle);
+
+        // list_sessions must still surface both loaded empty threads for the matching cwd.
+        let listed = adapter.list_sessions(Some("/tmp/project")).await.unwrap();
+        let ids: HashSet<String> = listed.into_iter().map(|s| s.id).collect();
+        assert!(ids.contains("01a1ec8f-5e4b-7db1-a81b-ad4de5dad3bb"));
+        assert!(ids.contains("01a1ec8f-5e4b-7db1-a81b-ad4de5dad3bc"));
+
+        // Updating model on a freshly-created loaded empty thread when thread/settings/update
+        // returns `{}` and thread/read returns "no rollout found" must succeed using loaded fallback.
+        let updated = adapter
+            .update_session_model_with_cwd(
+                &created.id,
+                Some("/tmp/project"),
+                Some("gpt-5.4"),
+                Some("medium"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(updated.reasoning_effort.as_deref(), Some("medium"));
+
+        // Malformed JSON-RPC error envelopes must surface as Disconnected (uncertain), not RpcRejected.
+        let client = adapter.ensure_client().await.unwrap();
+        let malformed_err = client.call("malformed/error", json!({})).await.unwrap_err();
+        assert!(matches!(malformed_err, RuntimeError::Disconnected { .. }));
+
+        // Reading a genuinely non-existent unloaded thread must still fail as SessionUnavailable.
+        let missing_err = adapter
+            .read_thread("7cd36616-428c-42e4-aa71-0829d189800d")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            missing_err,
+            RuntimeError::SessionUnavailable { .. }
+        ));
+
+        adapter.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn close_session_matches_python_no_rollout_and_archive_semantics() {
+        let dir = tempdir().unwrap();
+        let script = write_stub_script(
+            dir.path(),
+            "stub_close_semantics.py",
+            r#"import json, sys
+
+state = {
+    "loaded": ["empty-live-id", "persisted-id", "refused-live-id", "still-loaded-id"],
+    "unarchived": ["persisted-id"],
+    "archived": ["already-archived-id"],
+}
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{}}) + "\n")
+    elif method == "initialized":
+        continue
+    elif method == "thread/archive":
+        tid = params.get("threadId")
+        if tid == "empty-live-id":
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32600, "message": f"no rollout found for thread id {tid}"}
+            }) + "\n")
+        elif tid == "missing-id":
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32600, "message": f"no rollout found for thread id {tid}"}
+            }) + "\n")
+        elif tid == "already-archived-id":
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32600, "message": f"no rollout found for thread id {tid}"}
+            }) + "\n")
+        elif tid == "refused-live-id":
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32600, "message": "cannot archive active thread"}
+            }) + "\n")
+        elif tid == "persisted-id":
+            if tid in state["loaded"]:
+                state["loaded"].remove(tid)
+            if tid in state["unarchived"]:
+                state["unarchived"].remove(tid)
+            if tid not in state["archived"]:
+                state["archived"].append(tid)
+            sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{}}) + "\n")
+        else:
+            sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{}}) + "\n")
+    elif method == "thread/loaded/list":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":state["loaded"],"nextCursor":None}}) + "\n")
+    elif method == "thread/list":
+        bucket = state["archived"] if params.get("archived") else state["unarchived"]
+        rows = [{"id": tid, "modelProvider": "openai", "status": {"type": "notLoaded"}} for tid in bucket]
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":rows,"nextCursor":None}}) + "\n")
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{}}) + "\n")
+    sys.stdout.flush()
+"#,
+        );
+
+        let adapter = CodexAdapter::new(CodexConfig {
+            command: vec!["python3".into(), script],
+            timeout: Duration::from_secs(3),
+            ..Default::default()
+        });
+
+        // 1. Loaded unpersisted empty thread returning "no rollout found" -> classified as
+        // SessionUnavailable with "no rollout found" (matching Python code="session_not_found").
+        let empty_err = adapter.close_session("empty-live-id").await.unwrap_err();
+        match &empty_err {
+            RuntimeError::SessionUnavailable { message, .. } => {
+                assert!(
+                    message.to_ascii_lowercase().contains("no rollout found"),
+                    "expected no rollout found token in: {message}"
+                );
+                assert!(message.contains("尚未持久化且无法归档"));
+            }
+            other => panic!("expected SessionUnavailable for empty-live-id, got {other:?}"),
+        }
+
+        // 2. Unloaded missing thread returning "no rollout found" -> SessionUnavailable (not found).
+        let missing_err = adapter.close_session("missing-id").await.unwrap_err();
+        match &missing_err {
+            RuntimeError::SessionUnavailable { message, .. } => {
+                assert!(
+                    message.to_ascii_lowercase().contains("not found"),
+                    "expected not found token in: {message}"
+                );
+            }
+            other => panic!("expected SessionUnavailable for missing-id, got {other:?}"),
+        }
+
+        // 3. Already-archived unloaded thread returning "no rollout found" -> idempotently Ok(()).
+        adapter.close_session("already-archived-id").await.unwrap();
+
+        // 4. Persisted live thread archives cleanly and confirms unloaded + archived.
+        adapter.close_session("persisted-id").await.unwrap();
+
+        // 5. Loaded thread refused for a non-rollout reason -> RpcRejected (not classified as not_found).
+        let refused_err = adapter.close_session("refused-live-id").await.unwrap_err();
+        match &refused_err {
+            RuntimeError::RpcRejected { message, .. } => {
+                assert!(!message.to_ascii_lowercase().contains("no rollout found"));
+                assert!(!message.to_ascii_lowercase().contains("not found"));
+            }
+            other => panic!("expected RpcRejected for refused-live-id, got {other:?}"),
+        }
+
+        // 6. Archive returns Ok({}) but thread remains in thread/loaded/list -> SubmissionUnknown.
+        let unconfirmed_err = adapter.close_session("still-loaded-id").await.unwrap_err();
+        assert!(matches!(
+            unconfirmed_err,
+            RuntimeError::SubmissionUnknown { .. }
+        ));
+
+        adapter.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn resume_thread_unarchives_archived_thread_and_handles_missing_thread() {
+        let dir = tempdir().unwrap();
+        let script = write_stub_script(
+            dir.path(),
+            "stub_resume_semantics.py",
+            r#"import json, sys
+
+archived_id = "0194f1c1-1111-7000-8000-000000000004"
+missing_id = "0194f1c1-1111-7000-8000-000000000009"
+unarchived = set()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{}}) + "\n")
+    elif method == "initialized":
+        continue
+    elif method == "thread/read":
+        tid = params.get("threadId")
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32600, "message": f"no rollout found for thread id {tid}"}
+        }) + "\n")
+    elif method == "thread/loaded/list":
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":[],"nextCursor":None}}) + "\n")
+    elif method == "thread/list":
+        if params.get("archived") and archived_id not in unarchived:
+            rows = [{"id": archived_id, "modelProvider": "openai", "status": {"type": "notLoaded"}}]
+        else:
+            rows = []
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":rows,"nextCursor":None}}) + "\n")
+    elif method == "thread/unarchive":
+        tid = params.get("threadId")
+        assert tid == archived_id
+        unarchived.add(tid)
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {"thread": {"id": tid, "modelProvider": "openai", "status": {"type": "notLoaded"}, "name": "Archived Worker"}}
+        }) + "\n")
+    elif method == "thread/resume":
+        tid = params.get("threadId")
+        assert tid in unarchived
+        assert params.get("excludeTurns") is True
+        assert params.get("sandbox") == "danger-full-access"
+        assert "sandboxPolicy" not in params
+        assert "mcpServers" not in params
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "reasoningEffort": "medium",
+                "thread": {
+                    "id": tid,
+                    "modelProvider": "openai",
+                    "name": "Archived Worker",
+                    "status": {"type": "idle"},
+                    "model": "gpt-5.4",
+                    "cwd": "/tmp/ws"
+                }
+            }
+        }) + "\n")
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{}}) + "\n")
+    sys.stdout.flush()
+"#,
+        );
+
+        let adapter = CodexAdapter::new(CodexConfig {
+            command: vec!["python3".into(), script],
+            timeout: Duration::from_secs(3),
+            ..Default::default()
+        });
+
+        let resumed = adapter
+            .resume_thread("0194f1c1-1111-7000-8000-000000000004", "/tmp/ws")
+            .await
+            .unwrap();
+        assert_eq!(resumed.id, "0194f1c1-1111-7000-8000-000000000004");
+        assert_eq!(resumed.status, SessionStatus::Idle);
+        assert_eq!(resumed.name, "Archived Worker");
+        assert_eq!(resumed.reasoning_effort.as_deref(), Some("medium"));
+
+        let missing = adapter
+            .resume_thread("0194f1c1-1111-7000-8000-000000000009", "/tmp/ws")
+            .await
+            .unwrap_err();
+        assert!(matches!(missing, RuntimeError::SessionUnavailable { .. }));
 
         adapter.shutdown().await;
     }

@@ -18,9 +18,12 @@ pub const CODEX_SOURCE_KINDS: &[&str] = &[
     "unknown",
 ];
 
+pub const CODEX_SESSION_MISSING_MESSAGE: &str =
+    "Codex 会话已不存在（未产生对话的会话不会持久化，重启后会自动清除且无法恢复），请解绑或添加会话";
+
 const LEGACY_DELIVERY_FIELDS: &[&str] = &["channelId: ", "messageSeq: ", "sender: ", "recipient: "];
 
-/// Map Conflua permission mode to Codex `(approvalPolicy, sandboxPolicy)`.
+/// Map Conflua permission mode to Codex `(approvalPolicy, sandbox)`.
 pub fn permission_policy(permission: &str) -> (&'static str, &'static str) {
     match permission.trim() {
         "workspace-write" => ("on-request", "workspace-write"),
@@ -36,6 +39,165 @@ pub fn is_thread_not_loaded_error(err: &RuntimeError, thread_id: &str) -> bool {
         RuntimeError::RpcRejected { code: -32600, message, .. }
         if message == &format!("thread not loaded: {thread_id}")
     )
+}
+
+/// Detect Codex JSON-RPC error indicating no rollout file exists on disk for a thread.
+pub fn is_no_rollout_error(err: &RuntimeError) -> bool {
+    matches!(
+        err,
+        RuntimeError::RpcRejected { message, .. }
+        if message.to_ascii_lowercase().contains("no rollout found")
+    )
+}
+
+/// Detect Codex JSON-RPC error for an empty thread that has not been materialized yet.
+pub fn is_unmaterialized_thread_error(err: &RuntimeError) -> bool {
+    matches!(
+        err,
+        RuntimeError::RpcRejected { message, .. }
+        if message.to_ascii_lowercase().contains("not materialized yet")
+    )
+}
+
+/// Compare two Codex session IDs, normalizing valid UUID representations.
+pub fn same_session_id(left: &str, right: &str) -> bool {
+    let l = left.trim();
+    let r = right.trim();
+    match (uuid::Uuid::parse_str(l), uuid::Uuid::parse_str(r)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => l == r,
+    }
+}
+
+/// Normalize a session ID for map keying (canonical lowercase UUID when parseable).
+pub fn canonical_session_id_key(id: &str) -> String {
+    let trimmed = id.trim();
+    uuid::Uuid::parse_str(trimmed)
+        .map(|u| u.to_string())
+        .unwrap_or_else(|_| trimmed.to_string())
+}
+
+/// Normalize a workspace path lexically for cross-platform equality comparison,
+/// matching Python `normalize_workspace_identity`.
+pub fn normalize_workspace_identity(path: &str) -> String {
+    let trimmed = path.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let bytes = trimmed.as_bytes();
+    let is_windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    let (prefix, rest) = if is_windows_drive {
+        let drive = trimmed[..2].to_ascii_lowercase();
+        let after = trimmed[2..].trim_start_matches('/');
+        (format!("{drive}/"), after)
+    } else if trimmed.starts_with('/') {
+        ("/".to_string(), trimmed.trim_start_matches('/'))
+    } else {
+        (String::new(), trimmed.as_str())
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if !parts.is_empty() && parts.last() != Some(&"..") {
+                parts.pop();
+            } else if prefix.is_empty() {
+                parts.push("..");
+            }
+        } else {
+            parts.push(seg);
+        }
+    }
+    let joined = format!("{prefix}{}", parts.join("/"));
+    if is_windows_drive {
+        joined.to_ascii_lowercase()
+    } else {
+        joined
+    }
+}
+
+/// Compare two workspace paths, tolerating macOS/Unix symlink aliases (e.g. `/var` vs `/private/var`).
+pub fn workspace_paths_match(left: &str, right: &str) -> bool {
+    if normalize_workspace_identity(left) == normalize_workspace_identity(right) {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Match requested model name against a parsed Codex session (`model` or `provider/model`).
+pub fn model_matches(requested: &str, session: &SessionInfo) -> bool {
+    let Some(actual) = session.model.as_deref() else {
+        return false;
+    };
+    let req = requested.trim();
+    req == actual || req == format!("{}/{actual}", session.provider)
+}
+
+/// Fill missing session metadata from top-level `thread/start` or `thread/resume` response fields.
+pub fn apply_thread_envelope(envelope: &Value, info: &mut SessionInfo) {
+    if info.reasoning_effort.is_none() {
+        if let Some(effort) = envelope
+            .get("reasoningEffort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            info.reasoning_effort = Some(effort.to_string());
+        }
+    }
+    if info.model.is_none() {
+        if let Some(model) = envelope
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            info.model = Some(model.to_string());
+        }
+    }
+    if info.cwd.is_none() {
+        if let Some(cwd) = envelope
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            info.cwd = Some(cwd.to_string());
+        }
+    }
+    let thread_has_provider = info
+        .extra
+        .get("modelProvider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    if !thread_has_provider {
+        if let Some(provider) = envelope
+            .get("modelProvider")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            info.provider = provider.to_string();
+        }
+    }
+}
+
+/// Parse a `thread/start`, `thread/resume`, or `thread/read` response envelope into `SessionInfo`.
+pub fn parse_thread_response(
+    payload: &Value,
+    max_name_length: usize,
+    archived: bool,
+) -> RuntimeResult<SessionInfo> {
+    let thread = payload.get("thread").unwrap_or(payload);
+    let mut info = parse_session(thread, max_name_length, archived)?;
+    apply_thread_envelope(payload, &mut info);
+    Ok(info)
 }
 
 fn is_delivery_footer(line: &str) -> bool {
@@ -182,10 +344,12 @@ pub fn parse_session(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    let updated_at = obj
-        .get("updatedAt")
-        .and_then(Value::as_str)
-        .map(ToOwned::to_owned);
+    let updated_at = obj.get("updatedAt").and_then(|v| {
+        v.as_str()
+            .map(ToOwned::to_owned)
+            .or_else(|| v.as_i64().map(|n| n.to_string()))
+            .or_else(|| v.as_u64().map(|n| n.to_string()))
+    });
 
     Ok(SessionInfo {
         id: id.to_string(),
@@ -464,13 +628,46 @@ mod tests {
             "status": { "type": "idle", "extraFlag": true },
             "preview": "Fix bug\n\nchannelId:ch1 messageSeq:9 sender:u1 recipient:a1",
             "model": "gpt-5.4",
+            "updatedAt": 1798550434,
             "unknownFutureField": { "nested": [1, 2, 3] }
         });
         let info = parse_session(&raw, 40, false).unwrap();
         assert_eq!(info.id, "th-1");
         assert_eq!(info.name, "Fix bug");
         assert_eq!(info.status, SessionStatus::Idle);
+        assert_eq!(info.updated_at.as_deref(), Some("1798550434"));
         assert!(info.extra.get("unknownFutureField").is_some());
+    }
+
+    #[test]
+    fn parse_thread_response_applies_envelope_fallbacks_and_matches_models() {
+        let payload = json!({
+            "model": "free",
+            "modelProvider": "group",
+            "reasoningEffort": "high",
+            "cwd": "D:\\Work\\Project\\",
+            "thread": {
+                "id": "01A1EC8F-5E4B-7DB1-A81B-AD4DE5DAD3BB",
+                "status": { "type": "idle" },
+                "preview": ""
+            }
+        });
+        let info = parse_thread_response(&payload, 40, false).unwrap();
+        assert_eq!(info.provider, "group");
+        assert_eq!(info.model.as_deref(), Some("free"));
+        assert_eq!(info.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(info.cwd.as_deref(), Some("D:\\Work\\Project\\"));
+        assert!(model_matches("free", &info));
+        assert!(model_matches("group/free", &info));
+        assert!(!model_matches("other/free", &info));
+        assert!(workspace_paths_match(
+            "D:\\Work\\Project\\",
+            "d:/work/project"
+        ));
+        assert!(same_session_id(
+            &info.id,
+            "01a1ec8f-5e4b-7db1-a81b-ad4de5dad3bb"
+        ));
     }
 
     #[test]
