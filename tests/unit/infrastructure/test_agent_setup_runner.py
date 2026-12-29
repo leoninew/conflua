@@ -39,6 +39,7 @@ from conflua.infrastructure.agent_setup.runner import (
     LocalAgentEnvironmentInspector,
     LocalAgentInstaller,
     build_install_env,
+    build_proxy_env,
     build_windows_wrapper_script,
 )
 from conflua.infrastructure.claude.errors import ClaudeConfigurationError
@@ -201,16 +202,33 @@ def test_version_probe_extracts_semver_truncates_fallback_and_ignores_failures(
     assert parsed_long is not None and len(parsed_long) == 80
     assert parse_version_output("   \n") is None
 
+    monkeypatch.setenv("ORCA_PANE_KEY", "pane-leak")
+    monkeypatch.setenv("TERM_PROGRAM", "Orca")
+    monkeypatch.setenv("TERM_PROGRAM_VERSION", "0.9.0")
+    monkeypatch.setenv("CONFLUA_PROBE_KEEP", "yes")
     monkeypatch.setattr(
         "conflua.infrastructure.agent_setup.locator._wrap_runtime_command",
         lambda _rt, cmd: cmd,
     )
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        Mock(return_value=subprocess.CompletedProcess([], 0, stdout="codex 0.118.0\n", stderr="")),
+    run_mock = Mock(
+        return_value=subprocess.CompletedProcess([], 0, stdout="codex 0.118.0\n", stderr="")
     )
+    monkeypatch.setattr(subprocess, "run", run_mock)
     assert probe_agent_version("codex", "/bin/codex") == "0.118.0"
+    codex_probe_env = run_mock.call_args.kwargs["env"]
+    assert isinstance(codex_probe_env, dict)
+    assert not any(key.upper().startswith("ORCA_") for key in codex_probe_env)
+    assert not any(
+        key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in codex_probe_env
+    )
+    assert codex_probe_env["CONFLUA_PROBE_KEEP"] == "yes"
+
+    run_mock.reset_mock()
+    assert probe_agent_version("antigravity", "/bin/agy") == "0.118.0"
+    agy_probe_env = run_mock.call_args.kwargs["env"]
+    assert isinstance(agy_probe_env, dict)
+    assert agy_probe_env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+    assert not any(key.upper().startswith("ORCA_") for key in agy_probe_env)
 
     # Failure or timeout returns None without raising
     monkeypatch.setattr(
@@ -225,9 +243,21 @@ def test_build_install_env_sets_non_interactive_and_proxy() -> None:
     codex_env = build_install_env(
         "codex",
         https_proxy="http://127.0.0.1:7897",
-        base_env={"EXISTING": "1"},
+        base_env={
+            "EXISTING": "1",
+            "PATH": "/usr/bin",
+            "ORCA_PANE_KEY": "pane-1",
+            "orca_tab_id": "tab-1",
+            "TERM_PROGRAM": "Orca",
+            "TERM_PROGRAM_VERSION": "0.9.0",
+        },
     )
     assert codex_env["EXISTING"] == "1"
+    assert codex_env["PATH"] == "/usr/bin"
+    assert "ORCA_PANE_KEY" not in codex_env
+    assert "orca_tab_id" not in codex_env
+    assert "TERM_PROGRAM" not in codex_env
+    assert "TERM_PROGRAM_VERSION" not in codex_env
     assert codex_env["NO_COLOR"] == "1"
     assert codex_env["CI"] == "1"
     assert codex_env["CODEX_NON_INTERACTIVE"] == "1"
@@ -239,6 +269,21 @@ def test_build_install_env_sets_non_interactive_and_proxy() -> None:
     claude_env = build_install_env("claude", https_proxy="", base_env={})
     assert "CODEX_NON_INTERACTIVE" not in claude_env
     assert "HTTPS_PROXY" not in claude_env
+
+    proxy_env = build_proxy_env(
+        "http://127.0.0.1:8888",
+        base_env={
+            "PATH": "/usr/bin",
+            "ORCA_AGENT_PANE": "pane-2",
+            "TERM_PROGRAM": "WezTerm",
+            "TERM_PROGRAM_VERSION": "2026",
+        },
+    )
+    assert proxy_env["PATH"] == "/usr/bin"
+    assert "ORCA_AGENT_PANE" not in proxy_env
+    assert proxy_env["TERM_PROGRAM"] == "WezTerm"
+    assert proxy_env["TERM_PROGRAM_VERSION"] == "2026"
+    assert proxy_env["HTTPS_PROXY"] == "http://127.0.0.1:8888"
 
 
 def test_windows_wrapper_script_sets_tls12_proxy_and_escapes_single_quotes() -> None:

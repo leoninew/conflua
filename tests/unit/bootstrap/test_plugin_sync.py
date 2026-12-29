@@ -439,19 +439,29 @@ def test_host_cli_run_disables_agy_auto_update(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("AGY_CLI_DISABLE_AUTO_UPDATE", raising=False)
+    monkeypatch.setenv("ORCA_PANE_KEY", "pane-leak")
+    monkeypatch.setenv("TERM_PROGRAM", "Orca")
+    monkeypatch.setenv("TERM_PROGRAM_VERSION", "1.0.0")
     monkeypatch.setattr(sync, "monotonic", lambda: 100.0)
     run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="[]", stderr=""))
     monkeypatch.setattr(subprocess, "run", run)
 
     agy_host = sync.HostCli("agy", "agy", tmp_path, {}, deadline=1000.0)
     agy_host.run("plugin", "list")
-    assert run.call_args.kwargs["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+    agy_env = run.call_args.kwargs["env"]
+    assert agy_env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true"
+    assert not any(key.upper().startswith("ORCA_") for key in agy_env)
+    assert not any(key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in agy_env)
     assert run.call_args.kwargs["creationflags"] == getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
     run.reset_mock()
     codex_host = sync.HostCli("codex", "codex", tmp_path, {}, deadline=1000.0)
     codex_host.run("plugin", "list")
-    assert run.call_args.kwargs["env"] is None
+    codex_env = run.call_args.kwargs["env"]
+    assert isinstance(codex_env, dict)
+    assert "AGY_CLI_DISABLE_AUTO_UPDATE" not in codex_env
+    assert not any(key.upper().startswith("ORCA_") for key in codex_env)
+    assert not any(key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in codex_env)
 
 
 def test_agy_windows_lock_retries_and_succeeds_without_fallback(

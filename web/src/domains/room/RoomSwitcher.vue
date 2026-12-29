@@ -9,8 +9,13 @@
         :has-activity="roomHasActivity"
         :has-unread="roomHasUnread"
         :has-any-unread="hasAnyUnread"
+        :collapsed-room-ids="effectiveCollapsedRoomIds"
+        :can-collapse-room="canCollapseTab"
+        @select="handleSelectRoom"
         @create="startCreate"
         @edit="startEdit"
+        @collapse="handleCollapseRoom"
+        @uncollapse="handleUncollapseRoom"
         @remove="startDelete"
         @mark-read="handleMarkRoomRead"
         @mark-all-read="handleMarkAllRead"
@@ -372,7 +377,13 @@
   );
 
   function canCollapseTab(roomId: string): boolean {
-    return canCollapseRoom(rooms.value, collapsedRoomSet.value, activeRoomId.value, roomId);
+    return canCollapseRoom(
+      rooms.value,
+      collapsedRoomSet.value,
+      activeRoomId.value,
+      roomId,
+      collapsingRoomId.value,
+    );
   }
 
   function moveVisibleTab(roomId: string, delta: -1 | 1): void {

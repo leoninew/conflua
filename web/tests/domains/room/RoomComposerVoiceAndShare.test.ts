@@ -139,6 +139,7 @@ vi.mock("@/domains/remote/DesktopPeerSwitcher.vue", () => ({
 
 vi.mock("@/domains/remote/desktopPeerSwitcher", () => ({
   useDesktopPeerSwitcher: () => ({ available: ref(false) }),
+  useOptionalDesktopPeerSwitcher: () => undefined,
 }));
 
 vi.mock("@/domains/remote/RemoteInstanceButton.vue", () => ({

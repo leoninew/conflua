@@ -149,6 +149,12 @@
   inset: 0;
   background: hsl(var(--shadow-color) / 0.32);
 }
+.dialog-overlay.desktop-exit-overlay {
+  z-index: 80;
+}
+.app-dialog.desktop-exit-dialog {
+  z-index: 90;
+}
 .dialog-heading {
   display: flex;
   align-items: center;

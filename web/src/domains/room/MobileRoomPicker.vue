@@ -33,12 +33,12 @@
         />
       </div>
 
-      <DropdownMenuRoot v-if="rooms.length > 1" :open="sortMenuOpen" @update:open="setSortMenuOpen">
+      <DropdownMenuRoot v-if="showSortTrigger" :open="sortMenuOpen" @update:open="setSortMenuOpen">
         <DropdownMenuTrigger as-child>
           <button
             type="button"
             class="mobile-project-sort-trigger"
-            :class="{ 'is-active': isCustomSort }"
+            :class="{ 'is-active': isSortTriggerActive }"
             :aria-label="sortTriggerAriaLabel"
             :title="sortTriggerAriaLabel"
           >
@@ -52,6 +52,11 @@
             <span
               v-if="sortPreference.unreadFirst && sortPreference.mode !== 'default'"
               class="navigation-message-dot mobile-project-sort-unread-dot"
+              aria-hidden="true"
+            />
+            <span
+              v-if="hasHiddenCollapsedActivity"
+              class="navigation-message-dot mobile-project-sort-collapsed-dot"
               aria-hidden="true"
             />
           </button>
@@ -96,7 +101,30 @@
                 <span class="mobile-project-sort-option-dot" aria-hidden="true">
                   <span class="navigation-message-dot" />
                 </span>
-                <span>{{ t("navigation.sortUnreadFirst") }}</span>
+                <span class="mobile-project-sort-option-label">{{
+                  t("navigation.sortUnreadFirst")
+                }}</span>
+              </span>
+              <span class="mobile-project-sort-check" aria-hidden="true">
+                <DropdownMenuItemIndicator>
+                  <AppIcon name="check" />
+                </DropdownMenuItemIndicator>
+              </span>
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem
+              :model-value="showCollapsed"
+              class="room-menu-action mobile-project-sort-option"
+              :aria-label="showCollapsedOptionAriaLabel"
+              @update:model-value="handleToggleShowCollapsed"
+            >
+              <span class="mobile-project-sort-option-main">
+                <AppIcon name="chevrons-up-down" />
+                <span class="mobile-project-sort-option-label">{{ showCollapsedOptionLabel }}</span>
+                <span
+                  v-if="hasHiddenCollapsedActivity"
+                  class="navigation-message-dot mobile-project-sort-collapsed-option-dot"
+                  aria-hidden="true"
+                />
               </span>
               <span class="mobile-project-sort-check" aria-hidden="true">
                 <DropdownMenuItemIndicator>
@@ -116,7 +144,10 @@
         v-for="room in displayedRooms"
         :key="room.id"
         class="mobile-project-row"
-        :class="{ 'is-current': room.id === activeRoomId }"
+        :class="{
+          'is-current': room.id === activeRoomId,
+          'is-collapsed': isRoomCollapsed(room.id),
+        }"
         role="listitem"
       >
         <button
@@ -134,6 +165,9 @@
               :title="projectDisplayPath(room)"
               >{{ formatProjectPathSummary(projectDisplayPath(room)) }}</span
             >
+          </span>
+          <span v-if="isRoomCollapsed(room.id)" class="mobile-project-collapsed-badge">
+            {{ t("navigation.collapsed") }}
           </span>
           <span class="mobile-project-status" aria-hidden="true">
             <AppIcon v-if="room.id === activeRoomId" name="check" />
@@ -173,6 +207,21 @@
               </DropdownMenuItem>
               <DropdownMenuItem class="room-menu-action" @select="triggerEdit(room)">
                 <AppIcon name="edit" />{{ t("navigation.edit") }}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                v-if="isRoomCollapsed(room.id)"
+                class="room-menu-action"
+                @select="triggerUncollapse(room)"
+              >
+                <AppIcon name="chevrons-up-down" />{{ t("navigation.uncollapse") }}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                v-else
+                class="room-menu-action"
+                :disabled="!roomCanCollapse(room.id)"
+                @select="triggerCollapse(room)"
+              >
+                <AppIcon name="chevrons-down-up" />{{ t("navigation.collapse") }}
               </DropdownMenuItem>
               <DropdownMenuItem
                 class="room-menu-action room-menu-danger"
@@ -229,7 +278,6 @@
   } from "reka-ui";
   import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
-  import { useRouter } from "vue-router";
 
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
@@ -243,10 +291,13 @@
   } from "@/domains/room/mobileProjectSort";
   import {
     countUnreadProjects,
-    filterProjects,
     formatProjectPathSummary,
     projectDisplayPath,
   } from "@/domains/room/projectDisplay";
+  import {
+    normalizeEffectiveCollapsedRoomIds,
+    resolveMobilePickerRooms,
+  } from "@/domains/room/roomTabCollapse";
   import { useBackHandler } from "@/services/mobileBack";
   import type { Room } from "@/services/roomApi";
 
@@ -259,18 +310,23 @@
     hasActivity: (roomId: string) => boolean;
     hasUnread?: (roomId: string) => boolean;
     hasAnyUnread?: boolean;
+    collapsedRoomIds?: ReadonlySet<string>;
+    canCollapseRoom?: (roomId: string) => boolean;
   }>();
   const emit = defineEmits<{
+    select: [room: Room];
     create: [];
     edit: [room: Room];
+    collapse: [room: Room];
+    uncollapse: [room: Room];
     remove: [room: Room];
     markRead: [room: Room];
     markAllRead: [];
   }>();
   const { t, locale } = useI18n();
-  const router = useRouter();
   const open = ref(false);
   const searchQuery = ref("");
+  const showCollapsed = ref(false);
   const openMenuRoomId = ref<string>();
   const sortMenuOpen = ref(false);
   const sortAnnouncement = ref("");
@@ -278,7 +334,44 @@
   const { sortPreference, isCustomSort, setSortMode, setUnreadFirst } = useMobileProjectSort();
 
   const currentRoom = computed(() => props.rooms.find((room) => room.id === props.activeRoomId));
-  const filteredRooms = computed(() => filterProjects(props.rooms, searchQuery.value));
+  const effectiveCollapsedSet = computed(() =>
+    normalizeEffectiveCollapsedRoomIds(props.rooms, props.collapsedRoomIds, props.activeRoomId),
+  );
+  const collapsedCount = computed(() => effectiveCollapsedSet.value.size);
+  const isRoomCollapsed = (roomId: string) => effectiveCollapsedSet.value.has(roomId);
+  const roomCanCollapse = (roomId: string) =>
+    props.canCollapseRoom
+      ? props.canCollapseRoom(roomId)
+      : !effectiveCollapsedSet.value.has(roomId) &&
+        props.rooms.length - effectiveCollapsedSet.value.size > 1;
+  const hasCollapsedActivity = computed(() =>
+    props.rooms.some(
+      (room) => effectiveCollapsedSet.value.has(room.id) && props.hasActivity(room.id),
+    ),
+  );
+  const hasHiddenCollapsedActivity = computed(
+    () => !showCollapsed.value && hasCollapsedActivity.value,
+  );
+  const showSortTrigger = computed(() => props.rooms.length > 1 || collapsedCount.value > 0);
+  const isSortTriggerActive = computed(() => isCustomSort.value || showCollapsed.value);
+  const showCollapsedOptionLabel = computed(() =>
+    collapsedCount.value > 0
+      ? t("navigation.showCollapsedProjectsCount", { count: collapsedCount.value })
+      : t("navigation.showCollapsedProjects"),
+  );
+  const showCollapsedOptionAriaLabel = computed(() =>
+    hasHiddenCollapsedActivity.value
+      ? `${showCollapsedOptionLabel.value} · ${t("navigation.collapsedProjectsHaveUnread")}`
+      : undefined,
+  );
+  const filteredRooms = computed(() =>
+    resolveMobilePickerRooms(props.rooms, {
+      collapsedRoomIds: effectiveCollapsedSet.value,
+      activeRoomId: props.activeRoomId,
+      showCollapsed: showCollapsed.value,
+      searchQuery: searchQuery.value,
+    }),
+  );
   const displayedRooms = computed(() =>
     sortProjects(filteredRooms.value, sortPreference.value, {
       locale: locale.value,
@@ -344,13 +437,20 @@
 
   const sortTriggerAriaLabel = computed(() => {
     const { mode, unreadFirst } = sortPreference.value;
-    if (mode === "default" && unreadFirst) {
-      return t("navigation.sortProjectsAria", { label: t("navigation.sortUnreadFirst") });
+    const base =
+      mode === "default" && unreadFirst
+        ? t("navigation.sortProjectsAria", { label: t("navigation.sortUnreadFirst") })
+        : unreadFirst
+          ? t("navigation.sortProjectsWithUnreadAria", { label: sortTriggerShortLabel.value })
+          : t("navigation.sortProjectsAria", { label: sortTriggerShortLabel.value });
+    const notes: string[] = [];
+    if (showCollapsed.value) {
+      notes.push(t("navigation.showingCollapsedProjects"));
     }
-    const label = sortTriggerShortLabel.value;
-    return unreadFirst
-      ? t("navigation.sortProjectsWithUnreadAria", { label })
-      : t("navigation.sortProjectsAria", { label });
+    if (hasHiddenCollapsedActivity.value) {
+      notes.push(t("navigation.collapsedProjectsHaveUnread"));
+    }
+    return notes.length ? `${base} · ${notes.join(" · ")}` : base;
   });
 
   function sortModeLabel(mode: MobileProjectSortMode): string {
@@ -391,17 +491,15 @@
     sortAnnouncement.value = "";
     if (show) {
       searchQuery.value = "";
+      showCollapsed.value = false;
     }
   });
 
-  watch(
-    () => props.rooms.length,
-    (count) => {
-      if (count <= 1) {
-        sortMenuOpen.value = false;
-      }
-    },
-  );
+  watch(showSortTrigger, (visible) => {
+    if (!visible) {
+      sortMenuOpen.value = false;
+    }
+  });
 
   useBackHandler(
     () => sortMenuOpen.value,
@@ -441,6 +539,18 @@
     announceSortChange();
   }
 
+  function handleToggleShowCollapsed(checked: boolean | "indeterminate"): void {
+    const next = checked === true;
+    if (next === showCollapsed.value) {
+      return;
+    }
+    showCollapsed.value = next;
+    sortAnnouncement.value = t(
+      next ? "navigation.showCollapsedAnnounced" : "navigation.hideCollapsedAnnounced",
+      { count: displayedRooms.value.length },
+    );
+  }
+
   function setMenuOpen(roomId: string, isOpen: boolean): void {
     if (isOpen) {
       sortMenuOpen.value = false;
@@ -454,7 +564,7 @@
     openMenuRoomId.value = undefined;
     sortMenuOpen.value = false;
     open.value = false;
-    void router.push({ name: "room-entry", params: { roomId: room.id } });
+    emit("select", room);
   }
 
   function triggerEdit(room: Room): void {
@@ -462,6 +572,21 @@
     sortMenuOpen.value = false;
     open.value = false;
     emit("edit", room);
+  }
+
+  function triggerCollapse(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
+    if (!roomCanCollapse(room.id)) {
+      return;
+    }
+    emit("collapse", room);
+  }
+
+  function triggerUncollapse(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
+    emit("uncollapse", room);
   }
 
   function triggerDelete(room: Room): void {
@@ -576,6 +701,7 @@
     transform: translateY(-50%);
   }
   .mobile-project-sort-trigger {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -627,9 +753,15 @@
   .mobile-project-sort-unread-dot {
     flex: none;
   }
+  .mobile-project-sort-collapsed-dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    pointer-events: none;
+  }
   :global(.room-switcher-menu.mobile-project-sort-menu) {
     min-width: 196px;
-    max-width: min(260px, calc(100vw - 24px));
+    max-width: min(280px, calc(100vw - 24px));
   }
   :global(.mobile-project-sort-option) {
     justify-content: space-between;
@@ -646,6 +778,17 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+  }
+  :global(.mobile-project-sort-option-main svg) {
+    flex: none;
+  }
+  :global(.mobile-project-sort-option-label) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  :global(.mobile-project-sort-collapsed-option-dot) {
+    flex: none;
   }
   :global(.mobile-project-sort-option-dot) {
     display: inline-flex;
@@ -717,6 +860,21 @@
   }
   .mobile-project-row.is-current .mobile-project-name {
     color: hsl(var(--primary));
+  }
+  .mobile-project-row.is-collapsed .mobile-project-name {
+    color: hsl(var(--muted-foreground));
+  }
+  .mobile-project-collapsed-badge {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: hsl(var(--muted));
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 500;
   }
   .mobile-project-path {
     overflow: hidden;

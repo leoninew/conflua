@@ -357,3 +357,155 @@ def test_rebuild_and_restart_macos_forwards_signing_env_without_secret_leak(
     log_text = log_path.read_text(encoding="utf-8")
     assert "macOS signing mode: p12" in log_text
     assert "top-secret-password" not in log_text
+
+
+def test_build_desktop_launch_env_strips_orca_make_and_orca_term_program(
+    restart_script: ModuleType, monkeypatch: MonkeyPatch
+) -> None:
+    orca_env = restart_script.build_desktop_launch_env(
+        {
+            "PATH": r"C:\Tools;C:\Windows\System32",
+            "CONFLUA_PROFILE": "prod",
+            "HTTPS_PROXY": "http://127.0.0.1:7890",
+            "ORCA": "keep-without-underscore",
+            "MY_ORCA_VAR": "keep-non-prefix",
+            "ORCA_PANE_KEY": "pane-1",
+            "orca_tab_id": "tab-2",
+            "Orca_Agent_Hook_Endpoint": "http://127.0.0.1:9999",
+            "MAKE_TERMOUT": "/dev/pts/1",
+            "make_termerr": "/dev/pts/2",
+            "TERM_PROGRAM": " Orca ",
+            "TERM_PROGRAM_VERSION": "1.2.3",
+        }
+    )
+
+    assert orca_env == {
+        "PATH": r"C:\Tools;C:\Windows\System32",
+        "CONFLUA_PROFILE": "prod",
+        "HTTPS_PROXY": "http://127.0.0.1:7890",
+        "ORCA": "keep-without-underscore",
+        "MY_ORCA_VAR": "keep-non-prefix",
+    }
+
+    non_orca_env = restart_script.build_desktop_launch_env(
+        {
+            "PATH": "/usr/local/bin:/usr/bin",
+            "ORCA_PANE_KEY": "pane-2",
+            "MAKE_TERMOUT": "/dev/ttys001",
+            "TERM_PROGRAM": "WezTerm",
+            "TERM_PROGRAM_VERSION": "20260101",
+        }
+    )
+    assert non_orca_env == {
+        "PATH": "/usr/local/bin:/usr/bin",
+        "TERM_PROGRAM": "WezTerm",
+        "TERM_PROGRAM_VERSION": "20260101",
+    }
+
+    monkeypatch.setenv("ORCA_PANE_KEY", "from-os-env")
+    monkeypatch.setenv("MAKE_TERMOUT", "/dev/pts/9")
+    monkeypatch.setenv("TERM_PROGRAM", "Orca")
+    monkeypatch.setenv("TERM_PROGRAM_VERSION", "9.9.9")
+    monkeypatch.setenv("CONFLUA_TEST_KEEP", "preserved")
+
+    from_os = restart_script.build_desktop_launch_env()
+    assert not any(key.upper().startswith("ORCA_") for key in from_os)
+    assert not any(key.upper() in {"MAKE_TERMOUT", "MAKE_TERMERR"} for key in from_os)
+    assert not any(key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in from_os)
+    assert from_os["CONFLUA_TEST_KEEP"] == "preserved"
+    assert any(key.upper() == "PATH" for key in from_os)
+
+
+def test_launch_desktop_app_passes_sanitized_env_on_windows(
+    restart_script: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    package_dir = tmp_path / "dist" / "conflua"
+    package_dir.mkdir(parents=True)
+    executable = package_dir / "conflua.exe"
+    executable.write_bytes(b"stub")
+
+    monkeypatch.setenv("ORCA_PANE_KEY", "pane-win")
+    monkeypatch.setenv("orca_agent_hook_port", "4567")
+    monkeypatch.setenv("MAKE_TERMOUT", "/dev/pts/1")
+    monkeypatch.setenv("MAKE_TERMERR", "/dev/pts/2")
+    monkeypatch.setenv("TERM_PROGRAM", "Orca")
+    monkeypatch.setenv("TERM_PROGRAM_VERSION", "1.0.0")
+    monkeypatch.setenv("CONFLUA_TEST_KEEP", "win-ok")
+
+    captured: dict[str, object] = {}
+
+    class DummyProcess:
+        pid = 54321
+
+    def fake_popen(command: Sequence[str], **kwargs: object) -> DummyProcess:
+        captured["command"] = list(command)
+        captured["kwargs"] = dict(kwargs)
+        return DummyProcess()
+
+    monkeypatch.setattr(restart_script.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(restart_script.psutil, "pid_exists", lambda pid: pid == 54321)
+
+    with restart_script.Logger(None) as logger:
+        pid = restart_script.launch_desktop_app(
+            package_dir,
+            executable,
+            logger,
+            platform_name="win32",
+            sleep_fn=lambda _: None,
+        )
+
+    assert pid == 54321
+    assert captured["command"] == [str(executable)]
+    kwargs = captured["kwargs"]
+    assert isinstance(kwargs, dict)
+    assert kwargs["cwd"] == package_dir
+    env = kwargs["env"]
+    assert isinstance(env, dict)
+    assert not any(key.upper().startswith("ORCA_") for key in env)
+    assert not any(key.upper() in {"MAKE_TERMOUT", "MAKE_TERMERR"} for key in env)
+    assert not any(key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in env)
+    assert env["CONFLUA_TEST_KEEP"] == "win-ok"
+    assert any(key.upper() == "PATH" for key in env)
+
+
+def test_launch_desktop_app_passes_sanitized_env_on_macos(
+    restart_script: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    package_dir = tmp_path / "dist" / "Conflua.app"
+    executable = package_dir / "Contents" / "MacOS" / "conflua"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"stub")
+
+    monkeypatch.setenv("ORCA_PANE_KEY", "pane-mac")
+    monkeypatch.setenv("MAKE_TERMOUT", "/dev/ttys001")
+    monkeypatch.setenv("TERM_PROGRAM", "Orca")
+    monkeypatch.setenv("TERM_PROGRAM_VERSION", "2.0.0")
+    monkeypatch.setenv("CONFLUA_TEST_KEEP", "mac-ok")
+
+    recorded: list[tuple[list[str], dict[str, object]]] = []
+
+    def fake_run(command: Sequence[str], **kwargs: object) -> None:
+        recorded.append((list(command), dict(kwargs)))
+
+    monkeypatch.setattr(restart_script.subprocess, "run", fake_run)
+
+    with restart_script.Logger(None) as logger:
+        result = restart_script.launch_desktop_app(
+            package_dir,
+            executable,
+            logger,
+            platform_name="darwin",
+        )
+
+    assert result is None
+    assert len(recorded) == 1
+    cmd, kwargs = recorded[0]
+    assert cmd == ["/usr/bin/open", "-a", str(package_dir)]
+    assert kwargs["check"] is True
+    env = kwargs["env"]
+    assert isinstance(env, dict)
+    assert not any(key.upper().startswith("ORCA_") for key in env)
+    assert not any(key.upper() in {"MAKE_TERMOUT", "MAKE_TERMERR"} for key in env)
+    assert not any(key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in env)
+    assert env["CONFLUA_TEST_KEEP"] == "mac-ok"
+    assert any(key.upper() == "PATH" for key in env)

@@ -5,6 +5,8 @@ import {
   mergeVisibleRoomOrder,
   moveVisibleRoomOrder,
   nextRoomAfterCollapse,
+  normalizeEffectiveCollapsedRoomIds,
+  resolveMobilePickerRooms,
   resolveVisibleRooms,
 } from "@/domains/room/roomTabCollapse";
 import type { Room } from "@/services/roomApi";
@@ -54,6 +56,8 @@ describe("roomTabCollapse", () => {
     expect(canCollapseRoom(rooms, new Set(["b", "c"]), "a", "b")).toBe(false);
     expect(canCollapseRoom(rooms, new Set(["b", "c", "d"]), "a", "a")).toBe(false);
     expect(canCollapseRoom([makeRoom("a")], new Set(), "a", "a")).toBe(false);
+    // While active room "a" is transitioning into collapsed state, remaining sole room "d" cannot also be collapsed
+    expect(canCollapseRoom(rooms, new Set(["a", "b", "c"]), "a", "d", "a")).toBe(false);
   });
 
   it("selects the next visible room or previous when collapsing the last visible tab", () => {
@@ -87,5 +91,74 @@ describe("roomTabCollapse", () => {
     ]);
     expect(moveVisibleRoomOrder(full, visible, "a", -1)).toBeUndefined();
     expect(moveVisibleRoomOrder(full, visible, "e", 1)).toBeUndefined();
+  });
+
+  it("normalizes collapsed room IDs for mobile while preserving at least one visible room", () => {
+    expect([...normalizeEffectiveCollapsedRoomIds(rooms, undefined, "a")]).toEqual([]);
+    expect([
+      ...normalizeEffectiveCollapsedRoomIds(rooms, new Set(["b", "missing", "d"]), "a"),
+    ]).toEqual(["b", "d"]);
+
+    // Never leaves every room collapsed: preserves active room when valid, else first room
+    expect([
+      ...normalizeEffectiveCollapsedRoomIds(rooms, new Set(["a", "b", "c", "d"]), "c"),
+    ]).toEqual(["a", "b", "d"]);
+    expect([
+      ...normalizeEffectiveCollapsedRoomIds(rooms, new Set(["a", "b", "c", "d"]), undefined),
+    ]).toEqual(["b", "c", "d"]);
+  });
+
+  it("resolves mobile picker rooms with default hiding, explicit showCollapsed toggle, and search penetration", () => {
+    const collapsed = new Set(["b", "d"]);
+
+    // Default hides collapsed rooms
+    expect(
+      resolveMobilePickerRooms(rooms, {
+        collapsedRoomIds: collapsed,
+        activeRoomId: "a",
+        showCollapsed: false,
+        searchQuery: "",
+      }).map((r) => r.id),
+    ).toEqual(["a", "c"]);
+
+    // Show collapsed includes all rooms
+    expect(
+      resolveMobilePickerRooms(rooms, {
+        collapsedRoomIds: collapsed,
+        activeRoomId: "a",
+        showCollapsed: true,
+        searchQuery: "",
+      }).map((r) => r.id),
+    ).toEqual(["a", "b", "c", "d"]);
+
+    // Non-empty search penetrates collapsed rooms even when showCollapsed is false
+    expect(
+      resolveMobilePickerRooms(rooms, {
+        collapsedRoomIds: collapsed,
+        activeRoomId: "a",
+        showCollapsed: false,
+        searchQuery: "b",
+      }).map((r) => r.id),
+    ).toEqual(["b"]);
+
+    // Whitespace-only query keeps default hidden behavior
+    expect(
+      resolveMobilePickerRooms(rooms, {
+        collapsedRoomIds: collapsed,
+        activeRoomId: "a",
+        showCollapsed: false,
+        searchQuery: "   ",
+      }).map((r) => r.id),
+    ).toEqual(["a", "c"]);
+
+    // All-collapsed fallback still returns at least one room
+    expect(
+      resolveMobilePickerRooms(rooms, {
+        collapsedRoomIds: new Set(["a", "b", "c", "d"]),
+        activeRoomId: "c",
+        showCollapsed: false,
+        searchQuery: "",
+      }).map((r) => r.id),
+    ).toEqual(["c"]);
   });
 });

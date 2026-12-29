@@ -76,7 +76,12 @@ def test_proxy_transport_and_codex_driver_forward_proxy_env(
 ) -> None:
     proxy = "http://127.0.0.1:7890"
     popen_envs: list[dict[str, str] | None] = []
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("https_proxy", raising=False)
     monkeypatch.setenv("NO_PROXY", "localhost")
+    monkeypatch.setenv("ORCA_PANE_KEY", "pane-leak")
+    monkeypatch.setenv("TERM_PROGRAM", "Orca")
+    monkeypatch.setenv("TERM_PROGRAM_VERSION", "1.0.0")
     monkeypatch.setattr("conflua.infrastructure.codex.rpc._launch_command", list)
 
     def fake_popen(*_args: object, **kwargs: object) -> object:
@@ -94,10 +99,16 @@ def test_proxy_transport_and_codex_driver_forward_proxy_env(
             env={"HTTPS_PROXY": proxy, "https_proxy": proxy},
         ).open()
 
-    assert popen_envs[0] is None
+    assert popen_envs[0] is not None
+    assert popen_envs[0]["NO_PROXY"] == "localhost"
+    assert "HTTPS_PROXY" not in popen_envs[0]
+    assert not any(key.upper().startswith("ORCA_") for key in popen_envs[0])
+    assert not any(key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in popen_envs[0])
     assert popen_envs[1] is not None
     assert popen_envs[1]["HTTPS_PROXY"] == popen_envs[1]["https_proxy"] == proxy
     assert popen_envs[1]["NO_PROXY"] == "localhost"
+    assert not any(key.upper().startswith("ORCA_") for key in popen_envs[1])
+    assert not any(key.upper() in {"TERM_PROGRAM", "TERM_PROGRAM_VERSION"} for key in popen_envs[1])
 
     proxy_calls: list[dict[str, object]] = []
     fake_rpc = Mock()

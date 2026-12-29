@@ -8,6 +8,8 @@ import sys
 from collections.abc import Iterable, MutableMapping
 from pathlib import Path
 
+from conflua.infrastructure.runtimes.network import sanitize_host_terminal_env
+
 logger = logging.getLogger("conflua.desktop.shell_env")
 
 _START_MARKER = "__CONFLUA_ENV_START__"
@@ -61,7 +63,7 @@ _IGNORED_ENV_KEYS = frozenset(
         "XPC_SERVICE_NAME",
     }
 )
-_IGNORED_ENV_PREFIXES = ("_", "CONFLUA_", "PYINSTALLER_", "DYLD_", "LD_")
+_IGNORED_ENV_PREFIXES = ("_", "CONFLUA_", "PYINSTALLER_", "DYLD_", "LD_", "ORCA_")
 _PROBE_STRIPPED_KEYS = frozenset({"PYTHONHOME", "PYTHONPATH"})
 _PROBE_STRIPPED_PREFIXES = ("DYLD_", "_PYI_", "_MEIPASS")
 
@@ -105,7 +107,7 @@ def _resolve_user_shell(environ: MutableMapping[str, str]) -> str:
 def _sanitize_probe_env(environ: MutableMapping[str, str]) -> dict[str, str]:
     return {
         key: value
-        for key, value in environ.items()
+        for key, value in sanitize_host_terminal_env(environ).items()
         if key not in _PROBE_STRIPPED_KEYS and not key.startswith(_PROBE_STRIPPED_PREFIXES)
     }
 
@@ -200,9 +202,10 @@ def _merge_path(
 
 
 def _should_import_env_key(key: str) -> bool:
-    if key == "PATH" or key in _IGNORED_ENV_KEYS:
+    upper = key.upper()
+    if upper == "PATH" or key in _IGNORED_ENV_KEYS or upper in _IGNORED_ENV_KEYS:
         return False
-    return not key.startswith(_IGNORED_ENV_PREFIXES)
+    return not upper.startswith(_IGNORED_ENV_PREFIXES)
 
 
 def hydrate_macos_shell_environment(

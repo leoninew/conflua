@@ -41,6 +41,7 @@ const sampleRooms: Room[] = [
 
 let capturedSearchProps: Record<string, unknown> = {};
 let capturedOverviewDialogOpen: boolean | undefined;
+let renderClosedDialogs = false;
 let tooltipPropsList: Array<Record<string, unknown>> = [];
 const capturedDropdownItems: Array<{
   menuLabel?: string;
@@ -82,7 +83,9 @@ vi.mock("reka-ui", async (importOriginal) => {
       h(props.as || "div", attrs, slots.default?.()),
     DialogRoot: (props: { open?: boolean }, { slots }: SetupContext) => {
       capturedOverviewDialogOpen = props.open;
-      return props.open ? h("div", { "data-dialog-open": "true" }, slots.default?.()) : null;
+      return props.open || renderClosedDialogs
+        ? h("div", { "data-dialog-open": props.open ? "true" : "false" }, slots.default?.())
+        : null;
     },
     DialogPortal: passthrough,
     DialogOverlay: () => h("div", { class: "dialog-overlay" }),
@@ -117,6 +120,14 @@ vi.mock("reka-ui", async (importOriginal) => {
       });
       return h("button", { type: "button", disabled }, rendered);
     },
+    DropdownMenuCheckboxItem: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
+      h("div", { ...attrs, role: "menuitemcheckbox" }, slots.default?.()),
+    DropdownMenuItemIndicator: passthrough,
+    DropdownMenuRadioGroup: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
+      h("div", attrs, slots.default?.()),
+    DropdownMenuRadioItem: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
+      h("div", { ...attrs, role: "menuitemradio" }, slots.default?.()),
+    DropdownMenuSeparator: () => h("hr"),
     TooltipProvider: passthrough,
     TooltipRoot: passthrough,
     TooltipTrigger: passthrough,
@@ -223,6 +234,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     resetKeyboardShortcutsForTest();
     capturedSearchProps = {};
     capturedOverviewDialogOpen = undefined;
+    renderClosedDialogs = false;
     tooltipPropsList = [];
     capturedDropdownItems.length = 0;
     currentMenuLabel = undefined;
@@ -970,5 +982,115 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     overviewBetaMarkRead!.onSelect?.();
     expect(onMarkRead).toHaveBeenCalledWith(sampleRooms[1]);
     expect(markAllSpy).not.toHaveBeenCalled();
+  });
+
+  it("wires mobile RoomSwitcher collapsing, unread collapsed indicator, last-visible guard, and uncollapse on selection", async () => {
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/", name: "room", component: { render: () => h("div") } },
+        { path: "/room/:roomId", name: "room-entry", component: { render: () => h("div") } },
+      ],
+    });
+    await router.push("/room/room-1");
+    await router.isReady();
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      localStorage: {
+        getItem: () => null,
+        setItem: vi.fn(),
+        removeItem: vi.fn(),
+      },
+    });
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const uiOrder = useUiOrderStore(pinia);
+    const collapseSpy = vi.spyOn(uiOrder, "collapseRoom").mockImplementation((roomId: string) => {
+      if (!uiOrder.collapsedRooms.includes(roomId)) {
+        uiOrder.collapsedRooms = [...uiOrder.collapsedRooms, roomId];
+      }
+    });
+    const uncollapseSpy = vi
+      .spyOn(uiOrder, "uncollapseRoom")
+      .mockImplementation((roomId: string) => {
+        uiOrder.collapsedRooms = uiOrder.collapsedRooms.filter((id) => id !== roomId);
+      });
+
+    const i18n = createAppI18n("zh-CN");
+    renderClosedDialogs = true;
+    const renderMobileSwitcher = async () => {
+      capturedDropdownItems.length = 0;
+      const app = createSSRApp({ render: () => h(RoomSwitcher) });
+      app.use(pinia);
+      app.use(router);
+      app.use(i18n);
+      return renderToString(app);
+    };
+
+    const initialHtml = await renderMobileSwitcher();
+    expect(initialHtml).toContain("mobile-room-trigger");
+    expect(initialHtml).toContain(">Alpha<");
+    expect(initialHtml).toContain(">Beta<");
+    expect(initialHtml).toContain(">Gamma<");
+
+    // Collapse non-active room-2 via mobile "..." menu
+    const betaMenuLabel = i18n.global.t("navigation.manageRoom", { name: "Beta" });
+    const betaCollapse = capturedDropdownItems.find(
+      (item) => item.menuLabel === betaMenuLabel && item.label === "折叠",
+    );
+    expect(betaCollapse).toBeDefined();
+    expect(betaCollapse!.disabled).toBe(false);
+    betaCollapse!.onSelect?.();
+    expect(collapseSpy).toHaveBeenCalledWith("room-2");
+    expect(selectRoomMock).not.toHaveBeenCalled();
+
+    // Collapsed room-2 with unread activity surfaces unread dot on sort trigger & count in menu
+    const activity = useNavigationActivity(pinia);
+    activity.apply([{ roomId: "room-2", channelId: "ch-1", latestSeq: 4, seenSeq: 0 }]);
+    const afterCollapseHtml = await renderMobileSwitcher();
+    expect(afterCollapseHtml).toContain(">Alpha<");
+    expect(afterCollapseHtml).not.toContain(">Beta<");
+    expect(afterCollapseHtml).toContain(">Gamma<");
+    expect(afterCollapseHtml).toContain("mobile-project-sort-collapsed-dot");
+    expect(afterCollapseHtml).toContain("mobile-project-sort-collapsed-option-dot");
+    expect(afterCollapseHtml).toContain('aria-label="项目排序：默认 · 折叠项目有新消息"');
+    expect(afterCollapseHtml).toContain("显示折叠项目（1）");
+
+    // Collapse active room-1 -> switches to adjacent visible room-3
+    const alphaMenuLabel = i18n.global.t("navigation.manageRoom", { name: "Alpha" });
+    const alphaCollapse = capturedDropdownItems.find(
+      (item) => item.menuLabel === alphaMenuLabel && item.label === "折叠",
+    );
+    expect(alphaCollapse).toBeDefined();
+    expect(alphaCollapse!.disabled).toBe(false);
+    alphaCollapse!.onSelect?.();
+    expect(collapseSpy).toHaveBeenCalledWith("room-1");
+    expect(selectRoomMock).toHaveBeenCalledWith(sampleRooms[2]);
+
+    // When only room-3 remains visible, its collapse action is disabled while sort trigger stays visible
+    await router.push("/room/room-3");
+    await router.isReady();
+    const lastVisibleHtml = await renderMobileSwitcher();
+    expect(lastVisibleHtml).toContain(">Gamma<");
+    expect(lastVisibleHtml).toContain("mobile-project-sort-trigger");
+    expect(lastVisibleHtml).toContain("显示折叠项目（2）");
+    const gammaMenuLabel = i18n.global.t("navigation.manageRoom", { name: "Gamma" });
+    const gammaCollapse = capturedDropdownItems.find(
+      (item) => item.menuLabel === gammaMenuLabel && item.label === "折叠",
+    );
+    expect(gammaCollapse?.disabled).toBe(true);
+
+    // Navigating to collapsed room-2 automatically uncollapses it
+    await router.push("/room/room-2");
+    await router.isReady();
+    await renderMobileSwitcher();
+    expect(uncollapseSpy).toHaveBeenCalledWith("room-2");
+    expect(uiOrder.collapsedRooms).not.toContain("room-2");
   });
 });

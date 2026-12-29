@@ -2,7 +2,7 @@
   <DialogRoot :open="open" @update:open="updateOpen">
     <DialogTrigger v-if="$slots.trigger" as-child><slot name="trigger" /></DialogTrigger>
     <DialogPortal>
-      <DialogOverlay class="dialog-overlay" />
+      <DialogOverlay class="dialog-overlay" :class="overlayClass" />
       <DialogContent
         class="app-dialog"
         :class="contentClass"
@@ -52,6 +52,7 @@
     open: boolean;
     title: string;
     busy: boolean;
+    overlayClass?: string;
     contentClass?: string;
     initialFocus?: string;
   }>();

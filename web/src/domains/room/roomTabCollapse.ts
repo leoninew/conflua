@@ -1,4 +1,67 @@
+import { filterProjects } from "@/domains/room/projectDisplay";
 import type { Room } from "@/services/roomApi";
+
+/**
+ * Filters collapsed room IDs down to existing rooms while ensuring at least one room
+ * stays uncollapsed whenever `rooms` is non-empty.
+ */
+export function normalizeEffectiveCollapsedRoomIds(
+  rooms: readonly Room[],
+  collapsedRoomIds: ReadonlySet<string> | undefined,
+  activeRoomId?: string,
+): Set<string> {
+  if (!rooms.length || !collapsedRoomIds || collapsedRoomIds.size === 0) {
+    return new Set();
+  }
+  const valid = new Set<string>();
+  for (const room of rooms) {
+    if (collapsedRoomIds.has(room.id)) {
+      valid.add(room.id);
+    }
+  }
+  if (valid.size >= rooms.length) {
+    const keepId =
+      activeRoomId && rooms.some((room) => room.id === activeRoomId) ? activeRoomId : rooms[0].id;
+    valid.delete(keepId);
+  }
+  return valid;
+}
+
+/**
+ * Resolves the rooms shown in the mobile project picker before sorting:
+ * - A non-empty search query matches across all rooms (including collapsed ones).
+ * - When `showCollapsed` is true, all rooms are included.
+ * - Otherwise collapsed rooms are hidden while preserving at least one visible room.
+ */
+export function resolveMobilePickerRooms(
+  rooms: readonly Room[],
+  options: {
+    collapsedRoomIds?: ReadonlySet<string>;
+    activeRoomId?: string;
+    showCollapsed: boolean;
+    searchQuery: string;
+  },
+): Room[] {
+  if (!rooms.length) {
+    return [];
+  }
+  const query = options.searchQuery.trim();
+  if (query.length > 0) {
+    return filterProjects(rooms, query);
+  }
+  if (options.showCollapsed) {
+    return [...rooms];
+  }
+  const collapsed = normalizeEffectiveCollapsedRoomIds(
+    rooms,
+    options.collapsedRoomIds,
+    options.activeRoomId,
+  );
+  if (collapsed.size === 0) {
+    return [...rooms];
+  }
+  return rooms.filter((room) => !collapsed.has(room.id));
+}
 
 /**
  * Returns the rooms shown in the desktop top tab strip.
@@ -32,8 +95,9 @@ export function canCollapseRoom(
   collapsedRoomIds: ReadonlySet<string>,
   activeRoomId: string | undefined,
   roomId: string,
+  collapsingRoomId?: string,
 ): boolean {
-  const visible = resolveVisibleRooms(rooms, collapsedRoomIds, activeRoomId);
+  const visible = resolveVisibleRooms(rooms, collapsedRoomIds, activeRoomId, collapsingRoomId);
   if (visible.length <= 1) {
     return false;
   }
