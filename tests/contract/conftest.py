@@ -215,7 +215,7 @@ class LiveServer:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute(
                 """
-                INSERT INTO sessions (id, room_id, name, provider, runtime, presence)
+                INSERT OR IGNORE INTO sessions (id, room_id, name, provider, runtime, presence)
                 VALUES (?, ?, ?, ?, ?, 'available')
                 """,
                 (session_id, room_id, name, runtime, runtime),
