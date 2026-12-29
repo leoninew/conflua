@@ -34,7 +34,7 @@
             v-model="description"
             maxlength="300"
             :disabled="busy || step === 'unknown'"
-            :clear-label="t('setup.clearDescription')"
+            :clear-label="t('channel.clearDescription')"
           />
         </div>
         <div class="setup-field">

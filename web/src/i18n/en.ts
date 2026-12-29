@@ -453,6 +453,7 @@ export default {
     name: "Channel name",
     description: "Channel description",
     clearName: "Clear channel name",
+    clearDescription: "Clear channel description",
     worktreeOption: "Create Git worktree",
     worktreeBaseBranch: "Base branch",
     worktreeBaseBranchPlaceholder: "e.g. develop or origin/main (uses current HEAD if blank)",

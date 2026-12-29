@@ -444,6 +444,7 @@ export default {
     name: "频道名称",
     description: "频道描述",
     clearName: "清空频道名称",
+    clearDescription: "清空频道描述",
     worktreeOption: "创建 Git worktree",
     worktreeBaseBranch: "基准分支",
     worktreeBaseBranchPlaceholder: "例如 develop 或 origin/main，留空使用当前 HEAD",
