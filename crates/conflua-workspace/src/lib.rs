@@ -7,6 +7,7 @@ pub mod local_git;
 pub mod models;
 pub mod path_policy;
 pub mod service;
+pub mod worktree;
 
 pub use dto::{
     WorkspaceFileResponse, WorkspaceGitChangesResponse, WorkspaceGitDiffResponse,
@@ -31,6 +32,14 @@ pub use path_policy::{
     DEFAULT_UNIFIED_DIFF_MAX_CHARS, IGNORED_DIR_NAMES, MAX_SEARCH_LIMIT, MAX_TREE_LIMIT,
 };
 pub use service::WorkspaceFilesService;
+pub use worktree::{
+    candidate_worktree_slugs, derive_worktree_slug, derive_worktree_slug_at,
+    normalize_workspace_identity, normalize_workspace_path, normalize_worktree_base_branch,
+    normalize_worktree_branch_name, normalize_worktree_name, sibling_worktree_path,
+    workspace_in_use, worktree_branch_name, CreatedWorktree, GitWorktreeDriver,
+    ResolvedWorktreeBase, RoomWorktreeContext, WorktreeRemovalPreview, WorktreeRemovalState,
+    GIT_WORKTREE_TIMEOUT_SECONDS, WORKTREE_NAME_MAX_LENGTH,
+};
 
 #[cfg(test)]
 mod tests {
@@ -264,5 +273,206 @@ mod tests {
         let deleted_diff = service.git_diff(&roots, "main", "delete_me.txt").unwrap();
         assert!(deleted_diff.original_exists && !deleted_diff.modified_exists);
         assert!(deleted_diff.unified_diff.contains("-gone"));
+    }
+
+    #[test]
+    fn worktree_naming_and_path_rules_match_python_contract() {
+        assert_eq!(normalize_worktree_name(" AI-MCP ").unwrap(), "ai-mcp");
+        assert_eq!(normalize_worktree_name("a").unwrap(), "a");
+        assert_eq!(
+            normalize_worktree_name("CON").unwrap_err().code,
+            "worktree_name_invalid"
+        );
+        assert_eq!(
+            normalize_worktree_name("-bad").unwrap_err().code,
+            "worktree_name_invalid"
+        );
+        assert_eq!(
+            normalize_worktree_base_branch("release/v1").unwrap(),
+            "release/v1"
+        );
+        assert_eq!(
+            normalize_worktree_base_branch("bad..ref").unwrap_err().code,
+            "worktree_base_branch_invalid"
+        );
+        assert_eq!(
+            normalize_worktree_base_branch("foo.lock").unwrap_err().code,
+            "worktree_base_branch_invalid"
+        );
+
+        assert_eq!(derive_worktree_slug("API Gateway 2"), "api-gateway-2");
+        let epoch = std::time::UNIX_EPOCH;
+        assert_eq!(derive_worktree_slug_at("中文频道", epoch), "wt-0101-1");
+        let fallback_candidates = candidate_worktree_slugs("wt-0101-1", 4);
+        assert_eq!(
+            fallback_candidates,
+            vec!["wt-0101-1", "wt-0101-2", "wt-0101-3", "wt-0101-4"]
+        );
+
+        assert_eq!(
+            sibling_worktree_path("/tmp/my-repo", "feat").unwrap(),
+            "/tmp/my-repo-feat"
+        );
+        assert_eq!(
+            sibling_worktree_path("/", "feat").unwrap_err().code,
+            "worktree_parent_required"
+        );
+        assert_eq!(worktree_branch_name("feat"), "conflua/feat");
+    }
+
+    #[test]
+    fn worktree_driver_context_create_preview_and_remove_lifecycle() {
+        let outer = tempdir().unwrap();
+        let repo = outer.path().join("demo");
+        let subdir = repo.join("sub");
+        let non_git = outer.path().join("plain");
+        fs::create_dir_all(&subdir).unwrap();
+        fs::create_dir_all(&non_git).unwrap();
+        init_repo(&repo);
+        git(&repo, &["branch", "release/v1"]);
+
+        let driver = GitWorktreeDriver::default();
+
+        // 1. Non-git directory
+        let non_ctx = driver.worktree_context(non_git.to_str().unwrap());
+        assert!(!non_ctx.is_git_repo);
+        assert!(!non_ctx.is_repository_root);
+        assert_eq!(non_ctx.error_code.as_deref(), Some("worktree_git_failed"));
+
+        // 2. Subdirectory of git repo -> isGitRepo=true, isRepositoryRoot=false
+        let sub_ctx = driver.worktree_context(subdir.to_str().unwrap());
+        assert!(sub_ctx.is_git_repo);
+        assert!(!sub_ctx.is_repository_root);
+        assert_eq!(
+            sub_ctx.error_code.as_deref(),
+            Some("worktree_repository_root_required")
+        );
+
+        // 3. Repository root -> full metadata
+        let root_ctx = driver.worktree_context(repo.to_str().unwrap());
+        assert!(root_ctx.is_git_repo);
+        assert!(root_ctx.is_repository_root);
+        assert_eq!(root_ctx.current_branch.as_deref(), Some("main"));
+        assert!(root_ctx.head_commit.as_ref().is_some_and(|c| c.len() == 40));
+        assert!(root_ctx.head_short_commit.is_some());
+        assert_eq!(root_ctx.branches.first().map(String::as_str), Some("main"));
+        assert!(root_ctx.branches.iter().any(|b| b == "release/v1"));
+        assert!(root_ctx.error_code.is_none());
+
+        // 4. Missing base_branch rejected strictly (never falls back to HEAD)
+        let missing_err = driver
+            .create_worktree(
+                repo.to_str().unwrap(),
+                "feat",
+                Some("bad-base"),
+                Some("nonexistent-branch"),
+                &[],
+            )
+            .unwrap_err();
+        assert_eq!(missing_err.code, "worktree_base_branch_not_found");
+
+        // 5. Explicit worktree_name + base_branch
+        let created = driver
+            .create_worktree(
+                repo.to_str().unwrap(),
+                "Feature One",
+                Some("api"),
+                Some("release/v1"),
+                &[],
+            )
+            .unwrap();
+        assert!(created.working_path.ends_with("/demo-api"));
+        assert_eq!(created.branch, "conflua/api");
+        assert_eq!(created.base_branch.as_deref(), Some("release/v1"));
+        assert_eq!(created.base_commit, root_ctx.head_commit.unwrap());
+        assert!(Path::new(&created.working_path).is_dir());
+
+        // 6. Auto-derived slug avoids collision with demo-api
+        let created2 = driver
+            .create_worktree(repo.to_str().unwrap(), "api", None, None, &[])
+            .unwrap();
+        assert!(created2.working_path.ends_with("/demo-api-2"));
+        assert_eq!(created2.branch, "conflua/api-2");
+
+        // 7. Dirty worktree blocks removal preview
+        let wt1_path = Path::new(&created.working_path);
+        fs::write(wt1_path.join("dirty.txt"), "untracked\n").unwrap();
+        let dirty_preview = driver.preview_removal(
+            repo.to_str().unwrap(),
+            &created.working_path,
+            Some(&created.branch),
+            created.base_branch.as_deref(),
+            Some(&created.base_commit),
+        );
+        assert!(dirty_preview.directory_exists);
+        assert!(dirty_preview.is_valid_worktree);
+        assert!(dirty_preview.is_dirty);
+        assert_eq!(dirty_preview.uncommitted_changes_count, 1);
+        assert!(!dirty_preview.can_remove_worktree);
+        assert_eq!(
+            dirty_preview.worktree_block_reason.as_deref(),
+            Some("worktree_dirty")
+        );
+        assert!(driver
+            .remove_worktree(repo.to_str().unwrap(), &created.working_path)
+            .is_err());
+
+        // 8. Commit on worktree branch -> clean worktree, unmerged commit requires force delete
+        git(wt1_path, &["add", "dirty.txt"]);
+        git(wt1_path, &["commit", "-m", "unmerged work"]);
+        let unmerged_preview = driver.preview_removal(
+            repo.to_str().unwrap(),
+            &created.working_path,
+            Some(&created.branch),
+            created.base_branch.as_deref(),
+            Some(&created.base_commit),
+        );
+        assert!(!unmerged_preview.is_dirty);
+        assert!(unmerged_preview.can_remove_worktree);
+        assert!(unmerged_preview.branch_exists);
+        assert_eq!(unmerged_preview.unmerged_commit_count, 1);
+        assert!(!unmerged_preview.is_branch_merged_or_unchanged);
+        assert!(unmerged_preview.can_delete_branch);
+        assert!(unmerged_preview.requires_force_delete_branch);
+        assert!(unmerged_preview.branch_block_reason.is_none());
+
+        // 9. Remove clean worktree, safe delete fails on unmerged, force delete succeeds
+        driver
+            .remove_worktree(repo.to_str().unwrap(), &created.working_path)
+            .unwrap();
+        assert!(!wt1_path.exists());
+        assert_eq!(
+            driver
+                .delete_branch(repo.to_str().unwrap(), &created.branch, false, None)
+                .unwrap_err()
+                .code,
+            "worktree_branch_delete_failed"
+        );
+        driver
+            .delete_branch(repo.to_str().unwrap(), &created.branch, true, None)
+            .unwrap();
+
+        // 10. Clean unchanged worktree2 can be removed and safe-deleted
+        let p2 = driver.preview_removal(
+            repo.to_str().unwrap(),
+            &created2.working_path,
+            Some(&created2.branch),
+            created2.base_branch.as_deref(),
+            Some(&created2.base_commit),
+        );
+        assert!(p2.can_remove_worktree);
+        assert!(p2.is_branch_merged_or_unchanged);
+        assert!(!p2.requires_force_delete_branch);
+        driver
+            .remove_worktree(repo.to_str().unwrap(), &created2.working_path)
+            .unwrap();
+        driver
+            .delete_branch(
+                repo.to_str().unwrap(),
+                &created2.branch,
+                false,
+                p2.branch_tip.as_deref(),
+            )
+            .unwrap();
     }
 }
