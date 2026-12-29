@@ -10,6 +10,7 @@ use crate::worktree::normalize_workspace_identity;
 
 /// Default negative cache TTL (non-Git or unreadable workspace), matching Python `DEFAULT_NEGATIVE_CACHE_TTL_SECONDS`.
 pub const DEFAULT_NEGATIVE_CACHE_TTL_SECONDS: u64 = 10;
+const DEFAULT_GIT_CONFIG_TIMEOUT_SECONDS: u64 = 2;
 const DEFAULT_MAX_CACHE_ENTRIES: usize = 1024;
 
 const SUPPORTED_SCHEMES: &[&str] = &["ssh", "http", "https", "git"];
@@ -500,6 +501,92 @@ fn resolve_git_config_files(dot_git: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
     (tracked, configs)
 }
 
+fn parse_remotes_regexp_output(stdout: &str) -> Option<String> {
+    let mut remotes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for raw_line in stdout.lines() {
+        let trimmed = raw_line.trim();
+        let Some((key, value)) = trimmed.split_once(' ') else {
+            continue;
+        };
+        let Some(rest) = key.strip_prefix("remote.") else {
+            continue;
+        };
+        let Some(remote_name) = rest.strip_suffix(".url") else {
+            continue;
+        };
+        let url = value.trim();
+        if !remote_name.is_empty() && !url.is_empty() {
+            remotes
+                .entry(remote_name.to_string())
+                .or_default()
+                .push(url.to_string());
+        }
+    }
+    select_repository_key(&remotes)
+}
+
+fn run_command_stdout_with_timeout(mut cmd: Command, timeout: Duration) -> Option<String> {
+    use std::io::Read;
+
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    let _ = reader.join();
+                    return None;
+                }
+                let bytes = reader.join().ok()?;
+                return Some(String::from_utf8_lossy(&bytes).into_owned());
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+fn run_git_config_remotes_with_timeout(workspace: &Path, timeout: Duration) -> Option<String> {
+    let mut cmd = Command::new("git");
+    cmd.args([
+        "-C",
+        &workspace.to_string_lossy(),
+        "config",
+        "--get-regexp",
+        r"^remote\..*\.url$",
+    ]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let stdout = run_command_stdout_with_timeout(cmd, timeout)?;
+    parse_remotes_regexp_output(&stdout)
+}
+
 fn workspace_cache_key(workspace_path: &str) -> String {
     normalize_workspace_identity(workspace_path)
 }
@@ -548,49 +635,10 @@ impl GitRepositoryResolver {
     }
 
     fn resolve_via_git_cli(&self, workspace: &Path) -> Option<String> {
-        let mut cmd = Command::new("git");
-        cmd.args([
-            "-C",
-            &workspace.to_string_lossy(),
-            "config",
-            "--get-regexp",
-            r"^remote\..*\.url$",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let output = cmd.output().ok()?;
-        if !output.status.success() {
-            return None;
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut remotes: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for raw_line in stdout.lines() {
-            let trimmed = raw_line.trim();
-            let Some((key, value)) = trimmed.split_once(' ') else {
-                continue;
-            };
-            let Some(rest) = key.strip_prefix("remote.") else {
-                continue;
-            };
-            let Some(remote_name) = rest.strip_suffix(".url") else {
-                continue;
-            };
-            let url = value.trim();
-            if !remote_name.is_empty() && !url.is_empty() {
-                remotes
-                    .entry(remote_name.to_string())
-                    .or_default()
-                    .push(url.to_string());
-            }
-        }
-        select_repository_key(&remotes)
+        run_git_config_remotes_with_timeout(
+            workspace,
+            Duration::from_secs(DEFAULT_GIT_CONFIG_TIMEOUT_SECONDS),
+        )
     }
 
     pub fn resolve(&self, workspace_path: &str) -> Option<String> {
@@ -857,5 +905,16 @@ mod tests {
             resolver.resolve(sub.to_str().unwrap()).as_deref(),
             Some("github.com/leoninew/conflua")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_stdout_with_timeout_kills_hanging_process_and_returns_none() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 5"]);
+        let start = Instant::now();
+        let out = run_command_stdout_with_timeout(cmd, Duration::from_millis(120));
+        assert!(out.is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }
