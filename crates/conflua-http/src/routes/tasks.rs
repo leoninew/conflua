@@ -5,7 +5,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::Utc;
 use conflua_domain::domain_error::DomainError;
-use conflua_domain::models::{Task, TaskStatus};
+use conflua_domain::models::{MemberKind, Task, TaskStatus};
 use conflua_domain::tsid::new_tsid;
 use serde::Deserialize;
 use serde_json::json;
@@ -27,41 +27,91 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreateTaskBody {
     title: String,
-    description: Option<String>,
-    status: Option<String>,
-    parent_task_id: Option<String>,
     #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default, alias = "parent_task_id")]
+    parent_task_id: Option<String>,
+    #[serde(default, alias = "depends_on_task_ids")]
     depends_on_task_ids: Vec<String>,
+    #[serde(default, alias = "assignee_member_id")]
     assignee_member_id: Option<String>,
+    #[serde(default)]
     note: Option<String>,
+    #[serde(default, alias = "source_message_seq")]
     source_message_seq: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateTaskBody {
-    title: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    title: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some")]
     description: Option<Option<String>>,
-    status: Option<String>,
     #[serde(default, deserialize_with = "deserialize_some")]
+    status: Option<Option<String>>,
+    #[serde(
+        default,
+        alias = "parent_task_id",
+        deserialize_with = "deserialize_some"
+    )]
     parent_task_id: Option<Option<String>>,
-    depends_on_task_ids: Option<Vec<String>>,
-    #[serde(default, deserialize_with = "deserialize_some")]
+    #[serde(
+        default,
+        alias = "depends_on_task_ids",
+        deserialize_with = "deserialize_some"
+    )]
+    depends_on_task_ids: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        alias = "assignee_member_id",
+        deserialize_with = "deserialize_some"
+    )]
     assignee_member_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some")]
     note: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_some")]
+    #[serde(
+        default,
+        alias = "source_message_seq",
+        deserialize_with = "deserialize_some"
+    )]
     source_message_seq: Option<Option<i64>>,
+    #[serde(default, alias = "clear_parent")]
+    clear_parent: bool,
+    #[serde(default, alias = "clear_assignee")]
+    clear_assignee: bool,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ClearTasksBody {
     #[serde(default)]
-    statuses: Vec<String>,
+    statuses: Option<Vec<String>>,
+}
+
+async fn require_active_channel_member(
+    state: &AppState,
+    room_id: &str,
+    channel_id: &str,
+    member_id: Option<&str>,
+) -> Result<(), DomainError> {
+    let Some(mid) = member_id else {
+        return Ok(());
+    };
+    if state
+        .storage
+        .find_member(room_id, channel_id, mid)
+        .await?
+        .is_none()
+    {
+        return Err(DomainError::not_found("member_not_found", "频道成员不存在"));
+    }
+    Ok(())
 }
 
 async fn list_tasks(
@@ -152,6 +202,8 @@ async fn create_task(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
     let status = match body.status.as_deref() {
         Some(raw) => TaskStatus::parse(raw).ok_or_else(|| {
             AppError::new(
@@ -161,6 +213,25 @@ async fn create_task(
         })?,
         None => TaskStatus::Todo,
     };
+    require_active_channel_member(
+        &state,
+        &ch.room_id,
+        &ch.id,
+        body.assignee_member_id.as_deref(),
+    )
+    .await
+    .map_err(|e| AppError::new(e, rid.clone()))?;
+    let created_by_member_id = state
+        .storage
+        .list_members(&ch.room_id, &ch.id, false)
+        .await
+        .ok()
+        .and_then(|members| {
+            members
+                .into_iter()
+                .find(|m| m.kind == MemberKind::Human)
+                .map(|m| m.id)
+        });
     let now = Utc::now();
     let mut task = Task {
         id: new_tsid(),
@@ -173,7 +244,7 @@ async fn create_task(
         description: body.description,
         status: TaskStatus::Todo,
         assignee_member_id: body.assignee_member_id,
-        created_by_member_id: None,
+        created_by_member_id,
         note: body.note,
         source_message_seq: body.source_message_seq,
         created_at: now,
@@ -197,36 +268,74 @@ async fn update_task(
     JsonBody(body): JsonBody<UpdateTaskBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    if matches!(body.title, Some(None))
+        || matches!(body.status, Some(None))
+        || matches!(body.depends_on_task_ids, Some(None))
+    {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
+    if body.clear_parent && matches!(body.parent_task_id, Some(Some(_))) {
+        return Err(AppError::new(
+            DomainError::invalid_input(
+                "validation_error",
+                "Cannot set and clear the parent together",
+            ),
+            rid,
+        ));
+    }
+    if body.clear_assignee && matches!(body.assignee_member_id, Some(Some(_))) {
+        return Err(AppError::new(
+            DomainError::invalid_input(
+                "validation_error",
+                "Cannot set and clear the assignee together",
+            ),
+            rid,
+        ));
+    }
+
     let ch = state
         .storage
         .get_channel(&channel_id)
         .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let tasks = state
         .storage
         .list_tasks(&ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let mut task = tasks.into_iter().find(|t| t.id == task_id).ok_or_else(|| {
+    let original = tasks.into_iter().find(|t| t.id == task_id).ok_or_else(|| {
         AppError::new(
             DomainError::not_found("task_not_found", "任务不存在"),
             rid.clone(),
         )
     })?;
+    let mut task = original.clone();
     let now = Utc::now();
-    if let Some(title) = body.title {
+    if let Some(Some(title)) = body.title {
         task.title = title.trim().to_string();
     }
     if let Some(desc) = body.description {
         task.description = desc;
     }
-    if let Some(parent) = body.parent_task_id {
+    if body.clear_parent {
+        task.parent_task_id = None;
+    } else if let Some(parent) = body.parent_task_id {
         task.parent_task_id = parent;
     }
-    if let Some(deps) = body.depends_on_task_ids {
+    if let Some(Some(deps)) = body.depends_on_task_ids {
         task.depends_on_task_ids = deps;
     }
-    if let Some(assignee) = body.assignee_member_id {
+    if body.clear_assignee {
+        task.assignee_member_id = None;
+    } else if let Some(assignee) = body.assignee_member_id {
+        require_active_channel_member(&state, &ch.room_id, &ch.id, assignee.as_deref())
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?;
         task.assignee_member_id = assignee;
     }
     if let Some(note) = body.note {
@@ -235,22 +344,25 @@ async fn update_task(
     if let Some(src_seq) = body.source_message_seq {
         task.source_message_seq = src_seq;
     }
-    if let Some(st_raw) = body.status.as_deref() {
+    if let Some(st_raw) = body.status.as_ref().and_then(|o| o.as_deref()) {
         let next = TaskStatus::parse(st_raw).ok_or_else(|| {
             AppError::new(
                 DomainError::invalid_input("validation_error", "Validation error"),
                 rid.clone(),
             )
         })?;
-        task.apply_status_timing(next, now);
-    } else {
-        task.updated_at = now;
+        if next != original.status {
+            task.apply_status_timing(next, now);
+        }
     }
-    state
-        .storage
-        .save_task(&task)
-        .await
-        .map_err(|e| AppError::new(e, rid))?;
+    if task != original {
+        task.updated_at = now;
+        state
+            .storage
+            .save_task_atomic(&task)
+            .await
+            .map_err(|e| AppError::new(e, rid))?;
+    }
     Ok(Json(task).into_response())
 }
 
@@ -265,12 +377,14 @@ async fn delete_task(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
     state
         .storage
-        .delete_task(&ch.room_id, &ch.id, &task_id, Utc::now())
+        .delete_task_atomic(&ch.room_id, &ch.id, &task_id, Utc::now())
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(json!({ "id": task_id, "deleted": true })).into_response())
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn clear_tasks(
@@ -285,6 +399,8 @@ async fn clear_tasks(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
     let targets: Vec<String> = if raw_body.trim_ascii().is_empty() {
         vec!["done".to_string(), "cancelled".to_string()]
     } else {
@@ -294,10 +410,19 @@ async fn clear_tasks(
                 rid.clone(),
             )
         })?;
-        if parsed.statuses.is_empty() {
-            vec!["done".to_string(), "cancelled".to_string()]
-        } else {
-            parsed.statuses
+        match parsed.statuses {
+            None => vec!["done".to_string(), "cancelled".to_string()],
+            Some(list) => {
+                for raw in &list {
+                    if TaskStatus::parse(raw).is_none() {
+                        return Err(AppError::new(
+                            DomainError::invalid_input("validation_error", "Validation error"),
+                            rid,
+                        ));
+                    }
+                }
+                list
+            }
         }
     };
     let deleted = state
@@ -305,7 +430,7 @@ async fn clear_tasks(
         .clear_tasks_atomic(&ch.room_id, &ch.id, &targets, Utc::now())
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(json!({ "deletedCount": deleted })).into_response())
+    Ok(Json(json!({ "clearedCount": deleted })).into_response())
 }
 
 pub fn router() -> Router<AppState> {
@@ -411,7 +536,7 @@ mod tests {
         assert_eq!(seqs, (1..=12).collect::<Vec<_>>());
 
         let resp = clear_tasks(
-            State(state),
+            State(state.clone()),
             Path("c1".to_string()),
             None,
             axum::body::Bytes::new(),
@@ -419,8 +544,249 @@ mod tests {
         .await
         .expect("clear_tasks must succeed");
         assert_eq!(resp.status(), StatusCode::OK);
+        let clear_bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let clear_json: serde_json::Value = serde_json::from_slice(&clear_bytes).unwrap();
+        assert_eq!(clear_json, json!({ "clearedCount": 6 }));
         let remaining = storage.list_tasks("r1", "c1").await.unwrap();
         assert_eq!(remaining.len(), 6);
         assert!(remaining.iter().all(|t| t.status == TaskStatus::Todo));
+
+        // Verify task events were recorded for create + clear
+        let events = storage
+            .list_room_events_after("r1", "c1", 0, 50)
+            .await
+            .unwrap();
+        assert!(events
+            .iter()
+            .any(|e| e.kind == "task" && e.entity_id == "c1"));
+
+        // Verify delete returns 204 and emits task event
+        let del_target = remaining[0].id.clone();
+        let del_resp = delete_task(
+            State(state.clone()),
+            Path(("c1".to_string(), del_target.clone())),
+            None,
+        )
+        .await
+        .expect("delete_task must succeed");
+        assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
+        let events_after_del = storage
+            .list_room_events_after("r1", "c1", 0, 50)
+            .await
+            .unwrap();
+        assert!(events_after_del
+            .iter()
+            .any(|e| e.kind == "task" && e.entity_id == del_target));
+    }
+
+    #[tokio::test]
+    async fn task_update_clear_flags_validation_and_archived_channel_guards() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use conflua_domain::models::{Member, MemberKind, Presence};
+        use tower::ServiceExt;
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("tasks-guard.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: dir.path().to_string_lossy().to_string(),
+                raw_workspace_path: dir.path().to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "dev".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: false,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "用户".into(),
+                    initials: "用".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "ui".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage.clone(),
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let post_task = |body: serde_json::Value| {
+            let app = app.clone();
+            async move {
+                let resp = app
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri("/api/channel/c1/task")
+                            .header("content-type", "application/json")
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (
+                    st,
+                    serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+                )
+            }
+        };
+
+        let (st1, t1) = post_task(json!({"title": "Parent"})).await;
+        assert_eq!(st1, StatusCode::CREATED);
+        let t1_id = t1["id"].as_str().unwrap().to_string();
+
+        let (st2, t2) = post_task(json!({
+            "title": "Child",
+            "parentTaskId": t1_id,
+            "assigneeMemberId": "u1"
+        }))
+        .await;
+        assert_eq!(st2, StatusCode::CREATED);
+        let t2_id = t2["id"].as_str().unwrap().to_string();
+
+        // Validation failures: title=null, clearParent+parentTaskId, clearAssignee+assigneeMemberId, unknown field
+        for bad in [
+            json!({"title": null}),
+            json!({"clearParent": true, "parentTaskId": t1_id}),
+            json!({"clearAssignee": true, "assigneeMemberId": "u1"}),
+            json!({"unknownExtra": 1}),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("PATCH")
+                        .uri(format!("/api/channel/c1/task/{t2_id}"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(bad.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        }
+
+        // clearParent & clearAssignee succeed
+        let clear_patch = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/channel/c1/task/{t2_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"clearParent": true, "clearAssignee": true}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(clear_patch.status(), StatusCode::OK);
+        let patched: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(clear_patch.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(patched["parentTaskId"].is_null());
+        assert!(patched["assigneeMemberId"].is_null());
+
+        // Archive channel -> all 4 task writes rejected with 409 channel_archived
+        let mut ch = storage.get_channel("c1").await.unwrap();
+        ch.status = ChannelStatus::Archived;
+        ch.archived_at = Some(Utc::now());
+        storage.update_channel(&ch).await.unwrap();
+
+        let (st_arch_create, body_arch_create) = post_task(json!({"title": "Blocked"})).await;
+        assert_eq!(st_arch_create, StatusCode::CONFLICT);
+        assert_eq!(body_arch_create["code"], "channel_archived");
+
+        let arch_patch = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/channel/c1/task/{t1_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"title": "Nope"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(arch_patch.status(), StatusCode::CONFLICT);
+
+        let arch_del = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!("/api/channel/c1/task/{t1_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(arch_del.status(), StatusCode::CONFLICT);
+
+        let arch_clear = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/channel/c1/task/clear")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(arch_clear.status(), StatusCode::CONFLICT);
     }
 }

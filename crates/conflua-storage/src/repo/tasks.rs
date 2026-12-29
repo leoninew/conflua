@@ -380,6 +380,48 @@ async fn soft_delete_task_pg_conn(
     Ok(())
 }
 
+async fn append_task_event_sqlite_conn(
+    conn: &mut SqliteConnection,
+    room_id: &str,
+    channel_id: &str,
+    entity_id: &str,
+    at: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    sqlx::query(
+        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+         VALUES (?, ?, 'task', ?, NULL, ?)",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(entity_id)
+    .bind(format_ts(at))
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(())
+}
+
+async fn append_task_event_pg_conn(
+    conn: &mut PgConnection,
+    room_id: &str,
+    channel_id: &str,
+    entity_id: &str,
+    at: DateTime<Utc>,
+) -> Result<(), DomainError> {
+    sqlx::query(
+        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+         VALUES ($1, $2, 'task', $3, NULL, $4)",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(entity_id)
+    .bind(at)
+    .execute(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    Ok(())
+}
+
 impl Storage {
     pub async fn next_task_seq(&self, room_id: &str, channel_id: &str) -> Result<i64, DomainError> {
         let max_seq: Option<i64> = match &self.pool {
@@ -441,6 +483,14 @@ impl Storage {
                 validate_task_graph(&existing, task)?;
 
                 upsert_task_sqlite_conn(&mut tx, task).await?;
+                append_task_event_sqlite_conn(
+                    &mut tx,
+                    &task.room_id,
+                    &task.channel_id,
+                    &task.id,
+                    task.updated_at,
+                )
+                .await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(task.clone())
             }
@@ -461,15 +511,21 @@ impl Storage {
                 validate_task_graph(&existing, task)?;
 
                 upsert_task_pg_conn(&mut tx, task).await?;
+                append_task_event_pg_conn(
+                    &mut tx,
+                    &task.room_id,
+                    &task.channel_id,
+                    &task.id,
+                    task.updated_at,
+                )
+                .await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(task.clone())
             }
         }
     }
 
-    /// Save (insert or update) a task while locking the channel and enforcing parent/dependency
-    /// DAG acyclicity inside a single transaction.
-    pub async fn save_task(&self, task: &Task) -> Result<(), DomainError> {
+    async fn save_task_inner(&self, task: &Task, emit_event: bool) -> Result<(), DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
@@ -477,6 +533,16 @@ impl Storage {
                     list_tasks_sqlite_conn(&mut tx, &task.room_id, &task.channel_id).await?;
                 validate_task_graph(&existing, task)?;
                 upsert_task_sqlite_conn(&mut tx, task).await?;
+                if emit_event {
+                    append_task_event_sqlite_conn(
+                        &mut tx,
+                        &task.room_id,
+                        &task.channel_id,
+                        &task.id,
+                        task.updated_at,
+                    )
+                    .await?;
+                }
                 tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
@@ -485,20 +551,40 @@ impl Storage {
                 let existing = list_tasks_pg_conn(&mut tx, &task.room_id, &task.channel_id).await?;
                 validate_task_graph(&existing, task)?;
                 upsert_task_pg_conn(&mut tx, task).await?;
+                if emit_event {
+                    append_task_event_pg_conn(
+                        &mut tx,
+                        &task.room_id,
+                        &task.channel_id,
+                        &task.id,
+                        task.updated_at,
+                    )
+                    .await?;
+                }
                 tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
     }
 
-    /// Soft-delete a task, reparent its direct children to its parent, and remove incident edges
-    /// inside a single channel-locked transaction.
-    pub async fn delete_task(
+    /// Save (insert or update) a task while locking the channel and enforcing parent/dependency
+    /// DAG acyclicity inside a single transaction (without appending a room event).
+    pub async fn save_task(&self, task: &Task) -> Result<(), DomainError> {
+        self.save_task_inner(task, false).await
+    }
+
+    /// Atomically save a task and append a `'task'` room event inside the same transaction.
+    pub async fn save_task_atomic(&self, task: &Task) -> Result<(), DomainError> {
+        self.save_task_inner(task, true).await
+    }
+
+    async fn delete_task_inner(
         &self,
         room_id: &str,
         channel_id: &str,
         task_id: &str,
         at: DateTime<Utc>,
+        emit_event: bool,
     ) -> Result<(), DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
@@ -524,6 +610,10 @@ impl Storage {
                     at,
                 )
                 .await?;
+                if emit_event {
+                    append_task_event_sqlite_conn(&mut tx, room_id, channel_id, task_id, at)
+                        .await?;
+                }
                 tx.commit().await.map_err(map_sqlx_error)?;
             }
             DbPool::Postgres(p) => {
@@ -550,10 +640,38 @@ impl Storage {
                     at,
                 )
                 .await?;
+                if emit_event {
+                    append_task_event_pg_conn(&mut tx, room_id, channel_id, task_id, at).await?;
+                }
                 tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
         Ok(())
+    }
+
+    /// Soft-delete a task, reparent its direct children to its parent, and remove incident edges
+    /// inside a single channel-locked transaction (without appending a room event).
+    pub async fn delete_task(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        task_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        self.delete_task_inner(room_id, channel_id, task_id, at, false)
+            .await
+    }
+
+    /// Atomically soft-delete a task and append a `'task'` room event inside the same transaction.
+    pub async fn delete_task_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        task_id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        self.delete_task_inner(room_id, channel_id, task_id, at, true)
+            .await
     }
 
     /// Soft-delete all tasks in `channel_id` matching any status in `statuses` inside a single
@@ -598,6 +716,10 @@ impl Storage {
                     .await?;
                     deleted += 1;
                 }
+                if deleted > 0 {
+                    append_task_event_sqlite_conn(&mut tx, room_id, channel_id, channel_id, at)
+                        .await?;
+                }
                 tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(deleted)
             }
@@ -630,6 +752,9 @@ impl Storage {
                     )
                     .await?;
                     deleted += 1;
+                }
+                if deleted > 0 {
+                    append_task_event_pg_conn(&mut tx, room_id, channel_id, channel_id, at).await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(deleted)
