@@ -6,11 +6,125 @@ pub mod routes;
 pub mod runtime_adapter;
 pub mod state;
 
+use std::path::{Component, Path, PathBuf};
+
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
+use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
+
+const ASSET_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+const REVALIDATE_CACHE_CONTROL: &str = "no-cache";
+const DEFAULT_CACHE_CONTROL: &str = "public, max-age=3600";
+
+fn static_path_has_extension(rel_path: &str) -> bool {
+    let trimmed = rel_path.trim_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    Path::new(trimmed)
+        .extension()
+        .is_some_and(|ext| !ext.is_empty())
+}
+
+fn cache_control_for_static_path(static_dir: &Path, rel_path: &str) -> &'static str {
+    let trimmed = rel_path.trim_matches('/');
+    if trimmed.is_empty() {
+        return REVALIDATE_CACHE_CONTROL;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for comp in Path::new(trimmed).components() {
+        match comp {
+            Component::Normal(seg) => parts.push(seg.to_string_lossy().into_owned()),
+            Component::CurDir => continue,
+            _ => return REVALIDATE_CACHE_CONTROL,
+        }
+    }
+    if parts.is_empty() {
+        return REVALIDATE_CACHE_CONTROL;
+    }
+    let candidate = parts
+        .iter()
+        .fold(static_dir.to_path_buf(), |p, s| p.join(s));
+    if candidate.is_dir() {
+        return REVALIDATE_CACHE_CONTROL;
+    }
+    if parts.len() >= 2 && parts[0] == "assets" {
+        return ASSET_CACHE_CONTROL;
+    }
+    let posix = parts.join("/");
+    if matches!(
+        posix.as_str(),
+        "index.html" | "sw.js" | "manifest.webmanifest"
+    ) {
+        return REVALIDATE_CACHE_CONTROL;
+    }
+    if Path::new(&posix)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
+    {
+        return REVALIDATE_CACHE_CONTROL;
+    }
+    DEFAULT_CACHE_CONTROL
+}
+
+async fn serve_spa_static(static_dir: PathBuf, rel_path: String, request: Request) -> Response {
+    let method = request.method().clone();
+    let trimmed_rel = rel_path.trim_start_matches('/').to_string();
+    let serve_uri = if trimmed_rel.is_empty() {
+        "/index.html".to_string()
+    } else {
+        format!("/{trimmed_rel}")
+    };
+
+    let (mut parts, body) = request.into_parts();
+    if let Ok(parsed_uri) = serve_uri.parse::<axum::http::Uri>() {
+        parts.uri = parsed_uri;
+    }
+    let forwarded = Request::from_parts(parts, body);
+
+    let mut response = match ServeDir::new(&static_dir).oneshot(forwarded).await {
+        Ok(resp) => resp.into_response(),
+        Err(infallible) => match infallible {},
+    };
+
+    if response.status() == StatusCode::NOT_FOUND && !static_path_has_extension(&trimmed_rel) {
+        let index_path = static_dir.join("index.html");
+        if let Ok(fallback_req) = axum::http::Request::builder()
+            .method(method)
+            .uri("/index.html")
+            .body(Body::empty())
+        {
+            response = match ServeFile::new(index_path).oneshot(fallback_req).await {
+                Ok(resp) => resp.into_response(),
+                Err(infallible) => match infallible {},
+            };
+            if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static(REVALIDATE_CACHE_CONTROL),
+                );
+            }
+        }
+        return response;
+    }
+
+    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+        let cc = cache_control_for_static_path(&static_dir, &trimmed_rel);
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(cc));
+    }
+
+    response
+}
 
 pub use error::{request_id_middleware, AppError, RequestId};
 pub use ports::{
@@ -73,15 +187,156 @@ pub fn build_app(state: AppState) -> Router {
 
     let static_dir = &state.config.static_dir;
     if static_dir.is_dir() {
-        let index_file = static_dir.join("index.html");
-        let serve = ServeDir::new(static_dir).fallback(ServeFile::new(index_file));
+        let static_root_bare = static_dir.clone();
+        let static_root_slash = static_dir.clone();
+        let static_root_wild = static_dir.clone();
         app = app
             .route(
                 "/",
                 get(|| async { axum::response::Redirect::temporary("/static/") }),
             )
-            .nest_service("/static", serve);
+            .route(
+                "/static",
+                get(move |req: Request| {
+                    serve_spa_static(static_root_bare.clone(), String::new(), req)
+                }),
+            )
+            .route(
+                "/static/",
+                get(move |req: Request| {
+                    serve_spa_static(static_root_slash.clone(), String::new(), req)
+                }),
+            )
+            .route(
+                "/static/{*path}",
+                get(
+                    move |axum::extract::Path(path): axum::extract::Path<String>, req: Request| {
+                        serve_spa_static(static_root_wild.clone(), path, req)
+                    },
+                ),
+            );
     }
 
     app.layer(middleware::from_fn(request_id_middleware))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn static_files_fallback_and_cache_control_match_python_contract() {
+        let dir = tempdir().unwrap();
+        let static_dir = dir.path().join("static");
+        std::fs::create_dir_all(static_dir.join("assets")).unwrap();
+        std::fs::write(static_dir.join("index.html"), "<html>spa</html>").unwrap();
+        std::fs::write(
+            static_dir.join("sw.js"),
+            "self.addEventListener('fetch',()=>{})",
+        )
+        .unwrap();
+        std::fs::write(static_dir.join("manifest.webmanifest"), "{}").unwrap();
+        std::fs::write(static_dir.join("about.html"), "<html>about</html>").unwrap();
+        std::fs::write(static_dir.join("assets/app.123.js"), "console.log(1)").unwrap();
+        std::fs::write(static_dir.join("favicon.ico"), "ico").unwrap();
+
+        let db = dir.path().join("static.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            AppConfig::new(dir.path().to_path_buf(), static_dir),
+            storage,
+        )
+        .unwrap();
+        let app = build_app(state);
+
+        // Root redirects to /static/
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(resp.headers().get(header::LOCATION).unwrap(), "/static/");
+
+        // Revalidate files -> no-cache
+        for path in [
+            "/static/",
+            "/static/index.html",
+            "/static/sw.js",
+            "/static/manifest.webmanifest",
+            "/static/about.html",
+            "/static/room/123",
+            "/static/room/v1.0/channel",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "expected 200 for {path}");
+            assert_eq!(
+                resp.headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-cache"),
+                "expected no-cache for {path}"
+            );
+        }
+
+        // Assets -> immutable 1 year
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/static/assets/app.123.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=31536000, immutable")
+        );
+
+        // Other static file -> 1 hour
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/static/favicon.ico")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("public, max-age=3600")
+        );
+
+        // Missing files WITH extension -> 404 (no SPA fallback)
+        for missing in ["/static/assets/missing.js", "/static/missing.css"] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().uri(missing).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::NOT_FOUND,
+                "expected 404 for {missing}"
+            );
+        }
+    }
 }
