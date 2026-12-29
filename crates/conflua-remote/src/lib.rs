@@ -39,7 +39,10 @@ pub use protocol::{
     HEARTBEAT_TIMEOUT_SECONDS, MAX_BODY_BYTES, MAX_CHUNK_BYTES, MAX_CONCURRENT_STREAMS,
     MAX_UPLOAD_BYTES, STREAM_WINDOW_BYTES, VERSION,
 };
-pub use service::{RemoteAccessManager, StateChangedCallback};
+pub use service::{
+    PeerDeviceProjectsView, RemoteAccessManager, StateChangedCallback,
+    DEFAULT_PEER_PROJECTS_CACHE_TTL_SECONDS, DRAFT_ID_PREFIX, DRAFT_TTL_SECONDS, MAX_DRAFTS,
+};
 pub use store::{
     DeviceAuthCoordinator, PairingCoordinator, RemoteAccessStore,
     DEVICE_AUTH_CHALLENGE_TTL_SECONDS, MAX_PAIRING_TTL_SECONDS, REMOTE_ACCESS_SCHEMA_VERSION,

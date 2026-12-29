@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -14,14 +13,13 @@ use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use conflua_desktop_host::{is_loopback_host, is_loopback_origin};
 use conflua_remote::{
-    active_lan_interfaces, format_rfc3339_utc, pairing_url_for, AccessMode, AccessState,
-    AddGatewayRequest, CreatePeerRequest, DeviceGrant, LanInterface, PeerStatus, PeerWebSocket,
-    PeerWsFrame, PendingPairing, RemoteAccessError, RemoteAccessManager, RemoteAccessSnapshot,
-    RemotePeerTarget, RemotePeerTargetView, RemoteRequestContext, SaveLanConfigRequest,
-    SaveRemoteConfigRequest, TunnelOptions, UpdateGatewayRequest,
+    active_lan_interfaces, is_grant_error_body, pairing_url_for, AccessMode, AddGatewayRequest,
+    CreatePeerRequest, DeviceGrant, LanInterface, PeerWebSocket, PeerWsFrame, PendingPairing,
+    RemoteAccessError, RemoteAccessManager, RemoteAccessSnapshot, RemotePeerTarget,
+    RemotePeerTargetView, RemoteRequestContext, SaveLanConfigRequest, SaveRemoteConfigRequest,
+    TunnelOptions, UpdateGatewayRequest,
 };
 use conflua_storage::files::preferences::PreferencesStore;
-use futures_util::future::join_all;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -677,6 +675,12 @@ async fn list_peers(State(mgr): State<RemoteAccessManager>) -> Response {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct PeerProjectsQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
 async fn prepare_peer(
     State(mgr): State<RemoteAccessManager>,
     Json(body): Json<CreatePeerBody>,
@@ -690,39 +694,20 @@ async fn prepare_peer(
         Ok(r) => r,
         Err(err) => return map_remote_error(err),
     };
-    let target = match mgr.upsert_peer(&req, "", None).await {
-        Ok(t) => t,
-        Err(err) => return map_remote_error(err),
-    };
-    let (state, probed_id, remote_label) = match mgr.peer_client().probe_access(&target, None).await
-    {
-        Ok(res) => res,
-        Err(err) => return map_remote_error(err),
-    };
-    let updated = if !probed_id.is_empty() && probed_id != target.server_device_id {
-        mgr.store()
-            .upsert_peer(&req, &probed_id, remote_label.as_deref())
-            .await
-            .unwrap_or(target)
-    } else {
-        target
-    };
-    Json(json!({
-        "state": state,
-        "target": RemotePeerTargetView::from(&updated),
-    }))
-    .into_response()
-}
-
-fn peer_device_key(target: &RemotePeerTarget) -> String {
-    if !target.server_device_id.is_empty() {
-        format!("device:{}", target.server_device_id)
-    } else {
-        format!("target:{}", target.target_id)
+    match mgr.prepare_target(req).await {
+        Ok((state, target)) => Json(json!({
+            "state": state,
+            "target": target,
+        }))
+        .into_response(),
+        Err(err) => map_remote_error(err),
     }
 }
 
-async fn list_peer_projects(State(app_state): State<AppState>) -> Response {
+async fn list_peer_projects(
+    State(app_state): State<AppState>,
+    Query(query): Query<PeerProjectsQuery>,
+) -> Response {
     let Some(ref mgr) = app_state.remote_manager else {
         return Json(json!({
             "localDevice": { "serverDeviceId": "", "label": local_hostname(), "rooms": [] },
@@ -733,7 +718,8 @@ async fn list_peer_projects(State(app_state): State<AppState>) -> Response {
     let rooms = match app_state.storage.list_rooms().await {
         Ok(list) => list
             .into_iter()
-            .map(|r| {
+            .map(|mut r| {
+                app_state.attach_room_repository_key(&mut r);
                 json!({
                     "id": r.id,
                     "name": r.name,
@@ -746,131 +732,16 @@ async fn list_peer_projects(State(app_state): State<AppState>) -> Response {
         Err(_) => Vec::new(),
     };
     let cfg = mgr.get_config();
-    let raw_targets = mgr.list_peers().await.unwrap_or_default();
-    let mut grouped: BTreeMap<String, Vec<RemotePeerTarget>> = BTreeMap::new();
-    for target in raw_targets {
-        grouped
-            .entry(peer_device_key(&target))
-            .or_default()
-            .push(target);
-    }
-
-    let device_futs = grouped.into_iter().map(|(device_key, mut targets)| {
-        let mgr = mgr.clone();
-        async move {
-            targets.sort_by_key(|t| if t.mode == AccessMode::Lan { 0 } else { 1 });
-            let target_ids: Vec<String> = targets.iter().map(|t| t.target_id.clone()).collect();
-            let server_device_id = targets[0].server_device_id.clone();
-            let label = targets
-                .iter()
-                .find_map(|t| {
-                    let trimmed = t.label.trim();
-                    (!trimmed.is_empty()).then(|| trimmed.to_string())
-                })
-                .unwrap_or_else(|| server_device_id.clone());
-
-            let authorized: Vec<RemotePeerTarget> = targets
-                .iter()
-                .filter(|t| {
-                    t.status == PeerStatus::Authorized
-                        && t.grant_token.as_deref().is_some_and(|s| !s.is_empty())
-                })
-                .cloned()
-                .collect();
-
-            let probe_futs = authorized.into_iter().map(|target| {
-                let client = mgr.peer_client();
-                async move {
-                    let res = client.fetch_rooms(&target, None).await;
-                    (target, res)
-                }
-            });
-            let results = join_all(probe_futs).await;
-
-            let mut online_choice: Option<(String, Vec<Value>)> = None;
-            let mut offline_choice: Option<String> = None;
-            let mut revoked_targets: Vec<RemotePeerTarget> = Vec::new();
-            for (target, res) in results {
-                match res {
-                    Ok(peer_rooms) => {
-                        if online_choice.is_none() {
-                            let serialized: Vec<Value> = peer_rooms
-                                .into_iter()
-                                .map(|r| {
-                                    json!({
-                                        "id": r.id,
-                                        "name": r.name,
-                                        "workspacePath": r.workspace_path,
-                                        "rawWorkspacePath": r.raw_workspace_path,
-                                        "repositoryKey": r.repository_key,
-                                    })
-                                })
-                                .collect();
-                            online_choice = Some((target.target_id, serialized));
-                        }
-                    }
-                    Err(RemoteAccessError::Peer {
-                        status: 401,
-                        ref code,
-                    }) if code == "grant_revoked" || code == "grant_missing" => {
-                        revoked_targets.push(target);
-                    }
-                    Err(_) => {
-                        if offline_choice.is_none() {
-                            offline_choice = Some(target.target_id);
-                        }
-                    }
-                }
-            }
-            for target in revoked_targets {
-                let _ = mgr
-                    .save_peer_access(
-                        &target,
-                        &target.server_device_id,
-                        PeerStatus::Revoked,
-                        target.grant_id.as_deref(),
-                        None,
-                        None,
-                    )
-                    .await;
-            }
-
-            let (live_status, preferred_target_id, peer_rooms, synced_at) =
-                if let Some((tid, peer_rooms)) = online_choice {
-                    (
-                        "online",
-                        tid,
-                        peer_rooms,
-                        Some(format_rfc3339_utc(Utc::now())),
-                    )
-                } else if let Some(tid) = offline_choice {
-                    ("offline", tid, Vec::new(), None)
-                } else {
-                    (
-                        "unauthorized",
-                        targets[0].target_id.clone(),
-                        Vec::new(),
-                        None,
-                    )
-                };
-
-            json!({
-                "deviceKey": device_key,
-                "serverDeviceId": server_device_id,
-                "label": label,
-                "liveStatus": live_status,
-                "preferredTargetId": preferred_target_id,
-                "targetIds": target_ids,
-                "rooms": peer_rooms,
-                "syncedAt": synced_at,
-            })
-        }
-    });
-    let peers = join_all(device_futs).await;
+    let local_server_device_id = if !cfg.server_device_id.is_empty() {
+        cfg.server_device_id
+    } else {
+        mgr.local_server_device_id()
+    };
+    let peers = mgr.list_peer_projects(query.refresh).await;
 
     Json(json!({
         "localDevice": {
-            "serverDeviceId": cfg.server_device_id,
+            "serverDeviceId": local_server_device_id,
             "label": local_hostname(),
             "rooms": rooms,
         },
@@ -905,20 +776,14 @@ async fn check_peer_access(
     State(mgr): State<RemoteAccessManager>,
     AxumPath(target_id): AxumPath<String>,
 ) -> Response {
-    let target = match mgr.store().get_peer(&target_id).await {
-        Ok(t) => t,
-        Err(err) => return map_remote_error(err),
-    };
-    let (state, _sid, _label) = mgr
-        .peer_client()
-        .probe_access(&target, None)
-        .await
-        .unwrap_or((AccessState::Offline, target.server_device_id.clone(), None));
-    Json(json!({
-        "state": state,
-        "target": RemotePeerTargetView::from(&target),
-    }))
-    .into_response()
+    match mgr.check_peer_access(&target_id).await {
+        Ok((state, target)) => Json(json!({
+            "state": state,
+            "target": target,
+        }))
+        .into_response(),
+        Err(err) => map_remote_error(err),
+    }
 }
 
 async fn create_peer_pairing(
@@ -926,20 +791,11 @@ async fn create_peer_pairing(
     AxumPath(target_id): AxumPath<String>,
     body: Option<Json<PairPeerBody>>,
 ) -> Response {
-    let target = match mgr.store().get_peer(&target_id).await {
-        Ok(t) => t,
-        Err(err) => return map_remote_error(err),
-    };
     let label = body
         .map(|b| b.0.device_label.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(default_device_label);
-    let identity = mgr.store().device_identity_store().get_or_create(None).ok();
-    match mgr
-        .peer_client()
-        .create_pairing(&target, &label, identity.as_ref())
-        .await
-    {
+    match mgr.create_peer_pairing(&target_id, &label).await {
         Ok(ticket) => (StatusCode::CREATED, Json(ticket)).into_response(),
         Err(err) => map_remote_error(err),
     }
@@ -949,15 +805,7 @@ async fn get_peer_pairing_status(
     State(mgr): State<RemoteAccessManager>,
     AxumPath((target_id, request_id)): AxumPath<(String, String)>,
 ) -> Response {
-    let target = match mgr.store().get_peer(&target_id).await {
-        Ok(t) => t,
-        Err(err) => return map_remote_error(err),
-    };
-    match mgr
-        .peer_client()
-        .get_pairing_status(&target, &request_id)
-        .await
-    {
+    match mgr.get_peer_pairing_status(&target_id, &request_id).await {
         Ok(ticket) => Json(ticket).into_response(),
         Err(err) => map_remote_error(err),
     }
@@ -967,28 +815,10 @@ async fn claim_peer_pairing(
     State(mgr): State<RemoteAccessManager>,
     AxumPath((target_id, request_id)): AxumPath<(String, String)>,
 ) -> Response {
-    let target = match mgr.store().get_peer(&target_id).await {
-        Ok(t) => t,
-        Err(err) => return map_remote_error(err),
-    };
-    let grant = match mgr.peer_client().claim_pairing(&target, &request_id).await {
-        Ok(g) => g,
-        Err(err) => return map_remote_error(err),
-    };
-    match mgr
-        .save_peer_access(
-            &target,
-            &grant.server_device_id,
-            conflua_remote::PeerStatus::Authorized,
-            Some(&grant.grant_id),
-            Some(&grant.token),
-            None,
-        )
-        .await
-    {
+    match mgr.claim_peer_pairing(&target_id, &request_id).await {
         Ok(updated) => Json(json!({
             "status": "claimed",
-            "target": RemotePeerTargetView::from(&updated),
+            "target": updated,
         }))
         .into_response(),
         Err(err) => map_remote_error(err),
@@ -1093,16 +923,7 @@ async fn pump_peer_websocket(
                     Some(Ok(PeerWsFrame::Close { code, reason })) => {
                         let clean_code = wire_close_code(code);
                         if clean_code == 4401 {
-                            let _ = mgr
-                                .save_peer_access(
-                                    &target,
-                                    &target.server_device_id,
-                                    PeerStatus::Revoked,
-                                    target.grant_id.as_deref(),
-                                    None,
-                                    None,
-                                )
-                                .await;
+                            let _ = mgr.mark_peer_revoked(&target).await;
                         }
                         let _ = local
                             .send(AxumWsMessage::Close(Some(CloseFrame {
@@ -1157,7 +978,31 @@ async fn proxy_peer_route(
                 Ok(upstream) => ws_upgrade
                     .on_upgrade(move |socket| pump_peer_websocket(socket, upstream, mgr, target))
                     .into_response(),
-                Err(err) => map_remote_error(err),
+                Err(err) => {
+                    let status = err.http_status();
+                    if status == 404 {
+                        return map_remote_error(err);
+                    }
+                    if status == 401 {
+                        mgr.invalidate_peer_cache_on_revoke(&target);
+                    }
+                    let ws_code = match status {
+                        400 => 4400,
+                        401 => 4401,
+                        _ => 1011,
+                    };
+                    let reason = err.code().to_string();
+                    ws_upgrade
+                        .on_upgrade(move |mut socket| async move {
+                            let _ = socket
+                                .send(AxumWsMessage::Close(Some(CloseFrame {
+                                    code: ws_code,
+                                    reason: reason.into(),
+                                })))
+                                .await;
+                        })
+                        .into_response()
+                }
             };
         }
     }
@@ -1222,6 +1067,9 @@ async fn proxy_peer_route(
         .await
     {
         Ok(proxied) => {
+            if proxied.status == 401 && is_grant_error_body(&proxied.body) {
+                mgr.invalidate_peer_cache_on_revoke(&target);
+            }
             let status = StatusCode::from_u16(proxied.status).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut builder = Response::builder().status(status);
             for (k, v) in proxied.headers {

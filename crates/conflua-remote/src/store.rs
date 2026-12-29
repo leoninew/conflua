@@ -1179,6 +1179,54 @@ impl RemoteAccessStore {
         Ok(vec![target_id.to_string()])
     }
 
+    /// Remove stale LAN endpoints at `base_url` belonging to another device that still has at least
+    /// one other endpoint configured (aligned with Python `reclaim_stale_lan_base_url`).
+    pub async fn reclaim_stale_lan_base_url(
+        &self,
+        base_url: &str,
+        owner_server_device_id: &str,
+    ) -> Result<Vec<String>, RemoteAccessError> {
+        if owner_server_device_id.is_empty() {
+            return Ok(Vec::new());
+        }
+        let stale_rows = sqlx::query(
+            "SELECT target_id, server_device_id FROM remote_peer_targets
+             WHERE mode='lan' AND base_url=? AND server_device_id != ''
+               AND server_device_id != ?
+             ORDER BY created_at, target_id",
+        )
+        .bind(base_url)
+        .bind(owner_server_device_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(sqlx_err)?;
+
+        let mut removed_ids = Vec::new();
+        for row in stale_rows {
+            let stale_target_id: String = row.get("target_id");
+            let stale_server_device_id: String = row.get("server_device_id");
+            let has_other: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM remote_peer_targets
+                 WHERE server_device_id=? AND target_id != ? LIMIT 1",
+            )
+            .bind(&stale_server_device_id)
+            .bind(&stale_target_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(sqlx_err)?;
+            if has_other.is_none() {
+                continue;
+            }
+            sqlx::query("DELETE FROM remote_peer_targets WHERE target_id=?")
+                .bind(&stale_target_id)
+                .execute(&self.pool)
+                .await
+                .map_err(sqlx_err)?;
+            removed_ids.push(stale_target_id);
+        }
+        Ok(removed_ids)
+    }
+
     pub async fn save_peer_access(
         &self,
         previous: &RemotePeerTarget,
