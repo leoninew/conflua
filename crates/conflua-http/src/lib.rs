@@ -187,6 +187,7 @@ pub fn build_app(state: AppState) -> Router {
 
     let static_dir = &state.config.static_dir;
     if static_dir.is_dir() {
+        let static_root_sw = static_dir.clone();
         let static_root_bare = static_dir.clone();
         let static_root_slash = static_dir.clone();
         let static_root_wild = static_dir.clone();
@@ -194,6 +195,12 @@ pub fn build_app(state: AppState) -> Router {
             .route(
                 "/",
                 get(|| async { axum::response::Redirect::temporary("/static/") }),
+            )
+            .route(
+                "/sw.js",
+                get(move |req: Request| {
+                    serve_spa_static(static_root_sw.clone(), "sw.js".to_string(), req)
+                }),
             )
             .route(
                 "/static",
@@ -264,6 +271,7 @@ mod tests {
 
         // Revalidate files -> no-cache
         for path in [
+            "/sw.js",
             "/static/",
             "/static/index.html",
             "/static/sw.js",
@@ -286,6 +294,63 @@ mod tests {
                 "expected no-cache for {path}"
             );
         }
+
+        // Root /sw.js serves JavaScript on GET and HEAD with no-cache
+        let sw_get = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/sw.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sw_get.status(), StatusCode::OK);
+        assert_eq!(
+            sw_get
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+        let sw_ct = sw_get
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        assert!(
+            sw_ct.contains("javascript"),
+            "expected JavaScript content-type for /sw.js, got {sw_ct:?}"
+        );
+        let sw_body = axum::body::to_bytes(sw_get.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(sw_body.as_ref(), b"self.addEventListener('fetch',()=>{})");
+
+        let sw_head = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(axum::http::Method::HEAD)
+                    .uri("/sw.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sw_head.status(), StatusCode::OK);
+        assert_eq!(
+            sw_head
+                .headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-cache")
+        );
+        let sw_head_body = axum::body::to_bytes(sw_head.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(sw_head_body.is_empty());
 
         // Assets -> immutable 1 year
         let resp = app
@@ -338,5 +403,35 @@ mod tests {
                 "expected 404 for {missing}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn root_service_worker_returns_404_when_missing() {
+        let dir = tempdir().unwrap();
+        let static_dir = dir.path().join("static");
+        std::fs::create_dir_all(&static_dir).unwrap();
+        std::fs::write(static_dir.join("index.html"), "<html>spa</html>").unwrap();
+
+        let db = dir.path().join("missing-sw.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            AppConfig::new(dir.path().to_path_buf(), static_dir),
+            storage,
+        )
+        .unwrap();
+        let app = build_app(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/sw.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
     }
 }

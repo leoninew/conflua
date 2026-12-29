@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -30,6 +30,10 @@ class SpaStaticFiles(StaticFiles):
         status_code: int = 200,
     ) -> Response:
         response = super().file_response(full_path, stat_result, scope, status_code=status_code)
+        if response.status_code != 304 and Path(full_path).suffix.lower() == ".js":
+            content_type = response.headers.get("content-type", "")
+            if "javascript" not in content_type.lower():
+                response.headers["content-type"] = "text/javascript; charset=utf-8"
         response.headers["Cache-Control"] = self._cache_control(full_path)
         return response
 
@@ -56,16 +60,22 @@ class SpaStaticFiles(StaticFiles):
 
 
 def mount_static_files(app: FastAPI, *, directory: Path) -> None:
+    static_files = SpaStaticFiles(
+        directory=directory,
+        html=True,
+        check_dir=False,
+    )
+
     @app.get("/", include_in_schema=False)
     async def redirect_root() -> RedirectResponse:
         return RedirectResponse("/static/", status_code=307)
 
+    @app.api_route("/sw.js", methods=["GET", "HEAD"], include_in_schema=False)
+    async def service_worker(request: Request) -> Response:
+        return await static_files.get_response("sw.js", request.scope)
+
     app.mount(
         "/static",
-        SpaStaticFiles(
-            directory=directory,
-            html=True,
-            check_dir=False,
-        ),
+        static_files,
         name="static",
     )
