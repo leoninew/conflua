@@ -3,9 +3,9 @@ use crate::crypto::{
     random_hex_32,
 };
 use crate::lan::{
-    active_lan_interfaces, build_lan_router, LanGateState, LanListener, LanPairingBroker,
-    LanServiceHooks, SlidingWindowRateLimiter, AUTH_ATTEMPT_LIMIT, PAIRING_ATTEMPT_LIMIT,
-    RATE_WINDOW_SECONDS,
+    active_lan_interfaces, build_lan_router, LanConnectionRegistry, LanGateState, LanListener,
+    LanPairingBroker, LanServiceHooks, SlidingWindowRateLimiter, AUTH_ATTEMPT_LIMIT,
+    PAIRING_ATTEMPT_LIMIT, RATE_WINDOW_SECONDS,
 };
 use crate::peer::{RemotePeerClient, RemotePeerProxy};
 use crate::store::{DeviceAuthCoordinator, PairingCoordinator, RemoteAccessStore};
@@ -13,14 +13,14 @@ use crate::stream_mux::{InProcessHttpHandler, StreamGrantVerifier, TowerHttpHand
 use crate::tunnel::{TunnelOptions, TunnelServiceHooks};
 use crate::tunnel_pool::RemoteAccessTunnelPool;
 use crate::types::{
-    aggregate_tunnel_statuses, ensure_gateway_for_url, generate_gateway_id, lan_ipv4_subnet_key,
-    normalize_gateway_label, normalize_lan_interfaces, resolve_existing_device_label,
-    validate_gate_url, validate_server_device_id, AccessMode, AccessState, AddGatewayRequest,
-    ConnectionStatus, CreatePeerRequest, DeviceAuthChallenge, DeviceGrant, LanInterface,
-    PairingApprovalResult, PeerLiveStatus, PeerPairingTicket, PeerProjectRoomView, PeerStatus,
-    PendingPairing, RemoteAccessError, RemoteAccessSnapshot, RemoteGateway, RemoteInstanceConfig,
-    RemotePeerTarget, RemotePeerTargetView, SaveLanConfigRequest, SaveRemoteConfigRequest,
-    TunnelStatus, UpdateGatewayRequest,
+    aggregate_tunnel_statuses, ensure_gateway_for_url, generate_gateway_id, is_lan_host,
+    lan_ipv4_subnet_key, normalize_gateway_label, normalize_lan_interfaces,
+    resolve_existing_device_label, validate_gate_url, validate_server_device_id, AccessMode,
+    AccessState, AddGatewayRequest, ConnectionStatus, CreatePeerRequest, DeviceAuthChallenge,
+    DeviceGrant, LanInterface, PairingApprovalResult, PeerLiveStatus, PeerPairingTicket,
+    PeerProjectRoomView, PeerStatus, PendingPairing, RemoteAccessError, RemoteAccessSnapshot,
+    RemoteGateway, RemoteInstanceConfig, RemotePeerTarget, RemotePeerTargetView,
+    SaveLanConfigRequest, SaveRemoteConfigRequest, TunnelStatus, UpdateGatewayRequest,
 };
 use axum::Router;
 use chrono::Utc;
@@ -227,8 +227,10 @@ struct Inner {
     pairing: PairingCoordinator,
     device_auth: DeviceAuthCoordinator,
     broker: LanPairingBroker,
+    lan_registry: LanConnectionRegistry,
     lan_gate_state: Mutex<Option<LanGateState>>,
     lan_listener: Mutex<Option<LanListener>>,
+    lan_watcher_stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     tunnel_pool: Mutex<Option<RemoteAccessTunnelPool>>,
     peer_client: RemotePeerClient,
     peer_proxy: Option<RemotePeerProxy>,
@@ -264,8 +266,10 @@ impl RemoteAccessManager {
                 pairing,
                 device_auth,
                 broker: LanPairingBroker::new(PAIRING_ATTEMPT_LIMIT, RATE_WINDOW_SECONDS),
+                lan_registry: LanConnectionRegistry::new(),
                 lan_gate_state: Mutex::new(None),
                 lan_listener: Mutex::new(None),
+                lan_watcher_stop: Mutex::new(None),
                 tunnel_pool: Mutex::new(None),
                 peer_client: RemotePeerClient::default(),
                 peer_proxy,
@@ -291,6 +295,7 @@ impl RemoteAccessManager {
         handler: Arc<dyn InProcessHttpHandler>,
         tunnel_options: TunnelOptions,
     ) {
+        let local_ws_base_url = tunnel_options.local_ws_base_url.clone();
         let pool = RemoteAccessTunnelPool::new(
             Arc::clone(&handler),
             Arc::new(self.clone()),
@@ -306,6 +311,8 @@ impl RemoteAccessManager {
             app: handler,
             hooks: Arc::new(self.clone()),
             broker: self.inner.broker.clone(),
+            registry: self.inner.lan_registry.clone(),
+            local_ws_base_url,
             auth_challenge_limiter: SlidingWindowRateLimiter::new(
                 AUTH_ATTEMPT_LIMIT,
                 RATE_WINDOW_SECONDS,
@@ -349,6 +356,10 @@ impl RemoteAccessManager {
         &self.inner.store
     }
 
+    pub fn pairing(&self) -> &PairingCoordinator {
+        &self.inner.pairing
+    }
+
     pub fn peer_client(&self) -> &RemotePeerClient {
         &self.inner.peer_client
     }
@@ -361,13 +372,107 @@ impl RemoteAccessManager {
         &self.inner.broker
     }
 
+    pub fn lan_registry(&self) -> &LanConnectionRegistry {
+        &self.inner.lan_registry
+    }
+
+    fn seed_initial_config(&self) -> Result<RemoteInstanceConfig, RemoteAccessError> {
+        let has_explicit_lan_enabled = self.inner.store.has_explicit_lan_enabled();
+        let existing = self.inner.store.get_config();
+        let env_gate_url = std::env::var("CONFLUA_REMOTE_ACCESS__GATE_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .and_then(|u| validate_gate_url(&u).ok())
+            .unwrap_or_default();
+        let env_device_id = std::env::var("CONFLUA_REMOTE_ACCESS__SERVER_DEVICE_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .and_then(|id| validate_server_device_id(&id).ok())
+            .unwrap_or_default();
+        let env_device_secret = std::env::var("CONFLUA_REMOTE_ACCESS__DEVICE_SECRET")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
+        let env_enabled = std::env::var("CONFLUA_REMOTE_ACCESS__ENABLED")
+            .ok()
+            .map(|s| {
+                matches!(
+                    s.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+
+        let has_existing_identity = !existing.gate_url.is_empty()
+            || !existing.gateways.is_empty()
+            || !existing.server_device_id.is_empty()
+            || existing.has_device_secret();
+
+        let gate_url = if !existing.gate_url.is_empty() {
+            existing.gate_url.clone()
+        } else if existing.gateways.is_empty() {
+            env_gate_url
+        } else {
+            String::new()
+        };
+        let server_device_id = if !existing.server_device_id.is_empty() {
+            existing.server_device_id.clone()
+        } else if !env_device_id.is_empty() {
+            env_device_id
+        } else {
+            generate_server_device_id(None)
+        };
+        let device_secret = if !existing.device_secret.is_empty() {
+            existing.device_secret.clone()
+        } else if !env_device_secret.is_empty() {
+            env_device_secret
+        } else {
+            generate_device_secret()
+        };
+        let desired_gate_enabled = if has_existing_identity {
+            existing.enabled
+        } else {
+            env_enabled
+        };
+        let can_enable_gate = desired_gate_enabled
+            && !gate_url.is_empty()
+            && !server_device_id.is_empty()
+            && !device_secret.is_empty();
+        let lan_enabled = if has_explicit_lan_enabled {
+            existing.lan_enabled
+        } else {
+            true
+        };
+        let gateways = ensure_gateway_for_url(&existing.gateways, &gate_url, can_enable_gate);
+
+        let changed = !has_explicit_lan_enabled
+            || gate_url != existing.gate_url
+            || server_device_id != existing.server_device_id
+            || device_secret != existing.device_secret
+            || can_enable_gate != existing.enabled
+            || lan_enabled != existing.lan_enabled
+            || gateways != existing.gateways;
+        if !changed {
+            return Ok(existing);
+        }
+        self.inner.store.save_config(RemoteInstanceConfig {
+            enabled: can_enable_gate,
+            gate_url,
+            server_device_id,
+            device_secret,
+            updated_at: Some(Utc::now()),
+            lan_enabled,
+            gateways,
+            ..existing
+        })
+    }
+
     pub async fn start(&self) -> Result<(), RemoteAccessError> {
-        let mut config = self.inner.store.get_config();
+        let config = self.seed_initial_config()?;
         if config.lan_enabled {
-            if config.server_device_id.is_empty() {
-                config.server_device_id = generate_server_device_id(None);
-                config = self.inner.store.save_config(config)?;
-            }
             if let Some(listener) = self.lan_listener() {
                 listener.apply_config(&config, None).await;
             }
@@ -377,13 +482,75 @@ impl RemoteAccessManager {
                 pool.apply_config(&config);
             }
         }
+        self.spawn_lan_watcher();
         Ok(())
     }
 
+    fn spawn_lan_watcher(&self) {
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+        {
+            let mut slot = self
+                .inner
+                .lan_watcher_stop
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(prev) = slot.replace(tx) {
+                let _ = prev.send(());
+            }
+        }
+        let mgr = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(10));
+            interval.tick().await;
+            let mut last_signature: Option<Vec<(String, String, bool)>> = None;
+            loop {
+                tokio::select! {
+                    _ = &mut rx => break,
+                    _ = interval.tick() => {
+                        let cfg = mgr.inner.store.get_config();
+                        if !cfg.lan_enabled {
+                            last_signature = None;
+                            continue;
+                        }
+                        let ifaces = active_lan_interfaces();
+                        let sig: Vec<(String, String, bool)> = ifaces
+                            .iter()
+                            .map(|i| (i.host.clone(), i.label.clone(), i.is_virtual))
+                            .collect();
+                        if last_signature.as_ref() == Some(&sig) {
+                            continue;
+                        }
+                        last_signature = Some(sig);
+                        if let Some(listener) = mgr.lan_listener() {
+                            let before = listener.status();
+                            let after = listener.apply_config(&cfg, Some(&ifaces)).await;
+                            if after != before {
+                                mgr.notify_state_changed();
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     pub async fn close(&self) {
+        if let Some(tx) = self
+            .inner
+            .lan_watcher_stop
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = tx.send(());
+        }
+        if let Some(ref proxy) = self.inner.peer_proxy {
+            proxy.close();
+        }
         if let Some(pool) = self.tunnel_pool() {
             pool.close();
         }
+        self.inner.lan_registry.clear();
         if let Some(listener) = self.lan_listener() {
             listener.stop_all().await;
         }
@@ -578,17 +745,38 @@ impl RemoteAccessManager {
             None => target.label.clone(),
         };
         let next_enabled = req.enabled.unwrap_or(target.enabled);
+        let url_changed = next_url != target.url;
+        let enabled_changed = next_enabled != target.enabled;
         let mut next = existing.clone();
         next.gateways[idx] = RemoteGateway {
             id: target.id.clone(),
             label: next_label,
-            url: next_url,
+            url: next_url.clone(),
             enabled: next_enabled,
         };
+        let enabled_gateways: Vec<&RemoteGateway> =
+            next.gateways.iter().filter(|g| g.enabled).collect();
         if next_enabled {
             let (sid, secret) = Self::resolve_identity(&existing, None, None)?;
             next.server_device_id = sid;
             next.device_secret = secret;
+        }
+        next.enabled = !enabled_gateways.is_empty();
+        if !enabled_gateways.is_empty() {
+            if existing.gate_url == target.url && next_enabled {
+                next.gate_url = next_url.clone();
+            } else if enabled_gateways
+                .iter()
+                .any(|gw| gw.url == existing.gate_url)
+            {
+                next.gate_url = existing.gate_url.clone();
+            } else {
+                next.gate_url = enabled_gateways[0].url.clone();
+            }
+        } else if target.enabled && !next_enabled {
+            next.gate_url.clear();
+        } else if existing.gate_url == target.url && url_changed {
+            next.gate_url = next_url.clone();
         }
         next.updated_at = Some(Utc::now());
         let saved = self.inner.store.save_config(next)?;
@@ -598,9 +786,13 @@ impl RemoteAccessManager {
             } else {
                 self.inner.pairing.clear_gateway(&target.id);
             }
+        } else if target.enabled && next_enabled && url_changed {
+            self.inner.pairing.clear_gateway(&target.id);
         }
-        if let Some(pool) = self.tunnel_pool() {
-            pool.apply_config(&saved);
+        if enabled_changed || (next_enabled && url_changed) {
+            if let Some(pool) = self.tunnel_pool() {
+                pool.apply_config(&saved);
+            }
         }
         self.notify_state_changed();
         self.get_snapshot().await
@@ -676,8 +868,13 @@ impl RemoteAccessManager {
             }
             next.lan_port = port;
         }
-        if let Some(host) = req.host {
-            next.lan_host = host;
+        if let Some(ref host) = req.host {
+            if !host.is_empty() && !is_lan_host(host) && host != "127.0.0.1" {
+                return Err(RemoteAccessError::invalid_config(
+                    "host must be a private IPv4 address or empty",
+                ));
+            }
+            next.lan_host = host.clone();
         }
         if let Some(en) = req.enabled {
             next.lan_enabled = en;
@@ -691,6 +888,19 @@ impl RemoteAccessManager {
                 next.lan_enabled = true;
             }
             next.lan_interfaces = Some(norm);
+        } else if req.host.as_deref() == Some("") && req.enabled.is_none() {
+            next.lan_enabled = false;
+            if next.lan_interfaces.is_some() {
+                next.lan_interfaces = Some(Vec::new());
+            }
+        } else if let Some(ref host) = req.host {
+            if !host.is_empty() && next.lan_interfaces.is_some() {
+                if let Some(iface_list) = interfaces {
+                    if let Some(matched) = iface_list.iter().find(|i| i.host == *host) {
+                        next.lan_interfaces = Some(vec![matched.label.clone()]);
+                    }
+                }
+            }
         }
         if next.lan_enabled && next.server_device_id.is_empty() {
             next.server_device_id = generate_server_device_id(None);
@@ -700,6 +910,7 @@ impl RemoteAccessManager {
         if !saved.lan_enabled {
             self.clear_mode(AccessMode::Lan);
             self.inner.broker.clear();
+            self.inner.lan_registry.clear();
             if let Some(gs) = self
                 .inner
                 .lan_gate_state
@@ -774,6 +985,9 @@ impl RemoteAccessManager {
                     pool.revoke_grant_streams(&g.grant_id);
                 }
             }
+        }
+        for g in &all_revoked {
+            self.inner.lan_registry.revoke(g);
         }
         self.notify_state_changed();
         Ok(revoked)
@@ -2265,5 +2479,60 @@ mod tests {
             .unwrap();
         assert!(not_reclaimed.is_empty());
         assert!(mgr.store().get_peer(&dev_solo.target_id).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn save_lan_config_request_rejects_unknown_fields_and_explicit_nulls() {
+        assert!(serde_json::from_str::<SaveLanConfigRequest>(r#"{"unknownField": 1}"#).is_err());
+        assert!(serde_json::from_str::<SaveLanConfigRequest>(r#"{"port": null}"#).is_err());
+        assert!(serde_json::from_str::<SaveLanConfigRequest>(r#"{"enabled": null}"#).is_err());
+        assert!(serde_json::from_str::<SaveLanConfigRequest>(r#"{"host": null}"#).is_err());
+        assert!(serde_json::from_str::<SaveLanConfigRequest>(r#"{"interfaces": null}"#).is_err());
+        let ok = serde_json::from_str::<SaveLanConfigRequest>(r#"{"enabled": false}"#).unwrap();
+        assert_eq!(ok.enabled, Some(false));
+        assert!(ok.port.is_none());
+    }
+
+    #[tokio::test]
+    async fn update_gateway_clears_gate_url_when_last_disabled_and_syncs_url_change() {
+        let dir = tempdir().unwrap();
+        let mgr = RemoteAccessManager::open(dir.path(), None, 60.0)
+            .await
+            .unwrap();
+        let snap1 = mgr
+            .add_gateway(AddGatewayRequest {
+                label: Some("G1".into()),
+                url: "https://g1.example.com".into(),
+                activate: true,
+            })
+            .await
+            .unwrap();
+        let gw_id = snap1.config.gateways[0].id.clone();
+
+        // Update URL -> gateUrl syncs to new URL
+        let snap2 = mgr
+            .update_gateway(UpdateGatewayRequest {
+                gateway_id: gw_id.clone(),
+                label: None,
+                url: Some("https://g2.example.com".into()),
+                enabled: Some(true),
+            })
+            .await
+            .unwrap();
+        assert_eq!(snap2.config.gate_url, "https://g2.example.com");
+        assert!(snap2.config.enabled);
+
+        // Disable the only enabled gateway -> clears gateUrl & sets enabled = false
+        let snap3 = mgr
+            .update_gateway(UpdateGatewayRequest {
+                gateway_id: gw_id,
+                label: None,
+                url: None,
+                enabled: Some(false),
+            })
+            .await
+            .unwrap();
+        assert_eq!(snap3.config.gate_url, "");
+        assert!(!snap3.config.enabled);
     }
 }

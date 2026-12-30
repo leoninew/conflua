@@ -4,16 +4,16 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::ws::{CloseFrame, Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, FromRequestParts, Path as AxumPath, Query, Request, State};
+use axum::extract::{ConnectInfo, Extension, FromRequestParts, Path as AxumPath, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, patch, post, put};
 use axum::{Json, Router};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use conflua_desktop_host::{is_loopback_host, is_loopback_origin};
 use conflua_remote::{
-    active_lan_interfaces, is_grant_error_body, pairing_url_for, AccessMode, AddGatewayRequest,
+    active_lan_interfaces, is_lan_host, pairing_url_for, AccessMode, AddGatewayRequest,
     CreatePeerRequest, DeviceGrant, LanInterface, PeerWebSocket, PeerWsFrame, PendingPairing,
     RemoteAccessError, RemoteAccessManager, RemoteAccessSnapshot, RemotePeerTarget,
     RemotePeerTargetView, RemoteRequestContext, SaveLanConfigRequest, SaveRemoteConfigRequest,
@@ -24,11 +24,14 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+use crate::error::{
+    extract_request_id, get_req_id, http_error_json, JsonBody, OptionalJsonBody, QueryParams,
+    RequestId,
+};
 use crate::ports::RemoteAccessPort;
 use crate::state::AppState;
 
 const DOCUMENT_POLICY: &str = "sandbox; default-src 'none'; frame-ancestors 'none'";
-const MAX_PROXY_BODY_BYTES: usize = 16 * 1024 * 1024;
 const FORBIDDEN_FETCH_DESTS: &[&str] = &[
     "script",
     "serviceworker",
@@ -133,7 +136,7 @@ pub async fn prepare_remote_access(
 }
 
 fn format_dt(dt: Option<DateTime<Utc>>) -> Option<String> {
-    dt.map(|d| d.to_rfc3339())
+    dt.map(|d| d.to_rfc3339_opts(SecondsFormat::AutoSi, true))
 }
 
 fn serialize_pending(item: &PendingPairing) -> Value {
@@ -144,8 +147,8 @@ fn serialize_pending(item: &PendingPairing) -> Value {
         "deviceLabel": item.device_label,
         "fingerprint": item.fingerprint,
         "confirmCode": item.confirm_code,
-        "receivedAt": item.received_at.to_rfc3339(),
-        "expiresAt": item.expires_at.to_rfc3339(),
+        "receivedAt": item.received_at.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+        "expiresAt": item.expires_at.to_rfc3339_opts(SecondsFormat::AutoSi, true),
     })
 }
 
@@ -157,7 +160,7 @@ fn serialize_grant(grant: &DeviceGrant) -> Value {
         "clientDeviceId": grant.client_device_id,
         "deviceLabel": grant.device_label,
         "fingerprint": grant.fingerprint,
-        "createdAt": grant.created_at.to_rfc3339(),
+        "createdAt": grant.created_at.to_rfc3339_opts(SecondsFormat::AutoSi, true),
         "firstUsedAt": format_dt(grant.first_used_at),
         "lastSeenAt": format_dt(grant.last_seen_at),
         "revokedAt": format_dt(grant.revoked_at),
@@ -315,16 +318,81 @@ pub fn snapshot_to_bridge_json(
     })
 }
 
-fn map_remote_error(err: RemoteAccessError) -> Response {
-    let status = StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::BAD_REQUEST);
-    (
+fn attach_request_id_header(resp: &mut Response, request_id: &str) {
+    if let Ok(val) = HeaderValue::from_str(request_id) {
+        resp.headers_mut().insert("x-request-id", val);
+    }
+}
+
+/// Unified JSON error envelope for `/local/remote-access/*`:
+/// carries standard `code`/`error`/`requestId` AND `detail` for `remoteAccessBridge.ts` compatibility.
+fn map_remote_access_error(err: RemoteAccessError, request_id: &str) -> Response {
+    let status = match &err {
+        // Python `local_remote_access.py` maps PairingExpiredError -> 409 Conflict
+        RemoteAccessError::PairingExpired(_) => StatusCode::CONFLICT,
+        _ => StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::BAD_REQUEST),
+    };
+    let msg = err.to_string();
+    let mut resp = (
         status,
         Json(json!({
             "code": err.code(),
-            "detail": err.to_string(),
+            "error": msg,
+            "detail": msg,
+            "requestId": request_id,
         })),
     )
-        .into_response()
+        .into_response();
+    attach_request_id_header(&mut resp, request_id);
+    resp
+}
+
+/// Unified JSON error envelope for `/local/remote-peers/*` and `/local/remote-proxy/*`:
+/// matches Python `peer_error` -> `{"code", "error", "requestId"}` (keeping 410 for expired drafts).
+fn map_peer_error(err: RemoteAccessError, request_id: &str) -> Response {
+    let status = StatusCode::from_u16(err.http_status()).unwrap_or(StatusCode::BAD_REQUEST);
+    let phrase = status.canonical_reason().unwrap_or("Error");
+    let mut resp = (
+        status,
+        Json(json!({
+            "code": err.code(),
+            "error": phrase,
+            "requestId": request_id,
+        })),
+    )
+        .into_response();
+    attach_request_id_header(&mut resp, request_id);
+    resp
+}
+
+fn local_validation_error(request_id: &str) -> Response {
+    let mut resp = (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({
+            "code": "validation_error",
+            "error": "Validation error",
+            "detail": "Validation error",
+            "requestId": request_id,
+        })),
+    )
+        .into_response();
+    attach_request_id_header(&mut resp, request_id);
+    resp
+}
+
+fn local_forbidden_response(code: &str, message: &str, request_id: &str) -> Response {
+    let mut resp = (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "code": code,
+            "error": message,
+            "detail": message,
+            "requestId": request_id,
+        })),
+    )
+        .into_response();
+    attach_request_id_header(&mut resp, request_id);
+    resp
 }
 
 fn etag_matches(if_none_match: Option<&str>, etag: &str) -> bool {
@@ -340,39 +408,55 @@ fn etag_matches(if_none_match: Option<&str>, etag: &str) -> bool {
 
 /// Reject any `/local/*` request originating from a remote tunnel/LAN gate or non-loopback peer.
 pub async fn reject_remote_local_access(request: Request, next: Next) -> Response {
+    let rid = extract_request_id(&request);
     if request.extensions().get::<RemoteRequestContext>().is_some() {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "code": "local_only", "detail": "Remote access to /local/* is forbidden." })),
-        )
-            .into_response();
+        return local_forbidden_response(
+            "local_only",
+            "Remote access to /local/* is forbidden.",
+            &rid,
+        );
     }
     if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
         if !is_loopback_host(&peer.ip().to_string()) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({ "detail": "Local administration requires a loopback connection." })),
-            )
-                .into_response();
+            return local_forbidden_response(
+                "local_only",
+                "Local administration requires a loopback connection.",
+                &rid,
+            );
         }
     }
-    for origin_val in request.headers().get_all(header::ORIGIN) {
+    let origins: Vec<_> = request.headers().get_all(header::ORIGIN).iter().collect();
+    if origins.len() > 1 {
+        return local_forbidden_response(
+            "cross_origin_forbidden",
+            "Cross-origin local administration is forbidden.",
+            &rid,
+        );
+    }
+    if let Some(origin_val) = origins.first() {
         let Ok(origin_str) = origin_val.to_str() else {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({ "detail": "Cross-origin local administration is forbidden." })),
-            )
-                .into_response();
+            return local_forbidden_response(
+                "cross_origin_forbidden",
+                "Cross-origin local administration is forbidden.",
+                &rid,
+            );
         };
         if !is_loopback_origin(origin_str) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({ "detail": "Cross-origin local administration is forbidden." })),
-            )
-                .into_response();
+            return local_forbidden_response(
+                "cross_origin_forbidden",
+                "Cross-origin local administration is forbidden.",
+                &rid,
+            );
         }
     }
     next.run(request).await
+}
+
+async fn add_no_store_header(request: Request, next: Next) -> Response {
+    let mut resp = next.run(request).await;
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
 }
 
 fn local_hostname() -> String {
@@ -415,15 +499,17 @@ struct UpdateGatewayBody {
 
 async fn get_remote_access_state(
     State(mgr): State<RemoteAccessManager>,
-    Query(query): Query<StateQuery>,
+    req_id: Option<Extension<RequestId>>,
+    QueryParams(query): QueryParams<StateQuery>,
     headers: HeaderMap,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     if query.refresh {
         let _ = mgr.reconcile_lan_listener().await;
     }
     let snapshot = match mgr.get_snapshot().await {
         Ok(s) => s,
-        Err(err) => return map_remote_error(err),
+        Err(err) => return map_remote_access_error(err, &rid),
     };
     let interfaces = active_lan_interfaces();
     let payload = snapshot_to_bridge_json(&snapshot, &interfaces);
@@ -457,39 +543,63 @@ async fn get_remote_access_state(
 
 async fn put_remote_access_config(
     State(mgr): State<RemoteAccessManager>,
-    Json(body): Json<SaveRemoteConfigRequest>,
+    req_id: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<SaveRemoteConfigRequest>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     match mgr.save_config(body).await {
         Ok(snap) => Json(snapshot_to_bridge_json(&snap, &active_lan_interfaces())).into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
 async fn post_remote_access_enabled(
     State(mgr): State<RemoteAccessManager>,
-    Json(body): Json<SetEnabledBody>,
+    req_id: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<SetEnabledBody>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     match mgr.set_enabled(body.enabled).await {
         Ok(snap) => Json(snapshot_to_bridge_json(&snap, &active_lan_interfaces())).into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
 async fn put_lan_config(
     State(mgr): State<RemoteAccessManager>,
-    Json(body): Json<SaveLanConfigRequest>,
+    req_id: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<SaveLanConfigRequest>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
+    if let Some(port) = body.port {
+        if port < 1024 {
+            return local_validation_error(&rid);
+        }
+    }
+    if let Some(ref host) = body.host {
+        let trimmed = host.trim();
+        if !trimmed.is_empty() && !is_lan_host(trimmed) {
+            return map_remote_access_error(
+                RemoteAccessError::InvalidConfig {
+                    message: format!("invalid LAN host: {trimmed}"),
+                },
+                &rid,
+            );
+        }
+    }
     let ifaces = active_lan_interfaces();
     match mgr.save_lan_config(body, Some(&ifaces)).await {
         Ok(snap) => Json(snapshot_to_bridge_json(&snap, &ifaces)).into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
 async fn post_lan_enabled(
     State(mgr): State<RemoteAccessManager>,
-    Json(body): Json<SetEnabledBody>,
+    req_id: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<SetEnabledBody>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     let ifaces = active_lan_interfaces();
     match mgr
         .save_lan_config(
@@ -504,71 +614,91 @@ async fn post_lan_enabled(
         .await
     {
         Ok(snap) => Json(snapshot_to_bridge_json(&snap, &ifaces)).into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
 async fn post_approve_pairing(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath(request_id): AxumPath<String>,
 ) -> Response {
-    match mgr.approve_pairing(&request_id).await {
-        Ok(result) => Json(json!({
-            "requestId": result.request_id,
-            "approved": result.approved,
-            "grant": result.grant.as_ref().map(serialize_grant),
-        }))
-        .into_response(),
-        Err(err) => map_remote_error(err),
+    let rid = get_req_id(req_id.as_ref());
+    if let Err(err) = mgr.approve_pairing(&request_id).await {
+        return map_remote_access_error(err, &rid);
+    }
+    match mgr.get_snapshot().await {
+        Ok(snap) => Json(snapshot_to_bridge_json(&snap, &active_lan_interfaces())).into_response(),
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
 async fn post_reject_pairing(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath(request_id): AxumPath<String>,
 ) -> Response {
-    match mgr.reject_pairing(&request_id) {
-        Ok(result) => Json(json!({
-            "requestId": result.request_id,
-            "approved": result.approved,
-        }))
-        .into_response(),
-        Err(err) => map_remote_error(err),
+    let rid = get_req_id(req_id.as_ref());
+    if let Err(err) = mgr.reject_pairing(&request_id) {
+        return map_remote_access_error(err, &rid);
+    }
+    match mgr.get_snapshot().await {
+        Ok(snap) => Json(snapshot_to_bridge_json(&snap, &active_lan_interfaces())).into_response(),
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
 async fn post_revoke_grant(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath(grant_id): AxumPath<String>,
 ) -> Response {
-    match mgr.revoke_grant(&grant_id).await {
-        Ok(grant) => Json(serialize_grant(&grant)).into_response(),
-        Err(err) => map_remote_error(err),
+    let rid = get_req_id(req_id.as_ref());
+    if let Err(err) = mgr.revoke_grant(&grant_id).await {
+        return map_remote_access_error(err, &rid);
+    }
+    match mgr.get_snapshot().await {
+        Ok(snap) => Json(snapshot_to_bridge_json(&snap, &active_lan_interfaces())).into_response(),
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
-async fn get_remote_grants(State(mgr): State<RemoteAccessManager>) -> Response {
+async fn get_remote_grants(
+    State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     match mgr.store().list_grants(None, true).await {
-        Ok(grants) => Json(grants.iter().map(serialize_grant).collect::<Vec<_>>()).into_response(),
-        Err(err) => map_remote_error(err),
+        Ok(grants) => {
+            let mut resp =
+                Json(grants.iter().map(serialize_grant).collect::<Vec<_>>()).into_response();
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
 async fn post_add_gateway(
     State(mgr): State<RemoteAccessManager>,
-    Json(body): Json<AddGatewayRequest>,
+    req_id: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<AddGatewayRequest>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     match mgr.add_gateway(body).await {
         Ok(snap) => Json(snapshot_to_bridge_json(&snap, &active_lan_interfaces())).into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
 async fn patch_update_gateway(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath(gateway_id): AxumPath<String>,
-    Json(body): Json<UpdateGatewayBody>,
+    JsonBody(body): JsonBody<UpdateGatewayBody>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     match mgr
         .update_gateway(UpdateGatewayRequest {
             gateway_id,
@@ -579,27 +709,31 @@ async fn patch_update_gateway(
         .await
     {
         Ok(snap) => Json(snapshot_to_bridge_json(&snap, &active_lan_interfaces())).into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
 async fn post_select_gateway(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath(gateway_id): AxumPath<String>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     match mgr.select_gateway(&gateway_id).await {
         Ok(snap) => Json(snapshot_to_bridge_json(&snap, &active_lan_interfaces())).into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
 async fn delete_gateway(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath(gateway_id): AxumPath<String>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     match mgr.delete_gateway(&gateway_id).await {
         Ok(snap) => Json(snapshot_to_bridge_json(&snap, &active_lan_interfaces())).into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_remote_access_error(err, &rid),
     }
 }
 
@@ -630,6 +764,7 @@ pub fn local_remote_access_router(manager: RemoteAccessManager) -> Router {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreatePeerBody {
     mode: AccessMode,
+    #[serde(default)]
     base_url: String,
     #[serde(default)]
     label: String,
@@ -643,14 +778,27 @@ struct RenamePeerBody {
     label: String,
 }
 
-#[derive(Debug, Deserialize)]
-struct DeletePeerQuery {
-    #[serde(default = "default_endpoint_scope")]
-    scope: String,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum DeletePeerScope {
+    #[default]
+    Endpoint,
+    Device,
 }
 
-fn default_endpoint_scope() -> String {
-    "endpoint".to_string()
+impl DeletePeerScope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Endpoint => "endpoint",
+            Self::Device => "device",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct DeletePeerQuery {
+    #[serde(default)]
+    scope: DeletePeerScope,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -660,7 +808,11 @@ struct PairPeerBody {
     device_label: String,
 }
 
-async fn list_peers(State(mgr): State<RemoteAccessManager>) -> Response {
+async fn list_peers(
+    State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     match mgr.list_peers().await {
         Ok(targets) => {
             let views: Vec<RemotePeerTargetView> =
@@ -671,7 +823,7 @@ async fn list_peers(State(mgr): State<RemoteAccessManager>) -> Response {
             }))
             .into_response()
         }
-        Err(err) => map_remote_error(err),
+        Err(err) => map_peer_error(err, &rid),
     }
 }
 
@@ -683,8 +835,16 @@ struct PeerProjectsQuery {
 
 async fn prepare_peer(
     State(mgr): State<RemoteAccessManager>,
-    Json(body): Json<CreatePeerBody>,
+    req_id: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<CreatePeerBody>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
+    if body.base_url.chars().count() > 2048
+        || body.label.chars().count() > 128
+        || body.server_device_id.chars().count() > 32
+    {
+        return http_error_json(StatusCode::UNPROCESSABLE_ENTITY, "validation_error", &rid);
+    }
     let req = match CreatePeerRequest::new(
         body.mode,
         &body.base_url,
@@ -692,7 +852,7 @@ async fn prepare_peer(
         &body.label,
     ) {
         Ok(r) => r,
-        Err(err) => return map_remote_error(err),
+        Err(err) => return map_peer_error(err, &rid),
     };
     match mgr.prepare_target(req).await {
         Ok((state, target)) => Json(json!({
@@ -700,13 +860,13 @@ async fn prepare_peer(
             "target": target,
         }))
         .into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_peer_error(err, &rid),
     }
 }
 
 async fn list_peer_projects(
     State(app_state): State<AppState>,
-    Query(query): Query<PeerProjectsQuery>,
+    QueryParams(query): QueryParams<PeerProjectsQuery>,
 ) -> Response {
     let Some(ref mgr) = app_state.remote_manager else {
         return Json(json!({
@@ -731,12 +891,7 @@ async fn list_peer_projects(
             .collect::<Vec<_>>(),
         Err(_) => Vec::new(),
     };
-    let cfg = mgr.get_config();
-    let local_server_device_id = if !cfg.server_device_id.is_empty() {
-        cfg.server_device_id
-    } else {
-        mgr.local_server_device_id()
-    };
+    let local_server_device_id = mgr.local_server_device_id();
     let peers = mgr.list_peer_projects(query.refresh).await;
 
     Json(json!({
@@ -752,76 +907,99 @@ async fn list_peer_projects(
 
 async fn rename_peer(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath(target_id): AxumPath<String>,
-    Json(body): Json<RenamePeerBody>,
+    JsonBody(body): JsonBody<RenamePeerBody>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
+    if body.label.is_empty() || body.label.chars().count() > 128 {
+        return http_error_json(StatusCode::UNPROCESSABLE_ENTITY, "validation_error", &rid);
+    }
     match mgr.rename_peer(&target_id, body.label.trim()).await {
         Ok(t) => Json(RemotePeerTargetView::from(&t)).into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_peer_error(err, &rid),
     }
 }
 
 async fn delete_peer(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath(target_id): AxumPath<String>,
-    Query(query): Query<DeletePeerQuery>,
+    QueryParams(query): QueryParams<DeletePeerQuery>,
 ) -> Response {
-    match mgr.delete_peer_scope(&target_id, &query.scope).await {
+    let rid = get_req_id(req_id.as_ref());
+    match mgr
+        .delete_peer_scope(&target_id, query.scope.as_str())
+        .await
+    {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_peer_error(err, &rid),
     }
 }
 
 async fn check_peer_access(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath(target_id): AxumPath<String>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     match mgr.check_peer_access(&target_id).await {
         Ok((state, target)) => Json(json!({
             "state": state,
             "target": target,
         }))
         .into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_peer_error(err, &rid),
     }
 }
 
 async fn create_peer_pairing(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath(target_id): AxumPath<String>,
-    body: Option<Json<PairPeerBody>>,
+    OptionalJsonBody(body): OptionalJsonBody<PairPeerBody>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
+    if let Some(ref b) = body {
+        if b.device_label.chars().count() > 128 {
+            return http_error_json(StatusCode::UNPROCESSABLE_ENTITY, "validation_error", &rid);
+        }
+    }
     let label = body
-        .map(|b| b.0.device_label.trim().to_string())
+        .map(|b| b.device_label.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(default_device_label);
     match mgr.create_peer_pairing(&target_id, &label).await {
         Ok(ticket) => (StatusCode::CREATED, Json(ticket)).into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_peer_error(err, &rid),
     }
 }
 
 async fn get_peer_pairing_status(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath((target_id, request_id)): AxumPath<(String, String)>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     match mgr.get_peer_pairing_status(&target_id, &request_id).await {
         Ok(ticket) => Json(ticket).into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_peer_error(err, &rid),
     }
 }
 
 async fn claim_peer_pairing(
     State(mgr): State<RemoteAccessManager>,
+    req_id: Option<Extension<RequestId>>,
     AxumPath((target_id, request_id)): AxumPath<(String, String)>,
 ) -> Response {
+    let rid = get_req_id(req_id.as_ref());
     match mgr.claim_peer_pairing(&target_id, &request_id).await {
         Ok(updated) => Json(json!({
             "status": "claimed",
             "target": updated,
         }))
         .into_response(),
-        Err(err) => map_remote_error(err),
+        Err(err) => map_peer_error(err, &rid),
     }
 }
 
@@ -845,6 +1023,7 @@ pub fn local_remote_peers_router(manager: RemoteAccessManager, app_state: AppSta
         )
         .with_state(manager)
         .merge(projects)
+        .layer(middleware::from_fn(add_no_store_header))
         .layer(middleware::from_fn(reject_remote_local_access))
 }
 
@@ -953,6 +1132,7 @@ async fn proxy_peer_route(
     AxumPath((target_id, path)): AxumPath<(String, String)>,
     req: Request<Body>,
 ) -> Response {
+    let rid = extract_request_id(&req);
     let (mut parts, body) = req.into_parts();
     let is_ws_upgrade = parts.method == Method::GET
         && parts
@@ -964,14 +1144,14 @@ async fn proxy_peer_route(
         if let Ok(ws_upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &mgr).await {
             let target = match mgr.store().get_peer(&target_id).await {
                 Ok(t) => t,
-                Err(err) => return map_remote_error(err),
+                Err(err) => return map_peer_error(err, &rid),
             };
             let Some(proxy) = mgr.peer_proxy() else {
-                return (
+                return http_error_json(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({ "code": "peer_proxy_unavailable" })),
-                )
-                    .into_response();
+                    "peer_proxy_unavailable",
+                    &rid,
+                );
             };
             let query = parts.uri.query().unwrap_or("").to_string();
             return match proxy.connect_websocket(&target, &path, &query).await {
@@ -981,7 +1161,7 @@ async fn proxy_peer_route(
                 Err(err) => {
                     let status = err.http_status();
                     if status == 404 {
-                        return map_remote_error(err);
+                        return map_peer_error(err, &rid);
                     }
                     if status == 401 {
                         mgr.invalidate_peer_cache_on_revoke(&target);
@@ -1009,38 +1189,30 @@ async fn proxy_peer_route(
 
     let headers = &parts.headers;
     if headers.contains_key("service-worker") {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({ "code": "peer_resource_forbidden" })),
-        )
-            .into_response();
+        return http_error_json(StatusCode::FORBIDDEN, "peer_resource_forbidden", &rid);
     }
     if let Some(dest) = headers.get("sec-fetch-dest").and_then(|v| v.to_str().ok()) {
         if FORBIDDEN_FETCH_DESTS.contains(&dest.to_ascii_lowercase().as_str()) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({ "code": "peer_resource_forbidden" })),
-            )
-                .into_response();
+            return http_error_json(StatusCode::FORBIDDEN, "peer_resource_forbidden", &rid);
         }
     }
     let target = match mgr.store().get_peer(&target_id).await {
         Ok(t) => t,
-        Err(err) => return map_remote_error(err),
+        Err(err) => return map_peer_error(err, &rid),
     };
     let Some(proxy) = mgr.peer_proxy() else {
-        return (
+        return http_error_json(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "code": "peer_proxy_unavailable" })),
-        )
-            .into_response();
+            "peer_proxy_unavailable",
+            &rid,
+        );
     };
     let method = parts.method.clone();
     if !matches!(
         method,
         Method::GET | Method::HEAD | Method::POST | Method::PUT | Method::PATCH | Method::DELETE
     ) {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        return http_error_json(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", &rid);
     }
     let query = parts.uri.query().unwrap_or("").to_string();
     let raw_headers: Vec<(String, String)> = parts
@@ -1052,22 +1224,15 @@ async fn proxy_peer_route(
                 .map(|s| (k.as_str().to_string(), s.to_string()))
         })
         .collect();
-    let body_bytes = match axum::body::to_bytes(body, MAX_PROXY_BODY_BYTES).await {
-        Ok(b) => b.to_vec(),
-        Err(_) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                Json(json!({ "code": "payload_too_large" })),
-            )
-                .into_response();
-        }
-    };
+    let has_body = !matches!(method, Method::GET | Method::HEAD)
+        || parts.headers.contains_key(header::CONTENT_LENGTH)
+        || parts.headers.contains_key(header::TRANSFER_ENCODING);
     match proxy
-        .forward_http(&target, method, &path, &query, &raw_headers, body_bytes)
+        .forward_http_stream(&target, method, &path, &query, &raw_headers, body, has_body)
         .await
     {
         Ok(proxied) => {
-            if proxied.status == 401 && is_grant_error_body(&proxied.body) {
+            if proxied.revoked {
                 mgr.invalidate_peer_cache_on_revoke(&target);
             }
             let status = StatusCode::from_u16(proxied.status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -1081,7 +1246,7 @@ async fn proxy_peer_route(
                 }
             }
             let mut resp = builder
-                .body(Body::from(proxied.body))
+                .body(proxied.body)
                 .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
             resp.headers_mut()
                 .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
@@ -1099,7 +1264,7 @@ async fn proxy_peer_route(
             );
             resp
         }
-        Err(err) => map_remote_error(err),
+        Err(err) => map_peer_error(err, &rid),
     }
 }
 
@@ -1108,4 +1273,282 @@ pub fn local_remote_proxy_router(manager: RemoteAccessManager) -> Router {
         .route("/{target_id}/api/{*path}", any(proxy_peer_route))
         .with_state(manager)
         .layer(middleware::from_fn(reject_remote_local_access))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use conflua_remote::{AccessMode, PendingPairing};
+    use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+    use tempfile::tempdir;
+    use tower::ServiceExt;
+
+    async fn build_test_manager() -> (tempfile::TempDir, RemoteAccessManager, AppState) {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("test.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let cfg = crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().to_path_buf());
+        let state = AppState::new(cfg, storage).unwrap();
+        let mgr = RemoteAccessManager::open(dir.path(), Some(state.preferences.clone()), 60.0)
+            .await
+            .unwrap();
+        (dir, mgr, state)
+    }
+
+    #[tokio::test]
+    async fn approve_reject_revoke_return_full_bridge_snapshot_and_409_on_expired() {
+        let (_dir, mgr, _state) = build_test_manager().await;
+        let _ = mgr
+            .save_config(SaveRemoteConfigRequest {
+                enabled: None,
+                gate_url: String::new(),
+                server_device_id: Some("srv_test_01".into()),
+                device_secret: None,
+            })
+            .await
+            .unwrap();
+        let _ = mgr
+            .save_lan_config(
+                SaveLanConfigRequest {
+                    enabled: Some(true),
+                    port: Some(19182),
+                    host: Some("127.0.0.1".into()),
+                    interfaces: None,
+                },
+                Some(&[]),
+            )
+            .await
+            .unwrap();
+        let router = local_remote_access_router(mgr.clone());
+
+        // Seed two pending pairings (one to reject, one to approve)
+        let now = Utc::now();
+        let cfg = mgr.get_config();
+        let mk_pending = |id: &str| PendingPairing {
+            request_id: id.into(),
+            server_device_id: cfg.server_device_id.clone(),
+            device_label: "Test Device".into(),
+            fingerprint: "fp123".into(),
+            confirm_code: "123456".into(),
+            received_at: now,
+            expires_at: now + chrono::Duration::seconds(300),
+            access_mode: AccessMode::Lan,
+            client_device_id: None,
+            client_key_algorithm: None,
+            client_public_key: None,
+            client_proof: None,
+            client_proof_issued_at: None,
+            gateway_id: None,
+        };
+        assert!(mgr
+            .pairing()
+            .register_pair_request(mk_pending("req_rej"), &cfg, false, now));
+        assert!(mgr
+            .pairing()
+            .register_pair_request(mk_pending("req_ok"), &cfg, false, now));
+
+        // Reject returns full bridge snapshot (P0-1)
+        let resp_rej = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/pairings/req_rej/reject")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_rej.status(), StatusCode::OK);
+        let body_rej: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp_rej.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(body_rej.get("lan").is_some());
+        assert!(body_rej.get("config").is_some());
+        assert!(body_rej.get("gateways").is_some());
+        assert!(body_rej.get("pendingPairings").is_some());
+        assert!(body_rej.get("grants").is_some());
+
+        // Approve returns full bridge snapshot with new grant (P0-1)
+        let resp_app = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/pairings/req_ok/approve")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_app.status(), StatusCode::OK);
+        let body_app: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp_app.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let grants = body_app["grants"].as_array().unwrap();
+        assert_eq!(grants.len(), 1);
+        let grant_id = grants[0]["grantId"].as_str().unwrap().to_string();
+        assert!(grants[0]["createdAt"].as_str().unwrap().ends_with('Z'));
+
+        // Revoke returns full bridge snapshot (P0-1)
+        let resp_rev = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/grants/{grant_id}/revoke"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_rev.status(), StatusCode::OK);
+        let body_rev: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp_rev.into_body(), 65536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body_rev["grants"][0]["status"], "revoked");
+
+        // Expired pairing maps to 409 Conflict with standard error + detail envelope (P1-1)
+        let err_resp = map_remote_access_error(
+            RemoteAccessError::PairingExpired("req_old".into()),
+            "req_test_1",
+        );
+        assert_eq!(err_resp.status(), StatusCode::CONFLICT);
+        let err_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(err_resp.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(err_json["code"], "pairing_expired");
+        assert!(err_json["error"].is_string());
+        assert!(err_json["detail"].is_string());
+        assert_eq!(err_json["requestId"], "req_test_1");
+    }
+
+    #[tokio::test]
+    async fn lan_config_peers_validation_no_store_and_origin_guards() {
+        let (_dir, mgr, state) = build_test_manager().await;
+        let ra_router = local_remote_access_router(mgr.clone());
+        let peers_router = local_remote_peers_router(mgr.clone(), state);
+
+        // P1-6: PUT /lan/config rejects loopback host (400), port < 1024 (422), explicit null (422)
+        let resp_loop = ra_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/lan/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"host":"127.0.0.1"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_loop.status(), StatusCode::BAD_REQUEST);
+
+        let resp_port = ra_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/lan/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"port":80}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_port.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let resp_null = ra_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/lan/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"port":null}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_null.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // P2-7 & kept optimization: multi-Origin and cross-origin GET rejected with 403
+        let resp_multi = ra_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/state")
+                    .header(header::ORIGIN, "http://127.0.0.1:9081")
+                    .header(header::ORIGIN, "http://localhost:9081")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_multi.status(), StatusCode::FORBIDDEN);
+
+        // P1-7 & P2-1: /local/remote-peers always sets Cache-Control: no-store and validates scope
+        let resp_list = peers_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_list.status(), StatusCode::OK);
+        assert_eq!(
+            resp_list.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+
+        let resp_bad_scope = peers_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/peer_any?scope=bogus")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_bad_scope.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            resp_bad_scope.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+
+        let resp_empty_label = peers_router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri("/peer_any")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"label":""}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_empty_label.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
 }

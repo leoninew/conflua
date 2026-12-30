@@ -5,22 +5,28 @@ use crate::types::{
     PairingApprovalResult, PendingPairing, RemoteAccessError, RemoteInstanceConfig,
 };
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::ws::{CloseFrame, Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use chrono::{DateTime, Duration, Utc};
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame as WsCloseFrame;
+use tokio_tungstenite::tungstenite::Message as TungsteniteMessage;
 
 pub const PAIR_PATH: &str = "/lan/pairing";
 pub const CLAIM_COOKIE: &str = "conflua_lan_pair_claim";
@@ -61,11 +67,21 @@ pub fn is_virtual_interface_name(name: &str) -> bool {
     VIRTUAL_INTERFACE_MARKERS.iter().any(|m| lower.contains(m))
 }
 
+fn default_route_ipv4() -> Option<Ipv4Addr> {
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("192.0.2.1:80").ok()?;
+    match sock.local_addr().ok()?.ip() {
+        IpAddr::V4(v4) if is_lan_ipv4(v4) => Some(v4),
+        _ => None,
+    }
+}
+
 /// Enumerate private IPv4 LAN interfaces via `if-addrs`, filtering loopback/link-local/IPv6.
 pub fn active_lan_interfaces() -> Vec<LanInterface> {
     let Ok(ifaces) = if_addrs::get_if_addrs() else {
         return Vec::new();
     };
+    let default_host = default_route_ipv4();
     let mut ranked = Vec::new();
     for iface in ifaces {
         if iface.is_loopback() {
@@ -78,6 +94,7 @@ pub fn active_lan_interfaces() -> Vec<LanInterface> {
             continue;
         }
         let virtual_flag = is_virtual_interface_name(&iface.name);
+        let non_default_route = virtual_flag || default_host != Some(v4);
         let octets = v4.octets();
         let subnet_rank = if octets[0] == 192 && octets[1] == 168 {
             0u8
@@ -90,6 +107,7 @@ pub fn active_lan_interfaces() -> Vec<LanInterface> {
         ranked.push((
             (
                 virtual_flag,
+                non_default_route,
                 subnet_rank,
                 iface.name.to_ascii_lowercase(),
                 octets,
@@ -110,6 +128,79 @@ pub fn active_lan_interfaces() -> Vec<LanInterface> {
         }
     }
     out
+}
+
+type GrantConnMap = HashMap<String, HashMap<u64, oneshot::Sender<()>>>;
+
+/// Tracks active LAN WebSocket connections keyed by `grant_id` so revoking a LAN grant
+/// immediately kicks all live WebSockets with `4401 grant_revoked`.
+#[derive(Clone, Default)]
+pub struct LanConnectionRegistry {
+    next_id: Arc<AtomicU64>,
+    connections: Arc<Mutex<GrantConnMap>>,
+}
+
+impl LanConnectionRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&self, grant_id: &str) -> (u64, oneshot::Receiver<()>) {
+        let conn_id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
+        let (tx, rx) = oneshot::channel();
+        let mut map = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(grant_id.to_string())
+            .or_default()
+            .insert(conn_id, tx);
+        (conn_id, rx)
+    }
+
+    pub fn remove(&self, grant_id: &str, conn_id: u64) {
+        let mut map = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entries) = map.get_mut(grant_id) {
+            entries.remove(&conn_id);
+            if entries.is_empty() {
+                map.remove(grant_id);
+            }
+        }
+    }
+
+    pub fn revoke(&self, grant: &DeviceGrant) {
+        if grant.access_mode != AccessMode::Lan {
+            return;
+        }
+        let kicked: Vec<oneshot::Sender<()>> = {
+            let mut map = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&grant.grant_id)
+                .map(|m| m.into_values().collect())
+                .unwrap_or_default()
+        };
+        for tx in kicked {
+            let _ = tx.send(());
+        }
+    }
+
+    pub fn clear(&self) {
+        let kicked: Vec<oneshot::Sender<()>> = {
+            let mut map = self.connections.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *map)
+                .into_values()
+                .flat_map(|m| m.into_values())
+                .collect()
+        };
+        for tx in kicked {
+            let _ = tx.send(());
+        }
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(HashMap::len)
+            .sum()
+    }
 }
 
 /// Sliding-window in-memory rate limiter keyed by client IP.
@@ -474,7 +565,73 @@ fn extract_credential(headers: &HeaderMap) -> (Option<String>, bool) {
     (Some(String::new()), false)
 }
 
-fn same_origin(headers: &HeaderMap) -> bool {
+fn parse_authority(value: &str, scheme: &str) -> Option<(String, u16)> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (host_part, port_part) = if let Some(after) = trimmed.strip_prefix('[') {
+        let (ipv6, rest) = after.split_once(']')?;
+        if ipv6.is_empty()
+            || !ipv6
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+        {
+            return None;
+        }
+        let port = if rest.is_empty() {
+            None
+        } else {
+            let p = rest.strip_prefix(':')?;
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(p)
+        };
+        (format!("[{}]", ipv6.to_ascii_lowercase()), port)
+    } else if let Some((h, p)) = trimmed.rsplit_once(':') {
+        if h.is_empty()
+            || h.contains(':')
+            || !h
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+            || p.is_empty()
+            || !p.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        (h.to_ascii_lowercase(), Some(p))
+    } else {
+        if !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+        {
+            return None;
+        }
+        (trimmed.to_ascii_lowercase(), None)
+    };
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let port = match port_part {
+        Some(p) => {
+            let parsed = p.parse::<u16>().ok()?;
+            if parsed == 0 {
+                return None;
+            }
+            parsed
+        }
+        None => default_port,
+    };
+    Some((host_part, port))
+}
+
+fn is_valid_lan_request_id(request_id: &str) -> bool {
+    !request_id.is_empty()
+        && request_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn same_origin(headers: &HeaderMap, is_https: bool) -> bool {
     let origins: Vec<&HeaderValue> = headers.get_all(header::ORIGIN).iter().collect();
     let hosts: Vec<&HeaderValue> = headers.get_all(header::HOST).iter().collect();
     if origins.len() != 1 || hosts.len() != 1 {
@@ -483,10 +640,26 @@ fn same_origin(headers: &HeaderMap) -> bool {
     let (Ok(origin), Ok(host)) = (origins[0].to_str(), hosts[0].to_str()) else {
         return false;
     };
-    let origin_authority = origin
-        .strip_prefix("http://")
-        .or_else(|| origin.strip_prefix("https://"));
-    origin_authority.is_some_and(|a| a.eq_ignore_ascii_case(host))
+    let scheme = if is_https { "https" } else { "http" };
+    let prefix = if is_https { "https://" } else { "http://" };
+    let Some(origin_rest) = origin.strip_prefix(prefix) else {
+        return false;
+    };
+    let Some(host_auth) = parse_authority(host, scheme) else {
+        return false;
+    };
+    parse_authority(origin_rest, scheme).is_some_and(|origin_auth| origin_auth == host_auth)
+}
+
+fn extract_client_ip(req: &Request<Body>) -> String {
+    req.extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip().to_string())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn is_https_uri(uri: &axum::http::Uri) -> bool {
+    matches!(uri.scheme_str(), Some("https" | "wss"))
 }
 
 fn strip_internal_headers(req: &mut Request<Body>) {
@@ -509,6 +682,8 @@ pub struct LanGateState {
     pub app: Arc<dyn InProcessHttpHandler>,
     pub hooks: Arc<dyn LanServiceHooks>,
     pub broker: LanPairingBroker,
+    pub registry: LanConnectionRegistry,
+    pub local_ws_base_url: Option<String>,
     pub auth_challenge_limiter: SlidingWindowRateLimiter,
     pub auth_exchange_limiter: SlidingWindowRateLimiter,
 }
@@ -533,6 +708,9 @@ pub fn build_lan_router(state: LanGateState) -> Router {
         .route("/lan/auth/challenge", post(handle_lan_auth_challenge))
         .route("/lan/auth/exchange", post(handle_lan_auth_exchange))
         .route("/", get(|| async { Redirect::temporary("/static/") }))
+        .method_not_allowed_fallback(|| async {
+            lan_error(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed")
+        })
         .fallback(handle_lan_fallback)
         .with_state(state)
 }
@@ -591,18 +769,21 @@ async fn handle_lan_create_pairing(
     State(state): State<LanGateState>,
     req: Request<Body>,
 ) -> Response {
+    let client_ip = extract_client_ip(&req);
+    let is_https = is_https_uri(req.uri());
     let headers = req.headers().clone();
-    if headers.contains_key(header::ORIGIN) && !same_origin(&headers) {
+    if headers.contains_key(header::ORIGIN) && !same_origin(&headers, is_https) {
         return lan_error(StatusCode::FORBIDDEN, "origin_forbidden");
     }
     let parsed = match read_json_limited(req.into_body(), "invalid_request").await {
         Ok(v) => v,
         Err(resp) => return resp,
     };
-    let label = parsed
-        .get("deviceLabel")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let label = match parsed.get("deviceLabel") {
+        None => "",
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return lan_error(StatusCode::BAD_REQUEST, "invalid_request"),
+    };
     if label.chars().count() > 128 || label.chars().any(char::is_control) {
         return lan_error(StatusCode::BAD_REQUEST, "invalid_request");
     }
@@ -619,12 +800,33 @@ async fn handle_lan_create_pairing(
         }
         None => generate_device_token(),
     };
-    let opt_str = |k: &str| parsed.get(k).and_then(Value::as_str).map(ToOwned::to_owned);
-    let cid = opt_str("clientDeviceId");
-    let alg = opt_str("clientKeyAlgorithm");
-    let pk = opt_str("clientPublicKey");
-    let proof = opt_str("clientProof");
-    let issued_at = opt_str("clientProofIssuedAt");
+    let parse_opt_identity_str = |k: &str| -> Result<Option<String>, Response> {
+        match parsed.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(lan_error(StatusCode::BAD_REQUEST, "invalid_device_auth")),
+        }
+    };
+    let cid = match parse_opt_identity_str("clientDeviceId") {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let alg = match parse_opt_identity_str("clientKeyAlgorithm") {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let pk = match parse_opt_identity_str("clientPublicKey") {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let proof = match parse_opt_identity_str("clientProof") {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let issued_at = match parse_opt_identity_str("clientProofIssuedAt") {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
 
     let server_device_id = state.hooks.server_device_id();
     let verified_fp = match state.hooks.validate_lan_pairing_proof(
@@ -646,10 +848,6 @@ async fn handle_lan_create_pairing(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let client_ip = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("lan-client");
     let final_label = {
         let t = label.trim();
         if t.is_empty() {
@@ -660,7 +858,7 @@ async fn handle_lan_create_pairing(
     };
     match state.broker.create_ticket(
         state.hooks.as_ref(),
-        client_ip,
+        &client_ip,
         ua,
         final_label,
         &claim_secret,
@@ -690,6 +888,9 @@ async fn handle_lan_pairing_status(
     Path(request_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    if !is_valid_lan_request_id(&request_id) {
+        return lan_error(StatusCode::NOT_FOUND, "not_found");
+    }
     let secret = headers
         .get(CLAIM_HEADER)
         .and_then(|v| v.to_str().ok())
@@ -708,16 +909,21 @@ async fn handle_lan_pairing_status(
 async fn handle_lan_pairing_claim(
     State(state): State<LanGateState>,
     Path(request_id): Path<String>,
-    headers: HeaderMap,
+    req: Request<Body>,
 ) -> Response {
-    if headers.contains_key(header::ORIGIN) && !same_origin(&headers) {
+    if !is_valid_lan_request_id(&request_id) {
+        return lan_error(StatusCode::NOT_FOUND, "not_found");
+    }
+    let is_https = is_https_uri(req.uri());
+    let headers = req.headers().clone();
+    if headers.contains_key(header::ORIGIN) && !same_origin(&headers, is_https) {
         return lan_error(StatusCode::FORBIDDEN, "origin_forbidden");
     }
     let header_secret = headers
         .get(CLAIM_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(ToOwned::to_owned);
-    if header_secret.is_none() && !same_origin(&headers) {
+    if header_secret.is_none() && !same_origin(&headers, is_https) {
         return lan_error(StatusCode::FORBIDDEN, "origin_forbidden");
     }
     let secret = header_secret
@@ -759,15 +965,13 @@ async fn handle_lan_auth_challenge(
     State(state): State<LanGateState>,
     req: Request<Body>,
 ) -> Response {
+    let ip = extract_client_ip(&req);
+    let is_https = is_https_uri(req.uri());
     let headers = req.headers().clone();
-    if headers.contains_key(header::ORIGIN) && !same_origin(&headers) {
+    if headers.contains_key(header::ORIGIN) && !same_origin(&headers, is_https) {
         return lan_error(StatusCode::FORBIDDEN, "origin_forbidden");
     }
-    let ip = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("lan-client");
-    if !state.auth_challenge_limiter.allow(ip, Utc::now()) {
+    if !state.auth_challenge_limiter.allow(&ip, Utc::now()) {
         return lan_error(StatusCode::TOO_MANY_REQUESTS, "pairing_rate_limited");
     }
     let parsed = match read_json_limited(req.into_body(), "invalid_device_auth").await {
@@ -798,15 +1002,13 @@ async fn handle_lan_auth_exchange(
     State(state): State<LanGateState>,
     req: Request<Body>,
 ) -> Response {
+    let ip = extract_client_ip(&req);
+    let is_https = is_https_uri(req.uri());
     let headers = req.headers().clone();
-    if headers.contains_key(header::ORIGIN) && !same_origin(&headers) {
+    if headers.contains_key(header::ORIGIN) && !same_origin(&headers, is_https) {
         return lan_error(StatusCode::FORBIDDEN, "origin_forbidden");
     }
-    let ip = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("lan-client");
-    if !state.auth_exchange_limiter.allow(ip, Utc::now()) {
+    if !state.auth_exchange_limiter.allow(&ip, Utc::now()) {
         return lan_error(StatusCode::TOO_MANY_REQUESTS, "pairing_rate_limited");
     }
     let parsed = match read_json_limited(req.into_body(), "invalid_device_auth").await {
@@ -852,12 +1054,248 @@ async fn handle_lan_auth_exchange(
     }
 }
 
-async fn handle_lan_fallback(
-    State(state): State<LanGateState>,
-    mut req: Request<Body>,
-) -> Response {
+async fn run_lan_websocket_bridge(
+    mut client_ws: WebSocket,
+    registry: LanConnectionRegistry,
+    grant_id: String,
+    local_ws_url: Option<String>,
+) {
+    let (conn_id, mut revoke_rx) = registry.register(&grant_id);
+    if let Some(ws_url) = local_ws_url {
+        match tokio_tungstenite::connect_async(&ws_url).await {
+            Ok((upstream_ws, _)) => {
+                let (mut up_sink, mut up_stream) = upstream_ws.split();
+                loop {
+                    tokio::select! {
+                        _ = &mut revoke_rx => {
+                            let _ = client_ws
+                                .send(AxumWsMessage::Close(Some(CloseFrame {
+                                    code: 4401,
+                                    reason: "grant_revoked".into(),
+                                })))
+                                .await;
+                            let _ = up_sink
+                                .send(TungsteniteMessage::Close(Some(WsCloseFrame {
+                                    code: CloseCode::from(1000u16),
+                                    reason: "".into(),
+                                })))
+                                .await;
+                            break;
+                        }
+                        from_client = client_ws.recv() => {
+                            match from_client {
+                                Some(Ok(AxumWsMessage::Text(text))) => {
+                                    if up_sink.send(TungsteniteMessage::Text(text.to_string().into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(AxumWsMessage::Binary(bytes))) => {
+                                    if up_sink.send(TungsteniteMessage::Binary(bytes)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(AxumWsMessage::Ping(bytes))) => {
+                                    if client_ws.send(AxumWsMessage::Pong(bytes)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(AxumWsMessage::Pong(_))) => {}
+                                Some(Ok(AxumWsMessage::Close(frame))) => {
+                                    let (code, reason) = match frame {
+                                        Some(f) => (f.code, f.reason.to_string()),
+                                        None => (1000, String::new()),
+                                    };
+                                    let _ = up_sink
+                                        .send(TungsteniteMessage::Close(Some(WsCloseFrame {
+                                            code: CloseCode::from(code),
+                                            reason: reason.into(),
+                                        })))
+                                        .await;
+                                    break;
+                                }
+                                Some(Err(_)) | None => {
+                                    let _ = up_sink.close().await;
+                                    break;
+                                }
+                            }
+                        }
+                        from_upstream = up_stream.next() => {
+                            match from_upstream {
+                                Some(Ok(TungsteniteMessage::Text(text))) => {
+                                    if client_ws.send(AxumWsMessage::Text(text.to_string().into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(TungsteniteMessage::Binary(bytes))) => {
+                                    if client_ws.send(AxumWsMessage::Binary(bytes)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(TungsteniteMessage::Ping(bytes))) => {
+                                    if up_sink.send(TungsteniteMessage::Pong(bytes)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some(Ok(TungsteniteMessage::Pong(_))) => {}
+                                Some(Ok(TungsteniteMessage::Close(frame))) => {
+                                    let (code, reason) = match frame {
+                                        Some(f) => (u16::from(f.code), f.reason.to_string()),
+                                        None => (1000, String::new()),
+                                    };
+                                    let _ = client_ws
+                                        .send(AxumWsMessage::Close(Some(CloseFrame {
+                                            code,
+                                            reason: reason.into(),
+                                        })))
+                                        .await;
+                                    break;
+                                }
+                                Some(Ok(TungsteniteMessage::Frame(_))) => {}
+                                Some(Err(_)) | None => {
+                                    let _ = client_ws
+                                        .send(AxumWsMessage::Close(Some(CloseFrame {
+                                            code: 1011,
+                                            reason: "upstream_closed".into(),
+                                        })))
+                                        .await;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Err(_) => {
+                let _ = client_ws
+                    .send(AxumWsMessage::Close(Some(CloseFrame {
+                        code: 1011,
+                        reason: "upstream_unavailable".into(),
+                    })))
+                    .await;
+            }
+        }
+    } else {
+        loop {
+            tokio::select! {
+                _ = &mut revoke_rx => {
+                    let _ = client_ws
+                        .send(AxumWsMessage::Close(Some(CloseFrame {
+                            code: 4401,
+                            reason: "grant_revoked".into(),
+                        })))
+                        .await;
+                    break;
+                }
+                msg = client_ws.recv() => {
+                    match msg {
+                        Some(Ok(AxumWsMessage::Ping(bytes))) => {
+                            if client_ws.send(AxumWsMessage::Pong(bytes)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(Ok(AxumWsMessage::Close(_))) | Some(Err(_)) | None => break,
+                        Some(Ok(_)) => {}
+                    }
+                }
+            }
+        }
+    }
+    registry.remove(&grant_id, conn_id);
+}
+
+async fn handle_lan_fallback(State(state): State<LanGateState>, req: Request<Body>) -> Response {
+    let is_https = is_https_uri(req.uri());
     let path = req.uri().path().to_string();
     let method = req.method().clone();
+    let is_ws_upgrade = method == Method::GET
+        && req
+            .headers()
+            .get(header::UPGRADE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
+
+    if is_ws_upgrade {
+        let (mut parts, _body) = req.into_parts();
+        if let Ok(ws_upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &state).await {
+            if !path.starts_with("/api/") {
+                return ws_upgrade
+                    .on_upgrade(|mut socket| async move {
+                        let _ = socket
+                            .send(AxumWsMessage::Close(Some(CloseFrame {
+                                code: 4403,
+                                reason: "".into(),
+                            })))
+                            .await;
+                    })
+                    .into_response();
+            }
+            if !same_origin(&parts.headers, is_https) {
+                return ws_upgrade
+                    .on_upgrade(|mut socket| async move {
+                        let _ = socket
+                            .send(AxumWsMessage::Close(Some(CloseFrame {
+                                code: 4403,
+                                reason: "origin_forbidden".into(),
+                            })))
+                            .await;
+                    })
+                    .into_response();
+            }
+            let (token, _) = extract_credential(&parts.headers);
+            let server_device_id = state.hooks.server_device_id();
+            let grant = match token {
+                None => None,
+                Some(ref tok) => {
+                    state
+                        .hooks
+                        .verify_lan_grant(server_device_id, tok.clone())
+                        .await
+                }
+            };
+            let Some(grant) = grant else {
+                let reason = if token.is_none() {
+                    "grant_missing"
+                } else {
+                    "grant_revoked"
+                };
+                return ws_upgrade
+                    .on_upgrade(move |mut socket| async move {
+                        let _ = socket
+                            .send(AxumWsMessage::Close(Some(CloseFrame {
+                                code: 4401,
+                                reason: reason.into(),
+                            })))
+                            .await;
+                    })
+                    .into_response();
+            };
+            let local_ws_url = state.local_ws_base_url.as_ref().map(|base| {
+                let ws_origin = if let Some(rest) = base.strip_prefix("https://") {
+                    format!("wss://{rest}")
+                } else if let Some(rest) = base.strip_prefix("http://") {
+                    format!("ws://{rest}")
+                } else {
+                    base.clone()
+                };
+                match parts.uri.query() {
+                    Some(q) if !q.is_empty() => {
+                        format!("{}{}?{}", ws_origin.trim_end_matches('/'), path, q)
+                    }
+                    _ => format!("{}{}", ws_origin.trim_end_matches('/'), path),
+                }
+            });
+            let registry = state.registry.clone();
+            let grant_id = grant.grant_id;
+            return ws_upgrade
+                .on_upgrade(move |socket| {
+                    run_lan_websocket_bridge(socket, registry, grant_id, local_ws_url)
+                })
+                .into_response();
+        }
+        return lan_error(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+
+    let mut req = req;
     if path == "/local" || path.starts_with("/local/") {
         return lan_error(StatusCode::FORBIDDEN, "local_only");
     }
@@ -877,7 +1315,7 @@ async fn handle_lan_fallback(
             return lan_error(StatusCode::UNAUTHORIZED, "grant_missing");
         };
         let is_safe = matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
-        if is_cookie && !is_safe && !same_origin(req.headers()) {
+        if is_cookie && !is_safe && !same_origin(req.headers(), is_https) {
             return lan_error(StatusCode::FORBIDDEN, "origin_forbidden");
         }
         let server_device_id = state.hooks.server_device_id();
@@ -945,20 +1383,21 @@ impl LanListener {
         if let Some(ref selected) = config.lan_interfaces {
             let wanted: std::collections::HashSet<String> =
                 selected.iter().map(|s| s.to_lowercase()).collect();
+            let mut seen = std::collections::HashSet::new();
             return interfaces
                 .iter()
-                .filter(|i| wanted.contains(&i.label.to_lowercase()))
+                .filter(|i| !i.host.is_empty() && wanted.contains(&i.label.to_lowercase()))
+                .filter(|i| seen.insert(i.host.clone()))
                 .map(|i| i.host.clone())
                 .collect();
         }
-        if !config.lan_host.is_empty() {
+        if !config.lan_host.is_empty() && interfaces.iter().any(|i| i.host == config.lan_host) {
             return vec![config.lan_host.clone()];
         }
-        interfaces
-            .iter()
-            .filter(|i| !i.is_virtual)
-            .map(|i| i.host.clone())
-            .collect()
+        if let Some(first) = interfaces.first() {
+            return vec![first.host.clone()];
+        }
+        Vec::new()
     }
 
     pub async fn apply_config(
@@ -977,16 +1416,7 @@ impl LanListener {
         let target_hosts = Self::resolve_target_hosts(config, ifaces);
         if !config.lan_enabled || target_hosts.is_empty() {
             self.stop_all().await;
-            let status = if config.lan_enabled {
-                LanListenerStatus {
-                    status: "error".to_string(),
-                    last_error: Some("No active LAN interface found".to_string()),
-                    listening_hosts: Vec::new(),
-                    host_errors: BTreeMap::new(),
-                }
-            } else {
-                LanListenerStatus::default()
-            };
+            let status = LanListenerStatus::default();
             self.state.lock().unwrap_or_else(|e| e.into_inner()).status = status.clone();
             return status;
         }
@@ -1031,11 +1461,14 @@ impl LanListener {
                     let (tx, rx) = oneshot::channel::<()>();
                     let router = self.router.clone();
                     let task = tokio::spawn(async move {
-                        let _ = axum::serve(listener, router)
-                            .with_graceful_shutdown(async move {
-                                let _ = rx.await;
-                            })
-                            .await;
+                        let _ = axum::serve(
+                            listener,
+                            router.into_make_service_with_connect_info::<SocketAddr>(),
+                        )
+                        .with_graceful_shutdown(async move {
+                            let _ = rx.await;
+                        })
+                        .await;
                     });
                     self.state
                         .lock()
@@ -1058,11 +1491,11 @@ impl LanListener {
 
         let mut inner = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let listening_hosts: Vec<String> = inner.hosts.keys().cloned().collect();
-        let last_error = if listening_hosts.is_empty() {
-            host_errors.values().next().cloned()
-        } else {
-            None
-        };
+        let last_error = host_errors.values().next().cloned().or_else(|| {
+            listening_hosts
+                .is_empty()
+                .then(|| "Unable to bind any LAN interface".to_string())
+        });
         let status = LanListenerStatus {
             status: if !listening_hosts.is_empty() {
                 "listening".to_string()
@@ -1087,5 +1520,308 @@ impl LanListener {
             let _ = rh.shutdown_tx.send(());
             rh.task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::get;
+    use futures_util::StreamExt;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    use tokio_tungstenite::tungstenite::Message as TungMessage;
+    use tower::ServiceExt;
+
+    struct DummyLanHooks {
+        grant_valid: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl LanServiceHooks for DummyLanHooks {
+        fn server_device_id(&self) -> String {
+            "srv_test_01".to_string()
+        }
+
+        fn register_pair_request(&self, _pending: PendingPairing, _replace_pending: bool) -> bool {
+            true
+        }
+
+        fn validate_lan_pairing_proof(
+            &self,
+            _server_device_id: &str,
+            _client_device_id: Option<&str>,
+            _client_key_algorithm: Option<&str>,
+            _client_public_key: Option<&str>,
+            _client_proof: Option<&str>,
+            _client_proof_issued_at: Option<&str>,
+        ) -> Result<Option<String>, RemoteAccessError> {
+            Ok(None)
+        }
+
+        fn verify_lan_grant(
+            &self,
+            _server_device_id: String,
+            token: String,
+        ) -> BoxFuture<'_, Option<DeviceGrant>> {
+            let valid = self.grant_valid.load(std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                if valid && token == "valid-token" {
+                    Some(DeviceGrant {
+                        grant_id: "g_test_1".to_string(),
+                        access_mode: AccessMode::Lan,
+                        server_device_id: "srv_test_01".to_string(),
+                        client_device_id: None,
+                        device_label: "Test".to_string(),
+                        fingerprint: "fp".to_string(),
+                        created_at: Utc::now(),
+                        first_used_at: None,
+                        last_seen_at: None,
+                        revoked_at: None,
+                    })
+                } else {
+                    None
+                }
+            })
+        }
+
+        fn issue_lan_challenge(
+            &self,
+            _client_device_id: String,
+        ) -> BoxFuture<'_, Result<DeviceAuthChallenge, RemoteAccessError>> {
+            Box::pin(async { Err(RemoteAccessError::peer(403, "device_not_trusted")) })
+        }
+
+        fn exchange_lan_challenge(
+            &self,
+            _challenge_id: String,
+            _client_device_id: String,
+            _signature: String,
+        ) -> BoxFuture<'_, Result<(DeviceGrant, String), RemoteAccessError>> {
+            Box::pin(async { Err(RemoteAccessError::peer(403, "device_not_trusted")) })
+        }
+    }
+
+    #[test]
+    fn same_origin_enforces_scheme_and_default_port_normalization() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, HeaderValue::from_static("192.168.1.5"));
+        h.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://192.168.1.5:80"),
+        );
+        assert!(same_origin(&h, false));
+        assert!(!same_origin(&h, true));
+
+        // Reject scheme mismatch
+        let mut h2 = HeaderMap::new();
+        h2.insert(header::HOST, HeaderValue::from_static("192.168.1.5:9082"));
+        h2.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://192.168.1.5:9082"),
+        );
+        assert!(!same_origin(&h2, false));
+
+        // Reject multiple Origin headers
+        let mut h3 = HeaderMap::new();
+        h3.insert(header::HOST, HeaderValue::from_static("192.168.1.5:9082"));
+        h3.append(
+            header::ORIGIN,
+            HeaderValue::from_static("http://192.168.1.5:9082"),
+        );
+        h3.append(
+            header::ORIGIN,
+            HeaderValue::from_static("http://192.168.1.5:9082"),
+        );
+        assert!(!same_origin(&h3, false));
+    }
+
+    #[tokio::test]
+    async fn lan_router_405_json_bad_types_bad_request_id_and_connect_info_rate_limit() {
+        let inner_app = Router::new().route("/api/app", get(|| async { "ok" }));
+        let registry = LanConnectionRegistry::default();
+        let hooks = Arc::new(DummyLanHooks {
+            grant_valid: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        });
+        let state = LanGateState {
+            app: Arc::new(crate::stream_mux::TowerHttpHandler(inner_app)),
+            hooks,
+            broker: LanPairingBroker::default(),
+            registry,
+            local_ws_base_url: None,
+            auth_challenge_limiter: SlidingWindowRateLimiter::new(2, 60),
+            auth_exchange_limiter: SlidingWindowRateLimiter::new(2, 60),
+        };
+        let router = build_lan_router(state);
+
+        // 405 Method Not Allowed -> JSON envelope with X-Request-Id & Cache-Control: no-store
+        let resp405 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/lan/access")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp405.status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert!(resp405.headers().contains_key("x-request-id"));
+        assert_eq!(
+            resp405.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        let body405 = axum::body::to_bytes(resp405.into_body(), 4096)
+            .await
+            .unwrap();
+        let json405: Value = serde_json::from_slice(&body405).unwrap();
+        assert_eq!(json405["code"], "method_not_allowed");
+
+        // Non-string deviceLabel -> 400
+        let resp_bad = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/lan/pairing")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"deviceLabel": 42}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_bad.status(), StatusCode::BAD_REQUEST);
+
+        // Invalid request_id chars -> 404
+        let resp_404 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/lan/pairing/bad.id!")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_404.status(), StatusCode::NOT_FOUND);
+
+        // Rate limit ignores spoofed X-Forwarded-For and binds to real ConnectInfo IP
+        let peer_addr: SocketAddr = "192.168.10.25:55555".parse().unwrap();
+        for i in 0..3 {
+            let mut req = Request::builder()
+                .method("POST")
+                .uri("/lan/auth/challenge")
+                .header("x-forwarded-for", format!("10.0.0.{}", i + 1))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"clientDeviceId":"dev1"}"#))
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo(peer_addr));
+            let resp = router.clone().oneshot(req).await.unwrap();
+            if i < 2 {
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            } else {
+                // 3rd request from same ConnectInfo IP MUST be rate-limited despite different XFF!
+                assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn lan_ws_guard_enforces_4403_4401_and_kicks_on_grant_revoke() {
+        let inner_app = Router::new().route("/api/app", get(|| async { "ok" }));
+        let registry = LanConnectionRegistry::default();
+        let hooks = Arc::new(DummyLanHooks {
+            grant_valid: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        });
+        let state = LanGateState {
+            app: Arc::new(crate::stream_mux::TowerHttpHandler(inner_app)),
+            hooks,
+            broker: LanPairingBroker::default(),
+            registry: registry.clone(),
+            local_ws_base_url: None,
+            auth_challenge_limiter: SlidingWindowRateLimiter::new(10, 60),
+            auth_exchange_limiter: SlidingWindowRateLimiter::new(10, 60),
+        };
+        let router = build_lan_router(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(
+                listener,
+                router.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
+        });
+
+        // 1. Non-/api/* WS -> Close 4403
+        let mut req1 = format!("ws://{addr}/other/ws")
+            .into_client_request()
+            .unwrap();
+        req1.headers_mut()
+            .insert("origin", format!("http://{addr}").parse().unwrap());
+        let (mut ws1, _) = tokio_tungstenite::connect_async(req1).await.unwrap();
+        let msg1 = ws1.next().await.unwrap().unwrap();
+        match msg1 {
+            TungMessage::Close(Some(cf)) => assert_eq!(u16::from(cf.code), 4403),
+            other => panic!("expected 4403 close frame, got {other:?}"),
+        }
+
+        // 2. Cross-origin WS -> Close 4403
+        let mut req2 = format!("ws://{addr}/api/ws").into_client_request().unwrap();
+        req2.headers_mut()
+            .insert("origin", "http://evil.example".parse().unwrap());
+        let (mut ws2, _) = tokio_tungstenite::connect_async(req2).await.unwrap();
+        let msg2 = ws2.next().await.unwrap().unwrap();
+        match msg2 {
+            TungMessage::Close(Some(cf)) => assert_eq!(u16::from(cf.code), 4403),
+            other => panic!("expected 4403 close frame, got {other:?}"),
+        }
+
+        // 3. Missing grant WS -> Close 4401
+        let mut req3 = format!("ws://{addr}/api/ws").into_client_request().unwrap();
+        req3.headers_mut()
+            .insert("origin", format!("http://{addr}").parse().unwrap());
+        let (mut ws3, _) = tokio_tungstenite::connect_async(req3).await.unwrap();
+        let msg3 = ws3.next().await.unwrap().unwrap();
+        match msg3 {
+            TungMessage::Close(Some(cf)) => assert_eq!(u16::from(cf.code), 4401),
+            other => panic!("expected 4401 close frame, got {other:?}"),
+        }
+
+        // 4. Valid grant WS stays open until LanConnectionRegistry::revoke kicks it with 4401!
+        let mut req4 = format!("ws://{addr}/api/ws").into_client_request().unwrap();
+        req4.headers_mut()
+            .insert("origin", format!("http://{addr}").parse().unwrap());
+        req4.headers_mut()
+            .insert("authorization", "Bearer valid-token".parse().unwrap());
+        let (mut ws4, _) = tokio_tungstenite::connect_async(req4).await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        registry.revoke(&DeviceGrant {
+            grant_id: "g_test_1".to_string(),
+            access_mode: AccessMode::Lan,
+            server_device_id: "srv_test_01".to_string(),
+            client_device_id: None,
+            device_label: "Test".to_string(),
+            fingerprint: "fp".to_string(),
+            created_at: Utc::now(),
+            first_used_at: None,
+            last_seen_at: None,
+            revoked_at: Some(Utc::now()),
+        });
+        let msg4 = tokio::time::timeout(std::time::Duration::from_secs(2), ws4.next())
+            .await
+            .expect("must receive kick close frame")
+            .unwrap()
+            .unwrap();
+        match msg4 {
+            TungMessage::Close(Some(cf)) => {
+                assert_eq!(u16::from(cf.code), 4401);
+                assert_eq!(cf.reason.as_str(), "grant_revoked");
+            }
+            other => panic!("expected 4401 grant_revoked close frame, got {other:?}"),
+        }
+
+        server.abort();
     }
 }

@@ -452,6 +452,17 @@ impl RemoteAccessStore {
 
     // --- Host configuration ---
 
+    /// Return whether `preferences.json` already contains an explicit `remoteAccess.lanEnabled` boolean.
+    pub fn has_explicit_lan_enabled(&self) -> bool {
+        let _guard = self.config_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.preferences
+            .load()
+            .ok()
+            .and_then(|p| p.remote_access)
+            .and_then(|r| r.extra.get("lanEnabled").cloned())
+            .is_some_and(|v| v.is_boolean())
+    }
+
     pub fn get_config(&self) -> RemoteInstanceConfig {
         let _guard = self.config_lock.lock().unwrap_or_else(|e| e.into_inner());
         let stored = self.preferences.load().ok().and_then(|p| p.remote_access);

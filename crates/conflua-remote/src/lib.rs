@@ -22,12 +22,13 @@ pub use crypto::{
 };
 pub use device_identity::{DeviceIdentity, DeviceIdentityStore};
 pub use lan::{
-    active_lan_interfaces, build_lan_router, is_virtual_interface_name, LanGateState, LanListener,
-    LanPairingBroker, LanServiceHooks, SlidingWindowRateLimiter,
+    active_lan_interfaces, build_lan_router, is_virtual_interface_name, LanConnectionRegistry,
+    LanGateState, LanListener, LanPairingBroker, LanServiceHooks, SlidingWindowRateLimiter,
 };
 pub use peer::{
-    credential_cookie, is_grant_error_body, peer_url, relay_headers, PeerWebSocket, PeerWsFrame,
-    ProxiedResponse, RemotePeerClient, RemotePeerProxy,
+    credential_cookie, is_grant_error_body, is_grant_error_body_with_encoding, peer_url,
+    relay_headers, PeerWebSocket, PeerWsFrame, ProxiedResponse, ProxiedStreamResponse,
+    RemotePeerClient, RemotePeerProxy,
 };
 pub use protocol::{
     build_access_result, build_auth_hello, build_device_auth_challenge_result,

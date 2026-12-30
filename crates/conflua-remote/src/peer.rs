@@ -6,11 +6,16 @@ use crate::types::{
     AccessState, PeerGrant, PeerPairingTicket, PeerProjectRoomView, PeerStatus, RemoteAccessError,
     RemotePeerTarget,
 };
+use axum::body::Body as AxumBody;
 use axum::http::Method;
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
+use flate2::read::{DeflateDecoder, GzDecoder, ZlibDecoder};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -58,6 +63,19 @@ const ALLOWED_RESPONSE_HEADERS: &[&str] = &[
     "x-content-type-options",
     "content-security-policy",
 ];
+
+fn build_streaming_http_client() -> Result<reqwest::Client, RemoteAccessError> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(30))
+        .use_rustls_tls()
+        .build()
+        .map_err(|e| RemoteAccessError::peer(502, format!("http_client_error: {e}")))
+}
 
 fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, RemoteAccessError> {
     #[allow(deprecated)]
@@ -171,10 +189,44 @@ pub fn credential_cookie(target: &RemotePeerTarget) -> Result<String, RemoteAcce
 }
 
 pub fn is_grant_error_body(body: &[u8]) -> bool {
+    is_grant_error_body_with_encoding(body, "identity")
+}
+
+pub fn is_grant_error_body_with_encoding(body: &[u8], content_encoding: &str) -> bool {
     if body.len() > ERROR_BODY_LIMIT {
         return false;
     }
-    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(body) else {
+    let encoding = content_encoding.trim().to_ascii_lowercase();
+    let decoded_storage: Vec<u8>;
+    let slice: &[u8] = match encoding.as_str() {
+        "" | "identity" => body,
+        "gzip" => {
+            let mut decoder = GzDecoder::new(body).take((ERROR_BODY_LIMIT + 1) as u64);
+            let mut out = Vec::new();
+            if decoder.read_to_end(&mut out).is_err() || out.len() > ERROR_BODY_LIMIT {
+                return false;
+            }
+            decoded_storage = out;
+            &decoded_storage
+        }
+        "deflate" => {
+            let mut zdec = ZlibDecoder::new(body).take((ERROR_BODY_LIMIT + 1) as u64);
+            let mut out = Vec::new();
+            if zdec.read_to_end(&mut out).is_ok() && out.len() <= ERROR_BODY_LIMIT {
+                decoded_storage = out;
+            } else {
+                let mut ddec = DeflateDecoder::new(body).take((ERROR_BODY_LIMIT + 1) as u64);
+                let mut raw_out = Vec::new();
+                if ddec.read_to_end(&mut raw_out).is_err() || raw_out.len() > ERROR_BODY_LIMIT {
+                    return false;
+                }
+                decoded_storage = raw_out;
+            }
+            &decoded_storage
+        }
+        _ => return false,
+    };
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(slice) else {
         return false;
     };
     matches!(
@@ -366,47 +418,20 @@ impl RemotePeerClient {
         Ok((parsed, headers))
     }
 
-    pub async fn probe_access(
-        &self,
+    fn validate_probe_response(
         target: &RemotePeerTarget,
-        timeout_secs: Option<u64>,
+        body: &Value,
+        expected_server_device_id: &str,
+        allow_authorized: bool,
     ) -> Result<(AccessState, String, Option<String>), RemoteAccessError> {
-        let timeout = timeout_secs.unwrap_or(match target.mode {
-            AccessMode::Lan => LAN_ACCESS_TIMEOUT_SECONDS,
-            AccessMode::Gate => GATE_ACCESS_TIMEOUT_SECONDS,
-        });
-        let send_access = target.grant_token.as_deref().is_some_and(|s| !s.is_empty());
-        let body = match self
-            .request_json(
-                target,
-                Method::GET,
-                "access",
-                None,
-                None,
-                false,
-                send_access,
-                None,
-                timeout,
-            )
-            .await
-        {
-            Ok((b, _)) => b,
-            Err(RemoteAccessError::Peer {
-                status: 404 | 502 | 503,
-                ..
-            }) => {
-                return Ok((AccessState::Offline, target.server_device_id.clone(), None));
-            }
-            Err(err) => return Err(err),
-        };
         let state = match body.get("state").and_then(Value::as_str) {
-            Some("authorized") if send_access => AccessState::Authorized,
+            Some("authorized") if allow_authorized => AccessState::Authorized,
             Some("unpaired") => AccessState::Unpaired,
             Some("revoked") => AccessState::Revoked,
             Some("offline") => AccessState::Offline,
             _ => return Err(RemoteAccessError::peer(502, "invalid_peer_response")),
         };
-        let sid = parse_server_device_id(&body, &target.server_device_id)?;
+        let sid = parse_server_device_id(body, expected_server_device_id)?;
         let label = if target.mode == AccessMode::Lan {
             body.get("label")
                 .and_then(Value::as_str)
@@ -416,6 +441,69 @@ impl RemotePeerClient {
             None
         };
         Ok((state, sid, label))
+    }
+
+    async fn fetch_access_body(
+        &self,
+        target: &RemotePeerTarget,
+        include_access: bool,
+        timeout: u64,
+    ) -> Result<Option<Value>, RemoteAccessError> {
+        match self
+            .request_json(
+                target,
+                Method::GET,
+                "access",
+                None,
+                None,
+                false,
+                include_access,
+                None,
+                timeout,
+            )
+            .await
+        {
+            Ok((b, _)) => Ok(Some(b)),
+            Err(RemoteAccessError::Peer {
+                status: 404 | 502 | 503,
+                ..
+            }) => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    pub async fn probe_access(
+        &self,
+        target: &RemotePeerTarget,
+        timeout_secs: Option<u64>,
+    ) -> Result<(AccessState, String, Option<String>), RemoteAccessError> {
+        let timeout = timeout_secs.unwrap_or(match target.mode {
+            AccessMode::Lan => LAN_ACCESS_TIMEOUT_SECONDS,
+            AccessMode::Gate => GATE_ACCESS_TIMEOUT_SECONDS,
+        });
+        let has_token = target.grant_token.as_deref().is_some_and(|s| !s.is_empty());
+
+        // Two-phase LAN probe: verify serverDeviceId anonymously BEFORE sending Bearer token
+        // so DHCP IP reassignment never leaks a grant token to a different machine.
+        if target.mode == AccessMode::Lan && has_token && !target.server_device_id.is_empty() {
+            let Some(anon_body) = self.fetch_access_body(target, false, timeout).await? else {
+                return Ok((AccessState::Offline, target.server_device_id.clone(), None));
+            };
+            let (anon_state, probed_id, anon_label) =
+                Self::validate_probe_response(target, &anon_body, &target.server_device_id, false)?;
+            if anon_state == AccessState::Offline {
+                return Ok((AccessState::Offline, probed_id, anon_label));
+            }
+            let Some(auth_body) = self.fetch_access_body(target, true, timeout).await? else {
+                return Ok((AccessState::Offline, target.server_device_id.clone(), None));
+            };
+            return Self::validate_probe_response(target, &auth_body, &probed_id, true);
+        }
+
+        let Some(body) = self.fetch_access_body(target, has_token, timeout).await? else {
+            return Ok((AccessState::Offline, target.server_device_id.clone(), None));
+        };
+        Self::validate_probe_response(target, &body, &target.server_device_id, has_token)
     }
 
     pub async fn fetch_rooms(
@@ -848,19 +936,43 @@ pub struct ProxiedResponse {
     pub body: Vec<u8>,
 }
 
+pub struct ProxiedStreamResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: AxumBody,
+    pub revoked: bool,
+}
+
 /// Multi-machine peer HTTP proxy forwarding requests and marking revoked grants automatically.
 #[derive(Clone)]
 pub struct RemotePeerProxy {
     store: RemoteAccessStore,
     client: reqwest::Client,
+    closing: Arc<AtomicBool>,
 }
 
 impl RemotePeerProxy {
     pub fn new(store: RemoteAccessStore) -> Result<Self, RemoteAccessError> {
         Ok(Self {
             store,
-            client: build_http_client(30)?,
+            client: build_streaming_http_client()?,
+            closing: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    pub fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
+    }
+
+    fn ensure_open(&self) -> Result<(), RemoteAccessError> {
+        if self.closing.load(Ordering::SeqCst) {
+            return Err(RemoteAccessError::peer(503, "peer_proxy_closing"));
+        }
+        Ok(())
     }
 
     pub async fn forward_http(
@@ -872,6 +984,40 @@ impl RemotePeerProxy {
         headers: &[(String, String)],
         body: Vec<u8>,
     ) -> Result<ProxiedResponse, RemoteAccessError> {
+        let has_body = !body.is_empty();
+        let streamed = self
+            .forward_http_stream(
+                target,
+                method,
+                path,
+                query,
+                headers,
+                AxumBody::from(body),
+                has_body,
+            )
+            .await?;
+        let bytes = axum::body::to_bytes(streamed.body, usize::MAX)
+            .await
+            .map_err(|_| RemoteAccessError::peer(502, "peer_unavailable"))?;
+        Ok(ProxiedResponse {
+            status: streamed.status,
+            headers: streamed.headers,
+            body: bytes.to_vec(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn forward_http_stream(
+        &self,
+        target: &RemotePeerTarget,
+        method: Method,
+        path: &str,
+        query: &str,
+        headers: &[(String, String)],
+        body: AxumBody,
+        has_body: bool,
+    ) -> Result<ProxiedStreamResponse, RemoteAccessError> {
+        self.ensure_open()?;
         let url = peer_url(target, path, query, false)?;
         let cookie = credential_cookie(target)?;
         let mut req = self.client.request(method, url);
@@ -885,8 +1031,11 @@ impl RemotePeerProxy {
         if target.mode == AccessMode::Gate {
             req = req.header("x-conflua-device", &target.server_device_id);
         }
-        if !body.is_empty() {
-            req = req.body(body);
+        if has_body {
+            let stream = body
+                .into_data_stream()
+                .map(|chunk| chunk.map_err(std::io::Error::other));
+            req = req.body(reqwest::Body::wrap_stream(stream));
         }
         let resp = req.send().await.map_err(|err| {
             if err.is_timeout() {
@@ -896,6 +1045,12 @@ impl RemotePeerProxy {
             }
         })?;
         let status = resp.status().as_u16();
+        let content_encoding = resp
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("identity")
+            .to_ascii_lowercase();
         let raw_headers: Vec<(String, String)> = resp
             .headers()
             .iter()
@@ -906,30 +1061,65 @@ impl RemotePeerProxy {
             })
             .collect();
         let resp_headers = relay_headers(&raw_headers, true);
-        let resp_bytes = resp.bytes().await.map_err(|err| {
-            if err.is_timeout() {
-                RemoteAccessError::peer(504, "peer_timeout")
-            } else {
-                RemoteAccessError::peer(502, "peer_unavailable")
+        let mut byte_stream = resp.bytes_stream();
+
+        if status == 401 {
+            let mut prefix: Vec<u8> = Vec::new();
+            let mut overflow: Option<Bytes> = None;
+            while let Some(chunk_res) = byte_stream.next().await {
+                let chunk = chunk_res.map_err(|err| {
+                    if err.is_timeout() {
+                        RemoteAccessError::peer(504, "peer_timeout")
+                    } else {
+                        RemoteAccessError::peer(502, "peer_unavailable")
+                    }
+                })?;
+                if prefix.len() + chunk.len() <= ERROR_BODY_LIMIT {
+                    prefix.extend_from_slice(&chunk);
+                } else {
+                    overflow = Some(chunk);
+                    break;
+                }
             }
-        })?;
-        if status == 401 && is_grant_error_body(&resp_bytes) {
-            let _ = self
-                .store
-                .save_peer_access(
-                    target,
-                    &target.server_device_id,
-                    PeerStatus::Revoked,
-                    target.grant_id.as_deref(),
-                    None,
-                    None,
-                )
-                .await;
+            let mut revoked = false;
+            if overflow.is_none() && is_grant_error_body_with_encoding(&prefix, &content_encoding) {
+                let _ = self
+                    .store
+                    .save_peer_access(
+                        target,
+                        &target.server_device_id,
+                        PeerStatus::Revoked,
+                        target.grant_id.as_deref(),
+                        None,
+                        None,
+                    )
+                    .await;
+                revoked = true;
+            }
+            let mut leading: Vec<Result<Bytes, std::io::Error>> = Vec::new();
+            if !prefix.is_empty() {
+                leading.push(Ok(Bytes::from(prefix)));
+            }
+            if let Some(extra) = overflow {
+                leading.push(Ok(extra));
+            }
+            let combined = futures_util::stream::iter(leading)
+                .chain(byte_stream.map(|item| item.map_err(std::io::Error::other)));
+            return Ok(ProxiedStreamResponse {
+                status,
+                headers: resp_headers,
+                body: AxumBody::from_stream(combined),
+                revoked,
+            });
         }
-        Ok(ProxiedResponse {
+
+        let streamed_body =
+            AxumBody::from_stream(byte_stream.map(|item| item.map_err(std::io::Error::other)));
+        Ok(ProxiedStreamResponse {
             status,
             headers: resp_headers,
-            body: resp_bytes.to_vec(),
+            body: streamed_body,
+            revoked: false,
         })
     }
 
@@ -948,6 +1138,7 @@ impl RemotePeerProxy {
         path: &str,
         query: &str,
     ) -> Result<PeerWebSocket, RemoteAccessError> {
+        self.ensure_open()?;
         #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let url = self.websocket_url(target, path, query)?;
@@ -974,8 +1165,13 @@ impl RemotePeerProxy {
             Ok(Err(tokio_tungstenite::tungstenite::Error::Http(resp))) => {
                 let status = resp.status().as_u16();
                 if status == 401 {
+                    let encoding = resp
+                        .headers()
+                        .get("content-encoding")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("identity");
                     let body = resp.body().as_deref().unwrap_or(&[]);
-                    if is_grant_error_body(body) {
+                    if is_grant_error_body_with_encoding(body, encoding) {
                         let _ = self
                             .store
                             .save_peer_access(
@@ -995,5 +1191,171 @@ impl RemotePeerProxy {
             Ok(Err(_)) => Err(RemoteAccessError::peer(502, "peer_unavailable")),
             Err(_) => Err(RemoteAccessError::peer(504, "peer_timeout")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::CreatePeerRequest;
+    use axum::body::Body;
+    use axum::http::{header, HeaderMap};
+    use axum::routing::get;
+    use axum::Router;
+    use flate2::write::{GzEncoder, ZlibEncoder};
+    use flate2::Compression;
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tempfile::tempdir;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn grant_error_body_decodes_gzip_and_deflate() {
+        let raw = br#"{"code":"grant_revoked","error":"Unauthorized"}"#;
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(raw).unwrap();
+        let gz_bytes = gz.finish().unwrap();
+        assert!(is_grant_error_body_with_encoding(&gz_bytes, "gzip"));
+        assert!(!is_grant_error_body_with_encoding(&gz_bytes, "identity"));
+
+        let mut def = ZlibEncoder::new(Vec::new(), Compression::default());
+        def.write_all(raw).unwrap();
+        let def_bytes = def.finish().unwrap();
+        assert!(is_grant_error_body_with_encoding(&def_bytes, "deflate"));
+    }
+
+    #[tokio::test]
+    async fn probe_access_lan_two_phase_aborts_before_sending_bearer_on_device_mismatch() {
+        let auth_seen = Arc::new(AtomicBool::new(false));
+        let auth_seen_clone = Arc::clone(&auth_seen);
+        let app = Router::new().route(
+            "/lan/access",
+            get(move |headers: HeaderMap| {
+                let flag = Arc::clone(&auth_seen_clone);
+                async move {
+                    if headers.contains_key(header::AUTHORIZATION) {
+                        flag.store(true, Ordering::SeqCst);
+                    }
+                    axum::Json(json!({
+                        "mode": "lan",
+                        "serverDeviceId": "srv_different_host",
+                        "state": "unpaired",
+                        "label": "Other Host"
+                    }))
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = RemotePeerClient::new(16);
+        let target = RemotePeerTarget {
+            target_id: "peer_1".into(),
+            mode: AccessMode::Lan,
+            base_url: format!("http://{addr}"),
+            server_device_id: "srv_expected_host".into(),
+            label: "Expected".into(),
+            status: PeerStatus::Authorized,
+            grant_id: Some("g1".into()),
+            grant_token: Some("super-secret-token".into()),
+            created_at: Utc::now().to_rfc3339(),
+            updated_at: Utc::now().to_rfc3339(),
+            last_used_at: None,
+        };
+        let err = client.probe_access(&target, None).await.unwrap_err();
+        assert_eq!(err.http_status(), 409);
+        assert_eq!(err.code(), "peer_device_changed");
+        assert!(
+            !auth_seen.load(Ordering::SeqCst),
+            "bearer token must NOT be leaked when anonymous phase detects device mismatch"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn forward_http_stream_handles_gzip_401_revoke_and_503_after_close() {
+        let app = Router::new().route(
+            "/api/test",
+            get(|| async {
+                let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+                gz.write_all(br#"{"code":"grant_revoked"}"#).unwrap();
+                let bytes = gz.finish().unwrap();
+                (
+                    axum::http::StatusCode::UNAUTHORIZED,
+                    [
+                        ("content-encoding", "gzip"),
+                        ("content-type", "application/json"),
+                    ],
+                    bytes,
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempdir().unwrap();
+        let store = RemoteAccessStore::open(dir.path().join("ra.db"), None, None)
+            .await
+            .unwrap();
+        let req =
+            CreatePeerRequest::new(AccessMode::Lan, &format!("http://{addr}"), "", "P1").unwrap();
+        let peer = store.upsert_peer(&req, "srv_1", None).await.unwrap();
+        let peer = store
+            .save_peer_access(
+                &peer,
+                "srv_1",
+                PeerStatus::Authorized,
+                Some("g1"),
+                Some("tok1"),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let proxy = RemotePeerProxy::new(store.clone()).unwrap();
+        let resp = proxy
+            .forward_http_stream(
+                &peer,
+                reqwest::Method::GET,
+                "test",
+                "",
+                &[],
+                Body::empty(),
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status, 401);
+        assert!(
+            resp.revoked,
+            "gzip-encoded 401 grant_revoked must mark peer revoked"
+        );
+        let reloaded = store.get_peer(&peer.target_id).await.unwrap();
+        assert_eq!(reloaded.status, PeerStatus::Revoked);
+
+        // After close(), proxy must return 503 peer_proxy_closing
+        proxy.close();
+        let err = proxy
+            .forward_http_stream(
+                &peer,
+                reqwest::Method::GET,
+                "test",
+                "",
+                &[],
+                Body::empty(),
+                false,
+            )
+            .await
+            .err()
+            .expect("must fail after close()");
+        assert_eq!(err.http_status(), 503);
+        assert_eq!(err.code(), "peer_proxy_closing");
+        server.abort();
     }
 }

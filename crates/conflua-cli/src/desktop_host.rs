@@ -2,8 +2,9 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use conflua_desktop_host::update::{
     detect_current_install_dir, detect_desktop_target, detect_install_capability,
@@ -11,10 +12,11 @@ use conflua_desktop_host::update::{
 };
 use conflua_desktop_host::{
     clear_desktop_exited_marker, clear_runtime_endpoint, generate_desktop_token, is_process_alive,
-    write_desktop_exited_marker, write_runtime_endpoint, DesktopEventBus,
-    DesktopExitSessionFailure, DesktopHostService, DesktopInstanceLock, DesktopWindowStateStore,
-    ExitSessionPort, ExternalEditorPreference, ResolvedLanguage, RuntimeError, UpdaterMode,
-    WorkspaceActionResult, WorkspaceDirectoryResolver, WINDOW_STATE_FILENAME,
+    request_existing_instance_activation, write_desktop_exited_marker, write_runtime_endpoint,
+    DesktopEventBus, DesktopExitSessionFailure, DesktopHostService, DesktopInstanceLock,
+    DesktopWindowStateStore, ExitSessionPort, ExternalEditorPreference, ResolvedLanguage,
+    RuntimeError, UpdaterMode, WorkspaceActionResult, WorkspaceDirectoryResolver,
+    REMOTE_ACCESS_UPDATED_EVENT_NAME,
 };
 use conflua_domain::config::{default_user_data_root, AppPaths};
 use conflua_domain::domain_error::DomainErrorKind;
@@ -23,11 +25,13 @@ use conflua_domain::sidecar::{
     shell_messages, ErrorPayload, ReadyPayload, SidecarEvent, WindowGeometry,
     DEFAULT_BACKGROUND_COLOR, DEFAULT_LANGUAGE, DEFAULT_WINDOW_REVEAL_TIMEOUT_SECONDS,
 };
-use conflua_domain::tsid::configure_tsid_node;
+use conflua_domain::tsid::{configure_tsid_node, new_tsid};
 use conflua_domain::VERSION;
+use conflua_http::desktop_routes::{
+    notify_desktop_offline, resolve_git_worktree_path_with_channels,
+};
 use conflua_http::ports::RuntimeAdapterPort;
 use conflua_http::runtime_adapter::start_live_runtimes_with_schema;
-use conflua_http::state::resolve_git_worktree_path;
 use conflua_http::{build_app, prepare_remote_access, AppConfig, AppState};
 use conflua_storage::{
     migrate_postgres, migrate_sqlite, normalize_database_url, open_postgres_pool_with_config,
@@ -40,6 +44,8 @@ use tokio::sync::Notify;
 const EXIT_OK: i32 = 0;
 const EXIT_ERROR: i32 = 1;
 const EXIT_INVALID_ARGS: i32 = 2;
+const EXIT_ALREADY_RUNNING: i32 = 3;
+const DARK_BACKGROUND_COLOR: &str = "#101216";
 const WATCHDOG_INTERVAL_MS: u64 = 1000;
 const DEFAULT_DATABASE_URL: &str = "sqlite+pysqlite:///./data/conflua.db";
 const DEFAULT_DESKTOP_PORT: u16 = 9081;
@@ -164,8 +170,16 @@ impl WorkspaceDirectoryResolver for StorageWorkspaceDirectoryResolver {
                     WorkspaceActionResult::err("error", "database_unavailable")
                 }
             })?;
-            resolve_git_worktree_path(&room.workspace_path, &worktree_root_id)
-                .ok_or_else(|| WorkspaceActionResult::err("not_found", "worktree_not_found"))
+            let channels = storage
+                .list_channels(&room.id, Some("active"))
+                .await
+                .unwrap_or_default();
+            resolve_git_worktree_path_with_channels(
+                &room.workspace_path,
+                &channels,
+                &worktree_root_id,
+            )
+            .ok_or_else(|| WorkspaceActionResult::err("not_found", "workspace_root_not_found"))
         })
     }
 
@@ -206,28 +220,37 @@ impl LiveExitSessionPort {
 impl ExitSessionPort for LiveExitSessionPort {
     fn active_session_ids(&self) -> Vec<String> {
         let storage = self.storage.clone();
+        let runtime_adapter = Arc::clone(&self.runtime_adapter);
         run_async_blocking(&self.handle, async move {
-            let Ok(rooms) = storage.list_rooms().await else {
-                return Vec::new();
-            };
             let mut active = BTreeSet::new();
-            for room in rooms {
-                let Ok(channels) = storage.list_channels(&room.id, Some("active")).await else {
-                    continue;
-                };
-                for ch in channels {
-                    let Ok(members) = storage.list_members(&room.id, &ch.id, false).await else {
+            if let Ok(rooms) = storage.list_rooms().await {
+                for room in rooms {
+                    let Ok(channels) = storage.list_channels(&room.id, Some("active")).await else {
                         continue;
                     };
-                    for member in members {
-                        if member.kind == MemberKind::Agent && member.deleted_at.is_none() {
-                            if let Some(sid) = member.session_id {
-                                let trimmed = sid.trim();
-                                if !trimmed.is_empty() {
-                                    active.insert(trimmed.to_string());
+                    for ch in channels {
+                        let Ok(members) = storage.list_members(&room.id, &ch.id, false).await
+                        else {
+                            continue;
+                        };
+                        for member in members {
+                            if member.kind == MemberKind::Agent && member.deleted_at.is_none() {
+                                if let Some(sid) = member.session_id {
+                                    let trimmed = sid.trim();
+                                    if !trimmed.is_empty() {
+                                        active.insert(trimmed.to_string());
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+            }
+            if let Ok(managed) = runtime_adapter.active_managed_session_ids().await {
+                for sid in managed {
+                    let trimmed = sid.trim();
+                    if !trimmed.is_empty() {
+                        active.insert(trimmed.to_string());
                     }
                 }
             }
@@ -305,6 +328,7 @@ fn build_bridge_update_manager(
     parent_pid: Option<u32>,
     event_bus: &DesktopEventBus,
     shutdown: Arc<ShutdownSignal>,
+    notify_offline_on_shutdown: Arc<AtomicBool>,
     runtime_handle: tokio::runtime::Handle,
     current_exe: Option<&Path>,
 ) -> Option<DesktopUpdateManager> {
@@ -330,10 +354,12 @@ fn build_bridge_update_manager(
     manager.attach_event_sink(Some(Arc::new(event_bus.clone())));
     manager.set_exit_trigger(Some(Arc::new(move || {
         let signal = Arc::clone(&shutdown);
+        let notify_flag = Arc::clone(&notify_offline_on_shutdown);
         let _ = std::thread::Builder::new()
             .name("conflua-update-exit".into())
             .spawn(move || {
                 std::thread::sleep(Duration::from_millis(100));
+                notify_flag.store(true, Ordering::SeqCst);
                 signal.request();
             });
     })));
@@ -559,6 +585,24 @@ fn resolve_language_from_prefs(prefs_path: &Path) -> ResolvedLanguage {
         .unwrap_or(ResolvedLanguage::ZhCn)
 }
 
+fn resolve_background_color_from_prefs(prefs_path: &Path) -> String {
+    let Ok(raw) = std::fs::read_to_string(prefs_path) else {
+        return DEFAULT_BACKGROUND_COLOR.to_string();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return DEFAULT_BACKGROUND_COLOR.to_string();
+    };
+    if val
+        .get("theme")
+        .and_then(|v| v.as_str())
+        .is_some_and(|t| t.eq_ignore_ascii_case("dark"))
+    {
+        DARK_BACKGROUND_COLOR.to_string()
+    } else {
+        DEFAULT_BACKGROUND_COLOR.to_string()
+    }
+}
+
 async fn init_database_pool(
     db_url_raw: &str,
     path_root: &Path,
@@ -646,6 +690,12 @@ pub async fn run(
 
     let mut lock = DesktopInstanceLock::new(&paths.user_root);
     if let Err(err) = lock.acquire() {
+        if matches!(err, RuntimeError::AlreadyRunning { .. })
+            && request_existing_instance_activation(&paths.user_root, Duration::from_secs(2)).await
+        {
+            tracing::info!("activated existing desktop host instance; exiting with code 3");
+            return EXIT_ALREADY_RUNNING;
+        }
         let code = match err {
             RuntimeError::AlreadyRunning { .. } => "already_running",
             RuntimeError::Io(_) => "startup_failed",
@@ -775,11 +825,12 @@ pub async fn run(
     };
 
     let url = format!("http://127.0.0.1:{bound_port}");
+    let started_at = SystemTime::now();
+    let run_id = new_tsid();
     let shutdown = Arc::new(ShutdownSignal::new());
+    let notify_offline_on_shutdown = Arc::new(AtomicBool::new(false));
     let event_bus = DesktopEventBus::default();
-    let window_state_store = Arc::new(DesktopWindowStateStore::new(
-        paths.user_root.join(WINDOW_STATE_FILENAME),
-    ));
+    let window_state_store = Arc::new(DesktopWindowStateStore::new(&paths.user_root));
     let initial_window_state = window_state_store.load();
 
     let prefs_path = paths.user_root.join("preferences.json");
@@ -787,11 +838,17 @@ pub async fn run(
         let p = prefs_path.clone();
         Arc::new(move || resolve_language_from_prefs(&p))
     };
+    let background_color_provider = {
+        let p = prefs_path.clone();
+        Arc::new(move || resolve_background_color_from_prefs(&p))
+    };
     let initial_language = resolve_language_from_prefs(&prefs_path);
-    let background_color = DEFAULT_BACKGROUND_COLOR.to_string();
+    let background_color = resolve_background_color_from_prefs(&prefs_path);
 
     let shutdown_cb = Arc::clone(&shutdown);
+    let notify_flag_cb = Arc::clone(&notify_offline_on_shutdown);
     let event_bus_activate = event_bus.clone();
+    let event_bus_remote = event_bus.clone();
     let runtime_handle_tokio = tokio::runtime::Handle::current();
 
     let remote_auto_enable = env_or_dotenv("CONFLUA_REMOTE_ACCESS__ENABLED", &dotenv)
@@ -801,7 +858,7 @@ pub async fn run(
     let mut app_config = AppConfig::new(paths.user_root.clone(), static_dir);
     app_config.remote_access_visible = true;
     let storage = Storage::new(pool.clone());
-    let (app_state, runtime_handle, remote_handle, update_manager) =
+    let (app_state, runtime_handle, remote_handle, update_manager, rt_adapter_shutdown) =
         match AppState::new(app_config, storage.clone()) {
             Ok(s) => {
                 let remote_handle = match prepare_remote_access(
@@ -822,6 +879,12 @@ pub async fn run(
                         return EXIT_ERROR;
                     }
                 };
+                remote_handle
+                    .manager()
+                    .set_on_state_changed(Some(Arc::new(move || {
+                        event_bus_remote
+                            .publish_event(REMOTE_ACCESS_UPDATED_EVENT_NAME, serde_json::json!({}));
+                    })));
                 let (rt_adapter, rt_handle) = start_live_runtimes_with_schema(
                     &url,
                     paths.user_root.clone(),
@@ -836,7 +899,7 @@ pub async fn run(
                     runtime_handle_tokio.clone(),
                 ));
                 let exit_sessions = Arc::new(LiveExitSessionPort::new(
-                    storage,
+                    storage.clone(),
                     rt_adapter.clone(),
                     runtime_handle_tokio.clone(),
                 ));
@@ -847,12 +910,38 @@ pub async fn run(
                         parent_pid,
                         &event_bus,
                         Arc::clone(&shutdown),
-                        runtime_handle_tokio,
+                        Arc::clone(&notify_offline_on_shutdown),
+                        runtime_handle_tokio.clone(),
                         current_exe.as_deref(),
                     )
                 } else {
                     None
                 };
+
+                let notify_storage = storage.clone();
+                let notify_rt = rt_adapter.clone();
+                let notify_run_id = run_id.clone();
+                let notify_shutdown = Arc::clone(&shutdown);
+                let notify_handle = runtime_handle_tokio.clone();
+                let notify_offline_cb: Arc<dyn Fn(ResolvedLanguage) + Send + Sync> =
+                    Arc::new(move |language| {
+                        let st = notify_storage.clone();
+                        let rt = notify_rt.clone();
+                        let rid = notify_run_id.clone();
+                        let sig = Arc::clone(&notify_shutdown);
+                        run_async_blocking(&notify_handle, async move {
+                            let stop_check = move || sig.requested.get().is_some();
+                            let _ = notify_desktop_offline(
+                                &st,
+                                rt.as_ref(),
+                                started_at,
+                                &rid,
+                                language,
+                                Some(&stop_check),
+                            )
+                            .await;
+                        });
+                    });
 
                 let mut desktop_builder = DesktopHostService::builder()
                     .current_version(VERSION)
@@ -861,7 +950,8 @@ pub async fn run(
                     .workspace_resolver(workspace_resolver)
                     .exit_sessions(exit_sessions)
                     .language(language_provider)
-                    .background_color(Arc::new(|| DEFAULT_BACKGROUND_COLOR.to_string()))
+                    .background_color(background_color_provider)
+                    .notify_offline(notify_offline_cb)
                     .tray_icon_path(tray_icon_path)
                     .tray_available(Some(true))
                     .updater_mode(parsed_updater_mode)
@@ -870,7 +960,10 @@ pub async fn run(
                         packaged,
                         current_exe.as_deref(),
                     ))
-                    .on_shutdown(Arc::new(move |_notify_offline| {
+                    .on_shutdown(Arc::new(move |notify_offline| {
+                        if notify_offline {
+                            notify_flag_cb.store(true, Ordering::SeqCst);
+                        }
                         shutdown_cb.request();
                     }))
                     .on_activate(Arc::new(move || {
@@ -884,12 +977,14 @@ pub async fn run(
 
                 (
                     s.with_desktop(desktop_service, desktop_token.clone())
+                        .with_activation_token(activation_token.clone())
                         .with_remote_access(remote_handle.port())
                         .with_remote_manager(remote_handle.manager().clone())
-                        .with_runtime_adapter(rt_adapter),
+                        .with_runtime_adapter(rt_adapter.clone()),
                     rt_handle,
                     remote_handle,
                     update_manager,
+                    rt_adapter,
                 )
             }
             Err(err) => {
@@ -989,6 +1084,19 @@ pub async fn run(
             shutdown.wait().await;
         })
         .await;
+
+    if notify_offline_on_shutdown.load(Ordering::SeqCst) {
+        let language = resolve_language_from_prefs(&prefs_path);
+        let _ = notify_desktop_offline(
+            &storage,
+            rt_adapter_shutdown.as_ref(),
+            started_at,
+            &run_id,
+            language,
+            None,
+        )
+        .await;
+    }
 
     if let Some(ref mgr) = update_manager {
         mgr.close();
@@ -1309,12 +1417,36 @@ mod tests {
         // Bridge update manager initializes cleanly and exposes state
         let event_bus = DesktopEventBus::default();
         let shutdown = Arc::new(ShutdownSignal::new());
-        let update_mgr =
-            build_bridge_update_manager(dir.path(), None, &event_bus, shutdown, handle, None)
-                .expect("bridge update manager must initialize");
+        let notify_flag = Arc::new(AtomicBool::new(false));
+        let update_mgr = build_bridge_update_manager(
+            dir.path(),
+            None,
+            &event_bus,
+            shutdown,
+            notify_flag,
+            handle,
+            None,
+        )
+        .expect("bridge update manager must initialize");
         let snap = update_mgr.get_state();
         assert_eq!(snap.current_version, VERSION);
         update_mgr.close();
+
+        // P0-2: window state store takes user_root directly (never double-appends desktop-window.json)
+        let ws_store = DesktopWindowStateStore::new(dir.path());
+        assert_eq!(ws_store.path(), dir.path().join("desktop-window.json"));
+
+        // P2-4: dark/light background color resolution from preferences.json
+        let prefs_file = dir.path().join("preferences.json");
+        assert_eq!(
+            resolve_background_color_from_prefs(&prefs_file),
+            DEFAULT_BACKGROUND_COLOR
+        );
+        std::fs::write(&prefs_file, r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(
+            resolve_background_color_from_prefs(&prefs_file),
+            DARK_BACKGROUND_COLOR
+        );
 
         storage.pool().close().await;
     }

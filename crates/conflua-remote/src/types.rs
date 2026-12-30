@@ -537,11 +537,24 @@ pub struct LanInterface {
     pub is_virtual: bool,
 }
 
+fn deserialize_non_null_option<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SaveLanConfigRequest {
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     pub enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     pub port: Option<u16>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     pub host: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
     pub interfaces: Option<Vec<String>>,
 }
 
@@ -555,6 +568,7 @@ pub struct RemoteGateway {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AddGatewayRequest {
     pub url: String,
     pub label: Option<String>,
@@ -563,7 +577,7 @@ pub struct AddGatewayRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateGatewayRequest {
     pub gateway_id: String,
     pub label: Option<String>,
@@ -572,7 +586,7 @@ pub struct UpdateGatewayRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveRemoteConfigRequest {
     pub gate_url: String,
     pub server_device_id: Option<String>,
