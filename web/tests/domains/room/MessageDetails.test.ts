@@ -701,7 +701,7 @@ describe("MessageDetails member activity terminology", () => {
       {
         target: agent,
         readonly: false,
-        expectedLabels: ["发消息", "过滤消息", "查看活动", "编辑", "关闭会话", "删除"],
+        expectedLabels: ["发消息", "查看活动", "过滤消息", "编辑", "关闭会话", "删除"],
       },
       {
         target: human,

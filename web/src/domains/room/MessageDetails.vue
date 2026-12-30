@@ -350,6 +350,20 @@
                   >
                     <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
                   </DropdownMenuItem>
+                  <template v-if="!readonly && member.kind === 'agent'">
+                    <DropdownMenuItem
+                      v-for="action in primaryMemberActions"
+                      :key="action.key"
+                      class="room-menu-action"
+                      :class="{ 'room-menu-danger': action.tone === 'destructive' }"
+                      :disabled="action.disabled"
+                      @select="action.onClick"
+                    >
+                      <AppSpinner v-if="action.loading" />
+                      <AppIcon v-else :name="action.icon" />
+                      <span>{{ action.label }}</span>
+                    </DropdownMenuItem>
+                  </template>
                   <DropdownMenuItem
                     class="room-menu-action"
                     @select="handleFilterMemberMessages(member)"
@@ -358,7 +372,7 @@
                   </DropdownMenuItem>
                   <template v-if="!readonly && member.kind === 'agent'">
                     <DropdownMenuItem
-                      v-for="action in memberActions"
+                      v-for="action in secondaryMemberActions"
                       :key="action.key"
                       class="room-menu-action"
                       :class="{ 'room-menu-danger': action.tone === 'destructive' }"
@@ -1081,6 +1095,12 @@
       onClick: () => triggerMemberAction(action.key, target),
     }));
   });
+  const primaryMemberActions = computed(() =>
+    memberActions.value.filter((action) => action.key === "terminal"),
+  );
+  const secondaryMemberActions = computed(() =>
+    memberActions.value.filter((action) => action.key !== "terminal"),
+  );
   const tabIdPrefix = useId();
   const detailsTabId = `${tabIdPrefix}-details-tab`;
   const queueTabId = `${tabIdPrefix}-queue-tab`;

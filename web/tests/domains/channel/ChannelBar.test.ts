@@ -152,6 +152,7 @@ describe("ChannelBar archived channel menu", () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const defaultChannel = makeChannel({ id: "ch-default", name: "默认", isDefault: true });
+    const customChannel = makeChannel({ id: "ch-custom", name: "Custom API" });
     const archivedChannel = makeChannel({
       id: "ch-arch",
       name: "Archived API",
@@ -161,9 +162,11 @@ describe("ChannelBar archived channel menu", () => {
     });
     useChannelsStore().byRoom[roomCacheKey("room-1", "channels")] = [
       defaultChannel,
+      customChannel,
       archivedChannel,
     ];
-    const customChannels = ref<Channel[]>([]);
+    const customChannels = ref<Channel[]>([customChannel]);
+    const onViewDetails = vi.fn();
     const onEdit = vi.fn();
     const onUnarchive = vi.fn();
     const onDelete = vi.fn();
@@ -182,6 +185,7 @@ describe("ChannelBar archived channel menu", () => {
             archivedTotal: 1,
             channelId: archivedChannel.id,
             disabled: false,
+            onViewDetails,
             onEdit,
             onUnarchive,
             onDelete,
@@ -193,15 +197,35 @@ describe("ChannelBar archived channel menu", () => {
 
     await renderToString(app);
 
+    const defaultMenuLabel = i18n.global.t("channel.manage", {
+      name: i18n.global.t("channel.default"),
+    });
+    const customMenuLabel = i18n.global.t("channel.manage", { name: customChannel.name });
     const archivedMenuLabel = i18n.global.t("channel.manage", { name: archivedChannel.name });
+    const defaultItems = capturedItems.filter((item) => item.channelLabel === defaultMenuLabel);
+    const customItems = capturedItems.filter((item) => item.channelLabel === customMenuLabel);
     const archivedItems = capturedItems.filter((item) => item.channelLabel === archivedMenuLabel);
+
+    expect(defaultItems.map((item) => item.label)).toEqual([
+      i18n.global.t("timeline.view"),
+      i18n.global.t("channel.clear"),
+    ]);
+    expect(customItems[0]?.label).toBe(i18n.global.t("timeline.view"));
     expect(archivedItems.map((item) => item.label)).toEqual([
+      i18n.global.t("timeline.view"),
       i18n.global.t("common.edit"),
       i18n.global.t("channel.restoreAction"),
       i18n.global.t("common.delete"),
     ]);
 
+    defaultItems[0]!.onSelect?.();
+    customItems[0]!.onSelect?.();
     archivedItems[0]!.onSelect?.();
+    expect(onViewDetails).toHaveBeenNthCalledWith(1, defaultChannel);
+    expect(onViewDetails).toHaveBeenNthCalledWith(2, customChannel);
+    expect(onViewDetails).toHaveBeenNthCalledWith(3, archivedChannel);
+
+    archivedItems[1]!.onSelect?.();
     expect(onEdit).toHaveBeenCalledOnce();
     expect(onEdit).toHaveBeenCalledWith(archivedChannel);
     expect(onUnarchive).not.toHaveBeenCalled();
@@ -530,23 +554,25 @@ describe("ChannelBar archived channel menu", () => {
     const readItems = capturedItems.filter((item) => item.channelLabel === readMenuLabel);
     const defaultItems = capturedItems.filter((item) => item.channelLabel === defaultMenuLabel);
 
-    expect(unreadItems[0]?.label).toBe("标记已读");
+    expect(unreadItems[0]?.label).toBe("查看详情");
+    expect(unreadItems[1]?.label).toBe("标记已读");
     expect(readItems.some((item) => item.label === "标记已读")).toBe(false);
     expect(defaultItems.some((item) => item.label === "标记已读")).toBe(false);
 
-    unreadItems[0]!.onSelect?.();
+    unreadItems[1]!.onSelect?.();
     expect(markChannelSpy).toHaveBeenCalledWith("room-1", "ch-unread");
 
     // After ch-unread is marked read, no OTHER unread channels remain -> section action hides
     const afterHtml = await renderBar("ch-default");
     expect(afterHtml).not.toContain('aria-label="标记本项目已读"');
 
-    // When active channel switches to ch-read, ch-default (still unread) shows Mark as read at top of default menu
+    // When active channel switches to ch-read, ch-default (still unread) shows Mark as read below View details
     const defaultUnreadHtml = await renderBar("ch-read");
     expect(defaultUnreadHtml).toContain('aria-label="标记本项目已读"');
     const defaultUnreadItems = capturedItems.filter(
       (item) => item.channelLabel === defaultMenuLabel,
     );
-    expect(defaultUnreadItems[0]?.label).toBe("标记已读");
+    expect(defaultUnreadItems[0]?.label).toBe("查看详情");
+    expect(defaultUnreadItems[1]?.label).toBe("标记已读");
   });
 });

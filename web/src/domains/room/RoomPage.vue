@@ -357,8 +357,12 @@
             @copy-link="interactions.copyMessageLink"
             @reference="dataSync.showReference"
             @select="selectTimelineMessage"
+            @view-message-details="viewTimelineMessageDetails"
+            @export-message="interactions.exportMessageMarkdown"
+            @delete-message="messageDelete.open"
             @message-member="messageMember"
             @filter-member-messages="filterMemberMessages"
+            @view-member-details="viewMemberDetails"
             @open-terminal="openMemberTerminal"
             @interrupt-member="interruptMember"
             @resume-member="resumeMember"
@@ -680,6 +684,7 @@
     subscribeAndroidShareReceived,
     type AndroidSharedPayload,
   } from "@/services/capacitorShell";
+  import type { Channel } from "@/services/channelApi";
   import {
     hasBlockingModalOpen,
     isMacPlatform,
@@ -1289,6 +1294,7 @@
     withoutMainTabPersist,
     isMainTabPersistSuspended: () => suspendMainTabPersist,
     saveMainTab: (roomId, tab) => mainTabStorage.save(roomId, tab),
+    openDetails: openDetailsPanel,
   });
   const {
     selectChannelFromMobile,
@@ -1318,6 +1324,17 @@
       }
     }
     selectMessage(messageId);
+  }
+
+  function viewTimelineMessageDetails(message: RoomMessage): void {
+    roomPanel.selectMessage(message);
+    composer.value?.selectSenderIfEmpty(message.senderId);
+    openDetailsPanel();
+  }
+
+  function viewChannelDetails(channel: Channel): void {
+    roomPanel.selectChannel(channel.id);
+    openDetailsPanel();
   }
 
   async function handleTimelineLoadOlder(): Promise<void> {
@@ -1376,6 +1393,7 @@
       moveChannel,
       selectChannelDesktop: (channelId) => dataSync.selectChannel(channelId),
       selectChannelFromMobile,
+      viewChannelDetails,
       interruptMember,
       resumeMember,
       closeMemberSession,

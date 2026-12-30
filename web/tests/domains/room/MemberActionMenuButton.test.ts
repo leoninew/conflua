@@ -109,6 +109,7 @@ describe("MemberActionMenuButton", () => {
     const member = makeMember();
     const onMessageMember = vi.fn();
     const onFilterMemberMessages = vi.fn();
+    const onViewMemberDetails = vi.fn();
     const onOpenTerminal = vi.fn();
     const onEditMember = vi.fn();
     const onCloseMemberSession = vi.fn();
@@ -122,6 +123,7 @@ describe("MemberActionMenuButton", () => {
           appearance: "author",
           onMessageMember,
           onFilterMemberMessages,
+          onViewMemberDetails,
           onOpenTerminal,
           onEditMember,
           onCloseMemberSession,
@@ -134,27 +136,30 @@ describe("MemberActionMenuButton", () => {
 
     expect(html).not.toContain(" disabled");
     expect(capturedItems.map((item) => item.label)).toEqual([
+      "View details",
       "Send message",
-      "Filter messages",
       "View activity",
+      "Filter messages",
       "Edit",
       "Close session",
       "Delete",
     ]);
 
-    capturedItems[0]?.onSelect?.();
+    capturedItems[1]?.onSelect?.();
     const closeEvent = { preventDefault: vi.fn() } as unknown as Event;
     capturedCloseAutoFocusHandlers[0]?.(closeEvent);
     expect(onMessageMember).toHaveBeenCalledWith(member);
     expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
 
-    capturedItems[1]?.onSelect?.();
+    capturedItems[0]?.onSelect?.();
     capturedItems[2]?.onSelect?.();
     capturedItems[3]?.onSelect?.();
     capturedItems[4]?.onSelect?.();
     capturedItems[5]?.onSelect?.();
-    expect(onFilterMemberMessages).toHaveBeenCalledWith(member);
+    capturedItems[6]?.onSelect?.();
+    expect(onViewMemberDetails).toHaveBeenCalledWith(member);
     expect(onOpenTerminal).toHaveBeenCalledWith(member);
+    expect(onFilterMemberMessages).toHaveBeenCalledWith(member);
     expect(onEditMember).toHaveBeenCalledWith(member);
     expect(onCloseMemberSession).toHaveBeenCalledWith(member);
     expect(onDeleteMember).toHaveBeenCalledWith(member);
@@ -178,12 +183,13 @@ describe("MemberActionMenuButton", () => {
     busyApp.use(createAppI18n("en"));
     await renderToString(busyApp);
     expect(capturedItems.map((item) => item.label)).toEqual([
+      "View details",
       "Send message",
-      "Filter messages",
       "View activity",
+      "Filter messages",
       "Interrupt",
     ]);
-    capturedItems[3]?.onSelect?.();
+    capturedItems[4]?.onSelect?.();
     expect(onInterruptMember).toHaveBeenCalledWith(busyAgent);
 
     capturedItems.length = 0;
@@ -199,13 +205,14 @@ describe("MemberActionMenuButton", () => {
     offlineApp.use(createAppI18n("en"));
     await renderToString(offlineApp);
     expect(capturedItems.map((item) => item.label)).toEqual([
+      "View details",
       "Send message",
       "Filter messages",
       "Resume",
       "Edit",
       "Delete",
     ]);
-    capturedItems[2]?.onSelect?.();
+    capturedItems[3]?.onSelect?.();
     expect(onResumeMember).toHaveBeenCalledWith(offlineAgent);
   });
 
@@ -231,18 +238,23 @@ describe("MemberActionMenuButton", () => {
     }
   });
 
-  it("wires sender and recipient member menus in MessageTimeline", async () => {
+  it("wires sender, recipient, and message more menus in MessageTimeline", async () => {
     const sender = makeMember({ id: "m-agent", name: "Sender Agent" });
     const recipient = makeMember({ id: "m-peer", name: "Peer Agent", presence: "busy" });
+    const message = makeMessage();
     const onMessageMember = vi.fn();
     const onFilterMemberMessages = vi.fn();
+    const onViewMemberDetails = vi.fn();
     const onOpenTerminal = vi.fn();
     const onInterruptMember = vi.fn();
+    const onViewMessageDetails = vi.fn();
+    const onExportMessage = vi.fn();
+    const onDeleteMessage = vi.fn();
 
     const app = createSSRApp({
       render: () =>
         h(MessageTimeline, {
-          messages: [makeMessage()],
+          messages: [message],
           members: [sender, recipient],
           sessions: [],
           loading: false,
@@ -252,35 +264,78 @@ describe("MemberActionMenuButton", () => {
           loadingOlder: false,
           onMessageMember,
           onFilterMemberMessages,
+          onViewMemberDetails,
           onOpenTerminal,
           onInterruptMember,
+          onViewMessageDetails,
+          onExportMessage,
+          onDeleteMessage,
         }),
     });
     app.use(createPinia());
     app.use(createAppI18n("en"));
     await renderToString(app);
 
-    // 6 items for available sender + 4 items for busy recipient
+    // 7 items for available sender + 5 items for busy recipient + 3 items for message more menu
     expect(capturedItems.map((item) => item.label)).toEqual([
+      "View details",
       "Send message",
-      "Filter messages",
       "View activity",
+      "Filter messages",
       "Edit",
       "Close session",
       "Delete",
+      "View details",
       "Send message",
-      "Filter messages",
       "View activity",
+      "Filter messages",
       "Interrupt",
+      "View details",
+      "Export Markdown",
+      "Delete",
     ]);
 
     capturedItems[0]?.onSelect?.();
     capturedItems[1]?.onSelect?.();
-    capturedItems[8]?.onSelect?.();
+    capturedItems[3]?.onSelect?.();
     capturedItems[9]?.onSelect?.();
+    capturedItems[11]?.onSelect?.();
+    capturedItems[12]?.onSelect?.();
+    capturedItems[13]?.onSelect?.();
+    capturedItems[14]?.onSelect?.();
+    expect(onViewMemberDetails).toHaveBeenCalledWith(sender);
     expect(onMessageMember).toHaveBeenCalledWith(sender);
     expect(onFilterMemberMessages).toHaveBeenCalledWith(sender);
     expect(onOpenTerminal).toHaveBeenCalledWith(recipient);
     expect(onInterruptMember).toHaveBeenCalledWith(recipient);
+    expect(onViewMessageDetails).toHaveBeenCalledWith(message);
+    expect(onExportMessage).toHaveBeenCalledWith(message);
+    expect(onDeleteMessage).toHaveBeenCalledWith(message);
+
+    // Archived readonly channels keep View details + Export Markdown in the message menu and omit Delete
+    capturedItems.length = 0;
+    const readonlyApp = createSSRApp({
+      render: () =>
+        h(MessageTimeline, {
+          readonly: true,
+          messages: [message],
+          members: [sender, recipient],
+          sessions: [],
+          loading: false,
+          unavailable: false,
+          hasMore: false,
+          hasNewer: false,
+          loadingOlder: false,
+          onViewMessageDetails,
+          onExportMessage,
+        }),
+    });
+    readonlyApp.use(createPinia());
+    readonlyApp.use(createAppI18n("en"));
+    await renderToString(readonlyApp);
+
+    expect(capturedItems.map((item) => item.label)).toEqual(["View details", "Export Markdown"]);
+    capturedItems[0]?.onSelect?.();
+    expect(onViewMessageDetails).toHaveBeenCalledTimes(2);
   });
 });
