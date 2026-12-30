@@ -1123,3 +1123,96 @@ fn packaged_desktop_executable_detection_distinguishes_bundles_from_dev_builds()
         Some("windows")
     ));
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_updater_script_has_no_verbatim_paths_and_executes_atomic_swap() {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let install_dir = tmp.path().join("Conflua");
+    let stage_parent = tmp.path().join("stage-parent");
+    let staged_dir = stage_parent.join("Conflua");
+    let updates_dir = tmp.path().join("updates").join("9.9.9");
+    let log_file = tmp.path().join("logs").join("updater.log");
+    let error_file = tmp.path().join("updates").join(LAST_UPDATE_ERROR_FILENAME);
+
+    fs::create_dir_all(install_dir.join("_internal")).unwrap();
+    fs::write(install_dir.join("version.txt"), b"0.1.0").unwrap();
+    fs::create_dir_all(staged_dir.join("_internal")).unwrap();
+    fs::write(staged_dir.join("version.txt"), b"9.9.9").unwrap();
+    fs::create_dir_all(&updates_dir).unwrap();
+    // Pre-seed a stale error marker that successful apply must clear.
+    fs::write(
+        &error_file,
+        r#"{"version":"9.9.9","errorCode":"install_failed","message":"stale"}"#,
+    )
+    .unwrap();
+
+    // Use a nonexistent/already-exited PID so WaitPids finishes immediately.
+    let script = build_windows_updater_script(&UpdaterScriptParams {
+        old_pid: 999_999,
+        install_root: &install_dir,
+        staged_root: &staged_dir,
+        updates_dir: &updates_dir,
+        log_file: &log_file,
+        version: "9.9.9",
+        stage_parent_dir: Some(&stage_parent),
+        launch_work_dir: Some(tmp.path()),
+        error_file: Some(&error_file),
+        extra_wait_pids: &[],
+    });
+
+    assert!(
+        !script.contains(r"\\?\"),
+        "Windows updater script must never contain verbatim \\\\?\\ prefixes:\n{script}"
+    );
+
+    let script_path = tmp.path().join("apply-update-9.9.9.ps1");
+    let mut bom = vec![0xEF, 0xBB, 0xBF];
+    bom.extend_from_slice(script.as_bytes());
+    fs::write(&script_path, bom).unwrap();
+
+    let status = Command::new("powershell.exe")
+        .args([
+            "-NoLogo",
+            "-NonInteractive",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(&script_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .expect("run powershell updater script");
+
+    assert!(status.success(), "updater script failed: {status:?}");
+    assert_eq!(
+        fs::read_to_string(install_dir.join("version.txt")).unwrap(),
+        "9.9.9"
+    );
+    assert!(
+        !error_file.exists(),
+        "successful apply must clear last-update-error.json"
+    );
+    assert!(
+        !stage_parent.exists(),
+        "successful apply must clean up stage parent dir"
+    );
+    assert!(
+        !updates_dir.exists(),
+        "successful apply must clean up version updates dir"
+    );
+    let log_text = fs::read_to_string(&log_file).unwrap_or_default();
+    assert!(
+        log_text.contains("Updater finished successfully"),
+        "unexpected updater log: {log_text}"
+    );
+}

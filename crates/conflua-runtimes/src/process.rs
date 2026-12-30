@@ -318,6 +318,54 @@ mod tests {
         assert!(dead, "grandchild pid {grandchild_pid} should be terminated");
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn managed_process_terminates_spawned_child_tree_on_windows() {
+        let mut cmd = tokio::process::Command::new("powershell.exe");
+        cmd.args([
+            "-NoLogo",
+            "-NonInteractive",
+            "-NoProfile",
+            "-Command",
+            "$p = Start-Process -FilePath 'ping.exe' -ArgumentList '-n','30','127.0.0.1' -WindowStyle Hidden -PassThru; Write-Output $p.Id; Start-Sleep -Seconds 30",
+        ]);
+        cmd.stdin(std::process::Stdio::null());
+        cmd.stdout(std::process::Stdio::piped());
+        cmd.stderr(std::process::Stdio::null());
+        cmd.kill_on_drop(true);
+        configure_tokio_process_group(&mut cmd);
+
+        let mut child = cmd.spawn().expect("spawn powershell");
+        let stdout = child.stdout.take().expect("stdout");
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            BufReader::new(stdout).read_line(&mut line),
+        )
+        .await
+        .expect("read grandchild pid timeout")
+        .expect("read grandchild pid");
+        let grandchild_pid: u32 = line.trim().parse().expect("valid grandchild pid");
+        assert!(is_process_alive(grandchild_pid));
+
+        let mut managed = ManagedProcess::new(child, Duration::from_millis(200));
+        managed.shutdown().await;
+
+        let mut dead = false;
+        for _ in 0..40 {
+            if !is_process_alive(grandchild_pid) {
+                dead = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            dead,
+            "Windows grandchild pid {grandchild_pid} should be terminated by taskkill /T /F"
+        );
+    }
+
     #[test]
     fn https_proxy_overrides_sets_both_cases() {
         assert!(https_proxy_overrides("   ").is_empty());
