@@ -38,7 +38,11 @@ pub(crate) fn validate_existing_dir(
 pub(crate) fn normalize_workspace_path(raw: &str) -> String {
     let mut normalized = raw.replace('\\', "/");
     if let Some(rest) = normalized.strip_prefix("//?/") {
-        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("UNC/") {
+        if rest
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"UNC/"))
+        {
             normalized = format!("//{}", &rest[4..]);
         } else {
             normalized = rest.to_string();
@@ -257,6 +261,112 @@ pub(crate) struct LocalRpcSession {
     timeout: Duration,
 }
 
+fn is_exec_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| (m.permissions().mode() & 0o111) != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn resolve_in_path(program: &str) -> Option<PathBuf> {
+    let trimmed = program.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path_obj = Path::new(trimmed);
+    let is_explicit = trimmed.contains('/')
+        || trimmed.contains('\\')
+        || (trimmed.len() >= 2
+            && trimmed.as_bytes()[1] == b':'
+            && trimmed.as_bytes()[0].is_ascii_alphabetic());
+    if is_explicit {
+        return is_exec_file(path_obj).then(|| path_obj.to_path_buf());
+    }
+    let path_var = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    let has_ext = path_obj.extension().is_some();
+    for dir in std::env::split_paths(&path_var) {
+        #[cfg(windows)]
+        if !has_ext {
+            for ext in ["exe", "cmd", "bat"] {
+                let candidate = dir.join(format!("{trimmed}.{ext}"));
+                if is_exec_file(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        let candidate = dir.join(trimmed);
+        if is_exec_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Resolve a local CLI executable and unwrap Windows npm `codex.cmd` / `codex.ps1` shims
+/// directly to `[node.exe, node_modules/@openai/codex/bin/codex.js, ...]` so `conflua codex`
+/// works identically to the desktop runtime on Windows.
+pub(crate) fn resolve_local_command(program: &str, args: &[&str]) -> (String, Vec<String>) {
+    let resolved = resolve_in_path(program).unwrap_or_else(|| PathBuf::from(program));
+    let ext = resolved
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(ext.as_deref(), Some("cmd" | "ps1"))
+        && resolved
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("codex"))
+    {
+        if let Some(parent) = resolved.parent() {
+            let entry = parent
+                .join("node_modules")
+                .join("@openai")
+                .join("codex")
+                .join("bin")
+                .join("codex.js");
+            if entry.is_file() {
+                let sibling_node = parent.join("node.exe");
+                let node = if sibling_node.is_file() {
+                    Some(sibling_node)
+                } else {
+                    resolve_in_path("node.exe")
+                        .or_else(|| resolve_in_path("node"))
+                        .filter(|p| {
+                            !matches!(
+                                p.extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(str::to_ascii_lowercase)
+                                    .as_deref(),
+                                Some("cmd" | "bat" | "ps1")
+                            )
+                        })
+                };
+                if let Some(node_exe) = node {
+                    let mut full_args = Vec::with_capacity(args.len() + 1);
+                    full_args.push(entry.to_string_lossy().into_owned());
+                    full_args.extend(args.iter().map(|s| (*s).to_string()));
+                    return (node_exe.to_string_lossy().into_owned(), full_args);
+                }
+            }
+        }
+    }
+    (
+        resolved.to_string_lossy().into_owned(),
+        args.iter().map(|s| (*s).to_string()).collect(),
+    )
+}
+
 impl LocalRpcSession {
     pub(crate) async fn spawn(
         program: &str,
@@ -264,8 +374,9 @@ impl LocalRpcSession {
         extra_env: &[(String, String)],
         timeout: Duration,
     ) -> Result<Self, StdioRpcError> {
-        let mut cmd = Command::new(program);
-        cmd.args(args)
+        let (resolved_program, resolved_args) = resolve_local_command(program, args);
+        let mut cmd = Command::new(&resolved_program);
+        cmd.args(&resolved_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -273,7 +384,7 @@ impl LocalRpcSession {
 
         let mut child = cmd
             .spawn()
-            .map_err(|err| StdioRpcError::Io(format!("spawn {program} failed: {err}")))?;
+            .map_err(|err| StdioRpcError::Io(format!("spawn {resolved_program} failed: {err}")))?;
         let stdin = child
             .stdin
             .take()
@@ -399,8 +510,9 @@ pub(crate) async fn run_cli_command_with_timeout(
     extra_env: &[(String, String)],
     timeout: Duration,
 ) -> Result<Output, StdioRpcError> {
-    let mut cmd = Command::new(program);
-    cmd.args(args)
+    let (resolved_program, resolved_args) = resolve_local_command(program, args);
+    let mut cmd = Command::new(&resolved_program);
+    cmd.args(&resolved_args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -408,7 +520,7 @@ pub(crate) async fn run_cli_command_with_timeout(
 
     let child = cmd
         .spawn()
-        .map_err(|err| StdioRpcError::Io(format!("spawn {program} failed: {err}")))?;
+        .map_err(|err| StdioRpcError::Io(format!("spawn {resolved_program} failed: {err}")))?;
     match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(Ok(output)) => Ok(output),
         Ok(Err(err)) => Err(StdioRpcError::Io(err.to_string())),
@@ -431,6 +543,47 @@ mod tests {
             "//server/share/repo"
         );
         assert_eq!(normalize_workspace_path(r"\\?\D:\"), "D:/");
+        assert_eq!(
+            normalize_workspace_path(r"\\?\中文目录\repo"),
+            "中文目录/repo"
+        );
+    }
+
+    #[test]
+    fn resolve_local_command_unwraps_npm_codex_cmd_and_ps1() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_cmd = dir.path().join("codex.cmd");
+        let codex_ps1 = dir.path().join("codex.ps1");
+        let node_exe = dir.path().join("node.exe");
+        let entry = dir
+            .path()
+            .join("node_modules")
+            .join("@openai")
+            .join("codex")
+            .join("bin")
+            .join("codex.js");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&codex_cmd, "@echo off\r\n").unwrap();
+        std::fs::write(&codex_ps1, "# ps1\n").unwrap();
+        std::fs::write(&node_exe, "node").unwrap();
+        std::fs::write(&entry, "// entry").unwrap();
+
+        for shim in [&codex_cmd, &codex_ps1] {
+            let (prog, argv) = resolve_local_command(
+                &shim.to_string_lossy(),
+                &["app-server", "--listen", "stdio://"],
+            );
+            assert_eq!(prog, node_exe.to_string_lossy());
+            assert_eq!(
+                argv,
+                vec![
+                    entry.to_string_lossy().into_owned(),
+                    "app-server".to_string(),
+                    "--listen".to_string(),
+                    "stdio://".to_string(),
+                ]
+            );
+        }
     }
 
     #[test]

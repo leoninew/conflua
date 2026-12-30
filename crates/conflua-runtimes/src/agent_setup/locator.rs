@@ -428,14 +428,50 @@ pub fn probe_agent_version(resolved_path: &str, timeout_secs: f64) -> Option<Str
     probe_agent_version_with_env(resolved_path, timeout_secs, &env)
 }
 
+fn unwrap_npm_probe_command(resolved_path: &str, env: &BTreeMap<String, String>) -> Vec<String> {
+    let path = Path::new(resolved_path);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(ext.as_deref(), Some("cmd" | "ps1")) {
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase);
+        if stem.as_deref() == Some("codex") {
+            if let Ok(argv) = crate::codex::resolve_codex_command(&[resolved_path.to_string()], env)
+            {
+                return argv;
+            }
+        } else if stem.as_deref() == Some("claude") {
+            if let Some(parent) = path.parent() {
+                let native = parent
+                    .join("node_modules")
+                    .join("@anthropic-ai")
+                    .join("claude-code")
+                    .join("bin")
+                    .join("claude.exe");
+                if native.is_file() {
+                    return vec![native.to_string_lossy().into_owned()];
+                }
+            }
+        }
+    }
+    vec![resolved_path.to_string()]
+}
+
 pub fn probe_agent_version_with_env(
     resolved_path: &str,
     timeout_secs: f64,
     env: &BTreeMap<String, String>,
 ) -> Option<String> {
     let clean_env = crate::process::sanitize_host_terminal_env(env);
-    let mut cmd = Command::new(resolved_path);
-    cmd.arg("--version")
+    let argv = unwrap_npm_probe_command(resolved_path, &clean_env);
+    let (program, prefix_args) = argv.split_first()?;
+    let mut cmd = Command::new(program);
+    cmd.args(prefix_args)
+        .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -483,6 +519,54 @@ pub fn probe_agent_version_with_env(
         return None;
     }
     parse_version_output(&stdout, &stderr)
+}
+
+#[cfg(test)]
+mod npm_probe_tests {
+    use super::*;
+
+    #[test]
+    fn unwrap_npm_probe_command_handles_codex_and_claude_shims() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_ps1 = dir.path().join("codex.ps1");
+        let node_exe = dir.path().join("node.exe");
+        let codex_entry = dir
+            .path()
+            .join("node_modules")
+            .join("@openai")
+            .join("codex")
+            .join("bin")
+            .join("codex.js");
+        std::fs::create_dir_all(codex_entry.parent().unwrap()).unwrap();
+        std::fs::write(&codex_ps1, "# ps1").unwrap();
+        std::fs::write(&node_exe, "node").unwrap();
+        std::fs::write(&codex_entry, "// entry").unwrap();
+
+        let claude_ps1 = dir.path().join("claude.ps1");
+        let claude_exe = dir
+            .path()
+            .join("node_modules")
+            .join("@anthropic-ai")
+            .join("claude-code")
+            .join("bin")
+            .join("claude.exe");
+        std::fs::create_dir_all(claude_exe.parent().unwrap()).unwrap();
+        std::fs::write(&claude_ps1, "# ps1").unwrap();
+        std::fs::write(&claude_exe, "exe").unwrap();
+
+        let env = BTreeMap::new();
+        assert_eq!(
+            unwrap_npm_probe_command(&codex_ps1.to_string_lossy(), &env),
+            vec![
+                node_exe.to_string_lossy().into_owned(),
+                codex_entry.to_string_lossy().into_owned(),
+            ]
+        );
+        assert_eq!(
+            unwrap_npm_probe_command(&claude_ps1.to_string_lossy(), &env),
+            vec![claude_exe.to_string_lossy().into_owned()]
+        );
+    }
 }
 
 #[cfg(all(test, unix))]

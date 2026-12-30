@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,94 @@ use crate::process::{
 use crate::traits::{RuntimeError, RuntimeResult};
 
 pub type CodexNotificationHandler = Arc<dyn Fn(&str, &Value) + Send + Sync>;
+
+/// Unwrap official Windows npm Codex shims (`codex.cmd` / `codex.ps1`) to `[node, codex.js, ...]`.
+///
+/// Mirrors Python `conflua.infrastructure.codex.rpc.resolve_codex_command`:
+/// - Direct native binaries (and custom non-`.ps1` wrappers such as test `.cmd` stubs) pass through.
+/// - Official npm `codex.cmd` / `codex.ps1` with sibling `node_modules/@openai/codex/bin/codex.js`
+///   are launched directly through `node` to avoid `cmd.exe` quoting quirks and support `.ps1`.
+/// - Non-unwrappable `.ps1` shims fail fast with a clear configuration error.
+pub fn resolve_codex_command(
+    command: &[String],
+    env: &BTreeMap<String, String>,
+) -> RuntimeResult<Vec<String>> {
+    let Some((program, args)) = command.split_first() else {
+        return Err(RuntimeError::Configuration {
+            runtime: "codex".into(),
+            message: "Codex command cannot be empty".into(),
+        });
+    };
+    let resolved_program = resolve_executable_in_env(
+        program,
+        Some(conflua_domain::models::AgentRuntime::Codex),
+        env,
+    );
+    let path = PathBuf::from(&resolved_program);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(ext.as_deref(), Some("cmd" | "ps1")) {
+        let is_codex_shim = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("codex"));
+        if is_codex_shim {
+            if let Some(parent) = path.parent() {
+                let entry = parent
+                    .join("node_modules")
+                    .join("@openai")
+                    .join("codex")
+                    .join("bin")
+                    .join("codex.js");
+                if entry.is_file() {
+                    let sibling_node = parent.join("node.exe");
+                    let node_path = if sibling_node.is_file() {
+                        Some(sibling_node)
+                    } else {
+                        let platform = crate::agent_setup::detect_platform();
+                        crate::agent_setup::which_in_env("node", env, platform)
+                            .map(PathBuf::from)
+                            .filter(|p| {
+                                !matches!(
+                                    p.extension()
+                                        .and_then(|e| e.to_str())
+                                        .map(str::to_ascii_lowercase)
+                                        .as_deref(),
+                                    Some("cmd" | "bat" | "ps1")
+                                )
+                            })
+                    };
+                    let Some(node) = node_path else {
+                        return Err(RuntimeError::Configuration {
+                            runtime: "codex".into(),
+                            message: "Node executable not found for the Codex npm entry point"
+                                .into(),
+                        });
+                    };
+                    let mut out = Vec::with_capacity(args.len() + 2);
+                    out.push(node.to_string_lossy().into_owned());
+                    out.push(entry.to_string_lossy().into_owned());
+                    out.extend(args.iter().cloned());
+                    return Ok(out);
+                }
+            }
+        }
+        if ext.as_deref() == Some("ps1") {
+            return Err(RuntimeError::Configuration {
+                runtime: "codex".into(),
+                message:
+                    "Expected a native Codex executable, Node entry or official npm Codex shim"
+                        .into(),
+            });
+        }
+    }
+    let mut out = Vec::with_capacity(args.len() + 1);
+    out.push(resolved_program);
+    out.extend(args.iter().cloned());
+    Ok(out)
+}
 
 struct Inner {
     next_id: AtomicU64,
@@ -42,20 +131,16 @@ impl CodexStdioClient {
         env_overrides: Option<&BTreeMap<String, String>>,
         on_notification: Option<CodexNotificationHandler>,
     ) -> RuntimeResult<Self> {
-        let Some((program, args)) = command.split_first() else {
+        let env = child_environment(env_overrides);
+        let resolved_argv = resolve_codex_command(command, &env)?;
+        let Some((resolved_program, resolved_args)) = resolved_argv.split_first() else {
             return Err(RuntimeError::Configuration {
                 runtime: "codex".into(),
                 message: "Codex command cannot be empty".into(),
             });
         };
-        let env = child_environment(env_overrides);
-        let resolved_program = resolve_executable_in_env(
-            program,
-            Some(conflua_domain::models::AgentRuntime::Codex),
-            &env,
-        );
-        let mut cmd = Command::new(&resolved_program);
-        cmd.args(args)
+        let mut cmd = Command::new(resolved_program);
+        cmd.args(resolved_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -64,7 +149,7 @@ impl CodexStdioClient {
 
         let mut child = cmd.spawn().map_err(|err| RuntimeError::Process {
             runtime: "codex".into(),
-            message: format!("failed to spawn Codex executable {program:?}: {err}"),
+            message: format!("failed to spawn Codex executable {resolved_program:?}: {err}"),
         })?;
         let stdin = child.stdin.take().ok_or_else(|| RuntimeError::Process {
             runtime: "codex".into(),
@@ -318,5 +403,61 @@ impl CodexStdioClient {
                 }));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_codex_command_unwraps_npm_cmd_and_ps1_shims() {
+        let dir = tempfile::tempdir().unwrap();
+        let codex_cmd = dir.path().join("codex.cmd");
+        let codex_ps1 = dir.path().join("codex.ps1");
+        let node_exe = dir.path().join("node.exe");
+        let entry = dir
+            .path()
+            .join("node_modules")
+            .join("@openai")
+            .join("codex")
+            .join("bin")
+            .join("codex.js");
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&codex_cmd, "@echo off\r\n").unwrap();
+        std::fs::write(&codex_ps1, "# ps1\n").unwrap();
+        std::fs::write(&node_exe, "node").unwrap();
+        std::fs::write(&entry, "// entry").unwrap();
+
+        let env = BTreeMap::new();
+        for shim in [&codex_cmd, &codex_ps1] {
+            let argv = resolve_codex_command(
+                &[
+                    shim.to_string_lossy().into_owned(),
+                    "app-server".into(),
+                    "--listen".into(),
+                    "stdio://".into(),
+                ],
+                &env,
+            )
+            .expect("unwrap npm shim");
+            assert_eq!(
+                argv,
+                vec![
+                    node_exe.to_string_lossy().into_owned(),
+                    entry.to_string_lossy().into_owned(),
+                    "app-server".to_string(),
+                    "--listen".to_string(),
+                    "stdio://".to_string(),
+                ]
+            );
+        }
+
+        // Un-unwrappable .ps1 fails with clear configuration error instead of OS error 193.
+        let orphan_ps1 = dir.path().join("custom.ps1");
+        std::fs::write(&orphan_ps1, "# orphan").unwrap();
+        let err =
+            resolve_codex_command(&[orphan_ps1.to_string_lossy().into_owned()], &env).unwrap_err();
+        assert!(matches!(err, RuntimeError::Configuration { .. }));
     }
 }
