@@ -29,8 +29,8 @@ fn external_image_regex() -> &'static Regex {
     })
 }
 
-/// Find non-code-block byte ranges inside Markdown text (skips fenced ``` and inline ` code).
-fn code_spans(content: &str) -> Vec<(usize, usize)> {
+/// Find code-block and inline-code byte ranges inside Markdown text (skips fenced ``` / ~~~ and inline ` code).
+pub fn code_spans(content: &str) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let bytes = content.as_bytes();
     let len = bytes.len();

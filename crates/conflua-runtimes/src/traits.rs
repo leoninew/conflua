@@ -275,6 +275,13 @@ pub struct McpServerOption {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DeliveryImage {
+    pub path: String,
+    pub media_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DeliveryRequest {
     pub delivery_id: String,
     pub channel_id: String,
@@ -290,7 +297,40 @@ pub struct DeliveryRequest {
     #[serde(default)]
     pub capabilities: Vec<CapabilityRef>,
     #[serde(default)]
+    pub images: Vec<DeliveryImage>,
+    #[serde(default)]
     pub steer_if_active: bool,
+}
+
+/// Encode bytes using RFC 4648 standard Base64 (used for ACP / Claude multimodal image blocks).
+pub(crate) fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Read an existing local image file and return its standard Base64 encoding.
+pub(crate) fn read_image_base64(path: &str) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(encode_base64(&bytes))
 }
 
 impl DeliveryRequest {
@@ -468,6 +508,7 @@ mod tests {
             content: "hello world  \n".into(),
             refer_message_seq: Some(40),
             capabilities: vec![],
+            images: vec![],
             steer_if_active: false,
         };
         assert_eq!(
@@ -513,6 +554,15 @@ mod tests {
         assert_eq!(RuntimeKind::parse("codex"), Some(RuntimeKind::Codex));
         assert_eq!(RuntimeKind::parse("grok"), Some(RuntimeKind::Grok));
         assert_eq!(RuntimeKind::parse("unknown"), None);
+    }
+
+    #[test]
+    fn encode_base64_matches_rfc4648_vectors() {
+        assert_eq!(encode_base64(b""), "");
+        assert_eq!(encode_base64(b"f"), "Zg==");
+        assert_eq!(encode_base64(b"fo"), "Zm8=");
+        assert_eq!(encode_base64(b"foo"), "Zm9v");
+        assert_eq!(encode_base64(b"foobar"), "Zm9vYmFy");
     }
 
     #[test]

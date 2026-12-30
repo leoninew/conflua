@@ -182,9 +182,32 @@ impl LocalImageStore {
                 let size_bytes = std::fs::metadata(&canonical)
                     .map(|m| m.len() as usize)
                     .unwrap_or(0);
+                let clean_path = {
+                    let raw = canonical.to_string_lossy();
+                    #[cfg(windows)]
+                    {
+                        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+                            if rest
+                                .as_bytes()
+                                .get(..4)
+                                .is_some_and(|p| p.eq_ignore_ascii_case(br"UNC\"))
+                            {
+                                format!(r"\\{}", &rest[4..])
+                            } else {
+                                rest.to_string()
+                            }
+                        } else {
+                            raw.into_owned()
+                        }
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        raw.into_owned()
+                    }
+                };
                 return Ok(StoredImage {
                     id: image_id.to_string(),
-                    path: canonical.to_string_lossy().into_owned(),
+                    path: clean_path,
                     media_type: (*media_type).to_string(),
                     size_bytes,
                 });

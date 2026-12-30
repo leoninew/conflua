@@ -1,10 +1,11 @@
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use conflua_domain::domain_error::DomainError;
+use conflua_domain::markdown::{inline_images, rewrite_managed_images};
 use conflua_domain::models::{
     CapabilityReference, Delivery, DeliveryStatus, Presence, SubmissionMethod,
 };
@@ -18,11 +19,15 @@ use conflua_runtimes::dispatch::{
 use conflua_runtimes::manager::{RuntimeManager, RuntimeManagerConfig};
 use conflua_runtimes::terminal::TerminalHub;
 use conflua_runtimes::traits::{
-    CapabilityRef, DeliveryRequest, RuntimeError, RuntimeKind, SessionActivityCallback,
-    SessionStatus,
+    CapabilityRef, DeliveryImage, DeliveryRequest, RuntimeError, RuntimeKind,
+    SessionActivityCallback, SessionStatus,
 };
+use conflua_storage::files::DEFAULT_MAX_IMAGE_BYTES;
 use conflua_storage::repo::member_ops::ActiveBoundSessionRow;
-use conflua_storage::{DbPool, PreferencesStore, QueuedActivationCandidate, Storage, QUEUED_NOTE};
+use conflua_storage::{
+    DbPool, LocalImageStore, PreferencesStore, QueuedActivationCandidate, Storage, QUEUED_NOTE,
+};
+use regex::Regex;
 use serde_json::{json, Value};
 
 use crate::ports::{BoxFuture, RuntimeAdapterPort};
@@ -514,10 +519,213 @@ impl PostgresLeaseStore for StoragePostgresLeaseStore {
     }
 }
 
+fn markdown_image_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"!\[(?:\\[^\r\n]|[^\]\\\r\n])*\]\(([^)\r\n]+)\)").expect("valid md image regex")
+    })
+}
+
+fn uri_scheme_or_drive_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^[A-Za-z][A-Za-z0-9+.-]*:").expect("valid scheme regex"))
+}
+
+fn to_clean_posix_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            if rest
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case(br"UNC\"))
+            {
+                format!(r"\\{}", &rest[4..])
+            } else {
+                rest.to_string()
+            }
+        } else {
+            raw.into_owned()
+        };
+        stripped.replace('\\', "/")
+    }
+    #[cfg(not(windows))]
+    {
+        raw.into_owned()
+    }
+}
+
+fn extract_relative_image_destination(raw_inner: &str) -> Option<String> {
+    let inner = raw_inner.trim();
+    if inner.is_empty() {
+        return None;
+    }
+    let dest = if let Some(rest) = inner.strip_prefix('<') {
+        let close = rest.find('>')?;
+        rest[..close].trim()
+    } else {
+        inner.split_whitespace().next()?
+    };
+    if dest.is_empty()
+        || dest.starts_with('/')
+        || dest.starts_with('\\')
+        || uri_scheme_or_drive_regex().is_match(dest)
+    {
+        return None;
+    }
+    let cleaned = dest
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .split('?')
+        .next()
+        .unwrap_or("");
+    if cleaned.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode_utf8(cleaned);
+    if decoded.is_empty()
+        || decoded.starts_with('/')
+        || decoded.starts_with('\\')
+        || uri_scheme_or_drive_regex().is_match(&decoded)
+    {
+        return None;
+    }
+    Some(decoded)
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
+/// Project managed `/api/channel/{cid}/image/{id}` URLs to clean local file paths and collect
+/// deduplicated multimodal image attachments (managed uploads + sandboxed workspace raster images),
+/// matching Python `ImageMessageText.text()` + `ImageMessageText.delivery_images()`.
+fn project_delivery_content_and_images(
+    images_root: Option<&Path>,
+    room_id: &str,
+    channel_id: &str,
+    content: &str,
+    workspace_path: &str,
+) -> (String, Vec<DeliveryImage>) {
+    let mut local_paths: BTreeMap<String, String> = BTreeMap::new();
+    let mut resolved: Vec<DeliveryImage> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
+
+    if let Some(root) = images_root {
+        if let Ok(store) =
+            LocalImageStore::new(root, Some(channel_id.to_string()), DEFAULT_MAX_IMAGE_BYTES)
+        {
+            for reference in inline_images(content, channel_id) {
+                if !seen_ids.insert(reference.id.clone()) {
+                    continue;
+                }
+                if let Ok(image) = store.read(room_id, &reference.id) {
+                    let posix = to_clean_posix_path(Path::new(&image.path));
+                    let dedup_key = if cfg!(windows) {
+                        posix.to_ascii_lowercase()
+                    } else {
+                        posix.clone()
+                    };
+                    local_paths.insert(reference.id, posix.clone());
+                    if seen_paths.insert(dedup_key) {
+                        resolved.push(DeliveryImage {
+                            path: posix,
+                            media_type: image.media_type,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let ws_trimmed = workspace_path.trim();
+    if !ws_trimmed.is_empty() {
+        let spans = conflua_domain::markdown::code_spans(content);
+        for caps in markdown_image_regex().captures_iter(content) {
+            let Some(full) = caps.get(0) else {
+                continue;
+            };
+            if spans
+                .iter()
+                .any(|&(s, e)| full.start() >= s && full.start() < e)
+            {
+                continue;
+            }
+            let Some(dest_match) = caps.get(1) else {
+                continue;
+            };
+            let Some(relative) = extract_relative_image_destination(dest_match.as_str()) else {
+                continue;
+            };
+            if conflua_workspace::path_policy::delivery_raster_image_media_type(&relative).is_none()
+            {
+                continue;
+            }
+            let Ok((_, target, _)) = conflua_workspace::path_policy::resolve_sandboxed_path(
+                ws_trimmed, &relative, false, false,
+            ) else {
+                continue;
+            };
+            let Some(media_type) = target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(conflua_workspace::path_policy::delivery_raster_image_media_type)
+            else {
+                continue;
+            };
+            let Ok(meta) = std::fs::metadata(&target) else {
+                continue;
+            };
+            if !meta.is_file() || meta.len() > DEFAULT_MAX_IMAGE_BYTES as u64 {
+                continue;
+            }
+            let posix = to_clean_posix_path(&target);
+            let dedup_key = if cfg!(windows) {
+                posix.to_ascii_lowercase()
+            } else {
+                posix.clone()
+            };
+            if seen_paths.insert(dedup_key) {
+                resolved.push(DeliveryImage {
+                    path: posix,
+                    media_type: media_type.to_string(),
+                });
+            }
+        }
+    }
+
+    let projected = if local_paths.is_empty() {
+        content.to_string()
+    } else {
+        rewrite_managed_images(content, channel_id, &local_paths)
+    };
+    (projected, resolved)
+}
+
 /// Persisted-storage-backed `DeliveryCoordinator` driving background agent deliveries.
 pub struct StorageDeliveryCoordinator {
     storage: Storage,
     manager: Arc<RuntimeManager>,
+    images_root: Option<PathBuf>,
     delivery_contexts: Mutex<HashMap<String, (String, String, String, Delivery)>>,
     retry_counts: Mutex<HashMap<String, u32>>,
     request_presence: Mutex<Option<SessionActivityCallback>>,
@@ -534,6 +742,7 @@ impl StorageDeliveryCoordinator {
         Self {
             storage,
             manager,
+            images_root: None,
             delivery_contexts: Mutex::new(HashMap::new()),
             retry_counts: Mutex::new(HashMap::new()),
             request_presence: Mutex::new(None),
@@ -544,6 +753,11 @@ impl StorageDeliveryCoordinator {
             unavailable_queue_sessions: Mutex::new(HashSet::new()),
             unavailable_history_sessions: Mutex::new(HashSet::new()),
         }
+    }
+
+    pub fn with_images_root(mut self, images_root: PathBuf) -> Self {
+        self.images_root = Some(images_root);
+        self
     }
 
     pub fn set_request_presence(&self, callback: SessionActivityCallback) {
@@ -1027,6 +1241,14 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                     })
                     .collect();
 
+                let (projected_content, delivery_images) = project_delivery_content_and_images(
+                    self.images_root.as_deref(),
+                    &claimed.room_id,
+                    &claimed.channel_id,
+                    &claimed.message_content,
+                    &claimed.workspace_path,
+                );
+
                 if let Ok(mut map) = self.delivery_contexts.lock() {
                     map.insert(
                         delivery_id.clone(),
@@ -1049,9 +1271,10 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                         target_session_id,
                         client_message_id,
                         workspace_path: claimed.workspace_path,
-                        content: claimed.message_content,
+                        content: projected_content,
                         refer_message_seq: claimed.reply_to_message_seq,
                         capabilities,
+                        images: delivery_images,
                         steer_if_active: true,
                     },
                 }));
@@ -1578,10 +1801,10 @@ pub fn start_live_runtimes_with_schema(
     });
     manager.set_activity_callback(Arc::clone(&request_presence));
 
-    let coord = Arc::new(StorageDeliveryCoordinator::new(
-        storage,
-        Arc::clone(&manager),
-    ));
+    let coord = Arc::new(
+        StorageDeliveryCoordinator::new(storage, Arc::clone(&manager))
+            .with_images_root(user_root.join("data").join("rooms")),
+    );
     coord.set_request_presence(request_presence);
     let runner = DeliveryRunner::start(
         coord,
@@ -2796,5 +3019,66 @@ for raw in sys.stdin:
 
         manager.shutdown().await;
         storage.pool().close().await;
+    }
+
+    #[test]
+    fn project_delivery_content_and_images_enforces_sandbox_and_rewrites_managed_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let images_root = dir.path().join("rooms");
+        let ws = dir.path().join("ws");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let room_id = "0SPG4GVGC02Y3";
+        let channel_id = "0SPG4GVGG03HG";
+        let mut png_bytes = Vec::new();
+        image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_pixel(
+            1,
+            1,
+            image::Rgba([255, 0, 0, 255]),
+        )
+        .write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let store = LocalImageStore::new(
+            &images_root,
+            Some(channel_id.into()),
+            DEFAULT_MAX_IMAGE_BYTES,
+        )
+        .unwrap();
+        let saved = store.save(room_id, &png_bytes).unwrap();
+        std::fs::write(ws.join("shot.png"), &png_bytes).unwrap();
+        std::fs::write(ws.join("vector.svg"), b"<svg/>").unwrap();
+        std::fs::write(outside.join("secret.png"), &png_bytes).unwrap();
+
+        let managed_url = format!("/api/channel/{channel_id}/image/{}", saved.id);
+        let content = format!(
+            "![m1]({managed_url}) ![m2]({managed_url}) ![ok](shot.png) \
+             ![dup](shot.png) ![svg](vector.svg) ![esc](../outside/secret.png) \
+             ![enc](%2e%2e/outside/secret.png) `![code](shot.png)`"
+        );
+
+        let (projected, images) = project_delivery_content_and_images(
+            Some(&images_root),
+            room_id,
+            channel_id,
+            &content,
+            &ws.to_string_lossy(),
+        );
+        assert!(!projected.contains(&managed_url));
+        assert!(projected.contains(&format!("/{}.png", saved.id)));
+        assert!(!projected.contains(r"\\?\"));
+        assert_eq!(
+            images.len(),
+            2,
+            "expected managed + shot.png only: {images:?}"
+        );
+        assert!(images[0].path.ends_with(&format!("/{}.png", saved.id)));
+        assert!(images[1].path.ends_with("/shot.png"));
+        assert_eq!(images[0].media_type, "image/png");
+        assert_eq!(images[1].media_type, "image/png");
     }
 }

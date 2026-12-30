@@ -516,6 +516,7 @@ mod tests {
                 content: "hi".into(),
                 refer_message_seq: None,
                 capabilities: vec![],
+                images: vec![],
                 steer_if_active: false,
             },
         }

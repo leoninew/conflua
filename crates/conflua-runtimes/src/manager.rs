@@ -1129,12 +1129,20 @@ impl RuntimeManager {
                         runtime: "claude".into(),
                         message: e.to_string(),
                     })?;
-                match worker
-                    .submit(vec![
-                        json!({ "type": "text", "text": request.render_text() }),
-                    ])
-                    .await
-                {
+                let mut blocks = vec![json!({ "type": "text", "text": request.render_text() })];
+                for image in &request.images {
+                    if let Some(encoded) = crate::traits::read_image_base64(&image.path) {
+                        blocks.push(json!({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": image.media_type,
+                                "data": encoded,
+                            },
+                        }));
+                    }
+                }
+                match worker.submit(blocks).await {
                     Ok((turn_id, done_rx)) => {
                         self.notify_activity(&request.target_session_id);
                         let sid = request.target_session_id.clone();
@@ -2304,6 +2312,7 @@ for line in sys.stdin:
             content: "just hi".into(),
             refer_message_seq: None,
             capabilities: Vec::new(),
+            images: Vec::new(),
             steer_if_active: false,
         };
         mgr.deliver(&req).await.unwrap();
@@ -2390,6 +2399,7 @@ for line in sys.stdin:
             content: "hello codex".into(),
             refer_message_seq: None,
             capabilities: Vec::new(),
+            images: Vec::new(),
             steer_if_active: false,
         };
         mgr.deliver(&codex_req).await.unwrap();

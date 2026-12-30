@@ -231,7 +231,11 @@ impl ManagedAcpSession {
         }
     }
 
-    async fn submit_prompt(&self, text: String) -> RuntimeResult<DeliveryReceipt> {
+    async fn submit_prompt(
+        &self,
+        text: String,
+        images: &[crate::traits::DeliveryImage],
+    ) -> RuntimeResult<DeliveryReceipt> {
         let was_empty = {
             let mut tracker = self.prompts.lock().unwrap_or_else(|e| e.into_inner());
             let empty = !tracker.is_busy();
@@ -250,7 +254,19 @@ impl ManagedAcpSession {
         }
 
         let started = Instant::now();
-        let prompt_blocks = json!([{ "type": "text", "text": text }]);
+        let mut block_items = vec![json!({ "type": "text", "text": text })];
+        let mut has_images = false;
+        for image in images {
+            if let Some(encoded) = crate::traits::read_image_base64(&image.path) {
+                has_images = true;
+                block_items.push(json!({
+                    "type": "image",
+                    "mimeType": image.media_type,
+                    "data": encoded,
+                }));
+            }
+        }
+        let prompt_blocks = Value::Array(block_items);
         let prompt_turn_id = if has_terminal_event_handler(&self.terminal_event_cb) {
             let seq = self.next_turn_seq.fetch_add(1, Ordering::SeqCst);
             let tid = format!("acp-turn-{seq}");
@@ -326,7 +342,7 @@ impl ManagedAcpSession {
                         ts: String::new(),
                         turn_id: submission_id.clone(),
                         prompt: Some(text),
-                        has_images: Some(false),
+                        has_images: has_images.then_some(true),
                     },
                 );
             }
@@ -1051,7 +1067,9 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
             let worker = self
                 .ensure_worker(&request.target_session_id, &request.workspace_path)
                 .await?;
-            worker.submit_prompt(request.render_text()).await
+            worker
+                .submit_prompt(request.render_text(), &request.images)
+                .await
         })
     }
 
@@ -1165,6 +1183,7 @@ mod tests {
             content: content.into(),
             refer_message_seq: None,
             capabilities: vec![],
+            images: vec![],
             steer_if_active: false,
         }
     }
@@ -2425,7 +2444,7 @@ for line in sys.stdin:
         agy.open_session("s-sendfail", "/tmp").await.unwrap();
         let dead_worker = agy.get_live_worker("s-sendfail").unwrap();
         dead_worker.rpc.close().await;
-        let send_err = dead_worker.submit_prompt("will fail".into()).await;
+        let send_err = dead_worker.submit_prompt("will fail".into(), &[]).await;
         assert!(matches!(send_err, Err(RuntimeError::Disconnected { .. })));
         let fail_evs = hub
             .subscribe_events("s-sendfail")

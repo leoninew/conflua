@@ -2263,6 +2263,7 @@ for line in sys.stdin:
             content: "ping".into(),
             refer_message_seq: None,
             capabilities: vec![],
+            images: vec![],
             steer_if_active: false,
         };
         let queued = adapter.deliver(&req).await.unwrap();
