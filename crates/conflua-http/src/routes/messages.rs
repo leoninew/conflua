@@ -8,8 +8,8 @@ use conflua_domain::domain_error::{DomainError, DomainErrorKind};
 use conflua_domain::markdown::inline_skills;
 use conflua_domain::models::{
     dedup_preserve_order, expand_group_subtrees, validate_and_normalize_capabilities,
-    validate_member_tree, CapabilityReference, Delivery, DeliveryStatus, MemberGroup, MemberKind,
-    Message, MessageGroupMention,
+    validate_member_tree, CapabilityReference, Delivery, DeliveryMode, DeliveryStatus, HostingMode,
+    MemberGroup, MemberKind, Message, MessageGroupMention,
 };
 use conflua_domain::tsid::new_tsid;
 use conflua_storage::{
@@ -249,6 +249,52 @@ struct MessageUpdatesBody {
     member_id: Option<String>,
     #[serde(default)]
     keyword: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AckInboxBody {
+    #[serde(default, alias = "delivery_ids")]
+    delivery_ids: Vec<String>,
+    #[serde(default, alias = "up_to_seq")]
+    up_to_seq: Option<i64>,
+}
+
+struct ParsedInboxListQuery {
+    limit: i64,
+    include_acked: bool,
+}
+
+fn parse_inbox_list_query(raw_qs: Option<&str>) -> Result<ParsedInboxListQuery, DomainError> {
+    let mut limit: i64 = default_limit_50();
+    let mut include_acked = false;
+    for (k, v) in url::form_urlencoded::parse(raw_qs.unwrap_or("").as_bytes()) {
+        let key = k.as_ref();
+        let val = v.into_owned();
+        if val.contains('\0') {
+            return Err(validation_error("Validation error"));
+        }
+        match key {
+            "limit" => {
+                let n = val
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| validation_error("Validation error"))?;
+                if !(1..=200).contains(&n) {
+                    return Err(validation_error("Validation error"));
+                }
+                limit = n;
+            }
+            "include_acked" | "includeAcked" => {
+                include_acked = parse_bool_query(&val)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(ParsedInboxListQuery {
+        limit,
+        include_acked,
+    })
 }
 
 struct ParsedQueueListQuery {
@@ -677,15 +723,20 @@ async fn publish_internal(
     for target in &members {
         if recipient_set.contains(target.id.as_str()) && target.kind == MemberKind::Agent {
             if let Some(sess_id) = &target.session_id {
+                let is_external = target.hosting_mode == HostingMode::External;
                 deliveries.push(Delivery {
                     id: new_tsid(),
                     target_member_id: target.id.clone(),
                     target_session_id: sess_id.clone(),
                     client_message_id: new_uuid_v4_string(),
-                    status: DeliveryStatus::Pending,
+                    status: if is_external {
+                        DeliveryStatus::Queued
+                    } else {
+                        DeliveryStatus::Pending
+                    },
                     updated_at: now,
                     deleted_at: None,
-                    queued_at: None,
+                    queued_at: is_external.then_some(now),
                     received_at: None,
                     received_item_id: None,
                     received_turn_id: None,
@@ -696,6 +747,11 @@ async fn publish_internal(
                     error: None,
                     submission_method: None,
                     steered_turn_id: None,
+                    delivery_mode: if is_external {
+                        DeliveryMode::Pull
+                    } else {
+                        DeliveryMode::Push
+                    },
                 });
             }
         }
@@ -729,7 +785,11 @@ async fn publish_internal(
             Ok((StatusCode::OK, Json(existing)).into_response())
         }
         PublishOutcome::Created(mut created) => {
-            if !created.deliveries.is_empty() {
+            if created
+                .deliveries
+                .iter()
+                .any(|d| d.delivery_mode == DeliveryMode::Push)
+            {
                 state.runtime_adapter.wake_dispatcher();
             }
             project_message_images(&state, &ch.room_id, &ch.id, &mut created, image_mode);
@@ -1194,6 +1254,154 @@ async fn queue_delete(
     .into_response())
 }
 
+async fn get_member_inbox(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    RawQuery(raw_qs): RawQuery,
+    headers: HeaderMap,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let image_mode =
+        ImagePathMode::from_headers(&headers).map_err(|e| AppError::new(e, rid.clone()))?;
+    let query =
+        parse_inbox_list_query(raw_qs.as_deref()).map_err(|e| AppError::new(e, rid.clone()))?;
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if let Some(caller_member_id) = validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?
+    {
+        if caller_member_id != member_id {
+            return Err(AppError::new(
+                DomainError::forbidden("inbox_member_mismatch", "无权读取其他成员的收件箱"),
+                rid,
+            ));
+        }
+    }
+    let found = state
+        .storage
+        .find_member(&ch.room_id, &ch.id, &member_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if found.is_none() {
+        return Err(AppError::new(
+            DomainError::not_found("member_not_found", "聊天室成员不存在"),
+            rid,
+        ));
+    }
+
+    let mut page = state
+        .storage
+        .list_member_inbox(
+            &ch.room_id,
+            &ch.id,
+            &member_id,
+            query.limit,
+            query.include_acked,
+        )
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+
+    let items: Vec<Value> = page
+        .items
+        .iter_mut()
+        .map(|item| {
+            project_message_images(&state, &ch.room_id, &ch.id, &mut item.message, image_mode);
+            json!({
+                "deliveryId": item.delivery_id,
+                "status": item.status,
+                "deliveryMode": item.delivery_mode,
+                "createdAt": item.created_at,
+                "receivedAt": item.received_at,
+                "message": item.message,
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "channelId": ch.id,
+        "memberId": member_id,
+        "eventId": page.event_id,
+        "items": items,
+        "hasMore": page.has_more,
+    }))
+    .into_response())
+}
+
+async fn ack_member_inbox(
+    State(state): State<AppState>,
+    Path((channel_id, member_id)): Path<(String, String)>,
+    headers: HeaderMap,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<AckInboxBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    if body.delivery_ids.iter().any(|id| id.contains('\0')) {
+        return Err(AppError::new(validation_error("Validation error"), rid));
+    }
+    if body.up_to_seq.is_some_and(|seq| seq < 1) {
+        return Err(AppError::new(validation_error("Validation error"), rid));
+    }
+    let has_ids = body.delivery_ids.iter().any(|id| !id.trim().is_empty());
+    if !has_ids && body.up_to_seq.is_none() {
+        return Err(AppError::new(validation_error("Validation error"), rid));
+    }
+
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if let Some(caller_member_id) = validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?
+    {
+        if caller_member_id != member_id {
+            return Err(AppError::new(
+                DomainError::forbidden("inbox_member_mismatch", "无权确认其他成员的收件箱"),
+                rid,
+            ));
+        }
+    }
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let found = state
+        .storage
+        .find_member(&ch.room_id, &ch.id, &member_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if found.is_none() {
+        return Err(AppError::new(
+            DomainError::not_found("member_not_found", "聊天室成员不存在"),
+            rid,
+        ));
+    }
+
+    let res = state
+        .storage
+        .ack_member_inbox_atomic(
+            &ch.room_id,
+            &ch.id,
+            &member_id,
+            &body.delivery_ids,
+            body.up_to_seq,
+            Utc::now(),
+        )
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+
+    Ok(Json(json!({
+        "ackedCount": res.acked_count,
+        "deliveryIds": res.delivery_ids,
+        "eventId": res.event_id,
+    }))
+    .into_response())
+}
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route(
@@ -1203,6 +1411,14 @@ pub fn router() -> Router<AppState> {
         .route(
             "/channel/{channel_id}/member/{member_id}/message",
             post(publish_as_member),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/inbox",
+            get(get_member_inbox),
+        )
+        .route(
+            "/channel/{channel_id}/member/{member_id}/inbox/ack",
+            post(ack_member_inbox),
         )
         .route(
             "/channel/{channel_id}/message/updates",
@@ -1327,6 +1543,8 @@ mod tests {
             activity_source: "user".into(),
             observed_at: Some(now),
             deleted_at: None,
+            hosting_mode: conflua_domain::models::HostingMode::Managed,
+            last_external_seen_at: None,
         };
         let session = conflua_domain::models::Session {
             id: "sess-a1".into(),
@@ -1351,6 +1569,8 @@ mod tests {
             activity_source: "member".into(),
             observed_at: Some(now),
             deleted_at: None,
+            hosting_mode: conflua_domain::models::HostingMode::Managed,
+            last_external_seen_at: None,
         };
         let agent = Member {
             id: "a1".into(),
@@ -1364,6 +1584,8 @@ mod tests {
             activity_source: "member".into(),
             observed_at: Some(now),
             deleted_at: None,
+            hosting_mode: conflua_domain::models::HostingMode::Managed,
+            last_external_seen_at: None,
         };
         storage.insert_member("r1", "c1", &human).await.unwrap();
         storage
@@ -1581,6 +1803,8 @@ mod tests {
                     activity_source: "user".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -1601,6 +1825,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -1769,6 +1995,8 @@ mod tests {
                     activity_source: "user".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -1789,6 +2017,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -2190,6 +2420,8 @@ mod tests {
                     activity_source: "user".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -2210,6 +2442,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -2587,5 +2821,388 @@ mod tests {
             *mock_calls.lock().unwrap(),
             vec![("sess-a1".to_string(), "sub-ok".to_string())]
         );
+    }
+
+    #[tokio::test]
+    async fn external_member_publish_pull_inbox_and_ack_contract() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::Request;
+        use conflua_domain::models::{
+            Channel, ChannelStatus, HostingMode, Member, Presence, Room, Session, WorkspaceKind,
+        };
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tempfile::tempdir;
+        use tower::ServiceExt as _;
+
+        use crate::ports::{NoopRuntimeAdapterPort, RuntimeAdapterPort};
+        use crate::{build_app, AppConfig};
+
+        struct WakeCountingAdapter {
+            wakes: Arc<AtomicUsize>,
+        }
+        impl RuntimeAdapterPort for WakeCountingAdapter {
+            fn wake_dispatcher(&self) {
+                self.wakes.fetch_add(1, Ordering::SeqCst);
+            }
+            fn list_models<'a>(
+                &'a self,
+                runtime: &'a str,
+                session_id: Option<&'a str>,
+            ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_models(runtime, session_id)
+            }
+            fn list_sessions<'a>(
+                &'a self,
+                runtime: &'a str,
+                cwd: &'a str,
+            ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_sessions(runtime, cwd)
+            }
+            fn create_session<'a>(
+                &'a self,
+                runtime: &'a str,
+                cwd: &'a str,
+                model: Option<&'a str>,
+                effort: Option<&'a str>,
+            ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.create_session(runtime, cwd, model, effort)
+            }
+            fn resume_session<'a>(
+                &'a self,
+                session_id: &'a str,
+                cwd: &'a str,
+            ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.resume_session(session_id, cwd)
+            }
+            fn interrupt_session<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.interrupt_session(session_id)
+            }
+            fn close_session<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.close_session(session_id)
+            }
+            fn update_session_model<'a>(
+                &'a self,
+                session_id: &'a str,
+                model: Option<&'a str>,
+                reasoning_effort: Option<&'a str>,
+            ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.update_session_model(session_id, model, reasoning_effort)
+            }
+            fn list_member_mcp<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_member_mcp(session_id)
+            }
+            fn list_channel_skills<'a>(
+                &'a self,
+                cwd: &'a str,
+            ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_channel_skills(cwd)
+            }
+            fn apply_codex_proxy<'a>(
+                &'a self,
+            ) -> crate::ports::BoxFuture<'a, Result<(), DomainError>> {
+                NoopRuntimeAdapterPort.apply_codex_proxy()
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("inbox.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 8).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        let room_id = "0SNR3A7P40ER9";
+        let ch_id = "0SNR3A7P40EW9";
+        let room = Room {
+            id: room_id.into(),
+            name: "room".into(),
+            workspace_path: dir.path().to_string_lossy().to_string(),
+            raw_workspace_path: dir.path().to_string_lossy().to_string(),
+            description: String::new(),
+            created_at: Some(now),
+            archived_at: None,
+            repository_key: None,
+        };
+        storage.insert_room(&room).await.unwrap();
+        let ch = Channel {
+            id: ch_id.into(),
+            room_id: room_id.into(),
+            name: "general".into(),
+            description: String::new(),
+            working_path: room.workspace_path.clone(),
+            is_default: true,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(now),
+            archived_at: None,
+        };
+        storage.insert_channel(&ch).await.unwrap();
+
+        let lead_sid = "0194f1c1-1111-7000-8000-000000000010";
+        let worker_sid = "0194f1c1-1111-7000-8000-000000000011";
+        for (sid, name) in [(lead_sid, "lead-sess"), (worker_sid, "worker-sess")] {
+            storage
+                .upsert_session(
+                    room_id,
+                    &Session {
+                        id: sid.into(),
+                        name: name.into(),
+                        provider: "claude".into(),
+                        runtime: "claude".into(),
+                        model: None,
+                        presence: Presence::Available,
+                        observed_at: Some(now),
+                        can_rename: false,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        storage
+            .insert_member(
+                room_id,
+                ch_id,
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "用户".into(),
+                    initials: "用".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "user".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                    hosting_mode: HostingMode::Managed,
+                    last_external_seen_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                room_id,
+                ch_id,
+                &Member {
+                    id: "m_lead".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some(lead_sid.into()),
+                    group_id: None,
+                    name: "lead".into(),
+                    initials: "LE".into(),
+                    presence: Presence::Available,
+                    activity: "外部会话".into(),
+                    activity_source: "claude".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                    hosting_mode: HostingMode::External,
+                    last_external_seen_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                room_id,
+                ch_id,
+                &Member {
+                    id: "m_worker".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some(worker_sid.into()),
+                    group_id: None,
+                    name: "worker".into(),
+                    initials: "WO".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "claude".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                    hosting_mode: HostingMode::Managed,
+                    last_external_seen_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let state = AppState::new(
+            AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage.clone(),
+        )
+        .unwrap()
+        .with_runtime_adapter(Arc::new(WakeCountingAdapter {
+            wakes: Arc::clone(&wakes),
+        }));
+        let png_1x1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let stored_img = state
+            .images
+            .for_channel(ch_id)
+            .unwrap()
+            .save(room_id, png_1x1)
+            .unwrap();
+        let expected_local_path = stored_img.path.replace('\\', "/");
+        let app = build_app(state.clone());
+
+        let send =
+            |method: &'static str, uri: &str, body: Option<Value>, headers: &[(&str, &str)]| {
+                let app = app.clone();
+                let uri = uri.to_string();
+                let hdrs: Vec<(String, String)> = headers
+                    .iter()
+                    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                    .collect();
+                async move {
+                    let mut req = Request::builder().method(method).uri(&uri);
+                    for (k, v) in hdrs {
+                        req = req.header(&k, &v);
+                    }
+                    let raw = match body {
+                        Some(v) => {
+                            req = req.header("content-type", "application/json");
+                            Body::from(serde_json::to_vec(&v).unwrap())
+                        }
+                        None => Body::empty(),
+                    };
+                    let resp = app.oneshot(req.body(raw).unwrap()).await.unwrap();
+                    let st = resp.status();
+                    let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+                    let val = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+                    (st, val)
+                }
+            };
+
+        // 1. Worker publishes to external lead -> Pull/Queued delivery, zero dispatcher wake.
+        let img_url = format!("/api/channel/{ch_id}/image/{}", stored_img.id);
+        let (st, pub_res) = send(
+            "POST",
+            &format!("/api/channel/{ch_id}/member/m_worker/message"),
+            Some(json!({
+                "publicationId": "pub-ext-1",
+                "content": format!("done ![shot]({img_url})"),
+                "mentionedMemberIds": ["m_lead"],
+            })),
+            &[("X-Conflua-Session-Id", worker_sid)],
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        assert_eq!(pub_res["deliveries"][0]["deliveryMode"], "pull");
+        assert_eq!(pub_res["deliveries"][0]["status"], "queued");
+        let did = pub_res["deliveries"][0]["id"].as_str().unwrap().to_string();
+
+        // 2. Caller session mismatch -> 403 inbox_member_mismatch.
+        let (st, err) = send(
+            "GET",
+            &format!("/api/channel/{ch_id}/member/m_lead/inbox"),
+            None,
+            &[("X-Conflua-Session-Id", worker_sid)],
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+        assert_eq!(err["code"], "inbox_member_mismatch");
+
+        // 3. Lead pulls inbox with X-Conflua-Image-Paths: local -> projects path and marks external seen.
+        let (st, inbox) = send(
+            "GET",
+            &format!("/api/channel/{ch_id}/member/m_lead/inbox"),
+            None,
+            &[
+                ("X-Conflua-Session-Id", lead_sid),
+                ("X-Conflua-Image-Paths", "local"),
+            ],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(inbox["channelId"], ch_id);
+        assert_eq!(inbox["memberId"], "m_lead");
+        assert_eq!(inbox["hasMore"], false);
+        assert_eq!(inbox["items"].as_array().unwrap().len(), 1);
+        assert_eq!(inbox["items"][0]["deliveryId"], did);
+        assert_eq!(inbox["items"][0]["status"], "queued");
+        assert_eq!(inbox["items"][0]["deliveryMode"], "pull");
+        assert!(inbox["items"][0]["message"]["content"]
+            .as_str()
+            .unwrap()
+            .contains(&expected_local_path));
+        assert!(state.external_sessions.is_recently_active(lead_sid));
+
+        // 4. Empty ack -> 422 validation_error; valid ack -> 200 idempotent.
+        let (st, err) = send(
+            "POST",
+            &format!("/api/channel/{ch_id}/member/m_lead/inbox/ack"),
+            Some(json!({})),
+            &[("X-Conflua-Session-Id", lead_sid)],
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err["code"], "validation_error");
+
+        let (st, ack1) = send(
+            "POST",
+            &format!("/api/channel/{ch_id}/member/m_lead/inbox/ack"),
+            Some(json!({ "deliveryIds": [did] })),
+            &[("X-Conflua-Session-Id", lead_sid)],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ack1["ackedCount"], 1);
+
+        let (st, ack2) = send(
+            "POST",
+            &format!("/api/channel/{ch_id}/member/m_lead/inbox/ack"),
+            Some(json!({ "delivery_ids": [did] })),
+            &[("X-Conflua-Session-Id", lead_sid)],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ack2["ackedCount"], 0);
+
+        // 5. Archived channel allows GET /inbox?include_acked=true, rejects POST /inbox/ack with 409.
+        let mut archived = ch.clone();
+        archived.status = ChannelStatus::Archived;
+        archived.archived_at = Some(Utc::now());
+        storage.update_channel(&archived).await.unwrap();
+
+        let (st, ro_inbox) = send(
+            "GET",
+            &format!("/api/channel/{ch_id}/member/m_lead/inbox?include_acked=true"),
+            None,
+            &[("X-Conflua-Session-Id", lead_sid)],
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ro_inbox["items"].as_array().unwrap().len(), 1);
+        assert_eq!(ro_inbox["items"][0]["status"], "received");
+
+        let (st, arch_err) = send(
+            "POST",
+            &format!("/api/channel/{ch_id}/member/m_lead/inbox/ack"),
+            Some(json!({ "upToSeq": 1 })),
+            &[("X-Conflua-Session-Id", lead_sid)],
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(arch_err["code"], "channel_archived");
     }
 }

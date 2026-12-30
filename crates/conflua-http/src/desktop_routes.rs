@@ -573,6 +573,7 @@ pub async fn notify_desktop_offline(
                         error: None,
                         submission_method: None,
                         steered_turn_id: None,
+                        delivery_mode: conflua_domain::models::DeliveryMode::Push,
                     })
                 })
                 .collect();
@@ -896,6 +897,8 @@ mod tests {
                     activity_source: "human".into(),
                     observed_at: None,
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -932,6 +935,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: None,
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await

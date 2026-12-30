@@ -138,6 +138,56 @@ impl MemberKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostingMode {
+    #[default]
+    Managed,
+    External,
+}
+
+impl HostingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Managed => "managed",
+            Self::External => "external",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "managed" => Some(Self::Managed),
+            "external" => Some(Self::External),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeliveryMode {
+    #[default]
+    Push,
+    Pull,
+}
+
+impl DeliveryMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Push => "push",
+            Self::Pull => "pull",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "push" => Some(Self::Push),
+            "pull" => Some(Self::Pull),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeliveryStatus {
@@ -530,6 +580,10 @@ pub struct Member {
     pub activity_source: String,
     pub observed_at: Option<DateTime<Utc>>,
     pub deleted_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub hosting_mode: HostingMode,
+    #[serde(default)]
+    pub last_external_seen_at: Option<DateTime<Utc>>,
 }
 
 impl Member {
@@ -538,6 +592,12 @@ impl Member {
             return Err(DomainError::invalid_input(
                 "human_member_bind_forbidden",
                 "Human members cannot bind a session",
+            ));
+        }
+        if self.kind == MemberKind::Human && self.hosting_mode == HostingMode::External {
+            return Err(DomainError::invalid_input(
+                "human_member_hosting_mode_forbidden",
+                "Human members cannot use external hosting mode",
             ));
         }
         if self.name.trim().is_empty() || self.name.contains('\0') {
@@ -571,6 +631,8 @@ pub struct Delivery {
     pub error: Option<String>,
     pub submission_method: Option<SubmissionMethod>,
     pub steered_turn_id: Option<String>,
+    #[serde(default)]
+    pub delivery_mode: DeliveryMode,
 }
 
 impl Delivery {
@@ -1039,11 +1101,50 @@ mod tests {
             error: None,
             submission_method: Some(SubmissionMethod::Prompt),
             steered_turn_id: None,
+            delivery_mode: DeliveryMode::Push,
         };
         assert!(d.validate_submission().is_err()); // prompt cannot be queued
         d.submission_method = Some(SubmissionMethod::Steer);
         assert!(d.validate_submission().is_err()); // steer queued requires turn id
         d.steered_turn_id = Some("turn-1".into());
         assert!(d.validate_submission().is_ok());
+    }
+
+    #[test]
+    fn hosting_and_delivery_modes_roundtrip_and_default_safely() {
+        assert_eq!(HostingMode::default(), HostingMode::Managed);
+        assert_eq!(HostingMode::parse("managed"), Some(HostingMode::Managed));
+        assert_eq!(HostingMode::parse("external"), Some(HostingMode::External));
+        assert_eq!(HostingMode::parse("unknown"), None);
+        assert_eq!(DeliveryMode::default(), DeliveryMode::Push);
+        assert_eq!(DeliveryMode::parse("push"), Some(DeliveryMode::Push));
+        assert_eq!(DeliveryMode::parse("pull"), Some(DeliveryMode::Pull));
+        assert_eq!(DeliveryMode::parse("other"), None);
+
+        let raw_member = serde_json::json!({
+            "id": "m1",
+            "kind": "agent",
+            "sessionId": "0194f1c1-1111-7000-8000-000000000001",
+            "groupId": null,
+            "name": "Lead",
+            "initials": "LE",
+            "presence": "available",
+            "activity": "",
+            "activitySource": "antigravity",
+            "observedAt": null,
+            "deletedAt": null
+        });
+        let member: Member = serde_json::from_value(raw_member).unwrap();
+        assert_eq!(member.hosting_mode, HostingMode::Managed);
+        assert!(member.last_external_seen_at.is_none());
+
+        let mut human = member.clone();
+        human.kind = MemberKind::Human;
+        human.session_id = None;
+        human.hosting_mode = HostingMode::External;
+        assert_eq!(
+            human.validate().unwrap_err().code,
+            "human_member_hosting_mode_forbidden"
+        );
     }
 }

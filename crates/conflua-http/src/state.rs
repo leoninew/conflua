@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use conflua_desktop_host::DesktopHostService;
 use conflua_domain::models::Room;
@@ -15,6 +16,121 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use crate::ports::{
     NoopRemoteAccessPort, NoopRuntimeAdapterPort, RemoteAccessPort, RuntimeAdapterPort,
 };
+
+/// Default TTL window during which a non-managed session actively calling Conflua APIs is
+/// considered live in an external terminal/IDE and must not be cold-started by Conflua.
+pub const DEFAULT_EXTERNAL_ACTIVE_WINDOW: Duration = Duration::from_secs(180);
+
+/// Minimum interval between persisted `members.last_external_seen_at` writes per member.
+pub const EXTERNAL_SEEN_PERSIST_INTERVAL: Duration = Duration::from_secs(30);
+
+/// In-process tracker of externally active (non-managed) sessions keyed by canonical lowercase
+/// `session_id`, providing runtime collision protection for `DeliveryRunner` and `member_resume`.
+#[derive(Clone)]
+pub struct ExternalSessionTracker {
+    entries: Arc<StdMutex<HashMap<String, Instant>>>,
+    persisted_at: Arc<StdMutex<HashMap<String, Instant>>>,
+    ttl: Duration,
+}
+
+impl Default for ExternalSessionTracker {
+    fn default() -> Self {
+        Self::with_ttl(DEFAULT_EXTERNAL_ACTIVE_WINDOW)
+    }
+}
+
+impl ExternalSessionTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_ttl(ttl: Duration) -> Self {
+        Self {
+            entries: Arc::new(StdMutex::new(HashMap::new())),
+            persisted_at: Arc::new(StdMutex::new(HashMap::new())),
+            ttl,
+        }
+    }
+
+    pub fn ttl(&self) -> Duration {
+        self.ttl
+    }
+
+    pub fn mark_seen(&self, session_id: &str) {
+        self.mark_seen_at(session_id, Instant::now());
+    }
+
+    pub fn mark_seen_at(&self, session_id: &str, at: Instant) {
+        let key = session_id.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.len() > 1024 {
+            let ttl = self.ttl;
+            guard.retain(|_, ts| at.saturating_duration_since(*ts) <= ttl);
+        }
+        guard.insert(key, at);
+    }
+
+    pub fn is_recently_active(&self, session_id: &str) -> bool {
+        self.is_recently_active_at(session_id, Instant::now())
+    }
+
+    pub fn is_recently_active_at(&self, session_id: &str, now: Instant) -> bool {
+        let key = session_id.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return false;
+        }
+        let guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .get(&key)
+            .is_some_and(|ts| now.saturating_duration_since(*ts) <= self.ttl)
+    }
+
+    pub fn clear(&self, session_id: &str) {
+        let key = session_id.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return;
+        }
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.remove(&key);
+    }
+
+    /// Return `true` when `last_external_seen_at` should be persisted to storage for `member_key`
+    /// (throttled to at most once every [`EXTERNAL_SEEN_PERSIST_INTERVAL`]).
+    pub fn should_persist_member_seen(&self, member_key: &str) -> bool {
+        self.should_persist_member_seen_at(member_key, Instant::now())
+    }
+
+    pub fn should_persist_member_seen_at(&self, member_key: &str, now: Instant) -> bool {
+        let mut guard = self
+            .persisted_at
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.len() > 2048 {
+            guard.retain(|_, ts| {
+                now.saturating_duration_since(*ts) < EXTERNAL_SEEN_PERSIST_INTERVAL
+            });
+        }
+        if let Some(prev) = guard.get(member_key) {
+            if now.saturating_duration_since(*prev) < EXTERNAL_SEEN_PERSIST_INTERVAL {
+                return false;
+            }
+        }
+        guard.insert(member_key.to_string(), now);
+        true
+    }
+}
 
 /// In-process per-session async mutex table matching Python `OperationGuard.session(session_id)`.
 #[derive(Clone, Default)]
@@ -78,6 +194,7 @@ pub struct AppState {
     pub workspace: Arc<WorkspaceFilesService>,
     pub repository_resolver: Arc<GitRepositoryResolver>,
     pub session_guard: SessionGuard,
+    pub external_sessions: ExternalSessionTracker,
     pub desktop: Option<Arc<DesktopHostService>>,
     pub desktop_token: Option<Arc<str>>,
     pub activation_token: Option<Arc<str>>,
@@ -106,6 +223,7 @@ impl AppState {
             workspace: Arc::new(WorkspaceFilesService::default()),
             repository_resolver: Arc::new(GitRepositoryResolver::default()),
             session_guard: SessionGuard::default(),
+            external_sessions: ExternalSessionTracker::default(),
             desktop: None,
             desktop_token: None,
             activation_token: None,
@@ -141,7 +259,16 @@ impl AppState {
     }
 
     pub fn with_runtime_adapter(mut self, port: Arc<dyn RuntimeAdapterPort>) -> Self {
+        let ptr = Arc::as_ptr(&port) as *const () as usize;
+        if let Some(tracker) = crate::runtime_adapter::lookup_adapter_external_sessions(ptr) {
+            self.external_sessions = tracker;
+        }
         self.runtime_adapter = port;
+        self
+    }
+
+    pub fn with_external_sessions(mut self, tracker: ExternalSessionTracker) -> Self {
+        self.external_sessions = tracker;
         self
     }
 
@@ -158,4 +285,30 @@ pub fn resolve_git_worktree_path(workspace_path: &str, worktree_root_id: &str) -
     resolve_workspace_root(&roots, worktree_root_id)
         .ok()
         .map(|root| PathBuf::from(&root.path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_session_tracker_normalizes_enforces_ttl_and_throttles_db_writes() {
+        let tracker = ExternalSessionTracker::with_ttl(Duration::from_secs(180));
+        let t0 = Instant::now();
+        let sid = "0194F1C1-1111-7000-8000-000000000001";
+
+        assert!(!tracker.is_recently_active_at(sid, t0));
+        tracker.mark_seen_at(sid, t0);
+        assert!(tracker.is_recently_active_at(sid.to_ascii_lowercase().as_str(), t0));
+        assert!(tracker.is_recently_active_at(sid, t0 + Duration::from_secs(180)));
+        assert!(!tracker.is_recently_active_at(sid, t0 + Duration::from_secs(181)));
+
+        tracker.mark_seen_at(sid, t0);
+        tracker.clear(&sid.to_ascii_lowercase());
+        assert!(!tracker.is_recently_active_at(sid, t0));
+
+        assert!(tracker.should_persist_member_seen_at("r1:c1:m1", t0));
+        assert!(!tracker.should_persist_member_seen_at("r1:c1:m1", t0 + Duration::from_secs(29)));
+        assert!(tracker.should_persist_member_seen_at("r1:c1:m1", t0 + Duration::from_secs(30)));
+    }
 }

@@ -770,12 +770,16 @@ impl RuntimeManager {
         Ok(connected)
     }
 
-    /// Return all currently active hosted/managed session IDs across ACP and Claude workers.
+    /// Return all currently active hosted/managed session IDs across Codex, ACP, and Claude workers.
     pub fn active_managed_session_ids(&self) -> Vec<String> {
         let cached = self.snapshot_adapters();
         let mut seen = HashSet::new();
         let mut out = Vec::new();
         for (kind, ids) in [
+            (
+                RuntimeKind::Codex,
+                cached.codex.active_managed_session_ids(),
+            ),
             (
                 RuntimeKind::Antigravity,
                 cached.agy.active_worker_session_ids(),
@@ -3021,6 +3025,21 @@ for line in sys.stdin:
         }})
     elif method == "thread/loaded/list":
         send({"jsonrpc": "2.0", "id": req_id, "result": {"data": ["01960000-0000-7000-8000-000000000011"]}})
+    elif method == "thread/start":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {
+            "thread": {
+                "id": "01960000-0000-7000-8000-000000000099",
+                "name": "Managed Codex",
+                "modelProvider": "openai",
+                "cwd": params.get("cwd", "/tmp"),
+                "status": {"type": "idle"}
+            }
+        }})
+    elif method == "thread/archive":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+    elif method == "thread/list":
+        data = [{"id": "01960000-0000-7000-8000-000000000099", "archived": True}] if params.get("archived") else []
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"data": data, "nextCursor": None}})
     elif req_id is not None:
         send({"jsonrpc": "2.0", "id": req_id, "result": {}})
 "#,
@@ -3090,6 +3109,28 @@ for line in sys.stdin:
         assert!(
             connected.contains(&sid),
             "expected loaded Codex thread in connected_sessions: {connected:?}"
+        );
+
+        // External collision guard regression: managed Codex threads created/subscribed via
+        // Conflua must appear in active_managed_session_ids() and clear on close_session().
+        let created = mgr
+            .create_session(RuntimeKind::Codex, &ws.to_string_lossy(), None, None)
+            .await
+            .unwrap();
+        assert!(
+            mgr.active_managed_session_ids()
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&created.id)),
+            "expected managed Codex session {} in active_managed_session_ids()",
+            created.id
+        );
+        mgr.close_session(&created.id).await.unwrap();
+        assert!(
+            !mgr.active_managed_session_ids()
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&created.id)),
+            "closed Codex session {} must be removed from active_managed_session_ids()",
+            created.id
         );
 
         mgr.shutdown().await;

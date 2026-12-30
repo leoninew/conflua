@@ -3,7 +3,8 @@ use std::collections::{BTreeSet, HashSet};
 use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::DomainError;
 use conflua_domain::models::{
-    Channel, ChannelStatus, Member, MemberGroup, MemberKind, Presence, Room, Session, WorkspaceKind,
+    Channel, ChannelStatus, HostingMode, Member, MemberGroup, MemberKind, Presence, Room, Session,
+    WorkspaceKind,
 };
 use sqlx::{postgres::PgRow, sqlite::SqliteRow, Row};
 
@@ -161,6 +162,7 @@ fn group_from_pg(row: &PgRow) -> MemberGroup {
 fn member_from_sqlite(row: &SqliteRow) -> Member {
     let kind_raw: String = row.get("kind");
     let presence_raw: String = row.get("presence");
+    let hosting_raw: String = row.get("hosting_mode");
     Member {
         id: row.get("id"),
         kind: MemberKind::parse(&kind_raw).unwrap_or(MemberKind::Agent),
@@ -177,12 +179,17 @@ fn member_from_sqlite(row: &SqliteRow) -> Member {
         deleted_at: row
             .get::<Option<String>, _>("deleted_at")
             .map(|s| parse_ts(&s)),
+        hosting_mode: HostingMode::parse(&hosting_raw).unwrap_or(HostingMode::Managed),
+        last_external_seen_at: row
+            .get::<Option<String>, _>("last_external_seen_at")
+            .map(|s| parse_ts(&s)),
     }
 }
 
 fn member_from_pg(row: &PgRow) -> Member {
     let kind_raw: String = row.get("kind");
     let presence_raw: String = row.get("presence");
+    let hosting_raw: String = row.get("hosting_mode");
     Member {
         id: row.get("id"),
         kind: MemberKind::parse(&kind_raw).unwrap_or(MemberKind::Agent),
@@ -195,6 +202,8 @@ fn member_from_pg(row: &PgRow) -> Member {
         activity_source: row.get("activity_source"),
         observed_at: row.get("observed_at"),
         deleted_at: row.get("deleted_at"),
+        hosting_mode: HostingMode::parse(&hosting_raw).unwrap_or(HostingMode::Managed),
+        last_external_seen_at: row.get("last_external_seen_at"),
     }
 }
 
@@ -422,8 +431,8 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
 
                 sqlx::query(
-                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, created_at, is_deleted)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, hosting_mode, last_external_seen_at, created_at, is_deleted)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                 )
                 .bind(&human_member.id)
                 .bind(&room.id)
@@ -437,6 +446,8 @@ impl Storage {
                 .bind(&human_member.activity)
                 .bind(&human_member.activity_source)
                 .bind(human_member.observed_at.map(format_ts))
+                .bind(human_member.hosting_mode.as_str())
+                .bind(human_member.last_external_seen_at.map(format_ts))
                 .bind(&ts)
                 .execute(&mut *tx)
                 .await
@@ -545,8 +556,8 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
 
                 sqlx::query(
-                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, created_at, is_deleted)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false)",
+                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, hosting_mode, last_external_seen_at, created_at, is_deleted)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, false)",
                 )
                 .bind(&human_member.id)
                 .bind(&room.id)
@@ -560,6 +571,8 @@ impl Storage {
                 .bind(&human_member.activity)
                 .bind(&human_member.activity_source)
                 .bind(human_member.observed_at)
+                .bind(human_member.hosting_mode.as_str())
+                .bind(human_member.last_external_seen_at)
                 .bind(created_at)
                 .execute(&mut *tx)
                 .await
@@ -1583,10 +1596,10 @@ impl Storage {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let sql = if include_deleted {
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members WHERE room_id = ? AND channel_id = ? ORDER BY (session_id IS NULL), rowid ASC"
                 } else {
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members WHERE room_id = ? AND channel_id = ? AND is_deleted = 0 ORDER BY (session_id IS NULL), rowid ASC"
                 };
                 let rows = sqlx::query(sql)
@@ -1599,10 +1612,10 @@ impl Storage {
             }
             DbPool::Postgres(p) => {
                 let sql = if include_deleted {
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members WHERE room_id = $1 AND channel_id = $2 ORDER BY (session_id IS NULL), insertion_order ASC"
                 } else {
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members WHERE room_id = $1 AND channel_id = $2 AND NOT is_deleted ORDER BY (session_id IS NULL), insertion_order ASC"
                 };
                 let rows = sqlx::query(sql)
@@ -1625,7 +1638,7 @@ impl Storage {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let row = sqlx::query(
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
                 )
                 .bind(room_id)
@@ -1638,7 +1651,7 @@ impl Storage {
             }
             DbPool::Postgres(p) => {
                 let row = sqlx::query(
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
                 )
                 .bind(room_id)
@@ -1664,8 +1677,8 @@ impl Storage {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
-                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, created_at, is_deleted)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, hosting_mode, last_external_seen_at, created_at, is_deleted)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                 )
                 .bind(&member.id)
                 .bind(room_id)
@@ -1679,6 +1692,8 @@ impl Storage {
                 .bind(&member.activity)
                 .bind(&member.activity_source)
                 .bind(member.observed_at.map(format_ts))
+                .bind(member.hosting_mode.as_str())
+                .bind(member.last_external_seen_at.map(format_ts))
                 .bind(format_ts(now))
                 .execute(&mut *tx)
                 .await
@@ -1689,8 +1704,8 @@ impl Storage {
                 let mut tx = begin_pg_write(p).await?;
                 lock_channel_pg(&mut tx, room_id, channel_id).await?;
                 sqlx::query(
-                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, created_at, is_deleted)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, false)",
+                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, hosting_mode, last_external_seen_at, created_at, is_deleted)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, false)",
                 )
                 .bind(&member.id)
                 .bind(room_id)
@@ -1704,6 +1719,8 @@ impl Storage {
                 .bind(&member.activity)
                 .bind(&member.activity_source)
                 .bind(member.observed_at)
+                .bind(member.hosting_mode.as_str())
+                .bind(member.last_external_seen_at)
                 .bind(now)
                 .execute(&mut *tx)
                 .await
@@ -1726,7 +1743,7 @@ impl Storage {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
-                    "UPDATE members SET session_id = ?, group_id = ?, name = ?, initials = ?, presence = ?, activity = ?, activity_source = ?, observed_at = ?, updated_at = ?
+                    "UPDATE members SET session_id = ?, group_id = ?, name = ?, initials = ?, presence = ?, activity = ?, activity_source = ?, observed_at = ?, hosting_mode = ?, last_external_seen_at = ?, updated_at = ?
                      WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
                 )
                 .bind(&member.session_id)
@@ -1737,6 +1754,8 @@ impl Storage {
                 .bind(&member.activity)
                 .bind(&member.activity_source)
                 .bind(member.observed_at.map(format_ts))
+                .bind(member.hosting_mode.as_str())
+                .bind(member.last_external_seen_at.map(format_ts))
                 .bind(format_ts(now))
                 .bind(room_id)
                 .bind(channel_id)
@@ -1750,8 +1769,8 @@ impl Storage {
                 let mut tx = begin_pg_write(p).await?;
                 lock_channel_pg(&mut tx, room_id, channel_id).await?;
                 sqlx::query(
-                    "UPDATE members SET session_id = $1, group_id = $2, name = $3, initials = $4, presence = $5, activity = $6, activity_source = $7, observed_at = $8, updated_at = $9
-                     WHERE room_id = $10 AND channel_id = $11 AND id = $12 AND NOT is_deleted",
+                    "UPDATE members SET session_id = $1, group_id = $2, name = $3, initials = $4, presence = $5, activity = $6, activity_source = $7, observed_at = $8, hosting_mode = $9, last_external_seen_at = $10, updated_at = $11
+                     WHERE room_id = $12 AND channel_id = $13 AND id = $14 AND NOT is_deleted",
                 )
                 .bind(&member.session_id)
                 .bind(&member.group_id)
@@ -1761,6 +1780,8 @@ impl Storage {
                 .bind(&member.activity)
                 .bind(&member.activity_source)
                 .bind(member.observed_at)
+                .bind(member.hosting_mode.as_str())
+                .bind(member.last_external_seen_at)
                 .bind(now)
                 .bind(room_id)
                 .bind(channel_id)
@@ -1925,6 +1946,49 @@ impl Storage {
         Ok(out)
     }
 
+    /// Return deduplicated session IDs bound to non-deleted `managed` agent members in a channel
+    /// (excluding `external` members whose terminals must never be closed by Conflua).
+    pub async fn list_active_managed_channel_session_ids(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+    ) -> Result<Vec<String>, DomainError> {
+        let rows: Vec<String> = match &self.pool {
+            DbPool::Sqlite(p) => sqlx::query_scalar(
+                "SELECT session_id FROM members
+                 WHERE room_id = ? AND channel_id = ? AND kind = 'agent'
+                   AND hosting_mode = 'managed'
+                   AND session_id IS NOT NULL AND is_deleted = 0
+                 ORDER BY rowid ASC",
+            )
+            .bind(room_id)
+            .bind(channel_id)
+            .fetch_all(p)
+            .await
+            .map_err(map_sqlx_error)?,
+            DbPool::Postgres(p) => sqlx::query_scalar(
+                "SELECT session_id FROM members
+                 WHERE room_id = $1 AND channel_id = $2 AND kind = 'agent'
+                   AND hosting_mode = 'managed'
+                   AND session_id IS NOT NULL AND NOT is_deleted
+                 ORDER BY insertion_order ASC",
+            )
+            .bind(room_id)
+            .bind(channel_id)
+            .fetch_all(p)
+            .await
+            .map_err(map_sqlx_error)?,
+        };
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for sid in rows {
+            if !sid.trim().is_empty() && seen.insert(sid.clone()) {
+                out.push(sid);
+            }
+        }
+        Ok(out)
+    }
+
     /// Check whether there are active `submitting` deliveries in a room (or specific channel).
     pub async fn has_submitting_deliveries(
         &self,
@@ -2065,6 +2129,7 @@ impl Storage {
                         "SELECT id, session_id, activity_source
                          FROM members
                          WHERE room_id = ? AND channel_id = ? AND kind = 'agent'
+                           AND hosting_mode = 'managed'
                            AND LOWER(session_id) = LOWER(?) AND is_deleted = 0",
                     )
                     .bind(room_id)
@@ -2178,6 +2243,7 @@ impl Storage {
                         "SELECT id, session_id, activity_source
                          FROM members
                          WHERE room_id = $1 AND channel_id = $2 AND kind = 'agent'
+                           AND hosting_mode = 'managed'
                            AND LOWER(session_id) = LOWER($3) AND NOT is_deleted",
                     )
                     .bind(room_id)
@@ -2403,6 +2469,7 @@ impl Storage {
                     let raw_sids: Vec<String> = sqlx::query_scalar(
                         "SELECT session_id FROM members
                          WHERE room_id = ? AND channel_id = ? AND kind = 'agent'
+                           AND hosting_mode = 'managed'
                            AND session_id IS NOT NULL AND is_deleted = 0
                          ORDER BY rowid ASC",
                     )
@@ -2534,6 +2601,7 @@ impl Storage {
                     let raw_sids: Vec<String> = sqlx::query_scalar(
                         "SELECT session_id FROM members
                          WHERE room_id = $1 AND channel_id = $2 AND kind = 'agent'
+                           AND hosting_mode = 'managed'
                            AND session_id IS NOT NULL AND NOT is_deleted
                          ORDER BY insertion_order ASC",
                     )
@@ -2661,6 +2729,7 @@ impl Storage {
                      JOIN channels c ON c.room_id = m.room_id AND c.id = m.channel_id
                      WHERE m.room_id = ?
                        AND m.kind = 'agent'
+                       AND m.hosting_mode = 'managed'
                        AND m.session_id IS NOT NULL
                        AND m.is_deleted = 0
                        AND c.is_deleted = 0
@@ -2765,6 +2834,7 @@ impl Storage {
                      JOIN channels c ON c.room_id = m.room_id AND c.id = m.channel_id
                      WHERE m.room_id = $1
                        AND m.kind = 'agent'
+                       AND m.hosting_mode = 'managed'
                        AND m.session_id IS NOT NULL
                        AND NOT m.is_deleted
                        AND NOT c.is_deleted
@@ -3264,6 +3334,8 @@ mod tests {
                         activity_source: "codex".into(),
                         observed_at: Some(now),
                         deleted_at: None,
+                        hosting_mode: HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await
@@ -3303,6 +3375,7 @@ mod tests {
                 error: None,
                 submission_method: None,
                 steered_turn_id: None,
+                delivery_mode: conflua_domain::models::DeliveryMode::Push,
             }],
         };
         let mut msg2 = Message {
@@ -3470,6 +3543,8 @@ mod tests {
                         activity_source: "codex".into(),
                         observed_at: Some(now),
                         deleted_at: None,
+                        hosting_mode: HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await
@@ -3539,6 +3614,8 @@ mod tests {
             activity_source: "user".into(),
             observed_at: None,
             deleted_at: None,
+            hosting_mode: HostingMode::Managed,
+            last_external_seen_at: None,
         };
         storage
             .create_room_atomic(&room, &default_ch, &human, "/tmp/atom-room")
@@ -3640,6 +3717,8 @@ mod tests {
                         activity_source: "claude".into(),
                         observed_at: Some(t0),
                         deleted_at: None,
+                        hosting_mode: HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await

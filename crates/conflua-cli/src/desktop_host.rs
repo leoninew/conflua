@@ -1290,6 +1290,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: None,
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -1310,6 +1312,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: None,
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -1330,6 +1334,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: None,
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await

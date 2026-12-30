@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::DomainError;
-use conflua_domain::models::{Member, MemberGroup, MemberKind, Presence, Session};
+use conflua_domain::models::{HostingMode, Member, MemberGroup, MemberKind, Presence, Session};
 use sqlx::{postgres::PgRow, sqlite::SqliteRow, Row};
 
 use super::locks::{
@@ -50,6 +50,7 @@ pub struct ActiveBoundSessionRow {
     pub runtime: String,
     pub current_presence: Presence,
     pub current_activity: String,
+    pub hosting_mode: HostingMode,
 }
 
 /// Session record joined with its owning non-deleted room's workspace path.
@@ -127,6 +128,7 @@ pub fn normalize_workspace_identity(raw: &str) -> String {
 fn member_from_sqlite(row: &SqliteRow) -> Member {
     let kind_raw: String = row.get("kind");
     let presence_raw: String = row.get("presence");
+    let hosting_raw: String = row.get("hosting_mode");
     Member {
         id: row.get("id"),
         kind: MemberKind::parse(&kind_raw).unwrap_or(MemberKind::Agent),
@@ -143,12 +145,17 @@ fn member_from_sqlite(row: &SqliteRow) -> Member {
         deleted_at: row
             .get::<Option<String>, _>("deleted_at")
             .map(|s| parse_ts(&s)),
+        hosting_mode: HostingMode::parse(&hosting_raw).unwrap_or(HostingMode::Managed),
+        last_external_seen_at: row
+            .get::<Option<String>, _>("last_external_seen_at")
+            .map(|s| parse_ts(&s)),
     }
 }
 
 fn member_from_pg(row: &PgRow) -> Member {
     let kind_raw: String = row.get("kind");
     let presence_raw: String = row.get("presence");
+    let hosting_raw: String = row.get("hosting_mode");
     Member {
         id: row.get("id"),
         kind: MemberKind::parse(&kind_raw).unwrap_or(MemberKind::Agent),
@@ -161,6 +168,8 @@ fn member_from_pg(row: &PgRow) -> Member {
         activity_source: row.get("activity_source"),
         observed_at: row.get("observed_at"),
         deleted_at: row.get("deleted_at"),
+        hosting_mode: HostingMode::parse(&hosting_raw).unwrap_or(HostingMode::Managed),
+        last_external_seen_at: row.get("last_external_seen_at"),
     }
 }
 
@@ -378,7 +387,7 @@ impl Storage {
                 let dst_working_path = dst_worktree.filter(|s| !s.is_empty()).unwrap_or(room_ws);
 
                 let src_row = sqlx::query(
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members
                      WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
                 )
@@ -392,7 +401,7 @@ impl Storage {
                 let source_member = member_from_sqlite(&src_row);
 
                 let dst_rows = sqlx::query(
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members
                      WHERE room_id = ? AND channel_id = ? AND is_deleted = 0",
                 )
@@ -445,12 +454,14 @@ impl Storage {
                     activity_source: source_member.activity_source.clone(),
                     observed_at: Some(observed_at),
                     deleted_at: None,
+                    hosting_mode: source_member.hosting_mode,
+                    last_external_seen_at: source_member.last_external_seen_at,
                 };
                 migrated.validate()?;
 
                 sqlx::query(
-                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, created_at, is_deleted)
-                     VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, hosting_mode, last_external_seen_at, created_at, is_deleted)
+                     VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                 )
                 .bind(&migrated.id)
                 .bind(room_id)
@@ -463,6 +474,8 @@ impl Storage {
                 .bind(&migrated.activity)
                 .bind(&migrated.activity_source)
                 .bind(format_ts(observed_at))
+                .bind(migrated.hosting_mode.as_str())
+                .bind(migrated.last_external_seen_at.map(format_ts))
                 .bind(&now_str)
                 .execute(&mut *tx)
                 .await
@@ -578,7 +591,7 @@ impl Storage {
                 let dst_working_path = dst_worktree.filter(|s| !s.is_empty()).unwrap_or(room_ws);
 
                 let src_row = sqlx::query(
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members
                      WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
                 )
@@ -592,7 +605,7 @@ impl Storage {
                 let source_member = member_from_pg(&src_row);
 
                 let dst_rows = sqlx::query(
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members
                      WHERE room_id = $1 AND channel_id = $2 AND NOT is_deleted",
                 )
@@ -644,12 +657,14 @@ impl Storage {
                     activity_source: source_member.activity_source.clone(),
                     observed_at: Some(observed_at),
                     deleted_at: None,
+                    hosting_mode: source_member.hosting_mode,
+                    last_external_seen_at: source_member.last_external_seen_at,
                 };
                 migrated.validate()?;
 
                 sqlx::query(
-                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, created_at, is_deleted)
-                     VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, $12, false)",
+                    "INSERT INTO members (id, room_id, channel_id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, hosting_mode, last_external_seen_at, created_at, is_deleted)
+                     VALUES ($1, $2, $3, $4, NULL, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, false)",
                 )
                 .bind(&migrated.id)
                 .bind(room_id)
@@ -662,6 +677,8 @@ impl Storage {
                 .bind(&migrated.activity)
                 .bind(&migrated.activity_source)
                 .bind(observed_at)
+                .bind(migrated.hosting_mode.as_str())
+                .bind(migrated.last_external_seen_at)
                 .bind(now)
                 .execute(&mut *tx)
                 .await
@@ -790,7 +807,7 @@ impl Storage {
                 }
 
                 let member_rows = sqlx::query(
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members
                      WHERE room_id = ? AND channel_id = ? AND is_deleted = 0",
                 )
@@ -926,7 +943,7 @@ impl Storage {
                 }
 
                 let member_rows = sqlx::query(
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members
                      WHERE room_id = $1 AND channel_id = $2 AND NOT is_deleted",
                 )
@@ -1151,7 +1168,8 @@ impl Storage {
                             m.session_id,
                             COALESCE(NULLIF(TRIM(s.runtime), ''), 'codex') AS runtime,
                             m.presence AS current_presence,
-                            m.activity AS current_activity
+                            m.activity AS current_activity,
+                            m.hosting_mode
                      FROM members m
                      INNER JOIN channels c
                        ON c.room_id = m.room_id AND c.id = m.channel_id
@@ -1173,6 +1191,7 @@ impl Storage {
                     .into_iter()
                     .map(|r| {
                         let presence_raw: String = r.get("current_presence");
+                        let hosting_raw: String = r.get("hosting_mode");
                         ActiveBoundSessionRow {
                             room_id: r.get("room_id"),
                             channel_id: r.get("channel_id"),
@@ -1182,6 +1201,8 @@ impl Storage {
                             current_presence: Presence::parse(&presence_raw)
                                 .unwrap_or(Presence::Unknown),
                             current_activity: r.get("current_activity"),
+                            hosting_mode: HostingMode::parse(&hosting_raw)
+                                .unwrap_or(HostingMode::Managed),
                         }
                     })
                     .collect())
@@ -1194,7 +1215,8 @@ impl Storage {
                             m.session_id,
                             COALESCE(NULLIF(TRIM(s.runtime), ''), 'codex') AS runtime,
                             m.presence AS current_presence,
-                            m.activity AS current_activity
+                            m.activity AS current_activity,
+                            m.hosting_mode
                      FROM members m
                      INNER JOIN channels c
                        ON c.room_id = m.room_id AND c.id = m.channel_id
@@ -1216,6 +1238,7 @@ impl Storage {
                     .into_iter()
                     .map(|r| {
                         let presence_raw: String = r.get("current_presence");
+                        let hosting_raw: String = r.get("hosting_mode");
                         ActiveBoundSessionRow {
                             room_id: r.get("room_id"),
                             channel_id: r.get("channel_id"),
@@ -1225,6 +1248,8 @@ impl Storage {
                             current_presence: Presence::parse(&presence_raw)
                                 .unwrap_or(Presence::Unknown),
                             current_activity: r.get("current_activity"),
+                            hosting_mode: HostingMode::parse(&hosting_raw)
+                                .unwrap_or(HostingMode::Managed),
                         }
                     })
                     .collect())
@@ -1856,6 +1881,7 @@ impl Storage {
                      INNER JOIN rooms r
                        ON r.id = m.room_id AND r.is_deleted = 0
                      WHERE m.is_deleted = 0
+                       AND m.hosting_mode = 'managed'
                        AND m.session_id IS NOT NULL
                        AND LOWER(m.session_id) = LOWER(?)",
                 )
@@ -1925,7 +1951,7 @@ impl Storage {
                 }
 
                 let row = sqlx::query(
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members
                      WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
                 )
@@ -1962,6 +1988,7 @@ impl Storage {
                      INNER JOIN rooms r
                        ON r.id = m.room_id AND NOT r.is_deleted
                      WHERE NOT m.is_deleted
+                       AND m.hosting_mode = 'managed'
                        AND m.session_id IS NOT NULL
                        AND LOWER(m.session_id) = LOWER($1)
                      ORDER BY m.room_id ASC, m.channel_id ASC, m.id ASC",
@@ -2034,6 +2061,7 @@ impl Storage {
                      INNER JOIN rooms r
                        ON r.id = m.room_id AND NOT r.is_deleted
                      WHERE NOT m.is_deleted
+                       AND m.hosting_mode = 'managed'
                        AND m.session_id IS NOT NULL
                        AND LOWER(m.session_id) = LOWER($1)
                      ORDER BY m.room_id ASC, m.channel_id ASC, m.id ASC",
@@ -2101,7 +2129,7 @@ impl Storage {
                 }
 
                 let row = sqlx::query(
-                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members
                      WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
                 )
@@ -2118,6 +2146,198 @@ impl Storage {
                 Ok(refreshed)
             }
         }
+    }
+
+    /// Atomically update an active agent member's `hosting_mode` (and optional `activity` text)
+    /// and append a `'member'` room event when modified.
+    pub async fn update_member_hosting_mode_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        member_id: &str,
+        hosting_mode: HostingMode,
+        activity: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Member, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let row = sqlx::query(
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
+                     FROM members
+                     WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(member_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("member_not_found", "成员不存在"))?;
+                let mut member = member_from_sqlite(&row);
+                if member.kind == MemberKind::Human {
+                    return Err(DomainError::invalid_input(
+                        "human_member_edit_forbidden",
+                        "不能编辑固定用户成员",
+                    ));
+                }
+
+                let next_activity = activity.unwrap_or(&member.activity).to_string();
+                let changed =
+                    member.hosting_mode != hosting_mode || member.activity != next_activity;
+                member.hosting_mode = hosting_mode;
+                member.activity = next_activity;
+                member.validate()?;
+
+                if changed {
+                    let ts = format_ts(now);
+                    sqlx::query(
+                        "UPDATE members
+                         SET hosting_mode = ?, activity = ?, updated_at = ?
+                         WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                    )
+                    .bind(member.hosting_mode.as_str())
+                    .bind(&member.activity)
+                    .bind(&ts)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(member_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+
+                    sqlx::query(
+                        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                         VALUES (?, ?, 'member', ?, NULL, ?)",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(member_id)
+                    .bind(&ts)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(member)
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                let row = sqlx::query(
+                    "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
+                     FROM members
+                     WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(member_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .ok_or_else(|| DomainError::not_found("member_not_found", "成员不存在"))?;
+                let mut member = member_from_pg(&row);
+                if member.kind == MemberKind::Human {
+                    return Err(DomainError::invalid_input(
+                        "human_member_edit_forbidden",
+                        "不能编辑固定用户成员",
+                    ));
+                }
+
+                let next_activity = activity.unwrap_or(&member.activity).to_string();
+                let changed =
+                    member.hosting_mode != hosting_mode || member.activity != next_activity;
+                member.hosting_mode = hosting_mode;
+                member.activity = next_activity;
+                member.validate()?;
+
+                if changed {
+                    sqlx::query(
+                        "UPDATE members
+                         SET hosting_mode = $1, activity = $2, updated_at = $3
+                         WHERE room_id = $4 AND channel_id = $5 AND id = $6 AND NOT is_deleted",
+                    )
+                    .bind(member.hosting_mode.as_str())
+                    .bind(&member.activity)
+                    .bind(now)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(member_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+
+                    sqlx::query(
+                        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                         VALUES ($1, $2, 'member', $3, NULL, $4)",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(member_id)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(member)
+            }
+        }
+    }
+
+    /// Lightweight update recording when an external (non-managed) session last interacted with
+    /// Conflua APIs for a given channel member.
+    pub async fn touch_member_external_seen(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        member_id: &str,
+        seen_at: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
+        let affected = match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let ts = format_ts(seen_at);
+                let affected = sqlx::query(
+                    "UPDATE members
+                     SET last_external_seen_at = ?, updated_at = ?
+                     WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                )
+                .bind(&ts)
+                .bind(&ts)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(member_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                affected
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                let affected = sqlx::query(
+                    "UPDATE members
+                     SET last_external_seen_at = $1, updated_at = $1
+                     WHERE room_id = $2 AND channel_id = $3 AND id = $4 AND NOT is_deleted",
+                )
+                .bind(seen_at)
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(member_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?
+                .rows_affected();
+                tx.commit().await.map_err(map_sqlx_error)?;
+                affected
+            }
+        };
+        Ok(affected > 0)
     }
 
     /// Append `'session'` room events to every OTHER active channel in `room_id` that has an
@@ -2400,6 +2620,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -2506,6 +2728,8 @@ mod tests {
                     activity_source: "antigravity".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -2528,6 +2752,8 @@ mod tests {
                         activity_source: "antigravity".into(),
                         observed_at: Some(now),
                         deleted_at: None,
+                        hosting_mode: HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await
@@ -2609,6 +2835,8 @@ mod tests {
                         activity_source: "codex".into(),
                         observed_at: Some(now),
                         deleted_at: None,
+                        hosting_mode: HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await
@@ -2791,6 +3019,8 @@ mod tests {
                         activity_source: "antigravity".into(),
                         observed_at: Some(now),
                         deleted_at: None,
+                        hosting_mode: HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await
@@ -2805,5 +3035,44 @@ mod tests {
         assert_eq!(rows[0].runtime, "antigravity");
         assert_eq!(rows[0].current_presence, Presence::Busy);
         assert_eq!(rows[0].current_activity, "Antigravity 会话忙碌");
+        assert_eq!(rows[0].hosting_mode, HostingMode::Managed);
+
+        // Toggle hosting_mode to external and touch last_external_seen_at
+        let updated = storage
+            .update_member_hosting_mode_atomic(
+                "r1",
+                "c1",
+                "m-agy",
+                HostingMode::External,
+                Some("外部会话待拉取"),
+                now,
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.hosting_mode, HostingMode::External);
+        assert_eq!(updated.activity, "外部会话待拉取");
+
+        let seen_at = now + chrono::Duration::seconds(42);
+        assert!(storage
+            .touch_member_external_seen("r1", "c1", "m-agy", seen_at)
+            .await
+            .unwrap());
+        let fetched = storage
+            .find_member("r1", "c1", "m-agy")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched.hosting_mode, HostingMode::External);
+        assert_eq!(fetched.last_external_seen_at, Some(seen_at));
+
+        let rows_after = storage.list_active_bound_sessions().await.unwrap();
+        assert_eq!(rows_after[0].hosting_mode, HostingMode::External);
+
+        // Human members cannot switch hosting mode
+        let human_err = storage
+            .update_member_hosting_mode_atomic("r1", "c1", "u1", HostingMode::External, None, now)
+            .await
+            .unwrap_err();
+        assert_eq!(human_err.code, "human_member_edit_forbidden");
     }
 }

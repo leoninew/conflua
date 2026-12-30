@@ -7,7 +7,8 @@ use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::{DomainError, DomainErrorKind};
 use conflua_domain::models::{
     canonical_session_id, validate_group_parent, validate_member_tree, validate_reference_id,
-    AgentRuntime, Member, MemberContextQuery, MemberGroup, MemberKind, Message, Presence, Session,
+    AgentRuntime, HostingMode, Member, MemberContextQuery, MemberGroup, MemberKind, Message,
+    Presence, Session,
 };
 use conflua_domain::tsid::new_tsid;
 use conflua_storage::repo::member_ops::normalize_workspace_identity;
@@ -84,6 +85,8 @@ enum AddMemberSessionBody {
         id: String,
         #[serde(default = "default_codex")]
         runtime: String,
+        #[serde(default, alias = "hosting_mode")]
+        hosting_mode: Option<HostingMode>,
     },
     #[serde(rename_all = "camelCase")]
     New {
@@ -92,6 +95,8 @@ enum AddMemberSessionBody {
         runtime: String,
         #[serde(default, alias = "reasoning_effort")]
         reasoning_effort: Option<String>,
+        #[serde(default, alias = "hosting_mode")]
+        hosting_mode: Option<HostingMode>,
     },
 }
 
@@ -101,6 +106,8 @@ struct AddMemberBody {
     name: String,
     #[serde(default, alias = "group_id")]
     group_id: Option<String>,
+    #[serde(default, alias = "hosting_mode")]
+    hosting_mode: Option<HostingMode>,
     session: AddMemberSessionBody,
 }
 
@@ -125,6 +132,8 @@ struct UpdateMemberBody {
     target_channel_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some", alias = "session_name")]
     session_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some", alias = "hosting_mode")]
+    hosting_mode: Option<Option<HostingMode>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -155,6 +164,8 @@ struct BindMemberBody {
     session_id: String,
     #[serde(default)]
     runtime: Option<String>,
+    #[serde(default, alias = "hosting_mode")]
+    hosting_mode: Option<HostingMode>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -919,6 +930,9 @@ async fn delete_group(
         let mut seen_sessions = HashSet::new();
         let mut failures: Vec<(String, SessionCloseErr)> = Vec::new();
         for member in &deleted.removed_members {
+            if member.hosting_mode == HostingMode::External {
+                continue;
+            }
             if let Some(ref sid) = member.session_id {
                 if seen_sessions.insert(sid.to_ascii_lowercase()) {
                     if let Err(err) = close_session_if_unreferenced(&state, sid).await {
@@ -1005,6 +1019,8 @@ async fn create_member(
         activity_source: "unknown".to_string(),
         observed_at: Some(Utc::now()),
         deleted_at: None,
+        hosting_mode: conflua_domain::models::HostingMode::Managed,
+        last_external_seen_at: None,
     };
     state
         .storage
@@ -1095,6 +1111,17 @@ async fn update_member(
         }
     };
 
+    let next_hosting_mode = match body.hosting_mode {
+        None => None,
+        Some(None) => {
+            return Err(AppError::new(
+                DomainError::invalid_input("validation_error", "Hosting mode cannot be null"),
+                rid,
+            ));
+        }
+        Some(Some(mode)) => Some(mode),
+    };
+
     let ch = state
         .storage
         .get_channel(&channel_id)
@@ -1117,8 +1144,23 @@ async fn update_member(
                 rid,
             ));
         }
+        if let Some(next_mode) = next_hosting_mode {
+            let src_member = state
+                .storage
+                .find_member(&ch.room_id, &ch.id, &member_id)
+                .await
+                .map_err(|e| AppError::new(e, rid.clone()))?
+                .ok_or_else(|| {
+                    AppError::new(
+                        DomainError::not_found("member_not_found", "成员不存在"),
+                        rid.clone(),
+                    )
+                })?;
+            validate_hosting_mode_transition(&src_member, next_mode)
+                .map_err(|e| AppError::new(e, rid.clone()))?;
+        }
         let target_cid = target_channel_id.as_deref().expect("checked");
-        let outcome = state
+        let mut outcome = state
             .storage
             .migrate_member_atomic(
                 &ch.room_id,
@@ -1131,6 +1173,32 @@ async fn update_member(
             )
             .await
             .map_err(|e| AppError::new(e, rid.clone()))?;
+        if let Some(next_mode) = next_hosting_mode {
+            let prev_mode = outcome.migrated.hosting_mode;
+            if prev_mode != next_mode {
+                let runtime = resolve_member_runtime(&state, &ch.room_id, &outcome.migrated).await;
+                let next_activity = if next_mode == HostingMode::External {
+                    external_session_activity_for(&runtime)
+                } else {
+                    if let Some(ref sid) = outcome.migrated.session_id {
+                        state.external_sessions.clear(sid);
+                    }
+                    session_activity_for(&runtime, Presence::Offline)
+                };
+                outcome.migrated = state
+                    .storage
+                    .update_member_hosting_mode_atomic(
+                        &ch.room_id,
+                        &outcome.target_channel_id,
+                        &outcome.migrated.id,
+                        next_mode,
+                        Some(&next_activity),
+                        Utc::now(),
+                    )
+                    .await
+                    .map_err(|e| AppError::new(e, rid.clone()))?;
+            }
+        }
         let sid = outcome.migrated.session_id.clone();
         (outcome.migrated, outcome.target_channel_id, true, sid)
     } else {
@@ -1152,6 +1220,48 @@ async fn update_member(
             ));
         }
         let original = member.clone();
+        if let Some(next_mode) = next_hosting_mode {
+            validate_hosting_mode_transition(&member, next_mode)
+                .map_err(|e| AppError::new(e, rid.clone()))?;
+            if member.hosting_mode != next_mode {
+                let runtime = resolve_member_runtime(&state, &ch.room_id, &member).await;
+                let now = Utc::now();
+                if next_mode == HostingMode::External {
+                    member.hosting_mode = HostingMode::External;
+                    member.activity = external_session_activity_for(&runtime);
+                    member.activity_source = runtime;
+                    if matches!(member.presence, Presence::Offline | Presence::Unknown) {
+                        member.presence = Presence::Available;
+                    }
+                    if let Some(ref sid) = member.session_id {
+                        if state.external_sessions.is_recently_active(sid) {
+                            member.last_external_seen_at = Some(now);
+                        }
+                    }
+                    member.observed_at = Some(now);
+                } else {
+                    member.hosting_mode = HostingMode::Managed;
+                    let managed_live = if let Some(ref sid) = member.session_id {
+                        state.external_sessions.clear(sid);
+                        state
+                            .runtime_adapter
+                            .active_managed_session_ids()
+                            .await
+                            .unwrap_or_default()
+                            .iter()
+                            .any(|active| active.eq_ignore_ascii_case(sid))
+                    } else {
+                        false
+                    };
+                    if !managed_live && member.session_id.is_some() {
+                        member.presence = Presence::Offline;
+                        member.activity = session_activity_for(&runtime, Presence::Offline);
+                        member.activity_source = runtime;
+                    }
+                    member.observed_at = Some(now);
+                }
+            }
+        }
         if let Some(new_name) = validated_name {
             let peers = state
                 .storage
@@ -1444,7 +1554,7 @@ async fn remove_member(
         .map_err(|e| AppError::new(e, rid.clone()))?;
 
     let mut session_close_val: Option<Value> = None;
-    if body.close_session {
+    if body.close_session && member.hosting_mode != HostingMode::External {
         if let Some(ref sid) = member.session_id {
             let _guard = state.session_guard.lock(sid).await;
             let bindings = state
@@ -1561,6 +1671,177 @@ pub(super) fn session_activity_for(runtime: &str, presence: Presence) -> String 
         (_, Presence::Offline) => "共享 Codex 会话离线".into(),
         _ => "未绑定会话".into(),
     }
+}
+
+pub(super) fn external_session_activity_for(runtime: &str) -> String {
+    match runtime.trim().to_ascii_lowercase().as_str() {
+        "antigravity" => "外部 Antigravity 会话（收件箱待拉取）".into(),
+        "grok" => "外部 Grok Build 会话（收件箱待拉取）".into(),
+        "claude" => "外部 Claude Code 会话（收件箱待拉取）".into(),
+        _ => "外部 Codex 会话（收件箱待拉取）".into(),
+    }
+}
+
+fn validate_hosting_mode_transition(
+    member: &Member,
+    next_mode: HostingMode,
+) -> Result<(), DomainError> {
+    if member.kind == MemberKind::Human {
+        return Err(DomainError::invalid_input(
+            "human_member_hosting_mode_forbidden",
+            "固定用户成员不支持设置外部会话模式",
+        ));
+    }
+    if next_mode == HostingMode::External {
+        if member.session_id.is_none() {
+            return Err(DomainError::invalid_input(
+                "member_not_bound",
+                "未绑定会话的成员不能设为外部会话模式",
+            ));
+        }
+        if member.hosting_mode == HostingMode::Managed && member.presence == Presence::Busy {
+            return Err(DomainError::conflict(
+                "member_busy",
+                "该成员正在忙碌，请先打断再切换为外部会话模式",
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn resolve_member_runtime(state: &AppState, room_id: &str, member: &Member) -> String {
+    if let Some(ref sid) = member.session_id {
+        if let Ok(Some(sess)) = state.storage.find_session(room_id, sid).await {
+            let trimmed = sess.runtime.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+    }
+    let src = member.activity_source.trim();
+    if matches!(src, "codex" | "antigravity" | "grok" | "claude") {
+        src.to_string()
+    } else {
+        "codex".to_string()
+    }
+}
+
+async fn inspect_session_for_external_binding(
+    state: &AppState,
+    sid: &str,
+    runtime: AgentRuntime,
+    channel_cwd: &str,
+    existing_session: Option<Session>,
+    now: DateTime<Utc>,
+) -> Result<Session, DomainError> {
+    let existing_model = existing_session.as_ref().and_then(|s| s.model.clone());
+    let existing_name = existing_session.as_ref().map(|s| s.name.clone());
+
+    if let Ok(Some(inspected)) = state
+        .runtime_adapter
+        .inspect_session(sid, Some(runtime.as_str()))
+        .await
+    {
+        let returned_id = inspected
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if returned_id != Some(sid) {
+            return Err(
+                DomainError::conflict("session_identity_mismatch", "返回的会话身份不匹配")
+                    .with_extra("sessionId", json!(sid)),
+            );
+        }
+        let archived = inspected
+            .get("archived")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if archived {
+            return Err(DomainError::conflict(
+                "session_archived",
+                "会话已归档；请在原会话客户端恢复后刷新",
+            )
+            .with_extra("sessionId", json!(sid)));
+        }
+        let status = inspected
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("idle");
+        if status == "error" {
+            return Err(
+                DomainError::conflict("session_error", "会话状态异常；请检查原会话后刷新")
+                    .with_extra("sessionId", json!(sid)),
+            );
+        }
+        if let Some(dir) = inspected
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !workspace_paths_match(dir, channel_cwd) {
+                return Err(DomainError::conflict(
+                    "session_directory_mismatch",
+                    "会话工作目录与频道工作目录不一致或无法核验",
+                )
+                .with_extra("sessionId", json!(sid)));
+            }
+        }
+        let item_rt = inspected
+            .get("runtime")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(runtime.as_str())
+            .to_string();
+        let item_provider = inspected
+            .get("provider")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&item_rt)
+            .to_string();
+        let item_name = inspected
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or(existing_name)
+            .unwrap_or_else(|| sid.to_string());
+        let item_model = inspected
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or(existing_model);
+        return Ok(Session {
+            id: sid.to_string(),
+            name: item_name,
+            provider: item_provider,
+            can_rename: item_rt == "codex",
+            runtime: item_rt,
+            model: item_model,
+            presence: Presence::Available,
+            observed_at: Some(now),
+        });
+    }
+
+    let rt_str = runtime.as_str().to_string();
+    Ok(Session {
+        id: sid.to_string(),
+        name: existing_name.unwrap_or_else(|| sid.to_string()),
+        provider: rt_str.clone(),
+        can_rename: runtime == AgentRuntime::Codex,
+        runtime: rt_str,
+        model: existing_model,
+        presence: Presence::Available,
+        observed_at: Some(now),
+    })
 }
 
 pub(super) fn presence_from_session_status(status: &str, archived: bool) -> Presence {
@@ -1737,8 +2018,28 @@ async fn add_member(
     };
 
     let now = Utc::now();
-    let (session, created_new_session, _session_guard) = match body.session {
-        AddMemberSessionBody::Existing { id, runtime } => {
+    let top_hosting_mode = body.hosting_mode;
+    let (session, created_new_session, effective_hosting_mode, _session_guard) = match body.session
+    {
+        AddMemberSessionBody::Existing {
+            id,
+            runtime,
+            hosting_mode: session_hosting_mode,
+        } => {
+            let effective_mode = match (top_hosting_mode, session_hosting_mode) {
+                (Some(a), Some(b)) if a != b => {
+                    return Err(AppError::new(
+                        DomainError::invalid_input(
+                            "validation_error",
+                            "hostingMode 参数冲突，请仅指定一个一致的值",
+                        ),
+                        rid,
+                    ));
+                }
+                (Some(a), _) => a,
+                (None, Some(b)) => b,
+                (None, None) => HostingMode::Managed,
+            };
             if id.contains('\0') {
                 return Err(AppError::new(
                     DomainError::invalid_input("validation_error", "Validation error"),
@@ -1757,15 +2058,21 @@ async fn add_member(
             let rt = parse_strict_runtime(&runtime).map_err(|e| AppError::new(e, rid.clone()))?;
 
             let guard = state.session_guard.lock(&sid).await;
-            let existing_model = state
+            let existing_session = state
                 .storage
                 .find_session(&ch.room_id, &sid)
                 .await
-                .map_err(|e| AppError::new(e, rid.clone()))?
-                .and_then(|s| s.model);
-            let session = inspect_session_for_binding(&state, &sid, rt, &cwd, existing_model, now)
-                .await
                 .map_err(|e| AppError::new(e, rid.clone()))?;
+            let session = if effective_mode == HostingMode::External {
+                inspect_session_for_external_binding(&state, &sid, rt, &cwd, existing_session, now)
+                    .await
+                    .map_err(|e| AppError::new(e, rid.clone()))?
+            } else {
+                let existing_model = existing_session.and_then(|s| s.model);
+                inspect_session_for_binding(&state, &sid, rt, &cwd, existing_model, now)
+                    .await
+                    .map_err(|e| AppError::new(e, rid.clone()))?
+            };
 
             if let Some(ref gid) = group_id {
                 let groups = state
@@ -1799,13 +2106,25 @@ async fn add_member(
                     rid,
                 ));
             }
-            (session, false, guard)
+            (session, false, effective_mode, guard)
         }
         AddMemberSessionBody::New {
             model,
             runtime,
             reasoning_effort,
+            hosting_mode: session_hosting_mode,
         } => {
+            if top_hosting_mode == Some(HostingMode::External)
+                || session_hosting_mode == Some(HostingMode::External)
+            {
+                return Err(AppError::new(
+                    DomainError::invalid_input(
+                        "validation_error",
+                        "新建托管会话不支持 external 模式",
+                    ),
+                    rid,
+                ));
+            }
             if model.contains('\0') {
                 return Err(AppError::new(
                     DomainError::invalid_input("validation_error", "Validation error"),
@@ -1935,6 +2254,7 @@ async fn add_member(
                     observed_at: Some(now),
                 },
                 true,
+                HostingMode::Managed,
                 guard,
             )
         }
@@ -1951,7 +2271,23 @@ async fn add_member(
         .remember_session_runtime(&session.id, &session.runtime);
 
     let initials: String = name.chars().take(2).collect::<String>().to_uppercase();
-    let activity = session_activity_for(&session.runtime, session.presence);
+    let (member_presence, activity, last_external_seen_at) =
+        if effective_hosting_mode == HostingMode::External {
+            (
+                Presence::Available,
+                external_session_activity_for(&session.runtime),
+                state
+                    .external_sessions
+                    .is_recently_active(&session.id)
+                    .then_some(now),
+            )
+        } else {
+            (
+                session.presence,
+                session_activity_for(&session.runtime, session.presence),
+                None,
+            )
+        };
     let member = Member {
         id: new_tsid(),
         kind: MemberKind::Agent,
@@ -1959,11 +2295,13 @@ async fn add_member(
         group_id,
         name,
         initials,
-        presence: session.presence,
+        presence: member_presence,
         activity,
         activity_source: session.runtime.clone(),
         observed_at: Some(now),
         deleted_at: None,
+        hosting_mode: effective_hosting_mode,
+        last_external_seen_at,
     };
 
     if let Err(err) = state
@@ -2079,7 +2417,17 @@ async fn bind_member(
                 rid.clone(),
             )
         })?;
+    let hosting_mode = body.hosting_mode.unwrap_or(HostingMode::Managed);
     if member.kind == MemberKind::Human {
+        if hosting_mode == HostingMode::External {
+            return Err(AppError::new(
+                DomainError::invalid_input(
+                    "human_member_hosting_mode_forbidden",
+                    "不能给固定用户成员设置外部会话模式",
+                ),
+                rid,
+            ));
+        }
         return Err(AppError::new(
             DomainError::conflict("human_member_bind_forbidden", "不能给固定用户成员绑定会话"),
             rid,
@@ -2104,15 +2452,21 @@ async fn bind_member(
     }
 
     let now = Utc::now();
-    let existing_model = state
+    let existing_session = state
         .storage
         .find_session(&ch.room_id, &sid)
         .await
-        .map_err(|e| AppError::new(e, rid.clone()))?
-        .and_then(|s| s.model);
-    let session = inspect_session_for_binding(&state, &sid, runtime, &cwd, existing_model, now)
-        .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    let session = if hosting_mode == HostingMode::External {
+        inspect_session_for_external_binding(&state, &sid, runtime, &cwd, existing_session, now)
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?
+    } else {
+        let existing_model = existing_session.and_then(|s| s.model);
+        inspect_session_for_binding(&state, &sid, runtime, &cwd, existing_model, now)
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?
+    };
 
     // Re-check active channel & working_path after runtime inspection.
     let latest_ch = state
@@ -2144,8 +2498,19 @@ async fn bind_member(
         .runtime_adapter
         .remember_session_runtime(&session.id, &session.runtime);
     member.session_id = Some(session.id.clone());
-    member.presence = session.presence;
-    member.activity = session_activity_for(&session.runtime, session.presence);
+    member.hosting_mode = hosting_mode;
+    if hosting_mode == HostingMode::External {
+        member.presence = Presence::Available;
+        member.activity = external_session_activity_for(&session.runtime);
+        member.last_external_seen_at = state
+            .external_sessions
+            .is_recently_active(&session.id)
+            .then_some(now);
+    } else {
+        member.presence = session.presence;
+        member.activity = session_activity_for(&session.runtime, session.presence);
+        member.last_external_seen_at = None;
+    }
     member.activity_source = session.runtime.clone();
     member.observed_at = Some(now);
     state
@@ -2224,6 +2589,8 @@ async fn unbind_member(
     };
     let now = Utc::now();
     member.session_id = None;
+    member.hosting_mode = HostingMode::Managed;
+    member.last_external_seen_at = None;
     member.presence = Presence::Unknown;
     member.activity = "未绑定会话".to_string();
     member.activity_source = "member".to_string();
@@ -3205,6 +3572,8 @@ mod tests {
                     activity_source: "user".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -3585,6 +3954,9 @@ mod tests {
                                             activity_source: "member".into(),
                                             observed_at: Some(Utc::now()),
                                             deleted_at: None,
+                                            hosting_mode:
+                                                conflua_domain::models::HostingMode::Managed,
+                                            last_external_seen_at: None,
                                         },
                                     )
                                     .await
@@ -3749,6 +4121,8 @@ mod tests {
                         activity_source: "codex".into(),
                         observed_at: Some(now),
                         deleted_at: None,
+                        hosting_mode: conflua_domain::models::HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await
@@ -4979,6 +5353,8 @@ mod tests {
                     activity_source: "user".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -5286,6 +5662,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await

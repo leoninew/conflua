@@ -137,6 +137,8 @@ async fn full_16_table_crud_constraints_search_and_dag() {
         activity_source: "ui".into(),
         observed_at: Some(now),
         deleted_at: None,
+        hosting_mode: conflua_domain::models::HostingMode::Managed,
+        last_external_seen_at: None,
     };
     let agent = Member {
         id: agent_id.clone(),
@@ -150,6 +152,8 @@ async fn full_16_table_crud_constraints_search_and_dag() {
         activity_source: "codex".into(),
         observed_at: Some(now),
         deleted_at: None,
+        hosting_mode: conflua_domain::models::HostingMode::Managed,
+        last_external_seen_at: None,
     };
     storage
         .insert_member(&room_id, &chan_id, &human)
@@ -227,6 +231,7 @@ async fn full_16_table_crud_constraints_search_and_dag() {
             error: None,
             submission_method: None,
             steered_turn_id: None,
+            delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
     };
     storage
@@ -550,6 +555,8 @@ async fn setup_channel_fixture(storage: &Storage) -> (String, String, String, St
                 activity_source: "ui".into(),
                 observed_at: Some(now),
                 deleted_at: None,
+                hosting_mode: conflua_domain::models::HostingMode::Managed,
+                last_external_seen_at: None,
             },
         )
         .await
@@ -571,6 +578,8 @@ async fn setup_channel_fixture(storage: &Storage) -> (String, String, String, St
                 activity_source: "codex".into(),
                 observed_at: Some(now),
                 deleted_at: None,
+                hosting_mode: conflua_domain::models::HostingMode::Managed,
+                last_external_seen_at: None,
             },
         )
         .await
@@ -926,6 +935,7 @@ async fn pending_delivery_probe_atomic_claim_prevents_double_claim_and_completes
             error: None,
             submission_method: None,
             steered_turn_id: None,
+            delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
     };
     let created1 = match storage
@@ -972,6 +982,7 @@ async fn pending_delivery_probe_atomic_claim_prevents_double_claim_and_completes
             error: None,
             submission_method: None,
             steered_turn_id: None,
+            delivery_mode: conflua_domain::models::DeliveryMode::Push,
         }],
     };
     storage
@@ -1236,6 +1247,8 @@ async fn channel_message_heads_summary_filters_active_excludes_human_and_reports
         activity_source: String::new(),
         observed_at: Some(base_time),
         deleted_at: None,
+        hosting_mode: conflua_domain::models::HostingMode::Managed,
+        last_external_seen_at: None,
     };
     storage
         .insert_member(
@@ -1424,6 +1437,537 @@ async fn channel_message_heads_summary_filters_active_excludes_human_and_reports
     let (_heads_after, has_active_after) =
         storage.list_channel_message_heads_summary().await.unwrap();
     assert!(has_active_after);
+
+    storage.pool().close().await;
+}
+
+#[tokio::test]
+async fn external_session_inbox_pull_ack_and_push_dispatch_isolation() {
+    use conflua_domain::models::{DeliveryMode, HostingMode};
+
+    let (_dir, storage) = setup_storage().await;
+    let now = Utc::now();
+    let room_id = new_tsid();
+    let ch_active = new_tsid();
+    let ch_extra = new_tsid();
+    let ch_archived = new_tsid();
+
+    storage
+        .insert_room(&Room {
+            id: room_id.clone(),
+            name: "Inbox Room".into(),
+            workspace_path: "/tmp/inbox-room".into(),
+            raw_workspace_path: "/tmp/inbox-room".into(),
+            description: String::new(),
+            created_at: Some(now),
+            archived_at: None,
+            repository_key: None,
+        })
+        .await
+        .unwrap();
+
+    for (cid, name, is_default, status) in [
+        (&ch_active, "general", true, ChannelStatus::Active),
+        (&ch_extra, "extra", false, ChannelStatus::Active),
+        (&ch_archived, "archived", false, ChannelStatus::Archived),
+    ] {
+        storage
+            .insert_channel(&Channel {
+                id: cid.clone(),
+                room_id: room_id.clone(),
+                name: name.into(),
+                description: String::new(),
+                working_path: "/tmp/inbox-room".into(),
+                is_default,
+                status,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: (status == ChannelStatus::Archived).then_some(now),
+            })
+            .await
+            .unwrap();
+    }
+
+    for (sid, runtime) in [
+        ("0194f1c1-1111-7000-8000-000000000001", "antigravity"),
+        ("0194f1c1-1111-7000-8000-000000000002", "codex"),
+    ] {
+        storage
+            .upsert_session(
+                &room_id,
+                &Session {
+                    id: sid.into(),
+                    name: sid.into(),
+                    provider: runtime.into(),
+                    runtime: runtime.into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: runtime == "codex",
+                },
+            )
+            .await
+            .unwrap();
+    }
+
+    let mk_member =
+        |id: &str, kind: MemberKind, sid: Option<&str>, hosting_mode: HostingMode| -> Member {
+            Member {
+                id: id.into(),
+                kind,
+                session_id: sid.map(str::to_string),
+                group_id: None,
+                name: id.into(),
+                initials: "MB".into(),
+                presence: Presence::Available,
+                activity: String::new(),
+                activity_source: "antigravity".into(),
+                observed_at: Some(now),
+                deleted_at: None,
+                hosting_mode,
+                last_external_seen_at: None,
+            }
+        };
+
+    storage
+        .insert_member(
+            &room_id,
+            &ch_active,
+            &mk_member("human-1", MemberKind::Human, None, HostingMode::Managed),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room_id,
+            &ch_active,
+            &mk_member(
+                "ext-lead",
+                MemberKind::Agent,
+                Some("0194f1c1-1111-7000-8000-000000000001"),
+                HostingMode::External,
+            ),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room_id,
+            &ch_active,
+            &mk_member(
+                "mgr-worker",
+                MemberKind::Agent,
+                Some("0194f1c1-1111-7000-8000-000000000002"),
+                HostingMode::Managed,
+            ),
+        )
+        .await
+        .unwrap();
+
+    // Extra active channel has ONLY an external member, plus archived channel has an external member.
+    storage
+        .insert_member(
+            &room_id,
+            &ch_extra,
+            &mk_member(
+                "ext-extra",
+                MemberKind::Agent,
+                Some("0194f1c1-1111-7000-8000-000000000001"),
+                HostingMode::External,
+            ),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room_id,
+            &ch_archived,
+            &mk_member("human-arch", MemberKind::Human, None, HostingMode::Managed),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room_id,
+            &ch_archived,
+            &mk_member(
+                "ext-arch",
+                MemberKind::Agent,
+                Some("0194f1c1-1111-7000-8000-000000000001"),
+                HostingMode::External,
+            ),
+        )
+        .await
+        .unwrap();
+
+    // Publish 2 pull deliveries for ext-lead + edge-case deliveries on separate messages
+    // (unique constraint is per (room, channel, message, target_member)).
+    let mut msg1 = Message {
+        id: "msg-1".into(),
+        publication_id: Some("pub-1".into()),
+        seq: 0,
+        sender_id: "mgr-worker".into(),
+        sender_name: "mgr-worker".into(),
+        content: "@ext-lead task 1 done".into(),
+        capabilities: vec![],
+        mentioned_member_ids: vec!["ext-lead".into()],
+        mentioned_group_ids: vec![],
+        group_mentions: vec![],
+        recipient_ids: vec!["ext-lead".into()],
+        reply_to_message_id: None,
+        created_at: now,
+        deliveries: vec![
+            Delivery {
+                id: "del-pull-1".into(),
+                target_member_id: "ext-lead".into(),
+                target_session_id: "0194f1c1-1111-7000-8000-000000000001".into(),
+                client_message_id: "cm-pull-1".into(),
+                status: DeliveryStatus::Queued,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: Some(now),
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+                delivery_mode: DeliveryMode::Pull,
+            },
+            // Edge case: even a pending delivery with delivery_mode = pull must be skipped.
+            Delivery {
+                id: "del-pending-pull-edge".into(),
+                target_member_id: "mgr-worker".into(),
+                target_session_id: "0194f1c1-1111-7000-8000-000000000002".into(),
+                client_message_id: "cm-pending-pull".into(),
+                status: DeliveryStatus::Pending,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: None,
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+                delivery_mode: DeliveryMode::Pull,
+            },
+        ],
+    };
+    storage
+        .publish_message_atomic(&room_id, &ch_active, &mut msg1)
+        .await
+        .unwrap();
+
+    let mut msg_edge = Message {
+        id: "msg-edge".into(),
+        publication_id: Some("pub-edge".into()),
+        seq: 0,
+        sender_id: "human-1".into(),
+        sender_name: "human-1".into(),
+        content: "edge guards".into(),
+        capabilities: vec![],
+        mentioned_member_ids: vec!["ext-lead".into(), "mgr-worker".into()],
+        mentioned_group_ids: vec![],
+        group_mentions: vec![],
+        recipient_ids: vec!["ext-lead".into(), "mgr-worker".into()],
+        reply_to_message_id: None,
+        created_at: now,
+        deliveries: vec![
+            // Edge case: even a pending push delivery targeting an external member must be skipped.
+            Delivery {
+                id: "del-pending-ext-edge".into(),
+                target_member_id: "ext-lead".into(),
+                target_session_id: "0194f1c1-1111-7000-8000-000000000001".into(),
+                client_message_id: "cm-pending-ext".into(),
+                status: DeliveryStatus::Pending,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: None,
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+                delivery_mode: DeliveryMode::Push,
+            },
+            // Pull-mode queued codex delivery must NEVER appear in Codex activation/observation.
+            Delivery {
+                id: "del-codex-pull-queued".into(),
+                target_member_id: "mgr-worker".into(),
+                target_session_id: "0194f1c1-1111-7000-8000-000000000002".into(),
+                client_message_id: "cm-codex-pull".into(),
+                status: DeliveryStatus::Queued,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: Some(now),
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: Some("qs-pull".into()),
+                receipt: None,
+                error: None,
+                submission_method: Some(SubmissionMethod::Queue),
+                steered_turn_id: None,
+                delivery_mode: DeliveryMode::Pull,
+            },
+        ],
+    };
+    storage
+        .publish_message_atomic(&room_id, &ch_active, &mut msg_edge)
+        .await
+        .unwrap();
+
+    // Background push probes must see ZERO pending deliveries and ZERO codex pull rows.
+    assert!(storage
+        .list_pending_delivery_channels(&HashSet::new())
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(storage
+        .claim_next_pending_delivery_in_channel(&room_id, &ch_active, &HashSet::new(), now)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(storage
+        .list_unconfirmed_codex_inputs()
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(storage
+        .list_queued_activation_candidates(&HashSet::new(), now)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(!storage
+        .claim_activation_atomic(
+            &room_id,
+            &ch_active,
+            "0194f1c1-1111-7000-8000-000000000002",
+            "qs-pull",
+            Some("cm-codex-pull"),
+            now
+        )
+        .await
+        .unwrap());
+
+    // Publish second pull delivery for ext-lead + valid push delivery for mgr-worker.
+    let mut msg2 = Message {
+        id: "msg-2".into(),
+        publication_id: Some("pub-2".into()),
+        seq: 0,
+        sender_id: "human-1".into(),
+        sender_name: "human-1".into(),
+        content: "@ext-lead @mgr-worker check in".into(),
+        capabilities: vec![],
+        mentioned_member_ids: vec!["ext-lead".into(), "mgr-worker".into()],
+        mentioned_group_ids: vec![],
+        group_mentions: vec![],
+        recipient_ids: vec!["ext-lead".into(), "mgr-worker".into()],
+        reply_to_message_id: None,
+        created_at: now,
+        deliveries: vec![
+            Delivery {
+                id: "del-pull-2".into(),
+                target_member_id: "ext-lead".into(),
+                target_session_id: "0194f1c1-1111-7000-8000-000000000001".into(),
+                client_message_id: "cm-pull-2".into(),
+                status: DeliveryStatus::Queued,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: Some(now),
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+                delivery_mode: DeliveryMode::Pull,
+            },
+            Delivery {
+                id: "del-push-managed".into(),
+                target_member_id: "mgr-worker".into(),
+                target_session_id: "0194f1c1-1111-7000-8000-000000000002".into(),
+                client_message_id: "cm-push-managed".into(),
+                status: DeliveryStatus::Pending,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: None,
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+                delivery_mode: DeliveryMode::Push,
+            },
+        ],
+    };
+    storage
+        .publish_message_atomic(&room_id, &ch_active, &mut msg2)
+        .await
+        .unwrap();
+
+    // Only the managed push delivery is claimable.
+    let claimed = storage
+        .claim_next_pending_delivery_in_channel(&room_id, &ch_active, &HashSet::new(), now)
+        .await
+        .unwrap()
+        .expect("managed push delivery must be claimed");
+    assert_eq!(claimed.delivery.id, "del-push-managed");
+    assert_eq!(claimed.delivery.delivery_mode, DeliveryMode::Push);
+    assert_eq!(claimed.target_member_hosting_mode, HostingMode::Managed);
+
+    // Inbox pagination & chronological ordering.
+    let page1 = storage
+        .list_member_inbox(&room_id, &ch_active, "ext-lead", 1, false)
+        .await
+        .unwrap();
+    assert!(page1.has_more);
+    assert_eq!(page1.items.len(), 1);
+    assert_eq!(page1.items[0].delivery_id, "del-pull-1");
+    assert_eq!(page1.items[0].message.seq, msg1.seq);
+    assert!(page1.event_id > 0);
+
+    let full = storage
+        .list_member_inbox(&room_id, &ch_active, "ext-lead", 50, false)
+        .await
+        .unwrap();
+    assert!(!full.has_more);
+    assert_eq!(
+        full.items
+            .iter()
+            .map(|i| i.delivery_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["del-pull-1", "del-pull-2"]
+    );
+
+    // Empty ack selector rejected with 422 validation_error.
+    let bad_ack = storage
+        .ack_member_inbox_atomic(&room_id, &ch_active, "ext-lead", &[], None, now)
+        .await
+        .unwrap_err();
+    assert_eq!(bad_ack.code, "validation_error");
+
+    // Ack by delivery_ids transitions to received + emits delivery event; repeat is idempotent.
+    let ev_before = storage.latest_event_id(&room_id, &ch_active).await.unwrap();
+    let ack1 = storage
+        .ack_member_inbox_atomic(
+            &room_id,
+            &ch_active,
+            "ext-lead",
+            &["del-pull-1".to_string()],
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ack1.acked_count, 1);
+    assert_eq!(ack1.delivery_ids, vec!["del-pull-1"]);
+    assert!(ack1.event_id > ev_before);
+
+    let events = storage
+        .list_room_events_after(&room_id, &ch_active, ev_before, 20)
+        .await
+        .unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e.kind == "delivery" && e.entity_id == "del-pull-1"));
+
+    let ack1_dup = storage
+        .ack_member_inbox_atomic(
+            &room_id,
+            &ch_active,
+            "ext-lead",
+            &["del-pull-1".to_string()],
+            None,
+            now,
+        )
+        .await
+        .unwrap();
+    assert_eq!(ack1_dup.acked_count, 0);
+    assert!(ack1_dup.delivery_ids.is_empty());
+
+    // include_acked=false returns only del-pull-2; include_acked=true returns both.
+    let unacked = storage
+        .list_member_inbox(&room_id, &ch_active, "ext-lead", 50, false)
+        .await
+        .unwrap();
+    assert_eq!(unacked.items.len(), 1);
+    assert_eq!(unacked.items[0].delivery_id, "del-pull-2");
+
+    let with_acked = storage
+        .list_member_inbox(&room_id, &ch_active, "ext-lead", 50, true)
+        .await
+        .unwrap();
+    assert_eq!(with_acked.items.len(), 2);
+    assert_eq!(with_acked.items[0].status, DeliveryStatus::Received);
+    assert!(with_acked.items[0].received_at.is_some());
+
+    // Ack remaining via up_to_seq.
+    let ack2 = storage
+        .ack_member_inbox_atomic(&room_id, &ch_active, "ext-lead", &[], Some(msg2.seq), now)
+        .await
+        .unwrap();
+    assert_eq!(ack2.acked_count, 1);
+    assert_eq!(ack2.delivery_ids, vec!["del-pull-2"]);
+
+    // Archived channel: read inbox works, ack rejected with 409 channel_archived.
+    let arch_inbox = storage
+        .list_member_inbox(&room_id, &ch_archived, "ext-arch", 50, false)
+        .await
+        .unwrap();
+    assert!(arch_inbox.items.is_empty());
+    let arch_ack_err = storage
+        .ack_member_inbox_atomic(&room_id, &ch_archived, "ext-arch", &[], Some(1), now)
+        .await
+        .unwrap_err();
+    assert_eq!(arch_ack_err.code, "channel_archived");
+
+    // Deleting ch_extra (external-only) returns 0 sessions to close!
+    let extra_sids = storage
+        .delete_channel_atomic(&room_id, &ch_extra, now, true)
+        .await
+        .unwrap();
+    assert!(extra_sids.is_empty());
+
+    // Clear submitting delivery before room delete, then verify delete_room_atomic returns ONLY
+    // the managed session ID (skipping the external session ID).
+    let mut done_push = claimed.delivery;
+    done_push.status = DeliveryStatus::Received;
+    done_push.received_at = Some(now);
+    storage
+        .complete_delivery_atomic(&room_id, &ch_active, &msg2.id, &done_push)
+        .await
+        .unwrap();
+    let room_sids = storage.delete_room_atomic(&room_id, now).await.unwrap();
+    assert_eq!(room_sids, vec!["0194f1c1-1111-7000-8000-000000000002"]);
 
     storage.pool().close().await;
 }

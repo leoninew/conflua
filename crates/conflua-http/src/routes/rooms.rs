@@ -391,6 +391,8 @@ fn build_fixed_human_member() -> Member {
         activity_source: "user".to_string(),
         observed_at: None,
         deleted_at: None,
+        hosting_mode: conflua_domain::models::HostingMode::Managed,
+        last_external_seen_at: None,
     }
 }
 
@@ -1045,7 +1047,7 @@ async fn delete_channel(
         if ch.status != ChannelStatus::Archived && !query.close_session {
             let active_sessions = state
                 .storage
-                .list_active_channel_session_ids(&ch.room_id, &ch.id)
+                .list_active_managed_channel_session_ids(&ch.room_id, &ch.id)
                 .await
                 .map_err(|e| AppError::new(e, rid.clone()))?;
             if !active_sessions.is_empty() {
@@ -1327,7 +1329,7 @@ async fn archive_channel(
 
     let session_ids = state
         .storage
-        .list_active_channel_session_ids(&ch.room_id, &ch.id)
+        .list_active_managed_channel_session_ids(&ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
 
@@ -2376,6 +2378,8 @@ mod tests {
                     activity_source: String::new(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -2396,6 +2400,8 @@ mod tests {
                     activity_source: String::new(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -2508,6 +2514,8 @@ mod tests {
                     activity_source: String::new(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -3035,6 +3043,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -3056,6 +3066,8 @@ mod tests {
                         activity_source: "codex".into(),
                         observed_at: Some(now),
                         deleted_at: None,
+                        hosting_mode: conflua_domain::models::HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await
@@ -3356,6 +3368,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -4102,6 +4116,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -4122,6 +4138,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await

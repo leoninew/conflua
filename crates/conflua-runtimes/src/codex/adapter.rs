@@ -134,6 +134,14 @@ impl CodexAdapter {
         }
     }
 
+    /// Return canonical IDs of Codex threads currently subscribed/managed by this adapter.
+    pub fn active_managed_session_ids(&self) -> Vec<String> {
+        self.subscribed_threads
+            .lock()
+            .map(|set| set.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
     fn is_subscribed(&self, thread_id: &str) -> bool {
         self.subscribed_threads
             .lock()

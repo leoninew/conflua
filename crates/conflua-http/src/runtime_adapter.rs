@@ -7,7 +7,8 @@ use chrono::Utc;
 use conflua_domain::domain_error::DomainError;
 use conflua_domain::markdown::{inline_images, rewrite_managed_images};
 use conflua_domain::models::{
-    CapabilityReference, Delivery, DeliveryStatus, Presence, SubmissionMethod,
+    CapabilityReference, Delivery, DeliveryMode, DeliveryStatus, HostingMode, Presence,
+    SubmissionMethod,
 };
 use conflua_runtimes::agent_setup::AgentSetupService;
 use conflua_runtimes::codex::CodexQueueHead;
@@ -31,10 +32,37 @@ use regex::Regex;
 use serde_json::{json, Value};
 
 use crate::ports::{BoxFuture, RuntimeAdapterPort};
+use crate::state::ExternalSessionTracker;
 
 const UNCERTAIN_SUBMISSION_ERROR: &str = "提交结果未知，请先核查会话再决定是否重发";
 const DEFAULT_DEFERRED_REASON: &str = "投递暂时不可用，稍后重试";
+const EXTERNAL_SESSION_COLLISION_NOTE: &str =
+    "检测到该会话近期在外部终端活跃，已延迟自动拉起以避免进程冲突；建议切换为外部会话（external）模式";
 const DEFER_RETRY_MAX_SECONDS: i64 = 30;
+
+fn adapter_external_trackers() -> &'static Mutex<HashMap<usize, ExternalSessionTracker>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<usize, ExternalSessionTracker>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_adapter_external_sessions(ptr: usize, tracker: ExternalSessionTracker) {
+    if let Ok(mut guard) = adapter_external_trackers().lock() {
+        guard.insert(ptr, tracker);
+    }
+}
+
+fn unregister_adapter_external_sessions(ptr: usize) {
+    if let Ok(mut guard) = adapter_external_trackers().lock() {
+        guard.remove(&ptr);
+    }
+}
+
+pub(crate) fn lookup_adapter_external_sessions(ptr: usize) -> Option<ExternalSessionTracker> {
+    adapter_external_trackers()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(&ptr).cloned())
+}
 const ACTIVATION_CHECK_COOLDOWN: Duration = Duration::from_secs(2);
 const ACTIVATION_CHECK_PRUNE_AFTER: Duration = Duration::from_secs(60);
 const ACTIVATION_REQUESTED_NOTE: &str = "已请求启动原队列首项，等待接收确认";
@@ -237,15 +265,24 @@ pub struct LiveRuntimeAdapter {
     manager: Arc<RuntimeManager>,
     agent_setup: Arc<AgentSetupService>,
     dispatcher_wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    external_sessions: ExternalSessionTracker,
 }
 
 impl LiveRuntimeAdapter {
     pub fn new(manager: Arc<RuntimeManager>) -> Self {
+        Self::new_with_external_sessions(manager, ExternalSessionTracker::default())
+    }
+
+    pub fn new_with_external_sessions(
+        manager: Arc<RuntimeManager>,
+        external_sessions: ExternalSessionTracker,
+    ) -> Self {
         let agent_setup = Arc::new(manager.agent_setup().clone());
         Self {
             manager,
             agent_setup,
             dispatcher_wake: Mutex::new(None),
+            external_sessions,
         }
     }
 
@@ -253,10 +290,20 @@ impl LiveRuntimeAdapter {
         &self.manager
     }
 
+    pub fn external_sessions(&self) -> &ExternalSessionTracker {
+        &self.external_sessions
+    }
+
     pub fn set_dispatcher_wake(&self, wake: Arc<dyn Fn() + Send + Sync>) {
         if let Ok(mut guard) = self.dispatcher_wake.lock() {
             *guard = Some(wake);
         }
+    }
+}
+
+impl Drop for LiveRuntimeAdapter {
+    fn drop(&mut self) {
+        unregister_adapter_external_sessions(self as *const Self as *const () as usize);
     }
 }
 
@@ -969,6 +1016,7 @@ fn project_delivery_content_and_images(
 pub struct StorageDeliveryCoordinator {
     storage: Storage,
     manager: Arc<RuntimeManager>,
+    external_sessions: ExternalSessionTracker,
     images_root: Option<PathBuf>,
     delivery_contexts: Mutex<HashMap<String, (String, String, String, Delivery)>>,
     retry_counts: Mutex<HashMap<String, u32>>,
@@ -986,6 +1034,7 @@ impl StorageDeliveryCoordinator {
         Self {
             storage,
             manager,
+            external_sessions: ExternalSessionTracker::default(),
             images_root: None,
             delivery_contexts: Mutex::new(HashMap::new()),
             retry_counts: Mutex::new(HashMap::new()),
@@ -1002,6 +1051,24 @@ impl StorageDeliveryCoordinator {
     pub fn with_images_root(mut self, images_root: PathBuf) -> Self {
         self.images_root = Some(images_root);
         self
+    }
+
+    pub fn with_external_sessions(mut self, tracker: ExternalSessionTracker) -> Self {
+        self.external_sessions = tracker;
+        self
+    }
+
+    pub fn external_sessions(&self) -> &ExternalSessionTracker {
+        &self.external_sessions
+    }
+
+    fn is_external_collision(&self, session_id: &str) -> bool {
+        let managed_live = self
+            .manager
+            .active_managed_session_ids()
+            .into_iter()
+            .any(|active| active.eq_ignore_ascii_case(session_id));
+        !managed_live && self.external_sessions.is_recently_active(session_id)
     }
 
     pub fn set_request_presence(&self, callback: SessionActivityCallback) {
@@ -1181,6 +1248,15 @@ impl StorageDeliveryCoordinator {
                     .await;
                 return;
             }
+        }
+
+        if self.is_external_collision(session_id) {
+            tracing::warn!(
+                session_id = %session_id,
+                queued_submission_id = %head.id,
+                "external_session_collision_prevented"
+            );
+            return;
         }
 
         if !self
@@ -1452,6 +1528,12 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                     continue;
                 };
 
+                if claimed.delivery.delivery_mode == DeliveryMode::Pull
+                    || claimed.target_member_hosting_mode == HostingMode::External
+                {
+                    continue;
+                }
+
                 if let Some(ref rt) = claimed.session_runtime {
                     if let Some(kind) = RuntimeKind::parse(rt) {
                         self.manager
@@ -1531,6 +1613,20 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
         Box::pin(async move {
             let delivery_id = work.request.delivery_id.clone();
             let sid = work.request.target_session_id.clone();
+            if self.is_external_collision(&sid) {
+                tracing::warn!(
+                    delivery_id = %delivery_id,
+                    session_id = %sid,
+                    "external_session_collision_prevented"
+                );
+                return Some(DeliveryOutcome {
+                    delivery_id,
+                    target_session_id: sid,
+                    kind: DeliveryOutcomeKind::Deferred,
+                    receipt: None,
+                    error: Some(EXTERNAL_SESSION_COLLISION_NOTE.to_string()),
+                });
+            }
             match self.manager.deliver(&work.request).await {
                 Ok(receipt) => Some(DeliveryOutcome {
                     delivery_id,
@@ -1863,6 +1959,10 @@ impl StoragePresenceRefresher {
     }
 
     async fn refresh_rows(&self, rows: Vec<ActiveBoundSessionRow>) {
+        let rows: Vec<ActiveBoundSessionRow> = rows
+            .into_iter()
+            .filter(|row| row.hosting_mode != HostingMode::External)
+            .collect();
         if rows.is_empty() {
             return;
         }
@@ -2002,7 +2102,15 @@ pub fn start_live_runtimes_with_schema(
     let prefs_fn = Arc::new(move || preferences.load().unwrap_or_default());
     let cfg = RuntimeManagerConfig::new(conflua_url, user_root.clone());
     let manager = Arc::new(RuntimeManager::new(cfg, prefs_fn));
-    let adapter = Arc::new(LiveRuntimeAdapter::new(Arc::clone(&manager)));
+    let external_sessions = ExternalSessionTracker::default();
+    let adapter = Arc::new(LiveRuntimeAdapter::new_with_external_sessions(
+        Arc::clone(&manager),
+        external_sessions.clone(),
+    ));
+    register_adapter_external_sessions(
+        Arc::as_ptr(&adapter) as *const () as usize,
+        external_sessions.clone(),
+    );
 
     let (dispatch_lock, lock_verify_interval): (Arc<dyn DispatchLock>, Duration) =
         match storage.pool() {
@@ -2049,7 +2157,8 @@ pub fn start_live_runtimes_with_schema(
 
     let coord = Arc::new(
         StorageDeliveryCoordinator::new(storage, Arc::clone(&manager))
-            .with_images_root(user_root.join("data").join("rooms")),
+            .with_images_root(user_root.join("data").join("rooms"))
+            .with_external_sessions(external_sessions),
     );
     coord.set_request_presence(request_presence);
     let runner = DeliveryRunner::start(
@@ -2155,6 +2264,8 @@ mod tests {
                     activity_source: "ui".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -2175,6 +2286,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -2245,6 +2358,7 @@ mod tests {
                 error: None,
                 submission_method: None,
                 steered_turn_id: None,
+                delivery_mode: conflua_domain::models::DeliveryMode::Push,
             }],
         };
         let created = match storage
@@ -2314,6 +2428,7 @@ mod tests {
                 error: None,
                 submission_method: None,
                 steered_turn_id: None,
+                delivery_mode: conflua_domain::models::DeliveryMode::Push,
             }],
         };
         let crash_created = match storage
@@ -2477,6 +2592,8 @@ mod tests {
                     activity_source: "ui".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -2497,6 +2614,8 @@ mod tests {
                     activity_source: "antigravity".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -2559,6 +2678,7 @@ mod tests {
                         error: None,
                         submission_method: None,
                         steered_turn_id: None,
+                        delivery_mode: conflua_domain::models::DeliveryMode::Push,
                     }],
                 };
                 storage
@@ -3002,6 +3122,8 @@ for raw in sys.stdin:
                     activity_source: "ui".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -3022,6 +3144,8 @@ for raw in sys.stdin:
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -3067,6 +3191,7 @@ for raw in sys.stdin:
                 error: None,
                 submission_method: None,
                 steered_turn_id: None,
+                delivery_mode: conflua_domain::models::DeliveryMode::Push,
             }],
         };
         storage
@@ -3174,6 +3299,7 @@ for raw in sys.stdin:
                 error: Some(UNCERTAIN_SUBMISSION_ERROR.into()),
                 submission_method: None,
                 steered_turn_id: None,
+                delivery_mode: conflua_domain::models::DeliveryMode::Push,
             }],
         };
         storage
@@ -3326,5 +3452,288 @@ for raw in sys.stdin:
         assert!(images[1].path.ends_with("/shot.png"));
         assert_eq!(images[0].media_type, "image/png");
         assert_eq!(images[1].media_type, "image/png");
+    }
+
+    #[tokio::test]
+    async fn coordinator_skips_pull_and_external_and_defers_external_collision_without_spawn() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("collision-guard.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "Room".into(),
+                workspace_path: dir.path().to_string_lossy().to_string(),
+                raw_workspace_path: dir.path().to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "general".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+
+        let ext_sid = "0194f1c1-1111-7000-8000-000000000101";
+        let managed_collide_sid = "0194f1c1-1111-7000-8000-000000000102";
+        for (sid, mid, mode) in [
+            (ext_sid, "m-ext", HostingMode::External),
+            (managed_collide_sid, "m-collide", HostingMode::Managed),
+        ] {
+            storage
+                .upsert_session(
+                    "r1",
+                    &Session {
+                        id: sid.into(),
+                        name: mid.into(),
+                        provider: "antigravity".into(),
+                        runtime: "antigravity".into(),
+                        model: None,
+                        presence: Presence::Available,
+                        observed_at: Some(now),
+                        can_rename: false,
+                    },
+                )
+                .await
+                .unwrap();
+            storage
+                .insert_member(
+                    "r1",
+                    "c1",
+                    &Member {
+                        id: mid.into(),
+                        kind: MemberKind::Agent,
+                        session_id: Some(sid.into()),
+                        group_id: None,
+                        name: mid.into(),
+                        initials: "AG".into(),
+                        presence: Presence::Available,
+                        activity: if mode == HostingMode::External {
+                            "外部会话待拉取".into()
+                        } else {
+                            "idle".into()
+                        },
+                        activity_source: "antigravity".into(),
+                        observed_at: Some(now),
+                        deleted_at: None,
+                        hosting_mode: mode,
+                        last_external_seen_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "u1".into(),
+                    kind: MemberKind::Human,
+                    session_id: None,
+                    group_id: None,
+                    name: "用户".into(),
+                    initials: "用".into(),
+                    presence: Presence::Available,
+                    activity: "online".into(),
+                    activity_source: "user".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                    hosting_mode: HostingMode::Managed,
+                    last_external_seen_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Publish a pull delivery for m-ext -> must NEVER be claimed by coordinator.
+        let mut pull_msg = Message {
+            id: new_tsid(),
+            publication_id: Some("pub-pull".into()),
+            seq: 0,
+            sender_id: "u1".into(),
+            sender_name: "用户".into(),
+            content: "@m-ext ping".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec!["m-ext".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["m-ext".into()],
+            reply_to_message_id: None,
+            created_at: now,
+            deliveries: vec![Delivery {
+                id: "d-pull".into(),
+                target_member_id: "m-ext".into(),
+                target_session_id: ext_sid.into(),
+                client_message_id: "cm-pull".into(),
+                status: DeliveryStatus::Queued,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: Some(now),
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+                delivery_mode: DeliveryMode::Pull,
+            }],
+        };
+        storage
+            .publish_message_atomic("r1", "c1", &mut pull_msg)
+            .await
+            .unwrap();
+
+        let prefs = Arc::new(PreferencesStore::new(dir.path().join("prefs.json")));
+        let prefs_fn = Arc::new(move || prefs.load().unwrap_or_default());
+        let cfg = RuntimeManagerConfig::new("http://127.0.0.1:9081", dir.path().to_path_buf());
+        let manager = Arc::new(RuntimeManager::new(cfg, prefs_fn));
+        let tracker = ExternalSessionTracker::default();
+        let coord = StorageDeliveryCoordinator::new(storage.clone(), Arc::clone(&manager))
+            .with_external_sessions(tracker.clone());
+
+        assert!(coord
+            .claim_delivery(&HashSet::new())
+            .await
+            .unwrap()
+            .is_none());
+
+        // Publish a managed push delivery for m-collide, but mark its session recently active
+        // in ExternalSessionTracker -> submit() must defer WITHOUT invoking manager.deliver()!
+        tracker.mark_seen(managed_collide_sid);
+        let mut collide_msg = Message {
+            id: new_tsid(),
+            publication_id: Some("pub-collide".into()),
+            seq: 0,
+            sender_id: "u1".into(),
+            sender_name: "用户".into(),
+            content: "@m-collide ping".into(),
+            capabilities: vec![],
+            mentioned_member_ids: vec!["m-collide".into()],
+            mentioned_group_ids: vec![],
+            group_mentions: vec![],
+            recipient_ids: vec!["m-collide".into()],
+            reply_to_message_id: None,
+            created_at: now,
+            deliveries: vec![Delivery {
+                id: "d-collide".into(),
+                target_member_id: "m-collide".into(),
+                target_session_id: managed_collide_sid.into(),
+                client_message_id: "cm-collide".into(),
+                status: DeliveryStatus::Pending,
+                updated_at: now,
+                deleted_at: None,
+                queued_at: None,
+                received_at: None,
+                received_item_id: None,
+                received_turn_id: None,
+                activation_attempted_at: None,
+                note: None,
+                queued_submission_id: None,
+                receipt: None,
+                error: None,
+                submission_method: None,
+                steered_turn_id: None,
+                delivery_mode: DeliveryMode::Push,
+            }],
+        };
+        storage
+            .publish_message_atomic("r1", "c1", &mut collide_msg)
+            .await
+            .unwrap();
+
+        let claimed = coord
+            .claim_delivery(&HashSet::new())
+            .await
+            .unwrap()
+            .expect("managed delivery should be claimed before submit guard");
+        let outcome = coord
+            .submit(claimed)
+            .await
+            .expect("collision guard must return Deferred outcome");
+        assert_eq!(outcome.kind, DeliveryOutcomeKind::Deferred);
+        assert_eq!(
+            outcome.error.as_deref(),
+            Some(EXTERNAL_SESSION_COLLISION_NOTE)
+        );
+
+        coord.complete(outcome).await;
+        let reloaded = storage
+            .find_message("r1", "c1", &collide_msg.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(reloaded.deliveries[0].status, DeliveryStatus::Pending);
+        assert_eq!(
+            reloaded.deliveries[0].note.as_deref(),
+            Some(EXTERNAL_SESSION_COLLISION_NOTE)
+        );
+
+        // StoragePresenceRefresher must skip external members and NOT overwrite them to Offline.
+        let refresher = StoragePresenceRefresher::new(storage.clone(), Arc::clone(&manager));
+        refresher.refresh_all(true).await;
+        refresher.refresh_session(ext_sid).await;
+        let ext_after = storage
+            .find_member("r1", "c1", "m-ext")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ext_after.presence, Presence::Available);
+        assert_eq!(ext_after.activity, "外部会话待拉取");
+    }
+
+    #[tokio::test]
+    async fn start_live_runtimes_shares_external_session_tracker_with_app_state() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("shared-tracker.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let prefs = Arc::new(PreferencesStore::new(dir.path().join("prefs.json")));
+
+        let (adapter, handle) = start_live_runtimes_with_schema(
+            "http://127.0.0.1:9081",
+            dir.path().to_path_buf(),
+            storage.clone(),
+            prefs,
+            None,
+        );
+        let state = crate::state::AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap()
+        .with_runtime_adapter(adapter.clone());
+
+        let sid = "0194f1c1-1111-7000-8000-000000000777";
+        state.external_sessions.mark_seen(sid);
+        assert!(adapter.external_sessions().is_recently_active(sid));
+
+        handle.shutdown().await;
     }
 }

@@ -6,7 +6,7 @@ use axum::{Json, Router};
 use chrono::Utc;
 use conflua_domain::domain_error::{DomainError, DomainErrorKind};
 use conflua_domain::models::{
-    canonical_session_id, AgentRuntime, Channel, Member, MemberKind, Presence, Session,
+    canonical_session_id, AgentRuntime, Channel, HostingMode, Member, MemberKind, Presence, Session,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -195,6 +195,7 @@ struct ResolvedMemberSession {
     session_id: String,
     cwd: String,
     runtime: String,
+    hosting_mode: HostingMode,
     session: Option<Session>,
 }
 
@@ -264,6 +265,7 @@ async fn resolve_member_session(
         session_id: sid,
         cwd,
         runtime,
+        hosting_mode: member.hosting_mode,
         session,
     })
 }
@@ -331,6 +333,15 @@ async fn member_interrupt(
         Some(("member_interrupt_unsupported", "该成员不支持打断")),
     )
     .await?;
+    if resolved.hosting_mode == HostingMode::External {
+        return Err(AppError::new(
+            DomainError::conflict(
+                "external_member_operation_unsupported",
+                "外部会话成员由外部终端管理，不支持打断操作",
+            ),
+            rid,
+        ));
+    }
     let res = state
         .runtime_adapter
         .interrupt_session(&resolved.session_id)
@@ -372,6 +383,17 @@ async fn member_resume(
                 rid.clone(),
             )
         })?;
+    if member.hosting_mode == HostingMode::External {
+        return Err(AppError::new(
+            DomainError::conflict(
+                "external_member_operation_unsupported",
+                "外部会话成员由外部终端管理，不支持托管恢复",
+            )
+            .with_extra("outcome", json!("rejected"))
+            .with_extra("phase", json!("resolve_member")),
+            rid,
+        ));
+    }
     let sid = match (&member.kind, member.session_id.as_deref()) {
         (MemberKind::Agent, Some(s)) if !s.trim().is_empty() => s.trim().to_string(),
         _ => {
@@ -409,6 +431,26 @@ async fn member_resume(
         .remember_session_runtime(&sid, &runtime);
 
     let _session_lock = state.session_guard.lock(&sid).await;
+
+    let managed_live = state
+        .runtime_adapter
+        .active_managed_session_ids()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .any(|active| active.eq_ignore_ascii_case(&sid));
+    if !managed_live && state.external_sessions.is_recently_active(&sid) {
+        return Err(AppError::new(
+            DomainError::conflict(
+                "external_session_active",
+                "该会话近期在外部终端活跃，已阻止自动拉起以避免进程冲突；建议切换为外部会话模式或关闭外部终端后再试",
+            )
+            .with_extra("outcome", json!("rejected"))
+            .with_extra("phase", json!("external_collision_guard"))
+            .with_extra("sessionId", json!(sid)),
+            rid,
+        ));
+    }
 
     let res = state
         .runtime_adapter
@@ -530,6 +572,15 @@ async fn member_close_session(
                 rid.clone(),
             )
         })?;
+    if member.hosting_mode == HostingMode::External {
+        return Err(AppError::new(
+            DomainError::conflict(
+                "external_member_operation_unsupported",
+                "外部会话成员由外部终端管理，不支持关闭会话",
+            ),
+            rid,
+        ));
+    }
     let sid = match (&member.kind, member.session_id.as_deref()) {
         (MemberKind::Agent, Some(s)) if !s.trim().is_empty() => s.trim().to_string(),
         _ => {
@@ -1869,6 +1920,8 @@ mod tests {
                         activity_source: "codex".into(),
                         observed_at: Some(now),
                         deleted_at: None,
+                        hosting_mode: conflua_domain::models::HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await

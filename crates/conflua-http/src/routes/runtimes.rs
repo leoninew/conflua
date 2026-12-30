@@ -10,7 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use conflua_domain::domain_error::{DomainError, DomainErrorKind};
-use conflua_domain::models::{AgentRuntime, MemberKind};
+use conflua_domain::models::{AgentRuntime, HostingMode, MemberKind};
 use conflua_remote::RemoteRequestContext;
 use conflua_runtimes::agent_setup::{AgentSetupError, AgentSetupService};
 use conflua_runtimes::terminal::{TerminalActivityEvent, TerminalSubscribeError};
@@ -413,6 +413,14 @@ async fn resolve_member_terminal_target(
             close_code: 4404,
         })?;
 
+    if member.hosting_mode == HostingMode::External {
+        return Err(WsErrorPayload {
+            code: "external_member_operation_unsupported".into(),
+            message: "外部会话成员由外部终端管理，不支持查看终端输出".into(),
+            close_code: 4409,
+        });
+    }
+
     let session_id = member
         .session_id
         .as_deref()
@@ -653,19 +661,29 @@ async fn ws_member_terminal_stream(
     State(state): State<AppState>,
     Path((channel_id, member_id)): Path<(String, String)>,
     QueryParams(query): QueryParams<TerminalStreamQuery>,
-    ws: WebSocketUpgrade,
+    ext: Option<Extension<RequestId>>,
+    ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
+    let rid = get_req_id(ext.as_ref());
     let resolved = resolve_member_terminal_target(&state, &channel_id, &member_id).await;
-    ws.on_upgrade(move |mut socket| async move {
-        match resolved {
-            Ok((session_id, runtime)) => {
-                handle_terminal_ws(socket, state, session_id, runtime, query.format).await;
+    match ws {
+        Ok(upgrade) => upgrade.on_upgrade(move |mut socket| async move {
+            match resolved {
+                Ok((session_id, runtime)) => {
+                    handle_terminal_ws(socket, state, session_id, runtime, query.format).await;
+                }
+                Err(err) => {
+                    send_ws_error(&mut socket, &err).await;
+                }
             }
-            Err(err) => {
-                send_ws_error(&mut socket, &err).await;
+        }),
+        Err(rejection) => match resolved {
+            Err(err) if err.code == "external_member_operation_unsupported" => {
+                AppError::new(DomainError::conflict(err.code, err.message), rid).into_response()
             }
-        }
-    })
+            _ => rejection.into_response(),
+        },
+    }
 }
 
 async fn ws_session_terminal_stream(
@@ -1120,6 +1138,8 @@ mod tests {
                     activity_source: String::new(),
                     observed_at: None,
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -1140,6 +1160,8 @@ mod tests {
                     activity_source: String::new(),
                     observed_at: None,
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -1160,6 +1182,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -1878,5 +1902,68 @@ mod tests {
         // Clean up background job via Wave 2A close()
         release.store(true, std::sync::atomic::Ordering::SeqCst);
         setup_svc.close(Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn member_terminal_stream_rejects_external_member_over_http_and_ws() {
+        use axum::body::Body;
+        use tower::ServiceExt as _;
+
+        let (_dir, state, prepared) = setup_ws_state(false, false).await;
+        state
+            .storage
+            .update_member_hosting_mode_atomic(
+                "r1",
+                "ch1",
+                "m_agent",
+                HostingMode::External,
+                None,
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+        let app = build_app(state);
+
+        // Plain HTTP GET returns 409 external_member_operation_unsupported
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/channel/ch1/member/m_agent/terminal/stream")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        let body: Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), 4096).await.unwrap())
+                .unwrap();
+        assert_eq!(body["code"], "external_member_operation_unsupported");
+
+        // WebSocket upgrade sends error frame + 4409 close without calling prepare_terminal
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let mut ws = connect_ws(
+            addr,
+            "/api/channel/ch1/member/m_agent/terminal/stream?format=events",
+        )
+        .await;
+        let (op1, payload1) = read_ws_frame(&mut ws).await;
+        assert_eq!(op1, 1);
+        let err_json: Value = serde_json::from_slice(&payload1).unwrap();
+        assert_eq!(err_json["type"], "error");
+        assert_eq!(err_json["code"], "external_member_operation_unsupported");
+        let (op2, close_payload) = read_ws_frame(&mut ws).await;
+        assert_eq!(op2, 8);
+        assert_eq!(
+            u16::from_be_bytes([close_payload[0], close_payload[1]]),
+            4409
+        );
+        assert!(prepared.lock().unwrap().is_empty());
+        server.abort();
     }
 }

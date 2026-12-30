@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::DomainError;
 use conflua_domain::models::{
-    CapabilityReference, Delivery, DeliveryStatus, MemberContextQuery, Message,
-    MessageGroupMention, RoomEvent, SubmissionMethod,
+    CapabilityReference, Delivery, DeliveryMode, DeliveryStatus, HostingMode, MemberContextQuery,
+    Message, MessageGroupMention, RoomEvent, SubmissionMethod,
 };
 use serde_json::Value;
 use sqlx::{postgres::PgRow, sqlite::SqliteRow, PgConnection, Row, SqliteConnection};
@@ -530,15 +530,44 @@ pub struct ClaimedDeliveryRow {
     pub sender_name: String,
     pub recipient_id: String,
     pub recipient_name: String,
+    pub target_member_hosting_mode: HostingMode,
     pub workspace_path: String,
     pub session_runtime: Option<String>,
     pub delivery: Delivery,
+}
+
+/// Single pull-mode inbox delivery paired with its hydrated message.
+#[derive(Debug, Clone)]
+pub struct InboxItem {
+    pub delivery_id: String,
+    pub status: DeliveryStatus,
+    pub delivery_mode: DeliveryMode,
+    pub created_at: DateTime<Utc>,
+    pub received_at: Option<DateTime<Utc>>,
+    pub message: Message,
+}
+
+/// Paginated member inbox snapshot anchored to a channel `event_id`.
+#[derive(Debug, Clone)]
+pub struct MemberInboxPage {
+    pub event_id: i64,
+    pub items: Vec<InboxItem>,
+    pub has_more: bool,
+}
+
+/// Result of idempotently acknowledging pull-mode inbox deliveries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AckMemberInboxResult {
+    pub acked_count: usize,
+    pub delivery_ids: Vec<String>,
+    pub event_id: i64,
 }
 
 fn delivery_from_sqlite(row: &SqliteRow) -> Delivery {
     let status_raw: String = row.get("status");
     let method_raw: Option<String> = row.get("submission_method");
     let receipt_raw: Option<String> = row.get("receipt_metadata");
+    let mode_raw: String = row.get("delivery_mode");
     Delivery {
         id: row.get("id"),
         target_member_id: row.get("target_member_id"),
@@ -570,6 +599,7 @@ fn delivery_from_sqlite(row: &SqliteRow) -> Delivery {
         error: row.get("error"),
         submission_method: method_raw.as_deref().and_then(SubmissionMethod::parse),
         steered_turn_id: row.get("steered_turn_id"),
+        delivery_mode: DeliveryMode::parse(&mode_raw).unwrap_or(DeliveryMode::Push),
     }
 }
 
@@ -577,6 +607,7 @@ fn delivery_from_pg(row: &PgRow) -> Delivery {
     let status_raw: String = row.get("status");
     let method_raw: Option<String> = row.get("submission_method");
     let receipt_raw: Option<String> = row.get("receipt_metadata");
+    let mode_raw: String = row.get("delivery_mode");
     Delivery {
         id: row.get("id"),
         target_member_id: row.get("target_member_id"),
@@ -599,6 +630,7 @@ fn delivery_from_pg(row: &PgRow) -> Delivery {
         error: row.get("error"),
         submission_method: method_raw.as_deref().and_then(SubmissionMethod::parse),
         steered_turn_id: row.get("steered_turn_id"),
+        delivery_mode: DeliveryMode::parse(&mode_raw).unwrap_or(DeliveryMode::Push),
     }
 }
 
@@ -685,8 +717,8 @@ async fn insert_message_sqlite_conn(
         d.validate_submission()?;
         let receipt_json = d.receipt.as_ref().map(|v| v.to_string());
         sqlx::query(
-            "INSERT INTO deliveries (id, room_id, channel_id, message_id, target_member_id, target_session_id, client_message_id, status, attempt_count, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, is_deleted)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            "INSERT INTO deliveries (id, room_id, channel_id, message_id, target_member_id, target_session_id, client_message_id, status, delivery_mode, attempt_count, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, is_deleted)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
         )
         .bind(&d.id)
         .bind(room_id)
@@ -696,6 +728,7 @@ async fn insert_message_sqlite_conn(
         .bind(&d.target_session_id)
         .bind(&d.client_message_id)
         .bind(d.status.as_str())
+        .bind(d.delivery_mode.as_str())
         .bind(d.queued_at.map(format_ts))
         .bind(d.received_at.map(format_ts))
         .bind(&d.received_item_id)
@@ -794,8 +827,8 @@ async fn insert_message_pg_conn(
         d.validate_submission()?;
         let receipt_json = d.receipt.as_ref().map(|v| v.to_string());
         sqlx::query(
-            "INSERT INTO deliveries (id, room_id, channel_id, message_id, target_member_id, target_session_id, client_message_id, status, attempt_count, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, is_deleted)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, false)",
+            "INSERT INTO deliveries (id, room_id, channel_id, message_id, target_member_id, target_session_id, client_message_id, status, delivery_mode, attempt_count, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, is_deleted)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, false)",
         )
         .bind(&d.id)
         .bind(room_id)
@@ -805,6 +838,7 @@ async fn insert_message_pg_conn(
         .bind(&d.target_session_id)
         .bind(&d.client_message_id)
         .bind(d.status.as_str())
+        .bind(d.delivery_mode.as_str())
         .bind(d.queued_at)
         .bind(d.received_at)
         .bind(&d.received_item_id)
@@ -1001,7 +1035,7 @@ async fn hydrate_message_sqlite_conn(
     .map_err(map_sqlx_error)?;
 
     let delivery_rows = sqlx::query(
-        "SELECT id, target_member_id, target_session_id, client_message_id, status, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
+        "SELECT id, target_member_id, target_session_id, client_message_id, status, delivery_mode, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
          FROM deliveries WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY rowid ASC",
     )
     .bind(room_id)
@@ -1092,7 +1126,7 @@ async fn hydrate_message_pg_conn(
     .map_err(map_sqlx_error)?;
 
     let delivery_rows = sqlx::query(
-        "SELECT id, target_member_id, target_session_id, client_message_id, status, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
+        "SELECT id, target_member_id, target_session_id, client_message_id, status, delivery_mode, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
          FROM deliveries WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY insertion_order ASC",
     )
     .bind(room_id)
@@ -2627,7 +2661,7 @@ impl Storage {
                 let rows = sqlx::query(
                     "SELECT room_id, channel_id, id, message_id
                      FROM deliveries
-                     WHERE status = 'submitting' AND is_deleted = 0
+                     WHERE status = 'submitting' AND delivery_mode = 'push' AND is_deleted = 0
                      ORDER BY rowid ASC",
                 )
                 .fetch_all(&mut *tx)
@@ -2651,7 +2685,7 @@ impl Storage {
                 sqlx::query(
                     "UPDATE deliveries
                      SET status = 'unknown', updated_at = ?, error = ?
-                     WHERE status = 'submitting' AND is_deleted = 0",
+                     WHERE status = 'submitting' AND delivery_mode = 'push' AND is_deleted = 0",
                 )
                 .bind(format_ts(now))
                 .bind(INTERRUPTED_SUBMISSION_ERROR)
@@ -2678,7 +2712,7 @@ impl Storage {
                 let target_rows = sqlx::query(
                     "SELECT DISTINCT room_id, channel_id
                      FROM deliveries
-                     WHERE status = 'submitting' AND NOT is_deleted
+                     WHERE status = 'submitting' AND delivery_mode = 'push' AND NOT is_deleted
                      ORDER BY room_id ASC, channel_id ASC",
                 )
                 .fetch_all(&mut *tx)
@@ -2696,7 +2730,7 @@ impl Storage {
                 let rows = sqlx::query(
                     "UPDATE deliveries
                      SET status = 'unknown', updated_at = $1, error = $2
-                     WHERE status = 'submitting' AND NOT is_deleted
+                     WHERE status = 'submitting' AND delivery_mode = 'push' AND NOT is_deleted
                      RETURNING room_id, channel_id, id, message_id",
                 )
                 .bind(now)
@@ -2907,7 +2941,11 @@ impl Storage {
                        ON c.room_id = d.room_id AND c.id = d.channel_id
                      JOIN rooms r
                        ON r.id = d.room_id
+                     JOIN members mb
+                       ON mb.room_id = d.room_id AND mb.channel_id = d.channel_id AND mb.id = d.target_member_id
                      WHERE d.status = 'pending'
+                       AND d.delivery_mode = 'push'
+                       AND mb.hosting_mode = 'managed'
                        AND d.is_deleted = 0
                        AND m.is_deleted = 0
                        AND c.is_deleted = 0
@@ -2943,7 +2981,11 @@ impl Storage {
                            ON c.room_id = d.room_id AND c.id = d.channel_id
                          JOIN rooms r
                            ON r.id = d.room_id
+                         JOIN members mb
+                           ON mb.room_id = d.room_id AND mb.channel_id = d.channel_id AND mb.id = d.target_member_id
                          WHERE d.status = 'pending'
+                           AND d.delivery_mode = 'push'
+                           AND mb.hosting_mode = 'managed'
                            AND NOT d.is_deleted
                            AND NOT m.is_deleted
                            AND NOT c.is_deleted
@@ -2972,7 +3014,11 @@ impl Storage {
                            ON c.room_id = d.room_id AND c.id = d.channel_id
                          JOIN rooms r
                            ON r.id = d.room_id
+                         JOIN members mb
+                           ON mb.room_id = d.room_id AND mb.channel_id = d.channel_id AND mb.id = d.target_member_id
                          WHERE d.status = 'pending'
+                           AND d.delivery_mode = 'push'
+                           AND mb.hosting_mode = 'managed'
                            AND NOT d.is_deleted
                            AND NOT m.is_deleted
                            AND NOT c.is_deleted
@@ -3034,9 +3080,13 @@ impl Storage {
                        ON c.room_id = d.room_id AND c.id = d.channel_id
                      JOIN rooms r
                        ON r.id = d.room_id
+                     JOIN members mb
+                       ON mb.room_id = d.room_id AND mb.channel_id = d.channel_id AND mb.id = d.target_member_id
                      WHERE d.room_id = ?
                        AND d.channel_id = ?
                        AND d.status = 'pending'
+                       AND d.delivery_mode = 'push'
+                       AND mb.hosting_mode = 'managed'
                        AND d.is_deleted = 0
                        AND m.is_deleted = 0
                        AND c.is_deleted = 0
@@ -3076,7 +3126,7 @@ impl Storage {
                          attempt_count = attempt_count + 1,
                          next_attempt_at = NULL
                      WHERE room_id = ? AND channel_id = ? AND id = ?
-                       AND status = 'pending' AND is_deleted = 0",
+                       AND status = 'pending' AND delivery_mode = 'push' AND is_deleted = 0",
                 )
                 .bind(&now_str)
                 .bind(room_id)
@@ -3092,7 +3142,7 @@ impl Storage {
                 }
 
                 let delivery_row = sqlx::query(
-                    "SELECT id, target_member_id, target_session_id, client_message_id, status, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
+                    "SELECT id, target_member_id, target_session_id, client_message_id, status, delivery_mode, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
                      FROM deliveries
                      WHERE room_id = ? AND channel_id = ? AND id = ?",
                 )
@@ -3147,16 +3197,23 @@ impl Storage {
                 .map_err(map_sqlx_error)?
                 .unwrap_or_default();
 
-                let recipient_name: String = sqlx::query_scalar(
-                    "SELECT name FROM members WHERE room_id = ? AND channel_id = ? AND id = ?",
+                let recipient_row = sqlx::query(
+                    "SELECT name, hosting_mode FROM members WHERE room_id = ? AND channel_id = ? AND id = ?",
                 )
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(&target_member_id)
                 .fetch_optional(&mut *tx)
                 .await
-                .map_err(map_sqlx_error)?
-                .unwrap_or_default();
+                .map_err(map_sqlx_error)?;
+                let recipient_name: String = recipient_row
+                    .as_ref()
+                    .map(|r| r.get("name"))
+                    .unwrap_or_default();
+                let target_member_hosting_mode = recipient_row
+                    .as_ref()
+                    .and_then(|r| HostingMode::parse(&r.get::<String, _>("hosting_mode")))
+                    .unwrap_or(HostingMode::Managed);
 
                 let ws_row = sqlx::query(
                     "SELECT c.worktree_path, r.workspace_path
@@ -3196,6 +3253,7 @@ impl Storage {
                     sender_name,
                     recipient_id: target_member_id,
                     recipient_name,
+                    target_member_hosting_mode,
                     workspace_path,
                     session_runtime,
                     delivery,
@@ -3215,9 +3273,13 @@ impl Storage {
                            ON c.room_id = d.room_id AND c.id = d.channel_id
                          JOIN rooms r
                            ON r.id = d.room_id
+                         JOIN members mb
+                           ON mb.room_id = d.room_id AND mb.channel_id = d.channel_id AND mb.id = d.target_member_id
                          WHERE d.room_id = $1
                            AND d.channel_id = $2
                            AND d.status = 'pending'
+                           AND d.delivery_mode = 'push'
+                           AND mb.hosting_mode = 'managed'
                            AND NOT d.is_deleted
                            AND NOT m.is_deleted
                            AND NOT c.is_deleted
@@ -3249,9 +3311,13 @@ impl Storage {
                            ON c.room_id = d.room_id AND c.id = d.channel_id
                          JOIN rooms r
                            ON r.id = d.room_id
+                         JOIN members mb
+                           ON mb.room_id = d.room_id AND mb.channel_id = d.channel_id AND mb.id = d.target_member_id
                          WHERE d.room_id = $1
                            AND d.channel_id = $2
                            AND d.status = 'pending'
+                           AND d.delivery_mode = 'push'
+                           AND mb.hosting_mode = 'managed'
                            AND NOT d.is_deleted
                            AND NOT m.is_deleted
                            AND NOT c.is_deleted
@@ -3294,7 +3360,7 @@ impl Storage {
                          attempt_count = attempt_count + 1,
                          next_attempt_at = NULL
                      WHERE room_id = $2 AND channel_id = $3 AND id = $4
-                       AND status = 'pending' AND NOT is_deleted",
+                       AND status = 'pending' AND delivery_mode = 'push' AND NOT is_deleted",
                 )
                 .bind(now)
                 .bind(room_id)
@@ -3310,7 +3376,7 @@ impl Storage {
                 }
 
                 let delivery_row = sqlx::query(
-                    "SELECT id, target_member_id, target_session_id, client_message_id, status, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
+                    "SELECT id, target_member_id, target_session_id, client_message_id, status, delivery_mode, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
                      FROM deliveries
                      WHERE room_id = $1 AND channel_id = $2 AND id = $3",
                 )
@@ -3365,16 +3431,23 @@ impl Storage {
                 .map_err(map_sqlx_error)?
                 .unwrap_or_default();
 
-                let recipient_name: String = sqlx::query_scalar(
-                    "SELECT name FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3",
+                let recipient_row = sqlx::query(
+                    "SELECT name, hosting_mode FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3",
                 )
                 .bind(room_id)
                 .bind(channel_id)
                 .bind(&target_member_id)
                 .fetch_optional(&mut *tx)
                 .await
-                .map_err(map_sqlx_error)?
-                .unwrap_or_default();
+                .map_err(map_sqlx_error)?;
+                let recipient_name: String = recipient_row
+                    .as_ref()
+                    .map(|r| r.get("name"))
+                    .unwrap_or_default();
+                let target_member_hosting_mode = recipient_row
+                    .as_ref()
+                    .and_then(|r| HostingMode::parse(&r.get::<String, _>("hosting_mode")))
+                    .unwrap_or(HostingMode::Managed);
 
                 let ws_row = sqlx::query(
                     "SELECT c.worktree_path, r.workspace_path
@@ -3415,6 +3488,7 @@ impl Storage {
                     sender_name,
                     recipient_id: target_member_id,
                     recipient_name,
+                    target_member_hosting_mode,
                     workspace_path,
                     session_runtime,
                     delivery,
@@ -3620,6 +3694,7 @@ impl Storage {
                        AND c.is_deleted = 0
                        AND c.status = 'active'
                        AND r.is_deleted = 0
+                       AND d.delivery_mode = 'push'
                        AND d.status IN ('queued', 'unknown')
                        AND LOWER(TRIM(s.runtime)) IN ('codex', '')
                      ORDER BY d.rowid ASC",
@@ -3648,6 +3723,7 @@ impl Storage {
                        AND NOT c.is_deleted
                        AND c.status = 'active'
                        AND NOT r.is_deleted
+                       AND d.delivery_mode = 'push'
                        AND d.status IN ('queued', 'unknown')
                        AND LOWER(TRIM(s.runtime)) IN ('codex', '')
                      ORDER BY d.insertion_order ASC",
@@ -3701,6 +3777,7 @@ impl Storage {
                          updated_at = ?
                      WHERE target_session_id = ?
                        AND client_message_id = ?
+                       AND delivery_mode = 'push'
                        AND is_deleted = 0
                        AND status IN ('queued', 'unknown')
                      RETURNING room_id, channel_id, id, message_id",
@@ -3740,6 +3817,7 @@ impl Storage {
                      FROM deliveries
                      WHERE target_session_id = $1
                        AND client_message_id = $2
+                       AND delivery_mode = 'push'
                        AND NOT is_deleted
                        AND status IN ('queued', 'unknown')",
                 )
@@ -3768,6 +3846,7 @@ impl Storage {
                          updated_at = $1
                      WHERE target_session_id = $4
                        AND client_message_id = $5
+                       AND delivery_mode = 'push'
                        AND NOT is_deleted
                        AND status IN ('queued', 'unknown')
                      RETURNING room_id, channel_id, id, message_id",
@@ -3865,6 +3944,7 @@ impl Storage {
                      WHERE target_session_id = ?
                        AND client_message_id = ?
                        AND status = 'unknown'
+                       AND delivery_mode = 'push'
                        AND is_deleted = 0
                        AND submission_method IS NOT 'steer'
                      RETURNING room_id, channel_id, id, message_id",
@@ -3907,6 +3987,7 @@ impl Storage {
                      WHERE target_session_id = $1
                        AND client_message_id = $2
                        AND status = 'unknown'
+                       AND delivery_mode = 'push'
                        AND NOT is_deleted
                        AND submission_method IS DISTINCT FROM 'steer'",
                 )
@@ -3938,6 +4019,7 @@ impl Storage {
                      WHERE target_session_id = $5
                        AND client_message_id = $6
                        AND status = 'unknown'
+                       AND delivery_mode = 'push'
                        AND NOT is_deleted
                        AND submission_method IS DISTINCT FROM 'steer'
                      RETURNING room_id, channel_id, id, message_id",
@@ -4006,7 +4088,9 @@ impl Storage {
                        AND r.is_deleted = 0
                        AND mb.is_deleted = 0
                        AND mb.kind = 'agent'
+                       AND mb.hosting_mode = 'managed'
                        AND mb.session_id = d.target_session_id
+                       AND d.delivery_mode = 'push'
                        AND d.status = 'queued'
                        AND d.submission_method = 'queue'
                        AND d.queued_submission_id IS NOT NULL
@@ -4069,7 +4153,9 @@ impl Storage {
                            AND NOT r.is_deleted
                            AND NOT mb.is_deleted
                            AND mb.kind = 'agent'
+                           AND mb.hosting_mode = 'managed'
                            AND mb.session_id = d.target_session_id
+                           AND d.delivery_mode = 'push'
                            AND d.status = 'queued'
                            AND d.submission_method = 'queue'
                            AND d.queued_submission_id IS NOT NULL
@@ -4110,7 +4196,9 @@ impl Storage {
                            AND NOT r.is_deleted
                            AND NOT mb.is_deleted
                            AND mb.kind = 'agent'
+                           AND mb.hosting_mode = 'managed'
                            AND mb.session_id = d.target_session_id
+                           AND d.delivery_mode = 'push'
                            AND d.status = 'queued'
                            AND d.submission_method = 'queue'
                            AND d.queued_submission_id IS NOT NULL
@@ -4191,6 +4279,7 @@ impl Storage {
                          WHERE room_id = ?
                            AND channel_id = ?
                            AND target_session_id = ?
+                           AND delivery_mode = 'push'
                            AND status = 'queued'
                            AND submission_method IS NOT 'steer'
                            AND is_deleted = 0
@@ -4204,6 +4293,7 @@ impl Storage {
                                  AND mb.id = deliveries.target_member_id
                                  AND mb.is_deleted = 0
                                  AND mb.kind = 'agent'
+                                 AND mb.hosting_mode = 'managed'
                                  AND mb.session_id = deliveries.target_session_id
                            )
                          RETURNING id, message_id",
@@ -4227,6 +4317,7 @@ impl Storage {
                          WHERE room_id = ?
                            AND channel_id = ?
                            AND target_session_id = ?
+                           AND delivery_mode = 'push'
                            AND status = 'queued'
                            AND submission_method IS NOT 'steer'
                            AND is_deleted = 0
@@ -4239,6 +4330,7 @@ impl Storage {
                                  AND mb.id = deliveries.target_member_id
                                  AND mb.is_deleted = 0
                                  AND mb.kind = 'agent'
+                                 AND mb.hosting_mode = 'managed'
                                  AND mb.session_id = deliveries.target_session_id
                            )
                          RETURNING id, message_id",
@@ -4299,6 +4391,7 @@ impl Storage {
                          WHERE room_id = $2
                            AND channel_id = $3
                            AND target_session_id = $4
+                           AND delivery_mode = 'push'
                            AND status = 'queued'
                            AND submission_method IS DISTINCT FROM 'steer'
                            AND NOT is_deleted
@@ -4312,6 +4405,7 @@ impl Storage {
                                  AND mb.id = deliveries.target_member_id
                                  AND NOT mb.is_deleted
                                  AND mb.kind = 'agent'
+                                 AND mb.hosting_mode = 'managed'
                                  AND mb.session_id = deliveries.target_session_id
                            )
                          RETURNING id, message_id",
@@ -4334,6 +4428,7 @@ impl Storage {
                          WHERE room_id = $2
                            AND channel_id = $3
                            AND target_session_id = $4
+                           AND delivery_mode = 'push'
                            AND status = 'queued'
                            AND submission_method IS DISTINCT FROM 'steer'
                            AND NOT is_deleted
@@ -4346,6 +4441,7 @@ impl Storage {
                                  AND mb.id = deliveries.target_member_id
                                  AND NOT mb.is_deleted
                                  AND mb.kind = 'agent'
+                                 AND mb.hosting_mode = 'managed'
                                  AND mb.session_id = deliveries.target_session_id
                            )
                          RETURNING id, message_id",
@@ -5264,6 +5360,448 @@ impl Storage {
         Ok(exists.is_some())
     }
 
+    // -------------------- Member Inbox (External / Pull Delivery) --------------------
+
+    /// List pull-mode inbox deliveries for a specific channel member ordered chronologically
+    /// (`m.seq ASC`), anchored to a channel `event_id` read prior to scanning rows so callers
+    /// implementing two-phase `pull -> ws(after_event_id)` never miss concurrent arrivals.
+    pub async fn list_member_inbox(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        member_id: &str,
+        limit: i64,
+        include_acked: bool,
+    ) -> Result<MemberInboxPage, DomainError> {
+        let bounded = limit.clamp(1, 200);
+        let fetch_limit = bounded + 1;
+        let status_clause = if include_acked {
+            "d.status IN ('queued', 'received')"
+        } else {
+            "d.status = 'queued'"
+        };
+
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let event_id: i64 = sqlx::query_scalar(
+                    "SELECT COALESCE(MAX(event_id), 0)
+                     FROM room_events
+                     WHERE room_id = ? AND channel_id = ?",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let sql = format!(
+                    "SELECT d.id AS delivery_id,
+                            d.status AS delivery_status,
+                            d.delivery_mode AS delivery_mode,
+                            d.created_at AS delivery_created_at,
+                            d.received_at AS delivery_received_at,
+                            m.id,
+                            m.publisher_id,
+                            m.reply_to_message_id,
+                            m.seq,
+                            m.publication_id,
+                            m.content,
+                            m.capabilities,
+                            m.created_at
+                     FROM deliveries d
+                     INNER JOIN messages m
+                       ON m.room_id = d.room_id
+                      AND m.channel_id = d.channel_id
+                      AND m.id = d.message_id
+                     WHERE d.room_id = ?
+                       AND d.channel_id = ?
+                       AND d.target_member_id = ?
+                       AND d.delivery_mode = 'pull'
+                       AND d.is_deleted = 0
+                       AND m.is_deleted = 0
+                       AND {status_clause}
+                     ORDER BY m.seq ASC, d.rowid ASC
+                     LIMIT ?"
+                );
+                let mut rows = sqlx::query(&sql)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(member_id)
+                    .bind(fetch_limit)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                let has_more = rows.len() > bounded as usize;
+                if has_more {
+                    rows.truncate(bounded as usize);
+                }
+                let mut items = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    let delivery_id: String = row.get("delivery_id");
+                    let status_raw: String = row.get("delivery_status");
+                    let mode_raw: String = row.get("delivery_mode");
+                    let created_raw: String = row.get("delivery_created_at");
+                    let received_at = row
+                        .get::<Option<String>, _>("delivery_received_at")
+                        .map(|s| parse_ts(&s));
+                    let message =
+                        hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, row).await?;
+                    items.push(InboxItem {
+                        delivery_id,
+                        status: DeliveryStatus::parse(&status_raw)
+                            .unwrap_or(DeliveryStatus::Queued),
+                        delivery_mode: DeliveryMode::parse(&mode_raw).unwrap_or(DeliveryMode::Pull),
+                        created_at: parse_ts(&created_raw),
+                        received_at,
+                        message,
+                    });
+                }
+                Ok(MemberInboxPage {
+                    event_id,
+                    items,
+                    has_more,
+                })
+            }
+            DbPool::Postgres(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let event_id: i64 = sqlx::query_scalar(
+                    "SELECT COALESCE(MAX(event_id), 0)
+                     FROM room_events
+                     WHERE room_id = $1 AND channel_id = $2",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .fetch_one(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let sql = format!(
+                    "SELECT d.id AS delivery_id,
+                            d.status AS delivery_status,
+                            d.delivery_mode AS delivery_mode,
+                            d.created_at AS delivery_created_at,
+                            d.received_at AS delivery_received_at,
+                            m.id,
+                            m.publisher_id,
+                            m.reply_to_message_id,
+                            m.seq,
+                            m.publication_id,
+                            m.content,
+                            m.capabilities,
+                            m.created_at
+                     FROM deliveries d
+                     INNER JOIN messages m
+                       ON m.room_id = d.room_id
+                      AND m.channel_id = d.channel_id
+                      AND m.id = d.message_id
+                     WHERE d.room_id = $1
+                       AND d.channel_id = $2
+                       AND d.target_member_id = $3
+                       AND d.delivery_mode = 'pull'
+                       AND NOT d.is_deleted
+                       AND NOT m.is_deleted
+                       AND {status_clause}
+                     ORDER BY m.seq ASC, d.insertion_order ASC
+                     LIMIT $4"
+                );
+                let mut rows = sqlx::query(&sql)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(member_id)
+                    .bind(fetch_limit)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                let has_more = rows.len() > bounded as usize;
+                if has_more {
+                    rows.truncate(bounded as usize);
+                }
+                let mut items = Vec::with_capacity(rows.len());
+                for row in &rows {
+                    let delivery_id: String = row.get("delivery_id");
+                    let status_raw: String = row.get("delivery_status");
+                    let mode_raw: String = row.get("delivery_mode");
+                    let created_at: DateTime<Utc> = row.get("delivery_created_at");
+                    let received_at: Option<DateTime<Utc>> = row.get("delivery_received_at");
+                    let message =
+                        hydrate_message_pg_conn(&mut conn, room_id, channel_id, row).await?;
+                    items.push(InboxItem {
+                        delivery_id,
+                        status: DeliveryStatus::parse(&status_raw)
+                            .unwrap_or(DeliveryStatus::Queued),
+                        delivery_mode: DeliveryMode::parse(&mode_raw).unwrap_or(DeliveryMode::Pull),
+                        created_at,
+                        received_at,
+                        message,
+                    });
+                }
+                Ok(MemberInboxPage {
+                    event_id,
+                    items,
+                    has_more,
+                })
+            }
+        }
+    }
+
+    /// Atomically and idempotently acknowledge pull-mode (`delivery_mode = 'pull' AND status = 'queued'`)
+    /// inbox deliveries for `member_id` matching `delivery_ids` and/or `up_to_seq`, transitioning
+    /// them to `received` and appending `'delivery'` room events.
+    pub async fn ack_member_inbox_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        member_id: &str,
+        delivery_ids: &[String],
+        up_to_seq: Option<i64>,
+        now: DateTime<Utc>,
+    ) -> Result<AckMemberInboxResult, DomainError> {
+        let mut cleaned_ids = Vec::new();
+        let mut seen = HashSet::new();
+        for raw in delivery_ids {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                cleaned_ids.push(trimmed.to_string());
+            }
+        }
+        if cleaned_ids.is_empty() && up_to_seq.is_none() {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "Validation error",
+            ));
+        }
+        if up_to_seq.is_some_and(|seq| seq < 1) {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "Validation error",
+            ));
+        }
+
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                require_active_channel_sqlite_conn(&mut tx, room_id, channel_id).await?;
+
+                let mut selector_parts = Vec::new();
+                if !cleaned_ids.is_empty() {
+                    selector_parts.push(format!(
+                        "d.id IN ({})",
+                        sqlite_placeholders(cleaned_ids.len())
+                    ));
+                }
+                if up_to_seq.is_some() {
+                    selector_parts.push("m.seq <= ?".to_string());
+                }
+                let selector = selector_parts.join(" OR ");
+                let select_sql = format!(
+                    "SELECT d.id, d.message_id
+                     FROM deliveries d
+                     INNER JOIN messages m
+                       ON m.room_id = d.room_id
+                      AND m.channel_id = d.channel_id
+                      AND m.id = d.message_id
+                     WHERE d.room_id = ?
+                       AND d.channel_id = ?
+                       AND d.target_member_id = ?
+                       AND d.delivery_mode = 'pull'
+                       AND d.status = 'queued'
+                       AND d.is_deleted = 0
+                       AND m.is_deleted = 0
+                       AND ({selector})
+                     ORDER BY m.seq ASC, d.rowid ASC"
+                );
+                let mut q = sqlx::query(&select_sql)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(member_id);
+                for did in &cleaned_ids {
+                    q = q.bind(did);
+                }
+                if let Some(seq) = up_to_seq {
+                    q = q.bind(seq);
+                }
+                let rows = q.fetch_all(&mut *tx).await.map_err(map_sqlx_error)?;
+
+                let now_str = format_ts(now);
+                let mut acked_ids = Vec::with_capacity(rows.len());
+                let mut last_event_id: Option<i64> = None;
+                for row in &rows {
+                    let did: String = row.get("id");
+                    let mid: String = row.get("message_id");
+                    let updated = sqlx::query(
+                        "UPDATE deliveries
+                         SET status = 'received',
+                             received_at = ?,
+                             updated_at = ?
+                         WHERE room_id = ?
+                           AND channel_id = ?
+                           AND id = ?
+                           AND delivery_mode = 'pull'
+                           AND status = 'queued'
+                           AND is_deleted = 0",
+                    )
+                    .bind(&now_str)
+                    .bind(&now_str)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(&did)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                    .rows_affected();
+                    if updated == 1 {
+                        let ev_id = append_room_event_sqlite_conn(
+                            &mut tx,
+                            room_id,
+                            channel_id,
+                            "delivery",
+                            &did,
+                            Some(&mid),
+                            now,
+                        )
+                        .await?;
+                        last_event_id = Some(ev_id);
+                        acked_ids.push(did);
+                    }
+                }
+
+                let event_id = match last_event_id {
+                    Some(ev_id) => ev_id,
+                    None => sqlx::query_scalar(
+                        "SELECT COALESCE(MAX(event_id), 0)
+                         FROM room_events
+                         WHERE room_id = ? AND channel_id = ?",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?,
+                };
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(AckMemberInboxResult {
+                    acked_count: acked_ids.len(),
+                    delivery_ids: acked_ids,
+                    event_id,
+                })
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                require_active_channel_pg_conn(&mut tx, room_id, channel_id).await?;
+
+                let mut next_idx = 4usize;
+                let mut next_param = || {
+                    let p = format!("${next_idx}");
+                    next_idx += 1;
+                    p
+                };
+                let mut selector_parts = Vec::new();
+                if !cleaned_ids.is_empty() {
+                    let ids_param = next_param();
+                    selector_parts.push(format!("d.id = ANY({ids_param}::text[])"));
+                }
+                if up_to_seq.is_some() {
+                    let seq_param = next_param();
+                    selector_parts.push(format!("m.seq <= {seq_param}"));
+                }
+                let selector = selector_parts.join(" OR ");
+                let select_sql = format!(
+                    "SELECT d.id, d.message_id
+                     FROM deliveries d
+                     INNER JOIN messages m
+                       ON m.room_id = d.room_id
+                      AND m.channel_id = d.channel_id
+                      AND m.id = d.message_id
+                     WHERE d.room_id = $1
+                       AND d.channel_id = $2
+                       AND d.target_member_id = $3
+                       AND d.delivery_mode = 'pull'
+                       AND d.status = 'queued'
+                       AND NOT d.is_deleted
+                       AND NOT m.is_deleted
+                       AND ({selector})
+                     ORDER BY m.seq ASC, d.insertion_order ASC"
+                );
+                let mut q = sqlx::query(&select_sql)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(member_id);
+                if !cleaned_ids.is_empty() {
+                    q = q.bind(&cleaned_ids);
+                }
+                if let Some(seq) = up_to_seq {
+                    q = q.bind(seq);
+                }
+                let rows = q.fetch_all(&mut *tx).await.map_err(map_sqlx_error)?;
+
+                let mut acked_ids = Vec::with_capacity(rows.len());
+                let mut last_event_id: Option<i64> = None;
+                for row in &rows {
+                    let did: String = row.get("id");
+                    let mid: String = row.get("message_id");
+                    let updated = sqlx::query(
+                        "UPDATE deliveries
+                         SET status = 'received',
+                             received_at = $1,
+                             updated_at = $1
+                         WHERE room_id = $2
+                           AND channel_id = $3
+                           AND id = $4
+                           AND delivery_mode = 'pull'
+                           AND status = 'queued'
+                           AND NOT is_deleted",
+                    )
+                    .bind(now)
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(&did)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?
+                    .rows_affected();
+                    if updated == 1 {
+                        let ev_id = append_room_event_pg_conn(
+                            &mut tx,
+                            room_id,
+                            channel_id,
+                            "delivery",
+                            &did,
+                            Some(&mid),
+                            now,
+                        )
+                        .await?;
+                        last_event_id = Some(ev_id);
+                        acked_ids.push(did);
+                    }
+                }
+
+                let event_id = match last_event_id {
+                    Some(ev_id) => ev_id,
+                    None => sqlx::query_scalar(
+                        "SELECT COALESCE(MAX(event_id), 0)
+                         FROM room_events
+                         WHERE room_id = $1 AND channel_id = $2",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?,
+                };
+
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(AckMemberInboxResult {
+                    acked_count: acked_ids.len(),
+                    delivery_ids: acked_ids,
+                    event_id,
+                })
+            }
+        }
+    }
+
     // -------------------- Member Context Queries --------------------
 
     pub async fn record_context_query(
@@ -5449,6 +5987,8 @@ mod tests {
                         activity_source: "codex".into(),
                         observed_at: Some(now),
                         deleted_at: None,
+                        hosting_mode: conflua_domain::models::HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await
@@ -5470,6 +6010,8 @@ mod tests {
                     activity_source: "user".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -5495,6 +6037,7 @@ mod tests {
             submission_method: (status == DeliveryStatus::Queued)
                 .then_some(SubmissionMethod::Queue),
             steered_turn_id: None,
+            delivery_mode: conflua_domain::models::DeliveryMode::Push,
         };
 
         // Message 1: u1 -> a1 (queued) and a2 (pending)
@@ -5673,6 +6216,8 @@ mod tests {
                     activity_source: "ui".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -5694,6 +6239,8 @@ mod tests {
                         activity_source: "codex".into(),
                         observed_at: Some(now),
                         deleted_at: None,
+                        hosting_mode: conflua_domain::models::HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await
@@ -5719,6 +6266,7 @@ mod tests {
             error: None,
             submission_method: None,
             steered_turn_id: None,
+            delivery_mode: conflua_domain::models::DeliveryMode::Push,
         };
         let m1 = Message {
             id: "m1".into(),
@@ -5833,6 +6381,8 @@ mod tests {
                     activity_source: "ui".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -6019,6 +6569,8 @@ mod tests {
                     activity_source: "ui".into(),
                     observed_at: Some(base_ts),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -6039,6 +6591,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(base_ts),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -6059,6 +6613,8 @@ mod tests {
                     activity_source: "codex".into(),
                     observed_at: Some(base_ts),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -6084,6 +6640,7 @@ mod tests {
                 error: None,
                 submission_method: None,
                 steered_turn_id: None,
+                delivery_mode: conflua_domain::models::DeliveryMode::Push,
             };
 
         let mut m1 = Message {
@@ -6364,6 +6921,8 @@ mod tests {
                     activity_source: "ui".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -6384,6 +6943,8 @@ mod tests {
                     activity_source: "antigravity".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -6422,6 +6983,7 @@ mod tests {
                 error: None,
                 submission_method: None,
                 steered_turn_id: None,
+                delivery_mode: conflua_domain::models::DeliveryMode::Push,
             }],
         };
         storage
@@ -6592,6 +7154,8 @@ mod tests {
                     activity_source: "ui".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -6617,6 +7181,8 @@ mod tests {
                         activity_source: "runtime".into(),
                         observed_at: Some(now),
                         deleted_at: None,
+                        hosting_mode: conflua_domain::models::HostingMode::Managed,
+                        last_external_seen_at: None,
                     },
                 )
                 .await
@@ -6658,6 +7224,7 @@ mod tests {
                     error: None,
                     submission_method: Some(SubmissionMethod::Queue),
                     steered_turn_id: None,
+                    delivery_mode: conflua_domain::models::DeliveryMode::Push,
                 },
                 // Busy session: has a queued delivery AND another submitting delivery (in msg2)
                 Delivery {
@@ -6679,6 +7246,7 @@ mod tests {
                     error: None,
                     submission_method: Some(SubmissionMethod::Queue),
                     steered_turn_id: None,
+                    delivery_mode: conflua_domain::models::DeliveryMode::Push,
                 },
                 // Non-codex unknown delivery must be ignored by list_unconfirmed_codex_inputs
                 Delivery {
@@ -6700,6 +7268,7 @@ mod tests {
                     error: Some("uncertain".into()),
                     submission_method: None,
                     steered_turn_id: None,
+                    delivery_mode: conflua_domain::models::DeliveryMode::Push,
                 },
             ],
         };
@@ -6743,6 +7312,7 @@ mod tests {
                     error: Some(INTERRUPTED_SUBMISSION_ERROR.into()),
                     submission_method: None,
                     steered_turn_id: None,
+                    delivery_mode: conflua_domain::models::DeliveryMode::Push,
                 },
                 // Submitting delivery on s-codex-busy blocks activation candidates for s-codex-busy
                 Delivery {
@@ -6764,6 +7334,7 @@ mod tests {
                     error: None,
                     submission_method: None,
                     steered_turn_id: None,
+                    delivery_mode: conflua_domain::models::DeliveryMode::Push,
                 },
             ],
         };

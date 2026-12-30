@@ -178,6 +178,8 @@ async fn seed_room_channel_members(
                 activity_source: "ui".into(),
                 observed_at: Some(now),
                 deleted_at: None,
+                hosting_mode: conflua_domain::models::HostingMode::Managed,
+                last_external_seen_at: None,
             },
         )
         .await
@@ -200,6 +202,8 @@ async fn seed_room_channel_members(
                 activity_source: "codex".into(),
                 observed_at: Some(now),
                 deleted_at: None,
+                hosting_mode: conflua_domain::models::HostingMode::Managed,
+                last_external_seen_at: None,
             },
         )
         .await
@@ -561,6 +565,8 @@ async fn pg_concurrent_atomic_writes_channel_parallelism_and_delivery_claim() {
                     activity_source: "ui".into(),
                     observed_at: Some(now),
                     deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
                 },
             )
             .await
@@ -721,6 +727,7 @@ async fn pg_concurrent_atomic_writes_channel_parallelism_and_delivery_claim() {
                 error: None,
                 submission_method: None,
                 steered_turn_id: None,
+                delivery_mode: conflua_domain::models::DeliveryMode::Push,
             }],
         };
         let created_d1 = match storage
@@ -766,6 +773,7 @@ async fn pg_concurrent_atomic_writes_channel_parallelism_and_delivery_claim() {
                 error: None,
                 submission_method: None,
                 steered_turn_id: None,
+                delivery_mode: conflua_domain::models::DeliveryMode::Push,
             }],
         };
         storage

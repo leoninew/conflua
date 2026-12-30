@@ -48,6 +48,13 @@ pub const SQLITE_MIGRATIONS: &[MigrationStep] = &[
             "../../../migrations/sqlite/sql/0005_dispatch_leases/01_dispatch_leases.up.sql"
         ),
     },
+    MigrationStep {
+        revision: "sqlite_external_session_inbox_20261230",
+        down_revision: Some("sqlite_dispatch_leases_20261228"),
+        sql: include_str!(
+            "../../../migrations/sqlite/sql/0006_external_session_inbox/01_external_session_inbox.up.sql"
+        ),
+    },
 ];
 
 /// PostgreSQL migrations matching `migrations/postgresql/versions/*.py` revision IDs verbatim.
@@ -81,6 +88,13 @@ pub const POSTGRESQL_MIGRATIONS: &[MigrationStep] = &[
         down_revision: Some("postgresql_channel_base_branch_20261215"),
         sql: include_str!(
             "../../../migrations/postgresql/sql/0005_dispatch_leases/01_dispatch_leases.up.sql"
+        ),
+    },
+    MigrationStep {
+        revision: "postgresql_external_session_inbox_20261230",
+        down_revision: Some("postgresql_dispatch_leases_20261228"),
+        sql: include_str!(
+            "../../../migrations/postgresql/sql/0006_external_session_inbox/01_external_session_inbox.up.sql"
         ),
     },
 ];
@@ -349,7 +363,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_dispatch_leases_20261228");
+        assert_eq!(rev, "sqlite_external_session_inbox_20261230");
 
         // Verify PRAGMAs
         let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
@@ -399,6 +413,34 @@ mod tests {
         assert!(lease_cols.contains(&"owner_id".to_string()));
         assert!(lease_cols.contains(&"expires_at".to_string()));
 
+        // Verify expected columns & partial index from migration 0006
+        let member_cols: Vec<String> = sqlx::query("PRAGMA table_info(members)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+        assert!(member_cols.contains(&"hosting_mode".to_string()));
+        assert!(member_cols.contains(&"last_external_seen_at".to_string()));
+
+        let delivery_cols: Vec<String> = sqlx::query("PRAGMA table_info(deliveries)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+        assert!(delivery_cols.contains(&"delivery_mode".to_string()));
+
+        let has_pull_idx: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='deliveries_pull_inbox'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(has_pull_idx, 1);
+
         // Second run: idempotent
         let second = migrate_sqlite(&pool).await.unwrap();
         assert_eq!(second.status, "migrated");
@@ -439,7 +481,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_dispatch_leases_20261228");
+        assert_eq!(rev, "sqlite_external_session_inbox_20261230");
 
         let has_tasks: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tasks'",
@@ -456,6 +498,100 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(has_leases, 1);
+
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_incremental_upgrade_from_0005_preserves_existing_rows_with_defaults() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("upgrade-0005.db");
+        let pool = open_sqlite_pool(Some(&db_path), DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 2)
+            .await
+            .unwrap();
+
+        // Simulate existing database stamped at 0005_dispatch_leases with pre-existing rows.
+        sqlx::query("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for step in &SQLITE_MIGRATIONS[..5] {
+            for stmt in split_sql_statements(step.sql) {
+                sqlx::query(&stmt).execute(&pool).await.unwrap();
+            }
+        }
+        sqlx::query("INSERT INTO alembic_version (version_num) VALUES (?)")
+            .bind("sqlite_dispatch_leases_20261228")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, is_deleted)
+             VALUES ('r1', '/tmp/ws', '/tmp/ws', 'Room 1', '', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO channels (id, room_id, name, description, is_default, status, workspace_kind, is_deleted)
+             VALUES ('c1', 'r1', 'general', '', 1, 'active', 'existing', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO sessions (id, room_id, name, provider, runtime, presence)
+             VALUES ('s1', 'r1', 'S1', 'codex', 'codex', 'available')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO members (id, room_id, channel_id, session_id, name, kind, initials, presence, activity, activity_source, is_deleted)
+             VALUES ('m1', 'r1', 'c1', 's1', 'Agent 1', 'agent', 'A1', 'available', '', 'codex', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO messages (id, room_id, channel_id, publisher_id, seq, content, capabilities, is_deleted)
+             VALUES ('msg1', 'r1', 'c1', 'm1', 1, 'hello', '[]', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO deliveries (id, room_id, channel_id, message_id, target_member_id, target_session_id, client_message_id, status, attempt_count, is_deleted)
+             VALUES ('d1', 'r1', 'c1', 'msg1', 'm1', 's1', 'cm1', 'pending', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        migrate_sqlite(&pool).await.unwrap();
+
+        let rev: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rev, "sqlite_external_session_inbox_20261230");
+
+        let (hosting_mode, last_seen): (String, Option<String>) = sqlx::query_as(
+            "SELECT hosting_mode, last_external_seen_at FROM members WHERE id = 'm1'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(hosting_mode, "managed");
+        assert!(last_seen.is_none());
+
+        let delivery_mode: String =
+            sqlx::query_scalar("SELECT delivery_mode FROM deliveries WHERE id = 'd1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(delivery_mode, "push");
 
         pool.close().await;
     }

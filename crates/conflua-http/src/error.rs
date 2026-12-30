@@ -618,6 +618,27 @@ pub async fn validate_caller_session(
         .into_iter()
         .find(|m| m.session_id.as_deref() == Some(sid))
     {
+        let managed_ids = state
+            .runtime_adapter
+            .active_managed_session_ids()
+            .await
+            .unwrap_or_default();
+        let is_managed_live = managed_ids
+            .iter()
+            .any(|active| active.eq_ignore_ascii_case(sid));
+        if !is_managed_live {
+            state.external_sessions.mark_seen(sid);
+            let throttle_key = format!("{room_id}:{channel_id}:{}", member.id);
+            if state
+                .external_sessions
+                .should_persist_member_seen(&throttle_key)
+            {
+                let _ = state
+                    .storage
+                    .touch_member_external_seen(room_id, channel_id, &member.id, chrono::Utc::now())
+                    .await;
+            }
+        }
         Ok(Some(member.id))
     } else {
         Err(DomainError::not_found(
@@ -934,5 +955,224 @@ mod tests {
             let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
             assert_eq!(bytes.as_ref(), b"alice");
         }
+    }
+
+    #[tokio::test]
+    async fn validate_caller_session_tracks_unmanaged_external_sessions_and_skips_managed() {
+        use std::sync::Arc;
+
+        use axum::http::HeaderMap;
+        use chrono::Utc;
+        use conflua_domain::models::{
+            Channel, ChannelStatus, HostingMode, Member, MemberKind, Presence, Room, Session,
+            WorkspaceKind,
+        };
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use serde_json::{json, Value};
+
+        use crate::ports::{BoxFuture, RuntimeAdapterPort};
+        use crate::state::AppConfig;
+
+        struct ManagedOnlyStub {
+            managed_id: String,
+        }
+
+        impl RuntimeAdapterPort for ManagedOnlyStub {
+            fn active_managed_session_ids<'a>(
+                &'a self,
+            ) -> BoxFuture<'a, Result<Vec<String>, DomainError>> {
+                let id = self.managed_id.clone();
+                Box::pin(async move { Ok(vec![id]) })
+            }
+            fn list_models<'a>(
+                &'a self,
+                _runtime: &'a str,
+                _session_id: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({ "models": [] })) })
+            }
+            fn list_sessions<'a>(
+                &'a self,
+                _runtime: &'a str,
+                _cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!([])) })
+            }
+            fn create_session<'a>(
+                &'a self,
+                _runtime: &'a str,
+                _cwd: &'a str,
+                _model: Option<&'a str>,
+                _effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn resume_session<'a>(
+                &'a self,
+                _session_id: &'a str,
+                _cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn interrupt_session<'a>(
+                &'a self,
+                _session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn close_session<'a>(
+                &'a self,
+                _session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn update_session_model<'a>(
+                &'a self,
+                _session_id: &'a str,
+                _model: Option<&'a str>,
+                _reasoning_effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn list_member_mcp<'a>(
+                &'a self,
+                _session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({ "servers": [] })) })
+            }
+            fn list_channel_skills<'a>(
+                &'a self,
+                _cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!({ "skills": [] })) })
+            }
+            fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("caller-ext.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let now = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "Room".into(),
+                workspace_path: dir.path().to_string_lossy().to_string(),
+                raw_workspace_path: dir.path().to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "general".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+
+        let ext_sid = "0194f1c1-1111-7000-8000-000000000011";
+        let mgr_sid = "0194f1c1-1111-7000-8000-000000000022";
+        for (sid, mid, mode) in [
+            (ext_sid, "m-ext", HostingMode::External),
+            (mgr_sid, "m-mgr", HostingMode::Managed),
+        ] {
+            storage
+                .upsert_session(
+                    "r1",
+                    &Session {
+                        id: sid.into(),
+                        name: mid.into(),
+                        provider: "antigravity".into(),
+                        runtime: "antigravity".into(),
+                        model: None,
+                        presence: Presence::Available,
+                        observed_at: Some(now),
+                        can_rename: false,
+                    },
+                )
+                .await
+                .unwrap();
+            storage
+                .insert_member(
+                    "r1",
+                    "c1",
+                    &Member {
+                        id: mid.into(),
+                        kind: MemberKind::Agent,
+                        session_id: Some(sid.into()),
+                        group_id: None,
+                        name: mid.into(),
+                        initials: "AG".into(),
+                        presence: Presence::Available,
+                        activity: String::new(),
+                        activity_source: "antigravity".into(),
+                        observed_at: Some(now),
+                        deleted_at: None,
+                        hosting_mode: mode,
+                        last_external_seen_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        let state = AppState::new(
+            AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage.clone(),
+        )
+        .unwrap()
+        .with_runtime_adapter(Arc::new(ManagedOnlyStub {
+            managed_id: mgr_sid.to_string(),
+        }));
+
+        // Unmanaged external session is recorded in ExternalSessionTracker and persisted.
+        let mut ext_headers = HeaderMap::new();
+        ext_headers.insert("x-conflua-session-id", HeaderValue::from_static(ext_sid));
+        let resolved_ext = validate_caller_session(&state, &ext_headers, "r1", "c1")
+            .await
+            .unwrap();
+        assert_eq!(resolved_ext.as_deref(), Some("m-ext"));
+        assert!(state.external_sessions.is_recently_active(ext_sid));
+        let ext_member = storage
+            .find_member("r1", "c1", "m-ext")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(ext_member.last_external_seen_at.is_some());
+
+        // Managed active session is NOT recorded as external.
+        let mut mgr_headers = HeaderMap::new();
+        mgr_headers.insert("x-conflua-session-id", HeaderValue::from_static(mgr_sid));
+        let resolved_mgr = validate_caller_session(&state, &mgr_headers, "r1", "c1")
+            .await
+            .unwrap();
+        assert_eq!(resolved_mgr.as_deref(), Some("m-mgr"));
+        assert!(!state.external_sessions.is_recently_active(mgr_sid));
+        let mgr_member = storage
+            .find_member("r1", "c1", "m-mgr")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(mgr_member.last_external_seen_at.is_none());
     }
 }
