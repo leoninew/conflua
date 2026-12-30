@@ -1404,7 +1404,7 @@ mod tests {
         );
         assert_eq!(
             fb_body["fallbackFrom"],
-            normalize_workspace_path(&missing.to_string_lossy()).unwrap()
+            format_raw_host_path(&normalize_workspace_path(&missing.to_string_lossy()).unwrap())
         );
 
         // UNC path rejected with 422 directory_path_unsupported

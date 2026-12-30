@@ -360,27 +360,37 @@ mod tests {
 
     #[test]
     fn merge_path_prefers_shell_when_current_is_minimal() {
-        let merged = merge_path(
-            "/usr/bin:/bin",
-            Some("/opt/homebrew/bin:/usr/bin"),
-            &["/Users/x/.local/bin".into()],
-        );
+        let sep = PATH_SEP.to_string();
+        let current = ["/usr/bin", "/bin"].join(&sep);
+        let shell = ["/opt/homebrew/bin", "/usr/bin"].join(&sep);
+        let merged = merge_path(&current, Some(&shell), &["/Users/x/.local/bin".into()]);
         assert_eq!(
             merged,
-            "/opt/homebrew/bin:/usr/bin:/bin:/Users/x/.local/bin"
+            [
+                "/opt/homebrew/bin",
+                "/usr/bin",
+                "/bin",
+                "/Users/x/.local/bin"
+            ]
+            .join(&sep)
         );
     }
 
     #[test]
     fn merge_path_keeps_custom_current_path_first() {
-        let merged = merge_path(
-            "/custom/bin:/usr/bin",
-            Some("/opt/homebrew/bin:/usr/bin"),
-            &["/Users/x/.local/bin".into()],
-        );
+        let sep = PATH_SEP.to_string();
+        let current = ["/custom/bin", "/usr/bin"].join(&sep);
+        let shell = ["/opt/homebrew/bin", "/usr/bin"].join(&sep);
+        let merged = merge_path(&current, Some(&shell), &["/Users/x/.local/bin".into()]);
         assert_eq!(
             merged,
-            "/custom/bin:/usr/bin:/opt/homebrew/bin:/Users/x/.local/bin"
+            [
+                "/custom/bin",
+                "/usr/bin",
+                "/opt/homebrew/bin",
+                "/Users/x/.local/bin"
+            ]
+            .join(&sep)
         );
     }
 

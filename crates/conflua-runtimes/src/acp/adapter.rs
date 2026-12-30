@@ -1302,7 +1302,7 @@ for line in sys.stdin:
         let hits_cb = Arc::clone(&activity_hits);
 
         let mut cfg = AcpLaunchConfig::new(vec!["python3".into(), script], "http://127.0.0.1:9081");
-        cfg.timeout = Duration::from_millis(200);
+        cfg.timeout = Duration::from_millis(600);
         let agy = AcpRuntimeAdapter::new(AntigravityDialect, cfg)
             .with_terminal_hub(hub.clone())
             .with_activity_callback(Arc::new(move |_| {
@@ -1325,7 +1325,7 @@ for line in sys.stdin:
         );
         assert_eq!(agy.session_presence("s-slow").0, SessionStatus::Active);
 
-        // Wait for the 1.2s slow prompt to complete in the background (> 6x config.timeout).
+        // Wait for the 1.2s slow prompt to complete in the background (2x config.timeout).
         let mut finished = false;
         for _ in 0..40 {
             if agy.session_presence("s-slow").0 == SessionStatus::Idle {
@@ -1484,12 +1484,43 @@ for line in sys.stdin:
 
         let script = dir.join("strict_stub_acp.py");
         let body = format!(
-            r#"import fcntl, json, os, sys, threading, time, uuid
+            r#"import json, os, sys, threading, time, uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 STATE_FILE = Path({state:?})
 CALLS_FILE = Path({calls:?})
 LOCK_FILE = Path({lock:?})
+
+if os.name == "nt":
+    import msvcrt
+
+    @contextmanager
+    def file_lock():
+        with LOCK_FILE.open("a+b") as lf:
+            while True:
+                try:
+                    lf.seek(0)
+                    msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.005)
+            try:
+                yield
+            finally:
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    @contextmanager
+    def file_lock():
+        with LOCK_FILE.open("a+", encoding="utf-8") as lf:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 is_grok = "agent" in sys.argv
 thought_key = "reasoning_effort" if is_grok else "thought_level"
@@ -1514,29 +1545,21 @@ def send(obj):
         sys.stdout.flush()
 
 def record_call(method, params):
-    with LOCK_FILE.open("a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-        try:
-            with CALLS_FILE.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({{
-                    "pid": os.getpid(),
-                    "argv": sys.argv[1:],
-                    "method": method,
-                    "params": params,
-                }}) + "\n")
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    with file_lock():
+        with CALLS_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({{
+                "pid": os.getpid(),
+                "argv": sys.argv[1:],
+                "method": method,
+                "params": params,
+            }}) + "\n")
 
 def update_state(fn):
-    with LOCK_FILE.open("a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-        try:
-            doc = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            res = fn(doc)
-            STATE_FILE.write_text(json.dumps(doc), encoding="utf-8")
-            return res
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    with file_lock():
+        doc = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        res = fn(doc)
+        STATE_FILE.write_text(json.dumps(doc), encoding="utf-8")
+        return res
 
 def make_config_options(rec):
     return [

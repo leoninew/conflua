@@ -394,36 +394,43 @@ mod tests {
     #[test]
     fn ensure_initialized_write_failure_degrades_to_latest_seq() {
         let dir = tempfile::tempdir().unwrap();
-        // Make parent path a regular file so create_dir_all / rename fails with OSError
-        let blocker = dir.path().join("not-a-dir");
-        std::fs::write(&blocker, "x").unwrap();
-        let path = blocker.join("read-cursors.json");
-        let store = ReadCursorsStore::new(&path);
 
         // On Unix, read_to_string under a file parent returns ENOTDIR (not NotFound),
-        // so test write failure via a read-only parent directory instead.
-        let ro_dir = dir.path().join("readonly");
-        std::fs::create_dir(&ro_dir).unwrap();
+        // so test write failure via a read-only parent directory. On Windows, reading
+        // under a file parent returns NotFound and saving fails, exercising the same
+        // graceful degradation path.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
+            let ro_dir = dir.path().join("readonly");
+            std::fs::create_dir(&ro_dir).unwrap();
             std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        }
-        let ro_path = ro_dir.join("read-cursors.json");
-        let ro_store = ReadCursorsStore::new(&ro_path);
-        let attached = ro_store
-            .attach_seen_seqs(&[("r1".into(), "c1".into(), 9)])
-            .unwrap();
-        assert_eq!(attached[0].seen_seq, 9);
-        assert!(!ro_path.exists());
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
+            let ro_path = ro_dir.join("read-cursors.json");
+            let ro_store = ReadCursorsStore::new(&ro_path);
+            let attached = ro_store
+                .attach_seen_seqs(&[("r1".into(), "c1".into(), 9)])
+                .unwrap();
+            assert_eq!(attached[0].seen_seq, 9);
+            assert!(!ro_path.exists());
             std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        // Directory read error on `blocker/read-cursors.json` returns read_cursors_read_failed
-        let err = store.load().unwrap_err();
+        #[cfg(not(unix))]
+        {
+            // Make parent path a regular file so create_dir_all / rename fails with OSError.
+            let blocker = dir.path().join("not-a-dir");
+            std::fs::write(&blocker, "x").unwrap();
+            let path = blocker.join("read-cursors.json");
+            let store = ReadCursorsStore::new(&path);
+            let attached = store
+                .attach_seen_seqs(&[("r1".into(), "c1".into(), 9)])
+                .unwrap();
+            assert_eq!(attached[0].seen_seq, 9);
+            assert!(!path.exists());
+        }
+        // Reading a directory as the cursor file fails on all platforms with 503 read_cursors_read_failed.
+        let dir_as_file = dir.path().join("cursor-is-dir");
+        std::fs::create_dir(&dir_as_file).unwrap();
+        let err = ReadCursorsStore::new(&dir_as_file).load().unwrap_err();
         assert_eq!(err.code, "read_cursors_read_failed");
         assert_eq!(err.http_status(), 503);
     }
@@ -513,22 +520,40 @@ mod tests {
         );
 
         // Attempting a strict increase while read-only returns 503 read_cursors_save_failed
-        let write_err = store
-            .update(UpdateReadCursors {
-                cursors: vec![ReadCursorUpdate {
-                    room_id: "r1".into(),
-                    channel_id: "c1".into(),
-                    seen_seq: 20,
-                }],
-            })
-            .unwrap_err();
-        assert_eq!(write_err.code, "read_cursors_save_failed");
-        assert_eq!(write_err.http_status(), 503);
-
         #[cfg(unix)]
         {
+            let write_err = store
+                .update(UpdateReadCursors {
+                    cursors: vec![ReadCursorUpdate {
+                        room_id: "r1".into(),
+                        channel_id: "c1".into(),
+                        seen_seq: 20,
+                    }],
+                })
+                .unwrap_err();
+            assert_eq!(write_err.code, "read_cursors_save_failed");
+            assert_eq!(write_err.http_status(), 503);
+
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            // On Windows, verify write failure via a separate store whose parent is a regular file.
+            let file_parent = dir.path().join("file-blocker");
+            std::fs::write(&file_parent, "x").unwrap();
+            let unwritable = ReadCursorsStore::new(file_parent.join("read-cursors.json"));
+            let write_err = unwritable
+                .update(UpdateReadCursors {
+                    cursors: vec![ReadCursorUpdate {
+                        room_id: "r1".into(),
+                        channel_id: "c1".into(),
+                        seen_seq: 20,
+                    }],
+                })
+                .unwrap_err();
+            assert_eq!(write_err.code, "read_cursors_save_failed");
+            assert_eq!(write_err.http_status(), 503);
         }
 
         let third = store

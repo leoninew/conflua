@@ -653,6 +653,7 @@ pub fn list_queue(session_id: Uuid, cwd: Option<&str>) -> Result<Value, ConfluaC
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::Duration;
 
     #[test]

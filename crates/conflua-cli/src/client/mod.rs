@@ -1077,7 +1077,7 @@ mod tests {
 
         let client = ConfluaClient::with_desktop_exited(
             format!("http://127.0.0.1:{port}"),
-            Some(2.0),
+            Some(5.0),
             None,
             Some("ch1".into()),
             true,

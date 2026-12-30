@@ -406,6 +406,7 @@ pub fn get_session(session_id: Uuid, cwd: Option<&str>) -> Result<Value, Conflua
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::time::Duration;
 
     #[test]
