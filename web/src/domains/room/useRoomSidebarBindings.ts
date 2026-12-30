@@ -141,6 +141,7 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
       openTerminal: closeAfter(options.openMemberTerminal),
       viewMemberDetails: options.viewMemberDetails,
       viewGroupDetails: options.viewGroupDetails,
+      toggleHostingMode: mutations.toggleMemberHostingMode,
       editMember: mutations.editMember,
       deleteMember: (node: Member) => mutations.openDelete({ kind: "member", node }),
       editGroup: (group: MemberGroup) => mutations.openMemberGroup(group),

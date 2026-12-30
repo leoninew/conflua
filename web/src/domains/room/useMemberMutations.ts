@@ -3,6 +3,7 @@ import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
 import { memberSessionRuntime } from "@/domains/room/memberSessionName";
+import { isExternalMember } from "@/domains/room/memberStatusHint";
 import type { MetadataMutationToken } from "@/domains/room/roomMetadataLoader";
 import { channelRoute, type useRoomDataSync } from "@/domains/room/useRoomDataSync";
 import type { useSessionCandidateLoader } from "@/domains/room/useSessionCandidateLoader";
@@ -13,6 +14,7 @@ import {
   addRoomMember,
   updateRoomMember,
   type Member,
+  type MemberHostingMode,
   type NewMember,
   type RoomSnapshot,
   type UpdateMember,
@@ -143,6 +145,39 @@ export function useMemberMutations(options: MemberMutationsOptions) {
     }, "notice.memberSaved");
   }
 
+  async function toggleMemberHostingMode(member: Member): Promise<void> {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (
+      !roomId ||
+      !channelId ||
+      !requestScope.value ||
+      sending.value ||
+      clearing.value ||
+      member.kind !== "agent" ||
+      member.deletedAt ||
+      !member.sessionId
+    ) {
+      return;
+    }
+    const nextHostingMode: MemberHostingMode = isExternalMember(member) ? "managed" : "external";
+    await saveSetup(
+      async () => {
+        const result = await updateRoomMember(
+          roomId,
+          member.id,
+          { hostingMode: nextHostingMode },
+          channelId,
+        );
+        dataSync.applyResourceChange(result.metadata, channelId);
+        if (nextHostingMode === "external") {
+          options.closeTerminalForMember(member.id);
+        }
+      },
+      nextHostingMode === "external" ? "notice.memberSetExternal" : "notice.memberSetManaged",
+    );
+  }
+
   async function saveNewMember(request: NewMember): Promise<void> {
     if (!currentRoomId.value || !currentChannelId.value) {
       return;
@@ -222,6 +257,9 @@ export function useMemberMutations(options: MemberMutationsOptions) {
         try {
           const result = await updateRoomMember(roomId, memberId, request, channelId);
           dataSync.applyResourceChange(result.metadata, channelId);
+          if (request.hostingMode === "external") {
+            options.closeTerminalForMember(memberId);
+          }
         } catch (caught) {
           if (caught instanceof ApiClientError && caught.code === "member_update_partial") {
             await refreshMemberTreeMetadata(roomId, channelId);
@@ -316,6 +354,7 @@ export function useMemberMutations(options: MemberMutationsOptions) {
     openMemberSetup,
     editMember,
     moveMemberToGroup,
+    toggleMemberHostingMode,
     saveNewMember,
     saveMember,
   };

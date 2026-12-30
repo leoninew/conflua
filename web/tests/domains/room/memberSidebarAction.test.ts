@@ -5,6 +5,8 @@ import {
   memberSidebarAction,
   resolveMemberStatusView,
 } from "@/domains/room/memberSidebarAction";
+import { isResumableMember } from "@/domains/room/useMemberResume";
+import { isClosableSessionMember } from "@/domains/room/useMemberSessionClose";
 import { createAppI18n, type ResolvedLanguage } from "@/i18n";
 import { canOpenMemberTerminal } from "@/services/memberTerminal";
 import type { Member } from "@/services/roomApi";
@@ -62,20 +64,47 @@ describe("member sidebar actions", () => {
     expect(canOpenMemberTerminal(offlineAntigravity)).toBe(false);
     expect(buildMemberRowActions(offlineCodex).map((item) => item.key)).toEqual([
       "resume",
+      "toggleHostingMode",
       "edit",
       "delete",
     ]);
     expect(buildMemberRowActions(offlineAntigravity).map((item) => item.key)).toEqual([
       "resume",
+      "toggleHostingMode",
       "edit",
       "delete",
     ]);
     expect(
       buildMemberRowActions({ ...members[0], presence: "available" }).map((item) => item.key),
-    ).toEqual(["terminal", "edit", "closeSession", "delete"]);
+    ).toEqual(["terminal", "toggleHostingMode", "edit", "closeSession", "delete"]);
     expect(canOpenMemberTerminal({ ...members[0], sessionId: null })).toBe(false);
     expect(canOpenMemberTerminal({ ...members[0], deletedAt: "2026-11-29T00:00:00Z" })).toBe(false);
     expect(canOpenMemberTerminal(members[3])).toBe(false);
+  });
+
+  it("hides managed lifecycle controls for external members and exposes switch-to-managed action", () => {
+    const base = roomFixture().members[0]!;
+    for (const presence of ["available", "busy", "offline", "unknown"] as const) {
+      const externalMember: Member = {
+        ...base,
+        presence,
+        hostingMode: "external",
+        lastExternalSeenAt: "2026-12-30T12:00:00Z",
+      };
+      expect(memberSidebarAction(externalMember)).toBe("external");
+      expect(resolveMemberStatusView(externalMember)).toEqual({
+        presence: "external",
+        pending: false,
+        labelKey: "sidebar.external",
+      });
+      expect(isResumableMember(externalMember)).toBe(false);
+      expect(isClosableSessionMember(externalMember)).toBe(false);
+
+      const actions = buildMemberRowActions(externalMember);
+      expect(actions.map((item) => item.key)).toEqual(["toggleHostingMode", "edit", "delete"]);
+      expect(actions[0]?.labelKey).toBe("sidebar.switchToManaged");
+      expect(actions[0]?.icon).toBe("plug");
+    }
   });
 
   it.each([

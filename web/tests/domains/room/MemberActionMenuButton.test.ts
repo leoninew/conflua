@@ -111,6 +111,7 @@ describe("MemberActionMenuButton", () => {
     const onFilterMemberMessages = vi.fn();
     const onViewMemberDetails = vi.fn();
     const onOpenTerminal = vi.fn();
+    const onToggleHostingMode = vi.fn();
     const onEditMember = vi.fn();
     const onCloseMemberSession = vi.fn();
     const onDeleteMember = vi.fn();
@@ -125,6 +126,7 @@ describe("MemberActionMenuButton", () => {
           onFilterMemberMessages,
           onViewMemberDetails,
           onOpenTerminal,
+          onToggleHostingMode,
           onEditMember,
           onCloseMemberSession,
           onDeleteMember,
@@ -140,6 +142,7 @@ describe("MemberActionMenuButton", () => {
       "Send message",
       "View activity",
       "Filter messages",
+      "Set as external session",
       "Edit",
       "Close session",
       "Delete",
@@ -157,12 +160,48 @@ describe("MemberActionMenuButton", () => {
     capturedItems[4]?.onSelect?.();
     capturedItems[5]?.onSelect?.();
     capturedItems[6]?.onSelect?.();
+    capturedItems[7]?.onSelect?.();
     expect(onViewMemberDetails).toHaveBeenCalledWith(member);
     expect(onOpenTerminal).toHaveBeenCalledWith(member);
     expect(onFilterMemberMessages).toHaveBeenCalledWith(member);
+    expect(onToggleHostingMode).toHaveBeenCalledWith(member);
     expect(onEditMember).toHaveBeenCalledWith(member);
     expect(onCloseMemberSession).toHaveBeenCalledWith(member);
     expect(onDeleteMember).toHaveBeenCalledWith(member);
+  });
+
+  it("hides managed lifecycle items for external members and emits toggleHostingMode to switch back to managed", async () => {
+    const externalMember = makeMember({
+      id: "m-ext",
+      presence: "offline",
+      hostingMode: "external",
+      lastExternalSeenAt: "2026-12-30T14:00:00Z",
+    });
+    const onToggleHostingMode = vi.fn();
+
+    const app = createSSRApp({
+      render: () =>
+        h(MemberActionMenuButton, {
+          member: externalMember,
+          actionMember: externalMember,
+          onToggleHostingMode,
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("en"));
+    const html = await renderToString(app);
+
+    expect(html).toContain("member-external-badge");
+    expect(capturedItems.map((item) => item.label)).toEqual([
+      "View details",
+      "Send message",
+      "Filter messages",
+      "Switch to managed session",
+      "Edit",
+      "Delete",
+    ]);
+    capturedItems[3]?.onSelect?.();
+    expect(onToggleHostingMode).toHaveBeenCalledWith(externalMember);
   });
 
   it("exposes interrupt for busy agents and resume for offline agents", async () => {
@@ -209,6 +248,7 @@ describe("MemberActionMenuButton", () => {
       "Send message",
       "Filter messages",
       "Resume",
+      "Set as external session",
       "Edit",
       "Delete",
     ]);
@@ -278,12 +318,13 @@ describe("MemberActionMenuButton", () => {
     app.use(createAppI18n("en"));
     await renderToString(app);
 
-    // 7 items for available sender + 5 items for busy recipient + 4 items for message more menu
+    // 8 items for available sender + 5 items for busy recipient + 4 items for message more menu
     expect(capturedItems.map((item) => item.label)).toEqual([
       "View details",
       "Send message",
       "View activity",
       "Filter messages",
+      "Set as external session",
       "Edit",
       "Close session",
       "Delete",
@@ -301,12 +342,12 @@ describe("MemberActionMenuButton", () => {
     capturedItems[0]?.onSelect?.();
     capturedItems[1]?.onSelect?.();
     capturedItems[3]?.onSelect?.();
-    capturedItems[9]?.onSelect?.();
-    capturedItems[11]?.onSelect?.();
+    capturedItems[10]?.onSelect?.();
     capturedItems[12]?.onSelect?.();
     capturedItems[13]?.onSelect?.();
     capturedItems[14]?.onSelect?.();
     capturedItems[15]?.onSelect?.();
+    capturedItems[16]?.onSelect?.();
     expect(onViewMemberDetails).toHaveBeenCalledWith(sender);
     expect(onMessageMember).toHaveBeenCalledWith(sender);
     expect(onFilterMemberMessages).toHaveBeenCalledWith(sender);

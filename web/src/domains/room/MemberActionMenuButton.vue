@@ -126,7 +126,8 @@
 
   const props = withDefaults(
     defineProps<{
-      member: Pick<Member, "id" | "name"> & Partial<Pick<Member, "kind" | "deletedAt">>;
+      member: Pick<Member, "id" | "name"> &
+        Partial<Pick<Member, "kind" | "deletedAt" | "hostingMode" | "lastExternalSeenAt">>;
       actionMember?: Member;
       sessionName?: string;
       runtime?: AgentRuntime;
@@ -157,6 +158,7 @@
     openTerminal: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];
+    toggleHostingMode: [member: Member];
     editMember: [member: Member];
     closeMemberSession: [member: Member];
     deleteMember: [member: Member];
@@ -218,6 +220,9 @@
         return;
       case "interrupt":
         emit("interruptMember", member);
+        return;
+      case "toggleHostingMode":
+        emit("toggleHostingMode", member);
         return;
       case "edit":
         emit("editMember", member);

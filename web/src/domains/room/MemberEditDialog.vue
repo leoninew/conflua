@@ -97,6 +97,35 @@
             {{ translateMessage(errors.sessionName) }}
           </p>
         </div>
+        <div v-if="member?.kind === 'agent' && member?.sessionId" class="setup-field">
+          <span id="edit-member-hosting-mode-label" class="member-field-label">
+            {{ t("forms.hostingMode") }}
+          </span>
+          <RadioGroupRoot
+            v-model="hostingMode"
+            class="member-runtime-options"
+            orientation="horizontal"
+            aria-labelledby="edit-member-hosting-mode-label"
+            aria-describedby="edit-member-hosting-mode-hint"
+            :disabled="saving"
+          >
+            <RadioGroupItem value="managed" class="member-runtime-option">
+              <AppIcon name="plug" class="runtime-option-icon" />
+              {{ t("forms.hostingModeManaged") }}
+            </RadioGroupItem>
+            <RadioGroupItem
+              value="external"
+              class="member-runtime-option"
+              :disabled="cannotSwitchToExternal"
+            >
+              <AppIcon name="external-link" class="runtime-option-icon" />
+              {{ t("forms.hostingModeExternal") }}
+            </RadioGroupItem>
+          </RadioGroupRoot>
+          <p id="edit-member-hosting-mode-hint" class="field-hint">
+            {{ hostingModeHint }}
+          </p>
+        </div>
         <p v-if="error" class="field-error" role="alert">{{ translateMessage(error) }}</p>
       </div>
       <footer class="dialog-actions">
@@ -112,11 +141,13 @@
 </template>
 
 <script setup lang="ts">
+  import { RadioGroupItem, RadioGroupRoot } from "reka-ui";
   import { computed, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
   import AppDialog from "@/components/AppDialog.vue";
+  import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppSelect, { type AppSelectOption } from "@/components/AppSelect.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
@@ -129,12 +160,19 @@
     validateMemberSessionName,
     type LinkedMemberSession,
   } from "@/domains/room/memberDisplayName";
+  import { resolveMemberHostingMode } from "@/domains/room/memberStatusHint";
   import { resolveChannelDisplayWorkingPath } from "@/domains/room/projectDisplay";
   import { translateMessage } from "@/i18n";
   import type { MessageDescriptor } from "@/i18n";
   import { normalizeSessionNameMaxLength } from "@/services/appInfoApi";
   import type { Channel } from "@/services/channelApi";
-  import type { Member, MemberGroup, Room, UpdateMember } from "@/services/roomApi";
+  import type {
+    Member,
+    MemberGroup,
+    MemberHostingMode,
+    Room,
+    UpdateMember,
+  } from "@/services/roomApi";
 
   import "./member-session.css";
 
@@ -163,7 +201,22 @@
   const targetChannelId = ref("");
   const sessionName = ref("");
   const originalSessionName = ref("");
+  const hostingMode = ref<MemberHostingMode>("managed");
+  const originalHostingMode = ref<MemberHostingMode>("managed");
   const errors = ref<Record<string, MessageDescriptor>>({});
+
+  const cannotSwitchToExternal = computed(
+    () => originalHostingMode.value === "managed" && props.member?.presence === "busy",
+  );
+
+  const hostingModeHint = computed(() => {
+    if (cannotSwitchToExternal.value) {
+      return t("forms.hostingModeBusyHint");
+    }
+    return hostingMode.value === "external"
+      ? t("forms.hostingModeExternalHint")
+      : t("forms.hostingModeManagedHint");
+  });
 
   const displayWorkingPath = computed(() => {
     const currentChannel = props.currentChannelId
@@ -254,6 +307,8 @@
       targetChannelId.value = props.currentChannelId ?? "";
       originalSessionName.value = (props.linkedSession?.name ?? "").trim();
       sessionName.value = originalSessionName.value;
+      originalHostingMode.value = resolveMemberHostingMode(props.member);
+      hostingMode.value = originalHostingMode.value;
       errors.value = {};
     },
     { immediate: true },
@@ -341,6 +396,12 @@
       currentChannelId: props.currentChannelId,
       targetChannelId: targetChannelId.value,
       migratableChannelIds: migratableChannels.value.map((channel) => channel.id),
+      ...(props.member.kind === "agent" && props.member.sessionId
+        ? {
+            hostingMode: hostingMode.value,
+            originalHostingMode: originalHostingMode.value,
+          }
+        : {}),
     });
     errors.value = result.errors;
     if (!result.request) {

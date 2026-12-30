@@ -202,6 +202,7 @@
   import MemberGroupDialog from "@/domains/room/MemberGroupDialog.vue";
   import MemberTerminalDrawer from "@/domains/room/MemberTerminalDrawer.vue";
   import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
+  import { isExternalMember } from "@/domains/room/memberStatusHint";
   import RoomClearDialog from "@/domains/room/RoomClearDialog.vue";
   import RoomDeleteDialog from "@/domains/room/RoomDeleteDialog.vue";
   import RoomSetupDialog from "@/domains/room/RoomSetupDialog.vue";
@@ -248,7 +249,9 @@
       return undefined;
     }
     const candidate = props.snapshot?.members.find((member) => member.id === memberId);
-    return candidate && canOpenMemberTerminal(candidate) ? candidate : undefined;
+    return candidate && !isExternalMember(candidate) && canOpenMemberTerminal(candidate)
+      ? candidate
+      : undefined;
   });
   const terminalSessionName = computed(() =>
     terminalMember.value && props.snapshot
@@ -285,7 +288,7 @@
   );
 
   function openMemberTerminal(member: Member): void {
-    if (!canOpenMemberTerminal(member)) {
+    if (isExternalMember(member) || !canOpenMemberTerminal(member)) {
       return;
     }
     terminalMemberId.value = member.id;

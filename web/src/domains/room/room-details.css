@@ -316,7 +316,8 @@
 .detail-presence[data-presence="busy"] {
   color: hsl(var(--warning));
 }
-.detail-presence[data-presence="resuming"] {
+.detail-presence[data-presence="resuming"],
+.detail-presence[data-presence="external"] {
   color: hsl(var(--primary));
 }
 .detail-presence[data-presence="interrupting"] {
@@ -333,6 +334,9 @@
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
   overflow-wrap: anywhere;
+}
+.detail-presence-hint.is-external {
+  color: hsl(var(--muted-foreground));
 }
 .detail-empty {
   margin-top: 8px;

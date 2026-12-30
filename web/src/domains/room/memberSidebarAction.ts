@@ -1,23 +1,24 @@
+import { isExternalMember } from "@/domains/room/memberStatusHint";
 import { canOpenMemberTerminal } from "@/services/memberTerminal";
 import type { Member } from "@/services/roomApi";
 
 export type MemberSidebarAction =
-  "interrupt" | "edit-delete" | "resume-delete" | "delete" | undefined;
+  "external" | "interrupt" | "edit-delete" | "resume-delete" | "delete" | undefined;
 
 export type MemberPendingPresence = "resuming" | "interrupting" | "closing";
 
 export type MemberStatusView = {
-  presence: Member["presence"] | MemberPendingPresence;
+  presence: Member["presence"] | MemberPendingPresence | "external";
   pending: boolean;
   labelKey: string;
 };
 
 export type MemberRowActionKey =
-  "terminal" | "interrupt" | "edit" | "resume" | "closeSession" | "delete";
+  "terminal" | "interrupt" | "toggleHostingMode" | "edit" | "resume" | "closeSession" | "delete";
 
 export type MemberRowActionDescriptor = {
   key: MemberRowActionKey;
-  icon: "activity" | "stop" | "edit" | "refresh" | "power" | "trash";
+  icon: "activity" | "stop" | "edit" | "refresh" | "power" | "trash" | "external-link" | "plug";
   buttonClass: string;
   tone?: "primary" | "destructive";
   labelKey: string;
@@ -36,6 +37,9 @@ export type MemberRowActionOptions = {
 export function memberSidebarAction(member: Member): MemberSidebarAction {
   if (member.kind !== "agent" || member.deletedAt) {
     return undefined;
+  }
+  if (isExternalMember(member)) {
+    return "external";
   }
   if (member.presence === "busy" && member.sessionId) {
     return "interrupt";
@@ -71,7 +75,7 @@ export function resolveMemberPendingPresence(
 }
 
 export function resolveMemberStatusView(
-  member: Pick<Member, "id" | "presence">,
+  member: Pick<Member, "id" | "presence"> & Partial<Pick<Member, "kind" | "hostingMode">>,
   resumingMemberIds: readonly string[] = [],
   interruptingMemberIds: readonly string[] = [],
   closingSessionMemberIds: readonly string[] = [],
@@ -82,6 +86,13 @@ export function resolveMemberStatusView(
     interruptingMemberIds,
     closingSessionMemberIds,
   );
+  if (!pending && isExternalMember(member)) {
+    return {
+      presence: "external",
+      pending: false,
+      labelKey: "sidebar.external",
+    };
+  }
   const presence = pending ?? member.presence;
   return {
     presence,
@@ -98,9 +109,10 @@ export function buildMemberRowActions(
   const isResuming = options.resumingMemberIds?.includes(member.id) ?? false;
   const isInterrupting = options.interruptingMemberIds?.includes(member.id) ?? false;
   const isClosing = options.closingSessionMemberIds?.includes(member.id) ?? false;
+  const external = isExternalMember(member);
   const actions: MemberRowActionDescriptor[] = [];
 
-  if (canOpenMemberTerminal(member)) {
+  if (!external && canOpenMemberTerminal(member)) {
     actions.push({
       key: "terminal",
       icon: "activity",
@@ -136,6 +148,17 @@ export function buildMemberRowActions(
       ariaLabelKey: isResuming ? "sidebar.resumingMember" : "sidebar.resumeMember",
       disabled: busy || isResuming,
       loading: isResuming,
+    });
+  }
+
+  if (sidebarAction && Boolean(member.sessionId)) {
+    actions.push({
+      key: "toggleHostingMode",
+      icon: external ? "plug" : "external-link",
+      buttonClass: "sidebar-member-hosting-mode-button",
+      labelKey: external ? "sidebar.switchToManaged" : "sidebar.switchToExternal",
+      ariaLabelKey: external ? "sidebar.switchToManagedMember" : "sidebar.switchToExternalMember",
+      disabled: busy || isResuming || isClosing || (!external && member.presence === "busy"),
     });
   }
 

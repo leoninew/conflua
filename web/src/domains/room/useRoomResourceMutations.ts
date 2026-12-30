@@ -291,6 +291,7 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
     openMemberGroup: groupMutations.openMemberGroup,
     saveMemberGroup: groupMutations.saveMemberGroup,
     moveMemberToGroup: memberMutations.moveMemberToGroup,
+    toggleMemberHostingMode: memberMutations.toggleMemberHostingMode,
     moveGroupToParent: groupMutations.moveGroupToParent,
     openDelete: resourceDelete.openDelete,
     openClear: channelMutations.openClear,

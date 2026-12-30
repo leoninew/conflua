@@ -701,7 +701,15 @@ describe("MessageDetails member activity terminology", () => {
       {
         target: agent,
         readonly: false,
-        expectedLabels: ["发消息", "查看活动", "过滤消息", "编辑", "关闭会话", "删除"],
+        expectedLabels: [
+          "发消息",
+          "查看活动",
+          "过滤消息",
+          "设为外部会话",
+          "编辑",
+          "关闭会话",
+          "删除",
+        ],
       },
       {
         target: human,
@@ -738,6 +746,59 @@ describe("MessageDetails member activity terminology", () => {
       expect(onFilterMemberMessages).toHaveBeenCalledOnce();
       expect(onFilterMemberMessages).toHaveBeenCalledWith(target);
     }
+  });
+
+  it("shows external hosting metadata, hides terminal entry, and exposes switch-to-managed in member details", async () => {
+    capturedItems.length = 0;
+    const externalAgent: Member = {
+      id: "m-ext",
+      sessionId: "s-ext",
+      kind: "agent",
+      groupId: null,
+      name: "外部主责",
+      initials: "外",
+      presence: "offline",
+      activity: "",
+      activitySource: "antigravity",
+      observedAt: null,
+      deletedAt: null,
+      hostingMode: "external",
+      lastExternalSeenAt: "2026-12-30T14:20:00Z",
+    };
+    const onToggleHostingMode = vi.fn();
+    const app = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          readonly: false,
+          roomId: "room-1",
+          channelId: "ch-1",
+          member: externalAgent,
+          members: [externalAgent],
+          sessions: [],
+          onToggleHostingMode,
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    expect(html).toContain('data-presence="external"');
+    expect(html).toContain("外部会话");
+    expect(html).toContain("<dt>托管模式</dt>");
+    expect(html).toContain("<dt>最近活跃</dt>");
+    expect(html).toMatch(
+      /class="[^"]*is-external[^"]*detail-presence-hint|class="[^"]*detail-presence-hint[^"]*is-external/,
+    );
+    expect(html).not.toContain("<dt>活动</dt>");
+    expect(capturedItems.map((item) => item.label)).toEqual([
+      "发消息",
+      "过滤消息",
+      "转为托管会话",
+      "编辑",
+      "删除",
+    ]);
+    capturedItems[2]?.onSelect?.();
+    expect(onToggleHostingMode).toHaveBeenCalledWith(externalAgent);
   });
 
   it("renders a single collapse close button across details, queue, and readonly headers", async () => {

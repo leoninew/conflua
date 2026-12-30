@@ -6,7 +6,13 @@ import {
   normalizeSessionNameMaxLength,
 } from "@/services/appInfoApi";
 import type { Channel } from "@/services/channelApi";
-import type { Member, MemberGroup, Session, UpdateMember } from "@/services/roomApi";
+import type {
+  Member,
+  MemberGroup,
+  MemberHostingMode,
+  Session,
+  UpdateMember,
+} from "@/services/roomApi";
 import { usePreferencesStore } from "@/stores/preferences";
 
 export const MEMBER_NAME_DISPLAY_MAX_LENGTH = DEFAULT_SESSION_NAME_MAX_LENGTH;
@@ -185,6 +191,8 @@ export function validateMemberEditSubmission(input: {
   currentChannelId?: string | null;
   targetChannelId?: string | null;
   migratableChannelIds?: readonly string[];
+  hostingMode?: MemberHostingMode;
+  originalHostingMode?: MemberHostingMode;
 }): MemberEditValidationResult {
   const errors: Record<string, MessageDescriptor> = {};
   const nameError = validateMemberName(input.name);
@@ -227,6 +235,11 @@ export function validateMemberEditSubmission(input: {
   const trimmedSessionName = input.sessionName.trim();
   const sessionNameChanged =
     input.canEditSessionName && trimmedSessionName !== input.originalSessionName.trim();
+  const hostingModeChanged = Boolean(
+    input.hostingMode &&
+    input.originalHostingMode &&
+    input.hostingMode !== input.originalHostingMode,
+  );
 
   return {
     errors,
@@ -238,6 +251,7 @@ export function validateMemberEditSubmission(input: {
       ...(isMigrating && normalizedTargetChannelId
         ? { targetChannelId: normalizedTargetChannelId }
         : {}),
+      ...(hostingModeChanged ? { hostingMode: input.hostingMode } : {}),
     },
   };
 }

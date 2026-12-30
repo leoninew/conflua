@@ -309,4 +309,46 @@ describe("member validation and session rename rules", () => {
       targetChannelId: { key: "validation.targetChannelUnavailable" },
     });
   });
+
+  it("includes hostingMode in member edit payload only when changed", () => {
+    const unchanged = validateMemberEditSubmission({
+      name: "主责",
+      groupId: null,
+      originalGroupId: null,
+      groups: [],
+      sessionName: "",
+      originalSessionName: "",
+      canEditSessionName: false,
+      hostingMode: "managed",
+      originalHostingMode: "managed",
+    });
+    expect(unchanged.request).toEqual({ name: "主责" });
+    expect("hostingMode" in (unchanged.request ?? {})).toBe(false);
+
+    const switchedExternal = validateMemberEditSubmission({
+      name: "主责",
+      groupId: null,
+      originalGroupId: null,
+      groups: [],
+      sessionName: "",
+      originalSessionName: "",
+      canEditSessionName: false,
+      hostingMode: "external",
+      originalHostingMode: "managed",
+    });
+    expect(switchedExternal.request).toEqual({ name: "主责", hostingMode: "external" });
+
+    const switchedManaged = validateMemberEditSubmission({
+      name: "主责",
+      groupId: null,
+      originalGroupId: null,
+      groups: [],
+      sessionName: "",
+      originalSessionName: "",
+      canEditSessionName: false,
+      hostingMode: "managed",
+      originalHostingMode: "external",
+    });
+    expect(switchedManaged.request).toEqual({ name: "主责", hostingMode: "managed" });
+  });
 });

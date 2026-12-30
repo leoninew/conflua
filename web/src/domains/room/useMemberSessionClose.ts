@@ -4,6 +4,7 @@ import {
   MEMBER_BATCH_CONCURRENCY,
   runWithConcurrency,
 } from "@/domains/room/memberBatchConcurrency";
+import { isExternalMember } from "@/domains/room/memberStatusHint";
 import { describeApiError } from "@/services/api";
 import { closeRoomMemberSession } from "@/services/roomApi";
 import type { ChangedMember, Member } from "@/services/roomApi";
@@ -13,6 +14,7 @@ export function isClosableSessionMember(member: Member): boolean {
   return (
     member.kind === "agent" &&
     !member.deletedAt &&
+    !isExternalMember(member) &&
     Boolean(member.sessionId) &&
     member.presence === "available"
   );

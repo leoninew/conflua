@@ -233,7 +233,8 @@
 .sidebar-member-status[data-presence="closing"] {
   color: hsl(var(--muted-foreground));
 }
-.sidebar-member-status[data-presence="resuming"] {
+.sidebar-member-status[data-presence="resuming"],
+.sidebar-member-status[data-presence="external"] {
   color: hsl(var(--primary));
 }
 .sidebar-member-status[data-presence="interrupting"] {

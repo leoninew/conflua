@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  isExternalMember,
   isUnboundAgentMember,
+  resolveMemberHostingMode,
   resolveMemberStatusHint,
   resolveMemberStatusHintKey,
 } from "@/domains/room/memberStatusHint";
@@ -138,5 +140,38 @@ describe("memberStatusHint", () => {
     expect(isUnboundAgentMember({ kind: "human", sessionId: null, presence: "unknown" })).toBe(
       false,
     );
+    expect(
+      isUnboundAgentMember({
+        kind: "agent",
+        sessionId: null,
+        presence: "unknown",
+        hostingMode: "external",
+      }),
+    ).toBe(false);
+  });
+
+  it("identifies external members and provides localized external status hints instead of offline/error diagnostics", () => {
+    expect(resolveMemberHostingMode(undefined)).toBe("managed");
+    expect(resolveMemberHostingMode({ hostingMode: "managed" })).toBe("managed");
+    expect(resolveMemberHostingMode({ hostingMode: "external" })).toBe("external");
+    expect(isExternalMember({ hostingMode: "external" })).toBe(true);
+    expect(isExternalMember({ hostingMode: undefined })).toBe(false);
+
+    const externalAgent = {
+      kind: "agent" as const,
+      presence: "offline" as const,
+      activity: "会话离线",
+      sessionId: "sess-ext",
+      hostingMode: "external" as const,
+    };
+    expect(resolveMemberStatusHintKey(externalAgent)).toBe("member.statusHint.external");
+
+    for (const locale of ["zh-CN", "en"] as const) {
+      const i18n = createAppI18n(locale);
+      const t = (key: string) => i18n.global.t(key);
+      expect(resolveMemberStatusHint(externalAgent, t)).toBe(
+        i18n.global.t("member.statusHint.external"),
+      );
+    }
   });
 });

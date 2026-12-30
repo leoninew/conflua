@@ -4,6 +4,7 @@ import {
   MEMBER_BATCH_CONCURRENCY,
   runWithConcurrency,
 } from "@/domains/room/memberBatchConcurrency";
+import { isExternalMember } from "@/domains/room/memberStatusHint";
 import { ApiClientError, describeApiError } from "@/services/api";
 import { resumeRoomMember } from "@/services/roomApi";
 import type { ChangedMember, Member } from "@/services/roomApi";
@@ -52,6 +53,7 @@ export function isResumableMember(member: Member): boolean {
   return (
     member.kind === "agent" &&
     !member.deletedAt &&
+    !isExternalMember(member) &&
     Boolean(member.sessionId) &&
     (member.presence === "offline" || member.presence === "unknown")
   );

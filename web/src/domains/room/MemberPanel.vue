@@ -323,6 +323,7 @@
                     class="sidebar-item-meta sidebar-member-status"
                     :data-presence="memberStatus(item.value.member).presence"
                     :aria-busy="memberStatus(item.value.member).pending || undefined"
+                    :title="memberStatusTitle(item.value.member)"
                   >
                     <AppSpinner
                       v-if="memberStatus(item.value.member).pending"
@@ -458,7 +459,8 @@
     type MemberRowActionKey,
     type MemberStatusView,
   } from "@/domains/room/memberSidebarAction";
-  import { isUnboundAgentMember } from "@/domains/room/memberStatusHint";
+  import { isExternalMember, isUnboundAgentMember } from "@/domains/room/memberStatusHint";
+  import { formatCompactDateTime } from "@/utils/time";
   import {
     buildPanelTree,
     canDragPanelNode,
@@ -518,6 +520,7 @@
     openTerminal: [member: Member];
     viewMemberDetails: [member: Member];
     viewGroupDetails: [group: MemberGroup | null];
+    toggleHostingMode: [member: Member];
     editMember: [member: Member];
     deleteMember: [member: Member];
     editGroup: [group: MemberGroup];
@@ -713,7 +716,7 @@
 
   type MemberRowAction = {
     key: MemberRowActionKey;
-    icon: "activity" | "stop" | "edit" | "refresh" | "power" | "trash";
+    icon: "activity" | "stop" | "edit" | "refresh" | "power" | "trash" | "external-link" | "plug";
     buttonClass: string;
     tone?: "primary" | "destructive";
     label: string;
@@ -736,6 +739,15 @@
     return view;
   }
 
+  function memberStatusTitle(member: Member): string | undefined {
+    if (!isExternalMember(member)) {
+      return undefined;
+    }
+    return member.lastExternalSeenAt
+      ? t("member.externalLastSeen", { time: formatCompactDateTime(member.lastExternalSeenAt) })
+      : t("member.externalLastSeenNever");
+  }
+
   function triggerMemberRowAction(key: MemberRowActionKey, member: Member): void {
     switch (key) {
       case "terminal":
@@ -743,6 +755,9 @@
         return;
       case "interrupt":
         emit("interrupt", member);
+        return;
+      case "toggleHostingMode":
+        emit("toggleHostingMode", member);
         return;
       case "edit":
         emit("editMember", member);

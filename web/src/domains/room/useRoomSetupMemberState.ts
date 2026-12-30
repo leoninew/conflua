@@ -75,6 +75,7 @@ export function useRoomSetupMemberState(options: RoomSetupMemberStateOptions) {
   const sessionId = ref("");
   const sessionQuery = ref("");
   const unavailableOpen = ref(false);
+  const externalSession = ref(false);
 
   const sortedSessions = computed(() =>
     orderExistingSessions((options.sessions() ?? []).filter((session) => !session.memberId)),
@@ -183,6 +184,7 @@ export function useRoomSetupMemberState(options: RoomSetupMemberStateOptions) {
       sessionId.value = "";
       sessionQuery.value = "";
       unavailableOpen.value = false;
+      externalSession.value = false;
     } finally {
       syncingSelection = false;
     }
@@ -250,6 +252,7 @@ export function useRoomSetupMemberState(options: RoomSetupMemberStateOptions) {
       sessionId.value = "";
       sessionQuery.value = "";
       unavailableOpen.value = false;
+      externalSession.value = false;
       delete options.errors.value.model;
       delete options.errors.value.reasoningEffort;
       delete options.errors.value.session;
@@ -361,6 +364,7 @@ export function useRoomSetupMemberState(options: RoomSetupMemberStateOptions) {
     sessionId,
     sessionQuery,
     unavailableOpen,
+    externalSession,
     availableSessions,
     showSessionFilter,
     activeSessionQuery,

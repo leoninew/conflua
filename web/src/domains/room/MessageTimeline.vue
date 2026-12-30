@@ -89,6 +89,7 @@
                       @open-terminal="$emit('openTerminal', $event)"
                       @interrupt-member="$emit('interruptMember', $event)"
                       @resume-member="$emit('resumeMember', $event)"
+                      @toggle-hosting-mode="$emit('toggleHostingMode', $event)"
                       @edit-member="$emit('editMember', $event)"
                       @close-member-session="$emit('closeMemberSession', $event)"
                       @delete-member="$emit('deleteMember', $event)"
@@ -119,6 +120,7 @@
                         @open-terminal="$emit('openTerminal', $event)"
                         @interrupt-member="$emit('interruptMember', $event)"
                         @resume-member="$emit('resumeMember', $event)"
+                        @toggle-hosting-mode="$emit('toggleHostingMode', $event)"
                         @edit-member="$emit('editMember', $event)"
                         @close-member-session="$emit('closeMemberSession', $event)"
                         @delete-member="$emit('deleteMember', $event)"
@@ -414,6 +416,7 @@
     openTerminal: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];
+    toggleHostingMode: [member: Member];
     editMember: [member: Member];
     closeMemberSession: [member: Member];
     deleteMember: [member: Member];

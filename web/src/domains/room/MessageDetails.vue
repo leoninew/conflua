@@ -416,10 +416,25 @@
                   <AppSpinner v-if="memberStatusView.pending" class="detail-presence-spinner" />
                   {{ t(memberStatusView.labelKey) }}
                 </span>
-                <p v-if="memberStatusHint" class="detail-presence-hint">
+                <p
+                  v-if="memberStatusHint"
+                  class="detail-presence-hint"
+                  :class="{ 'is-external': isExternalMember(member) }"
+                >
                   {{ memberStatusHint }}
                 </p>
               </dd>
+              <template v-if="isExternalMember(member)">
+                <dt>{{ t("details.hostingMode") }}</dt>
+                <dd>{{ t("member.hostingMode.external") }}</dd>
+                <dt>{{ t("details.lastExternalSeenAt") }}</dt>
+                <dd :class="{ 'detail-meta-muted': !member.lastExternalSeenAt }">
+                  <time v-if="member.lastExternalSeenAt" :datetime="member.lastExternalSeenAt">
+                    {{ formatDateTime(member.lastExternalSeenAt) }}
+                  </time>
+                  <span v-else>{{ t("member.externalLastSeenNever") }}</span>
+                </dd>
+              </template>
             </template>
           </dl>
         </section>
@@ -465,7 +480,9 @@
                   <AppIcon name="copy" />
                 </button>
               </dd>
-              <template v-if="!readonly && canOpenMemberTerminal(member)">
+              <template
+                v-if="!readonly && !isExternalMember(member) && canOpenMemberTerminal(member)"
+              >
                 <dt>{{ t("terminal.label") }}</dt>
                 <dd>
                   <button
@@ -746,7 +763,7 @@
     resolveMemberStatusView,
     type MemberRowActionKey,
   } from "@/domains/room/memberSidebarAction";
-  import { resolveMemberStatusHint } from "@/domains/room/memberStatusHint";
+  import { isExternalMember, resolveMemberStatusHint } from "@/domains/room/memberStatusHint";
   import {
     buildPanelTree,
     collectFolderMembers,
@@ -965,6 +982,7 @@
     archiveChannel: [channel: Channel];
     clearChannel: [channel: Channel];
     unarchiveChannel: [channel: Channel];
+    toggleHostingMode: [member: Member];
     editMember: [member: Member];
     openTerminal: [member: Member];
     messageMember: [member: Member];
@@ -1078,6 +1096,9 @@
         return;
       case "interrupt":
         emit("interruptMember", target);
+        return;
+      case "toggleHostingMode":
+        emit("toggleHostingMode", target);
         return;
       case "edit":
         emit("editMember", target);
