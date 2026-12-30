@@ -1,6 +1,6 @@
-use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Extension, Path, Query, RawQuery, State};
-use axum::http::StatusCode;
+use axum::extract::ws::{CloseFrame, Message as WsMessage, WebSocket, WebSocketUpgrade};
+use axum::extract::{Extension, Path, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
@@ -13,31 +13,32 @@ use conflua_domain::read_cursors::UpdateReadCursors;
 use conflua_domain::tsid::new_tsid;
 use conflua_storage::MessageFilter;
 use conflua_workspace::{
-    normalize_workspace_path, normalize_worktree_base_branch, normalize_worktree_name,
-    workspace_in_use, GitWorktreeDriver, WorktreeRemovalState,
+    normalize_workspace_identity, normalize_workspace_path, normalize_worktree_base_branch,
+    normalize_worktree_name, GitWorktreeDriver, WorktreeRemovalState,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::error::{deserialize_some, get_req_id, AppError, AppResult, JsonBody, RequestId};
-use crate::routes::normalize_ws_path;
+use crate::error::{
+    deserialize_some, get_req_id, project_messages_images, validate_caller_session, AppError,
+    AppResult, ImagePathMode, JsonBody, OptionalJsonBody, QueryParams, RequestId,
+};
 use crate::state::AppState;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct CreateRoomBody {
     name: String,
+    #[serde(alias = "workspace_path")]
     workspace_path: String,
-    #[serde(default)]
-    description: String,
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateRoomBody {
-    name: Option<String>,
+    name: String,
+    #[serde(default, alias = "workspace_path")]
     workspace_path: Option<String>,
-    description: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,9 +68,9 @@ struct ListChannelsQuery {
     #[serde(default = "default_active")]
     status: String,
     keyword: Option<String>,
-    limit: Option<usize>,
+    limit: Option<i64>,
     #[serde(default)]
-    offset: usize,
+    offset: i64,
 }
 
 fn default_active() -> String {
@@ -93,9 +94,11 @@ struct CreateChannelBody {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct UpdateChannelBody {
-    name: Option<String>,
-    description: Option<String>,
+    name: String,
+    #[serde(default)]
+    description: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -136,14 +139,14 @@ fn serialize_session_close_failures(failures: &[SessionCloseFailureInfo]) -> Val
 }
 
 fn validate_channel_name_value(raw: &str) -> Result<String, DomainError> {
-    if raw.contains('\0') {
+    if raw.contains('\0') || raw.chars().count() > 40 {
         return Err(DomainError::invalid_input(
             "validation_error",
             "Validation error",
         ));
     }
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 40 {
+    if trimmed.is_empty() {
         return Err(DomainError::invalid_input(
             "validation_error",
             "Validation error",
@@ -291,7 +294,7 @@ fn parse_snapshot_query(
     raw: &std::collections::HashMap<String, String>,
 ) -> Result<SnapshotQuery, DomainError> {
     let parse_opt_pos_i64 = |key: &str| -> Result<Option<i64>, DomainError> {
-        let Some(val) = raw.get(key).filter(|s| !s.trim().is_empty()) else {
+        let Some(val) = raw.get(key) else {
             return Ok(None);
         };
         let n = val
@@ -307,7 +310,7 @@ fn parse_snapshot_query(
         Ok(Some(n))
     };
 
-    let member_id = raw.get("member_id").filter(|s| !s.is_empty()).cloned();
+    let member_id = raw.get("member_id").cloned();
     let keyword = match raw.get("keyword") {
         Some(k) => {
             if k.contains('\0') || k.chars().count() > 200 {
@@ -332,7 +335,7 @@ fn parse_snapshot_query(
             "before_seq、after_seq、around_seq 只能指定一个",
         ));
     }
-    let limit = match raw.get("limit").filter(|s| !s.trim().is_empty()) {
+    let limit = match raw.get("limit") {
         Some(v) => {
             let n = v
                 .trim()
@@ -375,6 +378,22 @@ fn default_limit_200() -> i64 {
     200
 }
 
+fn build_fixed_human_member() -> Member {
+    Member {
+        id: new_tsid(),
+        kind: MemberKind::Human,
+        session_id: None,
+        group_id: None,
+        name: "用户".to_string(),
+        initials: "用户".to_string(),
+        presence: Presence::Available,
+        activity: String::new(),
+        activity_source: "user".to_string(),
+        observed_at: None,
+        deleted_at: None,
+    }
+}
+
 async fn ensure_human_member(
     state: &AppState,
     room_id: &str,
@@ -387,25 +406,7 @@ async fn ensure_human_member(
     if members.iter().any(|m| m.kind == MemberKind::Human) {
         return Ok(());
     }
-    let prefs = state.preferences.load().unwrap_or_default();
-    let user_name = prefs
-        .user_name
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "用户".to_string());
-    let initials: String = user_name.chars().take(1).collect();
-    let human = Member {
-        id: new_tsid(),
-        kind: MemberKind::Human,
-        session_id: None,
-        group_id: None,
-        name: user_name,
-        initials,
-        presence: Presence::Available,
-        activity: "online".to_string(),
-        activity_source: "user".to_string(),
-        observed_at: Some(Utc::now()),
-        deleted_at: None,
-    };
+    let human = build_fixed_human_member();
     state
         .storage
         .insert_member(room_id, channel_id, &human)
@@ -431,42 +432,43 @@ async fn create_room(
     JsonBody(body): JsonBody<CreateRoomBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    if body.name.contains('\0') || body.name.chars().count() > 80 {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
     let name = body.name.trim();
-    if name.is_empty() || name.contains('\0') {
+    if name.is_empty() {
         return Err(AppError::new(
             DomainError::invalid_input("validation_error", "Validation error"),
             rid,
         ));
     }
-    let raw_ws = body.workspace_path.trim();
-    if raw_ws.is_empty() || raw_ws.contains('\0') {
+    if body.workspace_path.contains('\0')
+        || body.workspace_path.is_empty()
+        || body.workspace_path.chars().count() > 500
+        || body.workspace_path.trim().is_empty()
+    {
         return Err(AppError::new(
             DomainError::invalid_input("validation_error", "Validation error"),
             rid,
         ));
     }
-    let ws_norm = normalize_ws_path(raw_ws);
+    let ws_norm = normalize_workspace_path(&body.workspace_path)
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let ws_identity = normalize_workspace_identity(&ws_norm);
     let now = Utc::now();
     let mut room = Room {
         id: new_tsid(),
         name: name.to_string(),
         workspace_path: ws_norm.clone(),
-        raw_workspace_path: raw_ws.to_string(),
-        description: body.description,
+        raw_workspace_path: body.workspace_path,
+        description: String::new(),
         created_at: Some(now),
         archived_at: None,
         repository_key: None,
     };
-    state.storage.insert_room(&room).await.map_err(|e| {
-        let mapped = if e.code == "resource_conflict" {
-            DomainError::conflict("workspace_path_conflict", "工作目录已被其他聊天室使用")
-        } else {
-            e
-        };
-        AppError::new(mapped, rid.clone())
-    })?;
-
-    // Automatically create default channel & human member (matching Python RoomService).
     let default_ch = Channel {
         id: new_tsid(),
         room_id: room.id.clone(),
@@ -482,12 +484,10 @@ async fn create_room(
         created_at: Some(now),
         archived_at: None,
     };
+    let human = build_fixed_human_member();
     state
         .storage
-        .insert_channel(&default_ch)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
-    ensure_human_member(&state, &room.id, &default_ch.id)
+        .create_room_atomic(&room, &default_ch, &human, &ws_identity)
         .await
         .map_err(|e| AppError::new(e, rid))?;
 
@@ -502,79 +502,46 @@ async fn update_room(
     JsonBody(body): JsonBody<UpdateRoomBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    if body.name.contains('\0') || body.name.chars().count() > 80 {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
+    let name_trimmed = body.name.trim();
+    if name_trimmed.is_empty() {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
+
     let mut room = state
         .storage
         .get_room(&room_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    if let Some(name) = body.name {
-        let trimmed = name.trim();
-        if trimmed.is_empty() || name.contains('\0') {
-            return Err(AppError::new(
-                DomainError::invalid_input("validation_error", "Validation error"),
-                rid,
-            ));
-        }
-        room.name = trimmed.to_string();
-    }
+    room.name = name_trimmed.to_string();
+
+    let mut ws_identity: Option<String> = None;
     if let Some(ws) = body.workspace_path {
-        if ws.contains('\0') {
+        if ws.contains('\0') || ws.is_empty() || ws.chars().count() > 500 || ws.trim().is_empty() {
             return Err(AppError::new(
                 DomainError::invalid_input("validation_error", "Validation error"),
                 rid,
             ));
         }
-        let trimmed = ws.trim();
-        if trimmed.is_empty() || trimmed.chars().count() > 500 {
-            return Err(AppError::new(
-                DomainError::invalid_input("validation_error", "Validation error"),
-                rid,
-            ));
-        }
-        let ws_norm =
-            normalize_workspace_path(trimmed).map_err(|e| AppError::new(e, rid.clone()))?;
-        let rooms = state
-            .storage
-            .list_rooms()
-            .await
-            .map_err(|e| AppError::new(e, rid.clone()))?;
-        let mut existing_paths: Vec<String> = rooms
-            .iter()
-            .filter(|r| r.id != room.id)
-            .map(|r| r.workspace_path.clone())
-            .collect();
-        for r in &rooms {
-            let channels = state
-                .storage
-                .list_channels(&r.id, None)
-                .await
-                .map_err(|e| AppError::new(e, rid.clone()))?;
-            for ch in channels {
-                if ch.workspace_kind == WorkspaceKind::Worktree && !ch.working_path.is_empty() {
-                    existing_paths.push(ch.working_path);
-                }
-            }
-        }
-        if workspace_in_use(&ws_norm, &existing_paths) {
-            return Err(AppError::new(
-                DomainError::conflict("workspace_room_exists", "该路径已有聊天室，请直接打开"),
-                rid,
-            ));
-        }
-        room.raw_workspace_path = trimmed.to_string();
+        let ws_norm = normalize_workspace_path(&ws).map_err(|e| AppError::new(e, rid.clone()))?;
+        ws_identity = Some(normalize_workspace_identity(&ws_norm));
+        room.raw_workspace_path = ws;
         room.workspace_path = ws_norm;
     }
-    if let Some(desc) = body.description {
-        room.description = desc;
-    }
-    state.storage.update_room(&room).await.map_err(|e| {
-        let mapped = if e.code == "resource_conflict" {
-            DomainError::conflict("workspace_room_exists", "该路径已有聊天室，请直接打开")
-        } else {
-            e
-        };
-        AppError::new(mapped, rid)
-    })?;
+
+    state
+        .storage
+        .update_room_atomic(&room, ws_identity.as_deref())
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
     state.attach_room_repository_key(&mut room);
     Ok(Json(room).into_response())
 }
@@ -582,7 +549,7 @@ async fn update_room(
 async fn delete_room(
     State(state): State<AppState>,
     Path(room_id): Path<String>,
-    Query(query): Query<DeleteCloseQuery>,
+    QueryParams(query): QueryParams<DeleteCloseQuery>,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
@@ -645,10 +612,48 @@ async fn room_worktree_context(
 async fn list_channels(
     State(state): State<AppState>,
     Path(room_id): Path<String>,
-    Query(query): Query<ListChannelsQuery>,
+    QueryParams(query): QueryParams<ListChannelsQuery>,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    if !matches!(query.status.as_str(), "active" | "archived" | "all") {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
+    if query.offset < 0 {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
+    if let Some(lim) = query.limit {
+        if !(1..=200).contains(&lim) {
+            return Err(AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid,
+            ));
+        }
+    }
+    let keyword_trimmed = match query.keyword.as_deref() {
+        Some(kw) => {
+            if kw.contains('\0') || kw.chars().count() > 200 {
+                return Err(AppError::new(
+                    DomainError::invalid_input("validation_error", "Validation error"),
+                    rid,
+                ));
+            }
+            let t = kw.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_lowercase())
+            }
+        }
+        None => None,
+    };
+
     let room = state
         .storage
         .get_room(&room_id)
@@ -664,16 +669,13 @@ async fn list_channels(
             ch.working_path = room.workspace_path.clone();
         }
     }
-    if let Some(kw) = &query.keyword {
-        let lower = kw.to_lowercase();
+    if let Some(lower) = keyword_trimmed {
         channels.retain(|c| c.name.to_lowercase().contains(&lower));
     }
     let total = channels.len();
-    let sliced: Vec<Channel> = channels
-        .into_iter()
-        .skip(query.offset)
-        .take(query.limit.unwrap_or(total))
-        .collect();
+    let offset = query.offset as usize;
+    let take_len = query.limit.map(|l| l as usize).unwrap_or(total);
+    let sliced: Vec<Channel> = channels.into_iter().skip(offset).take(take_len).collect();
     Ok(Json(json!({
         "channels": sliced,
         "total": total,
@@ -947,6 +949,14 @@ async fn update_channel(
     JsonBody(body): JsonBody<UpdateChannelBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    let name =
+        validate_channel_name_value(&body.name).map_err(|e| AppError::new(e, rid.clone()))?;
+    if body.description.contains('\0') || body.description.chars().count() > 300 {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
     let mut ch = state
         .storage
         .get_channel(&channel_id)
@@ -954,19 +964,8 @@ async fn update_channel(
         .map_err(|e| AppError::new(e, rid.clone()))?;
     ch.validate_editable()
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    if let Some(name) = body.name {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return Err(AppError::new(
-                DomainError::invalid_input("validation_error", "Validation error"),
-                rid,
-            ));
-        }
-        ch.name = trimmed.to_string();
-    }
-    if let Some(desc) = body.description {
-        ch.description = desc;
-    }
+    ch.name = name;
+    ch.description = body.description;
     state.storage.update_channel(&ch).await.map_err(|e| {
         let mapped = if e.code == "resource_conflict" {
             DomainError::conflict("channel_name_conflict", "频道名称已存在")
@@ -975,6 +974,10 @@ async fn update_channel(
         };
         AppError::new(mapped, rid)
     })?;
+    let _ = state
+        .storage
+        .append_directory_events(&ch.room_id, &ch.id)
+        .await;
     fill_channel_working_path(&state, &mut ch).await;
     Ok(Json(ch).into_response())
 }
@@ -982,7 +985,7 @@ async fn update_channel(
 async fn delete_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
-    Query(query): Query<DeleteChannelQuery>,
+    QueryParams(query): QueryParams<DeleteChannelQuery>,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
@@ -1269,21 +1272,16 @@ async fn archive_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
     ext: Option<Extension<RequestId>>,
-    raw_body: axum::body::Bytes,
+    OptionalJsonBody(body): OptionalJsonBody<ArchiveChannelBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let (requested_name, close_session) = if !raw_body.trim_ascii().is_empty() {
-        let parsed: ArchiveChannelBody = serde_json::from_slice(&raw_body).map_err(|_| {
-            AppError::new(
-                DomainError::invalid_input("validation_error", "Validation error"),
-                rid.clone(),
-            )
-        })?;
-        let name = validate_optional_channel_name_patch(parsed.name)
-            .map_err(|e| AppError::new(e, rid.clone()))?;
-        (name, parsed.close_session)
-    } else {
-        (None, true)
+    let (requested_name, close_session) = match body {
+        Some(parsed) => {
+            let name = validate_optional_channel_name_patch(parsed.name)
+                .map_err(|e| AppError::new(e, rid.clone()))?;
+            (name, parsed.close_session)
+        }
+        None => (None, true),
     };
 
     let mut ch = state
@@ -1387,20 +1385,13 @@ async fn unarchive_channel(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
     ext: Option<Extension<RequestId>>,
-    raw_body: axum::body::Bytes,
+    OptionalJsonBody(body): OptionalJsonBody<UnarchiveBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let requested_name = if !raw_body.trim_ascii().is_empty() {
-        let parsed: UnarchiveBody = serde_json::from_slice(&raw_body).map_err(|_| {
-            AppError::new(
-                DomainError::invalid_input("validation_error", "Validation error"),
-                rid.clone(),
-            )
-        })?;
-        validate_optional_channel_name_patch(parsed.name)
-            .map_err(|e| AppError::new(e, rid.clone()))?
-    } else {
-        None
+    let requested_name = match body {
+        Some(parsed) => validate_optional_channel_name_patch(parsed.name)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        None => None,
     };
 
     let mut ch = state
@@ -1524,6 +1515,7 @@ async fn channel_worktree_preview(
 async fn channel_clear(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
+    headers: HeaderMap,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
@@ -1532,13 +1524,59 @@ async fn channel_clear(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
     ch.require_active()
         .map_err(|e| AppError::new(e, rid.clone()))?;
     fill_channel_working_path(&state, &mut ch).await;
 
+    let active_members = state
+        .storage
+        .list_members(&ch.room_id, &ch.id, false)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let bindings: Vec<(String, String)> = active_members
+        .into_iter()
+        .filter(|m| m.kind == MemberKind::Agent)
+        .filter_map(|m| {
+            m.session_id
+                .filter(|s| !s.trim().is_empty())
+                .map(|sid| (m.id, sid))
+        })
+        .collect();
+    let retire_member_ids: Vec<String> = if bindings.is_empty() {
+        Vec::new()
+    } else {
+        let mut seen = std::collections::HashSet::new();
+        let session_ids: Vec<String> = bindings
+            .iter()
+            .filter(|(_, sid)| seen.insert(sid.clone()))
+            .map(|(_, sid)| sid.clone())
+            .collect();
+        let reachable = state
+            .runtime_adapter
+            .connected_sessions(&session_ids)
+            .await
+            .map_err(|_| {
+                AppError::new(
+                    DomainError::unavailable(
+                        "session_metadata_unavailable",
+                        "无法核验成员连接状态，请刷新后重试",
+                    ),
+                    rid.clone(),
+                )
+            })?;
+        bindings
+            .into_iter()
+            .filter(|(_, sid)| !reachable.contains(sid))
+            .map(|(mid, _)| mid)
+            .collect()
+    };
+
     let cleared = state
         .storage
-        .clear_channel_atomic(&ch.room_id, &ch.id, Utc::now(), &[])
+        .clear_channel_atomic(&ch.room_id, &ch.id, Utc::now(), &retire_member_ids)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let metadata = build_metadata_object(&state, &ch)
@@ -1602,11 +1640,17 @@ async fn build_metadata_object(
         .storage
         .list_members(&ch.room_id, &ch.id, true)
         .await?;
-    let sessions = state.storage.list_sessions(&ch.room_id).await?;
-    let room_channels = state.storage.list_channels(&ch.room_id, None).await?;
+    let sessions = state
+        .storage
+        .list_channel_sessions(&ch.room_id, &ch.id)
+        .await?;
+    let active_channels = state
+        .storage
+        .list_channels(&ch.room_id, Some("active"))
+        .await?;
     let mut joined_by_session: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
-    for channel in &room_channels {
+    for channel in &active_channels {
         let ch_members = if channel.id == ch.id {
             members
                 .iter()
@@ -1621,6 +1665,9 @@ async fn build_metadata_object(
         };
         let mut seen_sessions = std::collections::HashSet::new();
         for member in ch_members {
+            if member.kind != MemberKind::Agent {
+                continue;
+            }
             if let Some(sid) = member.session_id {
                 if seen_sessions.insert(sid.clone()) {
                     joined_by_session.entry(sid).or_default().push(json!({
@@ -1664,17 +1711,38 @@ async fn build_metadata_object(
 async fn channel_snapshot(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
-    Query(raw_query): Query<std::collections::HashMap<String, String>>,
+    QueryParams(raw_query): QueryParams<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    let image_mode =
+        ImagePathMode::from_headers(&headers).map_err(|e| AppError::new(e, rid.clone()))?;
     let query = parse_snapshot_query(&raw_query).map_err(|e| AppError::new(e, rid.clone()))?;
     let mut ch = state
         .storage
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
     fill_channel_working_path(&state, &mut ch).await;
+
+    if let Some(ref mid) = query.member_id {
+        let found = state
+            .storage
+            .find_member(&ch.room_id, &ch.id, mid)
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?;
+        if found.is_none() {
+            return Err(AppError::new(
+                DomainError::not_found("member_not_found", "聊天室成员不存在"),
+                rid,
+            ));
+        }
+    }
+
     let mut map = build_metadata_object(&state, &ch)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
@@ -1687,7 +1755,7 @@ async fn channel_snapshot(
         limit: query.limit,
         ..Default::default()
     };
-    let page = if let Some(around_seq) = query.around_seq {
+    let mut page = if let Some(around_seq) = query.around_seq {
         state
             .storage
             .select_around_message_window(&ch.room_id, &ch.id, around_seq, &filter)
@@ -1706,6 +1774,8 @@ async fn channel_snapshot(
             .await
             .map_err(|e| AppError::new(e, rid))?
     };
+
+    project_messages_images(&state, &ch.room_id, &ch.id, &mut page.messages, image_mode);
 
     let next_before_seq = if page.has_more {
         page.messages.first().map(|m| m.seq)
@@ -1737,12 +1807,16 @@ async fn channel_snapshot(
 async fn channel_metadata(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
+    headers: HeaderMap,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
     let ch = state
         .storage
         .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let map = build_metadata_object(&state, &ch)
@@ -1754,12 +1828,16 @@ async fn channel_metadata(
 async fn channel_activity(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
+    headers: HeaderMap,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
     let ch = state
         .storage
         .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let (summary, event_id) = build_activity_fields(&state, &ch.room_id, &ch.id)
@@ -1804,15 +1882,26 @@ async fn fetch_channel_events_page(
     }
     let mut rows = state
         .storage
-        .list_room_events_after(room_id, channel_id, after_event_id, (limit + 1).min(200))
+        .list_room_events_after(room_id, channel_id, after_event_id, limit + 1)
         .await?;
     let has_more = rows.len() > limit as usize;
     if has_more {
         rows.truncate(limit as usize);
     }
     let next_event_id = rows.last().map(|e| e.event_id).unwrap_or(after_event_id);
+    let events: Vec<Value> = rows
+        .iter()
+        .map(|e| {
+            json!({
+                "eventId": e.event_id,
+                "kind": e.kind,
+                "entityId": e.entity_id,
+                "messageId": e.message_id,
+            })
+        })
+        .collect();
     let payload = json!({
-        "events": rows,
+        "events": events,
         "nextEventId": next_event_id,
         "hasMore": has_more,
         "resyncRequired": false,
@@ -1823,13 +1912,23 @@ async fn fetch_channel_events_page(
 async fn channel_events(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
-    Query(query): Query<EventsQuery>,
+    QueryParams(query): QueryParams<EventsQuery>,
+    headers: HeaderMap,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    if query.after_event_id < 0 || !(1..=200).contains(&query.limit) {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
     let ch = state
         .storage
         .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let (payload, _, _, _) = fetch_channel_events_page(
@@ -1847,14 +1946,15 @@ async fn channel_events(
 async fn channel_event_stream(
     State(state): State<AppState>,
     Path(channel_id): Path<String>,
-    Query(query): Query<EventsQuery>,
+    QueryParams(query): QueryParams<EventsQuery>,
+    headers: HeaderMap,
     ws: WebSocketUpgrade,
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    if query.after_event_id < 0 {
+    if query.after_event_id < 0 || !(1..=200).contains(&query.limit) {
         return Err(AppError::new(
-            DomainError::invalid_input("invalid_cursor", "after_event_id must be >= 0"),
+            DomainError::invalid_input("validation_error", "Validation error"),
             rid,
         ));
     }
@@ -1862,11 +1962,14 @@ async fn channel_event_stream(
         .storage
         .get_channel(&channel_id)
         .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+        .await
         .map_err(|e| AppError::new(e, rid))?;
     let room_id = ch.room_id;
     let ch_id = ch.id;
     let initial_after = query.after_event_id;
-    let limit = query.limit.clamp(1, 200);
+    let limit = query.limit;
     Ok(ws
         .on_upgrade(move |socket| {
             run_channel_event_stream(socket, state, room_id, ch_id, initial_after, limit)
@@ -1895,19 +1998,34 @@ async fn run_channel_event_stream(
             Ok(page) => page,
             Err(err) => {
                 tracing::warn!(room = %room_id, channel = %channel_id, error = %err, "room event stream query failed");
-                let _ = socket.send(WsMessage::Close(None)).await;
+                let _ = socket
+                    .send(WsMessage::Close(Some(CloseFrame {
+                        code: 1011,
+                        reason: "Internal error".into(),
+                    })))
+                    .await;
                 return;
             }
         };
         let Ok(text) = serde_json::to_string(&payload) else {
-            let _ = socket.send(WsMessage::Close(None)).await;
+            let _ = socket
+                .send(WsMessage::Close(Some(CloseFrame {
+                    code: 1011,
+                    reason: "Internal error".into(),
+                })))
+                .await;
             return;
         };
         if socket.send(WsMessage::Text(text.into())).await.is_err() {
             return;
         }
         if resync_required {
-            let _ = socket.send(WsMessage::Close(None)).await;
+            let _ = socket
+                .send(WsMessage::Close(Some(CloseFrame {
+                    code: 1000,
+                    reason: "".into(),
+                })))
+                .await;
             return;
         }
         after_event_id = next_event_id;
@@ -2031,7 +2149,14 @@ async fn channel_skills(
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let mut cwd = ch.working_path;
-    if cwd.is_empty() {
+    if ch.workspace_kind == WorkspaceKind::Worktree {
+        if cwd.trim().is_empty() || !std::path::Path::new(&cwd).is_dir() {
+            return Err(AppError::new(
+                DomainError::conflict("channel_directory_missing", "频道工作目录不存在"),
+                rid,
+            ));
+        }
+    } else if cwd.is_empty() {
         if let Ok(room) = state.storage.get_room(&ch.room_id).await {
             cwd = room.workspace_path;
         }
@@ -2055,7 +2180,7 @@ async fn channel_skills(
             } else {
                 let sessions = state
                     .storage
-                    .list_sessions(&ch.room_id)
+                    .list_channel_sessions(&ch.room_id, &ch.id)
                     .await
                     .map_err(|e| AppError::new(e, rid.clone()))?;
                 let by_id: std::collections::HashMap<String, String> =
@@ -2067,6 +2192,12 @@ async fn channel_skills(
                         .get(&sid)
                         .filter(|rt| VALID_SKILL_RUNTIMES.contains(&rt.as_str()))
                         .cloned()
+                        .or_else(|| {
+                            state
+                                .runtime_adapter
+                                .resolve_session_runtime(&sid)
+                                .filter(|rt| VALID_SKILL_RUNTIMES.contains(&rt.as_str()))
+                        })
                         .unwrap_or_else(|| "codex".to_string());
                     resolved.insert(candidate);
                 }
@@ -3668,6 +3799,449 @@ mod tests {
         assert!(inter_names.contains(&"shared-skill"));
         assert!(!inter_names.contains(&"claude-only"));
         assert!(!inter_names.contains(&"codex-only"));
+
+        storage.pool().close().await;
+    }
+
+    #[derive(Default)]
+    struct MockClearAndSkillsAdapter {
+        reachable: std::sync::Arc<std::sync::Mutex<Option<std::collections::HashSet<String>>>>,
+        runtime_hints: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
+        captured_runtimes: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        captured_force_reload: std::sync::Arc<std::sync::Mutex<bool>>,
+    }
+
+    impl crate::ports::RuntimeAdapterPort for MockClearAndSkillsAdapter {
+        fn list_models<'a>(
+            &'a self,
+            _runtime: &'a str,
+            _session_id: Option<&'a str>,
+        ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({ "models": [] })) })
+        }
+
+        fn list_sessions<'a>(
+            &'a self,
+            _runtime: &'a str,
+            _cwd: &'a str,
+        ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!([])) })
+        }
+
+        fn connected_sessions<'a>(
+            &'a self,
+            _session_ids: &'a [String],
+        ) -> crate::ports::BoxFuture<'a, Result<std::collections::HashSet<String>, DomainError>>
+        {
+            let guard = self.reachable.lock().unwrap().clone();
+            Box::pin(async move {
+                match guard {
+                    Some(set) => Ok(set),
+                    None => Err(DomainError::unavailable("boom", "runtime down")),
+                }
+            })
+        }
+
+        fn resolve_session_runtime(&self, session_id: &str) -> Option<String> {
+            self.runtime_hints.lock().unwrap().get(session_id).cloned()
+        }
+
+        fn create_session<'a>(
+            &'a self,
+            _runtime: &'a str,
+            _cwd: &'a str,
+            _model: Option<&'a str>,
+            _effort: Option<&'a str>,
+        ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+
+        fn resume_session<'a>(
+            &'a self,
+            session_id: &'a str,
+            _cwd: &'a str,
+        ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+            let sid = session_id.to_string();
+            Box::pin(async move { Ok(json!({ "sessionId": sid })) })
+        }
+
+        fn interrupt_session<'a>(
+            &'a self,
+            session_id: &'a str,
+        ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+            let sid = session_id.to_string();
+            Box::pin(async move { Ok(json!({ "sessionId": sid })) })
+        }
+
+        fn close_session<'a>(
+            &'a self,
+            session_id: &'a str,
+        ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+            let sid = session_id.to_string();
+            Box::pin(async move { Ok(json!({ "sessionId": sid, "status": "closed" })) })
+        }
+
+        fn update_session_model<'a>(
+            &'a self,
+            session_id: &'a str,
+            _model: Option<&'a str>,
+            _reasoning_effort: Option<&'a str>,
+        ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+            let sid = session_id.to_string();
+            Box::pin(async move { Ok(json!({ "sessionId": sid })) })
+        }
+
+        fn list_member_mcp<'a>(
+            &'a self,
+            _session_id: &'a str,
+        ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({ "servers": [] })) })
+        }
+
+        fn list_channel_skills<'a>(
+            &'a self,
+            _cwd: &'a str,
+        ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({ "skills": [], "errors": [] })) })
+        }
+
+        fn list_channel_skills_for_runtimes<'a>(
+            &'a self,
+            _cwd: &'a str,
+            runtimes: &'a [String],
+            force_reload: bool,
+        ) -> crate::ports::BoxFuture<'a, Result<Value, DomainError>> {
+            *self.captured_runtimes.lock().unwrap() = runtimes.to_vec();
+            *self.captured_force_reload.lock().unwrap() = force_reload;
+            Box::pin(async { Ok(json!({ "skills": [], "errors": [] })) })
+        }
+
+        fn apply_codex_proxy<'a>(&'a self) -> crate::ports::BoxFuture<'a, Result<(), DomainError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn wave2_rooms_channels_contract_parity_p0_p1_p2() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("wave2-rooms.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let adapter = std::sync::Arc::new(MockClearAndSkillsAdapter::default());
+        let cfg = AppConfig::new(dir.path().to_path_buf(), dir.path().join("static"));
+        let state = AppState::new(cfg, storage.clone())
+            .unwrap()
+            .with_runtime_adapter(adapter.clone());
+        let app = build_app(state);
+
+        // P0-1: POST /api/room rejects relative path, accepts snake_case, returns 409 workspace_room_exists
+        let rel_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/room")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "Rel", "workspacePath": "rel/path"}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rel_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            read_json(rel_resp).await["code"],
+            "workspace_path_not_absolute"
+        );
+
+        let ws_dir = dir.path().join("ws-main");
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let created = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/room")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "Main", "workspace_path": ws_dir.to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(created.status(), StatusCode::CREATED);
+        let room_json = read_json(created).await;
+        assert_eq!(room_json["description"], "");
+        assert!(room_json.as_object().unwrap().contains_key("repositoryKey"));
+        assert!(room_json["repositoryKey"].is_null());
+        let room_id = room_json["id"].as_str().unwrap().to_string();
+
+        let dup = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/room")
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        json!({"name": "Dup", "workspacePath": ws_dir.to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dup.status(), StatusCode::CONFLICT);
+        assert_eq!(read_json(dup).await["code"], "workspace_room_exists");
+
+        let ch_list = read_json(
+            app.clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/room/{room_id}/channel"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        let default_ch_id = ch_list["channels"][0]["id"].as_str().unwrap().to_string();
+
+        // P0-2 & P2-1: 205 events -> limit=200 hasMore=true and exact 4-key RoomEvent projection
+        for idx in 0..205 {
+            storage
+                .append_room_event(
+                    &room_id,
+                    &default_ch_id,
+                    "message",
+                    &format!("e{idx}"),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        let ev_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/channel/{default_ch_id}/event?after_event_id=0&limit=200"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ev_resp.status(), StatusCode::OK);
+        let ev_page = read_json(ev_resp).await;
+        assert_eq!(ev_page["events"].as_array().unwrap().len(), 200);
+        assert_eq!(ev_page["hasMore"], true);
+        let first_ev_obj = ev_page["events"][0].as_object().unwrap();
+        assert_eq!(first_ev_obj.len(), 4);
+        assert!(first_ev_obj.contains_key("eventId"));
+        assert!(first_ev_obj.contains_key("kind"));
+        assert!(first_ev_obj.contains_key("entityId"));
+        assert!(first_ev_obj.contains_key("messageId"));
+
+        // P1-7: Invalid query params return 422 JSON validation_error
+        for uri in [
+            format!("/api/room/{room_id}/channel?status=bogus"),
+            format!("/api/room/{room_id}/channel?limit=0"),
+            format!("/api/room/{room_id}/channel?limit=abc"),
+            format!("/api/channel/{default_ch_id}/event?after_event_id=-1"),
+            format!("/api/channel/{default_ch_id}/event?limit=201"),
+            format!("/api/channel/{default_ch_id}/snapshot?limit="),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(Request::builder().uri(&uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "uri={uri}");
+            assert_eq!(read_json(resp).await["code"], "validation_error");
+        }
+
+        // P0-3 & P1-3: clear checks X-Conflua-Session-Id, connected_sessions failure (503) & retires dead members
+        let now = Utc::now();
+        for (sid, rt) in [("sess-alive", "legacy"), ("sess-dead", "codex")] {
+            storage
+                .upsert_session(
+                    &room_id,
+                    &Session {
+                        id: sid.into(),
+                        name: sid.into(),
+                        provider: "codex".into(),
+                        runtime: rt.into(),
+                        model: None,
+                        presence: Presence::Available,
+                        observed_at: Some(now),
+                        can_rename: false,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        storage
+            .insert_member(
+                &room_id,
+                &default_ch_id,
+                &Member {
+                    id: "ag-alive".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-alive".into()),
+                    group_id: None,
+                    name: "Alive".into(),
+                    initials: "A".into(),
+                    presence: Presence::Available,
+                    activity: String::new(),
+                    activity_source: "codex".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                &room_id,
+                &default_ch_id,
+                &Member {
+                    id: "ag-dead".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-dead".into()),
+                    group_id: None,
+                    name: "Dead".into(),
+                    initials: "D".into(),
+                    presence: Presence::Offline,
+                    activity: String::new(),
+                    activity_source: "codex".into(),
+                    observed_at: Some(now),
+                    deleted_at: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Unbound caller rejected with 404 session_not_joined
+        let unauth_clear = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/channel/{default_ch_id}/clear"))
+                    .header("x-conflua-session-id", "not-in-channel")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_clear.status(), StatusCode::NOT_FOUND);
+        assert_eq!(read_json(unauth_clear).await["code"], "session_not_joined");
+
+        // Runtime failure on connected_sessions -> 503 session_metadata_unavailable
+        *adapter.reachable.lock().unwrap() = None;
+        let fail_clear = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/channel/{default_ch_id}/clear"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fail_clear.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            read_json(fail_clear).await["code"],
+            "session_metadata_unavailable"
+        );
+
+        // Reachable = {sess-alive} -> ag-dead retired, removedMembers = 1
+        let mut reachable_set = std::collections::HashSet::new();
+        reachable_set.insert("sess-alive".to_string());
+        *adapter.reachable.lock().unwrap() = Some(reachable_set);
+        let ok_clear = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/channel/{default_ch_id}/clear"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok_clear.status(), StatusCode::OK);
+        let clear_body = read_json(ok_clear).await;
+        assert_eq!(clear_body["removedMembers"], 1);
+        assert!(storage
+            .find_member(&room_id, &default_ch_id, "ag-dead")
+            .await
+            .unwrap()
+            .is_none());
+        assert!(storage
+            .find_member(&room_id, &default_ch_id, "ag-alive")
+            .await
+            .unwrap()
+            .is_some());
+
+        // P1-6: skills falls back to resolve_session_runtime when session not in DB sessions table
+        adapter
+            .runtime_hints
+            .lock()
+            .unwrap()
+            .insert("sess-alive".to_string(), "grok".to_string());
+        let sk_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/channel/{default_ch_id}/skills?force_reload=true"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sk_resp.status(), StatusCode::OK);
+        assert_eq!(
+            adapter.captured_runtimes.lock().unwrap().as_slice(),
+            &["grok".to_string()]
+        );
+        assert!(*adapter.captured_force_reload.lock().unwrap());
+
+        // P1-2: snapshot rejects missing/empty member_id -> 404 member_not_found & invalid image mode -> 422
+        let empty_mid = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/channel/{default_ch_id}/snapshot?member_id="))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty_mid.status(), StatusCode::NOT_FOUND);
+        assert_eq!(read_json(empty_mid).await["code"], "member_not_found");
+
+        let bad_img_hdr = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/channel/{default_ch_id}/snapshot"))
+                    .header("x-conflua-image-paths", "bogus")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_img_hdr.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
         storage.pool().close().await;
     }

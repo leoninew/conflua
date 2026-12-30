@@ -406,9 +406,10 @@ async fn full_16_table_crud_constraints_search_and_dag() {
         .list_room_events_after(&room_id, &chan_id, 0, 50)
         .await
         .unwrap();
-    assert_eq!(evs.len(), 2);
-    assert_eq!(evs[0].kind, "delivery");
-    assert_eq!(evs[1].kind, "message");
+    assert_eq!(evs.len(), 3);
+    assert_eq!(evs[0].kind, "room");
+    assert_eq!(evs[1].kind, "delivery");
+    assert_eq!(evs[2].kind, "message");
 
     // 8. Member context queries
     storage
