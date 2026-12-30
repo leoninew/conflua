@@ -243,10 +243,183 @@ impl TaskStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CapabilityReference {
     Skill { id: String, name: String },
     McpServer { id: String, name: String },
+}
+
+impl CapabilityReference {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Skill { .. } => "skill",
+            Self::McpServer { .. } => "mcp_server",
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Skill { id, .. } | Self::McpServer { id, .. } => id,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Skill { name, .. } | Self::McpServer { name, .. } => name,
+        }
+    }
+}
+
+/// Validate canonical lowercase hyphenated UUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`),
+/// matching Python `canonical_session_id` (`422 session_id_invalid`).
+pub fn canonical_session_id(raw: &str) -> Result<String, DomainError> {
+    let bytes = raw.as_bytes();
+    let valid = bytes.len() == 36
+        && bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && bytes.iter().enumerate().all(|(idx, b)| {
+            if matches!(idx, 8 | 13 | 18 | 23) {
+                *b == b'-'
+            } else {
+                matches!(b, b'0'..=b'9' | b'a'..=b'f')
+            }
+        });
+    if !valid {
+        return Err(DomainError::invalid_input(
+            "session_id_invalid",
+            "会话 ID 格式无效",
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+/// Normalize blank/empty optional text fields to `None` (matching Python `normalize_blank_text`).
+pub fn normalize_blank_text(raw: Option<String>) -> Option<String> {
+    raw.filter(|s| !s.trim().is_empty())
+}
+
+/// Deduplicate string IDs while preserving first-seen order.
+pub fn dedup_preserve_order(items: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        if seen.insert(item.clone()) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+/// Validate a `ReferenceId` (`1..=128` chars, no NUL byte), returning `422 validation_error`.
+pub fn validate_reference_id(raw: &str) -> Result<String, DomainError> {
+    if raw.is_empty() || raw.chars().count() > 128 || raw.contains('\0') {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            "Validation error",
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+/// Validate and deduplicate message `capabilities` (`<= 100`, valid capability ID,
+/// trimmed non-empty `name` `1..=256` without NUL, dedup by `(type, id)`).
+pub fn validate_and_normalize_capabilities(
+    caps: Vec<CapabilityReference>,
+) -> Result<Vec<CapabilityReference>, DomainError> {
+    if caps.len() > 100 {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            "Validation error",
+        ));
+    }
+    let mut seen = HashSet::with_capacity(caps.len());
+    let mut out = Vec::with_capacity(caps.len());
+    for cap in caps {
+        let (kind, raw_id, raw_name) = match cap {
+            CapabilityReference::Skill { id, name } => ("skill", id, name),
+            CapabilityReference::McpServer { id, name } => ("mcp_server", id, name),
+        };
+        if raw_name.contains('\0') || !crate::markdown::is_valid_capability_id(&raw_id) {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "Validation error",
+            ));
+        }
+        let name = raw_name.trim().to_string();
+        if name.is_empty() || name.chars().count() > 256 {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "Validation error",
+            ));
+        }
+        if seen.insert((kind, raw_id.clone())) {
+            let normalized = if kind == "skill" {
+                CapabilityReference::Skill { id: raw_id, name }
+            } else {
+                CapabilityReference::McpServer { id: raw_id, name }
+            };
+            out.push(normalized);
+        }
+    }
+    Ok(out)
+}
+
+/// Validate member group tree structural integrity (no duplicate IDs, no dangling parent,
+/// no cycles, and no active member pointing to a missing group).
+/// Mirrors Python `validate_member_tree` (`409 member_tree_corrupt`).
+pub fn validate_member_tree(groups: &[MemberGroup], members: &[Member]) -> Result<(), DomainError> {
+    let mut group_parents: std::collections::HashMap<&str, Option<&str>> =
+        std::collections::HashMap::with_capacity(groups.len());
+    for g in groups {
+        if g.deleted_at.is_some() {
+            continue;
+        }
+        if group_parents
+            .insert(g.id.as_str(), g.parent_group_id.as_deref())
+            .is_some()
+        {
+            return Err(DomainError::conflict(
+                "member_tree_corrupt",
+                "成员分组树数据损坏",
+            ));
+        }
+    }
+    for (&gid, &parent) in &group_parents {
+        let mut cursor = parent;
+        let mut visited = HashSet::new();
+        visited.insert(gid);
+        while let Some(pid) = cursor {
+            if !visited.insert(pid) {
+                return Err(DomainError::conflict(
+                    "member_tree_corrupt",
+                    "成员分组树存在循环引用",
+                ));
+            }
+            let Some(&next_parent) = group_parents.get(pid) else {
+                return Err(DomainError::conflict(
+                    "member_tree_corrupt",
+                    "成员分组树存在悬空父分组",
+                ));
+            };
+            cursor = next_parent;
+        }
+    }
+    for m in members {
+        if m.deleted_at.is_some() {
+            continue;
+        }
+        if let Some(gid) = m.group_id.as_deref() {
+            if !group_parents.contains_key(gid) {
+                return Err(DomainError::conflict(
+                    "member_tree_corrupt",
+                    "成员指向不存在的分组",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -266,7 +439,6 @@ pub struct Room {
     pub description: String,
     pub created_at: Option<DateTime<Utc>>,
     pub archived_at: Option<DateTime<Utc>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub repository_key: Option<String>,
 }
 
@@ -525,20 +697,20 @@ impl Task {
         let title = self.title.trim();
         if title.is_empty() || title.chars().count() > 200 || title.contains('\0') {
             return Err(DomainError::invalid_input(
-                "task_title_invalid",
+                "validation_error",
                 "任务标题长度需在 1..=200 且不含 NUL 字符",
             ));
         }
         if self.seq < 1 {
             return Err(DomainError::invalid_input(
-                "task_seq_invalid",
+                "validation_error",
                 "任务序号必须大于 0",
             ));
         }
         if let Some(desc) = &self.description {
             if desc.chars().count() > 4000 || desc.contains('\0') {
                 return Err(DomainError::invalid_input(
-                    "task_description_invalid",
+                    "validation_error",
                     "任务描述最多 4000 字符且不含 NUL 字符",
                 ));
             }
@@ -546,7 +718,7 @@ impl Task {
         if let Some(note) = &self.note {
             if note.chars().count() > 2000 || note.contains('\0') {
                 return Err(DomainError::invalid_input(
-                    "task_note_invalid",
+                    "validation_error",
                     "任务备注最多 2000 字符且不含 NUL 字符",
                 ));
             }
@@ -554,10 +726,19 @@ impl Task {
         if let Some(src_seq) = self.source_message_seq {
             if src_seq < 1 {
                 return Err(DomainError::invalid_input(
-                    "task_source_seq_invalid",
+                    "validation_error",
                     "来源消息序号必须大于 0",
                 ));
             }
+        }
+        if let Some(parent_id) = &self.parent_task_id {
+            validate_reference_id(parent_id)?;
+        }
+        if let Some(assignee_id) = &self.assignee_member_id {
+            validate_reference_id(assignee_id)?;
+        }
+        for dep_id in &self.depends_on_task_ids {
+            validate_reference_id(dep_id)?;
         }
         Ok(())
     }

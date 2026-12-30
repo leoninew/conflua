@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use conflua_desktop_host::DesktopHostService;
 use conflua_domain::models::Room;
@@ -9,10 +10,37 @@ use conflua_storage::{LocalImageStore, PreferencesStore, ReadCursorsStore, Stora
 use conflua_workspace::{
     build_workspace_roots, resolve_workspace_root, GitRepositoryResolver, WorkspaceFilesService,
 };
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use crate::ports::{
     NoopRemoteAccessPort, NoopRuntimeAdapterPort, RemoteAccessPort, RuntimeAdapterPort,
 };
+
+/// In-process per-session async mutex table matching Python `OperationGuard.session(session_id)`.
+#[derive(Clone, Default)]
+pub struct SessionGuard {
+    locks: Arc<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
+}
+
+impl SessionGuard {
+    pub async fn lock(&self, session_id: &str) -> OwnedMutexGuard<()> {
+        let key = session_id.trim().to_ascii_lowercase();
+        let mutex = {
+            let mut guard = self
+                .locks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.len() > 2048 {
+                guard.retain(|_, lock| Arc::strong_count(lock) > 1);
+            }
+            guard
+                .entry(key)
+                .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+                .clone()
+        };
+        mutex.lock_owned().await
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -49,8 +77,10 @@ pub struct AppState {
     pub images: Arc<LocalImageStore>,
     pub workspace: Arc<WorkspaceFilesService>,
     pub repository_resolver: Arc<GitRepositoryResolver>,
+    pub session_guard: SessionGuard,
     pub desktop: Option<Arc<DesktopHostService>>,
     pub desktop_token: Option<Arc<str>>,
+    pub activation_token: Option<Arc<str>>,
     pub remote_access: Arc<dyn RemoteAccessPort>,
     pub remote_manager: Option<RemoteAccessManager>,
     pub runtime_adapter: Arc<dyn RuntimeAdapterPort>,
@@ -75,8 +105,10 @@ impl AppState {
             images: Arc::new(images),
             workspace: Arc::new(WorkspaceFilesService::default()),
             repository_resolver: Arc::new(GitRepositoryResolver::default()),
+            session_guard: SessionGuard::default(),
             desktop: None,
             desktop_token: None,
+            activation_token: None,
             remote_access: Arc::new(NoopRemoteAccessPort),
             remote_manager: None,
             runtime_adapter: Arc::new(NoopRuntimeAdapterPort),
@@ -90,6 +122,11 @@ impl AppState {
     ) -> Self {
         self.desktop = Some(desktop);
         self.desktop_token = Some(desktop_token.into());
+        self
+    }
+
+    pub fn with_activation_token(mut self, activation_token: impl Into<Arc<str>>) -> Self {
+        self.activation_token = Some(activation_token.into());
         self
     }
 

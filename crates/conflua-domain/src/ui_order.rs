@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::domain_error::DomainError;
+
 pub const UI_ORDER_VERSION: u32 = 1;
 pub const MAX_ORDER_ITEMS: usize = 2000;
 pub const MAX_ORDER_SCOPES: usize = 1000;
@@ -46,6 +48,88 @@ pub struct UpdateUiOrder {
     pub collapsed_rooms: Option<Vec<String>>,
     pub channels: Option<BTreeMap<String, Option<Vec<String>>>>,
     pub member_trees: Option<BTreeMap<String, Option<Vec<String>>>>,
+}
+
+fn ui_order_validation_err() -> DomainError {
+    DomainError::invalid_input("validation_error", "Validation error")
+}
+
+fn validate_id_list(items: Vec<String>) -> Result<Vec<String>, DomainError> {
+    if items.len() > MAX_ORDER_ITEMS {
+        return Err(ui_order_validation_err());
+    }
+    let mut seen = HashSet::with_capacity(items.len());
+    let mut out = Vec::with_capacity(items.len());
+    for raw in items {
+        if has_control_chars(&raw) {
+            return Err(ui_order_validation_err());
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > MAX_ITEM_LENGTH {
+            return Err(ui_order_validation_err());
+        }
+        if seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    Ok(out)
+}
+
+fn validate_order_map_patch(
+    map: BTreeMap<String, Option<Vec<String>>>,
+) -> Result<BTreeMap<String, Option<Vec<String>>>, DomainError> {
+    if map.len() > MAX_ORDER_SCOPES {
+        return Err(ui_order_validation_err());
+    }
+    let mut out = BTreeMap::new();
+    for (raw_key, maybe_items) in map {
+        if has_control_chars(&raw_key) {
+            return Err(ui_order_validation_err());
+        }
+        let key = raw_key.trim();
+        if key.is_empty() || key.chars().count() > MAX_SCOPE_KEY_LENGTH {
+            return Err(ui_order_validation_err());
+        }
+        let normalized_val = match maybe_items {
+            Some(items) => Some(validate_id_list(items)?),
+            None => None,
+        };
+        out.insert(key.to_string(), normalized_val);
+    }
+    Ok(out)
+}
+
+impl UpdateUiOrder {
+    pub fn is_empty(&self) -> bool {
+        self.rooms.is_none()
+            && self.collapsed_rooms.is_none()
+            && self.channels.is_none()
+            && self.member_trees.is_none()
+    }
+
+    pub fn validate_and_normalize(self) -> Result<Self, DomainError> {
+        if self.is_empty() {
+            return Err(ui_order_validation_err());
+        }
+        Ok(Self {
+            rooms: match self.rooms {
+                Some(items) => Some(validate_id_list(items)?),
+                None => None,
+            },
+            collapsed_rooms: match self.collapsed_rooms {
+                Some(items) => Some(validate_id_list(items)?),
+                None => None,
+            },
+            channels: match self.channels {
+                Some(map) => Some(validate_order_map_patch(map)?),
+                None => None,
+            },
+            member_trees: match self.member_trees {
+                Some(map) => Some(validate_order_map_patch(map)?),
+                None => None,
+            },
+        })
+    }
 }
 
 fn has_control_chars(s: &str) -> bool {

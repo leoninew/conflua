@@ -63,13 +63,14 @@ impl RuntimeKind {
 pub enum SessionStatus {
     Active,
     Idle,
+    Offline,
     Unavailable,
     Error,
 }
 
 impl SessionStatus {
     pub fn is_usable(self) -> bool {
-        matches!(self, Self::Active | Self::Idle)
+        matches!(self, Self::Active | Self::Idle | Self::Offline)
     }
 }
 

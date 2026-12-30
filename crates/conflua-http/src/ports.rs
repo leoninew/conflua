@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -117,6 +118,50 @@ pub trait RuntimeAdapterPort: Send + Sync {
         _runtime: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<Value>, DomainError>> {
         Box::pin(async { Ok(None) })
+    }
+
+    /// Inspect a session for binding / verification, propagating runtime errors
+    /// (unlike swallow-on-error lookups). Defaults to `find_session`.
+    fn inspect_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        runtime: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<Value>, DomainError>> {
+        self.find_session(session_id, runtime)
+    }
+
+    /// Return the subset of `session_ids` that are currently connected/usable on their runtime.
+    /// Defaults to treating all IDs as connected for mock/noop adapters.
+    fn connected_sessions<'a>(
+        &'a self,
+        session_ids: &'a [String],
+    ) -> BoxFuture<'a, Result<HashSet<String>, DomainError>> {
+        let ids: HashSet<String> = session_ids.iter().cloned().collect();
+        Box::pin(async move { Ok(ids) })
+    }
+
+    /// Resolve the remembered runtime name for a session ID if known in-memory.
+    fn resolve_session_runtime(&self, _session_id: &str) -> Option<String> {
+        None
+    }
+
+    /// Delete a queued submission in the configured Codex daemon/runtime.
+    fn delete_codex_queued_submission<'a>(
+        &'a self,
+        _session_id: &'a str,
+        _submission_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async {
+            Err(DomainError::unavailable(
+                "codex_daemon_unavailable",
+                "Service Unavailable",
+            ))
+        })
+    }
+
+    /// Return IDs of currently active runtime-managed sessions (for desktop exit check).
+    fn active_managed_session_ids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<String>, DomainError>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 
     fn create_session<'a>(
@@ -264,7 +309,13 @@ impl RuntimeAdapterPort for NoopRuntimeAdapterPort {
         session_id: &'a str,
     ) -> BoxFuture<'a, Result<Value, DomainError>> {
         let sid = session_id.to_string();
-        Box::pin(async move { Ok(json!({ "sessionId": sid, "status": "idle" })) })
+        Box::pin(async move {
+            Ok(json!({
+                "sessionId": sid,
+                "status": "not_running",
+                "turnId": Value::Null,
+            }))
+        })
     }
 
     fn close_session<'a>(
@@ -312,6 +363,11 @@ impl RuntimeAdapterPort for NoopRuntimeAdapterPort {
     }
 
     fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async {
+            Err(DomainError::unavailable(
+                "codex_daemon_unavailable",
+                "Service Unavailable",
+            ))
+        })
     }
 }

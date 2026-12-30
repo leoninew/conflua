@@ -1,16 +1,24 @@
+use std::collections::BTreeMap;
+use std::panic::AssertUnwindSafe;
 use std::time::Instant;
 
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message as WsMessage, WebSocketUpgrade};
-use axum::extract::{FromRequest, FromRequestParts, Request};
-use axum::http::{header, HeaderValue, Method, StatusCode};
+use axum::extract::{FromRequest, FromRequestParts, Query, Request};
+use axum::http::request::Parts;
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use conflua_domain::domain_error::DomainError;
+use conflua_domain::markdown::{inline_images, rewrite_managed_images};
+use conflua_domain::models::Message;
 use conflua_workspace::WorkspaceFilesError;
+use futures_util::FutureExt;
 use serde::de::DeserializeOwned;
 use serde_json::json;
+
+use crate::state::AppState;
 
 /// Per-request correlation ID (`X-Request-Id`).
 #[derive(Debug, Clone)]
@@ -146,26 +154,6 @@ impl AppError {
             request_id: RequestId::generate().0,
         }
     }
-
-    pub fn from_workspace(err: WorkspaceFilesError, request_id: impl Into<String>) -> Self {
-        let domain = match err.status_code {
-            403 => DomainError::forbidden(err.code, err.message),
-            404 => DomainError::not_found(err.code, err.message),
-            409 => DomainError::conflict(err.code, err.message),
-            415 => DomainError::new(
-                conflua_domain::domain_error::DomainErrorKind::InvalidInput,
-                err.code,
-                err.message,
-            ),
-            422 => DomainError::invalid_input(err.code, err.message),
-            503 => DomainError::unavailable(err.code, err.message),
-            _ => DomainError::invalid_input(err.code, err.message),
-        };
-        Self {
-            domain,
-            request_id: request_id.into(),
-        }
-    }
 }
 
 impl From<DomainError> for AppError {
@@ -176,9 +164,18 @@ impl From<DomainError> for AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        let status = StatusCode::from_u16(self.domain.http_status())
-            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let body = self.domain.to_http_body(&self.request_id);
+        let status_u16 = self.domain.http_status();
+        let status = StatusCode::from_u16(status_u16).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        if status_u16 >= 500 {
+            tracing::error!(
+                request_id = %self.request_id,
+                code = %self.domain.code,
+                detail = %self.domain.message,
+                status = status_u16,
+                "server error response"
+            );
+        }
+        let body = self.domain.to_public_http_body(&self.request_id);
         let mut resp = (status, Json(body)).into_response();
         if let Ok(val) = HeaderValue::from_str(&self.request_id) {
             resp.headers_mut().insert("x-request-id", val);
@@ -187,15 +184,88 @@ impl IntoResponse for AppError {
     }
 }
 
-/// Convert `WorkspaceFilesError` directly preserving exact status code (including 415).
+/// Convert `WorkspaceFilesError` directly preserving exact status code (including 413/415/502/503).
 pub fn workspace_error_response(err: WorkspaceFilesError, request_id: &str) -> Response {
     let status = StatusCode::from_u16(err.status_code).unwrap_or(StatusCode::BAD_REQUEST);
+    let public_message = if err.status_code >= 500 {
+        tracing::error!(
+            request_id = %request_id,
+            code = %err.code,
+            detail = %err.message,
+            status = err.status_code,
+            "workspace server error"
+        );
+        status
+            .canonical_reason()
+            .unwrap_or("Internal Server Error")
+            .to_string()
+    } else {
+        err.message
+    };
     let body = json!({
         "code": err.code,
-        "error": err.message,
+        "error": public_message,
         "requestId": request_id,
     });
     let mut resp = (status, Json(body)).into_response();
+    if let Ok(val) = HeaderValue::from_str(request_id) {
+        resp.headers_mut().insert("x-request-id", val);
+    }
+    resp
+}
+
+/// Catch uncaught handler panics and return the unified `500 internal_error` JSON envelope
+/// with `X-Request-Id` (mirrors Python `RequestLoggingMiddleware` unhandled exception fallback).
+pub async fn catch_panic_middleware(request: Request, next: Next) -> Response {
+    let rid = extract_request_id(&request);
+    let method = request.method().clone();
+    let path = request.uri().path().to_string();
+    match AssertUnwindSafe(next.run(request)).catch_unwind().await {
+        Ok(resp) => resp,
+        Err(panic_payload) => {
+            let panic_msg = if let Some(s) = panic_payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = panic_payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "unknown panic".to_string()
+            };
+            tracing::error!(
+                request_id = %rid,
+                method = %method,
+                path = %path,
+                panic = %panic_msg,
+                "unhandled panic in http handler"
+            );
+            let mut resp = (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "code": "internal_error",
+                    "error": "Internal Server Error",
+                    "requestId": rid,
+                })),
+            )
+                .into_response();
+            if let Ok(val) = HeaderValue::from_str(&rid) {
+                resp.headers_mut().insert("x-request-id", val);
+            }
+            resp
+        }
+    }
+}
+
+/// Build a uniform JSON error response for HTTP-level errors (404/405/etc.).
+pub fn http_error_json(status: StatusCode, code: &str, request_id: &str) -> Response {
+    let phrase = status.canonical_reason().unwrap_or("Error");
+    let mut resp = (
+        status,
+        Json(json!({
+            "code": code,
+            "error": phrase,
+            "requestId": request_id,
+        })),
+    )
+        .into_response();
     if let Ok(val) = HeaderValue::from_str(request_id) {
         resp.headers_mut().insert("x-request-id", val);
     }
@@ -347,6 +417,213 @@ where
             )
         })?;
         Ok(Self(value))
+    }
+}
+
+/// Strict query parameter extractor mapping ANY deserialization rejection to
+/// `422 {"code":"validation_error","error":"Validation error","requestId":"..."}`.
+pub struct QueryParams<T>(pub T);
+
+impl<S, T> FromRequestParts<S> for QueryParams<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = AppError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let rid = parts
+            .extensions
+            .get::<RequestId>()
+            .map(|r| r.0.clone())
+            .unwrap_or_else(|| RequestId::generate().0);
+        match Query::<T>::from_request_parts(parts, state).await {
+            Ok(Query(val)) => Ok(Self(val)),
+            Err(_) => Err(AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid,
+            )),
+        }
+    }
+}
+
+/// Optional JSON body extractor: accepts an empty body or JSON `null` as `Ok(None)`;
+/// non-empty bodies require a JSON `Content-Type` and valid `T`, otherwise `422 validation_error`.
+pub struct OptionalJsonBody<T>(pub Option<T>);
+
+impl<S, T> FromRequest<S> for OptionalJsonBody<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = AppError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let rid = extract_request_id(&req);
+        let content_type_ok = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|val| val.to_str().ok())
+            .is_some_and(is_json_content_type);
+        let bytes = Bytes::from_request(req, state).await.map_err(|_| {
+            AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid.clone(),
+            )
+        })?;
+        if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+            return Ok(Self(None));
+        }
+        if !content_type_ok {
+            return Err(AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid,
+            ));
+        }
+        let parsed = serde_json::from_slice::<Option<T>>(&bytes).map_err(|_| {
+            AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid,
+            )
+        })?;
+        Ok(Self(parsed))
+    }
+}
+
+/// Output mode controlled by the `X-Conflua-Image-Paths` header (`url` | `local`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImagePathMode {
+    #[default]
+    Url,
+    Local,
+}
+
+impl ImagePathMode {
+    pub fn from_headers(headers: &HeaderMap) -> Result<Self, DomainError> {
+        let Some(raw) = headers.get("x-conflua-image-paths") else {
+            return Ok(Self::Url);
+        };
+        let Ok(val) = raw.to_str() else {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "Validation error",
+            ));
+        };
+        let trimmed = val.trim();
+        if trimmed.is_empty() || trimmed == "url" {
+            Ok(Self::Url)
+        } else if trimmed == "local" {
+            Ok(Self::Local)
+        } else {
+            Err(DomainError::invalid_input(
+                "validation_error",
+                "Validation error",
+            ))
+        }
+    }
+}
+
+/// Rewrite managed Conflua image links in Markdown content to local POSIX file paths when
+/// `mode == ImagePathMode::Local`, leaving missing images untouched.
+pub fn project_content_images(
+    state: &AppState,
+    room_id: &str,
+    channel_id: &str,
+    content: &str,
+    mode: ImagePathMode,
+) -> String {
+    if mode != ImagePathMode::Local {
+        return content.to_string();
+    }
+    let refs = inline_images(content, channel_id);
+    if refs.is_empty() {
+        return content.to_string();
+    }
+    let Ok(store) = state.images.for_channel(channel_id) else {
+        return content.to_string();
+    };
+    let mut local_paths = BTreeMap::new();
+    for r in refs {
+        if local_paths.contains_key(&r.id) {
+            continue;
+        }
+        if let Ok(stored) = store.read(room_id, &r.id) {
+            local_paths.insert(r.id, stored.path.replace('\\', "/"));
+        }
+    }
+    if local_paths.is_empty() {
+        return content.to_string();
+    }
+    rewrite_managed_images(content, channel_id, &local_paths)
+}
+
+/// Apply `project_content_images` in place to a single `Message`.
+pub fn project_message_images(
+    state: &AppState,
+    room_id: &str,
+    channel_id: &str,
+    message: &mut Message,
+    mode: ImagePathMode,
+) {
+    if mode == ImagePathMode::Local {
+        message.content =
+            project_content_images(state, room_id, channel_id, &message.content, mode);
+    }
+}
+
+/// Apply `project_content_images` in place to a slice of `Message`s.
+pub fn project_messages_images(
+    state: &AppState,
+    room_id: &str,
+    channel_id: &str,
+    messages: &mut [Message],
+    mode: ImagePathMode,
+) {
+    if mode == ImagePathMode::Local {
+        for msg in messages {
+            msg.content = project_content_images(state, room_id, channel_id, &msg.content, mode);
+        }
+    }
+}
+
+/// Validate `X-Conflua-Session-Id` caller membership against `(room_id, channel_id)`.
+///
+/// Mirrors Python `validate_caller`: if the header is absent or blank, returns `Ok(None)`;
+/// if present, verifies an active (non-deleted) member in `(room_id, channel_id)` is bound
+/// to that session and returns `Ok(Some(member_id))`, otherwise `404 session_not_joined`.
+pub async fn validate_caller_session(
+    state: &AppState,
+    headers: &HeaderMap,
+    room_id: &str,
+    channel_id: &str,
+) -> Result<Option<String>, DomainError> {
+    let Some(raw) = headers.get("x-conflua-session-id") else {
+        return Ok(None);
+    };
+    let Ok(val) = raw.to_str() else {
+        return Err(DomainError::not_found(
+            "session_not_joined",
+            "当前会话尚未加入此频道",
+        ));
+    };
+    let sid = val.trim();
+    if sid.is_empty() {
+        return Ok(None);
+    }
+    let members = state
+        .storage
+        .list_members(room_id, channel_id, false)
+        .await?;
+    if let Some(member) = members
+        .into_iter()
+        .find(|m| m.session_id.as_deref() == Some(sid))
+    {
+        Ok(Some(member.id))
+    } else {
+        Err(DomainError::not_found(
+            "session_not_joined",
+            "当前会话尚未加入此频道",
+        ))
     }
 }
 

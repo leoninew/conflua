@@ -58,9 +58,15 @@ pub struct StoredRemoteAccessPreferences {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredPreferences {
-    #[serde(default = "default_system")]
+    #[serde(
+        default = "default_system",
+        deserialize_with = "deserialize_null_default_system"
+    )]
     pub language: String,
-    #[serde(default = "default_system")]
+    #[serde(
+        default = "default_system",
+        deserialize_with = "deserialize_null_default_system"
+    )]
     pub theme: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_name: Option<String>,
@@ -79,6 +85,14 @@ pub struct StoredPreferences {
 
 fn default_system() -> String {
     "system".to_string()
+}
+
+fn deserialize_null_default_system<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<String>::deserialize(deserializer)?;
+    Ok(opt.unwrap_or_else(default_system))
 }
 
 impl Default for StoredPreferences {
