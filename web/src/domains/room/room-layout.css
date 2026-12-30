@@ -91,6 +91,10 @@
   outline-offset: -4px;
 }
 
+.room-details-resize-handle.is-hidden {
+  display: none;
+}
+
 .room-panel-rail {
   display: flex;
   flex: 1;

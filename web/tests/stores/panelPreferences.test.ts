@@ -33,22 +33,23 @@ describe("panel preferences", () => {
 
   it("restores each panel's last state and task view mode in a new session", () => {
     const store = usePanelPreferencesStore();
+    expect(store.collapsed).toEqual({ navigation: false, details: true });
     expect(store.taskView).toBe("list");
     store.setCollapsed("navigation", true);
-    store.setCollapsed("details", true);
+    store.setCollapsed("details", false);
     store.setCollapsed("navigation", false);
     store.setTaskView("dag");
 
     setActivePinia(createPinia());
     const restored = usePanelPreferencesStore();
-    expect(restored.collapsed).toEqual({ navigation: false, details: true });
+    expect(restored.collapsed).toEqual({ navigation: false, details: false });
     expect(restored.taskView).toBe("dag");
   });
 
   it("ignores invalid stored values", () => {
-    saved.set(appCacheKey("panels"), '{"navigation":"false","details":true,"taskView":"board"}');
+    saved.set(appCacheKey("panels"), '{"navigation":"false","details":false,"taskView":"board"}');
     const store = usePanelPreferencesStore();
-    expect(store.collapsed).toEqual({ navigation: false, details: true });
+    expect(store.collapsed).toEqual({ navigation: false, details: false });
     expect(store.taskView).toBe("list");
   });
 
@@ -60,13 +61,13 @@ describe("panel preferences", () => {
 
     selectInstance("pc-work-02");
     store.reset();
-    expect(store.collapsed).toEqual({ navigation: false, details: false });
+    expect(store.collapsed).toEqual({ navigation: false, details: true });
     expect(store.taskView).toBe("list");
 
-    store.setCollapsed("details", true);
+    store.setCollapsed("details", false);
     selectInstance("pc-home-01");
     store.reset();
-    expect(store.collapsed).toEqual({ navigation: true, details: false });
+    expect(store.collapsed).toEqual({ navigation: true, details: true });
     expect(store.taskView).toBe("dag");
   });
 });

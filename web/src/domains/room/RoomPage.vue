@@ -29,6 +29,7 @@
     ref="workbench"
     :details-open="drawerOpen"
     :files-mode="!mobile && sidebarView === 'files'"
+    @open-details="roomPanel.openDrawer"
     @collapse-details="drawerOpen = false"
     @toggle-details="drawerOpen = !drawerOpen"
     @details-visibility-change="detailsVisible = $event"
@@ -189,6 +190,7 @@
             mutations.clearing.value
           "
           :drawer-open="drawerOpen"
+          :details-visible="detailsVisible"
           :is-archived-channel="isArchivedChannel"
           :task-create-disabled="!taskChannelId || tasks.taskSaving.value"
           @open-search="search.openSearch"
@@ -197,7 +199,7 @@
           @toggle-search-results="search.toggleResults"
           @step-search-result="search.stepResult"
           @search-focus-out-outside="search.handleSearchFocusOutOutside"
-          @open-drawer="roomPanel.openDrawer"
+          @open-drawer="openDetailsPanel"
           @create-task="tasks.openTaskDialog({ kind: 'create' })"
         />
         <TabsContent
@@ -511,7 +513,6 @@
           messageDelete.deleting.value
         "
         @select-details-tab="roomPanel.selectDetailsTab"
-        @close="roomPanel.closeDetails"
         @collapse="collapse"
         @edit-channel="mutations.editChannel"
         @export-channel="interactions.exportChannelMarkdown"
@@ -1009,6 +1010,13 @@
   const replyTo = ref<RoomMessage>();
   const sessionNameMaxLength = ref(DEFAULT_SESSION_NAME_MAX_LENGTH);
   const workbench = ref<InstanceType<typeof RoomWorkbench>>();
+  function openDetailsPanel(): void {
+    if (workbench.value) {
+      workbench.value.expandDetails();
+    } else {
+      roomPanel.openDrawer();
+    }
+  }
   const conversationHeader = ref<InstanceType<typeof RoomConversationHeader>>();
   const dialogsHost = ref<InstanceType<typeof RoomDialogsHost>>();
   const composer = ref<InstanceType<typeof RoomComposer>>();

@@ -16,10 +16,6 @@
   overflow: hidden;
   background: hsl(var(--card));
 }
-.details-toggle,
-.detail-drawer-close {
-  display: none;
-}
 .detail-panel-actions,
 .queue-heading-actions {
   display: flex;

@@ -79,8 +79,12 @@
       </SplitterPanel>
       <SplitterResizeHandle
         v-if="!compact && !filesMode"
-        class="room-resize-handle"
+        class="room-resize-handle room-details-resize-handle"
+        :class="{ 'is-hidden': detailsHandleHidden }"
+        :disabled="detailsHandleHidden"
+        :tabindex="detailsHandleHidden ? -1 : 0"
         :aria-label="t('sidebar.resizeRight')"
+        @dragging="detailsDragging = $event"
         @keydown.capture="guardCollapsedResize($event, detailsPanel?.isCollapsed)"
       />
       <SplitterPanel
@@ -91,49 +95,16 @@
         class="room-details-panel"
         size-unit="px"
         :order="2"
-        :default-size="panelPreferences.collapsed.details ? 40 : initialDetailsWidth"
-        :min-size="220"
-        :max-size="420"
-        :collapsed-size="40"
+        :default-size="panelPreferences.collapsed.details ? 0 : initialDetailsWidth"
+        :min-size="minDetailsWidth"
+        :max-size="maxDetailsWidth"
+        :collapsed-size="0"
         collapsible
+        @resize="recordDetailsSize"
       >
-        <div v-if="isCollapsed" class="room-panel-rail">
-          <AppTooltip :text="t('sidebar.openDetails')" :shortcut="rightPanelShortcutKeys">
-            <button
-              type="button"
-              class="icon-button room-panel-restore"
-              :aria-label="t('sidebar.openRight')"
-              :aria-keyshortcuts="rightPanelAriaKeyshortcuts"
-              aria-controls="room-details-panel"
-              :aria-expanded="false"
-              @click="restoreDetails"
-            >
-              <AppIcon name="panel-right-open" />
-            </button>
-          </AppTooltip>
+        <div v-if="!isCollapsed" class="room-context-panel">
+          <slot name="details" :collapse="collapseDetails" />
         </div>
-        <template v-else>
-          <div class="room-context-panel">
-            <slot name="details" :collapse="collapseDetails" />
-          </div>
-          <div class="room-panel-footer">
-            <AppTooltip :text="t('sidebar.collapseRight')" :shortcut="rightPanelShortcutKeys">
-              <button
-                type="button"
-                class="icon-button room-panel-collapse"
-                :aria-label="t('sidebar.collapseRight')"
-                :aria-keyshortcuts="rightPanelAriaKeyshortcuts"
-                aria-controls="room-details-panel"
-                :aria-expanded="true"
-                @mousedown.stop
-                @touchstart.stop
-                @click="collapseDetails"
-              >
-                <AppIcon name="panel-right-close" />
-              </button>
-            </AppTooltip>
-          </div>
-        </template>
       </SplitterPanel>
     </SplitterGroup>
     <template v-else>
@@ -189,12 +160,15 @@
     filesMode?: boolean;
   }>();
   const emit = defineEmits<{
+    openDetails: [];
     collapseDetails: [];
     toggleDetails: [];
     detailsVisibilityChange: [visible: boolean];
   }>();
   const initialNavigationWidth = 280;
   const initialDetailsWidth = 300;
+  const minDetailsWidth = 220;
+  const maxDetailsWidth = 420;
   const panelPreferences = usePanelPreferencesStore();
   const navigationPanel = ref<InstanceType<typeof SplitterPanel>>();
   const detailsPanel = ref<InstanceType<typeof SplitterPanel>>();
@@ -202,6 +176,8 @@
   const compactQuery = window.matchMedia("(max-width: 1024px)");
   const mobile = ref(mobileQuery.matches);
   const compact = ref(compactQuery.matches);
+  const detailsDragging = ref(false);
+  let lastExpandedDetailsWidth = initialDetailsWidth;
   const showRemoteHostButton = computed(
     () => remote.accessMode.value !== "local" || isAndroidShell(),
   );
@@ -212,18 +188,12 @@
   const leftSidebarAriaKeyshortcuts = computed(() =>
     desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("toggle-left-sidebar") : undefined,
   );
-  const rightPanelShortcutKeys = computed(() =>
-    desktopShortcutsEnabled.value ? formatShortcutKeys("toggle-right-panel") : [],
+  const detailsCollapsed = computed(
+    () => detailsPanel.value?.isCollapsed ?? panelPreferences.collapsed.details,
   );
-  const rightPanelAriaKeyshortcuts = computed(() =>
-    desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("toggle-right-panel") : undefined,
-  );
+  const detailsHandleHidden = computed(() => detailsCollapsed.value && !detailsDragging.value);
   const detailsVisible = computed(() =>
-    props.filesMode
-      ? false
-      : compact.value
-        ? props.detailsOpen
-        : !(detailsPanel.value?.isCollapsed ?? panelPreferences.collapsed.details),
+    props.filesMode ? false : compact.value ? props.detailsOpen : !detailsCollapsed.value,
   );
   let previousDetailsFocus: HTMLElement | null = null;
   let changingViewport = false;
@@ -241,6 +211,7 @@
       return;
     }
     changingViewport = true;
+    detailsDragging.value = false;
     mobile.value = mobileQuery.matches;
     compact.value = compactQuery.matches;
     void nextTick(() => {
@@ -287,12 +258,21 @@
     }
   }
 
+  function recordDetailsSize(size: number): void {
+    if (size >= minDetailsWidth) {
+      lastExpandedDetailsWidth = Math.min(
+        maxDetailsWidth,
+        Math.max(minDetailsWidth, Math.round(size)),
+      );
+    }
+  }
+
   function restoreNavigation(): void {
     navigationPanel.value?.resize(initialNavigationWidth);
   }
 
   function restoreDetails(): void {
-    detailsPanel.value?.resize(initialDetailsWidth);
+    detailsPanel.value?.resize(lastExpandedDetailsWidth);
   }
 
   function toggleNavigation(): void {
@@ -315,6 +295,16 @@
     }
   }
 
+  function expandDetails(): void {
+    if (compact.value) {
+      emit("openDetails");
+      return;
+    }
+    if (detailsPanel.value?.isCollapsed) {
+      restoreDetails();
+    }
+  }
+
   function toggleDetails(): void {
     if (mobile.value) {
       return;
@@ -333,19 +323,22 @@
   defineExpose({
     expandNavigation,
     toggleNavigation,
+    expandDetails,
     toggleDetails,
   });
 
   watch(
     () => props.detailsOpen,
     (open) => {
-      if (open) {
-        previousDetailsFocus =
-          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (!open) {
+        return;
       }
-      if (open && !compact.value && detailsPanel.value?.isCollapsed) {
-        restoreDetails();
+      if (!compact.value) {
+        emit("collapseDetails");
+        return;
       }
+      previousDetailsFocus =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
     },
   );
 

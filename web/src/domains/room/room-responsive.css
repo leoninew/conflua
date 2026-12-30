@@ -151,17 +151,6 @@
   }
 }
 
-@media (max-width: 1024px) {
-  .details-toggle,
-  .detail-drawer-close,
-  .conversation-title-actions.is-details-only {
-    display: inline-flex;
-  }
-  .detail-clear-selection {
-    display: none;
-  }
-}
-
 @media (max-width: 720px) {
   .room-workbench {
     display: flex;

@@ -40,25 +40,17 @@
       </div>
       <h2 v-else class="room-panel-title">{{ detailLabel }}</h2>
       <div class="detail-panel-actions">
-        <button
-          v-if="effectiveDetailsTab === 'details'"
-          type="button"
-          class="icon-button detail-clear-selection"
-          :aria-label="t('details.close', { details: detailLabel })"
-          :title="t('details.close', { details: detailLabel })"
-          @click="$emit('close')"
-        >
-          <AppIcon name="close" />
-        </button>
-        <button
-          type="button"
-          class="icon-button detail-drawer-close"
-          :aria-label="t('details.collapse')"
-          :title="t('details.collapse')"
-          @click="$emit('collapse')"
-        >
-          <AppIcon name="close" />
-        </button>
+        <AppTooltip :text="t('sidebar.collapseRight')" :shortcut="collapseShortcutKeys">
+          <button
+            type="button"
+            class="icon-button detail-panel-close"
+            :aria-label="t('sidebar.collapseRight')"
+            :aria-keyshortcuts="collapseAriaKeyshortcuts"
+            @click="$emit('collapse')"
+          >
+            <AppIcon name="close" />
+          </button>
+        </AppTooltip>
       </div>
     </header>
     <div
@@ -746,6 +738,7 @@
     isModelEligibleMember,
     useSessionModels,
   } from "@/domains/room/useSessionModels";
+  import { isAndroidShell } from "@/services/capacitorShell";
   import type { Channel } from "@/services/channelApi";
   import {
     canOpenLocalDesktopWorkspace,
@@ -754,6 +747,7 @@
     openWorkspaceInTerminal,
     type DesktopWorkspaceOpenResult,
   } from "@/services/desktopShellUx";
+  import { formatAriaKeyshortcuts, formatShortcutKeys } from "@/services/keyboardShortcuts";
   import { canOpenMemberTerminal } from "@/services/memberTerminal";
   import type {
     Member,
@@ -815,6 +809,13 @@
       ? window.matchMedia("(max-width: 720px)")
       : undefined;
   const mobile = ref(mobileQuery?.matches ?? false);
+  const desktopShortcutsEnabled = computed(() => !mobile.value && !isAndroidShell());
+  const collapseShortcutKeys = computed(() =>
+    desktopShortcutsEnabled.value ? formatShortcutKeys("toggle-right-panel") : [],
+  );
+  const collapseAriaKeyshortcuts = computed(() =>
+    desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("toggle-right-panel") : undefined,
+  );
 
   function syncViewport(): void {
     mobile.value = mobileQuery?.matches ?? false;
@@ -929,7 +930,6 @@
   });
   const emit = defineEmits<{
     selectDetailsTab: [tab: "details" | "queue"];
-    close: [];
     collapse: [];
     deleteChannel: [channel: Channel];
     editChannel: [channel: Channel];
