@@ -746,3 +746,179 @@ pub fn render_events_to_ansi<'a>(
     }
     out
 }
+
+const MAX_LCS_CELLS: usize = 200_000;
+const DIFF_CONTEXT_LINES: usize = 2;
+
+#[derive(Clone, Copy)]
+enum DiffOp<'a> {
+    Equal(&'a str),
+    Delete(&'a str),
+    Insert(&'a str),
+}
+
+fn compute_diff_ops<'a>(old_lines: &[&'a str], new_lines: &[&'a str]) -> Vec<DiffOp<'a>> {
+    let mut prefix = 0usize;
+    while prefix < old_lines.len()
+        && prefix < new_lines.len()
+        && old_lines[prefix] == new_lines[prefix]
+    {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix + prefix < old_lines.len()
+        && suffix + prefix < new_lines.len()
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let mid_old = &old_lines[prefix..old_lines.len() - suffix];
+    let mid_new = &new_lines[prefix..new_lines.len() - suffix];
+
+    let mut ops = Vec::with_capacity(old_lines.len() + new_lines.len());
+    for &line in &old_lines[..prefix] {
+        ops.push(DiffOp::Equal(line));
+    }
+
+    if mid_old.len().saturating_mul(mid_new.len()) <= MAX_LCS_CELLS {
+        let m = mid_old.len();
+        let n = mid_new.len();
+        let width = n + 1;
+        let mut dp = vec![0u32; (m + 1) * width];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i * width + j] = if mid_old[i] == mid_new[j] {
+                    dp[(i + 1) * width + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * width + j].max(dp[i * width + (j + 1)])
+                };
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < m && j < n {
+            if mid_old[i] == mid_new[j] {
+                ops.push(DiffOp::Equal(mid_old[i]));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * width + j] >= dp[i * width + (j + 1)] {
+                ops.push(DiffOp::Delete(mid_old[i]));
+                i += 1;
+            } else {
+                ops.push(DiffOp::Insert(mid_new[j]));
+                j += 1;
+            }
+        }
+        while i < m {
+            ops.push(DiffOp::Delete(mid_old[i]));
+            i += 1;
+        }
+        while j < n {
+            ops.push(DiffOp::Insert(mid_new[j]));
+            j += 1;
+        }
+    } else {
+        for &line in mid_old {
+            ops.push(DiffOp::Delete(line));
+        }
+        for &line in mid_new {
+            ops.push(DiffOp::Insert(line));
+        }
+    }
+
+    for &line in &old_lines[old_lines.len() - suffix..] {
+        ops.push(DiffOp::Equal(line));
+    }
+    ops
+}
+
+/// Build a standard unified diff with `@@ -old_start,old_count +new_start,new_count @@` hunks
+/// and 2 lines of context, bounded to `budget` UTF-8 bytes.
+pub fn build_unified_diff(
+    path: &str,
+    old_text: Option<&str>,
+    new_text: Option<&str>,
+    budget: usize,
+) -> (Option<String>, usize) {
+    if budget == 0 || (old_text.is_none() && new_text.is_none()) {
+        return (None, 0);
+    }
+    let old_lines: Vec<&str> = old_text.unwrap_or("").lines().collect();
+    let new_lines: Vec<&str> = new_text.unwrap_or("").lines().collect();
+    if old_lines == new_lines {
+        return (None, 0);
+    }
+
+    let ops = compute_diff_ops(&old_lines, &new_lines);
+    let mut change_indices = Vec::new();
+    for (idx, op) in ops.iter().enumerate() {
+        if !matches!(op, DiffOp::Equal(_)) {
+            change_indices.push(idx);
+        }
+    }
+    if change_indices.is_empty() {
+        return (None, 0);
+    }
+
+    let mut hunks: Vec<(usize, usize)> = Vec::new();
+    for idx in change_indices {
+        let start = idx.saturating_sub(DIFF_CONTEXT_LINES);
+        let end = (idx + DIFF_CONTEXT_LINES + 1).min(ops.len());
+        if let Some(last) = hunks.last_mut() {
+            if start <= last.1 {
+                last.1 = end;
+                continue;
+            }
+        }
+        hunks.push((start, end));
+    }
+
+    let mut old_pos = Vec::with_capacity(ops.len() + 1);
+    let mut new_pos = Vec::with_capacity(ops.len() + 1);
+    let (mut o_line, mut n_line) = (1usize, 1usize);
+    for op in &ops {
+        old_pos.push(o_line);
+        new_pos.push(n_line);
+        match op {
+            DiffOp::Equal(_) => {
+                o_line += 1;
+                n_line += 1;
+            }
+            DiffOp::Delete(_) => o_line += 1,
+            DiffOp::Insert(_) => n_line += 1,
+        }
+    }
+    old_pos.push(o_line);
+    new_pos.push(n_line);
+
+    let mut diff_lines = vec![format!("--- a/{path}"), format!("+++ b/{path}")];
+    for (h_start, h_end) in hunks {
+        let old_count = old_pos[h_end] - old_pos[h_start];
+        let new_count = new_pos[h_end] - new_pos[h_start];
+        let old_start = if old_count == 0 {
+            old_pos[h_start].saturating_sub(1)
+        } else {
+            old_pos[h_start]
+        };
+        let new_start = if new_count == 0 {
+            new_pos[h_start].saturating_sub(1)
+        } else {
+            new_pos[h_start]
+        };
+        diff_lines.push(format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@"
+        ));
+        for op in &ops[h_start..h_end] {
+            match op {
+                DiffOp::Equal(line) => diff_lines.push(format!(" {line}")),
+                DiffOp::Delete(line) => diff_lines.push(format!("-{line}")),
+                DiffOp::Insert(line) => diff_lines.push(format!("+{line}")),
+            }
+        }
+    }
+
+    let raw_diff = diff_lines.join("\n");
+    let (bounded, _) = bound_utf8_text(&raw_diff, budget);
+    let used = bounded.len();
+    ((!bounded.is_empty()).then_some(bounded), used)
+}

@@ -196,4 +196,57 @@ mod tests {
             AgentInstallStatus::Installed
         );
     }
+
+    #[test]
+    fn install_job_serializes_nullable_fields_and_conflict_code_matches_python() {
+        assert_eq!(
+            AgentSetupError::Conflict(AgentRuntime::Codex).code(),
+            "agent_install_in_progress"
+        );
+        assert_eq!(
+            AgentSetupError::NotInstalled(AgentRuntime::Codex).http_status(),
+            409
+        );
+
+        let job = AgentInstallJob {
+            job_id: "job_1".into(),
+            runtime: AgentRuntime::Codex,
+            status: AgentInstallJobStatus::Running,
+            using_proxy: false,
+            started_at: chrono::Utc::now(),
+            finished_at: None,
+            exit_code: None,
+            error_code: None,
+            error_message: None,
+            log_cursor: 0,
+            logs: Vec::new(),
+            logs_truncated: false,
+            plugin_sync_triggered: false,
+        };
+        let value = serde_json::to_value(&job).unwrap();
+        let obj = value.as_object().unwrap();
+        for key in ["finishedAt", "exitCode", "errorCode", "errorMessage"] {
+            assert!(obj.contains_key(key), "missing key {key} in {value}");
+            assert!(obj[key].is_null(), "expected null for {key}, got {value}");
+        }
+    }
+
+    #[test]
+    fn windows_registry_path_parsing_and_env_expansion() {
+        let reg_output = "\r\nHKEY_CURRENT_USER\\Environment\r\n    Path    REG_EXPAND_SZ    %LOCALAPPDATA%\\Programs\\Codex;\"C:\\Tools\\Bin\";\r\n";
+        let raw_entries = locator::parse_reg_query_path_output(reg_output);
+        assert_eq!(
+            raw_entries,
+            vec![
+                r"%LOCALAPPDATA%\Programs\Codex".to_string(),
+                r"C:\Tools\Bin".to_string(),
+            ]
+        );
+        let mut env = std::collections::BTreeMap::new();
+        env.insert("LOCALAPPDATA".into(), r"C:\Users\demo\AppData\Local".into());
+        assert_eq!(
+            locator::expand_windows_vars(&raw_entries[0], &env),
+            r"C:\Users\demo\AppData\Local\Programs\Codex"
+        );
+    }
 }

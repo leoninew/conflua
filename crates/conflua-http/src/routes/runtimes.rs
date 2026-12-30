@@ -1,25 +1,31 @@
 use std::convert::Infallible;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::ws::{CloseFrame, Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{ConnectInfo, Extension, Path, Query, State};
+use axum::extract::{ConnectInfo, Extension, FromRequest, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use conflua_domain::domain_error::{DomainError, DomainErrorKind};
 use conflua_domain::models::{AgentRuntime, MemberKind};
+use conflua_remote::RemoteRequestContext;
 use conflua_runtimes::agent_setup::{AgentSetupError, AgentSetupService};
-use conflua_runtimes::terminal::TerminalActivityEvent;
+use conflua_runtimes::terminal::{TerminalActivityEvent, TerminalSubscribeError};
 use futures_util::stream;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::error::{get_req_id, AppError, AppResult, RequestId};
+use crate::error::{
+    extract_request_id, get_req_id, http_error_json, AppError, AppResult, JsonBody, QueryParams,
+    RequestId,
+};
 use crate::state::AppState;
 
 const MAX_SNAPSHOT_FRAME_BYTES: usize = 256 * 1024;
+const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Deserialize)]
 struct SetupRefreshQuery {
@@ -38,21 +44,70 @@ struct TerminalStreamQuery {
     format: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartAgentInstallBody {
+    confirmed: bool,
+}
+
 fn default_ansi() -> String {
     "ansi".to_string()
 }
 
-fn is_local_agent_setup_request(peer: Option<SocketAddr>, headers: &HeaderMap) -> bool {
-    if let Some(addr) = peer {
-        if !addr.ip().is_loopback() {
+fn is_strict_loopback_origin(origin: &str) -> bool {
+    let Some((scheme, rest)) = origin.split_once("://") else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return false;
+    }
+    let (host, port_part) = if let Some(after_v6) = rest.strip_prefix("[::1]") {
+        ("[::1]", after_v6)
+    } else if let Some(colon_idx) = rest.find(':') {
+        (&rest[..colon_idx], &rest[colon_idx..])
+    } else {
+        (rest, "")
+    };
+    if host != "[::1]" && host != "127.0.0.1" && !host.eq_ignore_ascii_case("localhost") {
+        return false;
+    }
+    if port_part.is_empty() {
+        return true;
+    }
+    let Some(port_str) = port_part.strip_prefix(':') else {
+        return false;
+    };
+    if port_str.is_empty() || port_str.len() > 5 || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    port_str
+        .parse::<u32>()
+        .is_ok_and(|port| (1..=65535).contains(&port))
+}
+
+fn is_local_agent_setup_request(
+    remote_ctx: Option<&RemoteRequestContext>,
+    peer: Option<SocketAddr>,
+    headers: &HeaderMap,
+) -> bool {
+    if remote_ctx.is_some() {
+        return false;
+    }
+    let Some(addr) = peer else {
+        return false;
+    };
+    if !addr.ip().is_loopback() {
+        return false;
+    }
+    let mut origins = headers.get_all("origin").iter();
+    if let Some(first) = origins.next() {
+        if origins.next().is_some() {
             return false;
         }
-    }
-    for val in headers.get_all("origin") {
-        let Ok(origin) = val.to_str() else {
+        let Ok(origin) = first.to_str() else {
             return false;
         };
-        if !conflua_desktop_host::is_loopback_origin(origin) {
+        if !is_strict_loopback_origin(origin) {
             return false;
         }
     }
@@ -66,7 +121,7 @@ fn parse_agent_runtime(raw: &str, rid: &str) -> Result<AgentRuntime, AppError> {
         "grok" => Ok(AgentRuntime::Grok),
         "claude" | "claude-code" => Ok(AgentRuntime::Claude),
         _ => Err(AppError::new(
-            DomainError::invalid_input("invalid_runtime", format!("Unsupported runtime: {raw}")),
+            DomainError::invalid_input("validation_error", "Validation error"),
             rid.to_string(),
         )),
     }
@@ -89,12 +144,14 @@ fn require_agent_setup(
 
 fn map_setup_error(err: AgentSetupError, rid: String) -> AppError {
     let status_err = match &err {
-        AgentSetupError::Conflict(_) => DomainError::conflict(err.code(), err.to_string()),
+        AgentSetupError::Conflict(_) | AgentSetupError::NotInstalled(_) => {
+            DomainError::conflict(err.code(), err.to_string())
+        }
         AgentSetupError::NotFound(_) => DomainError::not_found(err.code(), err.to_string()),
-        AgentSetupError::NotInstalled(_) => DomainError::invalid_input(err.code(), err.to_string()),
-        AgentSetupError::InstallerUnavailable(_)
-        | AgentSetupError::LoginTerminalUnavailable(_)
-        | AgentSetupError::Failed(_) => DomainError::unavailable(err.code(), err.to_string()),
+        AgentSetupError::InstallerUnavailable(_) | AgentSetupError::LoginTerminalUnavailable(_) => {
+            DomainError::unavailable(err.code(), err.to_string())
+        }
+        AgentSetupError::Failed(_) => DomainError::internal(err.code(), err.to_string()),
     };
     AppError::new(status_err, rid)
 }
@@ -102,13 +159,18 @@ fn map_setup_error(err: AgentSetupError, rid: String) -> AppError {
 async fn get_all_agent_setup(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Query(query): Query<SetupRefreshQuery>,
+    QueryParams(query): QueryParams<SetupRefreshQuery>,
     ext: Option<Extension<RequestId>>,
     peer_ext: Option<Extension<ConnectInfo<SocketAddr>>>,
+    remote_ext: Option<Extension<RemoteRequestContext>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
     let svc = require_agent_setup(&state, &rid)?;
-    let local_access = is_local_agent_setup_request(peer_ext.map(|p| p.0 .0), &headers);
+    let local_access = is_local_agent_setup_request(
+        remote_ext.as_ref().map(|r| &r.0),
+        peer_ext.map(|p| p.0 .0),
+        &headers,
+    );
     let snapshot = svc.get_all_setup(query.refresh, local_access);
     Ok(Json(snapshot).into_response())
 }
@@ -117,14 +179,19 @@ async fn get_agent_setup(
     State(state): State<AppState>,
     Path(runtime_raw): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<SetupRefreshQuery>,
+    QueryParams(query): QueryParams<SetupRefreshQuery>,
     ext: Option<Extension<RequestId>>,
     peer_ext: Option<Extension<ConnectInfo<SocketAddr>>>,
+    remote_ext: Option<Extension<RemoteRequestContext>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
     let runtime = parse_agent_runtime(&runtime_raw, &rid)?;
     let svc = require_agent_setup(&state, &rid)?;
-    let local_access = is_local_agent_setup_request(peer_ext.map(|p| p.0 .0), &headers);
+    let local_access = is_local_agent_setup_request(
+        remote_ext.as_ref().map(|r| &r.0),
+        peer_ext.map(|p| p.0 .0),
+        &headers,
+    );
     let detail = svc.get_agent_setup(runtime, query.refresh, local_access);
     Ok(Json(detail).into_response())
 }
@@ -132,18 +199,31 @@ async fn get_agent_setup(
 async fn start_agent_install(
     State(state): State<AppState>,
     Path(runtime_raw): Path<String>,
-    headers: HeaderMap,
-    ext: Option<Extension<RequestId>>,
-    peer_ext: Option<Extension<ConnectInfo<SocketAddr>>>,
+    req: Request,
 ) -> AppResult {
-    let rid = get_req_id(ext.as_ref());
-    if !is_local_agent_setup_request(peer_ext.map(|p| p.0 .0), &headers) {
+    let rid = extract_request_id(&req);
+    let remote_ctx = req.extensions().get::<RemoteRequestContext>();
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0);
+    if !is_local_agent_setup_request(remote_ctx, peer, req.headers()) {
         return Err(AppError::new(
-            DomainError::forbidden("local_only_operation", "Install requires local access"),
+            DomainError::forbidden(
+                "local_only_operation",
+                "This operation is only available on the local Conflua host",
+            ),
             rid,
         ));
     }
     let runtime = parse_agent_runtime(&runtime_raw, &rid)?;
+    let JsonBody(body) = JsonBody::<StartAgentInstallBody>::from_request(req, &state).await?;
+    if !body.confirmed {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    }
     let svc = require_agent_setup(&state, &rid)?;
     let resp = svc
         .start_install(runtime)
@@ -155,14 +235,19 @@ async fn get_agent_install_status(
     State(state): State<AppState>,
     Path(runtime_raw): Path<String>,
     headers: HeaderMap,
-    Query(query): Query<InstallStatusQuery>,
+    QueryParams(query): QueryParams<InstallStatusQuery>,
     ext: Option<Extension<RequestId>>,
     peer_ext: Option<Extension<ConnectInfo<SocketAddr>>>,
+    remote_ext: Option<Extension<RemoteRequestContext>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
     let runtime = parse_agent_runtime(&runtime_raw, &rid)?;
     let svc = require_agent_setup(&state, &rid)?;
-    let local_access = is_local_agent_setup_request(peer_ext.map(|p| p.0 .0), &headers);
+    let local_access = is_local_agent_setup_request(
+        remote_ext.as_ref().map(|r| &r.0),
+        peer_ext.map(|p| p.0 .0),
+        &headers,
+    );
     let resp = svc.get_install_status(runtime, query.after, local_access);
     Ok(Json(resp).into_response())
 }
@@ -173,11 +258,19 @@ async fn cancel_agent_install(
     headers: HeaderMap,
     ext: Option<Extension<RequestId>>,
     peer_ext: Option<Extension<ConnectInfo<SocketAddr>>>,
+    remote_ext: Option<Extension<RemoteRequestContext>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    if !is_local_agent_setup_request(peer_ext.map(|p| p.0 .0), &headers) {
+    if !is_local_agent_setup_request(
+        remote_ext.as_ref().map(|r| &r.0),
+        peer_ext.map(|p| p.0 .0),
+        &headers,
+    ) {
         return Err(AppError::new(
-            DomainError::forbidden("local_only_operation", "Cancel requires local access"),
+            DomainError::forbidden(
+                "local_only_operation",
+                "This operation is only available on the local Conflua host",
+            ),
             rid,
         ));
     }
@@ -195,13 +288,18 @@ async fn open_agent_login_terminal(
     headers: HeaderMap,
     ext: Option<Extension<RequestId>>,
     peer_ext: Option<Extension<ConnectInfo<SocketAddr>>>,
+    remote_ext: Option<Extension<RemoteRequestContext>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    if !is_local_agent_setup_request(peer_ext.map(|p| p.0 .0), &headers) {
+    if !is_local_agent_setup_request(
+        remote_ext.as_ref().map(|r| &r.0),
+        peer_ext.map(|p| p.0 .0),
+        &headers,
+    ) {
         return Err(AppError::new(
             DomainError::forbidden(
                 "local_only_operation",
-                "Login terminal requires local access",
+                "This operation is only available on the local Conflua host",
             ),
             rid,
         ));
@@ -350,6 +448,21 @@ async fn resolve_member_terminal_target(
     Ok((sid, rt))
 }
 
+fn map_subscribe_error_to_ws(err: TerminalSubscribeError) -> WsErrorPayload {
+    match err {
+        TerminalSubscribeError::CapacityExceeded => WsErrorPayload {
+            code: "terminal_limit_reached".into(),
+            message: "终端连接已达上限".into(),
+            close_code: 4429,
+        },
+        TerminalSubscribeError::Unavailable => WsErrorPayload {
+            code: "terminal_unavailable".into(),
+            message: "成员终端暂不可用".into(),
+            close_code: 4503,
+        },
+    }
+}
+
 async fn handle_terminal_ws(
     mut socket: WebSocket,
     state: AppState,
@@ -362,7 +475,7 @@ async fn handle_terminal_ws(
             &mut socket,
             &WsErrorPayload {
                 code: "terminal_unavailable".into(),
-                message: "终端输出暂不可用".into(),
+                message: "成员终端暂不可用".into(),
                 close_code: 4503,
             },
         )
@@ -370,18 +483,13 @@ async fn handle_terminal_ws(
         return;
     };
 
-    if !hub.has_subscriber_capacity(&session_id) {
-        send_ws_error(
-            &mut socket,
-            &WsErrorPayload {
-                code: "terminal_capacity_exceeded".into(),
-                message: "Terminal subscriber capacity exceeded".into(),
-                close_code: 4429,
-            },
-        )
-        .await;
-        return;
-    }
+    let reservation = match hub.reserve_subscription(&session_id) {
+        Ok(res) => res,
+        Err(err) => {
+            send_ws_error(&mut socket, &map_subscribe_error_to_ws(err)).await;
+            return;
+        }
+    };
 
     let normalized_runtime = match runtime.trim().to_ascii_lowercase().as_str() {
         "antigravity" | "agy" => "antigravity",
@@ -395,6 +503,7 @@ async fn handle_terminal_ws(
         .prepare_terminal(normalized_runtime, &session_id)
         .await
     {
+        drop(reservation);
         tracing::warn!(
             runtime = normalized_runtime,
             session_id = %session_id,
@@ -405,7 +514,7 @@ async fn handle_terminal_ws(
             &mut socket,
             &WsErrorPayload {
                 code: "terminal_unavailable".into(),
-                message: "终端输出暂不可用".into(),
+                message: "成员终端暂不可用".into(),
                 close_code: 4503,
             },
         )
@@ -413,18 +522,14 @@ async fn handle_terminal_ws(
         return;
     }
 
+    let mut server_closed = false;
     if stream_format == "events" {
-        let Ok(mut sub) = hub.subscribe_events(&session_id) else {
-            send_ws_error(
-                &mut socket,
-                &WsErrorPayload {
-                    code: "terminal_capacity_exceeded".into(),
-                    message: "Terminal subscriber capacity exceeded".into(),
-                    close_code: 4429,
-                },
-            )
-            .await;
-            return;
+        let mut sub = match hub.subscribe_events_with_reservation(&session_id, reservation) {
+            Ok(sub) => sub,
+            Err(err) => {
+                send_ws_error(&mut socket, &map_subscribe_error_to_ws(err)).await;
+                return;
+            }
         };
         let ready = json!({
             "type": "ready",
@@ -445,7 +550,10 @@ async fn handle_terminal_ws(
         loop {
             tokio::select! {
                 ev = sub.recv() => {
-                    let Some(event) = ev else { break; };
+                    let Some(event) = ev else {
+                        server_closed = true;
+                        break;
+                    };
                     let payload = json!({ "type": "event", "event": event }).to_string();
                     if socket.send(WsMessage::Text(payload.into())).await.is_err() {
                         break;
@@ -472,17 +580,12 @@ async fn handle_terminal_ws(
             }
         }
     } else {
-        let Ok(mut sub) = hub.subscribe(&session_id) else {
-            send_ws_error(
-                &mut socket,
-                &WsErrorPayload {
-                    code: "terminal_capacity_exceeded".into(),
-                    message: "Terminal subscriber capacity exceeded".into(),
-                    close_code: 4429,
-                },
-            )
-            .await;
-            return;
+        let mut sub = match hub.subscribe_with_reservation(&session_id, reservation) {
+            Ok(sub) => sub,
+            Err(err) => {
+                send_ws_error(&mut socket, &map_subscribe_error_to_ws(err)).await;
+                return;
+            }
         };
         let ready = json!({
             "type": "ready",
@@ -506,7 +609,10 @@ async fn handle_terminal_ws(
         loop {
             tokio::select! {
                 chunk = sub.recv() => {
-                    let Some(bytes) = chunk else { break; };
+                    let Some(bytes) = chunk else {
+                        server_closed = true;
+                        break;
+                    };
                     if socket.send(WsMessage::Binary(bytes.into())).await.is_err() {
                         break;
                     }
@@ -532,12 +638,21 @@ async fn handle_terminal_ws(
             }
         }
     }
+
+    if server_closed {
+        let _ = socket
+            .send(WsMessage::Close(Some(CloseFrame {
+                code: 1000,
+                reason: "".into(),
+            })))
+            .await;
+    }
 }
 
 async fn ws_member_terminal_stream(
     State(state): State<AppState>,
     Path((channel_id, member_id)): Path<(String, String)>,
-    Query(query): Query<TerminalStreamQuery>,
+    QueryParams(query): QueryParams<TerminalStreamQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
     let resolved = resolve_member_terminal_target(&state, &channel_id, &member_id).await;
@@ -556,20 +671,18 @@ async fn ws_member_terminal_stream(
 async fn ws_session_terminal_stream(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
-    Query(query): Query<TerminalStreamQuery>,
+    QueryParams(query): QueryParams<TerminalStreamQuery>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let mut runtime = "codex".to_string();
-    if let Ok(rooms) = state.storage.list_rooms().await {
-        for room in rooms {
-            if let Ok(Some(sess)) = state.storage.find_session(&room.id, &session_id).await {
-                if !sess.runtime.trim().is_empty() {
-                    runtime = sess.runtime;
-                    break;
-                }
-            }
-        }
-    }
+    let runtime = state
+        .storage
+        .find_session_runtime(&session_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "codex".to_string());
     ws.on_upgrade(move |socket| {
         handle_terminal_ws(socket, state, session_id, runtime, query.format)
     })
@@ -578,20 +691,49 @@ async fn ws_session_terminal_stream(
 async fn sse_session_terminal_events(
     State(state): State<AppState>,
     Path(session_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
 ) -> Response {
+    let rid = get_req_id(ext.as_ref());
     let Some(hub) = state.runtime_adapter.terminal_hub() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "code": "terminal_unavailable", "error": "Terminal hub unavailable" })),
+        return AppError::new(
+            DomainError::unavailable("terminal_unavailable", "Terminal hub unavailable"),
+            rid,
         )
-            .into_response();
+        .into_response();
     };
-    let Ok(sub) = hub.subscribe_events(&session_id) else {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({ "code": "terminal_capacity_exceeded", "error": "Too many terminal subscribers" })),
-        )
+    let reservation = match hub.reserve_subscription(&session_id) {
+        Ok(res) => res,
+        Err(TerminalSubscribeError::CapacityExceeded) => {
+            return http_error_json(
+                StatusCode::TOO_MANY_REQUESTS,
+                "terminal_limit_reached",
+                &rid,
+            );
+        }
+        Err(TerminalSubscribeError::Unavailable) => {
+            return AppError::new(
+                DomainError::unavailable("terminal_unavailable", "Terminal hub unavailable"),
+                rid,
+            )
             .into_response();
+        }
+    };
+    let sub = match hub.subscribe_events_with_reservation(&session_id, reservation) {
+        Ok(sub) => sub,
+        Err(TerminalSubscribeError::CapacityExceeded) => {
+            return http_error_json(
+                StatusCode::TOO_MANY_REQUESTS,
+                "terminal_limit_reached",
+                &rid,
+            );
+        }
+        Err(TerminalSubscribeError::Unavailable) => {
+            return AppError::new(
+                DomainError::unavailable("terminal_unavailable", "Terminal hub unavailable"),
+                rid,
+            )
+            .into_response();
+        }
     };
 
     let mut initial_frames = vec![": connected\n\n".to_string()];
@@ -605,12 +747,24 @@ async fn sse_session_terminal_events(
             .into_iter()
             .map(|s| Ok::<Bytes, Infallible>(Bytes::from(s))),
     );
-    let live = stream::unfold(sub, |mut subscription| async move {
-        let ev = subscription.recv().await?;
-        let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_string());
-        let frame = format!("event: terminal\ndata: {data}\n\n");
-        Some((Ok::<Bytes, Infallible>(Bytes::from(frame)), subscription))
-    });
+    let mut heartbeat = tokio::time::interval(SSE_HEARTBEAT_INTERVAL);
+    heartbeat.tick().await;
+    let live = stream::unfold(
+        (sub, heartbeat),
+        |(mut subscription, mut ticker)| async move {
+            tokio::select! {
+                ev = subscription.recv() => {
+                    let event = ev?;
+                    let data = serde_json::to_string(&event).unwrap_or_else(|_| "{}".to_string());
+                    let frame = format!("event: terminal\ndata: {data}\n\n");
+                    Some((Ok::<Bytes, Infallible>(Bytes::from(frame)), (subscription, ticker)))
+                }
+                _ = ticker.tick() => {
+                    Some((Ok::<Bytes, Infallible>(Bytes::from_static(b": ping\n\n")), (subscription, ticker)))
+                }
+            }
+        },
+    );
     let combined = futures_util::StreamExt::chain(initial, live);
     Response::builder()
         .status(StatusCode::OK)
@@ -1190,7 +1344,7 @@ mod tests {
         assert_eq!(op1, 1);
         let err_json: Value = serde_json::from_slice(&payload1).unwrap();
         assert_eq!(err_json["type"], "error");
-        assert_eq!(err_json["code"], "terminal_capacity_exceeded");
+        assert_eq!(err_json["code"], "terminal_limit_reached");
         let (op2, close_payload) = read_ws_frame(&mut ws).await;
         assert_eq!(op2, 8);
         assert_eq!(
@@ -1234,5 +1388,495 @@ mod tests {
         assert!(prepared.lock().unwrap().is_empty());
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn ws_member_terminal_enforces_global_subscription_limit_and_sends_close_1000_on_hub_close(
+    ) {
+        let (_dir, mut state, prepared) = setup_ws_state(false, false).await;
+        let limited_hub = TerminalHub::with_limits(64 * 1024, 64, 16, 1);
+        let rt = Arc::new(MockTerminalRuntime {
+            hub: limited_hub.clone(),
+            prepared: Arc::clone(&prepared),
+            fail_prepare: false,
+            seed_on_prepare: false,
+        });
+        state = state.with_runtime_adapter(rt);
+
+        let app = build_app(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        // First WS connects and occupies the global max_subscriptions=1 slot.
+        let mut ws1 = connect_ws(
+            addr,
+            "/api/channel/ch1/member/m_agent/terminal/stream?format=events",
+        )
+        .await;
+        let (op_r, ready_raw) = read_ws_frame(&mut ws1).await;
+        assert_eq!(op_r, 1);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&ready_raw).unwrap()["type"],
+            "ready"
+        );
+
+        // Second WS to the SAME session must still fail with 4429 terminal_limit_reached.
+        let mut ws2 = connect_ws(
+            addr,
+            "/api/channel/ch1/member/m_agent/terminal/stream?format=events",
+        )
+        .await;
+        let (op_e, err_raw) = read_ws_frame(&mut ws2).await;
+        assert_eq!(op_e, 1);
+        let err_json: Value = serde_json::from_slice(&err_raw).unwrap();
+        assert_eq!(err_json["code"], "terminal_limit_reached");
+        let (op_c, close_raw) = read_ws_frame(&mut ws2).await;
+        assert_eq!(op_c, 8);
+        assert_eq!(u16::from_be_bytes([close_raw[0], close_raw[1]]), 4429);
+
+        // Closing the hub sends a normal 1000 Close frame to ws1 and rejects subsequent connections with 4503.
+        limited_hub.close_all();
+        let (op_close1, close1_raw) = read_ws_frame(&mut ws1).await;
+        assert_eq!(op_close1, 8);
+        assert_eq!(u16::from_be_bytes([close1_raw[0], close1_raw[1]]), 1000);
+
+        let mut ws3 = connect_ws(
+            addr,
+            "/api/channel/ch1/member/m_agent/terminal/stream?format=events",
+        )
+        .await;
+        let (_op3, err3_raw) = read_ws_frame(&mut ws3).await;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&err3_raw).unwrap()["code"],
+            "terminal_unavailable"
+        );
+        let (_op3c, close3_raw) = read_ws_frame(&mut ws3).await;
+        assert_eq!(u16::from_be_bytes([close3_raw[0], close3_raw[1]]), 4503);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn sse_terminal_events_returns_request_id_and_limit_reached_code() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+
+        let (_dir, mut state, prepared) = setup_ws_state(false, false).await;
+        let limited_hub = TerminalHub::with_limits(64 * 1024, 64, 16, 1);
+        let _active = limited_hub.subscribe_events("sess-1").unwrap();
+        let rt = Arc::new(MockTerminalRuntime {
+            hub: limited_hub,
+            prepared,
+            fail_prepare: false,
+            seed_on_prepare: false,
+        });
+        state = state.with_runtime_adapter(rt);
+        let app = build_app(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/terminal/sess-1/events")
+                    .header("x-request-id", "req_sse_limit")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            resp.headers()
+                .get("x-request-id")
+                .and_then(|v| v.to_str().ok()),
+            Some("req_sse_limit")
+        );
+        let body_bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(body["code"], "terminal_limit_reached");
+        assert_eq!(body["requestId"], "req_sse_limit");
+    }
+
+    struct MockSetupRuntime {
+        setup: Arc<AgentSetupService>,
+    }
+
+    impl RuntimeAdapterPort for MockSetupRuntime {
+        fn list_models<'a>(
+            &'a self,
+            _runtime: &'a str,
+            _session_id: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({ "models": [] })) })
+        }
+        fn list_sessions<'a>(
+            &'a self,
+            _runtime: &'a str,
+            _cwd: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!([])) })
+        }
+        fn create_session<'a>(
+            &'a self,
+            _runtime: &'a str,
+            _cwd: &'a str,
+            _model: Option<&'a str>,
+            _effort: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn resume_session<'a>(
+            &'a self,
+            _session_id: &'a str,
+            _cwd: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn interrupt_session<'a>(
+            &'a self,
+            _session_id: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn close_session<'a>(
+            &'a self,
+            _session_id: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn update_session_model<'a>(
+            &'a self,
+            _session_id: &'a str,
+            _model: Option<&'a str>,
+            _reasoning_effort: Option<&'a str>,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn list_member_mcp<'a>(
+            &'a self,
+            _session_id: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({ "servers": [] })) })
+        }
+        fn list_channel_skills<'a>(
+            &'a self,
+            _cwd: &'a str,
+        ) -> BoxFuture<'a, Result<Value, DomainError>> {
+            Box::pin(async { Ok(json!({ "skills": [], "errors": [] })) })
+        }
+        fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn agent_setup(&self) -> Option<Arc<AgentSetupService>> {
+            Some(Arc::clone(&self.setup))
+        }
+    }
+
+    struct StubPrefs;
+    impl conflua_runtimes::agent_setup::AgentSetupPreferencesProvider for StubPrefs {
+        fn get_agent_prefs(
+            &self,
+            runtime: AgentRuntime,
+        ) -> conflua_runtimes::agent_setup::AgentPrefEntry {
+            conflua_runtimes::agent_setup::AgentPrefEntry {
+                path: conflua_runtimes::agent_setup::get_catalog_entry(runtime)
+                    .default_command
+                    .to_string(),
+                https_proxy: String::new(),
+            }
+        }
+    }
+
+    struct StubInspector;
+    impl conflua_runtimes::agent_setup::AgentEnvironmentInspector for StubInspector {
+        fn platform(&self) -> conflua_runtimes::agent_setup::AgentSetupPlatform {
+            conflua_runtimes::agent_setup::AgentSetupPlatform::Macos
+        }
+        fn can_install(&self) -> bool {
+            true
+        }
+        fn can_open_login_terminal(&self) -> bool {
+            true
+        }
+        fn build_guide(
+            &self,
+            runtime: AgentRuntime,
+        ) -> conflua_runtimes::agent_setup::AgentInstallGuide {
+            conflua_runtimes::agent_setup::build_install_guide(runtime, self.platform())
+        }
+        fn probe(
+            &self,
+            runtime: AgentRuntime,
+            configured_path: &str,
+        ) -> conflua_runtimes::agent_setup::ProbeSnapshot {
+            conflua_runtimes::agent_setup::ProbeSnapshot {
+                runtime,
+                status: conflua_runtimes::agent_setup::AgentInstallStatus::Missing,
+                configured_path: configured_path.to_string(),
+                resolved_path: None,
+                detected_default_path: None,
+                version: None,
+                prerequisites: Vec::new(),
+            }
+        }
+    }
+
+    struct BlockingInstaller {
+        release: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl conflua_runtimes::agent_setup::AgentInstallerRunner for BlockingInstaller {
+        fn ensure_install_available(&self, _runtime: AgentRuntime) -> Result<(), AgentSetupError> {
+            Ok(())
+        }
+        fn run_install(
+            &self,
+            _runtime: AgentRuntime,
+            _https_proxy: &str,
+            _timeout_secs: f64,
+            on_log: &(dyn Fn(&str) + Send + Sync),
+            cancellation: &conflua_runtimes::agent_setup::InstallCancellation,
+        ) -> Result<conflua_runtimes::agent_setup::InstallExecutionResult, AgentSetupError>
+        {
+            on_log("installing...");
+            while !self.release.load(std::sync::atomic::Ordering::SeqCst)
+                && !cancellation.is_cancelled()
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(conflua_runtimes::agent_setup::InstallExecutionResult {
+                exit_code: Some(0),
+                cancelled: cancellation.is_cancelled(),
+                ..Default::default()
+            })
+        }
+        fn open_login_terminal(
+            &self,
+            runtime: AgentRuntime,
+            _resolved_path: &str,
+            _https_proxy: &str,
+        ) -> Result<String, AgentSetupError> {
+            Ok(conflua_runtimes::agent_setup::get_catalog_entry(runtime)
+                .login_command
+                .to_string())
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_setup_local_guard_validation_and_error_contracts() {
+        use axum::body::Body;
+        use axum::http::Method;
+        use tower::ServiceExt;
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("setup.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let setup_svc = Arc::new(AgentSetupService::new(
+            Arc::new(StubPrefs),
+            Arc::new(StubInspector),
+            Arc::new(BlockingInstaller {
+                release: Arc::clone(&release),
+            }),
+        ));
+        let cfg = AppConfig::new(dir.path().to_path_buf(), dir.path().join("static"));
+        let state = AppState::new(cfg, storage)
+            .unwrap()
+            .with_runtime_adapter(Arc::new(MockSetupRuntime {
+                setup: Arc::clone(&setup_svc),
+            }));
+        let app = build_app(state);
+        let loopback = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 45678)));
+        let lan_peer = ConnectInfo(SocketAddr::from(([192, 168, 1, 20], 45678)));
+
+        // Strict origin checks
+        assert!(is_strict_loopback_origin("http://127.0.0.1:9081"));
+        assert!(is_strict_loopback_origin("https://localhost:5173"));
+        assert!(is_strict_loopback_origin("http://[::1]:8080"));
+        assert!(!is_strict_loopback_origin("http://127.0.0.1:0"));
+        assert!(!is_strict_loopback_origin("http://127.0.0.1:65536"));
+        assert!(!is_strict_loopback_origin("http://127.0.0.1/evil"));
+        assert!(!is_strict_loopback_origin("http://user@127.0.0.1:9081"));
+        assert!(!is_strict_loopback_origin("http://127.0.0.1.evil.example"));
+
+        // 1. Missing ConnectInfo (fail-closed) or RemoteRequestContext -> 403 local_only_operation on writes, downgraded GET
+        for (with_peer, with_remote) in [
+            (None, false),
+            (Some(loopback), true),
+            (Some(lan_peer), false),
+        ] {
+            let mut req_builder = Request::builder()
+                .method(Method::POST)
+                .uri("/api/preferences/agents/codex/install")
+                .header("content-type", "application/json");
+            let mut req = req_builder
+                .body(Body::from(r#"{"confirmed":true}"#))
+                .unwrap();
+            if let Some(p) = with_peer {
+                req.extensions_mut().insert(p);
+            }
+            if with_remote {
+                req.extensions_mut().insert(RemoteRequestContext {
+                    access_mode: conflua_remote::AccessMode::Gate,
+                });
+            }
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+            let body: Value = serde_json::from_slice(
+                &axum::body::to_bytes(resp.into_body(), 4096).await.unwrap(),
+            )
+            .unwrap();
+            assert_eq!(body["code"], "local_only_operation");
+
+            req_builder = Request::builder()
+                .method(Method::GET)
+                .uri("/api/preferences/agents/setup");
+            let mut get_req = req_builder.body(Body::empty()).unwrap();
+            if let Some(p) = with_peer {
+                get_req.extensions_mut().insert(p);
+            }
+            if with_remote {
+                get_req.extensions_mut().insert(RemoteRequestContext {
+                    access_mode: conflua_remote::AccessMode::Lan,
+                });
+            }
+            let get_resp = app.clone().oneshot(get_req).await.unwrap();
+            assert_eq!(get_resp.status(), StatusCode::OK);
+            let snap: Value = serde_json::from_slice(
+                &axum::body::to_bytes(get_resp.into_body(), 65536)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(snap["canInstall"], false);
+            assert_eq!(snap["canOpenLoginTerminal"], false);
+        }
+
+        // Duplicate loopback Origin headers must be rejected with 403
+        let mut dup_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/preferences/agents/codex/install")
+            .header("content-type", "application/json")
+            .header("origin", "http://127.0.0.1:9081")
+            .header("origin", "http://localhost:9081")
+            .body(Body::from(r#"{"confirmed":true}"#))
+            .unwrap();
+        dup_req.extensions_mut().insert(loopback);
+        let dup_resp = app.clone().oneshot(dup_req).await.unwrap();
+        assert_eq!(dup_resp.status(), StatusCode::FORBIDDEN);
+
+        // 2. Invalid POST /install bodies -> 422 validation_error
+        for (ct, raw_body) in [
+            (None, ""),
+            (Some("text/plain"), r#"{"confirmed":true}"#),
+            (Some("application/json"), "{}"),
+            (Some("application/json"), r#"{"confirmed":false}"#),
+            (Some("application/json"), r#"{"confirmed":1}"#),
+            (Some("application/json"), r#"{"confirmed":"true"}"#),
+            (Some("application/json"), r#"{"confirmed":true,"extra":1}"#),
+        ] {
+            let mut builder = Request::builder()
+                .method(Method::POST)
+                .uri("/api/preferences/agents/codex/install");
+            if let Some(c) = ct {
+                builder = builder.header("content-type", c);
+            }
+            let mut req = builder.body(Body::from(raw_body)).unwrap();
+            req.extensions_mut().insert(loopback);
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "ct={ct:?} body={raw_body}"
+            );
+            let err: Value = serde_json::from_slice(
+                &axum::body::to_bytes(resp.into_body(), 4096).await.unwrap(),
+            )
+            .unwrap();
+            assert_eq!(err["code"], "validation_error");
+        }
+
+        // 3. Invalid query params & runtime -> 422 validation_error JSON (never 400 text)
+        for uri in [
+            "/api/preferences/agents/codex/install?after=-1",
+            "/api/preferences/agents/codex/install?after=abc",
+            "/api/preferences/agents/setup?refresh=notabool",
+            "/api/preferences/agents/unknown/setup",
+        ] {
+            let mut req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            req.extensions_mut().insert(loopback);
+            let resp = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "uri={uri}");
+            let err: Value = serde_json::from_slice(
+                &axum::body::to_bytes(resp.into_body(), 4096).await.unwrap(),
+            )
+            .unwrap();
+            assert_eq!(err["code"], "validation_error");
+            assert!(err["requestId"].as_str().is_some_and(|s| !s.is_empty()));
+        }
+
+        // 4. Uninstalled login-terminal -> 409 agent_not_installed
+        let mut login_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/preferences/agents/codex/login-terminal")
+            .body(Body::empty())
+            .unwrap();
+        login_req.extensions_mut().insert(loopback);
+        let login_resp = app.clone().oneshot(login_req).await.unwrap();
+        assert_eq!(login_resp.status(), StatusCode::CONFLICT);
+        let login_err: Value = serde_json::from_slice(
+            &axum::body::to_bytes(login_resp.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(login_err["code"], "agent_not_installed");
+
+        // 5. Valid POST /install -> 202 with explicit null fields, concurrent -> 409 agent_install_in_progress
+        let mut start_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/preferences/agents/codex/install")
+            .header("content-type", "application/json")
+            .header("origin", "http://127.0.0.1:9081")
+            .body(Body::from(r#"{"confirmed":true}"#))
+            .unwrap();
+        start_req.extensions_mut().insert(loopback);
+        let start_resp = app.clone().oneshot(start_req).await.unwrap();
+        assert_eq!(start_resp.status(), StatusCode::ACCEPTED);
+        let start_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(start_resp.into_body(), 8192)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let job_obj = start_body["job"].as_object().unwrap();
+        for key in ["finishedAt", "exitCode", "errorCode", "errorMessage"] {
+            assert!(job_obj.contains_key(key), "missing null key {key}");
+            assert!(job_obj[key].is_null());
+        }
+
+        let mut conflict_req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/preferences/agents/codex/install")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"confirmed":true}"#))
+            .unwrap();
+        conflict_req.extensions_mut().insert(loopback);
+        let conflict_resp = app.clone().oneshot(conflict_req).await.unwrap();
+        assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
+        let conflict_err: Value = serde_json::from_slice(
+            &axum::body::to_bytes(conflict_resp.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(conflict_err["code"], "agent_install_in_progress");
+
+        // Clean up background job via Wave 2A close()
+        release.store(true, std::sync::atomic::Ordering::SeqCst);
+        setup_svc.close(Duration::from_secs(2));
     }
 }

@@ -96,13 +96,9 @@ pub struct AgentInstallJob {
     pub status: AgentInstallJobStatus,
     pub using_proxy: bool,
     pub started_at: DateTime<Utc>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<DateTime<Utc>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub error_code: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
     pub log_cursor: usize,
     #[serde(default)]
@@ -210,7 +206,7 @@ pub enum AgentSetupError {
 impl AgentSetupError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Conflict(_) => "agent_install_conflict",
+            Self::Conflict(_) => "agent_install_in_progress",
             Self::NotFound(_) => "agent_install_not_found",
             Self::NotInstalled(_) => "agent_not_installed",
             Self::InstallerUnavailable(_) => "installer_unavailable",

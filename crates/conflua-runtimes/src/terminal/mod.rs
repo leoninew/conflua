@@ -6,15 +6,16 @@ pub mod hub;
 pub mod types;
 
 pub use ansi::{
-    bound_json_value, bound_utf8_text, normalize_crlf, render_event_to_ansi, render_events_to_ansi,
-    sanitize_event, sanitize_text, AnsiEventStreamRenderer, MAX_COMPLETED_TEXT_BYTES,
-    MAX_EVENT_PROMPT_BYTES, MAX_PLAN_ENTRIES, MAX_STEP_DIFF_BYTES, MAX_STEP_FILES,
-    MAX_STEP_INPUT_BYTES, MAX_STEP_OUTPUT_BYTES,
+    bound_json_value, bound_utf8_text, build_unified_diff, normalize_crlf, render_event_to_ansi,
+    render_events_to_ansi, sanitize_event, sanitize_text, AnsiEventStreamRenderer,
+    MAX_COMPLETED_TEXT_BYTES, MAX_EVENT_PROMPT_BYTES, MAX_PLAN_ENTRIES, MAX_STEP_DIFF_BYTES,
+    MAX_STEP_FILES, MAX_STEP_INPUT_BYTES, MAX_STEP_OUTPUT_BYTES,
 };
 pub use conflua_mcp::{summarize_conflua_mcp, KNOWN_CONFLUA_MCP_TOOLS};
 pub use hub::{
-    SessionTerminalHub, TerminalCapacityExceededError, TerminalEventSubscription, TerminalHub,
-    TerminalSubscription, MAX_SESSIONS, MAX_SESSION_BYTES, SUBSCRIBER_QUEUE_SIZE,
+    SessionTerminalHub, SubscriptionReservation, TerminalCapacityExceededError,
+    TerminalEventSubscription, TerminalHub, TerminalSubscribeError, TerminalSubscription,
+    DEFAULT_MAX_SUBSCRIPTIONS, MAX_SESSIONS, MAX_SESSION_BYTES, SUBSCRIBER_QUEUE_SIZE,
 };
 pub use types::{
     ConfluaMcpCategory, ConfluaMcpFieldValue, ConfluaMcpSummary, TerminalActivityEvent,

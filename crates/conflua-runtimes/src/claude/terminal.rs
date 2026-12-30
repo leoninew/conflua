@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use serde_json::Value;
 
 use crate::terminal::{
-    bound_utf8_text, summarize_conflua_mcp, ConfluaMcpSummary, TerminalActivityEvent,
+    build_unified_diff, summarize_conflua_mcp, ConfluaMcpSummary, TerminalActivityEvent,
     TerminalFileAction, TerminalFileChange, TerminalHub, TerminalStepKind, TerminalStepStatus,
     TerminalTurnStatus, MAX_SESSIONS,
 };
@@ -214,18 +214,7 @@ fn extract_tool_result_text(content: Option<&Value>) -> Option<String> {
 }
 
 fn build_diff_preview(path: &str, old_text: &str, new_text: &str, budget: usize) -> Option<String> {
-    if budget == 0 || old_text == new_text {
-        return None;
-    }
-    let mut lines = vec![format!("--- a/{path}"), format!("+++ b/{path}")];
-    for line in old_text.lines() {
-        lines.push(format!("-{line}"));
-    }
-    for line in new_text.lines() {
-        lines.push(format!("+{line}"));
-    }
-    let (bounded, _) = bound_utf8_text(&lines.join("\n"), budget);
-    (!bounded.is_empty()).then_some(bounded)
+    build_unified_diff(path, Some(old_text), Some(new_text), budget).0
 }
 
 fn build_files_from_tool(name: &str, tool_input: Option<&Value>) -> Vec<TerminalFileChange> {
@@ -1281,5 +1270,65 @@ mod tests {
                 ..
             } if turn_id == "claude-turn-1" && msg == "stream broken"
         ));
+    }
+
+    #[test]
+    fn edit_and_write_tools_emit_standard_unified_diff_hunks() {
+        let hub = TerminalHub::default();
+        let normalizer = ClaudeEventNormalizer::new(hub.clone());
+        let sid = "claude-diff";
+
+        normalizer.handle_event(sid, "prompt_submitted", &json!({ "prompt": "edit file" }));
+        normalizer.handle_event(
+            sid,
+            "assistant",
+            &json!({
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "tu-edit",
+                            "name": "Edit",
+                            "input": {
+                                "file_path": "src/lib.rs",
+                                "old_string": "line1\nline2\nold_val\nline4\nline5",
+                                "new_string": "line1\nline2\nnew_val\nline4\nline5"
+                            }
+                        }
+                    ]
+                }
+            }),
+        );
+        normalizer.handle_event(
+            sid,
+            "user",
+            &json!({
+                "message": {
+                    "content": [
+                        { "type": "tool_result", "tool_use_id": "tu-edit", "content": "ok", "is_error": false }
+                    ]
+                }
+            }),
+        );
+
+        let sub = hub.subscribe_events(sid).unwrap();
+        let finished = sub.initial_events.iter().find_map(|ev| match ev {
+            TerminalActivityEvent::StepFinished {
+                item_id,
+                files: Some(files),
+                ..
+            } if item_id == "tu-edit" => Some(files),
+            _ => None,
+        });
+        let files = finished.expect("expected step_finished with files");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "src/lib.rs");
+        assert_eq!(files[0].action, TerminalFileAction::Update);
+        let diff = files[0].diff.as_deref().expect("unified diff");
+        assert!(diff.contains("--- a/src/lib.rs"));
+        assert!(diff.contains("+++ b/src/lib.rs"));
+        assert!(diff.contains("@@ -1,5 +1,5 @@"), "got diff:\n{diff}");
+        assert!(diff.contains("-old_val"));
+        assert!(diff.contains("+new_val"));
     }
 }

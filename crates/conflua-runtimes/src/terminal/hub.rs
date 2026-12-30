@@ -11,10 +11,19 @@ use super::types::TerminalActivityEvent;
 pub const MAX_SESSION_BYTES: usize = 512 * 1024;
 pub const MAX_SESSIONS: usize = 64;
 pub const SUBSCRIBER_QUEUE_SIZE: usize = 256;
+pub const DEFAULT_MAX_SUBSCRIPTIONS: usize = 16;
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 #[error("terminal buffer capacity exceeded")]
 pub struct TerminalCapacityExceededError;
+
+#[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
+pub enum TerminalSubscribeError {
+    #[error("terminal subscriber limit reached")]
+    CapacityExceeded,
+    #[error("terminal hub is closed")]
+    Unavailable,
+}
 
 fn utc_now_iso() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true)
@@ -108,12 +117,22 @@ struct HubInner {
     max_session_bytes: usize,
     max_sessions: usize,
     subscriber_queue_size: usize,
+    max_subscriptions: usize,
+    reserved_subscriptions: usize,
+    closed: bool,
     buffers: HashMap<String, SessionBuffer>,
     /// LRU order: front = least recently used, back = most recently used.
     order: VecDeque<String>,
 }
 
 impl HubInner {
+    fn has_session_slot(&self, session_id: &str) -> bool {
+        if self.buffers.contains_key(session_id) || self.buffers.len() < self.max_sessions {
+            return true;
+        }
+        self.buffers.values().any(|buf| !buf.has_subscribers())
+    }
+
     fn touch(&mut self, session_id: &str) {
         if let Some(pos) = self.order.iter().position(|id| id == session_id) {
             self.order.remove(pos);
@@ -150,6 +169,37 @@ impl HubInner {
     }
 }
 
+/// RAII reservation occupying one slot of `TerminalHub`'s global `max_subscriptions` budget.
+///
+/// Acquired before invoking `prepare_terminal` so concurrent connections cannot exceed the
+/// global subscription cap or race during preparation; automatically released on drop.
+pub struct SubscriptionReservation {
+    inner: Arc<Mutex<HubInner>>,
+    active: bool,
+}
+
+impl SubscriptionReservation {
+    fn disarm(&mut self) {
+        self.active = false;
+    }
+
+    fn release(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.reserved_subscriptions = inner.reserved_subscriptions.saturating_sub(1);
+        }
+    }
+}
+
+impl Drop for SubscriptionReservation {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 /// Real-time ANSI byte subscription backed by `tokio::sync::broadcast`.
 pub struct TerminalSubscription {
     pub initial_bytes: Vec<u8>,
@@ -157,6 +207,7 @@ pub struct TerminalSubscription {
     inner: Arc<Mutex<HubInner>>,
     rx: broadcast::Receiver<Vec<u8>>,
     renderer: AnsiEventStreamRenderer,
+    reservation: Option<SubscriptionReservation>,
     active: bool,
 }
 
@@ -185,7 +236,11 @@ impl TerminalSubscription {
             return;
         }
         self.active = false;
+        if let Some(mut res) = self.reservation.take() {
+            res.disarm();
+        }
         if let Ok(mut inner) = self.inner.lock() {
+            inner.reserved_subscriptions = inner.reserved_subscriptions.saturating_sub(1);
             if let Some(buf) = inner.buffers.get_mut(&self.session_id) {
                 buf.bytes_subscribers = buf.bytes_subscribers.saturating_sub(1);
             }
@@ -205,6 +260,7 @@ pub struct TerminalEventSubscription {
     session_id: String,
     inner: Arc<Mutex<HubInner>>,
     rx: broadcast::Receiver<TerminalActivityEvent>,
+    reservation: Option<SubscriptionReservation>,
     active: bool,
 }
 
@@ -228,7 +284,11 @@ impl TerminalEventSubscription {
             return;
         }
         self.active = false;
+        if let Some(mut res) = self.reservation.take() {
+            res.disarm();
+        }
         if let Ok(mut inner) = self.inner.lock() {
+            inner.reserved_subscriptions = inner.reserved_subscriptions.saturating_sub(1);
             if let Some(buf) = inner.buffers.get_mut(&self.session_id) {
                 buf.event_subscribers = buf.event_subscribers.saturating_sub(1);
             }
@@ -262,15 +322,50 @@ impl TerminalHub {
         max_sessions: usize,
         subscriber_queue_size: usize,
     ) -> Self {
+        Self::with_limits(
+            max_session_bytes,
+            max_sessions,
+            subscriber_queue_size,
+            DEFAULT_MAX_SUBSCRIPTIONS,
+        )
+    }
+
+    pub fn with_limits(
+        max_session_bytes: usize,
+        max_sessions: usize,
+        subscriber_queue_size: usize,
+        max_subscriptions: usize,
+    ) -> Self {
         Self {
             inner: Arc::new(Mutex::new(HubInner {
                 max_session_bytes: max_session_bytes.max(1),
                 max_sessions: max_sessions.max(1),
                 subscriber_queue_size: subscriber_queue_size.max(1),
+                max_subscriptions: max_subscriptions.max(1),
+                reserved_subscriptions: 0,
+                closed: false,
                 buffers: HashMap::new(),
                 order: VecDeque::new(),
             })),
         }
+    }
+
+    pub fn with_max_subscriptions(self, max_subscriptions: usize) -> Self {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.max_subscriptions = max_subscriptions.max(1);
+        }
+        self
+    }
+
+    pub fn active_reservations(&self) -> usize {
+        self.inner
+            .lock()
+            .map(|inner| inner.reserved_subscriptions)
+            .unwrap_or(0)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.inner.lock().map(|inner| inner.closed).unwrap_or(true)
     }
 
     pub fn append_event(
@@ -497,23 +592,52 @@ impl TerminalHub {
         let Ok(inner) = self.inner.lock() else {
             return false;
         };
-        if inner.buffers.contains_key(session_id) || inner.buffers.len() < inner.max_sessions {
-            return true;
+        if inner.closed || inner.reserved_subscriptions >= inner.max_subscriptions {
+            return false;
         }
-        inner.buffers.values().any(|buf| !buf.has_subscribers())
+        inner.has_session_slot(session_id)
     }
 
-    pub fn subscribe(
+    /// Atomically reserve a global subscription slot (and check session slot + closed state)
+    /// before running stream preparation. Dropping the returned guard releases the slot.
+    pub fn reserve_subscription(
         &self,
         session_id: &str,
-    ) -> Result<TerminalSubscription, TerminalCapacityExceededError> {
+    ) -> Result<SubscriptionReservation, TerminalSubscribeError> {
         let mut inner = self
             .inner
             .lock()
-            .map_err(|_| TerminalCapacityExceededError)?;
+            .map_err(|_| TerminalSubscribeError::Unavailable)?;
+        if inner.closed {
+            return Err(TerminalSubscribeError::Unavailable);
+        }
+        if inner.reserved_subscriptions >= inner.max_subscriptions
+            || !inner.has_session_slot(session_id)
+        {
+            return Err(TerminalSubscribeError::CapacityExceeded);
+        }
+        inner.reserved_subscriptions += 1;
+        Ok(SubscriptionReservation {
+            inner: Arc::clone(&self.inner),
+            active: true,
+        })
+    }
+
+    pub fn subscribe_with_reservation(
+        &self,
+        session_id: &str,
+        reservation: SubscriptionReservation,
+    ) -> Result<TerminalSubscription, TerminalSubscribeError> {
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| TerminalSubscribeError::Unavailable)?;
+        if inner.closed {
+            return Err(TerminalSubscribeError::Unavailable);
+        }
         let buffer = inner
             .get_or_create(session_id)
-            .ok_or(TerminalCapacityExceededError)?;
+            .ok_or(TerminalSubscribeError::CapacityExceeded)?;
         let mut renderer = AnsiEventStreamRenderer::new();
         let mut initial_bytes = Vec::new();
         for entry in &buffer.entries {
@@ -535,21 +659,26 @@ impl TerminalHub {
             inner: Arc::clone(&self.inner),
             rx,
             renderer,
+            reservation: Some(reservation),
             active: true,
         })
     }
 
-    pub fn subscribe_events(
+    pub fn subscribe_events_with_reservation(
         &self,
         session_id: &str,
-    ) -> Result<TerminalEventSubscription, TerminalCapacityExceededError> {
+        reservation: SubscriptionReservation,
+    ) -> Result<TerminalEventSubscription, TerminalSubscribeError> {
         let mut inner = self
             .inner
             .lock()
-            .map_err(|_| TerminalCapacityExceededError)?;
+            .map_err(|_| TerminalSubscribeError::Unavailable)?;
+        if inner.closed {
+            return Err(TerminalSubscribeError::Unavailable);
+        }
         let buffer = inner
             .get_or_create(session_id)
-            .ok_or(TerminalCapacityExceededError)?;
+            .ok_or(TerminalSubscribeError::CapacityExceeded)?;
         let initial_events = buffer
             .entries
             .iter()
@@ -565,8 +694,31 @@ impl TerminalHub {
             session_id: session_id.to_string(),
             inner: Arc::clone(&self.inner),
             rx,
+            reservation: Some(reservation),
             active: true,
         })
+    }
+
+    pub fn subscribe(
+        &self,
+        session_id: &str,
+    ) -> Result<TerminalSubscription, TerminalCapacityExceededError> {
+        let reservation = self
+            .reserve_subscription(session_id)
+            .map_err(|_| TerminalCapacityExceededError)?;
+        self.subscribe_with_reservation(session_id, reservation)
+            .map_err(|_| TerminalCapacityExceededError)
+    }
+
+    pub fn subscribe_events(
+        &self,
+        session_id: &str,
+    ) -> Result<TerminalEventSubscription, TerminalCapacityExceededError> {
+        let reservation = self
+            .reserve_subscription(session_id)
+            .map_err(|_| TerminalCapacityExceededError)?;
+        self.subscribe_events_with_reservation(session_id, reservation)
+            .map_err(|_| TerminalCapacityExceededError)
     }
 
     pub fn subscribe_ansi(
@@ -602,6 +754,7 @@ impl TerminalHub {
 
     pub fn close_all(&self) {
         if let Ok(mut inner) = self.inner.lock() {
+            inner.closed = true;
             inner.buffers.clear();
             inner.order.clear();
         }
@@ -903,5 +1056,53 @@ mod tests {
         // Dropping a subscriber makes its slot evictable again.
         drop(sub1);
         assert!(hub.has_subscriber_capacity("s3"));
+    }
+
+    #[test]
+    fn global_max_subscriptions_atomic_reservation_and_close_gate() {
+        let hub = TerminalHub::with_limits(1024, 64, 8, 2);
+
+        // Same session still obeys global max_subscriptions = 2.
+        let r1 = hub.reserve_subscription("same").unwrap();
+        assert_eq!(hub.active_reservations(), 1);
+        let r2 = hub.reserve_subscription("same").unwrap();
+        assert_eq!(hub.active_reservations(), 2);
+        assert!(!hub.has_subscriber_capacity("same"));
+        assert_eq!(
+            hub.reserve_subscription("same").err(),
+            Some(TerminalSubscribeError::CapacityExceeded)
+        );
+        assert_eq!(
+            hub.reserve_subscription("other").err(),
+            Some(TerminalSubscribeError::CapacityExceeded)
+        );
+
+        // Dropping an unused reservation releases the slot cleanly.
+        drop(r2);
+        assert_eq!(hub.active_reservations(), 1);
+        let r2_again = hub.reserve_subscription("same").unwrap();
+        let sub1 = hub.subscribe_events_with_reservation("same", r1).unwrap();
+        let sub2 = hub.subscribe_with_reservation("same", r2_again).unwrap();
+        assert_eq!(hub.active_reservations(), 2);
+
+        // Dropping subscriptions decrements reservations.
+        drop(sub1);
+        assert_eq!(hub.active_reservations(), 1);
+
+        // close_all closes the hub and rejects any subsequent reservations or subscriptions.
+        let r3 = hub.reserve_subscription("same").unwrap();
+        hub.close_all();
+        assert!(hub.is_closed());
+        assert!(!hub.has_subscriber_capacity("same"));
+        assert_eq!(
+            hub.reserve_subscription("same").err(),
+            Some(TerminalSubscribeError::Unavailable)
+        );
+        assert_eq!(
+            hub.subscribe_events_with_reservation("same", r3).err(),
+            Some(TerminalSubscribeError::Unavailable)
+        );
+        drop(sub2);
+        assert_eq!(hub.active_reservations(), 0);
     }
 }

@@ -15,7 +15,7 @@ use super::catalog::{
     build_install_guide, check_prerequisites, detect_platform, get_catalog_entry, get_platform_spec,
 };
 use super::locator::{
-    probe_agent_version_with_env, resolve_agent_executable, which_in_env,
+    probe_agent_version_for_runtime_with_env, resolve_agent_executable, which_in_env,
     VERSION_PROBE_TIMEOUT_SECONDS,
 };
 use super::service::{AgentEnvironmentInspector, AgentInstallerRunner};
@@ -257,10 +257,14 @@ impl AgentEnvironmentInspector for LocalAgentEnvironmentInspector {
         let home = resolve_home(self.home.as_deref(), &env);
         let probe = resolve_agent_executable(runtime, configured_path, self.platform, &home, &env);
         let version = if probe.status == AgentInstallStatus::Installed {
-            probe
-                .resolved_path
-                .as_deref()
-                .and_then(|p| probe_agent_version_with_env(p, self.version_timeout_secs, &env))
+            probe.resolved_path.as_deref().and_then(|p| {
+                probe_agent_version_for_runtime_with_env(
+                    runtime,
+                    p,
+                    self.version_timeout_secs,
+                    &env,
+                )
+            })
         } else {
             None
         };
@@ -311,6 +315,175 @@ impl LocalAgentInstaller {
         self.env
             .clone()
             .unwrap_or_else(|| crate::shell_env::cached_hydrated_env().clone())
+    }
+
+    fn download_script_via_http(
+        &self,
+        url: &str,
+        destination: &Path,
+        https_proxy: &str,
+        deadline: Instant,
+        on_log: &(dyn Fn(&str) + Send + Sync),
+        cancellation: &InstallCancellation,
+    ) -> Option<InstallExecutionResult> {
+        if cancellation.is_cancelled() {
+            return Some(InstallExecutionResult {
+                cancelled: true,
+                error_code: Some("install_cancelled".to_string()),
+                error_message: Some("Installation was cancelled".to_string()),
+                ..Default::default()
+            });
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Some(InstallExecutionResult {
+                timed_out: true,
+                error_code: Some("install_timeout".to_string()),
+                error_message: Some(
+                    "Installation timed out while downloading installer script".to_string(),
+                ),
+                ..Default::default()
+            });
+        };
+
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(err) => {
+                let msg = format!("Failed to initialize HTTP downloader runtime: {err}");
+                on_log(&format!("[conflua] {msg}"));
+                return Some(InstallExecutionResult {
+                    error_code: Some("install_download_failed".to_string()),
+                    error_message: Some(msg),
+                    ..Default::default()
+                });
+            }
+        };
+
+        let request_timeout = remaining.min(Duration::from_secs(60));
+        let mut builder = reqwest::Client::builder()
+            .timeout(request_timeout)
+            .user_agent(format!("conflua/{}", conflua_domain::VERSION));
+        let proxy_trimmed = https_proxy.trim();
+        if !proxy_trimmed.is_empty() {
+            match reqwest::Proxy::all(proxy_trimmed) {
+                Ok(proxy) => {
+                    builder = builder.proxy(proxy);
+                }
+                Err(err) => {
+                    let msg = format!("Invalid HTTPS_PROXY '{proxy_trimmed}': {err}");
+                    on_log(&format!("[conflua] {msg}"));
+                    return Some(InstallExecutionResult {
+                        error_code: Some("install_download_failed".to_string()),
+                        error_message: Some(msg),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        let client = match builder.build() {
+            Ok(c) => c,
+            Err(err) => {
+                let msg = format!("Failed to build HTTP downloader client: {err}");
+                on_log(&format!("[conflua] {msg}"));
+                return Some(InstallExecutionResult {
+                    error_code: Some("install_download_failed".to_string()),
+                    error_message: Some(msg),
+                    ..Default::default()
+                });
+            }
+        };
+
+        let cancel_clone = cancellation.clone();
+        let download_res: Result<Vec<u8>, InstallExecutionResult> = rt.block_on(async move {
+            let mut resp = client.get(url).send().await.map_err(|err| {
+                if err.is_timeout() {
+                    InstallExecutionResult {
+                        timed_out: true,
+                        error_code: Some("install_timeout".to_string()),
+                        error_message: Some(
+                            "Installation timed out while downloading installer script".to_string(),
+                        ),
+                        ..Default::default()
+                    }
+                } else {
+                    InstallExecutionResult {
+                        error_code: Some("install_download_failed".to_string()),
+                        error_message: Some(format!("Failed to download installer script: {err}")),
+                        ..Default::default()
+                    }
+                }
+            })?;
+            if !resp.status().is_success() {
+                return Err(InstallExecutionResult {
+                    error_code: Some("install_download_failed".to_string()),
+                    error_message: Some(format!(
+                        "Failed to download installer script (HTTP {})",
+                        resp.status().as_u16()
+                    )),
+                    ..Default::default()
+                });
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = resp.chunk().await.map_err(|err| InstallExecutionResult {
+                error_code: Some("install_download_failed".to_string()),
+                error_message: Some(format!("Failed to download installer script: {err}")),
+                ..Default::default()
+            })? {
+                if cancel_clone.is_cancelled() {
+                    return Err(InstallExecutionResult {
+                        cancelled: true,
+                        error_code: Some("install_cancelled".to_string()),
+                        error_message: Some("Installation was cancelled".to_string()),
+                        ..Default::default()
+                    });
+                }
+                if Instant::now() >= deadline {
+                    return Err(InstallExecutionResult {
+                        timed_out: true,
+                        error_code: Some("install_timeout".to_string()),
+                        error_message: Some(
+                            "Installation timed out while downloading installer script".to_string(),
+                        ),
+                        ..Default::default()
+                    });
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(bytes)
+        });
+
+        match download_res {
+            Ok(bytes) => {
+                if cancellation.is_cancelled() {
+                    return Some(InstallExecutionResult {
+                        cancelled: true,
+                        error_code: Some("install_cancelled".to_string()),
+                        error_message: Some("Installation was cancelled".to_string()),
+                        ..Default::default()
+                    });
+                }
+                if let Err(err) = std::fs::write(destination, bytes) {
+                    let msg = format!("Failed to write downloaded installer script: {err}");
+                    on_log(&format!("[conflua] {msg}"));
+                    return Some(InstallExecutionResult {
+                        error_code: Some("install_download_failed".to_string()),
+                        error_message: Some(msg),
+                        ..Default::default()
+                    });
+                }
+                None
+            }
+            Err(err_result) => {
+                if !err_result.cancelled && !err_result.timed_out {
+                    if let Some(ref msg) = err_result.error_message {
+                        on_log(&format!("[conflua] {msg}"));
+                    }
+                }
+                Some(err_result)
+            }
+        }
     }
 
     fn run_command_with_logs(
@@ -520,37 +693,52 @@ impl AgentInstallerRunner for LocalAgentInstaller {
 
         let result = if self.platform == AgentSetupPlatform::Windows {
             let downloaded = run_dir.join("install.ps1");
-            let curl_exe =
-                which_in_env("curl.exe", &install_env, self.platform).ok_or_else(|| {
-                    AgentSetupError::InstallerUnavailable("curl.exe not found".into())
-                })?;
-            let dl_res = self.run_command_with_logs(
-                &curl_exe,
-                &[
-                    "-fsSL",
-                    "--output",
-                    &downloaded.to_string_lossy(),
-                    spec.script_url,
-                ],
-                &install_env,
-                deadline,
-                on_log,
-                cancellation,
-            );
-            if dl_res.cancelled || dl_res.timed_out || dl_res.exit_code != Some(0) {
-                if !dl_res.cancelled && !dl_res.timed_out {
-                    InstallExecutionResult {
-                        exit_code: dl_res.exit_code,
-                        error_code: Some("install_download_failed".to_string()),
-                        error_message: Some(format!(
-                            "Failed to download installer script (exit code {:?})",
-                            dl_res.exit_code
-                        )),
-                        ..Default::default()
+            let download_failure =
+                if let Some(curl_exe) = which_in_env("curl.exe", &install_env, self.platform) {
+                    let dl_res = self.run_command_with_logs(
+                        &curl_exe,
+                        &[
+                            "-fsSL",
+                            "--output",
+                            &downloaded.to_string_lossy(),
+                            spec.script_url,
+                        ],
+                        &install_env,
+                        deadline,
+                        on_log,
+                        cancellation,
+                    );
+                    if dl_res.cancelled || dl_res.timed_out {
+                        Some(dl_res)
+                    } else if dl_res.exit_code != Some(0) {
+                        let exit_label = dl_res
+                            .exit_code
+                            .map(|c| c.to_string())
+                            .unwrap_or_else(|| "unknown".to_string());
+                        Some(InstallExecutionResult {
+                            exit_code: dl_res.exit_code,
+                            error_code: Some("install_download_failed".to_string()),
+                            error_message: Some(format!(
+                                "Failed to download installer script (exit code {exit_label})"
+                            )),
+                            ..Default::default()
+                        })
+                    } else {
+                        None
                     }
                 } else {
-                    dl_res
-                }
+                    self.download_script_via_http(
+                        spec.script_url,
+                        &downloaded,
+                        https_proxy,
+                        deadline,
+                        on_log,
+                        cancellation,
+                    )
+                };
+
+            if let Some(err_res) = download_failure {
+                err_res
             } else {
                 let wrapper = run_dir.join("run_install.ps1");
                 let _ = std::fs::write(&wrapper, build_windows_wrapper_script(&downloaded));
@@ -600,12 +788,15 @@ impl AgentInstallerRunner for LocalAgentInstaller {
             );
             if dl_res.cancelled || dl_res.timed_out || dl_res.exit_code != Some(0) {
                 if !dl_res.cancelled && !dl_res.timed_out {
+                    let exit_label = dl_res
+                        .exit_code
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "unknown".to_string());
                     InstallExecutionResult {
                         exit_code: dl_res.exit_code,
                         error_code: Some("install_download_failed".to_string()),
                         error_message: Some(format!(
-                            "Failed to download installer script (exit code {:?})",
-                            dl_res.exit_code
+                            "Failed to download installer script (exit code {exit_label})"
                         )),
                         ..Default::default()
                     }
@@ -671,7 +862,11 @@ impl AgentInstallerRunner for LocalAgentInstaller {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
                     crate::process::apply_clean_std_env(&mut cmd, &env);
-                    let _ = cmd.spawn();
+                    cmd.spawn().map_err(|e| {
+                        AgentSetupError::LoginTerminalUnavailable(format!(
+                            "Failed to launch Windows Terminal: {e}"
+                        ))
+                    })?;
                     return Ok(entry.login_command.to_string());
                 }
                 if let Some(ps) = find_windows_powershell(&env) {
@@ -681,8 +876,38 @@ impl AgentInstallerRunner for LocalAgentInstaller {
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null());
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        cmd.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE
+                    }
                     crate::process::apply_clean_std_env(&mut cmd, &env);
-                    let _ = cmd.spawn();
+                    cmd.spawn().map_err(|e| {
+                        AgentSetupError::LoginTerminalUnavailable(format!(
+                            "Failed to launch PowerShell login terminal: {e}"
+                        ))
+                    })?;
+                    return Ok(entry.login_command.to_string());
+                }
+                if let Some(cmd_exe) = which_in_env("cmd.exe", &env, self.platform) {
+                    let mut cmd = Command::new(cmd_exe);
+                    cmd.arg("/k")
+                        .arg(resolved_path)
+                        .args(entry.login_args)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        cmd.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE
+                    }
+                    crate::process::apply_clean_std_env(&mut cmd, &env);
+                    cmd.spawn().map_err(|e| {
+                        AgentSetupError::LoginTerminalUnavailable(format!(
+                            "Failed to launch cmd.exe login terminal: {e}"
+                        ))
+                    })?;
                     return Ok(entry.login_command.to_string());
                 }
                 Err(AgentSetupError::LoginTerminalUnavailable(
@@ -729,7 +954,11 @@ impl AgentInstallerRunner for LocalAgentInstaller {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
                 crate::process::apply_clean_std_env(&mut cmd, &env);
-                let _ = cmd.spawn();
+                cmd.spawn().map_err(|e| {
+                    AgentSetupError::LoginTerminalUnavailable(format!(
+                        "Failed to launch macOS Terminal: {e}"
+                    ))
+                })?;
                 Ok(entry.login_command.to_string())
             }
             AgentSetupPlatform::Linux => {
@@ -762,7 +991,11 @@ impl AgentInstallerRunner for LocalAgentInstaller {
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
                 crate::process::apply_clean_std_env(&mut cmd, &env);
-                let _ = cmd.spawn();
+                cmd.spawn().map_err(|e| {
+                    AgentSetupError::LoginTerminalUnavailable(format!(
+                        "Failed to launch Linux terminal '{name}': {e}"
+                    ))
+                })?;
                 Ok(entry.login_command.to_string())
             }
         }

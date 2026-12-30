@@ -31,6 +31,86 @@ fn semver_re() -> &'static Regex {
     })
 }
 
+fn win_env_var_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"%([^%]+)%").expect("valid windows env var regex"))
+}
+
+pub(crate) fn expand_windows_vars(raw: &str, env: &BTreeMap<String, String>) -> String {
+    let lookup: BTreeMap<String, &str> = env
+        .iter()
+        .map(|(k, v)| (k.to_ascii_uppercase(), v.as_str()))
+        .collect();
+    win_env_var_re()
+        .replace_all(raw, |caps: &regex::Captures<'_>| {
+            let key = caps[1].to_ascii_uppercase();
+            lookup
+                .get(&key)
+                .copied()
+                .unwrap_or_else(|| caps.get(0).map(|m| m.as_str()).unwrap_or(""))
+                .to_string()
+        })
+        .into_owned()
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn parse_reg_query_path_output(output: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let value = if let Some(pos) = lower.find("reg_expand_sz") {
+            trimmed[pos + "reg_expand_sz".len()..].trim()
+        } else if let Some(pos) = lower.find("reg_sz") {
+            trimmed[pos + "reg_sz".len()..].trim()
+        } else {
+            continue;
+        };
+        for part in value.split(';') {
+            let cleaned = part.trim().trim_matches('"').trim();
+            if !cleaned.is_empty() {
+                entries.push(cleaned.to_string());
+            }
+        }
+    }
+    entries
+}
+
+#[cfg(windows)]
+fn read_windows_registry_path() -> Vec<String> {
+    use std::os::windows::process::CommandExt;
+
+    const LOCATIONS: &[&str] = &[
+        r"HKCU\Environment",
+        r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+    ];
+    let mut entries = Vec::new();
+    for subkey in LOCATIONS {
+        let output = Command::new("reg")
+            .args(["query", subkey, "/v", "Path"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(0x0800_0000)
+            .output();
+        if let Ok(out) = output {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                entries.extend(parse_reg_query_path_output(&text));
+            }
+        }
+    }
+    entries
+}
+
+#[cfg(not(windows))]
+fn read_windows_registry_path() -> Vec<String> {
+    Vec::new()
+}
+
 pub fn is_explicit_path(configured_path: &str) -> bool {
     let trimmed = configured_path.trim();
     if trimmed.is_empty() {
@@ -125,9 +205,25 @@ pub fn which_in_env(
     None
 }
 
-pub fn refreshed_user_path_dirs(platform: AgentSetupPlatform, home: &Path) -> Vec<PathBuf> {
-    match platform {
-        AgentSetupPlatform::Windows => Vec::new(),
+fn refreshed_user_path_dirs_with_registry(
+    platform: AgentSetupPlatform,
+    home: &Path,
+    env: &BTreeMap<String, String>,
+    include_registry: bool,
+) -> Vec<PathBuf> {
+    let raw_dirs: Vec<PathBuf> = match platform {
+        AgentSetupPlatform::Windows => {
+            if include_registry {
+                read_windows_registry_path()
+                    .into_iter()
+                    .map(|item| expand_windows_vars(&item, env))
+                    .filter(|expanded| !expanded.trim().is_empty())
+                    .map(PathBuf::from)
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        }
         AgentSetupPlatform::Macos => vec![
             home.join(".local").join("bin"),
             PathBuf::from("/opt/homebrew/bin"),
@@ -137,7 +233,26 @@ pub fn refreshed_user_path_dirs(platform: AgentSetupPlatform, home: &Path) -> Ve
             home.join(".local").join("bin"),
             PathBuf::from("/usr/local/bin"),
         ],
+    };
+
+    let mut deduped = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for dir in raw_dirs {
+        let key = if platform == AgentSetupPlatform::Windows {
+            dir.to_string_lossy().to_ascii_lowercase()
+        } else {
+            dir.to_string_lossy().into_owned()
+        };
+        if seen.insert(key) {
+            deduped.push(dir);
+        }
     }
+    deduped
+}
+
+pub fn refreshed_user_path_dirs(platform: AgentSetupPlatform, home: &Path) -> Vec<PathBuf> {
+    let env = current_env_map();
+    refreshed_user_path_dirs_with_registry(platform, home, &env, true)
 }
 
 pub fn default_executable_candidates(
@@ -285,7 +400,13 @@ pub fn fallback_agent_executable(
         return None;
     }
 
-    let dirs = refreshed_user_path_dirs(resolved_platform, home_dir);
+    let include_registry = env.is_none();
+    let dirs = refreshed_user_path_dirs_with_registry(
+        resolved_platform,
+        home_dir,
+        env_map,
+        include_registry,
+    );
     if let Some(found) = find_in_directories(name, &dirs, resolved_platform) {
         return Some(found);
     }
@@ -466,6 +587,28 @@ pub fn probe_agent_version_with_env(
     timeout_secs: f64,
     env: &BTreeMap<String, String>,
 ) -> Option<String> {
+    let inferred_runtime = Path::new(resolved_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(super::catalog::runtime_for_command_name);
+    probe_agent_version_inner(inferred_runtime, resolved_path, timeout_secs, env)
+}
+
+pub fn probe_agent_version_for_runtime_with_env(
+    runtime: AgentRuntime,
+    resolved_path: &str,
+    timeout_secs: f64,
+    env: &BTreeMap<String, String>,
+) -> Option<String> {
+    probe_agent_version_inner(Some(runtime), resolved_path, timeout_secs, env)
+}
+
+fn probe_agent_version_inner(
+    runtime: Option<AgentRuntime>,
+    resolved_path: &str,
+    timeout_secs: f64,
+    env: &BTreeMap<String, String>,
+) -> Option<String> {
     let clean_env = crate::process::sanitize_host_terminal_env(env);
     let argv = unwrap_npm_probe_command(resolved_path, &clean_env);
     let (program, prefix_args) = argv.split_first()?;
@@ -476,7 +619,9 @@ pub fn probe_agent_version_with_env(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::process::apply_clean_std_env(&mut cmd, &clean_env);
-    cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    if runtime == Some(AgentRuntime::Antigravity) {
+        cmd.env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -599,5 +744,47 @@ mod tests {
 
         let version = probe_agent_version_with_env(&script.to_string_lossy(), 3.0, &env);
         assert_eq!(version.as_deref(), Some("2.3.4"));
+    }
+
+    #[test]
+    fn probe_agent_version_sets_agy_disable_auto_update_only_for_antigravity() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let script = dir.path().join("env-check-agent.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\n\
+             if [ \"$AGY_CLI_DISABLE_AUTO_UPDATE\" = \"true\" ]; then\n\
+               echo \"agent 9.9.9\"\n\
+             else\n\
+               echo \"agent 1.0.0\"\n\
+             fi\n",
+        )
+        .expect("write script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod script");
+
+        let mut env = BTreeMap::new();
+        env.insert("PATH".into(), "/usr/bin:/bin".into());
+
+        assert_eq!(
+            probe_agent_version_for_runtime_with_env(
+                AgentRuntime::Antigravity,
+                &script.to_string_lossy(),
+                3.0,
+                &env
+            )
+            .as_deref(),
+            Some("9.9.9")
+        );
+        assert_eq!(
+            probe_agent_version_for_runtime_with_env(
+                AgentRuntime::Codex,
+                &script.to_string_lossy(),
+                3.0,
+                &env
+            )
+            .as_deref(),
+            Some("1.0.0")
+        );
     }
 }

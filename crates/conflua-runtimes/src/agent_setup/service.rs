@@ -388,6 +388,40 @@ impl AgentSetupService {
         })
     }
 
+    /// Cancel all running install jobs and wait up to `wait_timeout` for them to exit cleanly.
+    pub fn close(&self, wait_timeout: Duration) {
+        let jobs: Vec<Arc<Mutex<InstallJobState>>> = self
+            .inner
+            .lock()
+            .ok()
+            .map(|inner| inner.jobs.values().cloned().collect())
+            .unwrap_or_default();
+        let mut active = Vec::new();
+        for job_arc in jobs {
+            if let Ok(guard) = job_arc.lock() {
+                if guard.status == AgentInstallJobStatus::Running {
+                    guard.cancellation.cancel();
+                    active.push(job_arc.clone());
+                }
+            }
+        }
+        if active.is_empty() {
+            return;
+        }
+        let deadline = Instant::now() + wait_timeout;
+        while Instant::now() < deadline {
+            let all_done = active.iter().all(|job_arc| {
+                job_arc
+                    .lock()
+                    .is_ok_and(|s| s.status != AgentInstallJobStatus::Running)
+            });
+            if all_done {
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+    }
+
     pub fn open_login_terminal(
         &self,
         runtime: AgentRuntime,
@@ -544,7 +578,11 @@ impl AgentSetupService {
                         res.error_code
                             .or_else(|| Some("install_failed".to_string())),
                         res.error_message.or_else(|| {
-                            Some(format!("Installer exited with code {:?}", res.exit_code))
+                            let code_label = res
+                                .exit_code
+                                .map(|c| c.to_string())
+                                .unwrap_or_else(|| "unknown".to_string());
+                            Some(format!("Installer exited with code {code_label}"))
                         }),
                     )
                 }
