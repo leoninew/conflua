@@ -344,7 +344,10 @@ impl ConfluaClient {
 
         let valid = result.data.as_object().is_some_and(|obj| {
             obj.get("sessionId").and_then(Value::as_str) == Some(session_id)
-                && obj.get("status").and_then(Value::as_str) == Some("closed")
+                && matches!(
+                    obj.get("status").and_then(Value::as_str),
+                    Some("closed" | "not_found")
+                )
         });
         if !valid {
             let mut exc = ConfluaClientError::new(
@@ -668,5 +671,78 @@ impl ConfluaClient {
             None,
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::StatusCode;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use serde_json::{json, Value};
+    use tokio::net::TcpListener;
+
+    use crate::client::ConfluaClient;
+
+    async fn spawn_close_mock(response_body: Value, request_id: &'static str) -> String {
+        let router = Router::new().route(
+            "/api/session/{session_id}/close",
+            post(move || {
+                let body = response_body.clone();
+                async move { (StatusCode::OK, [("x-request-id", request_id)], Json(body)) }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        format!("http://127.0.0.1:{}", addr.port())
+    }
+
+    #[tokio::test]
+    async fn session_close_accepts_closed_and_not_found_receipts() {
+        let sid = "0194f1c1-1111-7000-8000-000000000001";
+        for status in ["closed", "not_found"] {
+            let url = spawn_close_mock(
+                json!({ "sessionId": sid, "status": status }),
+                "req-close-ok",
+            )
+            .await;
+            let client = ConfluaClient::new(url, Some(5.0), None, None, true).unwrap();
+            let result = client.session_close(sid).await.unwrap();
+            assert_eq!(result.request_id.as_deref(), Some("req-close-ok"));
+            assert_eq!(result.data["sessionId"], sid);
+            assert_eq!(result.data["status"], status);
+        }
+    }
+
+    #[tokio::test]
+    async fn session_close_rejects_unexpected_status_or_mismatched_session_id() {
+        let sid = "0194f1c1-1111-7000-8000-000000000002";
+        let cases = [
+            json!({ "sessionId": sid, "status": "running" }),
+            json!({ "sessionId": sid, "status": "unknown" }),
+            json!({ "sessionId": "0194f1c1-1111-7000-8000-000000000099", "status": "closed" }),
+            json!({ "sessionId": sid }),
+        ];
+
+        for body in cases {
+            let url = spawn_close_mock(body, "req-close-bad").await;
+            let client = ConfluaClient::new(url, Some(5.0), None, None, true).unwrap();
+            let err = client.session_close(sid).await.unwrap_err();
+            assert_eq!(err.exit_code, 4);
+            assert_eq!(err.code(), "invalid_response");
+            assert_eq!(err.outcome(), Some("unknown"));
+            assert_eq!(err.request_id.as_deref(), Some("req-close-bad"));
+            assert_eq!(
+                err.error.get("sessionId").and_then(Value::as_str),
+                Some(sid)
+            );
+            assert_eq!(
+                err.error.get("recovery").and_then(Value::as_str),
+                Some("query_session")
+            );
+        }
     }
 }

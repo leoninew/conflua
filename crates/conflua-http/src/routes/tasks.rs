@@ -692,6 +692,35 @@ mod tests {
         assert_eq!(st2, StatusCode::CREATED);
         let t2_id = t2["id"].as_str().unwrap().to_string();
 
+        // Invalid status on POST and PATCH returns 422 validation_error matching Python FastAPI parity.
+        let (st_bad_create, bad_create_body) =
+            post_task(json!({"title": "Bad status", "status": "pending"})).await;
+        assert_eq!(st_bad_create, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(bad_create_body["code"], "validation_error");
+        assert_eq!(bad_create_body["error"], "Validation error");
+
+        let bad_status_patch = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/channel/c1/task/{t2_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(json!({"status": "pending"}).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_status_patch.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bad_patch_body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(bad_status_patch.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bad_patch_body["code"], "validation_error");
+        assert_eq!(bad_patch_body["error"], "Validation error");
+
         // Validation failures: title=null, clearParent+parentTaskId, clearAssignee+assigneeMemberId, unknown field
         for bad in [
             json!({"title": null}),

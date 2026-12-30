@@ -458,3 +458,91 @@ def test_cli_exit_codes_2_3_4_5(
     )
     assert transport_error.returncode == 5
     assert json.loads(transport_error.stderr)["error"]["code"] == "transport_error"
+
+
+@contextmanager
+def _stub_session_close_server(status_by_session: dict[str, str]) -> Iterator[str]:
+    class _Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            parts = self.path.strip("/").split("/")
+            if (
+                len(parts) == 4
+                and parts[0] == "api"
+                and parts[1] == "session"
+                and parts[3] == "close"
+            ):
+                session_id = parts[2]
+                status = status_by_session.get(session_id, "not_found")
+                body = json.dumps({"sessionId": session_id, "status": status}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("X-Request-Id", f"req_close_{status}")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
+
+
+def test_cli_session_close_not_found_and_closed_parity(
+    contract_target: ContractTarget,
+    isolated_env: IsolatedEnv,
+) -> None:
+    sid_closed = str(uuid4())
+    sid_not_found = str(uuid4())
+    sid_invalid = str(uuid4())
+    cwd = isolated_env.root
+
+    with _stub_session_close_server(
+        {
+            sid_closed: "closed",
+            sid_not_found: "not_found",
+            sid_invalid: "unexpected_state",
+        }
+    ) as stub_url:
+        env = {**isolated_env.env, "CONFLUA_URL": stub_url}
+
+        closed_data = _run_json(
+            contract_target, ["session", "close", sid_closed, "-o", "json"], env=env, cwd=cwd
+        )
+        assert closed_data == {"sessionId": sid_closed, "status": "closed"}
+
+        not_found_data = _run_json(
+            contract_target, ["session", "close", sid_not_found, "-o", "json"], env=env, cwd=cwd
+        )
+        assert not_found_data == {"sessionId": sid_not_found, "status": "not_found"}
+
+        text_result = contract_target.run(
+            ["session", "close", sid_not_found, "-o", "text"], env=env, cwd=cwd
+        )
+        assert text_result.returncode == 0, f"stderr={text_result.stderr!r}"
+        assert text_result.stderr == ""
+        assert text_result.stdout.splitlines() == [
+            f"sessionId: {sid_not_found}",
+            "status: not_found",
+        ]
+
+        invalid_result = contract_target.run(
+            ["session", "close", sid_invalid, "-o", "json"], env=env, cwd=cwd
+        )
+        assert invalid_result.returncode == 4
+        invalid_err = json.loads(invalid_result.stderr)["error"]
+        assert invalid_err["code"] == "invalid_response"
+        assert invalid_err["outcome"] == "unknown"
+        assert invalid_err["sessionId"] == sid_invalid
+        assert invalid_err["recovery"] == "query_session"

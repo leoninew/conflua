@@ -197,3 +197,24 @@ fn text_lines(value: &Value, indent: usize) -> Vec<String> {
         other => vec![format!("{prefix}{}", text_value(other))],
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn text_lines_renders_session_close_not_found_clearly() {
+        let data = json!({
+            "sessionId": "0194f1c1-1111-7000-8000-000000000001",
+            "status": "not_found",
+        });
+        assert_eq!(
+            text_lines(&data, 0),
+            vec![
+                "sessionId: 0194f1c1-1111-7000-8000-000000000001",
+                "status: not_found",
+            ]
+        );
+    }
+}

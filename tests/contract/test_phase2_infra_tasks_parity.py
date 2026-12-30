@@ -549,6 +549,27 @@ def test_task_contract_events_clear_fields_and_archive_guards(core_server: LiveS
     assert t2["parentTaskId"] == t1_id
     assert t2["assigneeMemberId"] == human_id
 
+    # Invalid status on POST/PATCH returns 422 validation_error ("Validation error") on both ends
+    bad_create = _assert_error(
+        core_server,
+        "POST",
+        f"/api/channel/{channel_id}/task",
+        expected_status=422,
+        expected_code="validation_error",
+        body={"title": "Invalid status", "status": "pending"},
+    )
+    assert bad_create["error"] == "Validation error"
+
+    bad_status_patch = _assert_error(
+        core_server,
+        "PATCH",
+        f"/api/channel/{channel_id}/task/{t2_id}",
+        expected_status=422,
+        expected_code="validation_error",
+        body={"status": "pending"},
+    )
+    assert bad_status_patch["error"] == "Validation error"
+
     # Validation rejections (422 validation_error)
     bad_patches: list[dict[str, object]] = [
         {"title": None},
