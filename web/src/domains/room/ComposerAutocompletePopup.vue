@@ -60,14 +60,8 @@
     <div v-if="memberPicker && !options.length" class="capability-picker-status" role="status">
       <p>{{ t("composer.noMembers") }}</p>
     </div>
-    <div v-if="!memberPicker" class="capability-picker-status" role="status">
-      <p v-if="catalog?.skillsLoading">{{ t("composer.loadingSkills") }}</p>
-      <p v-if="!options.length && !catalog?.skillsLoading">
-        {{ t("composer.noSkills") }}
-      </p>
-      <p v-for="(issue, index) in catalog?.issues" :key="index">
-        {{ translateMessage(issue) }}
-      </p>
+    <div v-if="!memberPicker && skillStatusMessage" class="capability-picker-status" role="status">
+      <p>{{ skillStatusMessage }}</p>
     </div>
   </div>
 </template>
@@ -142,6 +136,26 @@
         `${option.name} ${option.label} ${option.description}`.toLocaleLowerCase().includes(search),
       )
       .map((option, index) => ({ ...option, index }));
+  });
+
+  const skillStatusMessage = computed(() => {
+    if (memberPicker.value) {
+      return "";
+    }
+    if (props.catalog?.skillsLoading) {
+      return t("composer.loadingSkills");
+    }
+    const issues = Array.from(
+      new Set(
+        (props.catalog?.issues ?? [])
+          .map((issue) => translateMessage(issue).trim())
+          .filter(Boolean),
+      ),
+    );
+    if (issues.length > 0) {
+      return issues.join(" ");
+    }
+    return options.value.length ? "" : t("composer.noSkills");
   });
 
   const pickerOpen = computed(() =>
@@ -256,6 +270,9 @@
   #capability-options {
     padding-bottom: 4px;
   }
+  #capability-options:empty {
+    padding-bottom: 0;
+  }
   .capability-picker-heading {
     display: flex;
     align-items: center;
@@ -274,7 +291,7 @@
     height: 14px;
   }
   .capability-picker-status {
-    padding: 4px 10px;
+    padding: 4px 10px 8px;
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);

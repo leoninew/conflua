@@ -814,7 +814,7 @@ export default {
     queueLoad: "Could not load the queue. Try again.",
     queueMore: "Could not load more queue entries.",
     queueRemove: "Could not remove the queue entry.",
-    skills: "Could not load the skill catalog.",
+    skills: "Could not load the skill catalog. Refresh to try again.",
     room_not_found: "Room not found.",
     channelLoad: "Could not load channels. Try again.",
     channelCreate: "Channel creation is unconfirmed.",
