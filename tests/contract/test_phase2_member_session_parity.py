@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import json
-import stat
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from contract.conftest import LiveServer
+from contract.conftest import LiveServer, write_python_cli_stub
 
 
 def _api_request(
@@ -70,8 +69,8 @@ def _write_dual_stub_codex(root: Path, *, initial_threads: list[dict[str, Any]])
     """Create a local stub Codex CLI supporting both Python WS proxy and Rust stdio JSON-RPC."""
     state_file = root / "stub_codex_state.json"
     state_file.write_text(json.dumps({"threads": initial_threads}), encoding="utf-8")
-    stub_path = root / "stub-codex-phase2"
-    stub_path.write_text(
+    return write_python_cli_stub(
+        root / "stub-codex-phase2",
         f"""#!/usr/bin/env python3
 import base64
 import hashlib
@@ -319,11 +318,7 @@ if "proxy" in sys.argv:
 else:
     run_stdio()
 """,
-        encoding="utf-8",
     )
-    mode = stub_path.stat().st_mode
-    stub_path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return stub_path
 
 
 def _create_room_with_channels(

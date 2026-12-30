@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import socket
-import stat
 import time
 import urllib.error
 import urllib.parse
@@ -15,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from contract.conftest import LiveServer
+from contract.conftest import LiveServer, write_python_cli_stub
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -58,16 +57,9 @@ def _api_json(
     return json.loads(raw.decode("utf-8")) if raw else None
 
 
-def _write_executable(path: Path, body: str) -> Path:
-    path.write_text(body, encoding="utf-8")
-    mode = path.stat().st_mode
-    path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return path
-
-
 def _make_stub_binaries(root: Path) -> tuple[dict[str, str], Path]:
     log_file = root / "codex_calls.jsonl"
-    stub_codex = _write_executable(
+    stub_codex = write_python_cli_stub(
         root / "stub-codex",
         f"""#!/usr/bin/env python3
 import json, sys
@@ -200,9 +192,9 @@ raise SystemExit(0)
 """
     stubs = {
         "codex": str(stub_codex),
-        "claude": str(_write_executable(root / "stub-claude", stub_simple)),
-        "agy": str(_write_executable(root / "stub-agy", stub_simple)),
-        "grok": str(_write_executable(root / "stub-grok", stub_simple)),
+        "claude": str(write_python_cli_stub(root / "stub-claude", stub_simple)),
+        "agy": str(write_python_cli_stub(root / "stub-agy", stub_simple)),
+        "grok": str(write_python_cli_stub(root / "stub-grok", stub_simple)),
     }
     return stubs, log_file
 

@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import json
-import stat
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from contract.conftest import LiveServer
+from contract.conftest import LiveServer, write_python_cli_stub
 
 
 def _api_request(
@@ -105,21 +104,22 @@ def _write_dual_stub_codex(
         ),
         encoding="utf-8",
     )
-    stub_path = root / f"stub-codex-phase7-{uuid4().hex[:6]}"
-    stub_path.write_text(
+    return write_python_cli_stub(
+        root / f"stub-codex-phase7-{uuid4().hex[:6]}",
         f"""#!/usr/bin/env python3
 import base64
-import fcntl
+import contextlib
 import hashlib
 import json
 import os
 import struct
 import sys
+import time
 import uuid
 from pathlib import Path
 
 STATE_FILE = Path({str(state_file)!r})
-LOCK_FILE = Path({str(state_file)!r} + ".lock")
+LOCK_FILE = Path({str(state_file) + ".lock"!r})
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 if "--version" in sys.argv:
@@ -127,6 +127,35 @@ if "--version" in sys.argv:
     raise SystemExit(0)
 if "daemon" in sys.argv:
     raise SystemExit(0)
+
+
+@contextlib.contextmanager
+def file_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lf:
+        if os.name == "nt":
+            import msvcrt
+
+            lf.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.01)
+            try:
+                yield
+            finally:
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
 
 def find_thread(state, tid):
@@ -161,8 +190,7 @@ def handle_rpc(msg):
     if method == "initialized" or req_id is None:
         return None
 
-    with LOCK_FILE.open("a+", encoding="utf-8") as lock_fh:
-        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+    with file_lock(LOCK_FILE):
         state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         dirty = False
         error = None
@@ -363,11 +391,7 @@ if "proxy" in sys.argv:
 else:
     run_stdio()
 """,
-        encoding="utf-8",
     )
-    mode = stub_path.stat().st_mode
-    stub_path.chmod(mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return stub_path
 
 
 def _create_room_and_channel(server: LiveServer, workspace: Path) -> tuple[str, str]:

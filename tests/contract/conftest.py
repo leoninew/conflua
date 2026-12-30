@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import contextlib
+import functools
+import hashlib
 import json
 import os
 import shlex
@@ -8,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -85,6 +88,93 @@ def default_python_cli_command() -> tuple[str, ...]:
     if resolved is not None:
         return (resolved,)
     raise RuntimeError("Could not locate conflua CLI executable; set CONFLUA_CONTRACT_CMD")
+
+
+def write_python_cli_stub(path: Path, body: str) -> Path:
+    """Write a Python CLI stub script that is directly executable on POSIX and Windows."""
+    if os.name == "nt":
+        py_path = path.with_suffix(".py")
+        py_path.write_text(body, encoding="utf-8")
+        cmd_path = path.with_suffix(".cmd")
+        cmd_path.write_text(
+            f'@echo off\r\n"{sys.executable}" "%~dp0{py_path.name}" %*\r\n',
+            encoding="utf-8",
+            newline="",
+        )
+        return cmd_path
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+@functools.lru_cache(maxsize=1)
+def _build_windows_python_stub_launcher() -> Path | None:
+    """Compile a tiny native .exe launcher once per process for runtimes that reject .cmd shims."""
+    rustc = shutil.which("rustc")
+    if rustc is None:
+        return None
+    launcher_src = (
+        "use std::env;\n"
+        "use std::process::{Command, ExitCode};\n"
+        "fn main() -> ExitCode {\n"
+        '    let exe = env::current_exe().expect("current_exe");\n'
+        '    let py = exe.with_extension("py");\n'
+        '    let py_file = exe.with_extension("python");\n'
+        '    let python = std::fs::read_to_string(py_file).expect("python");\n'
+        "    let status = Command::new(python.trim())\n"
+        "        .arg(&py)\n"
+        "        .args(env::args_os().skip(1))\n"
+        "        .status()\n"
+        '        .expect("spawn python");\n'
+        "    ExitCode::from(status.code().unwrap_or(1) as u8)\n"
+        "}\n"
+    )
+    src_hash = hashlib.sha256(launcher_src.encode("utf-8")).hexdigest()[:12]
+    cache_dir = Path(tempfile.gettempdir()) / "conflua-contract-win-launcher"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    exe_path = cache_dir / f"py-stub-launcher-{src_hash}.exe"
+    if exe_path.is_file():
+        return exe_path
+    pid = os.getpid()
+    src_path = cache_dir / f"py-stub-launcher-{src_hash}-{pid}.rs"
+    tmp_exe = cache_dir / f"py-stub-launcher-{src_hash}-{pid}.exe"
+    tmp_pdb = tmp_exe.with_suffix(".pdb")
+    try:
+        src_path.write_text(launcher_src, encoding="utf-8")
+        proc = subprocess.run(
+            [rustc, "-O", str(src_path), "-o", str(tmp_exe)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0 or not tmp_exe.is_file():
+            return None
+        with contextlib.suppress(OSError):
+            tmp_exe.replace(exe_path)
+        return exe_path if exe_path.is_file() else tmp_exe
+    finally:
+        with contextlib.suppress(OSError):
+            src_path.unlink()
+        with contextlib.suppress(OSError):
+            tmp_pdb.unlink()
+        if exe_path.is_file() and tmp_exe.is_file():
+            with contextlib.suppress(OSError):
+                tmp_exe.unlink()
+
+
+def write_native_python_cli_stub(path: Path, body: str) -> Path:
+    """Write a native-executable Python CLI stub (native .exe on Windows for Claude parity)."""
+    if os.name != "nt":
+        return write_python_cli_stub(path, body)
+    launcher = _build_windows_python_stub_launcher()
+    if launcher is None:
+        pytest.skip("rustc is required on Windows to build native .exe stub for Claude tests")
+    py_path = path.with_suffix(".py")
+    py_path.write_text(body, encoding="utf-8")
+    path.with_suffix(".python").write_text(sys.executable, encoding="utf-8")
+    exe_path = path.with_suffix(".exe")
+    shutil.copy2(launcher, exe_path)
+    return exe_path
 
 
 def _parse_bool_env(name: str) -> bool:
@@ -262,7 +352,8 @@ def read_json_line(
     if not line:
         stderr_text = ""
         if process.stderr is not None and process.poll() is not None:
-            stderr_text = process.stderr.read().strip()
+            with contextlib.suppress(OSError, ValueError):
+                stderr_text = process.stderr.read().strip()
         raise AssertionError(
             f"Process closed stdout before emitting {label} "
             f"(rc={process.poll()}, stderr={stderr_text!r})"
@@ -297,7 +388,19 @@ def terminate_process(process: subprocess.Popen[str]) -> None:
             process.wait(timeout=5.0)
     for stream in (process.stdin, process.stdout, process.stderr):
         if stream is not None:
-            stream.close()
+            with contextlib.suppress(OSError, ValueError):
+                stream.close()
+
+
+def _drain_stream_async(stream: Any) -> None:
+    """Drain a child pipe continuously so long-lived servers never block on full OS buffers."""
+
+    def _drain() -> None:
+        with contextlib.suppress(OSError, ValueError):
+            for _ in stream:
+                pass
+
+    threading.Thread(target=_drain, daemon=True).start()
 
 
 @pytest.fixture(scope="session")
@@ -350,6 +453,8 @@ def _start_server_fixture(
         ready = read_json_line(process, timeout=30.0, label=f"{prefix} D02 ready")
         if ready.get("event") != "ready":
             raise AssertionError(f"{prefix} failed to reach ready: {ready!r}")
+        if process.stderr is not None:
+            _drain_stream_async(process.stderr)
         url = str(ready["url"])
         token = str(ready.get("desktopToken") or "")
         yield LiveServer(

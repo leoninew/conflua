@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import stat
 import time
 import urllib.error
 import urllib.request
@@ -10,7 +9,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from contract.conftest import LiveServer
+from contract.conftest import LiveServer, write_python_cli_stub
 
 
 def _api_request(
@@ -67,13 +66,15 @@ def _write_slow_stub_antigravity(root: Path) -> tuple[Path, Path]:
     state_file = root / "stub_agy_sessions.json"
     state_file.write_text(json.dumps({"sessions": []}), encoding="utf-8")
     log_file = root / "stub_agy_prompts.jsonl"
-    stub_path = root / "stub-agy-phase5"
-    stub_path.write_text(
+    stub_path = write_python_cli_stub(
+        root / "stub-agy-phase5",
         f"""#!/usr/bin/env python3
-import fcntl
+import contextlib
 import json
+import os
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -93,6 +94,35 @@ cancel_lock = threading.Lock()
 active_cancels: dict[str, list[threading.Event]] = {{}}
 
 
+@contextlib.contextmanager
+def file_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lf:
+        if os.name == "nt":
+            import msvcrt
+
+            lf.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.01)
+            try:
+                yield
+            finally:
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
 def emit(obj: dict) -> None:
     with out_lock:
         sys.stdout.write(json.dumps(obj) + "\\n")
@@ -100,36 +130,24 @@ def emit(obj: dict) -> None:
 
 
 def append_log(entry: dict) -> None:
-    with LOCK_FILE.open("a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-        try:
-            with LOG_FILE.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(entry) + "\\n")
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    with file_lock(LOCK_FILE):
+        with LOG_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\\n")
 
 
 def load_sessions() -> list[dict]:
-    with LOCK_FILE.open("a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_SH)
-        try:
-            return list(json.loads(STATE_FILE.read_text(encoding="utf-8")).get("sessions", []))
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    with file_lock(LOCK_FILE):
+        return list(json.loads(STATE_FILE.read_text(encoding="utf-8")).get("sessions", []))
 
 
 def add_session(cwd: str) -> dict:
-    with LOCK_FILE.open("a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-        try:
-            doc = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            sid = str(uuid.uuid4())
-            rec = {{"sessionId": sid, "title": f"Agy {{sid[:6]}}", "cwd": cwd}}
-            doc.setdefault("sessions", []).append(rec)
-            STATE_FILE.write_text(json.dumps(doc), encoding="utf-8")
-            return rec
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    with file_lock(LOCK_FILE):
+        doc = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        sid = str(uuid.uuid4())
+        rec = {{"sessionId": sid, "title": f"Agy {{sid[:6]}}", "cwd": cwd}}
+        doc.setdefault("sessions", []).append(rec)
+        STATE_FILE.write_text(json.dumps(doc), encoding="utf-8")
+        return rec
 
 
 def config_options(model: str = "gemini-4-neon", effort: str = "medium") -> list[dict]:
@@ -252,9 +270,7 @@ for raw in sys.stdin:
         if req_id is not None:
             emit({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}})
 """,
-        encoding="utf-8",
     )
-    stub_path.chmod(stub_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return stub_path, log_file
 
 

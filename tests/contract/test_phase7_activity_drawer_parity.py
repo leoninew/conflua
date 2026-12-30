@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import socket
-import stat
 import time
 import urllib.error
 import urllib.parse
@@ -15,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from contract.conftest import LiveServer
+from contract.conftest import LiveServer, write_native_python_cli_stub, write_python_cli_stub
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -238,8 +237,8 @@ def _create_room_and_channel(server: LiveServer, workspace: Path, *, name: str) 
 def _write_stub_claude(root: Path, projects_dir: Path) -> Path:
     """Create a local stub Claude CLI implementing stream-json lifecycle & activity frames."""
     projects_dir.mkdir(parents=True, exist_ok=True)
-    stub_path = root / f"stub-claude-p7-{uuid4().hex[:6]}"
-    stub_path.write_text(
+    return write_native_python_cli_stub(
+        root / f"stub-claude-p7-{uuid4().hex[:6]}",
         f"""#!/usr/bin/env python3
 import json
 import os
@@ -614,10 +613,7 @@ for raw in sys.stdin:
             emit({{"type": "stream_event", "event": {{"type": "content_block_stop", "index": 0}}}})
             emit({{"type": "result", "subtype": "success", "is_error": False, "duration_ms": 10}})
 """,
-        encoding="utf-8",
     )
-    stub_path.chmod(stub_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return stub_path
 
 
 def _write_stub_acp_drawer(root: Path) -> tuple[Path, Path]:
@@ -625,11 +621,12 @@ def _write_stub_acp_drawer(root: Path) -> tuple[Path, Path]:
     state_file = root / f"stub_acp_p7_state_{uuid4().hex[:6]}.json"
     log_file = root / f"stub_acp_p7_prompts_{uuid4().hex[:6]}.jsonl"
     state_file.write_text(json.dumps({"sessions": {}}), encoding="utf-8")
-    stub_path = root / f"stub-acp-p7-{uuid4().hex[:6]}"
-    stub_path.write_text(
+    stub_path = write_python_cli_stub(
+        root / f"stub-acp-p7-{uuid4().hex[:6]}",
         f"""#!/usr/bin/env python3
-import fcntl
+import contextlib
 import json
+import os
 import sys
 import threading
 import time
@@ -637,7 +634,7 @@ import uuid
 from pathlib import Path
 
 STATE_FILE = Path({str(state_file)!r})
-LOCK_FILE = Path({str(state_file)!r} + ".lock")
+LOCK_FILE = Path({str(state_file) + ".lock"!r})
 LOG_FILE = Path({str(log_file)!r})
 
 is_grok = "agent" in sys.argv or "--no-auto-update" in sys.argv
@@ -675,26 +672,47 @@ def notify_update(sid: str, update: dict) -> None:
     )
 
 
+@contextlib.contextmanager
+def file_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as lf:
+        if os.name == "nt":
+            import msvcrt
+
+            lf.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lf.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(0.01)
+            try:
+                yield
+            finally:
+                lf.seek(0)
+                msvcrt.locking(lf.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
 def append_log(entry: dict) -> None:
-    with LOCK_FILE.open("a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-        try:
-            with LOG_FILE.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(entry) + "\\n")
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    with file_lock(LOCK_FILE):
+        with LOG_FILE.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry) + "\\n")
 
 
 def update_state(fn):
-    with LOCK_FILE.open("a+", encoding="utf-8") as lf:
-        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
-        try:
-            doc = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            res = fn(doc)
-            STATE_FILE.write_text(json.dumps(doc), encoding="utf-8")
-            return res
-        finally:
-            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+    with file_lock(LOCK_FILE):
+        doc = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        res = fn(doc)
+        STATE_FILE.write_text(json.dumps(doc), encoding="utf-8")
+        return res
 
 
 def config_options(rec: dict) -> list[dict]:
@@ -928,9 +946,7 @@ for raw in sys.stdin:
         if req_id is not None:
             emit({{"jsonrpc": "2.0", "id": req_id, "result": {{}}}})
 """,
-        encoding="utf-8",
     )
-    stub_path.chmod(stub_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     return stub_path, log_file
 
 
