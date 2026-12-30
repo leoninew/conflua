@@ -222,18 +222,12 @@ fn push_sqlite_search_filter(
     }
 
     for term in &sf.terms {
-        clauses.push("LOWER(m.content) LIKE ? ESCAPE '\\'".to_string());
-        binds.push(BindValue::Text(format!(
-            "%{}%",
-            escape_like(&term.to_lowercase())
-        )));
+        clauses.push("instr(LOWER(m.content), LOWER(?)) > 0".to_string());
+        binds.push(BindValue::Text(term.clone()));
     }
     for term in &sf.exclude_terms {
-        clauses.push("NOT (LOWER(m.content) LIKE ? ESCAPE '\\')".to_string());
-        binds.push(BindValue::Text(format!(
-            "%{}%",
-            escape_like(&term.to_lowercase())
-        )));
+        clauses.push("instr(LOWER(m.content), LOWER(?)) = 0".to_string());
+        binds.push(BindValue::Text(term.clone()));
     }
 
     if let Some(after) = sf.created_after {
@@ -1127,6 +1121,80 @@ async fn hydrate_message_pg_conn(
     })
 }
 
+async fn require_active_channel_sqlite_conn(
+    conn: &mut SqliteConnection,
+    room_id: &str,
+    channel_id: &str,
+) -> Result<(), DomainError> {
+    let row = sqlx::query(
+        "SELECT c.status, c.is_deleted, r.is_deleted AS room_deleted
+         FROM channels c
+         LEFT JOIN rooms r ON r.id = c.room_id
+         WHERE c.room_id = ? AND c.id = ?",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let Some(row) = row else {
+        return Err(DomainError::not_found("channel_not_found", "频道不存在"));
+    };
+    let room_deleted: Option<i64> = row.get("room_deleted");
+    if room_deleted != Some(0) {
+        return Err(DomainError::not_found("room_not_found", "聊天室不存在"));
+    }
+    let ch_deleted: i64 = row.get("is_deleted");
+    if ch_deleted != 0 {
+        return Err(DomainError::conflict("channel_unavailable", "频道已删除"));
+    }
+    let status: String = row.get("status");
+    if status == "archived" {
+        return Err(DomainError::conflict(
+            "channel_archived",
+            "频道已归档，当前为只读",
+        ));
+    }
+    Ok(())
+}
+
+async fn require_active_channel_pg_conn(
+    conn: &mut PgConnection,
+    room_id: &str,
+    channel_id: &str,
+) -> Result<(), DomainError> {
+    let row = sqlx::query(
+        "SELECT c.status, c.is_deleted, r.is_deleted AS room_deleted
+         FROM channels c
+         LEFT JOIN rooms r ON r.id = c.room_id
+         WHERE c.room_id = $1 AND c.id = $2",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let Some(row) = row else {
+        return Err(DomainError::not_found("channel_not_found", "频道不存在"));
+    };
+    let room_deleted: Option<bool> = row.get("room_deleted");
+    if room_deleted != Some(false) {
+        return Err(DomainError::not_found("room_not_found", "聊天室不存在"));
+    }
+    let ch_deleted: bool = row.get("is_deleted");
+    if ch_deleted {
+        return Err(DomainError::conflict("channel_unavailable", "频道已删除"));
+    }
+    let status: String = row.get("status");
+    if status == "archived" {
+        return Err(DomainError::conflict(
+            "channel_archived",
+            "频道已归档，当前为只读",
+        ));
+    }
+    Ok(())
+}
+
 impl Storage {
     // -------------------- Messages --------------------
 
@@ -1181,14 +1249,12 @@ impl Storage {
         }
     }
 
-    /// Atomically lock the target channel, check `publication_id` idempotency, allocate
-    /// `MAX(seq) + 1`, insert the message with mentions/recipients/deliveries, and append the
-    /// `room_events` row — all inside a single transaction.
-    pub async fn publish_message_atomic(
+    async fn publish_message_inner(
         &self,
         room_id: &str,
         channel_id: &str,
         message: &mut Message,
+        require_active: bool,
     ) -> Result<PublishOutcome, DomainError> {
         for d in &message.deliveries {
             d.validate_submission()?;
@@ -1197,6 +1263,9 @@ impl Storage {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
+                if require_active {
+                    require_active_channel_sqlite_conn(&mut tx, room_id, channel_id).await?;
+                }
                 if let Some(pub_id) = message.publication_id.as_deref() {
                     let existing_row = sqlx::query(
                         "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
@@ -1234,6 +1303,26 @@ impl Storage {
                     }
                 }
 
+                if require_active {
+                    if let Some(ref reply_id) = message.reply_to_message_id {
+                        let exists: Option<i64> = sqlx::query_scalar(
+                            "SELECT 1 FROM messages WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0 LIMIT 1",
+                        )
+                        .bind(room_id)
+                        .bind(channel_id)
+                        .bind(reply_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(map_sqlx_error)?;
+                        if exists.is_none() {
+                            return Err(DomainError::invalid_input(
+                                "reply_message_not_found",
+                                "引用的消息不存在",
+                            ));
+                        }
+                    }
+                }
+
                 let max_seq: Option<i64> = sqlx::query_scalar(
                     "SELECT MAX(seq) FROM messages WHERE room_id = ? AND channel_id = ?",
                 )
@@ -1255,12 +1344,27 @@ impl Storage {
                     event_at,
                 )
                 .await?;
+                for d in &message.deliveries {
+                    append_room_event_sqlite_conn(
+                        &mut tx,
+                        room_id,
+                        channel_id,
+                        "delivery",
+                        &d.id,
+                        Some(&message.id),
+                        event_at,
+                    )
+                    .await?;
+                }
                 tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(PublishOutcome::Created(message.clone()))
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
                 lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                if require_active {
+                    require_active_channel_pg_conn(&mut tx, room_id, channel_id).await?;
+                }
                 if let Some(pub_id) = message.publication_id.as_deref() {
                     let existing_row = sqlx::query(
                         "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
@@ -1298,6 +1402,26 @@ impl Storage {
                     }
                 }
 
+                if require_active {
+                    if let Some(ref reply_id) = message.reply_to_message_id {
+                        let exists: Option<i64> = sqlx::query_scalar(
+                            "SELECT 1::bigint FROM messages WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted LIMIT 1",
+                        )
+                        .bind(room_id)
+                        .bind(channel_id)
+                        .bind(reply_id)
+                        .fetch_optional(&mut *tx)
+                        .await
+                        .map_err(map_sqlx_error)?;
+                        if exists.is_none() {
+                            return Err(DomainError::invalid_input(
+                                "reply_message_not_found",
+                                "引用的消息不存在",
+                            ));
+                        }
+                    }
+                }
+
                 let max_seq: Option<i64> = sqlx::query_scalar(
                     "SELECT MAX(seq) FROM messages WHERE room_id = $1 AND channel_id = $2",
                 )
@@ -1319,10 +1443,48 @@ impl Storage {
                     event_at,
                 )
                 .await?;
+                for d in &message.deliveries {
+                    append_room_event_pg_conn(
+                        &mut tx,
+                        room_id,
+                        channel_id,
+                        "delivery",
+                        &d.id,
+                        Some(&message.id),
+                        event_at,
+                    )
+                    .await?;
+                }
                 tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(PublishOutcome::Created(message.clone()))
             }
         }
+    }
+
+    /// Atomically lock the target channel, check `publication_id` idempotency, allocate
+    /// `MAX(seq) + 1`, insert the message with mentions/recipients/deliveries, and append the
+    /// `room_events` rows (`message` + initial `delivery` events) — all inside a single transaction.
+    pub async fn publish_message_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        message: &mut Message,
+    ) -> Result<PublishOutcome, DomainError> {
+        self.publish_message_inner(room_id, channel_id, message, false)
+            .await
+    }
+
+    /// Same as [`Self::publish_message_atomic`] while enforcing inside the channel-locked
+    /// transaction that the channel is active (not archived/deleted) and any `reply_to_message_id`
+    /// still exists.
+    pub async fn publish_message_active_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        message: &mut Message,
+    ) -> Result<PublishOutcome, DomainError> {
+        self.publish_message_inner(room_id, channel_id, message, true)
+            .await
     }
 
     /// Insert a message and all of its mentions, group mentions, recipients, and deliveries
@@ -2583,6 +2745,7 @@ impl Storage {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
+                require_active_channel_sqlite_conn(&mut tx, room_id, channel_id).await?;
                 let ts = format_ts(deleted_at);
                 let affected = sqlx::query(
                     "UPDATE messages SET is_deleted = 1, deleted_at = ?, updated_at = ?
@@ -2627,6 +2790,7 @@ impl Storage {
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
                 lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                require_active_channel_pg_conn(&mut tx, room_id, channel_id).await?;
                 let affected = sqlx::query(
                     "UPDATE messages SET is_deleted = true, deleted_at = $1, updated_at = $1
                      WHERE room_id = $2 AND channel_id = $3 AND id = $4 AND NOT is_deleted",
@@ -4530,9 +4694,24 @@ impl Storage {
         member_id: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<ClearedQueueDeliveries, DomainError> {
+        self.cancel_unfinished_deliveries_for_channel_scoped(
+            room_id, channel_id, member_id, true, now,
+        )
+        .await
+    }
+
+    pub async fn cancel_unfinished_deliveries_for_channel_scoped(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        member_id: Option<&str>,
+        collect_codex_targets: bool,
+        now: DateTime<Utc>,
+    ) -> Result<ClearedQueueDeliveries, DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
+                require_active_channel_sqlite_conn(&mut tx, room_id, channel_id).await?;
                 let now_str = format_ts(now);
                 let changed_rows = if let Some(mid) = member_id {
                     sqlx::query(
@@ -4605,60 +4784,63 @@ impl Storage {
                     .await?;
                 }
 
-                let target_rows = if let Some(mid) = member_id {
-                    sqlx::query(
-                        "SELECT target_session_id, queued_submission_id
-                         FROM deliveries
-                         WHERE room_id = ?
-                           AND channel_id = ?
-                           AND is_deleted = 1
-                           AND status IN ('submitting', 'queued')
-                           AND submission_method IS NOT 'steer'
-                           AND message_id IN (
-                               SELECT m.id FROM messages m
-                               WHERE m.room_id = ? AND m.channel_id = ? AND m.is_deleted = 0
-                                 AND (
-                                     m.publisher_id = ?
-                                     OR EXISTS (
-                                         SELECT 1 FROM message_recipients mr
-                                         WHERE mr.room_id = m.room_id
-                                           AND mr.channel_id = m.channel_id
-                                           AND mr.message_id = m.id
-                                           AND mr.member_id = ?
+                let codex_targets: Vec<(String, Option<String>)> = if collect_codex_targets {
+                    let target_rows = if let Some(mid) = member_id {
+                        sqlx::query(
+                            "SELECT target_session_id, queued_submission_id
+                             FROM deliveries
+                             WHERE room_id = ?
+                               AND channel_id = ?
+                               AND is_deleted = 1
+                               AND status IN ('submitting', 'queued')
+                               AND submission_method IS NOT 'steer'
+                               AND message_id IN (
+                                   SELECT m.id FROM messages m
+                                   WHERE m.room_id = ? AND m.channel_id = ? AND m.is_deleted = 0
+                                     AND (
+                                         m.publisher_id = ?
+                                         OR EXISTS (
+                                             SELECT 1 FROM message_recipients mr
+                                             WHERE mr.room_id = m.room_id
+                                               AND mr.channel_id = m.channel_id
+                                               AND mr.message_id = m.id
+                                               AND mr.member_id = ?
+                                         )
                                      )
-                                 )
-                           )",
-                    )
-                    .bind(room_id)
-                    .bind(channel_id)
-                    .bind(room_id)
-                    .bind(channel_id)
-                    .bind(mid)
-                    .bind(mid)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?
+                               )",
+                        )
+                        .bind(room_id)
+                        .bind(channel_id)
+                        .bind(room_id)
+                        .bind(channel_id)
+                        .bind(mid)
+                        .bind(mid)
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(map_sqlx_error)?
+                    } else {
+                        sqlx::query(
+                            "SELECT target_session_id, queued_submission_id
+                             FROM deliveries
+                             WHERE room_id = ?
+                               AND channel_id = ?
+                               AND is_deleted = 1
+                               AND status IN ('submitting', 'queued')
+                               AND submission_method IS NOT 'steer'",
+                        )
+                        .bind(room_id)
+                        .bind(channel_id)
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(map_sqlx_error)?
+                    };
+                    target_rows
+                        .iter()
+                        .map(|r| (r.get("target_session_id"), r.get("queued_submission_id")))
+                        .collect()
                 } else {
-                    sqlx::query(
-                        "SELECT target_session_id, queued_submission_id
-                         FROM deliveries
-                         WHERE room_id = ?
-                           AND channel_id = ?
-                           AND is_deleted = 1
-                           AND status IN ('submitting', 'queued')
-                           AND submission_method IS NOT 'steer'",
-                    )
-                    .bind(room_id)
-                    .bind(channel_id)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?
+                    Vec::new()
                 };
-
-                let codex_targets: Vec<(String, Option<String>)> = target_rows
-                    .iter()
-                    .map(|r| (r.get("target_session_id"), r.get("queued_submission_id")))
-                    .collect();
 
                 tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(ClearedQueueDeliveries {
@@ -4670,6 +4852,7 @@ impl Storage {
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
                 lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                require_active_channel_pg_conn(&mut tx, room_id, channel_id).await?;
                 let changed_rows = if let Some(mid) = member_id {
                     sqlx::query(
                         "UPDATE deliveries
@@ -4736,57 +4919,60 @@ impl Storage {
                     .await?;
                 }
 
-                let target_rows = if let Some(mid) = member_id {
-                    sqlx::query(
-                        "SELECT target_session_id, queued_submission_id
-                         FROM deliveries
-                         WHERE room_id = $1
-                           AND channel_id = $2
-                           AND is_deleted
-                           AND status IN ('submitting', 'queued')
-                           AND submission_method IS DISTINCT FROM 'steer'
-                           AND message_id IN (
-                               SELECT m.id FROM messages m
-                               WHERE m.room_id = $1 AND m.channel_id = $2 AND NOT m.is_deleted
-                                 AND (
-                                     m.publisher_id = $3
-                                     OR EXISTS (
-                                         SELECT 1 FROM message_recipients mr
-                                         WHERE mr.room_id = m.room_id
-                                           AND mr.channel_id = m.channel_id
-                                           AND mr.message_id = m.id
-                                           AND mr.member_id = $3
+                let codex_targets: Vec<(String, Option<String>)> = if collect_codex_targets {
+                    let target_rows = if let Some(mid) = member_id {
+                        sqlx::query(
+                            "SELECT target_session_id, queued_submission_id
+                             FROM deliveries
+                             WHERE room_id = $1
+                               AND channel_id = $2
+                               AND is_deleted
+                               AND status IN ('submitting', 'queued')
+                               AND submission_method IS DISTINCT FROM 'steer'
+                               AND message_id IN (
+                                   SELECT m.id FROM messages m
+                                   WHERE m.room_id = $1 AND m.channel_id = $2 AND NOT m.is_deleted
+                                     AND (
+                                         m.publisher_id = $3
+                                         OR EXISTS (
+                                             SELECT 1 FROM message_recipients mr
+                                             WHERE mr.room_id = m.room_id
+                                               AND mr.channel_id = m.channel_id
+                                               AND mr.message_id = m.id
+                                               AND mr.member_id = $3
+                                         )
                                      )
-                                 )
-                           )",
-                    )
-                    .bind(room_id)
-                    .bind(channel_id)
-                    .bind(mid)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?
+                               )",
+                        )
+                        .bind(room_id)
+                        .bind(channel_id)
+                        .bind(mid)
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(map_sqlx_error)?
+                    } else {
+                        sqlx::query(
+                            "SELECT target_session_id, queued_submission_id
+                             FROM deliveries
+                             WHERE room_id = $1
+                               AND channel_id = $2
+                               AND is_deleted
+                               AND status IN ('submitting', 'queued')
+                               AND submission_method IS DISTINCT FROM 'steer'",
+                        )
+                        .bind(room_id)
+                        .bind(channel_id)
+                        .fetch_all(&mut *tx)
+                        .await
+                        .map_err(map_sqlx_error)?
+                    };
+                    target_rows
+                        .iter()
+                        .map(|r| (r.get("target_session_id"), r.get("queued_submission_id")))
+                        .collect()
                 } else {
-                    sqlx::query(
-                        "SELECT target_session_id, queued_submission_id
-                         FROM deliveries
-                         WHERE room_id = $1
-                           AND channel_id = $2
-                           AND is_deleted
-                           AND status IN ('submitting', 'queued')
-                           AND submission_method IS DISTINCT FROM 'steer'",
-                    )
-                    .bind(room_id)
-                    .bind(channel_id)
-                    .fetch_all(&mut *tx)
-                    .await
-                    .map_err(map_sqlx_error)?
+                    Vec::new()
                 };
-
-                let codex_targets: Vec<(String, Option<String>)> = target_rows
-                    .iter()
-                    .map(|r| (r.get("target_session_id"), r.get("queued_submission_id")))
-                    .collect();
 
                 tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(ClearedQueueDeliveries {
@@ -4808,6 +4994,19 @@ impl Storage {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
+                require_active_channel_sqlite_conn(&mut tx, room_id, channel_id).await?;
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1 FROM messages WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0 LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                if exists.is_none() {
+                    return Err(DomainError::not_found("message_not_found", "消息不存在"));
+                }
                 let changed_ids: Vec<String> = sqlx::query_scalar(
                     "UPDATE deliveries SET is_deleted = 1, deleted_at = ?, updated_at = ?
                      WHERE room_id = ? AND channel_id = ? AND message_id = ? AND is_deleted = 0 AND status IN ('pending', 'submitting', 'queued')
@@ -4839,6 +5038,19 @@ impl Storage {
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
                 lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                require_active_channel_pg_conn(&mut tx, room_id, channel_id).await?;
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1::bigint FROM messages WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                if exists.is_none() {
+                    return Err(DomainError::not_found("message_not_found", "消息不存在"));
+                }
                 let changed_ids: Vec<String> = sqlx::query_scalar(
                     "UPDATE deliveries SET is_deleted = true, deleted_at = $1, updated_at = $1
                      WHERE room_id = $2 AND channel_id = $3 AND message_id = $4 AND NOT is_deleted AND status IN ('pending', 'submitting', 'queued')
@@ -4910,7 +5122,7 @@ impl Storage {
         after_event_id: i64,
         limit: i64,
     ) -> Result<Vec<RoomEvent>, DomainError> {
-        let bounded = limit.clamp(1, 200);
+        let bounded = limit.clamp(1, 201);
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let rows = sqlx::query(

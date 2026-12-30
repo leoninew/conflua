@@ -1,13 +1,187 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::DomainError;
-use conflua_domain::models::{validate_task_graph, Task, TaskStatus};
+use conflua_domain::models::{
+    dedup_preserve_order, normalize_blank_text, validate_task_graph, Task, TaskStatus,
+};
 use sqlx::{postgres::PgRow, sqlite::SqliteRow, PgConnection, Row, SqliteConnection};
 
 use super::locks::{begin_pg_write, begin_sqlite_write, lock_channel_pg};
 use super::{format_ts, map_sqlx_error, parse_ts, Storage};
 use crate::pool::DbPool;
+
+/// Partial patch applied atomically inside [`Storage::update_task_atomic`].
+#[derive(Debug, Clone, Default)]
+pub struct TaskPatch {
+    pub title: Option<String>,
+    pub description: Option<Option<String>>,
+    pub status: Option<TaskStatus>,
+    pub parent_task_id: Option<Option<String>>,
+    pub clear_parent: bool,
+    pub depends_on_task_ids: Option<Vec<String>>,
+    pub assignee_member_id: Option<Option<String>>,
+    pub clear_assignee: bool,
+    pub note: Option<Option<String>>,
+    pub source_message_seq: Option<Option<i64>>,
+}
+
+async fn require_active_channel_sqlite_conn(
+    conn: &mut SqliteConnection,
+    room_id: &str,
+    channel_id: &str,
+) -> Result<(), DomainError> {
+    let row = sqlx::query(
+        "SELECT c.status, c.is_deleted, r.is_deleted AS room_deleted
+         FROM channels c
+         LEFT JOIN rooms r ON r.id = c.room_id
+         WHERE c.room_id = ? AND c.id = ?",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let Some(row) = row else {
+        return Err(DomainError::not_found("channel_not_found", "频道不存在"));
+    };
+    let room_deleted: Option<i64> = row.get("room_deleted");
+    if room_deleted != Some(0) {
+        return Err(DomainError::not_found("room_not_found", "聊天室不存在"));
+    }
+    let ch_deleted: i64 = row.get("is_deleted");
+    if ch_deleted != 0 {
+        return Err(DomainError::conflict("channel_unavailable", "频道已删除"));
+    }
+    let status: String = row.get("status");
+    if status == "archived" {
+        return Err(DomainError::conflict(
+            "channel_archived",
+            "频道已归档，当前为只读",
+        ));
+    }
+    Ok(())
+}
+
+async fn require_active_channel_pg_conn(
+    conn: &mut PgConnection,
+    room_id: &str,
+    channel_id: &str,
+) -> Result<(), DomainError> {
+    let row = sqlx::query(
+        "SELECT c.status, c.is_deleted, r.is_deleted AS room_deleted
+         FROM channels c
+         LEFT JOIN rooms r ON r.id = c.room_id
+         WHERE c.room_id = $1 AND c.id = $2",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let Some(row) = row else {
+        return Err(DomainError::not_found("channel_not_found", "频道不存在"));
+    };
+    let room_deleted: Option<bool> = row.get("room_deleted");
+    if room_deleted != Some(false) {
+        return Err(DomainError::not_found("room_not_found", "聊天室不存在"));
+    }
+    let ch_deleted: bool = row.get("is_deleted");
+    if ch_deleted {
+        return Err(DomainError::conflict("channel_unavailable", "频道已删除"));
+    }
+    let status: String = row.get("status");
+    if status == "archived" {
+        return Err(DomainError::conflict(
+            "channel_archived",
+            "频道已归档，当前为只读",
+        ));
+    }
+    Ok(())
+}
+
+async fn require_active_member_sqlite_conn(
+    conn: &mut SqliteConnection,
+    room_id: &str,
+    channel_id: &str,
+    member_id: Option<&str>,
+) -> Result<(), DomainError> {
+    let Some(mid) = member_id else {
+        return Ok(());
+    };
+    let exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM members WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0 LIMIT 1",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(mid)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    if exists.is_none() {
+        return Err(DomainError::not_found("member_not_found", "频道成员不存在"));
+    }
+    Ok(())
+}
+
+async fn require_active_member_pg_conn(
+    conn: &mut PgConnection,
+    room_id: &str,
+    channel_id: &str,
+    member_id: Option<&str>,
+) -> Result<(), DomainError> {
+    let Some(mid) = member_id else {
+        return Ok(());
+    };
+    let exists: Option<i64> = sqlx::query_scalar(
+        "SELECT 1::bigint FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted LIMIT 1",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(mid)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    if exists.is_none() {
+        return Err(DomainError::not_found("member_not_found", "频道成员不存在"));
+    }
+    Ok(())
+}
+
+fn apply_task_patch(original: &Task, patch: &TaskPatch, now: DateTime<Utc>) -> Task {
+    let mut task = original.clone();
+    if let Some(ref title) = patch.title {
+        task.title = title.trim().to_string();
+    }
+    if let Some(ref desc) = patch.description {
+        task.description = normalize_blank_text(desc.clone());
+    }
+    if patch.clear_parent {
+        task.parent_task_id = None;
+    } else if let Some(ref parent) = patch.parent_task_id {
+        task.parent_task_id = parent.clone();
+    }
+    if let Some(ref deps) = patch.depends_on_task_ids {
+        task.depends_on_task_ids = dedup_preserve_order(deps.clone());
+    }
+    if patch.clear_assignee {
+        task.assignee_member_id = None;
+    } else if let Some(ref assignee) = patch.assignee_member_id {
+        task.assignee_member_id = assignee.clone();
+    }
+    if let Some(ref note) = patch.note {
+        task.note = normalize_blank_text(note.clone());
+    }
+    if let Some(src_seq) = patch.source_message_seq {
+        task.source_message_seq = src_seq;
+    }
+    if let Some(next_status) = patch.status {
+        if next_status != original.status {
+            task.apply_status_timing(next_status, now);
+        }
+    }
+    task
+}
 
 fn task_from_sqlite(row: &SqliteRow, deps: Vec<String>) -> Task {
     let status_raw: String = row.get("status");
@@ -307,17 +481,35 @@ async fn soft_delete_task_sqlite_conn(
     .await
     .map_err(map_sqlx_error)?;
 
-    sqlx::query(
+    let affected_owners: Vec<String> = sqlx::query_scalar(
         "DELETE FROM task_dependencies
-         WHERE room_id = ? AND channel_id = ? AND (task_id = ? OR depends_on_task_id = ?)",
+         WHERE room_id = ? AND channel_id = ? AND (task_id = ? OR depends_on_task_id = ?)
+         RETURNING task_id",
     )
     .bind(room_id)
     .bind(channel_id)
     .bind(task_id)
     .bind(task_id)
-    .execute(&mut *conn)
+    .fetch_all(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
+
+    let mut seen_owners = HashSet::new();
+    for owner_id in affected_owners {
+        if owner_id != task_id && seen_owners.insert(owner_id.clone()) {
+            sqlx::query(
+                "UPDATE tasks SET updated_at = ?
+                 WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+            )
+            .bind(&at_str)
+            .bind(room_id)
+            .bind(channel_id)
+            .bind(&owner_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(map_sqlx_error)?;
+        }
+    }
 
     sqlx::query(
         "UPDATE tasks SET is_deleted = 1, deleted_at = ?, updated_at = ?
@@ -355,16 +547,34 @@ async fn soft_delete_task_pg_conn(
     .await
     .map_err(map_sqlx_error)?;
 
-    sqlx::query(
+    let affected_owners: Vec<String> = sqlx::query_scalar(
         "DELETE FROM task_dependencies
-         WHERE room_id = $1 AND channel_id = $2 AND (task_id = $3 OR depends_on_task_id = $3)",
+         WHERE room_id = $1 AND channel_id = $2 AND (task_id = $3 OR depends_on_task_id = $3)
+         RETURNING task_id",
     )
     .bind(room_id)
     .bind(channel_id)
     .bind(task_id)
-    .execute(&mut *conn)
+    .fetch_all(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
+
+    let mut seen_owners = HashSet::new();
+    for owner_id in affected_owners {
+        if owner_id != task_id && seen_owners.insert(owner_id.clone()) {
+            sqlx::query(
+                "UPDATE tasks SET updated_at = $1
+                 WHERE room_id = $2 AND channel_id = $3 AND id = $4 AND NOT is_deleted",
+            )
+            .bind(at)
+            .bind(room_id)
+            .bind(channel_id)
+            .bind(&owner_id)
+            .execute(&mut *conn)
+            .await
+            .map_err(map_sqlx_error)?;
+        }
+    }
 
     sqlx::query(
         "UPDATE tasks SET is_deleted = true, deleted_at = $1, updated_at = $1
@@ -462,12 +672,19 @@ impl Storage {
         }
     }
 
-    /// Atomically lock the channel, allocate `MAX(seq) + 1`, validate the parent/dependency DAG,
-    /// and insert the task and its dependencies inside a single transaction.
+    /// Atomically lock the channel, verify it is active, allocate `MAX(seq) + 1`,
+    /// validate assignee & parent/dependency DAG, and insert the task + dependencies + event
+    /// inside a single transaction.
     pub async fn create_task_atomic(&self, task: &mut Task) -> Result<Task, DomainError> {
+        task.description = normalize_blank_text(task.description.take());
+        task.note = normalize_blank_text(task.note.take());
+        task.depends_on_task_ids =
+            dedup_preserve_order(std::mem::take(&mut task.depends_on_task_ids));
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
+                require_active_channel_sqlite_conn(&mut tx, &task.room_id, &task.channel_id)
+                    .await?;
                 let max_seq: Option<i64> = sqlx::query_scalar(
                     "SELECT MAX(seq) FROM tasks WHERE room_id = ? AND channel_id = ?",
                 )
@@ -478,6 +695,14 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 task.seq = max_seq.unwrap_or(0) + 1;
 
+                task.validate_fields()?;
+                require_active_member_sqlite_conn(
+                    &mut tx,
+                    &task.room_id,
+                    &task.channel_id,
+                    task.assignee_member_id.as_deref(),
+                )
+                .await?;
                 let existing =
                     list_tasks_sqlite_conn(&mut tx, &task.room_id, &task.channel_id).await?;
                 validate_task_graph(&existing, task)?;
@@ -497,6 +722,7 @@ impl Storage {
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
                 lock_channel_pg(&mut tx, &task.room_id, &task.channel_id).await?;
+                require_active_channel_pg_conn(&mut tx, &task.room_id, &task.channel_id).await?;
                 let max_seq: Option<i64> = sqlx::query_scalar(
                     "SELECT MAX(seq) FROM tasks WHERE room_id = $1 AND channel_id = $2",
                 )
@@ -507,6 +733,14 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 task.seq = max_seq.unwrap_or(0) + 1;
 
+                task.validate_fields()?;
+                require_active_member_pg_conn(
+                    &mut tx,
+                    &task.room_id,
+                    &task.channel_id,
+                    task.assignee_member_id.as_deref(),
+                )
+                .await?;
                 let existing = list_tasks_pg_conn(&mut tx, &task.room_id, &task.channel_id).await?;
                 validate_task_graph(&existing, task)?;
 
@@ -521,6 +755,85 @@ impl Storage {
                 .await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(task.clone())
+            }
+        }
+    }
+
+    /// Atomically lock the channel, verify it is active and the task is non-deleted,
+    /// read the latest row, apply `patch`, validate assignee & DAG, and persist + emit event
+    /// only when the task actually changed (eliminating concurrent PATCH lost updates).
+    pub async fn update_task_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        task_id: &str,
+        patch: &TaskPatch,
+        now: DateTime<Utc>,
+    ) -> Result<Task, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                require_active_channel_sqlite_conn(&mut tx, room_id, channel_id).await?;
+                let existing = list_tasks_sqlite_conn(&mut tx, room_id, channel_id).await?;
+                let original = existing
+                    .iter()
+                    .find(|t| t.id == task_id)
+                    .cloned()
+                    .ok_or_else(|| DomainError::not_found("task_not_found", "任务不存在"))?;
+
+                let mut task = apply_task_patch(&original, patch, now);
+                if !patch.clear_assignee {
+                    if let Some(ref assignee) = patch.assignee_member_id {
+                        require_active_member_sqlite_conn(
+                            &mut tx,
+                            room_id,
+                            channel_id,
+                            assignee.as_deref(),
+                        )
+                        .await?;
+                    }
+                }
+                if task != original {
+                    task.updated_at = now;
+                    validate_task_graph(&existing, &task)?;
+                    upsert_task_sqlite_conn(&mut tx, &task).await?;
+                    append_task_event_sqlite_conn(&mut tx, room_id, channel_id, task_id, now)
+                        .await?;
+                }
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(task)
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                require_active_channel_pg_conn(&mut tx, room_id, channel_id).await?;
+                let existing = list_tasks_pg_conn(&mut tx, room_id, channel_id).await?;
+                let original = existing
+                    .iter()
+                    .find(|t| t.id == task_id)
+                    .cloned()
+                    .ok_or_else(|| DomainError::not_found("task_not_found", "任务不存在"))?;
+
+                let mut task = apply_task_patch(&original, patch, now);
+                if !patch.clear_assignee {
+                    if let Some(ref assignee) = patch.assignee_member_id {
+                        require_active_member_pg_conn(
+                            &mut tx,
+                            room_id,
+                            channel_id,
+                            assignee.as_deref(),
+                        )
+                        .await?;
+                    }
+                }
+                if task != original {
+                    task.updated_at = now;
+                    validate_task_graph(&existing, &task)?;
+                    upsert_task_pg_conn(&mut tx, &task).await?;
+                    append_task_event_pg_conn(&mut tx, room_id, channel_id, task_id, now).await?;
+                }
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(task)
             }
         }
     }
@@ -589,6 +902,7 @@ impl Storage {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
+                require_active_channel_sqlite_conn(&mut tx, room_id, channel_id).await?;
                 let row = sqlx::query(
                     "SELECT parent_task_id FROM tasks
                      WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
@@ -619,6 +933,7 @@ impl Storage {
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
                 lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                require_active_channel_pg_conn(&mut tx, room_id, channel_id).await?;
                 let row = sqlx::query(
                     "SELECT parent_task_id FROM tasks
                      WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
@@ -689,6 +1004,7 @@ impl Storage {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
+                require_active_channel_sqlite_conn(&mut tx, room_id, channel_id).await?;
                 let tasks = list_tasks_sqlite_conn(&mut tx, room_id, channel_id).await?;
                 let mut parents: HashMap<String, Option<String>> = tasks
                     .iter()
@@ -726,6 +1042,7 @@ impl Storage {
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
                 lock_channel_pg(&mut tx, room_id, channel_id).await?;
+                require_active_channel_pg_conn(&mut tx, room_id, channel_id).await?;
                 let tasks = list_tasks_pg_conn(&mut tx, room_id, channel_id).await?;
                 let mut parents: HashMap<String, Option<String>> = tasks
                     .iter()
@@ -760,5 +1077,176 @@ impl Storage {
                 Ok(deleted)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{migrate_sqlite, open_sqlite_pool};
+    use conflua_domain::models::{Channel, ChannelStatus, Room, WorkspaceKind};
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn update_task_atomic_prevents_lost_updates_rejects_deleted_and_refreshes_dep_owners() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("tasks_atomic.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 8).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let t0 = Utc::now();
+
+        storage
+            .insert_room(&Room {
+                id: "r1".into(),
+                name: "room".into(),
+                workspace_path: dir.path().to_string_lossy().to_string(),
+                raw_workspace_path: dir.path().to_string_lossy().to_string(),
+                description: String::new(),
+                created_at: Some(t0),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .insert_channel(&Channel {
+                id: "c1".into(),
+                room_id: "r1".into(),
+                name: "general".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: true,
+                status: ChannelStatus::Active,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(t0),
+                archived_at: None,
+            })
+            .await
+            .unwrap();
+
+        let mut dep = Task {
+            id: "t-dep".into(),
+            room_id: "r1".into(),
+            channel_id: "c1".into(),
+            seq: 0,
+            parent_task_id: None,
+            depends_on_task_ids: vec![],
+            title: "Dep".into(),
+            description: Some("   ".into()),
+            status: TaskStatus::Todo,
+            assignee_member_id: None,
+            created_by_member_id: None,
+            note: Some("".into()),
+            source_message_seq: None,
+            created_at: t0,
+            updated_at: t0,
+            started_at: None,
+            finished_at: None,
+        };
+        let dep = storage.create_task_atomic(&mut dep).await.unwrap();
+        assert_eq!(dep.description, None);
+        assert_eq!(dep.note, None);
+
+        let mut owner = Task {
+            id: "t-owner".into(),
+            room_id: "r1".into(),
+            channel_id: "c1".into(),
+            seq: 0,
+            parent_task_id: None,
+            depends_on_task_ids: vec!["t-dep".into(), "t-dep".into()],
+            title: "Owner".into(),
+            description: None,
+            status: TaskStatus::Todo,
+            assignee_member_id: None,
+            created_by_member_id: None,
+            note: None,
+            source_message_seq: None,
+            created_at: t0,
+            updated_at: t0,
+            started_at: None,
+            finished_at: None,
+        };
+        let owner = storage.create_task_atomic(&mut owner).await.unwrap();
+        assert_eq!(owner.depends_on_task_ids, vec!["t-dep".to_string()]);
+
+        // Concurrent disjoint field patches must both survive (no lost update).
+        let s1 = storage.clone();
+        let s2 = storage.clone();
+        let h1 = tokio::spawn(async move {
+            s1.update_task_atomic(
+                "r1",
+                "c1",
+                "t-owner",
+                &TaskPatch {
+                    status: Some(TaskStatus::InProgress),
+                    ..Default::default()
+                },
+                Utc::now(),
+            )
+            .await
+            .unwrap()
+        });
+        let h2 = tokio::spawn(async move {
+            s2.update_task_atomic(
+                "r1",
+                "c1",
+                "t-owner",
+                &TaskPatch {
+                    note: Some(Some("progress note".into())),
+                    ..Default::default()
+                },
+                Utc::now(),
+            )
+            .await
+            .unwrap()
+        });
+        h1.await.unwrap();
+        h2.await.unwrap();
+
+        let latest = storage
+            .list_tasks("r1", "c1")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == "t-owner")
+            .unwrap();
+        assert_eq!(latest.status, TaskStatus::InProgress);
+        assert_eq!(latest.note.as_deref(), Some("progress note"));
+
+        // Deleting `t-dep` refreshes `t-owner.updated_at` and removes its dependency.
+        let t_del = latest.updated_at + chrono::Duration::seconds(5);
+        storage
+            .delete_task_atomic("r1", "c1", "t-dep", t_del)
+            .await
+            .unwrap();
+        let after_del = storage
+            .list_tasks("r1", "c1")
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|t| t.id == "t-owner")
+            .unwrap();
+        assert!(after_del.depends_on_task_ids.is_empty());
+        assert_eq!(after_del.updated_at, t_del);
+
+        // Updating deleted `t-dep` must return 404 task_not_found, not silently upsert.
+        let err = storage
+            .update_task_atomic(
+                "r1",
+                "c1",
+                "t-dep",
+                &TaskPatch {
+                    title: Some("Ghost".into()),
+                    ..Default::default()
+                },
+                Utc::now(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "task_not_found");
     }
 }
