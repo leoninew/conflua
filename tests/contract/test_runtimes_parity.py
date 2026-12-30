@@ -71,9 +71,10 @@ def record(entry):
 if "--version" in sys.argv:
     print("codex-cli 0.99.0")
     raise SystemExit(0)
-loaded = {{"stub-th-1"}}
+loaded = {{"01960000-0000-7000-8000-000000000001"}}
 archived = set()
 active_turns = {{}}
+thread_cwds = {{}}
 
 def thread_obj(tid):
     status = "active" if tid in active_turns else "idle"
@@ -84,6 +85,7 @@ def thread_obj(tid):
         "name": "Stub Codex Thread",
         "preview": "Stub Codex Thread",
         "model": "gpt-5.4",
+        "cwd": thread_cwds.get(tid, ""),
         "archived": tid in archived,
     }}
 
@@ -102,38 +104,44 @@ for raw in sys.stdin:
         continue
     elif method == "thread/list":
         want_archived = bool(params.get("archived"))
+        req_cwd = params.get("cwd")
+        if req_cwd:
+            thread_cwds["01960000-0000-7000-8000-000000000001"] = req_cwd
         if want_archived:
             tids = sorted(archived)
         else:
-            tids = ["stub-th-1"] if "stub-th-1" not in archived else []
+            default_tid = "01960000-0000-7000-8000-000000000001"
+            tids = [default_tid] if default_tid not in archived else []
         result = {{"data": [thread_obj(t) for t in tids]}}
     elif method == "thread/loaded/list":
         result = {{"data": sorted(loaded)}}
     elif method == "thread/read":
-        tid = params.get("threadId", "stub-th-1")
+        tid = params.get("threadId", "01960000-0000-7000-8000-000000000001")
         result = {{"thread": thread_obj(tid)}}
     elif method == "thread/start":
-        tid = "stub-th-new"
+        tid = "01960000-0000-7000-8000-000000000002"
+        if params.get("cwd"):
+            thread_cwds[tid] = params["cwd"]
         loaded.add(tid)
         archived.discard(tid)
         result = {{"thread": thread_obj(tid)}}
     elif method == "thread/resume":
-        tid = params.get("threadId", "stub-th-1")
+        tid = params.get("threadId", "01960000-0000-7000-8000-000000000001")
         loaded.add(tid)
         archived.discard(tid)
         result = {{"thread": thread_obj(tid)}}
     elif method == "thread/unarchive":
-        tid = params.get("threadId", "stub-th-1")
+        tid = params.get("threadId", "01960000-0000-7000-8000-000000000001")
         archived.discard(tid)
         result = {{}}
     elif method == "thread/archive":
-        tid = params.get("threadId", "stub-th-1")
+        tid = params.get("threadId", "01960000-0000-7000-8000-000000000001")
         loaded.discard(tid)
         archived.add(tid)
         active_turns.pop(tid, None)
         result = {{}}
     elif method == "thread/queue/add":
-        tid = params.get("threadId", "stub-th-1")
+        tid = params.get("threadId", "01960000-0000-7000-8000-000000000001")
         cid = params.get("clientUserMessageId", "")
         active_turns[tid] = "turn-stub-1"
         sys.stdout.write(
@@ -151,7 +159,7 @@ for raw in sys.stdin:
         )
         result = {{"queuedSubmission": {{"id": "qs-stub-1", "clientUserMessageId": cid}}}}
     elif method == "thread/turns/list":
-        tid = params.get("threadId", "stub-th-1")
+        tid = params.get("threadId", "01960000-0000-7000-8000-000000000001")
         turn_id = active_turns.get(tid)
         turn_rows = (
             [
@@ -172,7 +180,7 @@ for raw in sys.stdin:
         )
         result = {{"data": turn_rows}}
     elif method == "turn/interrupt":
-        tid = params.get("threadId", "stub-th-1")
+        tid = params.get("threadId", "01960000-0000-7000-8000-000000000001")
         active_turns.pop(tid, None)
         result = {{"interrupted": True}}
     elif method == "model/list":
@@ -388,7 +396,7 @@ def test_session_lifecycle_delivery_and_terminal_streams(
     )
     assert len(sessions) == 1
     session_id = str(sessions[0]["id"])
-    assert session_id == "stub-th-1"
+    assert session_id == "01960000-0000-7000-8000-000000000001"
 
     member = _api_json(
         core_server,
@@ -459,7 +467,7 @@ def test_session_lifecycle_delivery_and_terminal_streams(
         f"/api/channel/{channel_id}/member/{member_id}/interrupt",
         expected_status=200,
     )
-    assert intr["interrupted"] is True
+    assert intr["status"] == "interrupted"
     bound_err = _api_json(
         core_server,
         "POST",

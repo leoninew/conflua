@@ -824,18 +824,87 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         Ok(worker.snapshot())
     }
 
+    pub fn active_worker_session_ids(&self) -> Vec<String> {
+        let mut map = self.workers.lock().unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, w| w.is_alive());
+        map.keys().cloned().collect()
+    }
+
     pub fn session_presence(&self, session_id: &str) -> (SessionStatus, String) {
         let rt = self.dialect.runtime();
         let status = self
             .get_live_worker(session_id)
             .map(|w| w.status())
-            .unwrap_or(SessionStatus::Unavailable);
+            .unwrap_or(SessionStatus::Offline);
         (status, activity_label(rt, status))
     }
 
     pub async fn open_session(&self, session_id: &str, cwd: &str) -> RuntimeResult<AcpOpenState> {
         let worker = self.ensure_worker(session_id, cwd).await?;
         Ok(worker.open_state())
+    }
+
+    /// Resume an ACP session, verifying its existence when no live worker is attached and
+    /// preserving any real session title (never overwriting DB titles with a bare UUID).
+    pub async fn resume_session_info(
+        &self,
+        session_id: &str,
+        cwd: &str,
+    ) -> RuntimeResult<SessionInfo> {
+        if let Some(worker) = self.get_live_worker(session_id) {
+            return Ok(worker.snapshot());
+        }
+        let sessions = self.list_sessions(None).await?;
+        let summary = sessions
+            .into_iter()
+            .find(|s| s.id.eq_ignore_ascii_case(session_id))
+            .ok_or_else(|| RuntimeError::SessionUnavailable {
+                runtime: self.dialect.runtime().as_str().to_string(),
+                message: format!(
+                    "{} 中不存在该会话或会话已失效 (session not found: {session_id})",
+                    self.dialect.display_name()
+                ),
+            })?;
+        let resolved_cwd = if !cwd.trim().is_empty() {
+            cwd.to_string()
+        } else if let Some(ref s_cwd) = summary.cwd {
+            if !s_cwd.trim().is_empty() {
+                s_cwd.clone()
+            } else {
+                return Err(RuntimeError::SessionUnavailable {
+                    runtime: self.dialect.runtime().as_str().to_string(),
+                    message: format!(
+                        "无法定位 {} 会话工作目录 (session not found: {session_id})",
+                        self.dialect.display_name()
+                    ),
+                });
+            }
+        } else {
+            return Err(RuntimeError::SessionUnavailable {
+                runtime: self.dialect.runtime().as_str().to_string(),
+                message: format!(
+                    "无法定位 {} 会话工作目录 (session not found: {session_id})",
+                    self.dialect.display_name()
+                ),
+            });
+        };
+        let worker = self.ensure_worker(session_id, &resolved_cwd).await?;
+        let mut snap = worker.snapshot();
+        let has_real_summary_title = !summary.name.trim().is_empty()
+            && !summary.name.eq_ignore_ascii_case(session_id)
+            && summary.name != "未命名会话";
+        let worker_has_real_title = !snap.name.trim().is_empty()
+            && !snap.name.eq_ignore_ascii_case(session_id)
+            && snap.name != "未命名会话";
+        if !worker_has_real_title {
+            if has_real_summary_title {
+                snap.name = summary.name;
+            } else {
+                // Leave empty so callers do not overwrite existing DB title with a bare UUID.
+                snap.name = String::new();
+            }
+        }
+        Ok(snap)
     }
 
     pub async fn session_model_state(
@@ -881,6 +950,43 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             }
         };
         let current = worker.open_state();
+        let mut known_models: Vec<ModelInfo> = current
+            .available_models
+            .iter()
+            .cloned()
+            .map(ModelInfo::from)
+            .collect();
+        if known_models.is_empty() {
+            known_models = self.list_models(None).await.unwrap_or_default();
+        }
+        if let Some(req_model) = model.map(str::trim).filter(|s| !s.is_empty()) {
+            if !known_models.is_empty() {
+                let Some(selected) = known_models.iter().find(|m| m.model_id == req_model) else {
+                    return Err(RuntimeError::RpcRejected {
+                        runtime: self.dialect.runtime().as_str().to_string(),
+                        code: -32602,
+                        message: "模型已不可用，请刷新列表".into(),
+                        data: Some(json!({ "confluaCode": "session_model_not_available" })),
+                    });
+                };
+                if let Some(req_effort) = reasoning_effort.map(str::trim).filter(|s| !s.is_empty())
+                {
+                    if !selected.supported_reasoning_efforts.is_empty()
+                        && !selected
+                            .supported_reasoning_efforts
+                            .iter()
+                            .any(|e| e == req_effort)
+                    {
+                        return Err(RuntimeError::RpcRejected {
+                            runtime: self.dialect.runtime().as_str().to_string(),
+                            code: -32602,
+                            message: "推理强度不受当前模型支持，请刷新列表".into(),
+                            data: Some(json!({ "confluaCode": "session_model_update_rejected" })),
+                        });
+                    }
+                }
+            }
+        }
         let updated = self
             .dialect
             .apply_model_and_effort(&worker.rpc, session_id, current, model, reasoning_effort)
@@ -964,7 +1070,7 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
                     let live_status = self
                         .get_live_worker(id)
                         .map(|w| w.status())
-                        .unwrap_or(SessionStatus::Idle);
+                        .unwrap_or(SessionStatus::Offline);
                     out.push(SessionInfo {
                         id: id.to_string(),
                         runtime: self.dialect.runtime(),
@@ -1136,7 +1242,25 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(session_id);
             if let Some(worker) = removed {
+                let was_alive = worker.is_alive();
                 worker.close(true, self.close_timeout()).await;
+                self.notify_activity(session_id);
+                if was_alive {
+                    return Ok(());
+                }
+            }
+            let sessions = self.list_sessions(None).await?;
+            let exists = sessions
+                .iter()
+                .any(|s| s.id.eq_ignore_ascii_case(session_id));
+            if !exists {
+                return Err(RuntimeError::SessionUnavailable {
+                    runtime: self.dialect.runtime().as_str().to_string(),
+                    message: format!(
+                        "{} 中不存在该会话或会话已失效 (session not found: {session_id})",
+                        self.dialect.display_name()
+                    ),
+                });
             }
             self.notify_activity(session_id);
             Ok(())
@@ -1432,7 +1556,7 @@ for line in sys.stdin:
         assert_eq!(agy.session_presence("s-b").0, SessionStatus::Idle);
 
         agy.close_session("s-a").await.unwrap();
-        assert_eq!(agy.session_presence("s-a").0, SessionStatus::Unavailable);
+        assert_eq!(agy.session_presence("s-a").0, SessionStatus::Offline);
         assert_eq!(agy.session_presence("s-b").0, SessionStatus::Idle);
 
         let receipt = agy
@@ -1781,7 +1905,7 @@ for line in sys.stdin:
         assert!(finished, "slow prompt should complete and return to Idle");
 
         agy.close_session(&info.id).await.unwrap();
-        assert_eq!(agy.session_presence(&info.id).0, SessionStatus::Unavailable);
+        assert_eq!(agy.session_presence(&info.id).0, SessionStatus::Offline);
 
         let calls = read_logged_calls(&calls_path);
         // Filter out the initial negative open_session attempt on fake_sid.

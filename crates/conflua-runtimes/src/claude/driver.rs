@@ -219,11 +219,18 @@ impl ClaudeRuntimeAdapter {
     }
 
     pub fn close_session(&self, session_id: &str) -> bool {
-        let removed = self
-            .workers
-            .lock()
-            .ok()
-            .and_then(|mut map| map.remove(session_id));
+        let canonical = Uuid::parse_str(session_id.trim())
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| session_id.trim().to_string());
+        let removed = self.workers.lock().ok().and_then(|mut map| {
+            map.remove(&canonical).or_else(|| {
+                let key = map
+                    .keys()
+                    .find(|k| k.eq_ignore_ascii_case(&canonical))
+                    .cloned()?;
+                map.remove(&key)
+            })
+        });
         if let Some(worker) = removed {
             worker.close();
             true

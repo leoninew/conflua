@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -15,14 +15,15 @@ use crate::agent_setup::{
     AgentPrefEntry, AgentSetupPreferencesProvider, AgentSetupService,
     LocalAgentEnvironmentInspector, LocalAgentInstaller,
 };
-use crate::claude::{ClaudeRuntimeAdapter, ClaudeRuntimeConfig};
+use crate::claude::{ClaudeError, ClaudeRuntimeAdapter, ClaudeRuntimeConfig};
+use crate::codex::adapter::CodexResumeError;
 use crate::codex::{
     CodexAdapter, CodexConfig, CodexInputPage, CodexQueueHead, CodexQueuePage, CodexTerminalBridge,
 };
 use crate::inline_skills::make_local_skill_id;
 use crate::plugin_sync::{
     deduplicate_skills, discover_skills_in_dir, is_newer, resolve_bundled_plugin_dir,
-    workspace_skills_dir, DiscoveredSkill,
+    sync_plugin_dir, workspace_skills_dir, DiscoveredSkill,
 };
 use crate::terminal::TerminalHub;
 use crate::traits::{
@@ -133,12 +134,83 @@ pub struct RuntimeManager {
     activity_cb: Arc<RwLock<Option<SessionActivityCallback>>>,
 }
 
+/// Structured session resume failure aligned with Python `MemberResumeConflictError` /
+/// `MemberResumeUnavailableError` and frontend `useMemberResume.ts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionResumeError {
+    pub code: &'static str,
+    pub message: String,
+    pub is_conflict: bool,
+    pub outcome: Option<&'static str>,
+    pub phase: &'static str,
+    pub session_id: String,
+    pub recovery: Option<&'static str>,
+    pub unarchived: bool,
+    pub runtime: &'static str,
+}
+
+impl From<CodexResumeError> for SessionResumeError {
+    fn from(err: CodexResumeError) -> Self {
+        Self {
+            code: err.code,
+            message: err.message,
+            is_conflict: err.is_conflict,
+            outcome: err.outcome,
+            phase: err.phase,
+            session_id: err.session_id,
+            recovery: err.recovery,
+            unarchived: err.unarchived,
+            runtime: "codex",
+        }
+    }
+}
+
+fn sync_bundled_plugin_for_runtime(runtime: AgentRuntime) -> bool {
+    let exe = std::env::current_exe().ok();
+    let cwd = std::env::current_dir().ok();
+    let Some(plugin_dir) = resolve_bundled_plugin_dir(exe.as_deref(), cwd.as_deref()) else {
+        return false;
+    };
+    let Some(home) = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+    else {
+        return false;
+    };
+    let kind = domain_to_runtime(runtime);
+    let rt_home = runtime_home_dir(&home, kind, true);
+    let dest = match kind {
+        RuntimeKind::Antigravity => rt_home.join("plugins").join("conflua"),
+        RuntimeKind::Codex => rt_home
+            .join("plugins")
+            .join("cache")
+            .join("conflua-local")
+            .join("conflua")
+            .join("local"),
+        RuntimeKind::Claude => rt_home.join("plugins").join("conflua"),
+        RuntimeKind::Grok => rt_home.join("installed-plugins").join("conflua"),
+    };
+    match sync_plugin_dir(&plugin_dir, &dest) {
+        Ok(_) => true,
+        Err(err) => {
+            tracing::warn!(
+                runtime = kind.as_str(),
+                dest = %dest.display(),
+                error = %err,
+                "post-install bundled plugin sync failed"
+            );
+            false
+        }
+    }
+}
+
 impl RuntimeManager {
     pub fn new(config: RuntimeManagerConfig, prefs_fn: PreferencesSnapshotFn) -> Self {
         let setup_prefs = Arc::new(ClosureSetupPrefs(Arc::clone(&prefs_fn)));
         let inspector = Arc::new(LocalAgentEnvironmentInspector::default());
         let installer = Arc::new(LocalAgentInstaller::default());
-        let agent_setup = AgentSetupService::new(setup_prefs, inspector, installer);
+        let agent_setup = AgentSetupService::new(setup_prefs, inspector, installer)
+            .with_on_install_succeeded(Arc::new(sync_bundled_plugin_for_runtime));
         let terminal_hub = TerminalHub::default();
         let codex_terminal_bridge =
             Arc::new(CodexTerminalBridge::new(Arc::new(terminal_hub.clone())));
@@ -447,20 +519,19 @@ impl RuntimeManager {
         }
     }
 
-    pub fn runtime_for_session(&self, session_id: &str) -> RuntimeKind {
-        if let Ok(map) = self.session_runtimes.lock() {
-            if let Some(kind) = map.get(session_id) {
-                return *kind;
-            }
-            if let Some((_, kind)) = map
-                .iter()
-                .find(|(k, _)| Self::same_session_id(k, session_id))
-            {
-                return *kind;
-            }
+    pub fn known_runtime_for_session(&self, session_id: &str) -> Option<RuntimeKind> {
+        let map = self.session_runtimes.lock().ok()?;
+        if let Some(kind) = map.get(session_id) {
+            return Some(*kind);
         }
-        // Default heuristic when runtime wasn't registered yet.
-        RuntimeKind::Codex
+        map.iter()
+            .find(|(k, _)| Self::same_session_id(k, session_id))
+            .map(|(_, kind)| *kind)
+    }
+
+    pub fn runtime_for_session(&self, session_id: &str) -> RuntimeKind {
+        self.known_runtime_for_session(session_id)
+            .unwrap_or(RuntimeKind::Codex)
     }
 
     async fn find_session_in_runtime(
@@ -482,7 +553,7 @@ impl RuntimeManager {
             },
             RuntimeKind::Antigravity => {
                 let (live_status, _) = cached.agy.session_presence(session_id);
-                if live_status != SessionStatus::Unavailable {
+                if matches!(live_status, SessionStatus::Idle | SessionStatus::Active) {
                     let open_state = cached.agy.open_session(session_id, "").await.ok();
                     if let Ok(sessions) = cached.agy.list_sessions(None).await {
                         if let Some(mut found) = sessions
@@ -525,7 +596,7 @@ impl RuntimeManager {
             }
             RuntimeKind::Grok => {
                 let (live_status, _) = cached.grok.session_presence(session_id);
-                if live_status != SessionStatus::Unavailable {
+                if matches!(live_status, SessionStatus::Idle | SessionStatus::Active) {
                     let open_state = cached.grok.open_session(session_id, "").await.ok();
                     if let Ok(sessions) = cached.grok.list_sessions(None).await {
                         if let Some(mut found) = sessions
@@ -566,13 +637,8 @@ impl RuntimeManager {
                     .into_iter()
                     .find(|s| Self::same_session_id(&s.id, session_id)))
             }
-            RuntimeKind::Claude => Ok(cached.claude.find_session(session_id).map(|c| {
-                let extra = if c.status == "offline" {
-                    json!({ "status": "offline" })
-                } else {
-                    Value::Null
-                };
-                SessionInfo {
+            RuntimeKind::Claude => {
+                Ok(cached.claude.find_session(session_id).map(|c| SessionInfo {
                     id: c.id,
                     runtime: RuntimeKind::Claude,
                     provider: if c.provider.trim().is_empty() {
@@ -584,6 +650,7 @@ impl RuntimeManager {
                     status: match c.status.as_str() {
                         "active" | "busy" => SessionStatus::Active,
                         "idle" => SessionStatus::Idle,
+                        "offline" => SessionStatus::Offline,
                         "error" => SessionStatus::Error,
                         _ => SessionStatus::Unavailable,
                     },
@@ -592,9 +659,9 @@ impl RuntimeManager {
                     reasoning_effort: c.reasoning_effort,
                     cwd: c.cwd,
                     updated_at: None,
-                    extra,
-                }
-            })),
+                    extra: Value::Null,
+                }))
+            }
         }
     }
 
@@ -628,7 +695,6 @@ impl RuntimeManager {
             }
         }
 
-        let mut any_succeeded = false;
         let mut last_error: Option<RuntimeError> = None;
         for kind in candidates {
             match self
@@ -639,21 +705,96 @@ impl RuntimeManager {
                     self.remember_session_runtime(&info.id, kind);
                     return Ok(Some(info));
                 }
-                Ok(None) => {
-                    any_succeeded = true;
-                }
+                Ok(None) => {}
                 Err(err) => {
                     last_error = Some(err);
                 }
             }
         }
 
-        if !any_succeeded {
-            if let Some(err) = last_error {
-                return Err(err);
-            }
+        if let Some(err) = last_error {
+            return Err(err);
         }
         Ok(None)
+    }
+
+    /// Return the subset of `session_ids` currently connected/live on their respective runtimes.
+    pub async fn connected_sessions(
+        &self,
+        session_ids: &[String],
+    ) -> RuntimeResult<HashSet<String>> {
+        if session_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let cached = self.snapshot_adapters();
+        let mut by_rt: HashMap<RuntimeKind, Vec<String>> = HashMap::new();
+        for sid in session_ids {
+            by_rt
+                .entry(self.runtime_for_session(sid))
+                .or_default()
+                .push(sid.clone());
+        }
+        let mut connected = HashSet::new();
+        for (kind, ids) in by_rt {
+            match kind {
+                RuntimeKind::Codex => {
+                    let found = cached.codex.connected_thread_ids(&ids).await?;
+                    connected.extend(found);
+                }
+                RuntimeKind::Antigravity => {
+                    let active = cached.agy.active_worker_session_ids();
+                    for sid in ids {
+                        if active.iter().any(|a| Self::same_session_id(a, &sid)) {
+                            connected.insert(sid);
+                        }
+                    }
+                }
+                RuntimeKind::Grok => {
+                    let active = cached.grok.active_worker_session_ids();
+                    for sid in ids {
+                        if active.iter().any(|a| Self::same_session_id(a, &sid)) {
+                            connected.insert(sid);
+                        }
+                    }
+                }
+                RuntimeKind::Claude => {
+                    let active = cached.claude.active_worker_session_ids();
+                    for sid in ids {
+                        if active.iter().any(|a| Self::same_session_id(a, &sid)) {
+                            connected.insert(sid);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(connected)
+    }
+
+    /// Return all currently active hosted/managed session IDs across ACP and Claude workers.
+    pub fn active_managed_session_ids(&self) -> Vec<String> {
+        let cached = self.snapshot_adapters();
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for (kind, ids) in [
+            (
+                RuntimeKind::Antigravity,
+                cached.agy.active_worker_session_ids(),
+            ),
+            (RuntimeKind::Grok, cached.grok.active_worker_session_ids()),
+            (
+                RuntimeKind::Claude,
+                cached.claude.active_worker_session_ids(),
+            ),
+        ] {
+            for sid in ids {
+                self.remember_session_runtime(&sid, kind);
+                let key = sid.to_ascii_lowercase();
+                if seen.insert(key) {
+                    out.push(sid);
+                }
+            }
+        }
+        out
     }
 
     pub async fn list_sessions(
@@ -678,6 +819,7 @@ impl RuntimeManager {
                     status: match c.status.as_str() {
                         "active" | "busy" => SessionStatus::Active,
                         "idle" => SessionStatus::Idle,
+                        "offline" => SessionStatus::Offline,
                         "error" => SessionStatus::Error,
                         _ => SessionStatus::Unavailable,
                     },
@@ -797,17 +939,40 @@ impl RuntimeManager {
                 }
             }
             RuntimeKind::Codex => {
-                let thread_info = cached.codex.read_thread(session_id).await.ok();
-                let provider = thread_info
-                    .as_ref()
-                    .map(|t| t.provider.clone())
-                    .or_else(|| {
-                        stored_provider
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(ToOwned::to_owned)
-                    })
-                    .unwrap_or_else(|| "openai".to_string());
+                let thread_info =
+                    cached
+                        .codex
+                        .read_thread(session_id)
+                        .await
+                        .map_err(|err| match err {
+                            RuntimeError::SessionUnavailable { .. }
+                            | RuntimeError::RpcRejected { .. } => RuntimeError::RpcRejected {
+                                runtime: "codex".into(),
+                                code: -32000,
+                                message: "会话当前不可用".into(),
+                                data: Some(
+                                    json!({ "confluaCode": "session_model_target_unavailable" }),
+                                ),
+                            },
+                            other => other,
+                        })?;
+                if !thread_info.is_usable() {
+                    return Err(RuntimeError::RpcRejected {
+                        runtime: "codex".into(),
+                        code: -32000,
+                        message: "会话当前不可用".into(),
+                        data: Some(json!({ "confluaCode": "session_model_target_unavailable" })),
+                    });
+                }
+                let provider = if !thread_info.provider.trim().is_empty() {
+                    thread_info.provider.clone()
+                } else {
+                    stored_provider
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| "openai".to_string())
+                };
                 let mut models = cached
                     .codex
                     .list_models_for_provider(Some(&provider))
@@ -816,12 +981,10 @@ impl RuntimeManager {
                     models = cached.codex.list_models_for_provider(None).await?;
                 }
                 let current_model = thread_info
-                    .as_ref()
-                    .and_then(|t| t.model.clone())
+                    .model
+                    .clone()
                     .or_else(|| stored_model.map(ToOwned::to_owned));
-                let current_effort = thread_info
-                    .as_ref()
-                    .and_then(|t| t.reasoning_effort.clone());
+                let current_effort = thread_info.reasoning_effort.clone();
                 SessionModelCatalog {
                     session_id: session_id.to_string(),
                     provider,
@@ -945,9 +1108,29 @@ impl RuntimeManager {
                     .claude
                     .update_model(session_id, cwd, target_model, reasoning_effort)
                     .await
-                    .map_err(|e| RuntimeError::Disconnected {
-                        runtime: "claude".into(),
-                        message: e.to_string(),
+                    .map_err(|e| match e {
+                        ClaudeError::Rejected(msg) => {
+                            let code = if msg.contains("session_model_not_available") {
+                                "session_model_not_available"
+                            } else {
+                                "session_model_update_rejected"
+                            };
+                            RuntimeError::RpcRejected {
+                                runtime: "claude".into(),
+                                code: -32602,
+                                message: msg,
+                                data: Some(json!({ "confluaCode": code })),
+                            }
+                        }
+                        ClaudeError::Timeout(msg) => RuntimeError::SubmissionUnknown {
+                            runtime: "claude".into(),
+                            method: "model_update".into(),
+                            message: msg,
+                        },
+                        other => RuntimeError::Disconnected {
+                            runtime: "claude".into(),
+                            message: other.to_string(),
+                        },
                     })?;
                 SessionModelCatalog {
                     session_id: c.session_id,
@@ -1212,12 +1395,29 @@ impl RuntimeManager {
             RuntimeKind::Antigravity => cached.agy.interrupt(session_id).await,
             RuntimeKind::Grok => cached.grok.interrupt(session_id).await,
             RuntimeKind::Claude => {
-                let r = cached.claude.interrupt(session_id).await.map_err(|e| {
-                    RuntimeError::Disconnected {
-                        runtime: "claude".into(),
-                        message: e.to_string(),
-                    }
-                })?;
+                let r = cached
+                    .claude
+                    .interrupt(session_id)
+                    .await
+                    .map_err(|e| match e {
+                        ClaudeError::Rejected(msg) => RuntimeError::RpcRejected {
+                            runtime: "claude".into(),
+                            code: -32000,
+                            message: msg,
+                            data: Some(json!({ "confluaCode": "session_interrupt_rejected" })),
+                        },
+                        ClaudeError::Timeout(msg) | ClaudeError::Disconnected(msg) => {
+                            RuntimeError::SubmissionUnknown {
+                                runtime: "claude".into(),
+                                method: "interrupt".into(),
+                                message: msg,
+                            }
+                        }
+                        other => RuntimeError::Disconnected {
+                            runtime: "claude".into(),
+                            message: other.to_string(),
+                        },
+                    })?;
                 Ok(InterruptResult {
                     session_id: session_id.to_string(),
                     interrupted: r.status != "not_running",
@@ -1227,51 +1427,72 @@ impl RuntimeManager {
         }
     }
 
-    pub async fn resume_session(&self, session_id: &str, cwd: &str) -> RuntimeResult<SessionInfo> {
+    #[allow(clippy::result_large_err)]
+    pub async fn resume_session_detailed(
+        &self,
+        session_id: &str,
+        cwd: &str,
+    ) -> Result<SessionInfo, SessionResumeError> {
         let kind = self.runtime_for_session(session_id);
         let cached = self.snapshot_adapters();
         match kind {
-            RuntimeKind::Codex => cached.codex.resume_thread(session_id, cwd).await,
-            RuntimeKind::Antigravity => {
-                let st = cached.agy.open_session(session_id, cwd).await?;
-                Ok(SessionInfo {
-                    id: session_id.to_string(),
-                    runtime: RuntimeKind::Antigravity,
-                    provider: "antigravity".into(),
-                    name: session_id.to_string(),
-                    status: SessionStatus::Idle,
-                    archived: false,
-                    model: st.current_model_id,
-                    reasoning_effort: st.current_reasoning_effort,
-                    cwd: Some(cwd.to_string()),
-                    updated_at: None,
-                    extra: Value::Null,
-                })
-            }
-            RuntimeKind::Grok => {
-                let st = cached.grok.open_session(session_id, cwd).await?;
-                Ok(SessionInfo {
-                    id: session_id.to_string(),
-                    runtime: RuntimeKind::Grok,
-                    provider: "grok".into(),
-                    name: session_id.to_string(),
-                    status: SessionStatus::Idle,
-                    archived: false,
-                    model: st.current_model_id,
-                    reasoning_effort: st.current_reasoning_effort,
-                    cwd: Some(cwd.to_string()),
-                    updated_at: None,
-                    extra: Value::Null,
-                })
-            }
+            RuntimeKind::Codex => cached
+                .codex
+                .resume_thread_structured(session_id, cwd)
+                .await
+                .map_err(SessionResumeError::from),
+            RuntimeKind::Antigravity => cached
+                .agy
+                .resume_session_info(session_id, cwd)
+                .await
+                .map_err(|err| {
+                    Self::map_acp_resume_error(RuntimeKind::Antigravity, session_id, err)
+                }),
+            RuntimeKind::Grok => cached
+                .grok
+                .resume_session_info(session_id, cwd)
+                .await
+                .map_err(|err| Self::map_acp_resume_error(RuntimeKind::Grok, session_id, err)),
             RuntimeKind::Claude => {
                 let info = cached
                     .claude
                     .resume_session(session_id, Some(cwd))
                     .await
-                    .map_err(|e| RuntimeError::SessionUnavailable {
-                        runtime: "claude".into(),
-                        message: e.to_string(),
+                    .map_err(|err| match err {
+                        ClaudeError::Rejected(msg) => SessionResumeError {
+                            code: "session_resume_rejected",
+                            message: msg,
+                            is_conflict: true,
+                            outcome: Some("rejected"),
+                            phase: "driver_resume",
+                            session_id: session_id.to_string(),
+                            recovery: None,
+                            unarchived: false,
+                            runtime: "claude",
+                        },
+                        ClaudeError::Configuration(msg)
+                        | ClaudeError::Unavailable { message: msg, .. } => SessionResumeError {
+                            code: "runtime_unavailable",
+                            message: msg,
+                            is_conflict: false,
+                            outcome: None,
+                            phase: "driver_resume",
+                            session_id: session_id.to_string(),
+                            recovery: None,
+                            unarchived: false,
+                            runtime: "claude",
+                        },
+                        other => SessionResumeError {
+                            code: "session_resume_unknown",
+                            message: other.to_string(),
+                            is_conflict: false,
+                            outcome: Some("unknown"),
+                            phase: "driver_resume",
+                            session_id: session_id.to_string(),
+                            recovery: Some("refresh_session"),
+                            unarchived: false,
+                            runtime: "claude",
+                        },
                     })?;
                 Ok(SessionInfo {
                     id: info.id,
@@ -1288,6 +1509,76 @@ impl RuntimeManager {
                 })
             }
         }
+    }
+
+    fn map_acp_resume_error(
+        kind: RuntimeKind,
+        session_id: &str,
+        err: RuntimeError,
+    ) -> SessionResumeError {
+        let rt_str = kind.as_str();
+        let unavail_code = match kind {
+            RuntimeKind::Antigravity => "antigravity_unavailable",
+            RuntimeKind::Grok => "grok_unavailable",
+            _ => "runtime_unavailable",
+        };
+        match err {
+            RuntimeError::SessionUnavailable { message, .. } => SessionResumeError {
+                code: "session_not_found",
+                message,
+                is_conflict: true,
+                outcome: Some("rejected"),
+                phase: "acp_lookup",
+                session_id: session_id.to_string(),
+                recovery: None,
+                unarchived: false,
+                runtime: rt_str,
+            },
+            RuntimeError::RpcRejected { message, .. } => SessionResumeError {
+                code: "session_resume_rejected",
+                message,
+                is_conflict: true,
+                outcome: Some("rejected"),
+                phase: "acp_open",
+                session_id: session_id.to_string(),
+                recovery: None,
+                unarchived: false,
+                runtime: rt_str,
+            },
+            RuntimeError::Configuration { message, .. } | RuntimeError::Process { message, .. } => {
+                SessionResumeError {
+                    code: unavail_code,
+                    message,
+                    is_conflict: false,
+                    outcome: None,
+                    phase: "acp_open",
+                    session_id: session_id.to_string(),
+                    recovery: None,
+                    unarchived: false,
+                    runtime: rt_str,
+                }
+            }
+            other => SessionResumeError {
+                code: "session_resume_unknown",
+                message: other.to_string(),
+                is_conflict: false,
+                outcome: Some("unknown"),
+                phase: "acp_open",
+                session_id: session_id.to_string(),
+                recovery: Some("refresh_session"),
+                unarchived: false,
+                runtime: rt_str,
+            },
+        }
+    }
+
+    pub async fn resume_session(&self, session_id: &str, cwd: &str) -> RuntimeResult<SessionInfo> {
+        self.resume_session_detailed(session_id, cwd)
+            .await
+            .map_err(|err| RuntimeError::SessionUnavailable {
+                runtime: err.runtime.to_string(),
+                message: err.message,
+            })
     }
 
     pub async fn update_session_model(
@@ -1357,7 +1648,15 @@ impl RuntimeManager {
             RuntimeKind::Antigravity => cached.agy.close_session(session_id).await?,
             RuntimeKind::Grok => cached.grok.close_session(session_id).await?,
             RuntimeKind::Claude => {
-                cached.claude.close_session(session_id);
+                let closed_live = cached.claude.close_session(session_id);
+                if !closed_live && cached.claude.find_session(session_id).is_none() {
+                    return Err(RuntimeError::SessionUnavailable {
+                        runtime: "claude".into(),
+                        message: format!(
+                            "Claude Code 会话不存在 (session not found: {session_id})"
+                        ),
+                    });
+                }
                 self.notify_activity(session_id);
             }
         }
@@ -1365,8 +1664,28 @@ impl RuntimeManager {
     }
 
     pub async fn rename_session(&self, session_id: &str, name: &str) -> RuntimeResult<SessionInfo> {
+        if let Some(kind) = self.known_runtime_for_session(session_id) {
+            if kind != RuntimeKind::Codex {
+                return Err(RuntimeError::Configuration {
+                    runtime: kind.as_str().to_string(),
+                    message: "当前智能体运行时不支持修改会话名称".into(),
+                });
+            }
+        }
         let cached = self.snapshot_adapters();
         cached.codex.rename_session(session_id, name).await
+    }
+
+    pub async fn codex_delete_queued_submission(
+        &self,
+        thread_id: &str,
+        queued_submission_id: &str,
+    ) -> RuntimeResult<bool> {
+        let cached = self.snapshot_adapters();
+        cached
+            .codex
+            .delete_queued_submission(thread_id, queued_submission_id)
+            .await
     }
 
     pub async fn codex_activation_candidate(
@@ -1499,18 +1818,145 @@ impl RuntimeManager {
         discover_channel_skills_with_home(workspace_path, &targets, home.as_deref())
     }
 
-    pub async fn apply_codex_proxy(&self) -> RuntimeResult<()> {
-        let (_, _, proxy) = self.resolve_agent_settings(RuntimeKind::Codex);
+    /// Async variant of [`Self::list_channel_skills_for_runtimes`] that queries Codex live
+    /// `skills/list(forceReload)` when Codex is among target runtimes and merges with local disk
+    /// metadata (gracefully falling back to local discovery if Codex RPC is unavailable).
+    pub async fn list_channel_skills_for_runtimes_async(
+        &self,
+        workspace_path: &str,
+        runtimes: &[RuntimeKind],
+        force_reload: bool,
+    ) -> Vec<SkillOption> {
+        let mut targets: Vec<RuntimeKind> = Vec::new();
+        for &rt in runtimes {
+            if !targets.contains(&rt) {
+                targets.push(rt);
+            }
+        }
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        if !targets.contains(&RuntimeKind::Codex) {
+            return discover_channel_skills_with_home(workspace_path, &targets, home.as_deref());
+        }
+
         let cached = self.snapshot_adapters();
-        let _ = cached
-            .codex
-            .write_config("network.httpsProxy", Value::String(proxy))
-            .await;
+        let codex_live = match cached.codex.list_skills(workspace_path, force_reload).await {
+            Ok(skills) if !skills.is_empty() => Some(skills),
+            Ok(_) => None,
+            Err(err) => {
+                tracing::warn!(
+                    workspace_path,
+                    error = %err,
+                    "Codex live skills/list unavailable; falling back to local disk discovery"
+                );
+                None
+            }
+        };
+
+        let Some(live_skills) = codex_live else {
+            return discover_channel_skills_with_home(workspace_path, &targets, home.as_deref());
+        };
+
+        let disk_codex = discover_single_runtime_skills(
+            workspace_path,
+            RuntimeKind::Codex,
+            home.as_deref(),
+            true,
+        );
+        let mut codex_merged: HashMap<String, DiscoveredSkill> = HashMap::new();
+        for option in live_skills {
+            if !option.enabled {
+                continue;
+            }
+            let key = option.name.to_lowercase();
+            let meta = disk_codex.get(&key);
+            let enriched = DiscoveredSkill {
+                option,
+                version_raw: meta.and_then(|m| m.version_raw.clone()),
+                mtime: meta.and_then(|m| m.mtime),
+                is_bundled: meta.is_some_and(|m| m.is_bundled),
+            };
+            let replace = match codex_merged.get(&key) {
+                None => true,
+                Some(current) => is_newer(&enriched, current),
+            };
+            if replace {
+                codex_merged.insert(key, enriched);
+            }
+        }
+        let codex_auth_ids: HashMap<String, String> = codex_merged
+            .iter()
+            .filter(|(_, item)| item.option.enabled)
+            .map(|(k, item)| (k.clone(), item.option.id.clone()))
+            .collect();
+
+        if targets.len() == 1 {
+            return sort_skill_options(codex_merged.into_values().map(|d| d.option).collect());
+        }
+
+        let mut ordered = targets;
+        ordered.sort_by_key(|k| k.as_str());
+        ordered.dedup();
+        let per_runtime: Vec<HashMap<String, DiscoveredSkill>> = ordered
+            .iter()
+            .map(|&rt| {
+                if rt == RuntimeKind::Codex {
+                    codex_merged.clone()
+                } else {
+                    discover_single_runtime_skills(workspace_path, rt, home.as_deref(), true)
+                }
+            })
+            .collect();
+        let Some((first, rest)) = per_runtime.split_first() else {
+            return Vec::new();
+        };
+        let mut intersected = Vec::new();
+        for (key, first_item) in first {
+            if rest.iter().all(|m| m.contains_key(key)) {
+                let mut winner = first_item;
+                for other in rest {
+                    if let Some(cand) = other.get(key) {
+                        if is_newer(cand, winner) {
+                            winner = cand;
+                        }
+                    }
+                }
+                let mut opt = winner.option.clone();
+                if let Some(auth_id) = codex_auth_ids.get(key) {
+                    opt.id = auth_id.clone();
+                }
+                intersected.push(opt);
+            }
+        }
+        sort_skill_options(intersected)
+    }
+
+    pub async fn apply_codex_proxy(&self) -> RuntimeResult<()> {
+        let (path, perm, proxy) = self.resolve_agent_settings(RuntimeKind::Codex);
+        let new_key = (path.clone(), perm.clone(), proxy.clone());
+        let new_codex = self.build_codex(&path, &perm, &proxy);
+        let old_codex = {
+            let mut guard = self.adapters.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref mut cached) = *guard {
+                let prev = Arc::clone(&cached.codex);
+                cached.codex = Arc::clone(&new_codex);
+                cached.codex_key = new_key;
+                Some(prev)
+            } else {
+                None
+            }
+        };
+        if let Some(old) = old_codex {
+            old.shutdown().await;
+        }
+        new_codex.verify_connection().await?;
         Ok(())
     }
 
     /// Gracefully tear down all hosted runtime child processes and terminal hub streams.
     pub async fn shutdown(&self) {
+        self.agent_setup.close(Duration::from_secs(2));
         let taken = self.adapters.lock().ok().and_then(|mut g| g.take());
         if let Some(cached) = taken {
             cached.codex.shutdown().await;
@@ -2464,5 +2910,188 @@ for line in sys.stdin:
         assert!(crate::inline_skills::is_valid_capability_id(
             &qualified[0].option.id
         ));
+    }
+
+    #[tokio::test]
+    async fn apply_codex_proxy_and_find_session_propagate_errors_instead_of_swallowing() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_bin = dir
+            .path()
+            .join("nonexistent-codex-binary-for-error-propagation")
+            .to_string_lossy()
+            .to_string();
+        let prefs_fn: PreferencesSnapshotFn = Arc::new(move || StoredPreferences {
+            agents: Some(conflua_domain::preferences::StoredAgentsPreferences {
+                codex: Some(conflua_domain::preferences::AgentPreferences {
+                    path: Some(missing_bin.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mgr = RuntimeManager::new(
+            RuntimeManagerConfig::new("http://127.0.0.1:9081", dir.path().to_path_buf()),
+            prefs_fn,
+        );
+
+        // A5-P0-2: apply_codex_proxy must NOT swallow rebuild/verify failures.
+        let proxy_err = mgr.apply_codex_proxy().await.unwrap_err();
+        assert!(
+            !proxy_err.to_string().is_empty(),
+            "expected non-empty error from apply_codex_proxy"
+        );
+
+        // P1-03: find_session with no runtime hint must propagate runtime failure when
+        // no other runtime finds the session (instead of returning Ok(None) because Claude/ACP succeeded).
+        let find_err = mgr
+            .find_session("01960000-0000-7000-8000-000000000099", None)
+            .await
+            .unwrap_err();
+        assert!(
+            !find_err.to_string().is_empty(),
+            "expected find_session to propagate primary runtime error"
+        );
+
+        // P1-05: rename_session on a known non-Codex runtime must fail with Configuration error.
+        mgr.remember_session_runtime(
+            "01960000-0000-7000-8000-000000000088",
+            RuntimeKind::Antigravity,
+        );
+        let rename_err = mgr
+            .rename_session("01960000-0000-7000-8000-000000000088", "new name")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(rename_err, RuntimeError::Configuration { .. }),
+            "expected Configuration error for non-Codex rename, got {rename_err:?}"
+        );
+
+        mgr.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_queue_delete_live_skills_merge_and_mcp_cursor_loop_guard() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let codex_stub = dir.path().join("stub-codex-hooks.py");
+        fs::write(
+            &codex_stub,
+            r#"#!/usr/bin/env python3
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"serverInfo": {"name": "stub"}}})
+    elif method == "initialized":
+        continue
+    elif method == "thread/queue/delete":
+        sub_id = params.get("queuedSubmissionId")
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"deleted": sub_id == "qs-ok"}})
+    elif method == "skills/list":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"data": [{
+            "cwd": params.get("cwds", [""])[0],
+            "skills": [{
+                "name": "live-skill",
+                "description": "from live codex rpc",
+                "scope": "repo",
+                "enabled": True,
+                "path": "/tmp/live-skill/SKILL.md"
+            }]
+        }]}})
+    elif method == "mcpServerStatus/list":
+        # Deliberately return a repeating cursor with distinct servers to verify cursor-loop guard
+        idx = 2 if params.get("cursor") else 1
+        send({"jsonrpc": "2.0", "id": req_id, "result": {
+            "data": [{"name": f"srv-{idx}", "authStatus": "authenticated"}],
+            "nextCursor": "loop-cursor"
+        }})
+    elif method == "thread/loaded/list":
+        send({"jsonrpc": "2.0", "id": req_id, "result": {"data": ["01960000-0000-7000-8000-000000000011"]}})
+    elif req_id is not None:
+        send({"jsonrpc": "2.0", "id": req_id, "result": {}})
+"#,
+        )
+        .unwrap();
+        let mut perms = fs::metadata(&codex_stub).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&codex_stub, perms).unwrap();
+
+        let codex_path = codex_stub.to_string_lossy().to_string();
+        let prefs_fn: PreferencesSnapshotFn = Arc::new(move || StoredPreferences {
+            agents: Some(conflua_domain::preferences::StoredAgentsPreferences {
+                codex: Some(conflua_domain::preferences::AgentPreferences {
+                    path: Some(codex_path.clone()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let mgr = RuntimeManager::new(
+            RuntimeManagerConfig::new("http://127.0.0.1:9081", dir.path().to_path_buf()),
+            prefs_fn,
+        );
+
+        // A4-P1-6: delete_codex_queued_submission
+        assert!(mgr
+            .codex_delete_queued_submission("01960000-0000-7000-8000-000000000011", "qs-ok")
+            .await
+            .unwrap());
+        assert!(!mgr
+            .codex_delete_queued_submission("01960000-0000-7000-8000-000000000011", "qs-miss")
+            .await
+            .unwrap());
+
+        // A1-P1-8: live Codex skills/list merges cleanly
+        let ws = dir.path().join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        let skills = mgr
+            .list_channel_skills_for_runtimes_async(
+                &ws.to_string_lossy(),
+                &[RuntimeKind::Codex],
+                true,
+            )
+            .await;
+        assert!(
+            skills.iter().any(|s| s.name == "live-skill"),
+            "expected live-skill from Codex RPC in {skills:?}"
+        );
+
+        // P2-08: MCP server pagination must break cleanly when cursor repeats
+        let mcp_err = mgr
+            .list_mcp_servers("01960000-0000-7000-8000-000000000011")
+            .await
+            .unwrap_err();
+        assert!(
+            mcp_err.to_string().contains("cursor") || mcp_err.to_string().contains("分页"),
+            "expected cursor loop error, got {mcp_err:?}"
+        );
+
+        // A1-P0-3: connected_sessions reports loaded Codex threads
+        let sid = "01960000-0000-7000-8000-000000000011".to_string();
+        let connected = mgr
+            .connected_sessions(std::slice::from_ref(&sid))
+            .await
+            .unwrap();
+        assert!(
+            connected.contains(&sid),
+            "expected loaded Codex thread in connected_sessions: {connected:?}"
+        );
+
+        mgr.shutdown().await;
     }
 }

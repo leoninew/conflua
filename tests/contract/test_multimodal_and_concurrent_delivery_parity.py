@@ -387,6 +387,43 @@ def test_multimodal_image_and_concurrent_multi_agent_delivery_parity(
     stub_codex = _write_recording_codex_stub(tmp_path, codex_log)
     stub_claude = _write_recording_claude_stub(tmp_path, tmp_path / "claude-proj", claude_log)
 
+    prev_prefs = _api_json(core_server, "GET", "/api/preferences", expected_status=200)
+    prev_agents = prev_prefs.get("agents") or {}
+    restore_agents = {
+        rt: {"path": str((prev_agents.get(rt) or {}).get("path") or rt)}
+        for rt in ("antigravity", "codex", "claude")
+    }
+    try:
+        _run_multimodal_delivery_assertions(
+            core_server,
+            workspace,
+            stub_agy,
+            stub_codex,
+            stub_claude,
+            acp_log,
+            codex_log,
+            claude_log,
+        )
+    finally:
+        _api_json(
+            core_server,
+            "PATCH",
+            "/api/preferences",
+            expected_status=200,
+            body={"agents": restore_agents},
+        )
+
+
+def _run_multimodal_delivery_assertions(
+    core_server: LiveServer,
+    workspace: Path,
+    stub_agy: Path,
+    stub_codex: Path,
+    stub_claude: Path,
+    acp_log: Path,
+    codex_log: Path,
+    claude_log: Path,
+) -> None:
     _api_json(
         core_server,
         "PATCH",

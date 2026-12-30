@@ -24,6 +24,18 @@ use crate::traits::{
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexResumeError {
+    pub code: &'static str,
+    pub message: String,
+    pub is_conflict: bool,
+    pub outcome: Option<&'static str>,
+    pub phase: &'static str,
+    pub session_id: String,
+    pub recovery: Option<&'static str>,
+    pub unarchived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodexQueueHead {
     pub id: String,
     pub client_message_id: Option<String>,
@@ -1248,10 +1260,62 @@ impl CodexAdapter {
         }
     }
 
+    /// Verify Codex app-server connectivity by spawning/initializing the client if needed.
+    pub async fn verify_connection(&self) -> RuntimeResult<()> {
+        self.ensure_client().await.map(|_| ())
+    }
+
+    /// Delete a queued Codex submission via `thread/queue/delete`, matching Python
+    /// `delivery.delete_queued_submission`.
+    pub async fn delete_queued_submission(
+        &self,
+        thread_id: &str,
+        queued_submission_id: &str,
+    ) -> RuntimeResult<bool> {
+        let client = self.ensure_client().await?;
+        let result = client
+            .call(
+                "thread/queue/delete",
+                json!({
+                    "threadId": thread_id,
+                    "queuedSubmissionId": queued_submission_id,
+                }),
+            )
+            .await?;
+        let Some(deleted) = result.get("deleted").and_then(Value::as_bool) else {
+            return Err(RuntimeError::Disconnected {
+                runtime: "codex".into(),
+                message: "Missing Codex queue deletion result".into(),
+            });
+        };
+        Ok(deleted)
+    }
+
+    /// Return the subset of `session_ids` that are currently loaded/connected on the Codex daemon.
+    pub async fn connected_thread_ids(
+        &self,
+        session_ids: &[String],
+    ) -> RuntimeResult<HashSet<String>> {
+        if session_ids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let client = self.ensure_client().await?;
+        let loaded = Self::list_loaded_thread_ids(&client).await?;
+        let mut connected = HashSet::new();
+        for sid in session_ids {
+            if loaded.iter().any(|l| same_session_id(l, sid)) {
+                connected.insert(sid.clone());
+            }
+        }
+        Ok(connected)
+    }
+
     pub async fn list_mcp_servers(&self, thread_id: &str) -> RuntimeResult<Vec<McpServerOption>> {
         let client = self.ensure_client().await?;
         let mut servers = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut seen_cursors: HashSet<String> = HashSet::new();
+        let mut seen_servers: HashSet<String> = HashSet::new();
         let mut include_thread_id = !thread_id.trim().is_empty();
         loop {
             let mut params = json!({
@@ -1273,9 +1337,25 @@ impl CodexAdapter {
                 Err(err) => return Err(err),
             };
             let (page, next) = parse_mcp_catalog(&payload);
-            servers.extend(page);
+            for srv in page {
+                if !seen_servers.insert(srv.name.clone()) {
+                    return Err(RuntimeError::Disconnected {
+                        runtime: "codex".into(),
+                        message: "Duplicate MCP server identity".into(),
+                    });
+                }
+                servers.push(srv);
+            }
             match next {
-                Some(c) => cursor = Some(c),
+                Some(c) => {
+                    if !seen_cursors.insert(c.clone()) {
+                        return Err(RuntimeError::Disconnected {
+                            runtime: "codex".into(),
+                            message: "Invalid MCP pagination cursor".into(),
+                        });
+                    }
+                    cursor = Some(c);
+                }
                 None => return Ok(servers),
             }
         }
@@ -1289,6 +1369,48 @@ impl CodexAdapter {
         reasoning_effort: Option<&str>,
     ) -> RuntimeResult<SessionInfo> {
         let client = self.ensure_client().await?;
+        let current_thread = self.read_thread(session_id).await.ok();
+        let provider_hint = current_thread.as_ref().map(|t| t.provider.as_str());
+        let mut available_models = self
+            .list_models_for_provider(provider_hint)
+            .await
+            .unwrap_or_default();
+        if available_models.is_empty() && provider_hint.is_some() {
+            available_models = self
+                .list_models_for_provider(None)
+                .await
+                .unwrap_or_default();
+        }
+        if let Some(req_model) = model.map(str::trim).filter(|s| !s.is_empty()) {
+            if !available_models.is_empty() {
+                let selected = available_models.iter().find(|m| m.model_id == req_model);
+                let Some(selected) = selected else {
+                    return Err(RuntimeError::RpcRejected {
+                        runtime: "codex".into(),
+                        code: -32602,
+                        message: "模型已不可用，请刷新列表".into(),
+                        data: Some(json!({ "confluaCode": "session_model_not_available" })),
+                    });
+                };
+                if let Some(req_effort) = reasoning_effort.map(str::trim).filter(|s| !s.is_empty())
+                {
+                    if !selected.supported_reasoning_efforts.is_empty()
+                        && !selected
+                            .supported_reasoning_efforts
+                            .iter()
+                            .any(|e| e == req_effort)
+                    {
+                        return Err(RuntimeError::RpcRejected {
+                            runtime: "codex".into(),
+                            code: -32602,
+                            message: "推理强度不受当前模型支持，请刷新列表".into(),
+                            data: Some(json!({ "confluaCode": "session_model_update_rejected" })),
+                        });
+                    }
+                }
+            }
+        }
+
         let mut settings_params = json!({ "threadId": session_id });
         if let Some(m) = model {
             settings_params["model"] = Value::String(m.to_string());
@@ -1306,9 +1428,10 @@ impl CodexAdapter {
                     let _ = self.resume_thread(session_id, dir).await?;
                     client
                         .call("thread/settings/update", settings_params)
-                        .await?
+                        .await
+                        .map_err(|e| Self::classify_model_update_error(e, true))?
                 } else {
-                    return Err(err);
+                    return Err(Self::classify_model_update_error(err, false));
                 }
             }
             Err(RuntimeError::RpcRejected { code: -32601, .. }) => {
@@ -1319,9 +1442,12 @@ impl CodexAdapter {
                 if let Some(e) = reasoning_effort {
                     fallback["reasoningEffort"] = Value::String(e.to_string());
                 }
-                client.call("thread/setModel", fallback).await?
+                client
+                    .call("thread/setModel", fallback)
+                    .await
+                    .map_err(|e| Self::classify_model_update_error(e, true))?
             }
-            Err(err) => return Err(err),
+            Err(err) => return Err(Self::classify_model_update_error(err, true)),
         };
         if let Ok(parsed) = parse_thread_response(&res, self.config.session_name_max_length, false)
         {
@@ -1349,9 +1475,51 @@ impl CodexAdapter {
                     self.remember_session(&updated);
                     return Ok(updated);
                 }
-                self.read_thread(session_id).await
+                self.read_thread(session_id)
+                    .await
+                    .map_err(|e| Self::classify_model_update_error(e, true))
             }
-            Err(_) => self.read_thread(session_id).await,
+            Err(_) => self
+                .read_thread(session_id)
+                .await
+                .map_err(|e| Self::classify_model_update_error(e, true)),
+        }
+    }
+
+    fn classify_model_update_error(err: RuntimeError, attempted: bool) -> RuntimeError {
+        match err {
+            RuntimeError::RpcRejected {
+                code,
+                message,
+                data,
+                ..
+            } => {
+                let has_code = data
+                    .as_ref()
+                    .and_then(|d| d.get("confluaCode"))
+                    .and_then(Value::as_str)
+                    .is_some();
+                RuntimeError::RpcRejected {
+                    runtime: "codex".into(),
+                    code,
+                    message: if has_code {
+                        message
+                    } else {
+                        "模型切换请求未被接受".into()
+                    },
+                    data: if has_code {
+                        data
+                    } else {
+                        Some(json!({ "confluaCode": "session_model_update_rejected" }))
+                    },
+                }
+            }
+            _ if attempted => RuntimeError::SubmissionUnknown {
+                runtime: "codex".into(),
+                method: "model_update".into(),
+                message: "模型切换结果待确认".into(),
+            },
+            other => other,
         }
     }
 
@@ -1521,18 +1689,40 @@ impl CodexAdapter {
         Ok(turns)
     }
 
-    /// Ensure the persistent Codex client is connected and subscribed to notifications for
-    /// `thread_id`, and backfill up to the 3 most recent turns into `bridge` when empty.
+    /// Ensure the persistent Codex client is subscribed to notifications for `thread_id` and
+    /// backfill up to the 3 most recent turns into `bridge` when empty. If the shared Codex client
+    /// is not yet running or backfill RPC fails, logs a warning and degrades gracefully (`Ok(())`)
+    /// without cold-starting Codex or closing the WebSocket stream (matching Python `ensure_stream_ready`).
     pub async fn ensure_stream_ready(
         &self,
         thread_id: &str,
         bridge: &CodexTerminalBridge,
     ) -> RuntimeResult<()> {
-        let _ = self.ensure_client().await?;
+        let client_running = {
+            let guard = self.client.lock().await;
+            guard.as_ref().is_some_and(|c| !c.is_closed())
+        };
+        if !client_running {
+            tracing::warn!(
+                thread_id,
+                "Codex shared client is not running; skipping terminal stream backfill"
+            );
+            return Ok(());
+        }
         let turn_limit = if bridge.has_buffer(thread_id) { 0 } else { 3 };
-        let turns = self.read_stream_backfill(thread_id, turn_limit).await?;
-        if !turns.is_empty() {
-            bridge.seed_backfill(thread_id, &turns);
+        match self.read_stream_backfill(thread_id, turn_limit).await {
+            Ok(turns) => {
+                if !turns.is_empty() {
+                    bridge.seed_backfill(thread_id, &turns);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(
+                    thread_id,
+                    error = %err,
+                    "Codex terminal backfill failed; degrading gracefully"
+                );
+            }
         }
         Ok(())
     }
@@ -1652,6 +1842,471 @@ impl CodexAdapter {
                 self.resume_load(&client, thread_id, cwd).await
             }
             Err(err) => Err(err),
+        }
+    }
+
+    async fn unarchive_and_load_structured(
+        &self,
+        client: &CodexStdioClient,
+        thread_id: &str,
+        cwd: &str,
+    ) -> Result<SessionInfo, CodexResumeError> {
+        self.forget_session(thread_id);
+        let result = match client
+            .call("thread/unarchive", json!({ "threadId": thread_id }))
+            .await
+        {
+            Ok(v) => v,
+            Err(RuntimeError::RpcRejected { code: -32601, .. }) => {
+                return Err(CodexResumeError {
+                    code: "session_resume_unarchive_unsupported",
+                    message: "当前 Codex 版本不支持取消归档会话".into(),
+                    is_conflict: true,
+                    outcome: Some("rejected"),
+                    phase: "thread_unarchive",
+                    session_id: thread_id.to_string(),
+                    recovery: None,
+                    unarchived: false,
+                });
+            }
+            Err(RuntimeError::RpcRejected { .. }) => {
+                return Err(CodexResumeError {
+                    code: "session_resume_rejected",
+                    message: "Codex 拒绝取消归档该会话".into(),
+                    is_conflict: true,
+                    outcome: Some("rejected"),
+                    phase: "thread_unarchive",
+                    session_id: thread_id.to_string(),
+                    recovery: None,
+                    unarchived: false,
+                });
+            }
+            Err(_) => {
+                return Err(CodexResumeError {
+                    code: "session_resume_unknown",
+                    message: "恢复会话结果待确认，请先刷新核查状态".into(),
+                    is_conflict: false,
+                    outcome: Some("unknown"),
+                    phase: "thread_unarchive",
+                    session_id: thread_id.to_string(),
+                    recovery: Some("refresh_session"),
+                    unarchived: false,
+                });
+            }
+        };
+        let info = if let Some(raw_thread) = result.get("thread").filter(|v| v.is_object()) {
+            parse_session(raw_thread, self.config.session_name_max_length, false)
+        } else {
+            Self::read_thread_raw(client, thread_id, self.config.session_name_max_length).await
+        }
+        .map_err(|_| CodexResumeError {
+            code: "session_resume_unknown",
+            message: "会话已取消归档，但恢复结果待确认，请先刷新核查".into(),
+            is_conflict: false,
+            outcome: Some("unknown"),
+            phase: "session_state_check",
+            session_id: thread_id.to_string(),
+            recovery: Some("refresh_session"),
+            unarchived: true,
+        })?;
+        if !same_session_id(&info.id, thread_id) {
+            return Err(CodexResumeError {
+                code: "session_identity_mismatch",
+                message: "无法核验会话身份".into(),
+                is_conflict: false,
+                outcome: Some("partial"),
+                phase: "session_state_check",
+                session_id: thread_id.to_string(),
+                recovery: Some("refresh_session"),
+                unarchived: true,
+            });
+        }
+        if info.status == SessionStatus::Error {
+            self.forget_session(thread_id);
+            return Err(CodexResumeError {
+                code: "session_error",
+                message: "会话已取消归档，但当前状态异常，无法恢复".into(),
+                is_conflict: true,
+                outcome: Some("partial"),
+                phase: "session_state_check",
+                session_id: thread_id.to_string(),
+                recovery: Some("refresh_session"),
+                unarchived: true,
+            });
+        }
+        self.resume_load_structured(client, thread_id, cwd, true)
+            .await
+    }
+
+    /// Structured variant of [`Self::resume_thread`] returning full Python-aligned recovery
+    /// metadata (`code`, `outcome`, `phase`, `session_id`, `recovery`, `unarchived`).
+    pub async fn resume_thread_structured(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+    ) -> Result<SessionInfo, CodexResumeError> {
+        let client = match self.ensure_client().await {
+            Ok(c) => c,
+            Err(RuntimeError::Configuration { .. } | RuntimeError::Process { .. }) => {
+                return Err(CodexResumeError {
+                    code: "codex_daemon_unavailable",
+                    message: "Codex 共享 daemon 启动配置不可用".into(),
+                    is_conflict: false,
+                    outcome: None,
+                    phase: "connect",
+                    session_id: thread_id.to_string(),
+                    recovery: None,
+                    unarchived: false,
+                });
+            }
+            Err(_) => {
+                return Err(CodexResumeError {
+                    code: "codex_daemon_unavailable",
+                    message: "Codex 共享 daemon 不可用".into(),
+                    is_conflict: false,
+                    outcome: None,
+                    phase: "connect",
+                    session_id: thread_id.to_string(),
+                    recovery: None,
+                    unarchived: false,
+                });
+            }
+        };
+
+        match Self::read_thread_raw(&client, thread_id, self.config.session_name_max_length).await {
+            Ok(mut info) => {
+                if !same_session_id(&info.id, thread_id) {
+                    return Err(CodexResumeError {
+                        code: "session_identity_mismatch",
+                        message: "无法核验会话身份".into(),
+                        is_conflict: false,
+                        outcome: None,
+                        phase: "thread_read",
+                        session_id: thread_id.to_string(),
+                        recovery: None,
+                        unarchived: false,
+                    });
+                }
+                if info.status == SessionStatus::Error {
+                    self.forget_session(thread_id);
+                    return Err(CodexResumeError {
+                        code: "session_error",
+                        message: "会话状态异常，无法恢复".into(),
+                        is_conflict: true,
+                        outcome: Some("rejected"),
+                        phase: "session_state_check",
+                        session_id: thread_id.to_string(),
+                        recovery: None,
+                        unarchived: false,
+                    });
+                }
+                if info.status.is_usable() {
+                    match self
+                        .resume_load_structured(&client, thread_id, cwd, false)
+                        .await
+                    {
+                        Ok(resumed) => return Ok(resumed),
+                        Err(err) if err.code == "session_resume_rejected" => {
+                            if Self::has_thread_history(&client, thread_id, None, true)
+                                .await
+                                .unwrap_or(false)
+                            {
+                                return self
+                                    .unarchive_and_load_structured(&client, thread_id, cwd)
+                                    .await;
+                            }
+                            if Self::has_loaded_thread(&client, thread_id)
+                                .await
+                                .unwrap_or(false)
+                                && !Self::has_thread_history(&client, thread_id, None, false)
+                                    .await
+                                    .unwrap_or(true)
+                            {
+                                info.id = canonical_session_id_key(thread_id);
+                                self.remember_session(&info);
+                                return Ok(info);
+                            }
+                            return Err(err);
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+                match Self::has_thread_history(&client, thread_id, None, true).await {
+                    Ok(true) => {
+                        self.unarchive_and_load_structured(&client, thread_id, cwd)
+                            .await
+                    }
+                    Ok(false) => {
+                        self.resume_load_structured(&client, thread_id, cwd, false)
+                            .await
+                    }
+                    Err(_) => Err(CodexResumeError {
+                        code: "session_resume_unknown",
+                        message: "恢复会话结果待确认，请先刷新核查状态".into(),
+                        is_conflict: false,
+                        outcome: Some("unknown"),
+                        phase: "thread_history",
+                        session_id: thread_id.to_string(),
+                        recovery: Some("refresh_session"),
+                        unarchived: false,
+                    }),
+                }
+            }
+            Err(read_err) if matches!(read_err, RuntimeError::RpcRejected { .. }) => {
+                match Self::has_thread_history(&client, thread_id, None, true).await {
+                    Ok(true) => {
+                        return self
+                            .unarchive_and_load_structured(&client, thread_id, cwd)
+                            .await;
+                    }
+                    Ok(false) => {}
+                    Err(_) => {
+                        return Err(CodexResumeError {
+                            code: "session_resume_unknown",
+                            message: "恢复会话结果待确认，请先刷新核查状态".into(),
+                            is_conflict: false,
+                            outcome: Some("unknown"),
+                            phase: "thread_history",
+                            session_id: thread_id.to_string(),
+                            recovery: Some("refresh_session"),
+                            unarchived: false,
+                        });
+                    }
+                }
+                if is_no_rollout_error(&read_err)
+                    && Self::has_loaded_thread(&client, thread_id)
+                        .await
+                        .unwrap_or(false)
+                {
+                    let fallback = self.fallback_loaded_session(thread_id);
+                    self.remember_session(&fallback);
+                    return Ok(fallback);
+                }
+                match Self::has_thread_history(&client, thread_id, None, false).await {
+                    Ok(false) => {
+                        self.forget_session(thread_id);
+                        Err(CodexResumeError {
+                            code: "session_not_found",
+                            message: CODEX_SESSION_MISSING_MESSAGE.into(),
+                            is_conflict: true,
+                            outcome: Some("rejected"),
+                            phase: "thread_history",
+                            session_id: thread_id.to_string(),
+                            recovery: None,
+                            unarchived: false,
+                        })
+                    }
+                    Ok(true) => {
+                        self.resume_load_structured(&client, thread_id, cwd, false)
+                            .await
+                    }
+                    Err(_) => Err(CodexResumeError {
+                        code: "session_resume_unknown",
+                        message: "恢复会话结果待确认，请先刷新核查状态".into(),
+                        is_conflict: false,
+                        outcome: Some("unknown"),
+                        phase: "thread_history",
+                        session_id: thread_id.to_string(),
+                        recovery: Some("refresh_session"),
+                        unarchived: false,
+                    }),
+                }
+            }
+            Err(_) => Err(CodexResumeError {
+                code: "session_resume_unknown",
+                message: "恢复会话结果待确认，请先刷新核查状态".into(),
+                is_conflict: false,
+                outcome: Some("unknown"),
+                phase: "thread_read",
+                session_id: thread_id.to_string(),
+                recovery: Some("refresh_session"),
+                unarchived: false,
+            }),
+        }
+    }
+
+    async fn resume_load_structured(
+        &self,
+        client: &CodexStdioClient,
+        thread_id: &str,
+        cwd: &str,
+        unarchived: bool,
+    ) -> Result<SessionInfo, CodexResumeError> {
+        let mut params = json!({
+            "threadId": thread_id,
+            "excludeTurns": true,
+        });
+        let trimmed_cwd = cwd.trim();
+        if !trimmed_cwd.is_empty() {
+            let (approval, sandbox) = permission_policy(&self.config.permission);
+            params["cwd"] = Value::String(trimmed_cwd.to_string());
+            params["approvalPolicy"] = Value::String(approval.to_string());
+            params["sandbox"] = Value::String(sandbox.to_string());
+        }
+        let result = match client.call("thread/resume", params).await {
+            Ok(v) => v,
+            Err(RuntimeError::RpcRejected { .. }) => {
+                self.clear_subscribed(thread_id);
+                return Err(CodexResumeError {
+                    code: "session_resume_rejected",
+                    message: if unarchived {
+                        "会话已取消归档，但 Codex 拒绝加载该会话".into()
+                    } else {
+                        "Codex 拒绝恢复该会话".into()
+                    },
+                    is_conflict: true,
+                    outcome: Some(if unarchived { "partial" } else { "rejected" }),
+                    phase: "thread_resume",
+                    session_id: thread_id.to_string(),
+                    recovery: unarchived.then_some("refresh_session"),
+                    unarchived,
+                });
+            }
+            Err(_) => {
+                self.clear_subscribed(thread_id);
+                return Err(CodexResumeError {
+                    code: "session_resume_unknown",
+                    message: if unarchived {
+                        "会话已取消归档，但恢复结果待确认，请先刷新核查".into()
+                    } else {
+                        "恢复会话结果待确认，请先刷新核查状态".into()
+                    },
+                    is_conflict: false,
+                    outcome: Some("unknown"),
+                    phase: "thread_resume",
+                    session_id: thread_id.to_string(),
+                    recovery: Some("refresh_session"),
+                    unarchived,
+                });
+            }
+        };
+        let mut info = parse_thread_response(&result, self.config.session_name_max_length, false)
+            .map_err(|_| {
+            self.clear_subscribed(thread_id);
+            CodexResumeError {
+                code: "session_resume_unknown",
+                message: if unarchived {
+                    "会话已取消归档，但恢复结果待确认，请先刷新核查".into()
+                } else {
+                    "恢复会话结果待确认，请先刷新核查状态".into()
+                },
+                is_conflict: false,
+                outcome: Some("unknown"),
+                phase: "thread_resume",
+                session_id: thread_id.to_string(),
+                recovery: Some("refresh_session"),
+                unarchived,
+            }
+        })?;
+        if !same_session_id(&info.id, thread_id) {
+            self.clear_subscribed(thread_id);
+            return Err(CodexResumeError {
+                code: "session_identity_mismatch",
+                message: "无法核验会话身份".into(),
+                is_conflict: false,
+                outcome: unarchived.then_some("partial"),
+                phase: "thread_resume",
+                session_id: thread_id.to_string(),
+                recovery: unarchived.then_some("refresh_session"),
+                unarchived,
+            });
+        }
+        if info.status == SessionStatus::Error {
+            self.forget_session(thread_id);
+            return Err(CodexResumeError {
+                code: "session_error",
+                message: if unarchived {
+                    "会话已取消归档，但当前状态异常，无法恢复".into()
+                } else {
+                    "会话状态异常，无法恢复".into()
+                },
+                is_conflict: true,
+                outcome: Some(if unarchived { "partial" } else { "rejected" }),
+                phase: "thread_resume",
+                session_id: thread_id.to_string(),
+                recovery: unarchived.then_some("refresh_session"),
+                unarchived,
+            });
+        }
+        if !matches!(info.status, SessionStatus::Idle | SessionStatus::Active) {
+            self.forget_session(thread_id);
+            return Err(CodexResumeError {
+                code: "session_resume_rejected",
+                message: if unarchived {
+                    "会话已取消归档，但 Codex 拒绝加载该会话".into()
+                } else {
+                    "Codex 拒绝恢复该会话".into()
+                },
+                is_conflict: true,
+                outcome: Some(if unarchived { "partial" } else { "rejected" }),
+                phase: "thread_resume",
+                session_id: thread_id.to_string(),
+                recovery: unarchived.then_some("refresh_session"),
+                unarchived,
+            });
+        }
+        info.id = canonical_session_id_key(thread_id);
+        self.remember_session(&info);
+        self.mark_subscribed(&info.id);
+        Ok(info)
+    }
+
+    async fn confirm_interrupt(
+        client: &CodexStdioClient,
+        thread_id: &str,
+        turn_id: &str,
+        timeout: Duration,
+    ) -> RuntimeResult<()> {
+        let deadline = std::time::Instant::now() + timeout.min(Duration::from_secs(5));
+        loop {
+            match client
+                .call(
+                    "thread/turns/list",
+                    json!({
+                        "threadId": thread_id,
+                        "limit": 1,
+                        "sortDirection": "desc",
+                        "itemsView": "notLoaded",
+                    }),
+                )
+                .await
+            {
+                Ok(page) => {
+                    let still_running = page
+                        .get("data")
+                        .and_then(Value::as_array)
+                        .and_then(|arr| arr.first())
+                        .and_then(Value::as_object)
+                        .is_some_and(|t| {
+                            t.get("id").and_then(Value::as_str) == Some(turn_id)
+                                && t.get("status").and_then(Value::as_str) == Some("inProgress")
+                        });
+                    if !still_running {
+                        return Ok(());
+                    }
+                }
+                Err(RuntimeError::RpcRejected { code: -32601, .. }) => {
+                    return Ok(());
+                }
+                Err(ref err) if is_no_rollout_error(err) || is_unmaterialized_thread_error(err) => {
+                    return Ok(());
+                }
+                Err(_) => {
+                    return Err(RuntimeError::SubmissionUnknown {
+                        runtime: "codex".into(),
+                        method: "interrupt".into(),
+                        message: "打断结果待确认，请先检查会话状态".into(),
+                    });
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(RuntimeError::SubmissionUnknown {
+                    runtime: "codex".into(),
+                    method: "interrupt".into(),
+                    message: "打断结果待确认，请先检查会话状态".into(),
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 
@@ -2058,7 +2713,18 @@ impl AgentRuntimeAdapter for CodexAdapter {
     ) -> BoxFuture<'a, RuntimeResult<InterruptResult>> {
         Box::pin(async move {
             let client = self.ensure_client().await?;
-            let current = self.read_thread(session_id).await?;
+            let current = match self.read_thread(session_id).await {
+                Ok(info) if info.is_usable() => info,
+                Ok(_) | Err(RuntimeError::SessionUnavailable { .. }) => {
+                    return Err(RuntimeError::RpcRejected {
+                        runtime: "codex".into(),
+                        code: -32000,
+                        message: "目标会话当前不可用".into(),
+                        data: Some(json!({ "confluaCode": "session_unavailable" })),
+                    });
+                }
+                Err(err) => return Err(err),
+            };
             if current.status == SessionStatus::Idle {
                 return Ok(InterruptResult {
                     session_id: session_id.to_string(),
@@ -2067,18 +2733,49 @@ impl AgentRuntimeAdapter for CodexAdapter {
                 });
             }
             let Some(turn_id) = Self::active_turn(&client, session_id).await? else {
-                return Ok(InterruptResult {
-                    session_id: session_id.to_string(),
-                    interrupted: false,
-                    detail: None,
+                return Err(RuntimeError::RpcRejected {
+                    runtime: "codex".into(),
+                    code: -32001,
+                    message: "无法定位正在运行的轮次，请刷新会话状态".into(),
+                    data: Some(json!({ "confluaCode": "session_interrupt_turn_unavailable" })),
                 });
             };
-            let res = client
+            let res = match client
                 .call(
                     "turn/interrupt",
                     json!({ "threadId": session_id, "turnId": turn_id }),
                 )
-                .await?;
+                .await
+            {
+                Ok(val) => val,
+                Err(RuntimeError::RpcRejected { code: -32601, .. }) => {
+                    return Err(RuntimeError::RpcRejected {
+                        runtime: "codex".into(),
+                        code: -32601,
+                        message: "当前会话不支持打断".into(),
+                        data: Some(json!({ "confluaCode": "session_interrupt_unsupported" })),
+                    });
+                }
+                Err(RuntimeError::RpcRejected { code, data, .. }) => {
+                    return Err(RuntimeError::RpcRejected {
+                        runtime: "codex".into(),
+                        code,
+                        message: "打断请求未被接受".into(),
+                        data: Some(json!({
+                            "confluaCode": "session_interrupt_rejected",
+                            "raw": data,
+                        })),
+                    });
+                }
+                Err(_) => {
+                    return Err(RuntimeError::SubmissionUnknown {
+                        runtime: "codex".into(),
+                        method: "interrupt".into(),
+                        message: "打断结果待确认，请先检查会话状态".into(),
+                    });
+                }
+            };
+            Self::confirm_interrupt(&client, session_id, &turn_id, self.config.timeout).await?;
             Ok(InterruptResult {
                 session_id: session_id.to_string(),
                 interrupted: res
@@ -2184,6 +2881,7 @@ mod tests {
             dir,
             "stub_codex.py",
             r#"import json, sys, time
+turn_interrupted = False
 for line in sys.stdin:
     line = line.strip()
     if not line:
@@ -2209,7 +2907,8 @@ for line in sys.stdin:
     elif method == "thread/read":
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"thread":{"id":"th-1","modelProvider":"openai","status":{"type":"active"},"cwd":"/tmp/ws","preview":"Hello\n\nchannelId:ch1 messageSeq:1 sender:u recipient:a"}}}) + "\n")
     elif method == "thread/turns/list":
-        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":[{"id":"turn-7","status":"inProgress"}]}}) + "\n")
+        st = "interrupted" if turn_interrupted else "inProgress"
+        sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":[{"id":"turn-7","status":st}]}}) + "\n")
     elif method == "model/list":
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"data":[{"id":"gpt-5.4","displayName":"GPT 5.4","isDefault":True,"supportedReasoningEfforts":["low","high"]}]}}) + "\n")
     elif method == "thread/queue/add":
@@ -2220,6 +2919,7 @@ for line in sys.stdin:
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"turnId":"turn-7","ok":True}}) + "\n")
     elif method == "turn/interrupt":
         assert params.get("turnId") == "turn-7"
+        turn_interrupted = True
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"interrupted":True}}) + "\n")
     elif method == "config/batchWrite":
         sys.stdout.write(json.dumps({"jsonrpc":"2.0","id":req_id,"result":{"status":"ok"}}) + "\n")
@@ -3215,6 +3915,12 @@ for line in sys.stdin:
         .with_notification_handler(bridge.notification_handler());
 
         let tid = "01a1ec8f-5e4b-7db1-a81b-ad4de5dad3aa";
+        // Cold client must degrade gracefully without spawning or failing.
+        adapter.ensure_stream_ready(tid, &bridge).await.unwrap();
+        assert!(hub.subscribe_events(tid).unwrap().initial_events.is_empty());
+
+        // Once the shared Codex client is running, ensure_stream_ready backfills recent turns.
+        adapter.verify_connection().await.unwrap();
         adapter.ensure_stream_ready(tid, &bridge).await.unwrap();
 
         // Backfilled events must be in forward chronological order (turn-1 -> turn-2 -> turn-3),

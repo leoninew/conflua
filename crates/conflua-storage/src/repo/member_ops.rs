@@ -468,18 +468,61 @@ impl Storage {
                 .await
                 .map_err(map_sqlx_error)?;
 
-                for ch_id in [source_channel_id, target_channel_id] {
+                for (ch_id, entity_id) in [
+                    (source_channel_id, member_id),
+                    (target_channel_id, migrated.id.as_str()),
+                ] {
                     sqlx::query(
                         "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
-                         VALUES (?, ?, 'room', ?, NULL, ?)",
+                         VALUES (?, ?, 'member', ?, NULL, ?)",
                     )
                     .bind(room_id)
                     .bind(ch_id)
-                    .bind(room_id)
+                    .bind(entity_id)
                     .bind(&now_str)
                     .execute(&mut *tx)
                     .await
                     .map_err(map_sqlx_error)?;
+                }
+
+                if let Some(ref sid) = migrated.session_id {
+                    let other_rows = sqlx::query(
+                        "SELECT DISTINCT m.channel_id, m.session_id
+                         FROM members m
+                         INNER JOIN channels c
+                           ON c.room_id = m.room_id AND c.id = m.channel_id
+                          AND c.is_deleted = 0 AND c.status = 'active'
+                         WHERE m.room_id = ?
+                           AND m.kind = 'agent'
+                           AND m.is_deleted = 0
+                           AND m.session_id IS NOT NULL
+                           AND LOWER(m.session_id) = LOWER(?)
+                           AND m.channel_id != ?
+                           AND m.channel_id != ?
+                         ORDER BY m.channel_id ASC, m.session_id ASC",
+                    )
+                    .bind(room_id)
+                    .bind(sid)
+                    .bind(source_channel_id)
+                    .bind(target_channel_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                    for row in other_rows {
+                        let ch_id: String = row.get("channel_id");
+                        let bound_sid: String = row.get("session_id");
+                        sqlx::query(
+                            "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                             VALUES (?, ?, 'session', ?, NULL, ?)",
+                        )
+                        .bind(room_id)
+                        .bind(&ch_id)
+                        .bind(&bound_sid)
+                        .bind(&now_str)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(map_sqlx_error)?;
+                    }
                 }
 
                 tx.commit().await.map_err(map_sqlx_error)?;
@@ -624,18 +667,61 @@ impl Storage {
                 .await
                 .map_err(map_sqlx_error)?;
 
-                for ch_id in [source_channel_id, target_channel_id] {
+                for (ch_id, entity_id) in [
+                    (source_channel_id, member_id),
+                    (target_channel_id, migrated.id.as_str()),
+                ] {
                     sqlx::query(
                         "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
-                         VALUES ($1, $2, 'room', $3, NULL, $4)",
+                         VALUES ($1, $2, 'member', $3, NULL, $4)",
                     )
                     .bind(room_id)
                     .bind(ch_id)
-                    .bind(room_id)
+                    .bind(entity_id)
                     .bind(now)
                     .execute(&mut *tx)
                     .await
                     .map_err(map_sqlx_error)?;
+                }
+
+                if let Some(ref sid) = migrated.session_id {
+                    let other_rows = sqlx::query(
+                        "SELECT DISTINCT m.channel_id, m.session_id
+                         FROM members m
+                         INNER JOIN channels c
+                           ON c.room_id = m.room_id AND c.id = m.channel_id
+                          AND NOT c.is_deleted AND c.status = 'active'
+                         WHERE m.room_id = $1
+                           AND m.kind = 'agent'
+                           AND NOT m.is_deleted
+                           AND m.session_id IS NOT NULL
+                           AND LOWER(m.session_id) = LOWER($2)
+                           AND m.channel_id != $3
+                           AND m.channel_id != $4
+                         ORDER BY m.channel_id ASC, m.session_id ASC",
+                    )
+                    .bind(room_id)
+                    .bind(sid)
+                    .bind(source_channel_id)
+                    .bind(target_channel_id)
+                    .fetch_all(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                    for row in other_rows {
+                        let ch_id: String = row.get("channel_id");
+                        let bound_sid: String = row.get("session_id");
+                        sqlx::query(
+                            "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                             VALUES ($1, $2, 'session', $3, NULL, $4)",
+                        )
+                        .bind(room_id)
+                        .bind(&ch_id)
+                        .bind(&bound_sid)
+                        .bind(now)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(map_sqlx_error)?;
+                    }
                 }
 
                 tx.commit().await.map_err(map_sqlx_error)?;
@@ -746,6 +832,17 @@ impl Storage {
                     .bind(room_id)
                     .bind(channel_id)
                     .bind(&member.id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                    sqlx::query(
+                        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                         VALUES (?, ?, 'member', ?, NULL, ?)",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(&member.id)
+                    .bind(&ts)
                     .execute(&mut *tx)
                     .await
                     .map_err(map_sqlx_error)?;
@@ -869,6 +966,17 @@ impl Storage {
                     .bind(room_id)
                     .bind(channel_id)
                     .bind(&member.id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                    sqlx::query(
+                        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                         VALUES ($1, $2, 'member', $3, NULL, $4)",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(&member.id)
+                    .bind(deleted_at)
                     .execute(&mut *tx)
                     .await
                     .map_err(map_sqlx_error)?;
@@ -1487,10 +1595,238 @@ impl Storage {
         session_model: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<Member, DomainError> {
+        self.update_member_and_session_presence_inner(
+            room_id,
+            channel_id,
+            member_id,
+            session_id,
+            presence,
+            activity,
+            activity_source,
+            session_name,
+            session_model,
+            now,
+            false,
+        )
+        .await
+    }
+
+    /// Same as [`Self::update_member_and_session_presence_atomic`], but verifies inside the write
+    /// transaction that `(room_id, channel_id, member_id)` is still active and bound to
+    /// `session_id`; otherwise rolls back with `409 session_binding_changed` (matching Python
+    /// `resume_member` `phase="binding_check"`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn update_member_and_session_presence_for_resume_atomic(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        member_id: &str,
+        session_id: &str,
+        presence: Presence,
+        activity: &str,
+        activity_source: &str,
+        session_name: Option<&str>,
+        session_model: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<Member, DomainError> {
+        self.update_member_and_session_presence_inner(
+            room_id,
+            channel_id,
+            member_id,
+            session_id,
+            presence,
+            activity,
+            activity_source,
+            session_name,
+            session_model,
+            now,
+            true,
+        )
+        .await
+    }
+
+    /// Update only `sessions.model` for `(room_id, session_id)` and append `kind='session'`
+    /// events to all active channels in `room_id` bound to that session (without overwriting
+    /// concurrent `name`/`presence` updates).
+    pub async fn update_session_model_atomic(
+        &self,
+        room_id: &str,
+        session_id: &str,
+        model: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<bool, DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
                 let ts = format_ts(now);
+                let current: Option<Option<String>> = sqlx::query_scalar(
+                    "SELECT model FROM sessions WHERE room_id = ? AND LOWER(id) = LOWER(?)",
+                )
+                .bind(room_id)
+                .bind(session_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let Some(existing_model) = current else {
+                    tx.commit().await.map_err(map_sqlx_error)?;
+                    return Ok(false);
+                };
+                if existing_model.as_deref() == model {
+                    tx.commit().await.map_err(map_sqlx_error)?;
+                    return Ok(false);
+                }
+                sqlx::query(
+                    "UPDATE sessions SET model = ?, updated_at = ?
+                     WHERE room_id = ? AND LOWER(id) = LOWER(?)",
+                )
+                .bind(model)
+                .bind(&ts)
+                .bind(room_id)
+                .bind(session_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let channels: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT m.channel_id
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id AND c.id = m.channel_id
+                      AND c.is_deleted = 0 AND c.status = 'active'
+                     WHERE m.room_id = ? AND m.is_deleted = 0
+                       AND m.session_id IS NOT NULL AND LOWER(m.session_id) = LOWER(?)
+                     ORDER BY m.channel_id ASC",
+                )
+                .bind(room_id)
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                for cid in channels {
+                    sqlx::query(
+                        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                         VALUES (?, ?, 'session', ?, NULL, ?)",
+                    )
+                    .bind(room_id)
+                    .bind(&cid)
+                    .bind(session_id)
+                    .bind(&ts)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(true)
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_room_pg(&mut tx, room_id).await?;
+                let current: Option<Option<String>> = sqlx::query_scalar(
+                    "SELECT model FROM sessions WHERE room_id = $1 AND LOWER(id) = LOWER($2)",
+                )
+                .bind(room_id)
+                .bind(session_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let Some(existing_model) = current else {
+                    tx.commit().await.map_err(map_sqlx_error)?;
+                    return Ok(false);
+                };
+                if existing_model.as_deref() == model {
+                    tx.commit().await.map_err(map_sqlx_error)?;
+                    return Ok(false);
+                }
+                let channels: Vec<String> = sqlx::query_scalar(
+                    "SELECT DISTINCT m.channel_id
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id AND c.id = m.channel_id
+                      AND NOT c.is_deleted AND c.status = 'active'
+                     WHERE m.room_id = $1 AND NOT m.is_deleted
+                       AND m.session_id IS NOT NULL AND LOWER(m.session_id) = LOWER($2)
+                     ORDER BY m.channel_id ASC",
+                )
+                .bind(room_id)
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                let lock_pairs: Vec<(String, String)> = channels
+                    .iter()
+                    .map(|cid| (room_id.to_string(), cid.clone()))
+                    .collect();
+                lock_channels_pg(&mut tx, &lock_pairs).await?;
+                sqlx::query(
+                    "UPDATE sessions SET model = $1, updated_at = $2
+                     WHERE room_id = $3 AND LOWER(id) = LOWER($4)",
+                )
+                .bind(model)
+                .bind(now)
+                .bind(room_id)
+                .bind(session_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+                for cid in channels {
+                    sqlx::query(
+                        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                         VALUES ($1, $2, 'session', $3, NULL, $4)",
+                    )
+                    .bind(room_id)
+                    .bind(&cid)
+                    .bind(session_id)
+                    .bind(now)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+                tx.commit().await.map_err(map_sqlx_error)?;
+                Ok(true)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn update_member_and_session_presence_inner(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        member_id: &str,
+        session_id: &str,
+        presence: Presence,
+        activity: &str,
+        activity_source: &str,
+        session_name: Option<&str>,
+        session_model: Option<&str>,
+        now: DateTime<Utc>,
+        verify_target_binding: bool,
+    ) -> Result<Member, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let ts = format_ts(now);
+
+                if verify_target_binding {
+                    let current_sid: Option<Option<String>> = sqlx::query_scalar(
+                        "SELECT session_id FROM members
+                         WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(member_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                    let bound_matches = current_sid
+                        .flatten()
+                        .is_some_and(|sid| sid.eq_ignore_ascii_case(session_id));
+                    if !bound_matches {
+                        return Err(DomainError::conflict(
+                            "session_binding_changed",
+                            "成员会话绑定已变更",
+                        ));
+                    }
+                }
 
                 sqlx::query(
                     "UPDATE sessions
@@ -1649,6 +1985,28 @@ impl Storage {
                 }
                 lock_channels_pg(&mut tx, &ordered_channels).await?;
 
+                if verify_target_binding {
+                    let current_sid: Option<Option<String>> = sqlx::query_scalar(
+                        "SELECT session_id FROM members
+                         WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
+                    )
+                    .bind(room_id)
+                    .bind(channel_id)
+                    .bind(member_id)
+                    .fetch_optional(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                    let bound_matches = current_sid
+                        .flatten()
+                        .is_some_and(|sid| sid.eq_ignore_ascii_case(session_id));
+                    if !bound_matches {
+                        return Err(DomainError::conflict(
+                            "session_binding_changed",
+                            "成员会话绑定已变更",
+                        ));
+                    }
+                }
+
                 sqlx::query(
                     "UPDATE sessions
                      SET presence = $1,
@@ -1760,6 +2118,146 @@ impl Storage {
                 Ok(refreshed)
             }
         }
+    }
+
+    /// Append `'session'` room events to every OTHER active channel in `room_id` that has an
+    /// active agent member bound to any session in `session_ids` (mirroring Python
+    /// `record_session_changes` so sibling channels refresh `joinedChannels`).
+    pub async fn record_session_changes_for_other_channels(
+        &self,
+        room_id: &str,
+        session_ids: &[String],
+        exclude_channel_ids: &[&str],
+        now: DateTime<Utc>,
+    ) -> Result<(), DomainError> {
+        let target_lowers: HashSet<String> = session_ids
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if target_lowers.is_empty() {
+            return Ok(());
+        }
+        let excluded: HashSet<&str> = exclude_channel_ids.iter().copied().collect();
+
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let mut tx = begin_sqlite_write(p).await?;
+                let ts = format_ts(now);
+                let rows = sqlx::query(
+                    "SELECT DISTINCT m.channel_id, m.session_id
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id AND c.id = m.channel_id
+                      AND c.is_deleted = 0 AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id AND r.is_deleted = 0
+                     WHERE m.room_id = ?
+                       AND m.kind = 'agent'
+                       AND m.is_deleted = 0
+                       AND m.session_id IS NOT NULL
+                     ORDER BY m.channel_id ASC, m.session_id ASC",
+                )
+                .bind(room_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let mut affected: Vec<(String, String)> = rows
+                    .into_iter()
+                    .filter_map(|row| {
+                        let cid: String = row.get("channel_id");
+                        let sid: String = row.get("session_id");
+                        if !excluded.contains(cid.as_str())
+                            && target_lowers.contains(&sid.to_ascii_lowercase())
+                        {
+                            Some((cid, sid))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                affected.sort();
+                affected.dedup();
+
+                for (cid, sid) in affected {
+                    sqlx::query(
+                        "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                         VALUES (?, ?, 'session', ?, NULL, ?)",
+                    )
+                    .bind(room_id)
+                    .bind(&cid)
+                    .bind(&sid)
+                    .bind(&ts)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(map_sqlx_error)?;
+                }
+                tx.commit().await.map_err(map_sqlx_error)?;
+            }
+            DbPool::Postgres(p) => {
+                let mut tx = begin_pg_write(p).await?;
+                lock_room_pg(&mut tx, room_id).await?;
+                let rows = sqlx::query(
+                    "SELECT DISTINCT m.channel_id, m.session_id
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id AND c.id = m.channel_id
+                      AND NOT c.is_deleted AND c.status = 'active'
+                     INNER JOIN rooms r
+                       ON r.id = m.room_id AND NOT r.is_deleted
+                     WHERE m.room_id = $1
+                       AND m.kind = 'agent'
+                       AND NOT m.is_deleted
+                       AND m.session_id IS NOT NULL
+                     ORDER BY m.channel_id ASC, m.session_id ASC",
+                )
+                .bind(room_id)
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(map_sqlx_error)?;
+
+                let mut affected: Vec<(String, String)> = rows
+                    .into_iter()
+                    .filter_map(|row| {
+                        let cid: String = row.get("channel_id");
+                        let sid: String = row.get("session_id");
+                        if !excluded.contains(cid.as_str())
+                            && target_lowers.contains(&sid.to_ascii_lowercase())
+                        {
+                            Some((cid, sid))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                affected.sort();
+                affected.dedup();
+
+                if !affected.is_empty() {
+                    let lock_pairs: Vec<(String, String)> = affected
+                        .iter()
+                        .map(|(cid, _)| (room_id.to_string(), cid.clone()))
+                        .collect();
+                    lock_channels_pg(&mut tx, &lock_pairs).await?;
+                    for (cid, sid) in affected {
+                        sqlx::query(
+                            "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
+                             VALUES ($1, $2, 'session', $3, NULL, $4)",
+                        )
+                        .bind(room_id)
+                        .bind(&cid)
+                        .bind(&sid)
+                        .bind(now)
+                        .execute(&mut *tx)
+                        .await
+                        .map_err(map_sqlx_error)?;
+                    }
+                }
+                tx.commit().await.map_err(map_sqlx_error)?;
+            }
+        }
+        Ok(())
     }
 }
 

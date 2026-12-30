@@ -611,7 +611,7 @@ impl ManagedClaudeSession {
         let option = self.models.iter().find(|opt| opt.model == model);
         if !self.models.is_empty() && option.is_none() && current_model.as_deref() != Some(model) {
             return Err(ClaudeError::Rejected(
-                "Unsupported Claude model or effort".into(),
+                "session_model_not_available: 模型已不可用，请刷新列表".into(),
             ));
         }
         if let (Some(e), Some(opt)) = (effort, option) {
@@ -619,7 +619,7 @@ impl ManagedClaudeSession {
                 && !opt.supported_reasoning_efforts.iter().any(|s| s == e)
             {
                 return Err(ClaudeError::Rejected(
-                    "Unsupported Claude model or effort".into(),
+                    "session_model_update_rejected: 推理强度不受当前模型支持，请刷新列表".into(),
                 ));
             }
         }

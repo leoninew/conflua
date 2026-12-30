@@ -41,6 +41,163 @@ const ACTIVATION_REQUESTED_NOTE: &str = "已请求启动原队列首项，等待
 const ACTIVATION_REJECTED_NOTE: &str = "已入队；启动请求未被接受，继续核验原会话输入";
 const ACTIVATION_UNKNOWN_NOTE: &str = "已入队；无法确认队列启动结果，不重复启动或提交";
 
+fn extract_conflua_code(data: &Option<Value>) -> Option<&str> {
+    data.as_ref()
+        .and_then(|v| v.get("confluaCode"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+fn runtime_unavailable_code(kind: RuntimeKind) -> &'static str {
+    match kind {
+        RuntimeKind::Codex => "codex_daemon_unavailable",
+        RuntimeKind::Antigravity => "antigravity_unavailable",
+        RuntimeKind::Grok => "grok_unavailable",
+        RuntimeKind::Claude => "runtime_unavailable",
+    }
+}
+
+fn map_model_list_error(kind: RuntimeKind, err: RuntimeError) -> DomainError {
+    match err {
+        RuntimeError::Configuration { .. } | RuntimeError::Process { .. } => {
+            DomainError::unavailable(
+                "session_model_unavailable",
+                "无法启动智能体 CLI，请检查配置的可执行文件路径和执行权限",
+            )
+            .with_extra("recovery", json!(format!("check_{}_cli", kind.as_str())))
+        }
+        _ => DomainError::unavailable("session_model_unavailable", "无法读取新会话模型"),
+    }
+}
+
+fn map_model_catalog_error(kind: RuntimeKind, err: RuntimeError) -> DomainError {
+    match err {
+        RuntimeError::RpcRejected { message, data, .. } => {
+            let code = extract_conflua_code(&data).unwrap_or("session_model_target_unavailable");
+            DomainError::conflict(code, message)
+        }
+        RuntimeError::Configuration { .. } | RuntimeError::Process { .. } => {
+            DomainError::unavailable(
+                "session_model_unavailable",
+                "无法启动智能体 CLI，请检查配置的可执行文件路径和执行权限",
+            )
+            .with_extra("recovery", json!(format!("check_{}_cli", kind.as_str())))
+        }
+        _ => DomainError::unavailable("session_model_unavailable", "无法读取会话模型"),
+    }
+}
+
+fn map_model_update_error(kind: RuntimeKind, err: RuntimeError) -> DomainError {
+    match err {
+        RuntimeError::RpcRejected { message, data, .. } => {
+            let code = extract_conflua_code(&data).unwrap_or("session_model_update_rejected");
+            DomainError::conflict(code, message)
+        }
+        RuntimeError::SubmissionUnknown { message, .. } => {
+            DomainError::unavailable("session_model_update_unknown", message)
+        }
+        RuntimeError::Configuration { .. } | RuntimeError::Process { .. } => {
+            DomainError::unavailable(
+                "session_model_unavailable",
+                "无法启动智能体 CLI，请检查配置的可执行文件路径和执行权限",
+            )
+            .with_extra("recovery", json!(format!("check_{}_cli", kind.as_str())))
+        }
+        _ => DomainError::unavailable("session_model_unavailable", "无法读取会话模型"),
+    }
+}
+
+fn map_create_session_error(kind: RuntimeKind, err: RuntimeError) -> DomainError {
+    match err {
+        RuntimeError::RpcRejected { message, data, .. } => {
+            let code = extract_conflua_code(&data).unwrap_or("session_create_rejected");
+            let msg = if message.trim().is_empty() {
+                "运行时拒绝创建会话".to_string()
+            } else {
+                message
+            };
+            DomainError::conflict(code, msg)
+        }
+        RuntimeError::Configuration { message, .. } => {
+            DomainError::conflict(runtime_unavailable_code(kind), message)
+        }
+        _ => DomainError::unavailable(
+            "session_create_unknown",
+            "会话创建结果待确认，请先查询会话，不要重复创建",
+        )
+        .with_extra("outcome", json!("unknown"))
+        .with_extra("sessionId", Value::Null)
+        .with_extra("recovery", json!("list_sessions")),
+    }
+}
+
+fn map_interrupt_error(err: RuntimeError) -> DomainError {
+    match err {
+        RuntimeError::RpcRejected {
+            code,
+            message,
+            data,
+            ..
+        } => {
+            let mapped_code = extract_conflua_code(&data).unwrap_or(if code == -32601 {
+                "session_interrupt_unsupported"
+            } else {
+                "session_interrupt_rejected"
+            });
+            DomainError::conflict(mapped_code, message)
+        }
+        RuntimeError::SubmissionUnknown { message, .. } => {
+            DomainError::unavailable("session_interrupt_unknown", message)
+        }
+        RuntimeError::SessionUnavailable { message, .. } => {
+            DomainError::conflict("session_unavailable", message)
+        }
+        _ => DomainError::unavailable(
+            "session_metadata_unavailable",
+            "无法读取会话信息，请刷新后重试",
+        ),
+    }
+}
+
+fn map_close_session_error(err: RuntimeError) -> DomainError {
+    match err {
+        RuntimeError::SessionUnavailable { message, .. } => {
+            let lower = message.to_ascii_lowercase();
+            if lower.contains("not found")
+                || lower.contains("no rollout found")
+                || lower.contains("does not exist")
+                || lower.contains("unknown thread")
+                || lower.contains("不存在")
+            {
+                DomainError::conflict("session_not_found", message)
+            } else {
+                DomainError::unavailable("session_close_unknown", message)
+            }
+        }
+        RuntimeError::RpcRejected {
+            code: -32601,
+            message,
+            ..
+        } => DomainError::conflict("session_close_unsupported", message),
+        RuntimeError::RpcRejected { message, .. } => {
+            DomainError::conflict("session_close_rejected", message)
+        }
+        RuntimeError::Configuration { runtime, message } => {
+            let kind = RuntimeKind::parse(&runtime).unwrap_or(RuntimeKind::Codex);
+            DomainError::conflict(runtime_unavailable_code(kind), message)
+        }
+        RuntimeError::SubmissionUnknown { message, .. } => {
+            let code = if message.contains("无法确认") {
+                "session_close_unconfirmed"
+            } else {
+                "session_close_unknown"
+            };
+            DomainError::unavailable(code, message)
+        }
+        other => DomainError::unavailable("session_close_unknown", other.to_string()),
+    }
+}
+
 fn map_runtime_error(err: RuntimeError) -> DomainError {
     match err {
         RuntimeError::Configuration { message, .. } => {
@@ -137,7 +294,7 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .manager
                 .list_session_model_options(kind, include_all)
                 .await
-                .map_err(map_runtime_error)?;
+                .map_err(|err| map_model_list_error(kind, err))?;
             Ok(serde_json::to_value(models).unwrap_or_else(|_| json!([])))
         })
     }
@@ -157,7 +314,7 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .manager
                 .model_catalog(kind, session_id, cwd_opt, stored_model, stored_provider)
                 .await
-                .map_err(map_runtime_error)?;
+                .map_err(|err| map_model_catalog_error(kind, err))?;
             Ok(serde_json::to_value(catalog).unwrap_or_else(|_| json!({})))
         })
     }
@@ -177,7 +334,7 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .manager
                 .update_member_model_catalog(kind, session_id, cwd_opt, model, reasoning_effort)
                 .await
-                .map_err(map_runtime_error)?;
+                .map_err(|err| map_model_update_error(kind, err))?;
             Ok(serde_json::to_value(catalog).unwrap_or_else(|_| json!({})))
         })
     }
@@ -194,7 +351,12 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .manager
                 .list_sessions(kind, cwd_opt)
                 .await
-                .map_err(map_runtime_error)?;
+                .map_err(|_| {
+                    DomainError::unavailable(
+                        "session_metadata_unavailable",
+                        "无法读取会话信息，请刷新后重试",
+                    )
+                })?;
             Ok(serde_json::to_value(sessions).unwrap_or_else(|_| json!([])))
         })
     }
@@ -213,20 +375,72 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .manager
                 .find_session(session_id, kind)
                 .await
-                .map_err(map_runtime_error)?;
-            Ok(found.map(|info| {
-                let is_offline = info
-                    .extra
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| s == "offline");
-                let mut val = serde_json::to_value(&info).unwrap_or_else(|_| json!({}));
-                if is_offline {
-                    val["status"] = json!("offline");
-                }
-                val
-            }))
+                .map_err(|_| {
+                    DomainError::unavailable(
+                        "session_metadata_unavailable",
+                        "无法读取会话信息，请刷新后重试",
+                    )
+                })?;
+            Ok(found.map(|info| serde_json::to_value(&info).unwrap_or_else(|_| json!({}))))
         })
+    }
+
+    fn inspect_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        runtime: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Option<Value>, DomainError>> {
+        self.find_session(session_id, runtime)
+    }
+
+    fn connected_sessions<'a>(
+        &'a self,
+        session_ids: &'a [String],
+    ) -> BoxFuture<'a, Result<HashSet<String>, DomainError>> {
+        Box::pin(async move {
+            self.manager
+                .connected_sessions(session_ids)
+                .await
+                .map_err(|_| {
+                    DomainError::unavailable(
+                        "session_metadata_unavailable",
+                        "无法读取会话信息，请刷新后重试",
+                    )
+                })
+        })
+    }
+
+    fn resolve_session_runtime(&self, session_id: &str) -> Option<String> {
+        self.manager
+            .known_runtime_for_session(session_id)
+            .map(|k| k.as_str().to_string())
+    }
+
+    fn delete_codex_queued_submission<'a>(
+        &'a self,
+        session_id: &'a str,
+        submission_id: &'a str,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        Box::pin(async move {
+            match self
+                .manager
+                .codex_delete_queued_submission(session_id, submission_id)
+                .await
+            {
+                Ok(deleted) => Ok(json!({ "deleted": deleted })),
+                Err(RuntimeError::RpcRejected { message, .. }) => {
+                    Err(DomainError::conflict("queue_delete_rejected", message))
+                }
+                Err(_) => Err(DomainError::unavailable(
+                    "codex_daemon_unavailable",
+                    "Service Unavailable",
+                )),
+            }
+        })
+    }
+
+    fn active_managed_session_ids<'a>(&'a self) -> BoxFuture<'a, Result<Vec<String>, DomainError>> {
+        Box::pin(async move { Ok(self.manager.active_managed_session_ids()) })
     }
 
     fn create_session<'a>(
@@ -242,7 +456,7 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .manager
                 .create_session(kind, cwd, model, effort)
                 .await
-                .map_err(map_runtime_error)?;
+                .map_err(|err| map_create_session_error(kind, err))?;
             Ok(serde_json::to_value(session).unwrap_or_else(|_| json!({})))
         })
     }
@@ -255,9 +469,27 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
         Box::pin(async move {
             let session = self
                 .manager
-                .resume_session(session_id, cwd)
+                .resume_session_detailed(session_id, cwd)
                 .await
-                .map_err(map_runtime_error)?;
+                .map_err(|err| {
+                    let mut dom = if err.is_conflict {
+                        DomainError::conflict(err.code, err.message)
+                    } else {
+                        DomainError::unavailable(err.code, err.message)
+                    };
+                    if let Some(outcome) = err.outcome {
+                        dom = dom.with_extra("outcome", json!(outcome));
+                    }
+                    dom = dom.with_extra("phase", json!(err.phase));
+                    dom = dom.with_extra("sessionId", json!(err.session_id));
+                    if let Some(recovery) = err.recovery {
+                        dom = dom.with_extra("recovery", json!(recovery));
+                    }
+                    if err.unarchived {
+                        dom = dom.with_extra("unarchived", json!(true));
+                    }
+                    dom
+                })?;
             Ok(serde_json::to_value(session).unwrap_or_else(|_| json!({})))
         })
     }
@@ -271,7 +503,7 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .manager
                 .interrupt(session_id)
                 .await
-                .map_err(map_runtime_error)?;
+                .map_err(map_interrupt_error)?;
             let status = if res.interrupted {
                 "interrupted"
             } else {
@@ -280,8 +512,6 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
             Ok(json!({
                 "status": status,
                 "turnId": res.detail,
-                "sessionId": res.session_id,
-                "interrupted": res.interrupted,
             }))
         })
     }
@@ -294,7 +524,7 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
             self.manager
                 .close_session(session_id)
                 .await
-                .map_err(map_runtime_error)?;
+                .map_err(map_close_session_error)?;
             Ok(json!({
                 "sessionId": session_id,
                 "status": "closed"
@@ -313,6 +543,9 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .rename_session(session_id, name)
                 .await
                 .map_err(|err| match err {
+                    RuntimeError::Configuration { message, .. } => {
+                        DomainError::invalid_input("session_rename_unsupported", message)
+                    }
                     RuntimeError::SessionUnavailable { .. } => {
                         DomainError::not_found("session_not_found", "会话不存在或无法查询")
                     }
@@ -332,6 +565,7 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
             let status = match info.status {
                 SessionStatus::Active => "active",
                 SessionStatus::Idle => "idle",
+                SessionStatus::Offline => "offline",
                 SessionStatus::Unavailable => "unavailable",
                 SessionStatus::Error => "error",
             };
@@ -376,7 +610,12 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .manager
                 .list_mcp_servers(session_id)
                 .await
-                .map_err(map_runtime_error)?;
+                .map_err(|_| {
+                    DomainError::unavailable(
+                        "capability_metadata_unavailable",
+                        "无法读取能力目录，请刷新后重试",
+                    )
+                })?;
             Ok(json!({ "servers": servers }))
         })
     }
@@ -394,7 +633,12 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
                 .manager
                 .list_mcp_servers_for_runtime(kind, session_id, cwd_opt)
                 .await
-                .map_err(map_runtime_error)?;
+                .map_err(|_| {
+                    DomainError::unavailable(
+                        "capability_metadata_unavailable",
+                        "无法读取能力目录，请刷新后重试",
+                    )
+                })?;
             Ok(json!({ "servers": servers }))
         })
     }
@@ -422,17 +666,17 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
             }
             let skills = self
                 .manager
-                .list_channel_skills_for_runtimes(cwd, &kinds, force_reload);
+                .list_channel_skills_for_runtimes_async(cwd, &kinds, force_reload)
+                .await;
             Ok(json!({ "skills": skills, "errors": [] }))
         })
     }
 
     fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>> {
         Box::pin(async move {
-            self.manager
-                .apply_codex_proxy()
-                .await
-                .map_err(map_runtime_error)
+            self.manager.apply_codex_proxy().await.map_err(|_| {
+                DomainError::unavailable("codex_daemon_unavailable", "Service Unavailable")
+            })
         })
     }
 
@@ -1638,7 +1882,9 @@ impl StoragePresenceRefresher {
             let next_presence = match status {
                 SessionStatus::Active => Presence::Busy,
                 SessionStatus::Idle => Presence::Available,
-                SessionStatus::Unavailable | SessionStatus::Error => Presence::Offline,
+                SessionStatus::Offline | SessionStatus::Unavailable | SessionStatus::Error => {
+                    Presence::Offline
+                }
             };
             let changed = group.iter().any(|row| {
                 row.current_presence != next_presence || row.current_activity != activity
