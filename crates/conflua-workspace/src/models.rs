@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -89,29 +89,24 @@ pub struct WorkspaceRoot {
 }
 
 fn safe_normalize_path(raw: &str) -> String {
-    let replaced = raw.trim().replace('\\', "/");
-    let trimmed = replaced.trim_end_matches('/');
-    if trimmed.is_empty() {
-        if replaced.starts_with('/') {
-            "/".to_string()
-        } else {
-            raw.to_string()
+    match crate::worktree::normalize_workspace_path(raw) {
+        Ok(normalized) => normalized,
+        Err(_) => {
+            let replaced = raw.replace('\\', "/");
+            let trimmed = replaced.trim_end_matches('/');
+            if trimmed.is_empty() {
+                raw.to_string()
+            } else {
+                trimmed.to_string()
+            }
         }
-    } else {
-        trimmed.to_string()
     }
 }
 
 fn safe_identity(raw: &str) -> String {
-    let candidate = Path::new(raw.trim());
-    let normalized = candidate
-        .canonicalize()
-        .map(|p| safe_normalize_path(&p.to_string_lossy()))
-        .unwrap_or_else(|_| safe_normalize_path(raw));
-    if cfg!(windows) {
-        normalized.to_lowercase()
-    } else {
-        normalized
+    match crate::worktree::normalize_workspace_path(raw) {
+        Ok(_) => crate::worktree::normalize_workspace_identity(raw),
+        Err(_) => safe_normalize_path(raw).to_lowercase(),
     }
 }
 
@@ -282,7 +277,7 @@ pub fn build_workspace_roots(
             continue;
         }
         roots.push(WorkspaceRoot {
-            root_id: make_git_worktree_root_id(&identity),
+            root_id: format!("worktree:{}", sha256_hex_12(identity.as_bytes())),
             kind: WorkspaceRootKind::Worktree,
             label: path_label(&wt_path, "worktree"),
             branch: worktree.branch.clone(),
@@ -325,5 +320,48 @@ mod tests {
         assert!(!is_valid_git_worktree_root_id("worktree:012345ABCDEF"));
         assert!(!is_valid_git_worktree_root_id("worktree:short"));
         assert!(!is_valid_git_worktree_root_id("main"));
+    }
+
+    #[test]
+    fn normalizes_paths_and_worktree_ids_lexically_matching_python() {
+        // Windows drive root preserves trailing slash and strips verbatim prefix.
+        assert_eq!(safe_normalize_path("C:/"), "C:/");
+        assert_eq!(safe_normalize_path(r"\\?\C:\Repo\..\wt\"), "C:/wt");
+        assert_eq!(safe_identity(r"\\?\C:\Repo\..\wt\"), "c:/wt");
+        assert_eq!(safe_identity("c:/wt"), "c:/wt");
+
+        // Lexical POSIX normalization collapses `..` and `//` without symlink canonicalization.
+        assert_eq!(safe_normalize_path("/var//tmp/repo/../wt/"), "/var/tmp/wt");
+        assert_eq!(safe_identity("/var//tmp/repo/../wt/"), "/var/tmp/wt");
+        assert_eq!(
+            make_git_worktree_root_id("/var//tmp/repo/../wt/"),
+            make_git_worktree_root_id("/var/tmp/wt")
+        );
+
+        // Deduplicates Windows verbatim vs regular worktree paths identically.
+        let roots = build_workspace_roots(
+            r"C:\Repo",
+            &[WorkspaceChannelRef {
+                id: "ch1".into(),
+                name: "feat".into(),
+                status: "active".into(),
+                working_path: r"C:\Repo-feat".into(),
+                branch: Some("conflua/feat".into()),
+            }],
+            &[
+                GitWorktreeInfo {
+                    path: r"\\?\c:\repo-feat\".into(),
+                    branch: Some("conflua/feat".into()),
+                },
+                GitWorktreeInfo {
+                    path: r"\\?\C:\Repo-other".into(),
+                    branch: Some("other".into()),
+                },
+            ],
+        );
+        assert_eq!(roots.len(), 3);
+        assert_eq!(roots[1].root_id, "channel:ch1");
+        assert_eq!(roots[2].path, "C:/Repo-other");
+        assert_eq!(roots[2].root_id, make_git_worktree_root_id("c:/repo-other"));
     }
 }

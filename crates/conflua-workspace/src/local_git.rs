@@ -242,10 +242,56 @@ fn split_lines_keep_ends(text: &str) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
     }
-    text.split_inclusive('\n').collect()
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' => {
+                lines.push(&text[start..=i]);
+                i += 1;
+                start = i;
+            }
+            b'\r' => {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    lines.push(&text[start..=i + 1]);
+                    i += 2;
+                } else {
+                    lines.push(&text[start..=i]);
+                    i += 1;
+                }
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    if start < bytes.len() {
+        lines.push(&text[start..]);
+    }
+    lines
 }
 
-/// Build a bounded unified diff (3-line context) between two text blobs.
+#[derive(Debug, Clone, Copy)]
+enum DiffOp {
+    Eq(usize),
+    Del(usize),
+    Ins(usize),
+}
+
+fn format_range_unified(start: usize, stop: usize) -> String {
+    let mut beginning = start + 1;
+    let length = stop.saturating_sub(start);
+    if length == 1 {
+        return beginning.to_string();
+    }
+    if length == 0 {
+        beginning = beginning.saturating_sub(1);
+    }
+    format!("{beginning},{length}")
+}
+
+/// Build a bounded multi-hunk unified diff (3-line context) between two text blobs.
 fn build_unified_diff(
     rel_path: &str,
     old_path: Option<&str>,
@@ -297,32 +343,9 @@ fn build_unified_diff(
     let old_mid = &old_lines[prefix..old_lines.len() - suffix];
     let new_mid = &new_lines[prefix..new_lines.len() - suffix];
 
-    let mut diff_lines: Vec<String> = Vec::new();
-    diff_lines.push(format!("--- {from_name}\n"));
-    diff_lines.push(format!("+++ {to_name}\n"));
-
-    const CONTEXT: usize = 3;
-    let ctx_start = prefix.saturating_sub(CONTEXT);
-    let ctx_end_old = (old_lines.len() - suffix + CONTEXT).min(old_lines.len());
-    let ctx_end_new = (new_lines.len() - suffix + CONTEXT).min(new_lines.len());
-    let old_start = if old_lines.is_empty() {
-        0
-    } else {
-        ctx_start + 1
-    };
-    let new_start = if new_lines.is_empty() {
-        0
-    } else {
-        ctx_start + 1
-    };
-    let old_count = ctx_end_old.saturating_sub(ctx_start);
-    let new_count = ctx_end_new.saturating_sub(ctx_start);
-    diff_lines.push(format!(
-        "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
-    ));
-
-    for line in &old_lines[ctx_start..prefix] {
-        diff_lines.push(format!(" {line}"));
+    let mut ops: Vec<DiffOp> = Vec::with_capacity(old_lines.len() + new_lines.len());
+    for idx in 0..prefix {
+        ops.push(DiffOp::Eq(idx));
     }
 
     // Use simple LCS when middle block is small, else emit delete-then-add block cleanly.
@@ -343,36 +366,95 @@ fn build_unified_diff(
         let (mut i, mut j) = (0usize, 0usize);
         while i < m && j < n {
             if old_mid[i] == new_mid[j] {
-                diff_lines.push(format!(" {}", old_mid[i]));
+                ops.push(DiffOp::Eq(prefix + i));
                 i += 1;
                 j += 1;
             } else if dp[(i + 1) * stride + j] >= dp[i * stride + j + 1] {
-                diff_lines.push(format!("-{}", old_mid[i]));
+                ops.push(DiffOp::Del(prefix + i));
                 i += 1;
             } else {
-                diff_lines.push(format!("+{}", new_mid[j]));
+                ops.push(DiffOp::Ins(prefix + j));
                 j += 1;
             }
         }
         while i < m {
-            diff_lines.push(format!("-{}", old_mid[i]));
+            ops.push(DiffOp::Del(prefix + i));
             i += 1;
         }
         while j < n {
-            diff_lines.push(format!("+{}", new_mid[j]));
+            ops.push(DiffOp::Ins(prefix + j));
             j += 1;
         }
     } else {
-        for line in old_mid {
-            diff_lines.push(format!("-{line}"));
+        for i in 0..old_mid.len() {
+            ops.push(DiffOp::Del(prefix + i));
         }
-        for line in new_mid {
-            diff_lines.push(format!("+{line}"));
+        for j in 0..new_mid.len() {
+            ops.push(DiffOp::Ins(prefix + j));
         }
     }
 
-    for line in &old_lines[old_lines.len() - suffix..ctx_end_old] {
-        diff_lines.push(format!(" {line}"));
+    let old_suffix_start = old_lines.len() - suffix;
+    for k in 0..suffix {
+        ops.push(DiffOp::Eq(old_suffix_start + k));
+    }
+
+    // Group changed operations into standard unified diff hunks separated by > 2*CONTEXT lines.
+    const CONTEXT: usize = 3;
+    let mut hunks: Vec<(usize, usize)> = Vec::new();
+    for (idx, op) in ops.iter().enumerate() {
+        if matches!(op, DiffOp::Eq(_)) {
+            continue;
+        }
+        let start = idx.saturating_sub(CONTEXT);
+        let end = (idx + 1 + CONTEXT).min(ops.len());
+        if let Some((_, last_end)) = hunks.last_mut() {
+            if start <= *last_end {
+                *last_end = (*last_end).max(end);
+                continue;
+            }
+        }
+        hunks.push((start, end));
+    }
+
+    if hunks.is_empty() {
+        return (String::new(), false);
+    }
+
+    let mut diff_lines: Vec<String> = Vec::new();
+    diff_lines.push(format!("--- {from_name}\n"));
+    diff_lines.push(format!("+++ {to_name}\n"));
+
+    // Track cumulative (old_pos, new_pos) before each op so empty-side ranges align with difflib.
+    let mut old_pos_before = Vec::with_capacity(ops.len() + 1);
+    let mut new_pos_before = Vec::with_capacity(ops.len() + 1);
+    let (mut cur_old, mut cur_new) = (0usize, 0usize);
+    for op in &ops {
+        old_pos_before.push(cur_old);
+        new_pos_before.push(cur_new);
+        match op {
+            DiffOp::Eq(_) => {
+                cur_old += 1;
+                cur_new += 1;
+            }
+            DiffOp::Del(_) => cur_old += 1,
+            DiffOp::Ins(_) => cur_new += 1,
+        }
+    }
+    old_pos_before.push(cur_old);
+    new_pos_before.push(cur_new);
+
+    for (h_start, h_end) in hunks {
+        let old_range = format_range_unified(old_pos_before[h_start], old_pos_before[h_end]);
+        let new_range = format_range_unified(new_pos_before[h_start], new_pos_before[h_end]);
+        diff_lines.push(format!("@@ -{old_range} +{new_range} @@\n"));
+        for op in &ops[h_start..h_end] {
+            match *op {
+                DiffOp::Eq(oi) => diff_lines.push(format!(" {}", old_lines[oi])),
+                DiffOp::Del(oi) => diff_lines.push(format!("-{}", old_lines[oi])),
+                DiffOp::Ins(ni) => diff_lines.push(format!("+{}", new_lines[ni])),
+            }
+        }
     }
 
     let mut out = String::new();
@@ -886,5 +968,75 @@ impl LocalWorkspaceGitReader {
             truncated: diff_truncated,
             unified_diff,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_lines_handles_lf_crlf_and_cr() {
+        assert_eq!(
+            split_lines_keep_ends("a\nb\r\nc\rd"),
+            vec!["a\n", "b\r\n", "c\r", "d"]
+        );
+        assert!(split_lines_keep_ends("").is_empty());
+    }
+
+    #[test]
+    fn unified_diff_splits_distant_edits_into_multiple_hunks_and_merges_close_edits() {
+        let mut orig: Vec<String> = (1..=20).map(|i| format!("line-{i}\n")).collect();
+        let mut modi = orig.clone();
+        modi[0] = "line-1-edited\n".into();
+        modi[19] = "line-20-edited\n".into();
+
+        let (diff, truncated) = build_unified_diff(
+            "demo.txt",
+            None,
+            true,
+            true,
+            &orig.join(""),
+            &modi.join(""),
+            65536,
+        );
+        assert!(!truncated);
+        let hunk_count = diff.lines().filter(|l| l.starts_with("@@ ")).count();
+        assert_eq!(hunk_count, 2, "expected 2 hunks, got:\n{diff}");
+        assert!(
+            !diff.contains("line-10"),
+            "unchanged middle must be omitted"
+        );
+
+        // Close edits separated by 5 unchanged lines (<= 2*3) merge into 1 hunk.
+        orig = (1..=10).map(|i| format!("line-{i}\n")).collect();
+        let mut close = orig.clone();
+        close[0] = "line-1-a\n".into();
+        close[6] = "line-7-b\n".into();
+        let (close_diff, _) = build_unified_diff(
+            "demo.txt",
+            None,
+            true,
+            true,
+            &orig.join(""),
+            &close.join(""),
+            65536,
+        );
+        let close_hunks = close_diff.lines().filter(|l| l.starts_with("@@ ")).count();
+        assert_eq!(close_hunks, 1, "expected 1 merged hunk, got:\n{close_diff}");
+
+        // CR-only line endings diff per-line instead of whole file as one line.
+        let (cr_diff, _) = build_unified_diff(
+            "cr.txt",
+            None,
+            true,
+            true,
+            "one\rtwo\rthree\r",
+            "one\rTWO\rthree\r",
+            65536,
+        );
+        assert!(cr_diff.contains("-two\r"));
+        assert!(cr_diff.contains("+TWO\r"));
+        assert!(!cr_diff.contains("-one\r"));
     }
 }

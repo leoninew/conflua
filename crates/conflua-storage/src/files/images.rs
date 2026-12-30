@@ -15,9 +15,70 @@ const MAX_DECODED_BYTES: u64 = 128 * 1024 * 1024;
 const FORMAT_TABLE: &[(ImageFormat, &str, &str)] = &[
     (ImageFormat::Png, "png", "image/png"),
     (ImageFormat::Jpeg, "jpg", "image/jpeg"),
-    (ImageFormat::Gif, "gif", "image/gif"),
     (ImageFormat::WebP, "webp", "image/webp"),
 ];
+
+/// Detect APNG by scanning PNG chunks for an `acTL` (animation control) chunk.
+fn is_animated_png(content: &[u8]) -> bool {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    if content.len() < 8 || &content[..8] != PNG_SIG {
+        return false;
+    }
+    let mut offset = 8usize;
+    while offset + 12 <= content.len() {
+        let len = u32::from_be_bytes([
+            content[offset],
+            content[offset + 1],
+            content[offset + 2],
+            content[offset + 3],
+        ]) as usize;
+        let chunk_type = &content[offset + 4..offset + 8];
+        if chunk_type == b"acTL" {
+            return true;
+        }
+        if chunk_type == b"IEND" {
+            break;
+        }
+        let Some(next) = offset.checked_add(12).and_then(|v| v.checked_add(len)) else {
+            break;
+        };
+        offset = next;
+    }
+    false
+}
+
+/// Detect animated WebP by inspecting RIFF/WEBP chunks for `VP8X` animation bit (`0x02`) or `ANIM`/`ANMF`.
+fn is_animated_webp(content: &[u8]) -> bool {
+    if content.len() < 12 || &content[..4] != b"RIFF" || &content[8..12] != b"WEBP" {
+        return false;
+    }
+    let mut offset = 12usize;
+    while offset + 8 <= content.len() {
+        let fourcc = &content[offset..offset + 4];
+        let chunk_size = u32::from_le_bytes([
+            content[offset + 4],
+            content[offset + 5],
+            content[offset + 6],
+            content[offset + 7],
+        ]) as usize;
+        let payload_start = offset + 8;
+        if fourcc == b"ANIM" || fourcc == b"ANMF" {
+            return true;
+        }
+        if fourcc == b"VP8X" && chunk_size >= 4 && payload_start < content.len() {
+            // Bit 1 (0x02) of VP8X flags marks an animated WebP container.
+            if (content[payload_start] & 0x02) != 0 {
+                return true;
+            }
+        }
+        let padded = chunk_size.saturating_add(chunk_size & 1);
+        let Some(next) = payload_start.checked_add(padded) else {
+            break;
+        };
+        offset = next;
+    }
+    false
+}
 
 fn is_valid_image_id(image_id: &str) -> bool {
     let Some(hex) = image_id.strip_prefix("img-") else {
@@ -112,15 +173,23 @@ impl LocalImageStore {
         let Some(format) = guessed.format() else {
             return Err(DomainError::invalid_input(
                 "image_invalid",
-                "Use a PNG, JPEG, GIF or WebP image",
+                "Use a PNG, JPEG or WebP image",
             ));
         };
         let Some((ext, mime)) = format_meta(format) else {
             return Err(DomainError::invalid_input(
                 "image_invalid",
-                "Use a PNG, JPEG, GIF or WebP image",
+                "Use a PNG, JPEG or WebP image",
             ));
         };
+        if (format == ImageFormat::Png && is_animated_png(content))
+            || (format == ImageFormat::WebP && is_animated_webp(content))
+        {
+            return Err(DomainError::invalid_input(
+                "image_invalid",
+                "Use a PNG, JPEG or WebP image",
+            ));
+        }
 
         let mut limits = Limits::default();
         limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
@@ -281,6 +350,62 @@ mod tests {
         assert_eq!(
             store.read(room_id, "../../etc/passwd").unwrap_err().code,
             "image_not_found"
+        );
+    }
+
+    #[test]
+    fn rejects_gif_apng_and_animated_webp_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let room_id = "0SNR3A7P40EW8";
+        let chan_id = "0SNR3A7P40EW9";
+        let store = LocalImageStore::new(dir.path(), Some(chan_id.into()), 1024 * 1024).unwrap();
+
+        // 1. Valid 1x1 GIF must be rejected (only static PNG/JPEG/WebP allowed).
+        let img: ImageBuffer<Rgba<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(2, 2, Rgba([10, 20, 30, 255]));
+        let mut gif_buf = Cursor::new(Vec::new());
+        img.write_to(&mut gif_buf, ImageFormat::Gif).unwrap();
+        assert_eq!(
+            store.save(room_id, &gif_buf.into_inner()).unwrap_err().code,
+            "image_invalid"
+        );
+
+        // 2. APNG with `acTL` chunk must be rejected.
+        let png = make_png(2, 2);
+        // Insert an 8-byte `acTL` chunk right after IHDR (offset 8 + 4+4+13+4 = 33).
+        let mut apng = Vec::new();
+        apng.extend_from_slice(&png[..33]);
+        apng.extend_from_slice(&8u32.to_be_bytes());
+        apng.extend_from_slice(b"acTL");
+        apng.extend_from_slice(&2u32.to_be_bytes()); // num_frames
+        apng.extend_from_slice(&0u32.to_be_bytes()); // num_plays
+        apng.extend_from_slice(&0u32.to_be_bytes()); // dummy crc (rejected before full decode)
+        apng.extend_from_slice(&png[33..]);
+        assert!(is_animated_png(&apng));
+        assert_eq!(
+            store.save(room_id, &apng).unwrap_err().code,
+            "image_invalid"
+        );
+
+        // 3. Static WebP accepted; animated WebP (VP8X animation bit / ANIM chunk) rejected.
+        let mut webp_buf = Cursor::new(Vec::new());
+        img.write_to(&mut webp_buf, ImageFormat::WebP).unwrap();
+        let static_webp = webp_buf.into_inner();
+        assert!(!is_animated_webp(&static_webp));
+        let saved_webp = store.save(room_id, &static_webp).unwrap();
+        assert_eq!(saved_webp.media_type, "image/webp");
+
+        let mut anim_webp = Vec::new();
+        anim_webp.extend_from_slice(b"RIFF");
+        anim_webp.extend_from_slice(&30u32.to_le_bytes());
+        anim_webp.extend_from_slice(b"WEBP");
+        anim_webp.extend_from_slice(b"VP8X");
+        anim_webp.extend_from_slice(&10u32.to_le_bytes());
+        anim_webp.extend_from_slice(&[0x02, 0, 0, 0, 1, 0, 0, 1, 0, 0]);
+        assert!(is_animated_webp(&anim_webp));
+        assert_eq!(
+            store.save(room_id, &anim_webp).unwrap_err().code,
+            "image_invalid"
         );
     }
 }

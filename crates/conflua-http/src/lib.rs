@@ -77,6 +77,8 @@ fn cache_control_for_static_path(static_dir: &Path, rel_path: &str) -> &'static 
 
 async fn serve_spa_static(static_dir: PathBuf, rel_path: String, request: Request) -> Response {
     let method = request.method().clone();
+    let if_none_match = request.headers().get(header::IF_NONE_MATCH).cloned();
+    let if_modified_since = request.headers().get(header::IF_MODIFIED_SINCE).cloned();
     let trimmed_rel = rel_path.trim_start_matches('/').to_string();
     let serve_uri = if trimmed_rel.is_empty() {
         "/index.html".to_string()
@@ -97,11 +99,16 @@ async fn serve_spa_static(static_dir: PathBuf, rel_path: String, request: Reques
 
     if response.status() == StatusCode::NOT_FOUND && !static_path_has_extension(&trimmed_rel) {
         let index_path = static_dir.join("index.html");
-        if let Ok(fallback_req) = axum::http::Request::builder()
+        let mut builder = axum::http::Request::builder()
             .method(method)
-            .uri("/index.html")
-            .body(Body::empty())
-        {
+            .uri("/index.html");
+        if let Some(val) = if_none_match {
+            builder = builder.header(header::IF_NONE_MATCH, val);
+        }
+        if let Some(val) = if_modified_since {
+            builder = builder.header(header::IF_MODIFIED_SINCE, val);
+        }
+        if let Ok(fallback_req) = builder.body(Body::empty()) {
             response = match ServeFile::new(index_path).oneshot(fallback_req).await {
                 Ok(resp) => resp.into_response(),
                 Err(infallible) => match infallible {},
@@ -126,7 +133,10 @@ async fn serve_spa_static(static_dir: PathBuf, rel_path: String, request: Reques
     response
 }
 
-pub use error::{reject_nul_in_connection_parameters, request_id_middleware, AppError, RequestId};
+pub use error::{
+    catch_panic_middleware, http_error_json, reject_nul_in_connection_parameters,
+    request_id_middleware, AppError, ImagePathMode, OptionalJsonBody, QueryParams, RequestId,
+};
 pub use ports::{
     NoopRemoteAccessPort, NoopRuntimeAdapterPort, RemoteAccessPort, RuntimeAdapterPort,
 };
@@ -145,16 +155,42 @@ async fn healthz(
     }))
 }
 
+async fn diagnostics_exception(
+    ext: Option<axum::extract::Extension<RequestId>>,
+) -> error::AppResult {
+    let rid = error::get_req_id(ext.as_ref());
+    Err(AppError::new(
+        conflua_domain::domain_error::DomainError::internal(
+            "internal_error",
+            "Simulated diagnostic internal error",
+        ),
+        rid,
+    ))
+}
+
+async fn api_not_found(ext: Option<axum::extract::Extension<RequestId>>) -> Response {
+    let rid = error::get_req_id(ext.as_ref());
+    http_error_json(StatusCode::NOT_FOUND, "not_found", &rid)
+}
+
+async fn api_method_not_allowed(ext: Option<axum::extract::Extension<RequestId>>) -> Response {
+    let rid = error::get_req_id(ext.as_ref());
+    http_error_json(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", &rid)
+}
+
 /// Build the full core Conflua Axum application (REST API + `/local/desktop/*` + static `web/dist`).
 pub fn build_app(state: AppState) -> Router {
     let api = Router::new()
         .route("/app", get(routes::get_app_info))
+        .route("/diagnostics/exception", get(diagnostics_exception))
         .merge(routes::rooms::router())
         .merge(routes::members::router())
         .merge(routes::messages::router())
         .merge(routes::tasks::router())
         .merge(routes::misc::router())
         .merge(routes::runtimes::router())
+        .fallback(api_not_found)
+        .method_not_allowed_fallback(api_method_not_allowed)
         .layer(middleware::from_fn(reject_nul_in_connection_parameters))
         .with_state(state.clone());
 
@@ -165,8 +201,12 @@ pub fn build_app(state: AppState) -> Router {
     if let (Some(desktop_svc), Some(token)) = (&state.desktop, &state.desktop_token) {
         app = app.nest(
             "/local/desktop",
-            desktop_routes::desktop_router(desktop_svc.clone(), token.clone())
-                .layer(middleware::from_fn(reject_remote_local_access)),
+            desktop_routes::desktop_router_with_activation(
+                desktop_svc.clone(),
+                token.clone(),
+                state.activation_token.clone(),
+            )
+            .layer(middleware::from_fn(reject_remote_local_access)),
         );
     }
 
@@ -186,46 +226,42 @@ pub fn build_app(state: AppState) -> Router {
             );
     }
 
-    let static_dir = &state.config.static_dir;
-    if static_dir.is_dir() {
-        let static_root_sw = static_dir.clone();
-        let static_root_bare = static_dir.clone();
-        let static_root_slash = static_dir.clone();
-        let static_root_wild = static_dir.clone();
-        app = app
-            .route(
-                "/",
-                get(|| async { axum::response::Redirect::temporary("/static/") }),
-            )
-            .route(
-                "/sw.js",
-                get(move |req: Request| {
-                    serve_spa_static(static_root_sw.clone(), "sw.js".to_string(), req)
-                }),
-            )
-            .route(
-                "/static",
-                get(move |req: Request| {
-                    serve_spa_static(static_root_bare.clone(), String::new(), req)
-                }),
-            )
-            .route(
-                "/static/",
-                get(move |req: Request| {
-                    serve_spa_static(static_root_slash.clone(), String::new(), req)
-                }),
-            )
-            .route(
-                "/static/{*path}",
-                get(
-                    move |axum::extract::Path(path): axum::extract::Path<String>, req: Request| {
-                        serve_spa_static(static_root_wild.clone(), path, req)
-                    },
-                ),
-            );
-    }
+    let static_dir = state.config.static_dir.clone();
+    let static_root_sw = static_dir.clone();
+    let static_root_slash = static_dir.clone();
+    let static_root_wild = static_dir;
+    app = app
+        .route(
+            "/",
+            get(|| async { axum::response::Redirect::temporary("/static/") }),
+        )
+        .route(
+            "/sw.js",
+            get(move |req: Request| {
+                serve_spa_static(static_root_sw.clone(), "sw.js".to_string(), req)
+            }),
+        )
+        .route(
+            "/static",
+            get(|| async { axum::response::Redirect::temporary("/static/") }),
+        )
+        .route(
+            "/static/",
+            get(move |req: Request| {
+                serve_spa_static(static_root_slash.clone(), String::new(), req)
+            }),
+        )
+        .route(
+            "/static/{*path}",
+            get(
+                move |axum::extract::Path(path): axum::extract::Path<String>, req: Request| {
+                    serve_spa_static(static_root_wild.clone(), path, req)
+                },
+            ),
+        );
 
-    app.layer(middleware::from_fn(request_id_middleware))
+    app.layer(middleware::from_fn(catch_panic_middleware))
+        .layer(middleware::from_fn(request_id_middleware))
 }
 
 #[cfg(test)]
