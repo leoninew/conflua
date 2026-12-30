@@ -1797,7 +1797,7 @@ impl CodexAdapter {
         client: &CodexStdioClient,
         request: &DeliveryRequest,
     ) -> RuntimeResult<DeliveryReceipt> {
-        let text = request.render_text();
+        let text = request.render_text_with_skill_prefix("$");
         let input = json!([{ "type": "text", "text": text }]);
 
         if request.steer_if_active {

@@ -19,6 +19,7 @@ use crate::claude::{ClaudeRuntimeAdapter, ClaudeRuntimeConfig};
 use crate::codex::{
     CodexAdapter, CodexConfig, CodexInputPage, CodexQueueHead, CodexQueuePage, CodexTerminalBridge,
 };
+use crate::inline_skills::make_local_skill_id;
 use crate::plugin_sync::{
     deduplicate_skills, discover_skills_in_dir, is_newer, resolve_bundled_plugin_dir,
     workspace_skills_dir, DiscoveredSkill,
@@ -1522,9 +1523,12 @@ fn qualify_plugin_skills(
         if !item.option.name.starts_with(&prefix) {
             item.option.name = format!("{prefix}{}", item.option.name);
             item.option.display_name = item.option.name.clone();
-            item.option.id = format!(
-                "skill:{}:{}:{}",
-                item.option.scope, item.option.source, item.option.name
+            item.option.id = make_local_skill_id(
+                &item.option.scope,
+                &item.option.source,
+                item.option.plugin_id.as_deref(),
+                &item.option.name,
+                item.option.path.as_deref(),
             );
         }
     }
@@ -2427,5 +2431,28 @@ for line in sys.stdin:
         );
 
         mgr.shutdown().await;
+    }
+
+    #[test]
+    fn qualify_plugin_skills_produces_contract_compliant_skill_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill_dir = dir.path().join("skills").join("dbtalk");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: dbtalk\ndescription: SQL helper\n---\nbody",
+        )
+        .unwrap();
+
+        let raw =
+            discover_skills_in_dir(&dir.path().join("skills"), "user", "plugin", Some("dbtalk"));
+        let qualified = qualify_plugin_skills(raw, "dbtalk");
+        assert_eq!(qualified.len(), 1);
+        assert_eq!(qualified[0].option.name, "dbtalk:dbtalk");
+        assert!(qualified[0].option.id.starts_with("skill-"));
+        assert!(!qualified[0].option.id.contains(':'));
+        assert!(crate::inline_skills::is_valid_capability_id(
+            &qualified[0].option.id
+        ));
     }
 }

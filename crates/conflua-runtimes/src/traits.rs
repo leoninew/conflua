@@ -295,8 +295,14 @@ pub struct DeliveryRequest {
 
 impl DeliveryRequest {
     /// Format delivery text matching the exact Conflua wire convention:
-    /// body, blank line, then space-delimited `key:value` metadata footer.
+    /// body (with inline skills expanded using `/`), blank line, then space-delimited `key:value` metadata footer.
     pub fn render_text(&self) -> String {
+        self.render_text_with_skill_prefix("/")
+    }
+
+    /// Format delivery text expanding known inline `[label](skill:<id>)` references with `skill_prefix`
+    /// (`/` for ACP/Claude, `$` for Codex).
+    pub fn render_text_with_skill_prefix(&self, skill_prefix: &str) -> String {
         let mut meta = vec![
             format!("channelId:{}", self.channel_id),
             format!("messageSeq:{}", self.message_seq),
@@ -307,7 +313,12 @@ impl DeliveryRequest {
             meta.push(format!("referMessageSeq:{refer}"));
         }
         let footer = meta.join(" ");
-        let body = self.content.trim_end();
+        let rendered = crate::inline_skills::render_inline_skills(
+            &self.content,
+            &self.capabilities,
+            skill_prefix,
+        );
+        let body = rendered.trim_end();
         if body.is_empty() {
             footer
         } else {
@@ -472,6 +483,26 @@ mod tests {
         assert_eq!(
             empty.render_text(),
             "channelId:ch1 messageSeq:42 sender:产品（u1） recipient:Rust开发-1（a1）"
+        );
+
+        let skill_id = "skill-0123456789abcdef";
+        let with_skill = DeliveryRequest {
+            content: format!("请使用 [dbtalk:dbtalk](skill:{skill_id}) 查询"),
+            refer_message_seq: None,
+            capabilities: vec![CapabilityRef {
+                kind: "skill".into(),
+                id: skill_id.into(),
+                name: "dbtalk:dbtalk".into(),
+            }],
+            ..empty
+        };
+        assert_eq!(
+            with_skill.render_text(),
+            "请使用 /dbtalk:dbtalk 查询\n\nchannelId:ch1 messageSeq:42 sender:产品（u1） recipient:Rust开发-1（a1）"
+        );
+        assert_eq!(
+            with_skill.render_text_with_skill_prefix("$"),
+            "请使用 $dbtalk:dbtalk 查询\n\nchannelId:ch1 messageSeq:42 sender:产品（u1） recipient:Rust开发-1（a1）"
         );
     }
 

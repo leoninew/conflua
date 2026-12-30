@@ -5,6 +5,7 @@ pub mod agent_setup;
 pub mod claude;
 pub mod codex;
 pub mod dispatch;
+pub mod inline_skills;
 pub mod manager;
 pub mod plugin_sync;
 pub mod process;

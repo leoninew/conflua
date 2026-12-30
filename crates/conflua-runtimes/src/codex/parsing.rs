@@ -1,5 +1,6 @@
 use serde_json::Value;
 
+use crate::inline_skills::make_codex_skill_id;
 use crate::traits::{
     CatalogIssue, McpServerOption, McpToolOption, ModelInfo, RuntimeError, RuntimeKind,
     RuntimeResult, SessionInfo, SessionStatus, SkillOption,
@@ -564,11 +565,7 @@ pub fn parse_skill_list(payload: &Value) -> Vec<SkillOption> {
             else {
                 continue;
             };
-            let id = item
-                .get("id")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| format!("codex:skill:{name}"));
+            let raw_id = item.get("id").and_then(Value::as_str);
             let description = item
                 .get("description")
                 .and_then(Value::as_str)
@@ -598,6 +595,13 @@ pub fn parse_skill_list(payload: &Value) -> Vec<SkillOption> {
             } else {
                 normalized_scope.clone()
             };
+            let id = make_codex_skill_id(
+                &normalized_scope,
+                plugin_id.as_deref(),
+                name,
+                path.as_deref(),
+                raw_id,
+            );
             out.push(SkillOption {
                 kind: "skill".into(),
                 id,
@@ -689,5 +693,20 @@ mod tests {
         assert!(servers[0].available);
         assert!(!servers[1].available);
         assert_eq!(cursor.as_deref(), Some("c2"));
+
+        let skills = parse_skill_list(&json!({
+            "data": [{
+                "skills": [
+                    { "name": "dbtalk:dbtalk", "scope": "global", "pluginId": "dbtalk", "path": "/tmp/dbtalk/SKILL.md" },
+                    { "id": "codex:skill:legacy", "name": "check", "scope": "repo", "path": "/tmp/check/SKILL.md" }
+                ]
+            }]
+        }));
+        assert_eq!(skills.len(), 2);
+        for skill in &skills {
+            assert!(skill.id.starts_with("skill-"));
+            assert!(crate::inline_skills::is_valid_capability_id(&skill.id));
+            assert!(!skill.id.contains(':'));
+        }
     }
 }

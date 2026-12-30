@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use crate::inline_skills::make_local_skill_id;
 use crate::traits::{RuntimeKind, SkillOption};
 
 const MAX_SKILL_READ_BYTES: u64 = 128 * 1024;
@@ -324,7 +325,13 @@ pub fn discover_skills_in_dir(
         } else {
             source
         };
-        let id = format!("skill:{normalized_scope}:{normalized_source}:{name}");
+        let id = make_local_skill_id(
+            normalized_scope,
+            normalized_source,
+            plugin_id,
+            &name,
+            Some(&skill_md),
+        );
         let display_name = name.clone();
         out.push(DiscoveredSkill {
             option: SkillOption {
@@ -434,6 +441,8 @@ mod tests {
         assert_eq!(deduped.len(), 1);
         assert_eq!(deduped[0].description, "new repo");
         assert_eq!(deduped[0].scope, "repo");
+        assert!(deduped[0].id.starts_with("skill-"));
+        assert!(crate::inline_skills::is_valid_capability_id(&deduped[0].id));
 
         let dest = dir.path().join("plugin-out");
         assert_eq!(sync_plugin_dir(&dir.path().join("repo"), &dest).unwrap(), 1);
