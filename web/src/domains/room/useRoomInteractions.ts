@@ -78,6 +78,7 @@ export type RoomInteractionsOptions = {
   withoutMainTabPersist: (fn: () => void) => void;
   isMainTabPersistSuspended: () => boolean;
   saveMainTab: (roomId: string, tab: RoomMainTab) => void;
+  openDetails?: () => void;
 };
 
 export function useRoomInteractions(options: RoomInteractionsOptions) {
@@ -283,7 +284,11 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
   function viewMemberDetails(member: Member): void {
     roomPanel.selectMember(member.id);
     syncComposerMemberTarget(member.id);
-    roomPanel.openDrawer();
+    if (options.openDetails) {
+      options.openDetails();
+    } else {
+      roomPanel.openDrawer();
+    }
   }
 
   function openMemberTerminal(member: Member): void {

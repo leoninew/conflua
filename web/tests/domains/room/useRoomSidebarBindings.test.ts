@@ -11,6 +11,7 @@ function createBindingsHarness() {
   const snapshot = roomFixture();
   const member = snapshot.members[0]!;
   const group: MemberGroup = { id: "group-1", name: "研发组", parentGroupId: null };
+  const viewChannelDetails = vi.fn();
   const messageMember = vi.fn(async () => {});
   const filterMemberMessages = vi.fn(async () => {});
   const messageGroup = vi.fn(async () => {});
@@ -67,6 +68,7 @@ function createBindingsHarness() {
     moveChannel: vi.fn(),
     selectChannelDesktop: vi.fn(async () => {}),
     selectChannelFromMobile: vi.fn(async () => {}),
+    viewChannelDetails,
     interruptMember: vi.fn(),
     resumeMember: vi.fn(),
     closeMemberSession,
@@ -85,6 +87,7 @@ function createBindingsHarness() {
     bindings,
     member,
     group,
+    viewChannelDetails,
     messageMember,
     filterMemberMessages,
     messageGroup,
@@ -100,6 +103,7 @@ describe("useRoomSidebarBindings", () => {
       bindings,
       member,
       group,
+      viewChannelDetails,
       messageMember,
       filterMemberMessages,
       messageGroup,
@@ -111,6 +115,27 @@ describe("useRoomSidebarBindings", () => {
 
     expect(bindings.memberPanelProps.value.batchClosingSessions).toBe(false);
 
+    const desktopChannelEvents = bindings.bindChannelBarEvents(closeNavigation);
+    const channel = {
+      id: "channel-1",
+      roomId: "room-1",
+      name: "默认",
+      description: "",
+      workingPath: "/tmp",
+      isDefault: true,
+      status: "active" as const,
+      workspaceKind: "existing" as const,
+      createdAt: null,
+    };
+    desktopChannelEvents.viewDetails(channel);
+    expect(viewChannelDetails).toHaveBeenCalledWith(channel);
+    expect(closeNavigation).toHaveBeenCalledTimes(1);
+
+    const mobileChannelEvents = bindings.bindChannelBarEvents();
+    mobileChannelEvents.viewDetails(channel);
+    expect(viewChannelDetails).toHaveBeenCalledTimes(2);
+
+    closeNavigation.mockClear();
     const desktopEvents = bindings.bindMemberPanelEvents(closeNavigation);
     desktopEvents.messageMember(member);
     desktopEvents.filterMemberMessages(member);

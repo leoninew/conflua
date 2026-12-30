@@ -48,15 +48,17 @@
             </DropdownMenuContent>
           </DropdownMenuPortal>
         </DropdownMenuRoot>
-        <button
-          type="button"
-          class="icon-button"
-          :aria-label="t('details.collapse')"
-          :title="t('details.collapse')"
-          @click="emit('collapse')"
-        >
-          <AppIcon name="close" />
-        </button>
+        <AppTooltip :text="t('sidebar.collapseRight')" :shortcut="collapseShortcutKeys">
+          <button
+            type="button"
+            class="icon-button detail-panel-close"
+            :aria-label="t('sidebar.collapseRight')"
+            :aria-keyshortcuts="collapseAriaKeyshortcuts"
+            @click="emit('collapse')"
+          >
+            <AppIcon name="close" />
+          </button>
+        </AppTooltip>
       </div>
     </header>
     <div class="message-details-content">
@@ -148,13 +150,16 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
+  import AppTooltip from "@/components/AppTooltip.vue";
   import { truncateMemberName, useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { taskStatusTone } from "@/domains/room/taskStatusTone";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
+  import { isAndroidShell } from "@/services/capacitorShell";
+  import { formatAriaKeyshortcuts, formatShortcutKeys } from "@/services/keyboardShortcuts";
   import type { Member } from "@/services/roomApi";
   import type { Task } from "@/services/taskApi";
   import { formatDateTime } from "@/utils/time";
@@ -180,6 +185,31 @@
 
   const { t } = useI18n();
   const displayMemberName = useMemberDisplayName();
+  const mobileQuery =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 720px)")
+      : undefined;
+  const mobile = ref(mobileQuery?.matches ?? false);
+  const desktopShortcutsEnabled = computed(() => !mobile.value && !isAndroidShell());
+  const collapseShortcutKeys = computed(() =>
+    desktopShortcutsEnabled.value ? formatShortcutKeys("toggle-right-panel") : [],
+  );
+  const collapseAriaKeyshortcuts = computed(() =>
+    desktopShortcutsEnabled.value ? formatAriaKeyshortcuts("toggle-right-panel") : undefined,
+  );
+
+  function syncViewport(): void {
+    mobile.value = mobileQuery?.matches ?? false;
+  }
+
+  onMounted(() => {
+    syncViewport();
+    mobileQuery?.addEventListener?.("change", syncViewport);
+  });
+
+  onBeforeUnmount(() => {
+    mobileQuery?.removeEventListener?.("change", syncViewport);
+  });
 
   const displayTitle = computed(() =>
     props.task ? truncateMemberName(props.task.title, props.nameMaxLength) : "",

@@ -83,6 +83,7 @@ async function renderMemberPanel(
     tapOpensMenu?: boolean;
     batchClosingSessions?: boolean;
     allOffline?: boolean;
+    onSelect?: ReturnType<typeof vi.fn>;
     onViewMemberDetails?: ReturnType<typeof vi.fn>;
     onCloseMemberSessions?: ReturnType<typeof vi.fn>;
     onFilterMemberMessages?: ReturnType<typeof vi.fn>;
@@ -112,6 +113,7 @@ async function renderMemberPanel(
         interruptingMemberIds: [],
         resumingMemberIds: [],
         batchClosingSessions: options.batchClosingSessions ?? false,
+        onSelect: options.onSelect,
         onViewMemberDetails: options.onViewMemberDetails,
         onCloseMemberSessions: options.onCloseMemberSessions,
         onFilterMemberMessages: options.onFilterMemberMessages,
@@ -162,25 +164,39 @@ describe("MemberPanel member node click behavior", () => {
     vi.clearAllMocks();
   });
 
-  it("opens member details directly on desktop clicks and omits view-details from the row menu", async () => {
+  it("selects agent member on desktop click without opening details and exposes view-details in both human and agent row menus", async () => {
+    const onSelect = vi.fn();
     const onViewMemberDetails = vi.fn();
-    await renderMemberPanel({ tapOpensMenu: false, onViewMemberDetails });
+    await renderMemberPanel({ tapOpensMenu: false, onSelect, onViewMemberDetails });
 
     const memberItem = capturedTreeItems.find((item) => item.id === "member:frontend-worker");
     expect(memberItem?.onSelect).toBeTypeOf("function");
 
+    const humanMenuItems = capturedMenuItems.filter((item) => item.menuLabel?.includes("用户"));
     const frontendMenuItems = capturedMenuItems.filter((item) =>
       item.menuLabel?.includes("前端 Worker"),
     );
-    expect(frontendMenuItems.some((item) => item.label === "发消息")).toBe(true);
-    expect(frontendMenuItems.some((item) => item.label === "过滤消息")).toBe(true);
-    expect(frontendMenuItems.some((item) => item.label === "查看详情")).toBe(false);
+    expect(humanMenuItems.map((item) => item.label)).toEqual(["查看详情", "过滤消息"]);
+    expect(frontendMenuItems.map((item) => item.label)).toEqual([
+      "查看详情",
+      "发消息",
+      "查看活动",
+      "过滤消息",
+      "打断",
+    ]);
     expect(capturedMenuOpenStates.every((open) => !open)).toBe(true);
 
     memberItem!.onSelect!({ preventDefault: vi.fn() });
 
-    expect(onViewMemberDetails).toHaveBeenCalledOnce();
-    expect(onViewMemberDetails.mock.calls[0]?.[0]).toMatchObject({ id: "frontend-worker" });
+    expect(onSelect).toHaveBeenCalledOnce();
+    expect(onSelect).toHaveBeenCalledWith("frontend-worker");
+    expect(onViewMemberDetails).not.toHaveBeenCalled();
+
+    humanMenuItems.find((item) => item.label === "查看详情")?.onSelect?.();
+    frontendMenuItems.find((item) => item.label === "查看详情")?.onSelect?.();
+    expect(onViewMemberDetails).toHaveBeenCalledTimes(2);
+    expect(onViewMemberDetails.mock.calls[0]?.[0]).toMatchObject({ kind: "human" });
+    expect(onViewMemberDetails.mock.calls[1]?.[0]).toMatchObject({ id: "frontend-worker" });
   });
 
   it("opens the row action menu instead of details on mobile tap and exposes view-details inside the menu", async () => {

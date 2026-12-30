@@ -197,6 +197,12 @@
                   >
                     <template v-if="item.value.kind === 'default'">
                       <DropdownMenuItem
+                        class="room-menu-action"
+                        @select="$emit('viewDetails', item.value.channel)"
+                      >
+                        <AppIcon name="info" />{{ t("timeline.view") }}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
                         v-if="hasActivity(item.value.channel)"
                         class="room-menu-action"
                         @select="
@@ -213,6 +219,12 @@
                       </DropdownMenuItem>
                     </template>
                     <template v-else-if="item.value.kind === 'custom'">
+                      <DropdownMenuItem
+                        class="room-menu-action"
+                        @select="$emit('viewDetails', item.value.channel)"
+                      >
+                        <AppIcon name="info" />{{ t("timeline.view") }}
+                      </DropdownMenuItem>
                       <DropdownMenuItem
                         v-if="hasActivity(item.value.channel)"
                         class="room-menu-action"
@@ -249,6 +261,12 @@
                       </DropdownMenuItem>
                     </template>
                     <template v-else-if="item.value.kind === 'archived'">
+                      <DropdownMenuItem
+                        class="room-menu-action"
+                        @select="$emit('viewDetails', item.value.channel)"
+                      >
+                        <AppIcon name="info" />{{ t("timeline.view") }}
+                      </DropdownMenuItem>
                       <DropdownMenuItem
                         class="room-menu-action"
                         @select="$emit('edit', item.value.channel)"
@@ -341,6 +359,7 @@
     create: [];
     select: [channelId: string];
     move: [channelId: string, offset: number];
+    viewDetails: [channel: Channel];
     edit: [channel: Channel];
     archive: [channel: Channel];
     clear: [channel: Channel];

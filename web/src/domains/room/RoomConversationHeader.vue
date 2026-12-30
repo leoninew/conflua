@@ -122,11 +122,7 @@
         </div>
       </form>
     </div>
-    <div
-      v-if="activeMainTab === 'chat' || activeMainTab === 'tasks'"
-      class="conversation-title-actions"
-      :class="{ 'is-details-only': !hasPrimaryAction }"
-    >
+    <div v-if="hasTitleActions" class="conversation-title-actions">
       <AppTooltip
         v-if="activeMainTab === 'chat' && !searchExpanded"
         :text="t('room.openSearch')"
@@ -155,7 +151,11 @@
         <AppIcon name="plus" />
       </button>
       <ProjectDeviceShuttle v-if="!mobile" variant="desktop" />
-      <AppTooltip :text="t('sidebar.openDetails')" :shortcut="detailsShortcutKeys">
+      <AppTooltip
+        v-if="showDetailsToggle"
+        :text="t('sidebar.openDetails')"
+        :shortcut="detailsShortcutKeys"
+      >
         <AppButton
           variant="plain"
           class="icon-button details-toggle"
@@ -164,7 +164,7 @@
           :aria-expanded="drawerOpen"
           @click="emit('open-drawer')"
         >
-          <AppIcon name="panel-right-open" />
+          <AppIcon name="info" />
         </AppButton>
       </AppTooltip>
     </div>
@@ -200,6 +200,7 @@
     searchKeyword?: string;
     searchDisabled: boolean;
     drawerOpen: boolean;
+    detailsVisible?: boolean;
     isArchivedChannel: boolean;
     taskCreateDisabled: boolean;
   }>();
@@ -220,11 +221,19 @@
   const shuttle = useOptionalProjectShuttle();
   const searchForm = ref<HTMLFormElement>();
 
-  const hasPrimaryAction = computed(
+  const showDetailsToggle = computed(
     () =>
-      (props.activeMainTab === "chat" && !props.searchExpanded) ||
-      (props.activeMainTab === "tasks" && !props.isArchivedChannel) ||
-      (!props.mobile && Boolean(shuttle?.visible.value || shuttle?.loading.value)),
+      (props.activeMainTab === "chat" || props.activeMainTab === "tasks") &&
+      (!props.detailsVisible || props.drawerOpen),
+  );
+
+  const hasTitleActions = computed(
+    () =>
+      (props.activeMainTab === "chat" || props.activeMainTab === "tasks") &&
+      ((props.activeMainTab === "chat" && !props.searchExpanded) ||
+        (props.activeMainTab === "tasks" && !props.isArchivedChannel) ||
+        (!props.mobile && Boolean(shuttle?.visible.value || shuttle?.loading.value)) ||
+        showDetailsToggle.value),
   );
 
   const searchCountLabel = computed(() => {

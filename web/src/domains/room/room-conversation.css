@@ -40,9 +40,6 @@
   gap: 4px;
   flex-shrink: 0;
 }
-.conversation-title-actions.is-details-only {
-  display: none;
-}
 .conversation-title-actions > .details-toggle {
   flex-shrink: 0;
 }
@@ -561,7 +558,8 @@
 .message:hover .message-actions,
 .message:focus-within .message-actions,
 .message.is-selected .message-actions,
-.message.is-speaking .message-actions {
+.message.is-speaking .message-actions,
+.message.is-menu-open .message-actions {
   opacity: 1;
   visibility: visible;
 }

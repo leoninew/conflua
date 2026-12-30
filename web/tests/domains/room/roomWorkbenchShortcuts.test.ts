@@ -272,22 +272,48 @@ vi.mock("reka-ui", async (importOriginal) => {
     props: {
       id: { type: String, default: undefined },
       defaultSize: { type: Number, default: 280 },
+      collapsedSize: { type: Number, default: 0 },
     },
-    setup(props: { id?: string; defaultSize?: number }, { attrs, slots, expose }: SetupContext) {
-      const isCollapsed = ref((props.defaultSize ?? 280) <= 40);
+    setup(
+      props: { id?: string; defaultSize?: number; collapsedSize?: number },
+      { attrs, slots, expose }: SetupContext,
+    ) {
+      const threshold = props.collapsedSize ?? 0;
+      const isCollapsed = ref((props.defaultSize ?? 280) <= threshold);
       function collapse(): void {
         isCollapsed.value = true;
       }
       function resize(size: number): void {
-        isCollapsed.value = size <= 40;
+        isCollapsed.value = size <= threshold;
       }
       expose({ isCollapsed, collapse, resize });
       return () =>
         h(
           "div",
-          { id: props.id, class: attrs.class, "data-collapsed": String(isCollapsed.value) },
+          {
+            id: props.id,
+            class: attrs.class,
+            "data-collapsed": String(isCollapsed.value),
+            "data-collapsed-size": String(threshold),
+          },
           slots.default?.({ isCollapsed: isCollapsed.value }),
         );
+    },
+  };
+
+  const SplitterResizeHandle = {
+    name: "SplitterResizeHandle",
+    props: {
+      disabled: { type: Boolean, default: false },
+      tabindex: { type: Number, default: 0 },
+    },
+    setup(props: { disabled: boolean; tabindex: number }, { attrs }: SetupContext) {
+      return () =>
+        h("div", {
+          class: attrs.class,
+          "data-disabled": props.disabled ? "true" : "false",
+          tabindex: props.tabindex,
+        });
     },
   };
 
@@ -297,7 +323,7 @@ vi.mock("reka-ui", async (importOriginal) => {
     TabsTrigger,
     SplitterGroup: passthrough,
     SplitterPanel,
-    SplitterResizeHandle: () => h("div", { class: "room-resize-handle" }),
+    SplitterResizeHandle,
     DialogRoot: (props: { open?: boolean }, { slots }: SetupContext) =>
       props.open ? h("div", { role: "dialog", "data-state": "open" }, slots.default?.()) : null,
     DialogPortal: passthrough,
@@ -309,10 +335,12 @@ vi.mock("reka-ui", async (importOriginal) => {
   };
 });
 
+import MessageDetails from "@/domains/room/MessageDetails.vue";
 import RoomComposer from "@/domains/room/RoomComposer.vue";
 import RoomConversationHeader from "@/domains/room/RoomConversationHeader.vue";
 import RoomPage from "@/domains/room/RoomPage.vue";
 import RoomWorkbench from "@/domains/room/RoomWorkbench.vue";
+import TaskDetails from "@/domains/room/TaskDetails.vue";
 import { roomFixture } from "../../fixtures/room";
 
 interface MockNode {
@@ -545,6 +573,44 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     expect(mobileHtml).not.toContain("aria-keyshortcuts");
     expect(mobileHtml).not.toContain("Ctrl+");
     expect(mobileHtml).not.toContain("Alt+");
+
+    // Desktop expanded right panel hides details-toggle; archived tasks tab still shows it when collapsed
+    resetKeyboardShortcutsForTest();
+    const expandedDetailsApp = createSSRApp({
+      render: () => h(RoomConversationHeader, { ...baseProps, detailsVisible: true }),
+    });
+    expandedDetailsApp.use(createAppI18n("zh-CN"));
+    const expandedDetailsHtml = await renderToString(expandedDetailsApp);
+    expect(expandedDetailsHtml).not.toContain("details-toggle");
+
+    const archivedTasksCollapsedApp = createSSRApp({
+      render: () =>
+        h(RoomConversationHeader, {
+          ...baseProps,
+          activeMainTab: "tasks",
+          isArchivedChannel: true,
+          detailsVisible: false,
+        }),
+    });
+    archivedTasksCollapsedApp.use(createAppI18n("zh-CN"));
+    const archivedTasksCollapsedHtml = await renderToString(archivedTasksCollapsedApp);
+    expect(archivedTasksCollapsedHtml).toContain("details-toggle");
+    expect(archivedTasksCollapsedHtml).toContain("lucide-info");
+    expect(archivedTasksCollapsedHtml).toContain('data-tooltip-shortcut="Ctrl+\\"');
+
+    // Compact/mobile open drawer keeps details-toggle mounted with aria-expanded="true" for focus return
+    const openDrawerApp = createSSRApp({
+      render: () =>
+        h(RoomConversationHeader, {
+          ...baseProps,
+          drawerOpen: true,
+          detailsVisible: true,
+        }),
+    });
+    openDrawerApp.use(createAppI18n("zh-CN"));
+    const openDrawerHtml = await renderToString(openDrawerApp);
+    expect(openDrawerHtml).toContain("details-toggle");
+    expect(openDrawerHtml).toContain('aria-expanded="true"');
   });
 
   it("steps search matches on unchanged Enter / Shift+Enter and ignores changed keyword or IME composition", async () => {
@@ -765,20 +831,28 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     composerApp.unmount();
   });
 
-  it("exposes toggleNavigation / toggleDetails on RoomWorkbench and updates sidebar tooltips reactively", async () => {
+  it("exposes toggleNavigation / toggleDetails / expandDetails on RoomWorkbench, collapses right panel with zero rail, and wires shortcuts to detail close buttons", async () => {
     const renderer = createMockRenderer();
     const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
+    const onOpenDetails = vi.fn();
+    const onCollapseDetails = vi.fn();
     const onToggleDetails = vi.fn();
+    const detailsOpen = ref(false);
+    const resizedSizes: number[] = [];
 
     const MockPanel = {
-      setup(_props: Record<string, unknown>, { expose }: SetupContext) {
-        const isCollapsed = ref(false);
+      props: {
+        initialCollapsed: { type: Boolean, default: false },
+      },
+      setup(props: { initialCollapsed: boolean }, { expose }: SetupContext) {
+        const isCollapsed = ref(props.initialCollapsed);
         expose({
           isCollapsed,
           collapse: () => {
             isCollapsed.value = true;
           },
           resize: (size: number) => {
+            resizedSizes.push(size);
             isCollapsed.value = size <= 40;
           },
         });
@@ -790,14 +864,22 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
       ...RoomWorkbench,
       ssrRender: undefined,
       render: () =>
-        h("div", [h(MockPanel, { ref: "navigationPanel" }), h(MockPanel, { ref: "detailsPanel" })]),
+        h("div", [
+          h(MockPanel, { ref: "navigationPanel", initialCollapsed: false }),
+          h(MockPanel, { ref: "detailsPanel", initialCollapsed: true }),
+        ]),
     } as unknown as typeof RoomWorkbench;
 
     let exposed: InstanceType<typeof RoomWorkbench> | null = null;
     const app = renderer.createApp({
       render: () =>
         h(WorkbenchForMount, {
-          detailsOpen: false,
+          detailsOpen: detailsOpen.value,
+          onOpenDetails,
+          onCollapseDetails: () => {
+            detailsOpen.value = false;
+            onCollapseDetails();
+          },
           onToggleDetails,
           ref: (instance: unknown) => {
             exposed = instance as InstanceType<typeof RoomWorkbench> | null;
@@ -811,7 +893,7 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
 
     const preferences = usePanelPreferencesStore();
     expect(preferences.collapsed.navigation).toBe(false);
-    expect(preferences.collapsed.details).toBe(false);
+    expect(preferences.collapsed.details).toBe(true);
 
     exposed!.toggleNavigation();
     await nextTick();
@@ -821,6 +903,21 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     await nextTick();
     expect(preferences.collapsed.navigation).toBe(false);
 
+    // Passive drawer-open requests (e.g. clicking a sidebar member or task) must not auto-expand a collapsed desktop right panel
+    onCollapseDetails.mockClear();
+    detailsOpen.value = true;
+    await nextTick();
+    expect(preferences.collapsed.details).toBe(true);
+    expect(detailsOpen.value).toBe(false);
+    expect(onCollapseDetails).toHaveBeenCalledOnce();
+
+    exposed!.expandDetails();
+    await nextTick();
+    expect(preferences.collapsed.details).toBe(false);
+    expect(resizedSizes.at(-1)).toBe(300);
+    expect(onToggleDetails).not.toHaveBeenCalled();
+    expect(onOpenDetails).not.toHaveBeenCalled();
+
     exposed!.toggleDetails();
     await nextTick();
     expect(preferences.collapsed.details).toBe(true);
@@ -828,17 +925,17 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     exposed!.toggleDetails();
     await nextTick();
     expect(preferences.collapsed.details).toBe(false);
-    expect(onToggleDetails).not.toHaveBeenCalled();
 
     app.unmount();
 
-    // Compact mode (721-1024px): toggleDetails emits toggleDetails for drawer control
+    // Compact mode (721-1024px): toggleDetails emits toggleDetails and expandDetails emits openDetails
     compactMatches = true;
     exposed = null;
     const compactApp = renderer.createApp({
       render: () =>
         h(WorkbenchForMount, {
           detailsOpen: false,
+          onOpenDetails,
           onToggleDetails,
           ref: (instance: unknown) => {
             exposed = instance as InstanceType<typeof RoomWorkbench> | null;
@@ -852,20 +949,67 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
 
     exposed!.toggleDetails();
     expect(onToggleDetails).toHaveBeenCalledOnce();
+    exposed!.expandDetails();
+    expect(onOpenDetails).toHaveBeenCalledOnce();
     compactApp.unmount();
 
-    // SSR check for RoomWorkbench sidebar tooltip shortcuts (default vs cancelled)
+    // SSR check for RoomWorkbench: default state collapses right panel with zero rail and hides/disables resize handle
     compactMatches = false;
-    const ssrApp = createSSRApp({
+    const ssrPinia = createPinia();
+    const collapsedSsrApp = createSSRApp({
       render: () => h(RoomWorkbench, { detailsOpen: false }),
     });
-    ssrApp.use(createPinia());
-    ssrApp.use(createAppI18n("zh-CN"));
-    const html = await renderToString(ssrApp);
-    expect(html).toContain('data-tooltip-shortcut="Ctrl+B"');
-    expect(html).toContain('aria-keyshortcuts="Control+B"');
-    expect(html).toContain('data-tooltip-shortcut="Ctrl+\\"');
-    expect(html).toContain('aria-keyshortcuts="Control+\\"');
+    collapsedSsrApp.use(ssrPinia);
+    collapsedSsrApp.use(createAppI18n("zh-CN"));
+    const collapsedHtml = await renderToString(collapsedSsrApp);
+    expect(collapsedHtml).toContain('data-tooltip-shortcut="Ctrl+B"');
+    expect(collapsedHtml).toContain('aria-keyshortcuts="Control+B"');
+    expect(collapsedHtml).toContain('id="room-details-panel"');
+    expect(collapsedHtml).toContain('data-collapsed-size="0"');
+    expect(collapsedHtml).not.toContain("panel-right-close");
+    expect(collapsedHtml).not.toContain("panel-right-open");
+    expect(collapsedHtml).toContain(
+      'room-details-resize-handle is-hidden" data-disabled="true" tabindex="-1"',
+    );
+    expect(collapsedHtml).not.toContain("room-context-panel");
+    expect(collapsedHtml).not.toContain("room-panel-rail");
+
+    // Expanded right panel re-enables resize handle and mounts context panel without footer/rail
+    usePanelPreferencesStore(ssrPinia).setCollapsed("details", false);
+    const expandedSsrApp = createSSRApp({
+      render: () => h(RoomWorkbench, { detailsOpen: false }),
+    });
+    expandedSsrApp.use(ssrPinia);
+    expandedSsrApp.use(createAppI18n("zh-CN"));
+    const expandedHtml = await renderToString(expandedSsrApp);
+    expect(expandedHtml).toContain(
+      'room-details-resize-handle" data-disabled="false" tabindex="0"',
+    );
+    expect(expandedHtml).toContain("room-context-panel");
+    expect(expandedHtml).not.toContain("panel-right-close");
+
+    // Right panel close buttons in MessageDetails & TaskDetails carry the toggle-right-panel shortcut tooltip
+    const detailsCloseApp = createSSRApp({
+      render: () =>
+        h("div", [
+          h(MessageDetails, {
+            roomId: "room-1",
+            channelId: "chan-1",
+            members: [],
+            sessions: [],
+          }),
+          h(TaskDetails, {
+            tasks: [],
+            members: [],
+            saving: false,
+          }),
+        ]),
+    });
+    detailsCloseApp.use(createPinia());
+    detailsCloseApp.use(createAppI18n("zh-CN"));
+    const detailsCloseHtml = await renderToString(detailsCloseApp);
+    expect(detailsCloseHtml.match(/data-tooltip-shortcut="Ctrl\+\\"/g)).toHaveLength(2);
+    expect(detailsCloseHtml.match(/aria-keyshortcuts="Control\+\\"/g)).toHaveLength(2);
 
     clearShortcutBinding("toggle-left-sidebar");
     const cancelledSsrApp = createSSRApp({

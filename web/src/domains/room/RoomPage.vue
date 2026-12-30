@@ -29,6 +29,7 @@
     ref="workbench"
     :details-open="drawerOpen"
     :files-mode="!mobile && sidebarView === 'files'"
+    @open-details="roomPanel.openDrawer"
     @collapse-details="drawerOpen = false"
     @toggle-details="drawerOpen = !drawerOpen"
     @details-visibility-change="detailsVisible = $event"
@@ -189,6 +190,7 @@
             mutations.clearing.value
           "
           :drawer-open="drawerOpen"
+          :details-visible="detailsVisible"
           :is-archived-channel="isArchivedChannel"
           :task-create-disabled="!taskChannelId || tasks.taskSaving.value"
           @open-search="search.openSearch"
@@ -197,7 +199,7 @@
           @toggle-search-results="search.toggleResults"
           @step-search-result="search.stepResult"
           @search-focus-out-outside="search.handleSearchFocusOutOutside"
-          @open-drawer="roomPanel.openDrawer"
+          @open-drawer="openDetailsPanel"
           @create-task="tasks.openTaskDialog({ kind: 'create' })"
         />
         <TabsContent
@@ -355,8 +357,12 @@
             @copy-link="interactions.copyMessageLink"
             @reference="dataSync.showReference"
             @select="selectTimelineMessage"
+            @view-message-details="viewTimelineMessageDetails"
+            @export-message="interactions.exportMessageMarkdown"
+            @delete-message="messageDelete.open"
             @message-member="messageMember"
             @filter-member-messages="filterMemberMessages"
+            @view-member-details="viewMemberDetails"
             @open-terminal="openMemberTerminal"
             @interrupt-member="interruptMember"
             @resume-member="resumeMember"
@@ -511,7 +517,6 @@
           messageDelete.deleting.value
         "
         @select-details-tab="roomPanel.selectDetailsTab"
-        @close="roomPanel.closeDetails"
         @collapse="collapse"
         @edit-channel="mutations.editChannel"
         @export-channel="interactions.exportChannelMarkdown"
@@ -679,6 +684,7 @@
     subscribeAndroidShareReceived,
     type AndroidSharedPayload,
   } from "@/services/capacitorShell";
+  import type { Channel } from "@/services/channelApi";
   import {
     hasBlockingModalOpen,
     isMacPlatform,
@@ -1009,6 +1015,13 @@
   const replyTo = ref<RoomMessage>();
   const sessionNameMaxLength = ref(DEFAULT_SESSION_NAME_MAX_LENGTH);
   const workbench = ref<InstanceType<typeof RoomWorkbench>>();
+  function openDetailsPanel(): void {
+    if (workbench.value) {
+      workbench.value.expandDetails();
+    } else {
+      roomPanel.openDrawer();
+    }
+  }
   const conversationHeader = ref<InstanceType<typeof RoomConversationHeader>>();
   const dialogsHost = ref<InstanceType<typeof RoomDialogsHost>>();
   const composer = ref<InstanceType<typeof RoomComposer>>();
@@ -1281,6 +1294,7 @@
     withoutMainTabPersist,
     isMainTabPersistSuspended: () => suspendMainTabPersist,
     saveMainTab: (roomId, tab) => mainTabStorage.save(roomId, tab),
+    openDetails: openDetailsPanel,
   });
   const {
     selectChannelFromMobile,
@@ -1310,6 +1324,17 @@
       }
     }
     selectMessage(messageId);
+  }
+
+  function viewTimelineMessageDetails(message: RoomMessage): void {
+    roomPanel.selectMessage(message);
+    composer.value?.selectSenderIfEmpty(message.senderId);
+    openDetailsPanel();
+  }
+
+  function viewChannelDetails(channel: Channel): void {
+    roomPanel.selectChannel(channel.id);
+    openDetailsPanel();
   }
 
   async function handleTimelineLoadOlder(): Promise<void> {
@@ -1368,6 +1393,7 @@
       moveChannel,
       selectChannelDesktop: (channelId) => dataSync.selectChannel(channelId),
       selectChannelFromMobile,
+      viewChannelDetails,
       interruptMember,
       resumeMember,
       closeMemberSession,

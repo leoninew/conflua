@@ -79,6 +79,12 @@
                 >
                   <DropdownMenuItem
                     class="room-menu-action"
+                    @select="handleViewMemberDetails(humanMember)"
+                  >
+                    <AppIcon name="info" />{{ t("timeline.view") }}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    class="room-menu-action"
                     @select="handleFilterMemberMessages(humanMember)"
                   >
                     <AppIcon name="search" />{{ t("sidebar.filterMessages") }}
@@ -350,9 +356,27 @@
                       >
                         <DropdownMenuItem
                           class="room-menu-action"
+                          @select="handleViewMemberDetails(item.value.member)"
+                        >
+                          <AppIcon name="info" />{{ t("timeline.view") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          class="room-menu-action"
                           @select="handleMessageMember(item.value.member)"
                         >
                           <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          v-for="action in memberPrimaryRowActions(item.value.member)"
+                          :key="action.key"
+                          class="room-menu-action"
+                          :class="{ 'room-menu-danger': action.tone === 'destructive' }"
+                          :disabled="action.disabled"
+                          @select="action.onClick"
+                        >
+                          <AppSpinner v-if="action.loading" />
+                          <AppIcon v-else :name="action.icon" />
+                          <span>{{ action.label }}</span>
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           class="room-menu-action"
@@ -361,14 +385,7 @@
                           <AppIcon name="search" />{{ t("sidebar.filterMessages") }}
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          v-if="tapOpensMenu"
-                          class="room-menu-action"
-                          @select="handleViewMemberDetails(item.value.member)"
-                        >
-                          <AppIcon name="info" />{{ t("timeline.view") }}
-                        </DropdownMenuItem>
-                        <DropdownMenuItem
-                          v-for="action in memberRowActions(item.value.member)"
+                          v-for="action in memberSecondaryRowActions(item.value.member)"
                           :key="action.key"
                           class="room-menu-action"
                           :class="{ 'room-menu-danger': action.tone === 'destructive' }"
@@ -630,9 +647,13 @@
         toggleRowMenu(node.key);
         return;
       }
-      emit("viewMemberDetails", node.member);
       openMenuKey.value = null;
       closedOnPointerDownKey = null;
+      if (props.tapOpensMenu) {
+        emit("viewMemberDetails", node.member);
+        return;
+      }
+      emit("select", node.member.id);
       return;
     }
     if (props.tapOpensMenu && node.kind === "group" && !props.readonly) {
@@ -710,6 +731,14 @@
       loading: action.loading,
       onClick: () => triggerMemberRowAction(action.key, member),
     }));
+  }
+
+  function memberPrimaryRowActions(member: Member): MemberRowAction[] {
+    return memberRowActions(member).filter((action) => action.key === "terminal");
+  }
+
+  function memberSecondaryRowActions(member: Member): MemberRowAction[] {
+    return memberRowActions(member).filter((action) => action.key !== "terminal");
   }
 
   function addToFolder(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {

@@ -56,6 +56,7 @@
             :class="{
               'is-selected': message.id === selectedMessageId,
               'is-speaking': speech.speakingMessageId.value === message.id,
+              'is-menu-open': openMessageMenuId === message.id,
               'is-collapsed': isCollapsed,
               'is-user': findMember(message.senderId)?.kind === 'human',
               'is-jump-target': message.id === jumpTargetMessageId,
@@ -83,6 +84,7 @@
                       :closing-session-member-ids="closingSessionMemberIds"
                       @message-member="$emit('messageMember', $event)"
                       @filter-member-messages="$emit('filterMemberMessages', $event)"
+                      @view-member-details="$emit('viewMemberDetails', $event)"
                       @open-terminal="$emit('openTerminal', $event)"
                       @interrupt-member="$emit('interruptMember', $event)"
                       @resume-member="$emit('resumeMember', $event)"
@@ -112,6 +114,7 @@
                         :closing-session-member-ids="closingSessionMemberIds"
                         @message-member="$emit('messageMember', $event)"
                         @filter-member-messages="$emit('filterMemberMessages', $event)"
+                        @view-member-details="$emit('viewMemberDetails', $event)"
                         @open-terminal="$emit('openTerminal', $event)"
                         @interrupt-member="$emit('interruptMember', $event)"
                         @resume-member="$emit('resumeMember', $event)"
@@ -187,6 +190,56 @@
                           :name="speech.speakingMessageId.value === message.id ? 'stop' : 'volume'"
                         />
                       </button>
+                      <DropdownMenuRoot
+                        :modal="false"
+                        :open="openMessageMenuId === message.id"
+                        @update:open="setMessageMenuOpen(message.id, $event)"
+                      >
+                        <DropdownMenuTrigger as-child>
+                          <button
+                            type="button"
+                            class="message-more icon-button"
+                            :aria-label="t('details.manageMessage', { seq: message.seq })"
+                            :title="t('details.manageMessage', { seq: message.seq })"
+                            @click.stop
+                          >
+                            <AppIcon name="more" />
+                          </button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuPortal>
+                          <DropdownMenuContent
+                            class="room-switcher-menu"
+                            :aria-label="t('details.manageMessage', { seq: message.seq })"
+                            side="bottom"
+                            align="end"
+                            :side-offset="4"
+                            :collision-padding="12"
+                            @close-auto-focus="handleMessageMenuCloseAutoFocus"
+                          >
+                            <DropdownMenuItem
+                              class="room-menu-action"
+                              @select="handleViewMessageDetails(message)"
+                            >
+                              <AppIcon name="info" />{{ t("timeline.view") }}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              class="room-menu-action"
+                              :disabled="busy"
+                              @select="$emit('exportMessage', message)"
+                            >
+                              <AppIcon name="download" />{{ t("channel.exportMarkdown") }}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              v-if="!readonly"
+                              class="room-menu-action room-menu-danger"
+                              :disabled="busy"
+                              @select="$emit('deleteMessage', message)"
+                            >
+                              <AppIcon name="trash" />{{ t("common.delete") }}
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenuPortal>
+                      </DropdownMenuRoot>
                     </div>
                   </div>
                 </div>
@@ -269,6 +322,13 @@
 
 <script setup lang="ts">
   import { copyText } from "@/utils/clipboard";
+  import {
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuPortal,
+    DropdownMenuRoot,
+    DropdownMenuTrigger,
+  } from "reka-ui";
   import CapabilityTags from "@/domains/room/CapabilityTags.vue";
   import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { constrainMessageClickSelection } from "@/domains/room/messageTextSelection";
@@ -347,8 +407,12 @@
     copyLink: [message: RoomMessage];
     reference: [messageId: string];
     select: [messageId: string];
+    viewMessageDetails: [message: RoomMessage];
+    exportMessage: [message: RoomMessage];
+    deleteMessage: [message: RoomMessage];
     messageMember: [member: Member];
     filterMemberMessages: [member: Member];
+    viewMemberDetails: [member: Member];
     openTerminal: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];
@@ -366,7 +430,31 @@
   const lightboxImages = ref<LightboxImage[]>([]);
   const lightboxIndex = ref(0);
   const collapsedIds = ref<Set<string>>(new Set());
+  const openMessageMenuId = ref<string | null>(null);
+  let skipMessageMenuCloseAutoFocus = false;
   const unreadCount = ref(0);
+
+  function setMessageMenuOpen(messageId: string, open: boolean): void {
+    if (open) {
+      skipMessageMenuCloseAutoFocus = false;
+      openMessageMenuId.value = messageId;
+    } else if (openMessageMenuId.value === messageId) {
+      openMessageMenuId.value = null;
+    }
+  }
+
+  function handleMessageMenuCloseAutoFocus(event: Event): void {
+    if (!skipMessageMenuCloseAutoFocus) {
+      return;
+    }
+    skipMessageMenuCloseAutoFocus = false;
+    event.preventDefault();
+  }
+
+  function handleViewMessageDetails(message: RoomMessage): void {
+    skipMessageMenuCloseAutoFocus = true;
+    emit("viewMessageDetails", message);
+  }
   const sticky = useTimelineStickyBottom(() => timeline.value, scrollToEnd);
   const { locale, t } = useI18n();
   const displayMemberName = useMemberDisplayName();
@@ -388,9 +476,16 @@
       if (channelKey !== lastChannelKey) {
         lastChannelKey = channelKey;
         collapsedIds.value = new Set();
+        openMessageMenuId.value = null;
         unreadCount.value = 0;
         lastTailSeq = nextTailSeq;
         return;
+      }
+      if (
+        openMessageMenuId.value !== null &&
+        !messages.some((item) => item.id === openMessageMenuId.value)
+      ) {
+        openMessageMenuId.value = null;
       }
       if (messages.length === 0) {
         unreadCount.value = 0;

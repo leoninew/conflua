@@ -115,7 +115,8 @@
     gap: 2px;
   }
   .message.is-selected .message-actions,
-  .message.is-speaking .message-actions {
+  .message.is-speaking .message-actions,
+  .message.is-menu-open .message-actions {
     opacity: 1;
   }
   .room-workbench .icon-button,
@@ -148,17 +149,6 @@
   }
   .composer-routing .recipient-choice {
     padding: 3px 6px;
-  }
-}
-
-@media (max-width: 1024px) {
-  .details-toggle,
-  .detail-drawer-close,
-  .conversation-title-actions.is-details-only {
-    display: inline-flex;
-  }
-  .detail-clear-selection {
-    display: none;
   }
 }
 

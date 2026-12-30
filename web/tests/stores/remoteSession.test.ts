@@ -86,7 +86,7 @@ describe("remote instance store isolation & reset", () => {
       local.setItem(clientCacheKey("theme"), JSON.stringify("light"));
       local.setItem(
         appCacheKey("panels"),
-        JSON.stringify({ navigation: true, details: true, taskView: "dag" }),
+        JSON.stringify({ navigation: true, details: false, taskView: "dag" }),
       );
 
       const rooms = useRoomsStore();
@@ -151,7 +151,7 @@ describe("remote instance store isolation & reset", () => {
       expect(rooms.snapshots).toEqual({});
       expect(channels.loadedRooms).toEqual({});
       expect(activity.unread.size).toBe(0);
-      expect(panels.collapsed).toEqual({ navigation: false, details: false });
+      expect(panels.collapsed).toEqual({ navigation: false, details: true });
       expect(panels.taskView).toBe("list");
       expect(prefs.userName).toBe("");
       expect(prefs.theme).toBe(mode === "peer" ? "dark" : "light");

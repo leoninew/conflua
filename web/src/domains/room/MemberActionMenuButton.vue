@@ -41,8 +41,26 @@
         :collision-padding="12"
         @close-auto-focus="handleMenuCloseAutoFocus"
       >
+        <DropdownMenuItem
+          class="room-menu-action"
+          @select="handleViewMemberDetails(interactiveMember)"
+        >
+          <AppIcon name="info" />{{ t("timeline.view") }}
+        </DropdownMenuItem>
         <DropdownMenuItem class="room-menu-action" @select="handleMessageMember(interactiveMember)">
           <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          v-for="action in primaryRowActions"
+          :key="action.key"
+          class="room-menu-action"
+          :class="{ 'room-menu-danger': action.tone === 'destructive' }"
+          :disabled="action.disabled"
+          @select="action.onClick"
+        >
+          <AppSpinner v-if="action.loading" />
+          <AppIcon v-else :name="action.icon" />
+          <span>{{ action.label }}</span>
         </DropdownMenuItem>
         <DropdownMenuItem
           class="room-menu-action"
@@ -51,7 +69,7 @@
           <AppIcon name="search" />{{ t("sidebar.filterMessages") }}
         </DropdownMenuItem>
         <DropdownMenuItem
-          v-for="action in rowActions"
+          v-for="action in secondaryRowActions"
           :key="action.key"
           class="room-menu-action"
           :class="{ 'room-menu-danger': action.tone === 'destructive' }"
@@ -135,6 +153,7 @@
   const emit = defineEmits<{
     messageMember: [member: Member];
     filterMemberMessages: [member: Member];
+    viewMemberDetails: [member: Member];
     openTerminal: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];
@@ -187,6 +206,11 @@
     emit("filterMemberMessages", member);
   }
 
+  function handleViewMemberDetails(member: Member): void {
+    skipMenuCloseAutoFocus = true;
+    emit("viewMemberDetails", member);
+  }
+
   function triggerRowAction(key: MemberRowActionKey, member: Member): void {
     switch (key) {
       case "terminal":
@@ -229,4 +253,10 @@
       onClick: () => triggerRowAction(action.key, target),
     }));
   });
+  const primaryRowActions = computed(() =>
+    rowActions.value.filter((action) => action.key === "terminal"),
+  );
+  const secondaryRowActions = computed(() =>
+    rowActions.value.filter((action) => action.key !== "terminal"),
+  );
 </script>

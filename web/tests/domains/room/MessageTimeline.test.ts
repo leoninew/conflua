@@ -547,15 +547,17 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     expect(unknownArticle).toContain('data-tone="warning"');
     expect(unknownArticle).toContain("发送待确认");
 
-    // Verify action button order: copy -> reply -> copy-link -> speak
+    // Verify action button order: copy -> reply -> copy-link -> speak -> more
     const copyIndex = receivedArticle.indexOf("message-copy ");
     const replyIndex = receivedArticle.indexOf("message-reply ");
     const copyLinkIndex = receivedArticle.indexOf("message-copy-link ");
     const speakIndex = receivedArticle.indexOf("message-speak ");
+    const moreIndex = receivedArticle.indexOf("message-more ");
     expect(copyIndex).toBeGreaterThan(-1);
     expect(replyIndex).toBeGreaterThan(copyIndex);
     expect(copyLinkIndex).toBeGreaterThan(replyIndex);
     expect(speakIndex).toBeGreaterThan(copyLinkIndex);
+    expect(moreIndex).toBeGreaterThan(speakIndex);
   });
 
   it("handles delegated code-block copy click, 1.8s copied state reset, and timer cleanup on unmount", async () => {

@@ -32,6 +32,7 @@ export type RoomSidebarBindingsOptions = {
   moveChannel: (channelId: string, toIndex: number) => Promise<void> | void;
   selectChannelDesktop: (channelId: string) => Promise<void>;
   selectChannelFromMobile: (channelId: string) => Promise<void>;
+  viewChannelDetails: (channel: Channel) => void;
   interruptMember: (member: Member) => Promise<void> | void;
   resumeMember: (member: Member) => Promise<void> | void;
   closeMemberSession: (member: Member) => Promise<void> | void;
@@ -94,6 +95,7 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
   function bindChannelBarEvents(closeNavigation?: () => void) {
     return {
       move: options.moveChannel,
+      viewDetails: wrapBefore(closeNavigation, options.viewChannelDetails),
       edit: wrapBefore(closeNavigation, mutations.editChannel),
       archive: wrapBefore(closeNavigation, mutations.openArchive),
       clear: wrapBefore(closeNavigation, mutations.openClear),

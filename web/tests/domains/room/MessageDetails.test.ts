@@ -701,7 +701,7 @@ describe("MessageDetails member activity terminology", () => {
       {
         target: agent,
         readonly: false,
-        expectedLabels: ["发消息", "过滤消息", "查看活动", "编辑", "关闭会话", "删除"],
+        expectedLabels: ["发消息", "查看活动", "过滤消息", "编辑", "关闭会话", "删除"],
       },
       {
         target: human,
@@ -737,6 +737,33 @@ describe("MessageDetails member activity terminology", () => {
       filterItem?.onSelect?.();
       expect(onFilterMemberMessages).toHaveBeenCalledOnce();
       expect(onFilterMemberMessages).toHaveBeenCalledWith(target);
+    }
+  });
+
+  it("renders a single collapse close button across details, queue, and readonly headers", async () => {
+    for (const props of [
+      { detailsTab: "details" as const, readonly: false },
+      { detailsTab: "queue" as const, readonly: false },
+      { detailsTab: "details" as const, readonly: true },
+    ]) {
+      const app = createSSRApp({
+        render: () =>
+          h(MessageDetails, {
+            roomId: "room-1",
+            channelId: "ch-1",
+            members: [],
+            sessions: [],
+            ...props,
+          }),
+      });
+      app.use(createPinia());
+      app.use(createAppI18n("zh-CN"));
+      const html = await renderToString(app);
+
+      expect(html.match(/detail-panel-close/g)).toHaveLength(1);
+      expect(html).toContain('aria-label="折叠右侧面板"');
+      expect(html).not.toContain("detail-clear-selection");
+      expect(html).not.toContain("detail-drawer-close");
     }
   });
 });

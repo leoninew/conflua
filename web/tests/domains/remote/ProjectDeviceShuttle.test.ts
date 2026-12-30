@@ -258,7 +258,7 @@ describe("ProjectDeviceShuttle", () => {
     expect(html).toBe("<!---->");
   });
 
-  it("keeps desktop shuttle icon to the right of search in both collapsed and expanded header states", async () => {
+  it("keeps desktop shuttle icon to the right of search and shows details expand toggle only when collapsed", async () => {
     currentShuttle = makeShuttleState(sampleEntries);
     const baseProps = {
       mobile: false,
@@ -272,38 +272,61 @@ describe("ProjectDeviceShuttle", () => {
       searchText: "",
       searchDisabled: false,
       drawerOpen: false,
+      detailsVisible: true,
       isArchivedChannel: false,
       taskCreateDisabled: false,
     };
 
-    const collapsedApp = createSSRApp({
+    const expandedPanelApp = createSSRApp({
       render: () => h(RoomConversationHeader, { ...baseProps, searchExpanded: false }),
     });
-    collapsedApp.use(createAppI18n("zh-CN"));
-    const collapsedHtml = await renderToString(collapsedApp);
-    const searchButtonIndex = collapsedHtml.indexOf("search-toggle");
-    const collapsedShuttleIndex = collapsedHtml.indexOf("project-shuttle-trigger");
+    expandedPanelApp.use(createAppI18n("zh-CN"));
+    const expandedPanelHtml = await renderToString(expandedPanelApp);
+    const searchButtonIndex = expandedPanelHtml.indexOf("search-toggle");
+    const collapsedShuttleIndex = expandedPanelHtml.indexOf("project-shuttle-trigger");
     expect(searchButtonIndex).toBeGreaterThan(-1);
     expect(collapsedShuttleIndex).toBeGreaterThan(searchButtonIndex);
+    expect(expandedPanelHtml).not.toContain("details-toggle");
 
-    const expandedApp = createSSRApp({
+    const collapsedPanelApp = createSSRApp({
+      render: () =>
+        h(RoomConversationHeader, { ...baseProps, searchExpanded: false, detailsVisible: false }),
+    });
+    collapsedPanelApp.use(createAppI18n("zh-CN"));
+    const collapsedPanelHtml = await renderToString(collapsedPanelApp);
+    const collapsedSearchIdx = collapsedPanelHtml.indexOf("search-toggle");
+    const collapsedShuttleIdx = collapsedPanelHtml.indexOf("project-shuttle-trigger");
+    const detailsToggleIdx = collapsedPanelHtml.indexOf("details-toggle");
+    expect(collapsedShuttleIdx).toBeGreaterThan(collapsedSearchIdx);
+    expect(detailsToggleIdx).toBeGreaterThan(collapsedShuttleIdx);
+
+    const expandedSearchApp = createSSRApp({
       render: () => h(RoomConversationHeader, { ...baseProps, searchExpanded: true }),
     });
-    expandedApp.use(createAppI18n("zh-CN"));
-    const expandedHtml = await renderToString(expandedApp);
-    const searchBoxIndex = expandedHtml.indexOf("conversation-search-actions");
-    const expandedShuttleIndex = expandedHtml.indexOf("project-shuttle-trigger");
+    expandedSearchApp.use(createAppI18n("zh-CN"));
+    const expandedSearchHtml = await renderToString(expandedSearchApp);
+    const searchBoxIndex = expandedSearchHtml.indexOf("conversation-search-actions");
+    const expandedShuttleIndex = expandedSearchHtml.indexOf("project-shuttle-trigger");
     expect(searchBoxIndex).toBeGreaterThan(-1);
     expect(expandedShuttleIndex).toBeGreaterThan(searchBoxIndex);
-    expect(expandedHtml).not.toContain("is-details-only");
+    expect(expandedSearchHtml).not.toContain("details-toggle");
 
     currentShuttle = makeShuttleState([sampleEntries[0]]);
-    const singleDeviceExpandedApp = createSSRApp({
+    const singleDeviceExpandedPanelApp = createSSRApp({
       render: () => h(RoomConversationHeader, { ...baseProps, searchExpanded: true }),
     });
-    singleDeviceExpandedApp.use(createAppI18n("zh-CN"));
-    const singleDeviceExpandedHtml = await renderToString(singleDeviceExpandedApp);
-    expect(singleDeviceExpandedHtml).toContain("is-details-only");
+    singleDeviceExpandedPanelApp.use(createAppI18n("zh-CN"));
+    const singleDeviceExpandedPanelHtml = await renderToString(singleDeviceExpandedPanelApp);
+    expect(singleDeviceExpandedPanelHtml).not.toContain("conversation-title-actions");
+
+    const singleDeviceCollapsedPanelApp = createSSRApp({
+      render: () =>
+        h(RoomConversationHeader, { ...baseProps, searchExpanded: true, detailsVisible: false }),
+    });
+    singleDeviceCollapsedPanelApp.use(createAppI18n("zh-CN"));
+    const singleDeviceCollapsedPanelHtml = await renderToString(singleDeviceCollapsedPanelApp);
+    expect(singleDeviceCollapsedPanelHtml).toContain("conversation-title-actions");
+    expect(singleDeviceCollapsedPanelHtml).toContain("details-toggle");
   });
 
   it("omits empty shortcut suffix when cancelled and keeps mobile trigger free of PC shortcut", async () => {

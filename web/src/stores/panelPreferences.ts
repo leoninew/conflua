@@ -10,7 +10,7 @@ type PanelPreferences = Record<Panel, boolean>;
 type StoredPreferences = PanelPreferences & { taskView: TaskViewMode };
 
 function loadPreferences(): StoredPreferences {
-  const defaults: StoredPreferences = { navigation: false, details: false, taskView: "list" };
+  const defaults: StoredPreferences = { navigation: false, details: true, taskView: "list" };
   try {
     const storage = browserStorage();
     const saved = storage ? readJSON<unknown>(storage, appCacheKey("panels"), null) : null;
@@ -20,7 +20,7 @@ function loadPreferences(): StoredPreferences {
     const value = saved as Partial<Record<keyof StoredPreferences, unknown>>;
     return {
       navigation: typeof value.navigation === "boolean" ? value.navigation : false,
-      details: typeof value.details === "boolean" ? value.details : false,
+      details: typeof value.details === "boolean" ? value.details : true,
       taskView: value.taskView === "dag" || value.taskView === "list" ? value.taskView : "list",
     };
   } catch {
