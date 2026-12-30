@@ -89,7 +89,7 @@ enum Commands {
         #[arg(long = "updater-mode", default_value = "bridge")]
         updater_mode: String,
 
-        /// Override listening port (defaults to CONFLUA_SERVER__PORT or 0).
+        /// Override listening port (defaults to CONFLUA_SERVER__PORT or 9081 with fallback).
         #[arg(long)]
         port: Option<u16>,
     },

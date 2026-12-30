@@ -42,6 +42,9 @@ const EXIT_ERROR: i32 = 1;
 const EXIT_INVALID_ARGS: i32 = 2;
 const WATCHDOG_INTERVAL_MS: u64 = 1000;
 const DEFAULT_DATABASE_URL: &str = "sqlite+pysqlite:///./data/conflua.db";
+const DEFAULT_DESKTOP_PORT: u16 = 9081;
+const DEFAULT_PORT_FALLBACK_SPAN: u16 = 20;
+const MAX_PORT_FALLBACK_SPAN: u16 = 1000;
 
 struct ShutdownSignal {
     requested: OnceLock<()>,
@@ -420,8 +423,87 @@ fn resolve_port(cli_port: Option<u16>, dotenv: &HashMap<String, String>) -> Resu
         Some(raw) => raw
             .parse::<u16>()
             .map_err(|_| format!("Invalid CONFLUA_SERVER__PORT: {raw}")),
-        None => Ok(0),
+        None => Ok(DEFAULT_DESKTOP_PORT),
     }
+}
+
+fn resolve_port_fallback_span(dotenv: &HashMap<String, String>) -> Result<u16, String> {
+    match env_or_dotenv("CONFLUA_DESKTOP__PORT_FALLBACK_SPAN", dotenv) {
+        Some(raw) => {
+            let span = raw
+                .parse::<u16>()
+                .map_err(|_| format!("Invalid CONFLUA_DESKTOP__PORT_FALLBACK_SPAN: {raw}"))?;
+            if span > MAX_PORT_FALLBACK_SPAN {
+                return Err(format!(
+                    "Invalid CONFLUA_DESKTOP__PORT_FALLBACK_SPAN: {raw} (must be <= {MAX_PORT_FALLBACK_SPAN})"
+                ));
+            }
+            Ok(span)
+        }
+        None => Ok(DEFAULT_PORT_FALLBACK_SPAN),
+    }
+}
+
+fn is_port_in_use(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::AddrInUse {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        // Match Python desktop host handling of WSAEADDRINUSE (10048) and
+        // WSAEACCES (10013, e.g. Windows/Hyper-V excluded port ranges).
+        if matches!(err.raw_os_error(), Some(10048 | 10013)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn build_port_candidates(preferred_port: u16, fallback_span: u16) -> Vec<u16> {
+    if preferred_port == 0 {
+        return vec![0];
+    }
+    let max_port = preferred_port.saturating_add(fallback_span);
+    let mut candidates: Vec<u16> = (preferred_port..=max_port).collect();
+    candidates.push(0);
+    candidates
+}
+
+async fn bind_local_listener(
+    preferred_port: u16,
+    fallback_span: u16,
+) -> Result<(TcpListener, u16), (u16, io::Error)> {
+    let candidates = build_port_candidates(preferred_port, fallback_span);
+    let mut last_error: Option<io::Error> = None;
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        let bind_addr = SocketAddr::from(([127, 0, 0, 1], candidate));
+        match TcpListener::bind(bind_addr).await {
+            Ok(listener) => {
+                let bound_port = listener
+                    .local_addr()
+                    .map_err(|err| (candidate, err))?
+                    .port();
+                if index > 0 {
+                    tracing::warn!(
+                        preferred_port,
+                        bound_port,
+                        "preferred local port unavailable; using fallback port"
+                    );
+                }
+                return Ok((listener, bound_port));
+            }
+            Err(err) => {
+                if preferred_port == 0 || !is_port_in_use(&err) {
+                    return Err((candidate, err));
+                }
+                last_error = Some(err);
+            }
+        }
+    }
+    Err((
+        preferred_port,
+        last_error.unwrap_or_else(|| io::Error::new(io::ErrorKind::AddrInUse, "port unavailable")),
+    ))
 }
 
 fn spawn_stdin_watcher(shutdown: Arc<ShutdownSignal>) {
@@ -600,6 +682,17 @@ pub async fn run(
             return EXIT_INVALID_ARGS;
         }
     };
+    let port_fallback_span = match resolve_port_fallback_span(&dotenv) {
+        Ok(span) => span,
+        Err(msg) => {
+            emit_event(&SidecarEvent::Error(ErrorPayload {
+                code: "startup_failed".into(),
+                message: msg,
+                log_path: log_path_str,
+            }));
+            return EXIT_INVALID_ARGS;
+        }
+    };
 
     let tsid_node: u16 = env_or_dotenv("CONFLUA_DATABASE__TSID_NODE", &dotenv)
         .and_then(|s| s.parse().ok())
@@ -663,35 +756,25 @@ pub async fn run(
         }
     };
 
-    let bind_addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let listener = match TcpListener::bind(bind_addr).await {
-        Ok(l) => l,
-        Err(err) => {
-            tracing::error!(port, error = %err, "desktop host failed to bind local port");
+    let (listener, bound_port) = match bind_local_listener(port, port_fallback_span).await {
+        Ok(bound) => bound,
+        Err((failed_port, err)) => {
+            tracing::error!(
+                port = failed_port,
+                error = %err,
+                "desktop host failed to bind local port"
+            );
             pool.close().await;
             emit_event(&SidecarEvent::Error(ErrorPayload {
                 code: "port_bind_failed".into(),
-                message: format!("Could not start local service on port {port}: {err}"),
+                message: format!("Could not start local service on port {failed_port}: {err}"),
                 log_path: log_path_str,
             }));
             return EXIT_ERROR;
         }
     };
 
-    let local_addr = match listener.local_addr() {
-        Ok(addr) => addr,
-        Err(err) => {
-            pool.close().await;
-            emit_event(&SidecarEvent::Error(ErrorPayload {
-                code: "port_bind_failed".into(),
-                message: format!("Failed to read bound local address: {err}"),
-                log_path: log_path_str,
-            }));
-            return EXIT_ERROR;
-        }
-    };
-
-    let url = format!("http://127.0.0.1:{}", local_addr.port());
+    let url = format!("http://127.0.0.1:{bound_port}");
     let shutdown = Arc::new(ShutdownSignal::new());
     let event_bus = DesktopEventBus::default();
     let window_state_store = Arc::new(DesktopWindowStateStore::new(
@@ -1234,5 +1317,73 @@ mod tests {
         update_mgr.close();
 
         storage.pool().close().await;
+    }
+
+    #[test]
+    fn resolve_port_and_fallback_span_match_python_defaults() {
+        let empty = HashMap::new();
+        assert_eq!(resolve_port(Some(0), &empty).unwrap(), 0);
+        assert_eq!(resolve_port(Some(9123), &empty).unwrap(), 9123);
+        if std::env::var_os("CONFLUA_SERVER__PORT").is_none() {
+            assert_eq!(resolve_port(None, &empty).unwrap(), DEFAULT_DESKTOP_PORT);
+
+            let mut dotenv = HashMap::new();
+            dotenv.insert("CONFLUA_SERVER__PORT".into(), "9200".into());
+            assert_eq!(resolve_port(None, &dotenv).unwrap(), 9200);
+            assert_eq!(resolve_port(Some(9300), &dotenv).unwrap(), 9300);
+
+            dotenv.insert("CONFLUA_SERVER__PORT".into(), "not-a-port".into());
+            assert!(resolve_port(None, &dotenv).is_err());
+        }
+
+        if std::env::var_os("CONFLUA_DESKTOP__PORT_FALLBACK_SPAN").is_none() {
+            assert_eq!(
+                resolve_port_fallback_span(&empty).unwrap(),
+                DEFAULT_PORT_FALLBACK_SPAN
+            );
+            let mut dotenv = HashMap::new();
+            dotenv.insert("CONFLUA_DESKTOP__PORT_FALLBACK_SPAN".into(), "5".into());
+            assert_eq!(resolve_port_fallback_span(&dotenv).unwrap(), 5);
+            dotenv.insert("CONFLUA_DESKTOP__PORT_FALLBACK_SPAN".into(), "1001".into());
+            assert!(resolve_port_fallback_span(&dotenv).is_err());
+        }
+
+        assert_eq!(build_port_candidates(0, 20), vec![0]);
+        assert_eq!(build_port_candidates(9081, 2), vec![9081, 9082, 9083, 0]);
+        assert_eq!(build_port_candidates(65534, 5), vec![65534, 65535, 0]);
+        assert!(is_port_in_use(&io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "busy"
+        )));
+        assert!(!is_port_in_use(&io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "other"
+        )));
+    }
+
+    #[tokio::test]
+    async fn bind_local_listener_prefers_requested_port_and_falls_back_when_occupied() {
+        // Ephemeral port 0 binds directly.
+        let (ephemeral_listener, ephemeral_port) = bind_local_listener(0, 20).await.unwrap();
+        assert!(ephemeral_port > 0);
+        drop(ephemeral_listener);
+
+        // Occupy a known port, then verify fallback binds within span (or ephemeral when span=0).
+        let occupied = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+            .await
+            .unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+
+        let (fallback_listener, fallback_port) = bind_local_listener(busy_port, 20).await.unwrap();
+        assert_ne!(fallback_port, busy_port);
+        assert!(fallback_port > 0);
+        drop(fallback_listener);
+
+        let (ephemeral_fallback, ephemeral_fallback_port) =
+            bind_local_listener(busy_port, 0).await.unwrap();
+        assert_ne!(ephemeral_fallback_port, busy_port);
+        assert!(ephemeral_fallback_port > 0);
+        drop(ephemeral_fallback);
+        drop(occupied);
     }
 }
