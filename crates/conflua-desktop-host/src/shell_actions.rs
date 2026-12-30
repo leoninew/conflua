@@ -371,7 +371,7 @@ pub fn resolve_target_path(
         return Err(WorkspaceActionResult::err("invalid_path", "path_escape"));
     }
     let is_file = resolved.is_file();
-    Ok((resolved, is_file))
+    Ok((crate::strip_windows_verbatim_prefix(resolved), is_file))
 }
 
 fn expand_home_path(raw: &str) -> PathBuf {
@@ -769,7 +769,7 @@ fn ensure_existing_dir(path: PathBuf) -> Result<PathBuf, WorkspaceActionResult> 
             "workspace_path_not_found",
         ));
     }
-    Ok(resolved)
+    Ok(crate::strip_windows_verbatim_prefix(resolved))
 }
 
 #[cfg(test)]
@@ -814,7 +814,15 @@ mod tests {
         let (resolved, is_file) =
             resolve_target_path(root.path(), Some("src/main.rs")).expect("inside file");
         assert!(is_file);
-        assert_eq!(resolved, inside_file.canonicalize().unwrap());
+        assert_eq!(
+            resolved,
+            crate::strip_windows_verbatim_prefix(inside_file.canonicalize().unwrap())
+        );
+        #[cfg(windows)]
+        assert!(
+            !resolved.to_string_lossy().starts_with(r"\\?\"),
+            "resolved shell path should not keep Windows verbatim prefix: {resolved:?}"
+        );
 
         for bad in [
             "../secret",

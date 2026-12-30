@@ -1,3 +1,4 @@
+use crate::canonicalize_clean;
 use crate::update::release::{is_newer_version, DesktopPlatformTarget, DesktopSystem};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -134,10 +135,8 @@ pub fn read_last_update_error(
 }
 
 fn is_path_within(candidate: &Path, root: &Path) -> bool {
-    let cand = candidate
-        .canonicalize()
-        .unwrap_or_else(|_| candidate.to_path_buf());
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let cand = canonicalize_clean(candidate);
+    let root = canonicalize_clean(root);
     #[cfg(windows)]
     {
         let c = cand
@@ -171,12 +170,10 @@ fn resolve_launch_work_dir(
         .flatten()
     {
         if !is_path_within(candidate, install_dir) {
-            return candidate
-                .canonicalize()
-                .unwrap_or_else(|_| candidate.to_path_buf());
+            return canonicalize_clean(candidate);
         }
     }
-    parent_fallback.canonicalize().unwrap_or(parent_fallback)
+    canonicalize_clean(&parent_fallback)
 }
 
 pub fn is_directory_writable(directory: &Path) -> bool {
@@ -219,7 +216,7 @@ pub fn is_packaged_desktop_executable(
             Err(_) => return false,
         },
     };
-    let exe_path = exe_path.canonicalize().unwrap_or(exe_path);
+    let exe_path = canonicalize_clean(&exe_path);
 
     if matches!(plat.as_str(), "darwin" | "macos") {
         return exe_path.ancestors().any(|p| {
@@ -258,7 +255,7 @@ pub fn detect_install_capability(
             Err(_) => return InstallCapability::denied(None, "unexpected_layout"),
         },
     };
-    let exe_path = exe_path.canonicalize().unwrap_or(exe_path);
+    let exe_path = canonicalize_clean(&exe_path);
 
     if matches!(plat.as_str(), "win32" | "windows") {
         let Some(install_root) = exe_path.parent().map(Path::to_path_buf) else {
@@ -344,7 +341,7 @@ pub struct UpdaterScriptParams<'a> {
 }
 
 fn resolve_abs(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    canonicalize_clean(path)
 }
 
 /// Generate the Windows PowerShell atomic directory-swap updater script.
@@ -708,7 +705,8 @@ pub fn launch_external_updater(
     extra_wait_pids: &[u32],
 ) -> io::Result<()> {
     fs::create_dir_all(updates_root)?;
-    clear_last_update_error(updates_root);
+    let updates_root = resolve_abs(updates_root);
+    clear_last_update_error(&updates_root);
     let error_file = updates_root.join(LAST_UPDATE_ERROR_FILENAME);
     let old_pid = std::process::id();
     let base_env: BTreeMap<String, String> = env::vars().collect();
@@ -717,7 +715,7 @@ pub fn launch_external_updater(
     if target.system == DesktopSystem::Windows {
         let script_path = updates_root.join(format!("apply-update-{version}.ps1"));
         let launch_work_dir =
-            resolve_launch_work_dir(install_root, updates_root.parent(), updates_root);
+            resolve_launch_work_dir(install_root, updates_root.parent(), &updates_root);
         let script_text = build_windows_updater_script(&UpdaterScriptParams {
             old_pid,
             install_root,
@@ -746,7 +744,7 @@ pub fn launch_external_updater(
             "-File",
         ])
         .arg(&script_path)
-        .current_dir(updates_root)
+        .current_dir(&updates_root)
         .env_clear()
         .envs(updater_env)
         .stdin(Stdio::null())

@@ -1,4 +1,5 @@
 use crate::window_state::write_json_atomic;
+use crate::{canonicalize_clean, strip_windows_verbatim_prefix};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -25,12 +26,12 @@ pub fn detect_current_install_dir(frozen: bool, executable: Option<&Path>) -> Op
         Some(p) => p.to_path_buf(),
         None => std::env::current_exe().ok()?,
     };
-    let resolved = exe_path.canonicalize().unwrap_or(exe_path);
+    let resolved = canonicalize_clean(&exe_path);
     resolved.parent().map(Path::to_path_buf)
 }
 
 fn normalized_path_key(path: &Path) -> String {
-    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let resolved = canonicalize_clean(path);
     let s = resolved.to_string_lossy();
     #[cfg(windows)]
     {
@@ -47,9 +48,7 @@ pub fn read_portable_migration_marker(
     user_root: &Path,
     current_install_dir: Option<&Path>,
 ) -> Option<PortableMigrationMarker> {
-    let root = user_root
-        .canonicalize()
-        .unwrap_or_else(|_| user_root.to_path_buf());
+    let root = canonicalize_clean(user_root);
     let marker_path = root.join(PORTABLE_MIGRATION_FILENAME);
     if !marker_path.is_file() {
         return None;
@@ -93,12 +92,11 @@ pub fn write_portable_migration_marker(
     target_version: Option<&str>,
     created_at: Option<&str>,
 ) -> io::Result<PathBuf> {
-    let root = user_root
-        .canonicalize()
-        .unwrap_or_else(|_| user_root.to_path_buf());
+    let root = canonicalize_clean(user_root);
     let marker_path = root.join(PORTABLE_MIGRATION_FILENAME);
+    let clean_portable_dir = strip_windows_verbatim_prefix(portable_install_dir.to_path_buf());
     let payload = serde_json::json!({
-        "portableInstallDir": portable_install_dir.to_string_lossy(),
+        "portableInstallDir": clean_portable_dir.to_string_lossy(),
         "targetVersion": target_version,
         "createdAt": created_at,
     });
@@ -108,9 +106,7 @@ pub fn write_portable_migration_marker(
 
 /// Remove the migration hint marker file without touching the old portable directory.
 pub fn dismiss_portable_migration_marker(user_root: &Path) -> bool {
-    let root = user_root
-        .canonicalize()
-        .unwrap_or_else(|_| user_root.to_path_buf());
+    let root = canonicalize_clean(user_root);
     let marker_path = root.join(PORTABLE_MIGRATION_FILENAME);
     if !marker_path.exists() {
         return false;

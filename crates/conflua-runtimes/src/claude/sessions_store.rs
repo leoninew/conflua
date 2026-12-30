@@ -67,10 +67,19 @@ fn normalize_identity(raw: &str) -> String {
         .canonicalize()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| trimmed.to_string());
-    let norm = canonical
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_string();
+    let mut norm = canonical.replace('\\', "/");
+    if let Some(rest) = norm.strip_prefix("//?/") {
+        if rest
+            .as_bytes()
+            .get(..4)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"UNC/"))
+        {
+            norm = format!("//{}", &rest[4..]);
+        } else {
+            norm = rest.to_string();
+        }
+    }
+    let norm = norm.trim_end_matches('/').to_string();
     if cfg!(windows) {
         norm.to_lowercase()
     } else {
@@ -240,5 +249,34 @@ impl ClaudeSessionStore {
         }
         entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.id.cmp(&a.1.id)));
         entries.into_iter().map(|(_, info)| info).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_identity_strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            normalize_identity(r"\\?\C:\Users\Demo\Repo\"),
+            normalize_identity(r"C:\Users\Demo\Repo")
+        );
+        assert_eq!(
+            normalize_identity(r"\\?\UNC\server\share\repo\"),
+            normalize_identity(r"\\server\share\repo")
+        );
+        // Non-ASCII after verbatim prefix must not panic on UTF-8 char boundary.
+        assert_eq!(
+            normalize_identity(r"\\?\中文目录\repo"),
+            normalize_identity(r"中文目录\repo")
+        );
+        let existing = tempfile::tempdir().unwrap();
+        let canonical = existing
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| existing.path().to_path_buf());
+        let raw = canonical.to_string_lossy().into_owned();
+        assert!(!normalize_identity(&raw).starts_with("//?/"));
     }
 }

@@ -319,12 +319,12 @@ impl DesktopHostServiceBuilder {
     }
 
     pub fn user_root(mut self, path: PathBuf) -> Self {
-        self.user_root = Some(path.canonicalize().unwrap_or(path));
+        self.user_root = Some(crate::canonicalize_clean(&path));
         self
     }
 
     pub fn current_install_dir(mut self, path: Option<PathBuf>) -> Self {
-        self.current_install_dir = path.map(|p| p.canonicalize().unwrap_or(p));
+        self.current_install_dir = path.map(|p| crate::canonicalize_clean(&p));
         self
     }
 

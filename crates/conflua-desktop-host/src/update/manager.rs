@@ -80,10 +80,7 @@ impl DesktopUpdateManager {
         open_location: Option<OpenLocationFn>,
         shell_pid: Option<u32>,
     ) -> Self {
-        let root = user_root
-            .as_ref()
-            .canonicalize()
-            .unwrap_or_else(|_| user_root.as_ref().to_path_buf());
+        let root = crate::canonicalize_clean(user_root.as_ref());
         let updates_root = root.join("updates");
         let version_raw = current_version.into();
         let version = {

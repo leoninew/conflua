@@ -41,9 +41,12 @@ pub fn run(args: WorktreeArgs) -> ClientResult {
                 ));
             }
             let canonical = std::fs::canonicalize(&repo).unwrap_or(repo);
+            let clean_repo = PathBuf::from(crate::local::normalize_workspace_path(
+                &canonical.to_string_lossy(),
+            ));
             let data = create_sibling_worktree(
                 &name,
-                &canonical,
+                &clean_repo,
                 branch.as_deref(),
                 base_branch.as_deref(),
             )?;

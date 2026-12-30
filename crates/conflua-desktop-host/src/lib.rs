@@ -12,6 +12,32 @@ pub mod tray;
 pub mod update;
 pub mod window_state;
 
+/// Strip Windows verbatim path prefixes (`\\?\` and `\\?\UNC\`) from canonicalized paths
+/// so external shells (PowerShell, Explorer, editors, terminals) and persisted JSON markers
+/// receive standard Windows paths. No-op on non-Windows platforms.
+pub(crate) fn strip_windows_verbatim_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            if rest
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case(br"UNC\"))
+            {
+                return std::path::PathBuf::from(format!(r"\\{}", &rest[4..]));
+            }
+            return std::path::PathBuf::from(rest);
+        }
+    }
+    path
+}
+
+pub(crate) fn canonicalize_clean(path: &std::path::Path) -> std::path::PathBuf {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    strip_windows_verbatim_prefix(resolved)
+}
+
 pub use dialog_paths::resolve_initial_directory;
 pub use events::{
     format_desktop_sse_frame, DesktopEventBus, DesktopEventSubscription, DesktopUiEvent,
