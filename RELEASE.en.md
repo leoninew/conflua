@@ -2,12 +2,31 @@
 
 Organized by Git commit date. Entries focus on product capabilities and behavioral changes, with short commit hashes listed for reference. Implementation details, tests, and release pipelines are not listed separately.
 
+## 2026-12-30
+
+- Refined right details panel collapsing and defaulted it to collapsed: fresh sessions and newly switched remote instances now start with the right panel collapsed (preserving existing saved preferences), removed the right-panel bottom footer and collapsed rail, and hid/disabled the right resize handle while collapsed and idle to eliminate leftover whitespace without resetting left-sidebar widths; unified the top `×` button across details, queue, archived readonly, and task panels to collapse with desktop `Ctrl+\` / `⌘\` tooltips; added an info (ⓘ) expand button after search and device shuttle in the room header whenever collapsed, and prevented passive drawer requests from auto-expanding desktop panels.
+- Added leading "View details" actions across channel, member, and message menus and reordered member actions: placed "View details" first in default/custom/archived channel `...` menus, sidebar human and agent member `...` menus, message-bubble member menus, and a new message action-bar `...` menu (which also surfaces "Export Markdown" and active-channel "Delete") to select the target and reopen the right details panel on demand; desktop sidebar member clicks now select and sync composer recipients without auto-expanding the panel, and "Filter messages" moved below "View activity" across member menus.
+
+Commits: `20aae11d`, `226ff78c`.
+
+## 2026-12-29
+
+- Added server-backed read cursor sync and mark-as-read actions: persists per-channel human read cursors in `read-cursors.json` beside server preferences and UI order without changing database schemas, extends `GET /api/channel/message-heads` with `seenSeq` (creating an automatic first-time baseline), and adds transaction-exempt monotonic `PATCH /api/channel/read-cursors` updates; Web syncs unread state across devices with debounced optimistic clearing, falls back gracefully with `serverDeviceId`-scoped local keys for legacy hosts, and adds mark-as-read actions across channel navigation, room overview, and mobile room picker.
+- Added mobile project collapsing: shares the server `ui-order.json` collapsed state, hides collapsed projects by default while always keeping at least one project visible, adds Collapse / Uncollapse actions to row menus (protecting the last visible item, switching to an adjacent visible project when collapsing the active one, and uncollapsing on selection), and adds a non-persisted "Show collapsed projects (N)" toggle with unread indicators, accessible announcements, and search penetration in the mobile sort menu.
+- Isolated host Orca terminal environment variables from hosted agents and desktop child processes: strips `ORCA_*` and Orca `TERM_PROGRAM` / `TERM_PROGRAM_VERSION` values across Python agent runtimes, plugin sync, setup/update/shell actions, the Rust Tauri sidecar, and `scripts/desktop_restart.py` (preserving `PATH`, proxy settings, and non-Orca terminal metadata) so cross-project status hooks do not hijack host Orca terminal tabs.
+- Hardened Markdown and workspace file-link resolution: requires explicit path separators for inline code file links and decodes percent-encoded Markdown link paths; verifies targets across workspace roots before switching views (showing search matches or not-found notices instead of broken tabs); distinguishes missing-file errors, supports line anchors across desktop and mobile viewers, and cleans up extra status-bar separators.
+
+Commits: `6e6b53a6`, `e73dda0b`, `353e3ac8`, `3e169e55`.
+
 ## 2026-12-28
 
 - Smoothed active-device in-place refreshes and initial launch transitions across clients: Android LocalHub stays visible with an inline refreshing state during active-device cache-clearing reloads and dismisses only after the main frame paints, while relaxed transition curtain timeouts prevent premature reveals of stale pages or blank shells; Web renders the room loading skeleton immediately with a theme-aware boot placeholder and aligns app-ready signaling with rendered workspace frames; unified H5 and PC active-device in-place refresh feedback, static asset fingerprint checks, workspace return, and automatic activity resubscription.
 - Tightened spacing and endpoint indentation in the PC bottom-left device switcher: trimmed card and row vertical gaps and narrowed endpoint left indentation for a denser yet clear device-to-endpoint hierarchy.
+- Refactored PostgreSQL locking to channel-scoped row locks and a short-transaction dispatch lease table: removed the runtime schema-wide `pg_advisory_xact_lock` (retained only for DDL migrations) and enforced ordered `FOR NO KEY UPDATE` row locks across workspace, room, and channel rows so concurrent channels do not serialize; replaced the long-lived session advisory dispatch lock with a `dispatch_leases` table (paired SQLite/PostgreSQL `0005_dispatch_leases` migrations) plus read-first idle polling and atomic activation-attempt updates to prevent zombie locks after sleep or network drops; removed server-side `tcp_keepalives_*` GUC injection for better managed PostgreSQL and PgBouncer compatibility (retaining client libpq keepalives and existing timeout settings), and slimmed the default `config/conflua.yaml` database section.
+- Improved desktop remote failure recovery and device switcher clarity: hid offline non-active endpoints and fully offline device groups from the desktop peer switcher (keeping previously offline endpoints hidden during re-probing until confirmed online); added a secondary Back button alongside Reload when a connected desktop remote peer fails to load a room so users can return to the local device.
+- Fixed the desktop exit confirmation dialog stacking below other modals: added `overlayClass` support to `AppDialog` and placed the exit dialog and backdrop above regular modals, menus, tooltips, and lightbox layers so later-mounted dialogs such as About cannot obscure it.
 
-Commits: `9bb7e8c8`, `3cd5e727`.
+Commits: `9bb7e8c8`, `3cd5e727`, `dbcd7e66`, `701a726d`, `a0c5a037`, `909aa4b7`, `cbf5189e`.
 
 ## 2026-12-27
 
