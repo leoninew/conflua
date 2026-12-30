@@ -148,21 +148,6 @@
               @compositionend="composing = false"
               @keydown="onKeydown"
             />
-            <ComposerAutocompletePopup
-              ref="autocompletePopup"
-              :query="query"
-              :ready="ready"
-              :sending="sending"
-              :agent-members="agentMembers"
-              :members="members"
-              :sessions="sessions"
-              :catalog="catalog"
-              @select-member="insertSelectedMember"
-              @select-skill="insertSelectedSkill"
-              @dismiss="dismissAutocomplete"
-              @ensure-capabilities="emit('ensureCapabilities')"
-              @refresh-capabilities="emit('refreshCapabilities')"
-            />
           </div>
           <div class="composer-toolbar">
             <div class="composer-toolbar-meta">
@@ -246,6 +231,21 @@
           {{ contentError }}
         </p>
       </div>
+      <ComposerAutocompletePopup
+        ref="autocompletePopup"
+        :query="query"
+        :ready="ready"
+        :sending="sending"
+        :agent-members="agentMembers"
+        :members="members"
+        :sessions="sessions"
+        :catalog="catalog"
+        @select-member="insertSelectedMember"
+        @select-skill="insertSelectedSkill"
+        @dismiss="dismissAutocomplete"
+        @ensure-capabilities="emit('ensureCapabilities')"
+        @refresh-capabilities="emit('refreshCapabilities')"
+      />
     </div>
   </form>
 </template>
@@ -989,6 +989,7 @@
     color: hsl(var(--muted-foreground));
   }
   .composer-body {
+    position: relative;
     min-width: 0;
     width: 100%;
   }
@@ -1007,7 +1008,6 @@
     background: hsl(var(--primary) / 0.12);
   }
   .capability-input {
-    position: relative;
     flex: 1;
     min-width: 0;
   }

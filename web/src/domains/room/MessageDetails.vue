@@ -40,11 +40,11 @@
       </div>
       <h2 v-else class="room-panel-title">{{ detailLabel }}</h2>
       <div class="detail-panel-actions">
-        <AppTooltip :text="t('sidebar.collapseRight')" :shortcut="collapseShortcutKeys">
+        <AppTooltip :text="closeButtonLabel" :shortcut="collapseShortcutKeys">
           <button
             type="button"
             class="icon-button detail-panel-close"
-            :aria-label="t('sidebar.collapseRight')"
+            :aria-label="closeButtonLabel"
             :aria-keyshortcuts="collapseAriaKeyshortcuts"
             @click="$emit('collapse')"
           >
@@ -63,9 +63,12 @@
     >
       <slot v-if="effectiveDetailsTab === 'queue'" name="queue" />
       <template v-else-if="channel">
-        <section class="message-detail-section detail-object-summary">
-          <div class="detail-section-header">
-            <h3>{{ detailLabel }}</h3>
+        <section
+          class="message-detail-section detail-object-summary"
+          :class="{ 'is-heading-deduped': readonly }"
+        >
+          <div v-if="!readonly || !channel.isDefault" class="detail-section-header">
+            <h3 v-if="!readonly">{{ detailLabel }}</h3>
             <DropdownMenuRoot v-if="!readonly || !channel.isDefault" :modal="false">
               <DropdownMenuTrigger as-child>
                 <button
@@ -310,9 +313,12 @@
         </section>
       </template>
       <template v-else-if="member">
-        <section class="message-detail-section detail-object-summary">
-          <div class="detail-section-header">
-            <h3>{{ detailLabel }}</h3>
+        <section
+          class="message-detail-section detail-object-summary"
+          :class="{ 'is-heading-deduped': readonly }"
+        >
+          <div v-if="!readonly || !member.deletedAt" class="detail-section-header">
+            <h3 v-if="!readonly">{{ detailLabel }}</h3>
             <DropdownMenuRoot
               v-if="!member.deletedAt"
               :modal="false"
@@ -510,8 +516,11 @@
         </section>
       </template>
       <template v-else-if="group || rootGroup">
-        <section class="message-detail-section detail-object-summary">
-          <div class="detail-section-header">
+        <section
+          class="message-detail-section detail-object-summary"
+          :class="{ 'is-heading-deduped': readonly }"
+        >
+          <div v-if="!readonly" class="detail-section-header">
             <h3>{{ detailLabel }}</h3>
             <DropdownMenuRoot
               v-if="!readonly"
@@ -777,6 +786,7 @@
   const props = withDefaults(
     defineProps<{
       readonly?: boolean;
+      drawer?: boolean;
       detailsTab?: "details" | "queue";
       roomId: string;
       channelId: string;
@@ -798,6 +808,7 @@
       busy?: boolean;
     }>(),
     {
+      drawer: false,
       detailsTab: "details",
       message: undefined,
       channel: undefined,
@@ -823,6 +834,9 @@
       ? window.matchMedia("(max-width: 720px)")
       : undefined;
   const mobile = ref(mobileQuery?.matches ?? false);
+  const closeButtonLabel = computed(() =>
+    props.drawer || mobile.value ? t("common.close") : t("sidebar.collapseRight"),
+  );
   const desktopShortcutsEnabled = computed(() => !mobile.value && !isAndroidShell());
   const collapseShortcutKeys = computed(() =>
     desktopShortcutsEnabled.value ? formatShortcutKeys("toggle-right-panel") : [],

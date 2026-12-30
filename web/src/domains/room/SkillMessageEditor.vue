@@ -316,18 +316,25 @@
         id: props.id,
         role: props.pickerOpen ? "combobox" : "textbox",
         "aria-label": props.label,
-        "aria-multiline": "true",
         enterkeyhint: "send",
         "aria-disabled": String(Boolean(props.disabled)),
         "aria-invalid": String(Boolean(props.invalid)),
-        "aria-placeholder": props.placeholder,
         "data-placeholder": props.placeholder,
         "data-empty": String(state.doc.firstChild?.content.size === 0),
-        "aria-expanded": String(Boolean(props.pickerOpen)),
         "aria-autocomplete": "list",
         ...(props.describedBy ? { "aria-describedby": props.describedBy } : {}),
-        ...(props.pickerOpen ? { "aria-controls": "capability-options" } : {}),
-        ...(props.activeDescendant ? { "aria-activedescendant": props.activeDescendant } : {}),
+        ...(props.pickerOpen
+          ? {
+              "aria-expanded": "true",
+              "aria-controls": "capability-options",
+              ...(props.activeDescendant
+                ? { "aria-activedescendant": props.activeDescendant }
+                : {}),
+            }
+          : {
+              "aria-multiline": "true",
+              "aria-placeholder": props.placeholder,
+            }),
       }),
       handleKeyDown(view, event) {
         if (props.disabled) {

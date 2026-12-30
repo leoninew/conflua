@@ -126,6 +126,111 @@ describe("useTimelineStickyBottom", () => {
     expect(disconnectSpy).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps pinned timeline stuck to bottom when content grows asynchronously (e.g. image load) without looping", () => {
+    const element: StickyTimelineElement = {
+      scrollTop: 500,
+      scrollHeight: 1000,
+      clientHeight: 500,
+    };
+    const contentElement = { id: "timeline-content" };
+    const scrollToEnd = vi.fn(() => {
+      element.scrollTop = element.scrollHeight - element.clientHeight;
+    });
+    const observedTargets: unknown[] = [];
+    const callbacks = new Map<unknown, () => void>();
+    const disconnectSpies: Array<ReturnType<typeof vi.fn>> = [];
+
+    class FakeResizeObserver {
+      private readonly disconnectSpy = vi.fn();
+      constructor(private readonly cb: () => void) {
+        disconnectSpies.push(this.disconnectSpy);
+      }
+      observe(target: unknown) {
+        observedTargets.push(target);
+        callbacks.set(target, this.cb);
+      }
+      disconnect = () => {
+        this.disconnectSpy();
+      };
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+
+    const contentState: { current?: typeof contentElement } = {};
+    const sticky = useTimelineStickyBottom(
+      () => element,
+      scrollToEnd,
+      () => contentState.current,
+    );
+    sticky.observe();
+    expect(sticky.pinned.value).toBe(true);
+    expect(sticky.distanceFromBottom.value).toBe(0);
+    expect(observedTargets).toEqual([element]);
+
+    // Mount content wrapper after messages render
+    contentState.current = contentElement;
+    sticky.syncContentObserver();
+    expect(observedTargets).toEqual([element, contentElement]);
+
+    // Simulate lazy image decoding and growing scrollHeight by 220px
+    element.scrollHeight = 1220;
+    callbacks.get(contentElement)?.();
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
+    expect(element.scrollTop).toBe(720);
+    expect(sticky.pinned.value).toBe(true);
+    expect(sticky.distanceFromBottom.value).toBe(0);
+    expect(sticky.isScrolledAway()).toBe(false);
+
+    // Repeating content observer or image load when already at bottom is a no-op (no loop)
+    callbacks.get(contentElement)?.();
+    sticky.handleContentResize();
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
+
+    // Another image grows scrollHeight while a racing scroll event fires before ResizeObserver
+    element.scrollHeight = 1460;
+    sticky.syncPinned();
+    expect(scrollToEnd).toHaveBeenCalledTimes(2);
+    expect(element.scrollTop).toBe(960);
+    expect(sticky.pinned.value).toBe(true);
+    expect(sticky.distanceFromBottom.value).toBe(0);
+
+    // When user scrolls up to read history, subsequent image growth must NOT hijack scroll position
+    element.scrollTop = 300;
+    sticky.syncPinned();
+    expect(sticky.pinned.value).toBe(false);
+    expect(sticky.distanceFromBottom.value).toBe(660);
+
+    element.scrollHeight = 1660;
+    callbacks.get(contentElement)?.();
+    expect(scrollToEnd).toHaveBeenCalledTimes(2);
+    expect(element.scrollTop).toBe(300);
+    expect(sticky.pinned.value).toBe(false);
+    expect(sticky.distanceFromBottom.value).toBe(860);
+
+    sticky.disconnect();
+    expect(disconnectSpies.every((spy) => spy.mock.calls.length >= 1)).toBe(true);
+  });
+
+  it("prevents re-entrant loops if scrollToEnd synchronously triggers resize or scroll callbacks", () => {
+    const element: StickyTimelineElement = {
+      scrollTop: 500,
+      scrollHeight: 1000,
+      clientHeight: 500,
+    };
+    const scrollToEnd = vi.fn(() => {
+      element.scrollTop = element.scrollHeight - element.clientHeight;
+      sticky.syncPinned();
+      sticky.handleContentResize();
+    });
+    const sticky = useTimelineStickyBottom(() => element, scrollToEnd);
+    sticky.markPinned(true);
+
+    element.scrollHeight = 1240;
+    sticky.handleContentResize();
+    expect(scrollToEnd).toHaveBeenCalledTimes(1);
+    expect(sticky.pinned.value).toBe(true);
+    expect(sticky.distanceFromBottom.value).toBe(0);
+  });
+
   it("computes helper edge cases safely", () => {
     expect(computeDistanceFromBottom(undefined)).toBe(0);
     expect(isTimelineAtEnd(undefined)).toBe(false);

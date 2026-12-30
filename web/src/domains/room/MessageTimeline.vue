@@ -9,6 +9,7 @@
       :aria-busy="loading || refreshing || loadingOlder || loadingNewer"
       :aria-label="t('timeline.label')"
       @scroll="sticky.syncPinned"
+      @load.capture="onImageLoad"
       @error.capture="onImageError"
     >
       <MessageTimelineSkeleton v-if="loading" :visible="skeletonVisible" />
@@ -19,7 +20,7 @@
         <span class="empty-icon"><AppIcon name="chat" /></span>
         <h3>{{ t(searching ? "timeline.noMatches" : "timeline.empty") }}</h3>
       </div>
-      <template v-else>
+      <div v-else ref="timelineContent" class="message-timeline-content">
         <div v-if="hasMore" class="timeline-page-actions">
           <AppButton
             variant="plain"
@@ -290,7 +291,7 @@
             t("timeline.latest")
           }}</AppButton>
         </div>
-      </template>
+      </div>
     </div>
     <button
       v-if="showScrollToBottom"
@@ -423,6 +424,7 @@
   }>();
 
   const timeline = ref<HTMLElement>();
+  const timelineContent = ref<HTMLElement>();
   const lightboxOpen = ref(false);
   const lightboxImages = ref<LightboxImage[]>([]);
   const lightboxIndex = ref(0);
@@ -452,7 +454,18 @@
     skipMessageMenuCloseAutoFocus = true;
     emit("viewMessageDetails", message);
   }
-  const sticky = useTimelineStickyBottom(() => timeline.value, scrollToEnd);
+  const sticky = useTimelineStickyBottom(
+    () => timeline.value,
+    scrollToEnd,
+    () => timelineContent.value,
+  );
+  watch(
+    timelineContent,
+    () => {
+      sticky.syncContentObserver();
+    },
+    { flush: "post" },
+  );
   const { locale, t } = useI18n();
   const displayMemberName = useMemberDisplayName();
   const speech = useSpeechPlayback();
@@ -689,6 +702,13 @@
       }
     }
     constrainMessageClickSelection(event);
+  }
+
+  function onImageLoad(event: Event): void {
+    if (!(event.target instanceof HTMLImageElement)) {
+      return;
+    }
+    sticky.handleContentResize();
   }
 
   function onImageError(event: Event): void {

@@ -458,6 +458,7 @@
     type MemberRowActionKey,
     type MemberStatusView,
   } from "@/domains/room/memberSidebarAction";
+  import { isUnboundAgentMember } from "@/domains/room/memberStatusHint";
   import {
     buildPanelTree,
     canDragPanelNode,
@@ -723,12 +724,16 @@
   };
 
   function memberStatus(member: Member): MemberStatusView {
-    return resolveMemberStatusView(
+    const view = resolveMemberStatusView(
       member,
       props.resumingMemberIds,
       props.interruptingMemberIds,
       props.closingSessionMemberIds,
     );
+    if (!view.pending && isUnboundAgentMember(member)) {
+      return { ...view, labelKey: "sidebar.unbound" };
+    }
+    return view;
   }
 
   function triggerMemberRowAction(key: MemberRowActionKey, member: Member): void {

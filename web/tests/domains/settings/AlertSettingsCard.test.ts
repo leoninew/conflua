@@ -191,6 +191,13 @@ describe("AlertSettingsCard", () => {
     expect(html).not.toContain("secondary-button");
     expect(html).toMatch(/role="switch"[^>]*disabled/);
     expect(html).toMatch(/role="radiogroup"[^>]*data-disabled/);
+
+    const enApp = createSSRApp({ render: () => h(AlertSettingsCard) });
+    enApp.use(createAppI18n("en"));
+    const enHtml = await renderToString(enApp);
+    expect(enHtml).toContain("System notifications");
+    expect(enHtml).not.toContain("Desktop notifications");
+    expect(enHtml).not.toContain("desktop notifications");
   });
 
   it("shows permissionDeniedHint when browser permission is denied and activates scope when sound is enabled", async () => {

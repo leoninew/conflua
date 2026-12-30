@@ -977,7 +977,15 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     // Expanded right panel re-enables resize handle and mounts context panel without footer/rail
     usePanelPreferencesStore(ssrPinia).setCollapsed("details", false);
     const expandedSsrApp = createSSRApp({
-      render: () => h(RoomWorkbench, { detailsOpen: false }),
+      render: () =>
+        h(
+          RoomWorkbench,
+          { detailsOpen: false },
+          {
+            details: ({ drawer }: { drawer: boolean }) =>
+              h("div", { "data-slot-drawer": String(drawer) }),
+          },
+        ),
     });
     expandedSsrApp.use(ssrPinia);
     expandedSsrApp.use(createAppI18n("zh-CN"));
@@ -986,7 +994,27 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
       'room-details-resize-handle" data-disabled="false" tabindex="0"',
     );
     expect(expandedHtml).toContain("room-context-panel");
+    expect(expandedHtml).toContain('data-slot-drawer="false"');
     expect(expandedHtml).not.toContain("panel-right-close");
+
+    // Compact/mobile drawer passes drawer=true to #details slot
+    compactMatches = true;
+    const drawerSsrApp = createSSRApp({
+      render: () =>
+        h(
+          RoomWorkbench,
+          { detailsOpen: true },
+          {
+            details: ({ drawer }: { drawer: boolean }) =>
+              h("div", { "data-slot-drawer": String(drawer) }),
+          },
+        ),
+    });
+    drawerSsrApp.use(createPinia());
+    drawerSsrApp.use(createAppI18n("zh-CN"));
+    const drawerHtml = await renderToString(drawerSsrApp);
+    expect(drawerHtml).toContain('data-slot-drawer="true"');
+    compactMatches = false;
 
     // Right panel close buttons in MessageDetails & TaskDetails carry the toggle-right-panel shortcut tooltip
     const detailsCloseApp = createSSRApp({
@@ -1227,8 +1255,16 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     }
 
     // 1. switch-tab-tasks (Alt+2) & switch-tab-chat (Alt+1)
+    // Switching from chat to tasks clears stale message detail target so TaskDetails shows instead
+    const selectedMessage = fixture.messages[0]!;
+    (
+      roomPageSetupState!.roomPanel as { selectMessage: (msg: typeof selectedMessage) => void }
+    ).selectMessage(selectedMessage);
+    expect(roomPageSetupState!.showingTaskDetails).toBe(false);
     fireShortcut({ code: "Digit2", key: "2", altKey: true });
     expect(roomPageSetupState!.activeMainTab).toBe("tasks");
+    expect(roomPageSetupState!.showingTaskDetails).toBe(true);
+    expect(roomPageSetupState!.detailTarget).toBeUndefined();
 
     // 2. focus-composer (Ctrl+I) switches from tasks back to chat and focuses composer
     fireShortcut({ code: "KeyI", key: "i", ctrlKey: true });

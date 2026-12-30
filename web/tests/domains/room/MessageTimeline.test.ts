@@ -768,4 +768,66 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     await nextTick();
     expect(setupState.unreadCount).toBe(0);
   });
+
+  it("keeps timeline pinned to bottom when an image load event expands content height", async () => {
+    class FakeElement {}
+    class FakeImage extends FakeElement {}
+    vi.stubGlobal("Element", FakeElement);
+    vi.stubGlobal("HTMLImageElement", FakeImage);
+
+    const renderer = createInteractiveRenderer();
+    const container: MockNode = {
+      tag: "root",
+      parent: null,
+      children: [],
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+    };
+    const { app, setupState, timelineNode } = mountMessageTimeline(renderer, container, () => ({
+      channelKey: "room-1:ch-img",
+      messages: [makeMessage("msg-img", 1, "m-agent", "![chart](https://example.com/a.png)")],
+      members,
+      sessions: [],
+      loading: false,
+      unavailable: false,
+      hasMore: false,
+      hasNewer: false,
+      loadingOlder: false,
+    }));
+
+    // Start pinned at the bottom before the image decodes
+    timelineNode.scrollHeight = 1000;
+    timelineNode.clientHeight = 400;
+    timelineNode.scrollTop = 600;
+    (setupState.sticky as { markPinned: (value: boolean) => void }).markPinned(true);
+
+    // Image finishes loading and grows scrollHeight by 220px
+    timelineNode.scrollHeight = 1220;
+    (setupState.onImageLoad as (event: unknown) => void)({ target: new FakeImage() });
+    await nextTick();
+
+    expect(timelineNode.scrollTop).toBe(1220);
+    expect((setupState.sticky as { isPinned: () => boolean }).isPinned()).toBe(true);
+    expect(setupState.showScrollToBottom).toBe(false);
+
+    // Non-image load events are ignored
+    timelineNode.scrollHeight = 1400;
+    (setupState.onImageLoad as (event: unknown) => void)({ target: new FakeElement() });
+    expect(timelineNode.scrollTop).toBe(1220);
+
+    // When scrolled up away from bottom, image load does not yank user back to bottom
+    timelineNode.scrollTop = 200;
+    (setupState.sticky as { syncPinned: () => void }).syncPinned();
+    await nextTick();
+    expect(setupState.showScrollToBottom).toBe(true);
+
+    timelineNode.scrollHeight = 1600;
+    (setupState.onImageLoad as (event: unknown) => void)({ target: new FakeImage() });
+    await nextTick();
+    expect(timelineNode.scrollTop).toBe(200);
+    expect((setupState.sticky as { isPinned: () => boolean }).isPinned()).toBe(false);
+
+    app.unmount();
+  });
 });

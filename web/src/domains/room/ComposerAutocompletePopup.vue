@@ -251,7 +251,7 @@
   .capability-picker {
     position: absolute;
     z-index: 20;
-    bottom: calc(100% + 8px);
+    bottom: calc(100% + 10px);
     left: 0;
     width: 100%;
     min-width: min(260px, calc(100cqw - 64px));

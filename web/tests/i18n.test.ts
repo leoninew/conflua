@@ -131,6 +131,11 @@ describe("translations", () => {
     expect(i18n.global.t("shortcuts.actions.switchTabTasks")).toBe("切换到流程");
     expect(i18n.global.t("tasks.create")).toBe("添加任务");
     expect(i18n.global.t("channel.clearDescription")).toBe("清空频道描述");
+    expect(i18n.global.t("channel.navigation")).toBe("聊天频道");
+    expect(i18n.global.t("sidebar.unbound")).toBe("未绑定");
+    expect(
+      i18n.global.t("common.notificationPrefix", { tone: i18n.global.t("common.success") }),
+    ).toBe("已完成：");
     i18n.global.locale.value = "en";
     expect(i18n.global.t("validation.worktreeBaseBranch")).toContain("@{");
     expect(i18n.global.t("settings.autoReadHint")).not.toContain("speaker action");
@@ -139,5 +144,14 @@ describe("translations", () => {
     expect(i18n.global.t("shortcuts.actions.switchTabTasks")).toBe("Switch to Flow");
     expect(i18n.global.t("tasks.create")).toBe("New task");
     expect(i18n.global.t("channel.clearDescription")).toBe("Clear channel description");
+    expect(i18n.global.t("sidebar.unbound")).toBe("Unbound");
+    expect(
+      i18n.global.t("common.notificationPrefix", { tone: i18n.global.t("common.success") }),
+    ).toBe("Completed: ");
+    expect(i18n.global.t("alerts.desktopNotification")).toBe("System notifications");
+    expect(i18n.global.t("alerts.description")).not.toContain("desktop notifications");
+    expect(i18n.global.t("alerts.permissionUnsupportedHint")).not.toContain(
+      "Desktop notifications",
+    );
   });
 });

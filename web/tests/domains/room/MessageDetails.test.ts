@@ -766,4 +766,85 @@ describe("MessageDetails member activity terminology", () => {
       expect(html).not.toContain("detail-drawer-close");
     }
   });
+
+  it("omits duplicate channel details h3 heading in archived readonly mode while preserving action menu", async () => {
+    const archivedChannel = makeArchivedChannel();
+    const readonlyApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          readonly: true,
+          roomId: "room-1",
+          channelId: archivedChannel.id,
+          channel: archivedChannel,
+          members: [],
+          sessions: [],
+        }),
+    });
+    readonlyApp.use(createPinia());
+    readonlyApp.use(createAppI18n("zh-CN"));
+    const readonlyHtml = await renderToString(readonlyApp);
+
+    expect(readonlyHtml).toContain('<h2 class="room-panel-title">频道详情</h2>');
+    expect(readonlyHtml).not.toContain("<h3>频道详情</h3>");
+    expect(readonlyHtml).toContain("is-heading-deduped");
+    expect(readonlyHtml).toContain("detail-more-button");
+
+    const activeApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          readonly: false,
+          roomId: "room-1",
+          channelId: archivedChannel.id,
+          channel: archivedChannel,
+          members: [],
+          sessions: [],
+        }),
+    });
+    activeApp.use(createPinia());
+    activeApp.use(createAppI18n("zh-CN"));
+    const activeHtml = await renderToString(activeApp);
+    expect(activeHtml).toContain("<h3>频道详情</h3>");
+    expect(activeHtml).not.toContain("is-heading-deduped");
+  });
+
+  it("uses common.close aria-label when rendered in drawer or mobile viewport", async () => {
+    const drawerApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          drawer: true,
+          roomId: "room-1",
+          channelId: "ch-1",
+          members: [],
+          sessions: [],
+        }),
+    });
+    drawerApp.use(createPinia());
+    drawerApp.use(createAppI18n("zh-CN"));
+    const drawerHtml = await renderToString(drawerApp);
+    expect(drawerHtml).toContain('aria-label="关闭"');
+    expect(drawerHtml).not.toContain('aria-label="折叠右侧面板"');
+
+    vi.stubGlobal("window", {
+      matchMedia: (query: string) => ({
+        matches: query.includes("720px"),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+    const mobileApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          roomId: "room-1",
+          channelId: "ch-1",
+          members: [],
+          sessions: [],
+        }),
+    });
+    mobileApp.use(createPinia());
+    mobileApp.use(createAppI18n("en"));
+    const mobileHtml = await renderToString(mobileApp);
+    expect(mobileHtml).toContain('aria-label="Close"');
+    vi.unstubAllGlobals();
+  });
 });

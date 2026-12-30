@@ -2,6 +2,12 @@ import type { Member } from "@/services/roomApi";
 
 export type MemberStatusHintTarget = Pick<Member, "kind" | "presence" | "activity" | "sessionId">;
 
+export function isUnboundAgentMember(
+  member: Pick<Member, "kind" | "presence" | "sessionId">,
+): boolean {
+  return member.kind === "agent" && !member.sessionId && member.presence === "unknown";
+}
+
 export function resolveMemberStatusHintKey(member: MemberStatusHintTarget): string | undefined {
   if (member.kind !== "agent" || member.presence !== "unknown") {
     return undefined;

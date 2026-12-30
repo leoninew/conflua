@@ -13,7 +13,9 @@
         <AppIcon :name="toast.tone === 'success' ? 'check' : 'info'" class="app-toast-icon" />
         <div class="app-toast-body">
           <ToastTitle class="app-toast-message">
-            <span class="sr-only">{{ t(`common.${toast.tone}`) }}：</span
+            <span class="sr-only">{{
+              t("common.notificationPrefix", { tone: t(`common.${toast.tone}`) })
+            }}</span
             >{{ translateMessage(toast.message) }}
           </ToastTitle>
           <ToastAction

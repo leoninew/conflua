@@ -48,11 +48,11 @@
             </DropdownMenuContent>
           </DropdownMenuPortal>
         </DropdownMenuRoot>
-        <AppTooltip :text="t('sidebar.collapseRight')" :shortcut="collapseShortcutKeys">
+        <AppTooltip :text="closeButtonLabel" :shortcut="collapseShortcutKeys">
           <button
             type="button"
             class="icon-button detail-panel-close"
-            :aria-label="t('sidebar.collapseRight')"
+            :aria-label="closeButtonLabel"
             :aria-keyshortcuts="collapseAriaKeyshortcuts"
             @click="emit('collapse')"
           >
@@ -80,7 +80,7 @@
         <section class="message-detail-section task-detail-header">
           <div class="task-detail-title-row">
             <span class="task-detail-seq">T{{ task.seq }}</span>
-            <h3 class="task-detail-title" :title="task.title">{{ displayTitle }}</h3>
+            <h3 class="task-detail-title">{{ task.title }}</h3>
           </div>
           <p v-if="writeError" class="field-error" role="alert">
             {{ translateMessage(writeError) }}
@@ -126,6 +126,32 @@
           </dl>
         </section>
 
+        <section v-if="dependencyItems.length" class="message-detail-section">
+          <h3>{{ t("tasks.dependencies") }}</h3>
+          <ul class="task-detail-dependencies" :aria-label="t('tasks.dependencies')">
+            <li v-for="dep in dependencyItems" :key="dep.id" class="task-detail-dependency-item">
+              <button
+                type="button"
+                class="task-detail-dependency-button"
+                :disabled="!dep.task"
+                :aria-label="dep.ariaLabel"
+                :title="dep.ariaLabel"
+                @click="selectDependency(dep.id)"
+              >
+                <span class="task-detail-dependency-seq">{{ dep.seqLabel }}</span>
+                <span v-if="dep.title" class="task-detail-dependency-title">{{ dep.title }}</span>
+                <span
+                  v-if="dep.status"
+                  class="status-badge task-detail-dependency-status"
+                  :data-tone="taskStatusTone(dep.status)"
+                >
+                  {{ t(`tasks.states.${dep.status}`) }}
+                </span>
+              </button>
+            </li>
+          </ul>
+        </section>
+
         <section v-if="task.note" class="message-detail-section">
           <h3>{{ t("tasks.note") }}</h3>
           <p class="task-detail-text" :class="{ 'task-detail-blocker': task.status === 'blocked' }">
@@ -155,7 +181,7 @@
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
-  import { truncateMemberName, useMemberDisplayName } from "@/domains/room/memberDisplayName";
+  import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { taskStatusTone } from "@/domains/room/taskStatusTone";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
   import { isAndroidShell } from "@/services/capacitorShell";
@@ -166,6 +192,7 @@
 
   const props = defineProps<{
     readonly?: boolean;
+    drawer?: boolean;
     task?: Task;
     tasks: Task[];
     members: Member[];
@@ -177,6 +204,7 @@
   const emit = defineEmits<{
     collapse: [];
     openSourceMessage: [seq: number];
+    selectTask: [taskId: string];
     addSubtask: [parentId: string];
     edit: [task: Task];
     delete: [task: Task];
@@ -190,6 +218,9 @@
       ? window.matchMedia("(max-width: 720px)")
       : undefined;
   const mobile = ref(mobileQuery?.matches ?? false);
+  const closeButtonLabel = computed(() =>
+    props.drawer || mobile.value ? t("common.close") : t("sidebar.collapseRight"),
+  );
   const desktopShortcutsEnabled = computed(() => !mobile.value && !isAndroidShell());
   const collapseShortcutKeys = computed(() =>
     desktopShortcutsEnabled.value ? formatShortcutKeys("toggle-right-panel") : [],
@@ -211,9 +242,32 @@
     mobileQuery?.removeEventListener?.("change", syncViewport);
   });
 
-  const displayTitle = computed(() =>
-    props.task ? truncateMemberName(props.task.title, props.nameMaxLength) : "",
+  const tasksById = computed(() => new Map(props.tasks.map((item) => [item.id, item])));
+  const dependencyItems = computed(() =>
+    (props.task?.dependsOnTaskIds ?? []).map((id) => {
+      const dependency = tasksById.value.get(id);
+      return {
+        id,
+        task: dependency,
+        seqLabel: dependency ? `T${dependency.seq}` : `T${id}`,
+        title: dependency?.title,
+        status: dependency?.status,
+        ariaLabel: dependency
+          ? t("tasks.dependencyDetail", {
+              seq: dependency.seq,
+              title: dependency.title,
+              status: t(`tasks.states.${dependency.status}`),
+            })
+          : t("tasks.dependsOn", { seq: id }),
+      };
+    }),
   );
+
+  function selectDependency(taskId: string): void {
+    if (tasksById.value.has(taskId)) {
+      emit("selectTask", taskId);
+    }
+  }
 
   function memberName(memberId: string): string {
     return displayMemberName(
@@ -235,8 +289,7 @@
   }
   .task-detail-title-row {
     display: flex;
-    align-items: center;
-    flex-wrap: nowrap;
+    align-items: flex-start;
     gap: 8px;
     min-width: 0;
   }
@@ -244,6 +297,7 @@
     display: inline-flex;
     flex-shrink: 0;
     align-items: center;
+    margin-top: 1px;
     padding: 2px 7px;
     border-radius: 4px;
     background: hsl(var(--muted));
@@ -259,14 +313,68 @@
     margin: 0;
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
-    font-weight: 400;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    font-weight: 500;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .task-detail-status {
     display: inline-flex;
     align-items: center;
+  }
+  .task-detail-dependencies {
+    display: grid;
+    gap: 6px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .task-detail-dependency-item {
+    min-width: 0;
+  }
+  .task-detail-dependency-button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    padding: 6px 8px;
+    border: 1px solid hsl(var(--border) / 0.75);
+    border-radius: var(--radius-xs);
+    background: hsl(var(--muted) / 0.35);
+    color: hsl(var(--foreground));
+    text-align: start;
+    cursor: pointer;
+    transition:
+      background-color 140ms ease,
+      border-color 140ms ease;
+  }
+  .task-detail-dependency-button:hover:not(:disabled) {
+    border-color: hsl(var(--primary) / 0.45);
+    background: hsl(var(--muted) / 0.7);
+  }
+  .task-detail-dependency-button:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+  .task-detail-dependency-seq {
+    flex-shrink: 0;
+    color: hsl(var(--muted-foreground));
+    font-family: ui-monospace, monospace;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    white-space: nowrap;
+  }
+  .task-detail-dependency-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+  }
+  .task-detail-dependency-status {
+    flex-shrink: 0;
   }
   .task-detail-text {
     margin: 8px 0 0;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  isUnboundAgentMember,
   resolveMemberStatusHint,
   resolveMemberStatusHintKey,
 } from "@/domains/room/memberStatusHint";
@@ -121,5 +122,21 @@ describe("memberStatusHint", () => {
         t,
       ),
     ).toBeUndefined();
+  });
+
+  it("identifies unbound agent members only when agent has no sessionId and unknown presence", () => {
+    expect(isUnboundAgentMember({ kind: "agent", sessionId: null, presence: "unknown" })).toBe(
+      true,
+    );
+    expect(isUnboundAgentMember({ kind: "agent", sessionId: "", presence: "unknown" })).toBe(true);
+    expect(isUnboundAgentMember({ kind: "agent", sessionId: "sess-1", presence: "unknown" })).toBe(
+      false,
+    );
+    expect(isUnboundAgentMember({ kind: "agent", sessionId: null, presence: "offline" })).toBe(
+      false,
+    );
+    expect(isUnboundAgentMember({ kind: "human", sessionId: null, presence: "unknown" })).toBe(
+      false,
+    );
   });
 });

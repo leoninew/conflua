@@ -254,6 +254,42 @@ describe("MemberPanel presence visibility", () => {
     expect(html).toContain("空闲");
   });
 
+  it("renders sidebar.unbound for unbound agent members while keeping unknown for bound unknown agents", () => {
+    const mount = mountMemberPanelSetup({ readonly: false });
+    const memberStatus = mount.setupState.memberStatus as (
+      member: (typeof mount.snapshot.members)[number],
+    ) => { presence: string; pending: boolean; labelKey: string };
+    const baseAgent = mount.snapshot.members[0]!;
+
+    expect(
+      memberStatus({
+        ...baseAgent,
+        kind: "agent",
+        sessionId: null,
+        presence: "unknown",
+      }),
+    ).toEqual({
+      presence: "unknown",
+      pending: false,
+      labelKey: "sidebar.unbound",
+    });
+
+    expect(
+      memberStatus({
+        ...baseAgent,
+        kind: "agent",
+        sessionId: "sess-bound",
+        presence: "unknown",
+      }),
+    ).toEqual({
+      presence: "unknown",
+      pending: false,
+      labelKey: "sidebar.unknown",
+    });
+
+    mount.unmount();
+  });
+
   it("omits agent member status labels in archived readonly channels", async () => {
     const html = await renderMemberPanel({ readonly: true });
     expect(html).toContain("前端 Worker");

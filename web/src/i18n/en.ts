@@ -631,6 +631,7 @@ export default {
     available: "Idle",
     busy: "Busy",
     offline: "Offline",
+    unbound: "Unbound",
     unknown: "Unknown",
     openNavigation: "Expand channels and members",
     openLeft: "Expand left panel",
@@ -1015,6 +1016,7 @@ export default {
     success: "Completed",
     error: "Error",
     info: "Notice",
+    notificationPrefix: "{tone}: ",
     notifications: "Notifications",
     closeNotification: "Close notification",
   },
@@ -1663,13 +1665,13 @@ export default {
     title: "Message alerts",
     navLabel: "Alerts",
     description:
-      "Configure desktop notifications and chime sound when the app is in the background or viewing another channel.",
-    desktopNotification: "Desktop notifications",
+      "Configure system notifications and chime sound when the app is in the background or viewing another channel.",
+    desktopNotification: "System notifications",
     desktopNotificationHint:
       "Send a system notification when Conflua is unfocused or on another channel.",
     permissionDeniedHint:
       "Notification permission is blocked. Enable it in your browser site settings and try again.",
-    permissionUnsupportedHint: "Desktop notifications are not supported in this environment.",
+    permissionUnsupportedHint: "System notifications are not supported in this environment.",
     sound: "Arrival chime",
     soundHint: "Play a gentle chime when matching agent replies arrive.",
     testSound: "Preview",

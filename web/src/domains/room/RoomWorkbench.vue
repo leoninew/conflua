@@ -103,7 +103,7 @@
         @resize="recordDetailsSize"
       >
         <div v-if="!isCollapsed" class="room-context-panel">
-          <slot name="details" :collapse="collapseDetails" />
+          <slot name="details" :collapse="collapseDetails" :drawer="false" />
         </div>
       </SplitterPanel>
     </SplitterGroup>
@@ -119,7 +119,7 @@
           @close-auto-focus="restoreDetailsFocus"
         >
           <DialogTitle class="sr-only">{{ t("sidebar.details") }}</DialogTitle>
-          <slot name="details" :collapse="collapseDetails" />
+          <slot name="details" :collapse="collapseDetails" :drawer="true" />
         </DialogContent>
       </DialogPortal>
     </DialogRoot>

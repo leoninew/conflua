@@ -158,6 +158,22 @@
   justify-content: space-between;
   gap: 6px 12px;
 }
+.detail-object-summary.is-heading-deduped {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.detail-object-summary.is-heading-deduped > .detail-message-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-top: 0;
+}
+.detail-object-summary.is-heading-deduped > .detail-section-header {
+  order: 2;
+  flex-shrink: 0;
+  margin-top: -4px;
+}
 .detail-more-button {
   width: 28px;
   height: 28px;

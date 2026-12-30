@@ -34,7 +34,10 @@
           :aria-invalid="invalid || undefined"
           :aria-describedby="describedBy"
         >
-          <SelectValue v-show="!selectedOptions.length" :placeholder="placeholder" />
+          <SelectValue v-if="!Array.isArray(model)" :placeholder="placeholder">
+            {{ selectedSingleLabel || placeholder }}
+          </SelectValue>
+          <SelectValue v-else v-show="!selectedOptions.length" :placeholder="placeholder" />
           <SelectIcon><AppIcon name="chevron-down" /></SelectIcon>
         </SelectTrigger>
       </div>
@@ -117,6 +120,12 @@
   const { t } = useI18n();
   const open = ref(false);
   const selectControl = useTemplateRef<HTMLDivElement>("selectControl");
+  const selectedSingleLabel = computed<string>(() => {
+    if (Array.isArray(model.value) || !model.value) {
+      return "";
+    }
+    return props.options.find((option) => option.value === model.value)?.label ?? model.value;
+  });
   const selectedOptions = computed<AppSelectOption[]>(() => {
     if (!Array.isArray(model.value)) {
       return [];
@@ -147,6 +156,11 @@
     const trigger = selectControl.value?.querySelector<HTMLButtonElement>(".app-select-trigger");
     (nextButton ?? trigger)?.focus();
   }
+
+  defineExpose({
+    selectedSingleLabel,
+    selectedOptions,
+  });
 </script>
 
 <style scoped>

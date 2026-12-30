@@ -1,7 +1,15 @@
 <template>
   <section class="task-workspace" :aria-label="t('tasks.panel')">
     <div class="task-filter-bar">
-      <div class="task-filters">
+      <div
+        ref="taskFilters"
+        class="task-filters"
+        :class="{
+          'has-overflow-start': filtersOverflowStart,
+          'has-overflow-end': filtersOverflowEnd,
+        }"
+        @scroll="syncFilterScrollFade"
+      >
         <button
           v-for="option in filters"
           :key="option.value"
@@ -50,7 +58,11 @@
       <table v-if="rows.length" class="task-tree" role="table" :aria-label="t('tasks.panel')">
         <colgroup>
           <col class="task-title-col" />
-          <col :span="readonly ? 4 : 5" />
+          <col class="task-assignee-col" />
+          <col class="task-status-col" />
+          <col class="task-elapsed-col" />
+          <col class="task-dependencies-col" />
+          <col v-if="!readonly" class="task-actions-col" />
         </colgroup>
         <thead role="rowgroup">
           <tr role="row">
@@ -86,7 +98,11 @@
                 >
                   <AppIcon name="chevron" />
                 </button>
-                <span v-else class="task-chevron" aria-hidden="true" />
+                <span
+                  v-else-if="!mobile"
+                  class="task-chevron task-chevron-spacer"
+                  aria-hidden="true"
+                />
                 <button
                   type="button"
                   class="task-row-label"
@@ -151,10 +167,20 @@
                 </DropdownMenuPortal>
               </DropdownMenuRoot>
             </td>
-            <td class="task-meta task-elapsed" role="cell">
-              {{ formatTaskElapsed(task, locale) }}
+            <td
+              v-if="!mobile || hasTaskElapsed(task)"
+              class="task-meta task-elapsed"
+              :class="{ 'task-cell-empty': !hasTaskElapsed(task) }"
+              role="cell"
+            >
+              {{ taskElapsed(task) }}
             </td>
-            <td class="task-dependencies-cell" role="cell">
+            <td
+              v-if="!mobile || task.dependsOnTaskIds.length > 0"
+              class="task-dependencies-cell"
+              :class="{ 'task-cell-empty': task.dependsOnTaskIds.length === 0 }"
+              role="cell"
+            >
               <div v-if="task.dependsOnTaskIds.length" class="task-dependencies">
                 <button
                   v-for="id in task.dependsOnTaskIds"
@@ -265,7 +291,7 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, nextTick, onBeforeUnmount, ref } from "vue";
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -302,6 +328,10 @@
   const panelPreferences = usePanelPreferencesStore();
   const viewMode = computed(() => panelPreferences.taskView);
   const statusFilter = ref<TaskStatus | "all">("all");
+  const taskFilters = ref<HTMLElement>();
+  const filtersOverflowStart = ref(false);
+  const filtersOverflowEnd = ref(false);
+  let filterResizeObserver: ResizeObserver | undefined;
   const taskList = ref<HTMLElement>();
   const mobileQuery =
     typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -312,14 +342,36 @@
   const collapsedIds = computed(() =>
     resolveCollapsedTaskIds(props.tasks, mobile.value, collapsedOverrides.value),
   );
+  function syncFilterScrollFade(): void {
+    const el = taskFilters.value;
+    if (!el) {
+      return;
+    }
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    filtersOverflowStart.value = maxScroll > 2 && el.scrollLeft > 2;
+    filtersOverflowEnd.value = maxScroll > 2 && el.scrollLeft < maxScroll - 2;
+  }
   function syncViewport(): void {
     if (mobileQuery) {
       mobile.value = mobileQuery.matches;
     }
+    void nextTick(syncFilterScrollFade);
   }
   mobileQuery?.addEventListener("change", syncViewport);
+  onMounted(() => {
+    syncFilterScrollFade();
+    if (typeof ResizeObserver !== "undefined" && taskFilters.value) {
+      filterResizeObserver = new ResizeObserver(syncFilterScrollFade);
+      filterResizeObserver.observe(taskFilters.value);
+    }
+  });
+  watch(locale, () => {
+    void nextTick(syncFilterScrollFade);
+  });
   onBeforeUnmount(() => {
     mobileQuery?.removeEventListener("change", syncViewport);
+    filterResizeObserver?.disconnect();
+    filterResizeObserver = undefined;
   });
   const byId = computed(() => new Map(props.tasks.map((task) => [task.id, task])));
   const memberNames = computed(
@@ -401,6 +453,14 @@
 
   function parentLabel(id: string): string {
     return t("tasks.belongsTo", { seq: byId.value.get(id)?.seq ?? id });
+  }
+
+  function taskElapsed(task: Task): string {
+    return formatTaskElapsed(task, locale.value);
+  }
+
+  function hasTaskElapsed(task: Task): boolean {
+    return taskElapsed(task) !== "—";
   }
 
   function dependencyTitle(id: string): string {
@@ -525,12 +585,27 @@
   }
   .task-tree {
     width: 100%;
-    min-width: 54rem;
+    min-width: 38rem;
     table-layout: fixed;
     border-collapse: collapse;
   }
   .task-title-col {
-    width: 50%;
+    width: auto;
+  }
+  .task-assignee-col {
+    width: 6.5rem;
+  }
+  .task-status-col {
+    width: 6.25rem;
+  }
+  .task-elapsed-col {
+    width: 5rem;
+  }
+  .task-dependencies-col {
+    width: 6.25rem;
+  }
+  .task-actions-col {
+    width: 4.25rem;
   }
   .task-tree th,
   .task-tree td {
@@ -542,15 +617,21 @@
     font-weight: 500;
     color: hsl(var(--muted-foreground));
     border-bottom: 1px solid hsl(var(--border));
+    white-space: nowrap;
+  }
+  .task-title-cell {
+    overflow: hidden;
   }
   .task-elapsed {
     color: hsl(var(--muted-foreground));
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   .task-name-cell {
     display: flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
   }
   .task-row {
     height: 42px;
@@ -696,7 +777,39 @@
       padding: 4px 8px;
     }
     .task-filters {
+      padding-inline-end: 20px;
+      scroll-padding-inline: 16px;
       scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    .task-filters.has-overflow-end:not(.has-overflow-start) {
+      -webkit-mask-image: linear-gradient(
+        to right,
+        #000 0,
+        #000 calc(100% - 24px),
+        transparent 100%
+      );
+      mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
+    }
+    .task-filters.has-overflow-start.has-overflow-end {
+      -webkit-mask-image: linear-gradient(
+        to right,
+        transparent 0,
+        #000 16px,
+        #000 calc(100% - 24px),
+        transparent 100%
+      );
+      mask-image: linear-gradient(
+        to right,
+        transparent 0,
+        #000 16px,
+        #000 calc(100% - 24px),
+        transparent 100%
+      );
+    }
+    .task-filters.has-overflow-start:not(.has-overflow-end) {
+      -webkit-mask-image: linear-gradient(to right, transparent 0, #000 16px, #000 100%);
+      mask-image: linear-gradient(to right, transparent 0, #000 16px, #000 100%);
     }
     .task-filters::-webkit-scrollbar {
       display: none;
@@ -748,6 +861,10 @@
     }
     .task-title-cell {
       flex: 0 0 100%;
+    }
+    .task-chevron-spacer,
+    .task-cell-empty {
+      display: none;
     }
     .task-name-cell .task-tag,
     .task-tree .task-owner-cell {

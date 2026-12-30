@@ -1,5 +1,8 @@
 <template>
-  <header class="room-panel-heading conversation-heading">
+  <header
+    class="room-panel-heading conversation-heading"
+    :class="{ 'is-search-expanded': activeMainTab === 'chat' && searchExpanded }"
+  >
     <TabsList class="conversation-tabs" :aria-label="t('room.mainTabs')">
       <template v-if="mobile">
         <TabsTrigger value="channels" class="conversation-tab">{{

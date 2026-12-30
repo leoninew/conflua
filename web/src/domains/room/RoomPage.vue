@@ -476,10 +476,11 @@
       </TabsRoot>
     </section>
 
-    <template #details="{ collapse }">
+    <template #details="{ collapse, drawer }">
       <TaskDetails
         v-if="showingTaskDetails"
         :readonly="isArchivedChannel"
+        :drawer="drawer"
         :task="tasks.selectedTask.value"
         :tasks="tasks.tasks.value"
         :members="orderedMembers"
@@ -488,6 +489,7 @@
         :name-max-length="sessionNameMaxLength"
         @collapse="collapse"
         @open-source-message="openSourceMessage"
+        @select-task="tasks.selectTask"
         @add-subtask="tasks.addSubtask"
         @edit="tasks.editTask"
         @delete="tasks.confirmTaskDelete"
@@ -496,6 +498,7 @@
       <MessageDetails
         v-else
         :readonly="isArchivedChannel"
+        :drawer="drawer"
         :details-tab="detailsTab"
         :room-id="snapshot?.room.id ?? currentRoomId ?? ''"
         :channel-id="currentChannelId ?? ''"
@@ -985,6 +988,15 @@
       : undefined;
   });
   const detailsVisible = ref(false);
+  watch(
+    activeMainTab,
+    (tab, prevTab) => {
+      if (tab === "tasks" && prevTab !== "tasks" && detailTarget.value?.kind === "message") {
+        roomPanel.closeDetails();
+      }
+    },
+    { flush: "sync" },
+  );
   const showingTaskDetails = computed(
     () =>
       activeMainTab.value === "tasks" &&
@@ -2041,7 +2053,7 @@
   .archived-banner-inner {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: center;
     gap: 8px;
     min-height: 40px;
     padding: 8px 12px;
