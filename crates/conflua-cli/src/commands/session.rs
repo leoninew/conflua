@@ -34,6 +34,7 @@ pub enum SessionCommand {
 
     /// 向 Conflua 服务查询单个会话的状态、运行时、模型与推理强度
     Get {
+        #[arg(id = "target_session_id", value_name = "SESSION_ID")]
         session_id: Uuid,
         #[arg(long, value_enum)]
         runtime: Option<AgentRuntimeArg>,
@@ -41,16 +42,23 @@ pub enum SessionCommand {
 
     /// 修改支持改名的服务端会话名称
     Rename {
+        #[arg(id = "target_session_id", value_name = "SESSION_ID")]
         session_id: Uuid,
         #[arg(long)]
         name: String,
     },
 
     /// 关闭未绑定的服务端智能体会话并保留历史
-    Close { session_id: Uuid },
+    Close {
+        #[arg(id = "target_session_id", value_name = "SESSION_ID")]
+        session_id: Uuid,
+    },
 
     /// 查询指定会话在所有频道中的活动绑定
-    Bindings { session_id: Uuid },
+    Bindings {
+        #[arg(id = "target_session_id", value_name = "SESSION_ID")]
+        session_id: Uuid,
+    },
 }
 
 pub async fn run(client: &ConfluaClient, args: SessionArgs) -> ClientResult {

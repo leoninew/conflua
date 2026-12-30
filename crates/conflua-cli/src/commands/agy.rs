@@ -34,6 +34,7 @@ pub enum AgySessionCommand {
 
     /// 按完整 UUID 查看本机单个 Antigravity 会话
     Get {
+        #[arg(id = "target_session_id", value_name = "SESSION_ID")]
         session_id: Uuid,
         #[arg(long)]
         cwd: Option<String>,

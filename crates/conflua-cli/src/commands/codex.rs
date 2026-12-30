@@ -40,6 +40,7 @@ pub enum CodexSessionCommand {
 
     /// 按完整 UUID 查看本机单个 Codex 会话及状态来源
     Get {
+        #[arg(id = "target_session_id", value_name = "SESSION_ID")]
         session_id: Uuid,
         #[arg(long)]
         cwd: Option<String>,
@@ -50,6 +51,7 @@ pub enum CodexSessionCommand {
 pub enum CodexQueueCommand {
     /// 按完整会话 UUID 列出 Codex 等待项，不输出正文
     List {
+        #[arg(id = "target_session_id", value_name = "SESSION_ID")]
         session_id: Uuid,
         #[arg(long)]
         cwd: Option<String>,

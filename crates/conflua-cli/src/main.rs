@@ -416,4 +416,45 @@ mod tests {
         .unwrap();
         assert!(matches!(parsed.command, Some(Commands::Message(_))));
     }
+
+    #[test]
+    fn cli_parses_positional_uuid_session_subcommands_without_global_session_collision() {
+        let sid = "a853edae-e83f-4509-8dcf-6c8f13b9ce53";
+        let caller_sid = "11111111-2222-4333-8444-555555555555";
+        for argv in [
+            vec!["conflua", "codex", "session", "get", sid],
+            vec!["conflua", "codex", "queue", "list", sid],
+            vec!["conflua", "agy", "session", "get", sid],
+            vec!["conflua", "session", "get", sid],
+            vec!["conflua", "--session-id", caller_sid, "session", "get", sid],
+            vec!["conflua", "session", "rename", sid, "--name", "Renamed"],
+            vec!["conflua", "session", "close", sid],
+            vec!["conflua", "session", "bindings", sid],
+            vec![
+                "conflua",
+                "member",
+                "bind",
+                "m1",
+                "--channel-id",
+                "c1",
+                "--session-id",
+                sid,
+            ],
+            vec![
+                "conflua",
+                "member",
+                "model-update",
+                "m1",
+                "--channel-id",
+                "c1",
+                "--session-id",
+                sid,
+                "--model",
+                "gpt-5.4",
+            ],
+        ] {
+            let parsed = Cli::try_parse_from(&argv);
+            assert!(parsed.is_ok(), "failed parsing {argv:?}: {parsed:?}");
+        }
+    }
 }
