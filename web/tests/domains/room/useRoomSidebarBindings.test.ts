@@ -12,6 +12,7 @@ function createBindingsHarness() {
   const member = snapshot.members[0]!;
   const group: MemberGroup = { id: "group-1", name: "研发组", parentGroupId: null };
   const viewChannelDetails = vi.fn();
+  const viewGroupDetails = vi.fn();
   const messageMember = vi.fn(async () => {});
   const filterMemberMessages = vi.fn(async () => {});
   const messageGroup = vi.fn(async () => {});
@@ -76,6 +77,7 @@ function createBindingsHarness() {
     resumeMembers,
     openMemberTerminal: vi.fn(),
     viewMemberDetails: vi.fn(),
+    viewGroupDetails,
     selectMember: vi.fn(async () => {}),
     selectGroup: vi.fn(async () => {}),
     messageMember,
@@ -88,6 +90,7 @@ function createBindingsHarness() {
     member,
     group,
     viewChannelDetails,
+    viewGroupDetails,
     messageMember,
     filterMemberMessages,
     messageGroup,
@@ -104,6 +107,7 @@ describe("useRoomSidebarBindings", () => {
       member,
       group,
       viewChannelDetails,
+      viewGroupDetails,
       messageMember,
       filterMemberMessages,
       messageGroup,
@@ -137,6 +141,7 @@ describe("useRoomSidebarBindings", () => {
 
     closeNavigation.mockClear();
     const desktopEvents = bindings.bindMemberPanelEvents(closeNavigation);
+    desktopEvents.viewGroupDetails(group);
     desktopEvents.messageMember(member);
     desktopEvents.filterMemberMessages(member);
     desktopEvents.messageGroup(group);
@@ -144,6 +149,7 @@ describe("useRoomSidebarBindings", () => {
     desktopEvents.closeMemberSessions([member]);
     desktopEvents.resumeMembers([member]);
 
+    expect(viewGroupDetails).toHaveBeenCalledWith(group);
     expect(messageMember).toHaveBeenCalledWith(member);
     expect(filterMemberMessages).toHaveBeenCalledWith(member);
     expect(messageGroup).toHaveBeenCalledWith(group);
@@ -153,6 +159,7 @@ describe("useRoomSidebarBindings", () => {
     expect(closeNavigation).toHaveBeenCalledTimes(3);
 
     const mobileEvents = bindings.bindMemberPanelEvents();
+    mobileEvents.viewGroupDetails(null);
     mobileEvents.messageMember(member);
     mobileEvents.filterMemberMessages(member);
     mobileEvents.messageGroup(group);
@@ -160,6 +167,7 @@ describe("useRoomSidebarBindings", () => {
     mobileEvents.closeMemberSessions([member]);
     mobileEvents.resumeMembers([member]);
 
+    expect(viewGroupDetails).toHaveBeenNthCalledWith(2, null);
     expect(messageMember).toHaveBeenCalledTimes(2);
     expect(filterMemberMessages).toHaveBeenCalledTimes(2);
     expect(messageGroup).toHaveBeenCalledTimes(2);

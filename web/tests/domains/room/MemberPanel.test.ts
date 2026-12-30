@@ -1,9 +1,18 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, type SetupContext } from "vue";
+import {
+  createRenderer,
+  createSSRApp,
+  h,
+  ssrContextKey,
+  type Component,
+  type SetupContext,
+  type VNode,
+} from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
+import type { MemberGroup } from "@/services/roomApi";
 
 import { roomFixture } from "../../fixtures/room";
 
@@ -83,8 +92,11 @@ async function renderMemberPanel(
     tapOpensMenu?: boolean;
     batchClosingSessions?: boolean;
     allOffline?: boolean;
+    groups?: MemberGroup[];
     onSelect?: ReturnType<typeof vi.fn>;
+    onSelectGroup?: ReturnType<typeof vi.fn>;
     onViewMemberDetails?: ReturnType<typeof vi.fn>;
+    onViewGroupDetails?: ReturnType<typeof vi.fn>;
     onCloseMemberSessions?: ReturnType<typeof vi.fn>;
     onFilterMemberMessages?: ReturnType<typeof vi.fn>;
   } = {},
@@ -94,6 +106,9 @@ async function renderMemberPanel(
   capturedMenuOpenStates.length = 0;
   currentMenuLabel = undefined;
   const snapshot = roomFixture();
+  if (options.groups) {
+    snapshot.groups = options.groups;
+  }
   snapshot.members[1]!.presence = "offline";
   if (options.allOffline) {
     for (const member of snapshot.members) {
@@ -108,13 +123,16 @@ async function renderMemberPanel(
         readonly: options.readonly ?? false,
         tapOpensMenu: options.tapOpensMenu ?? false,
         snapshot,
+        groups: options.groups,
         channelId: "channel-1",
         busy: false,
         interruptingMemberIds: [],
         resumingMemberIds: [],
         batchClosingSessions: options.batchClosingSessions ?? false,
         onSelect: options.onSelect,
+        onSelectGroup: options.onSelectGroup,
         onViewMemberDetails: options.onViewMemberDetails,
+        onViewGroupDetails: options.onViewGroupDetails,
         onCloseMemberSessions: options.onCloseMemberSessions,
         onFilterMemberMessages: options.onFilterMemberMessages,
       }),
@@ -122,6 +140,99 @@ async function renderMemberPanel(
   app.use(createPinia());
   app.use(createAppI18n("zh-CN"));
   return renderToString(app);
+}
+
+type FakeNode = {
+  type: string;
+  props: Record<string, unknown>;
+  children: FakeNode[];
+  parent: FakeNode | null;
+};
+
+function mountMemberPanelSetup(options: {
+  readonly?: boolean;
+  tapOpensMenu?: boolean;
+  onSelect?: ReturnType<typeof vi.fn>;
+  onViewMemberDetails?: ReturnType<typeof vi.fn>;
+}) {
+  const createNode = (type: string): FakeNode => ({ type, props: {}, children: [], parent: null });
+  const { createApp } = createRenderer<FakeNode, FakeNode>({
+    patchProp(el, key, _prev, next) {
+      el.props[key] = next;
+    },
+    insert(child, parent, anchor) {
+      child.parent = parent;
+      const idx = anchor ? parent.children.indexOf(anchor) : -1;
+      if (idx >= 0) {
+        parent.children.splice(idx, 0, child);
+      } else {
+        parent.children.push(child);
+      }
+    },
+    remove(child) {
+      if (!child.parent) {
+        return;
+      }
+      const idx = child.parent.children.indexOf(child);
+      if (idx >= 0) {
+        child.parent.children.splice(idx, 1);
+      }
+      child.parent = null;
+    },
+    createElement: (type) => createNode(type),
+    createText: () => createNode("#text"),
+    createComment: () => createNode("#comment"),
+    setText() {},
+    setElementText() {},
+    parentNode: (node) => node.parent,
+    nextSibling(node) {
+      if (!node.parent) {
+        return null;
+      }
+      const idx = node.parent.children.indexOf(node);
+      return idx >= 0 ? (node.parent.children[idx + 1] ?? null) : null;
+    },
+  });
+
+  let setupState: Record<string, unknown> | undefined;
+  const MemberPanelForMount = {
+    ...MemberPanel,
+    ssrRender: undefined,
+    render() {
+      return h("div");
+    },
+  } as unknown as Component;
+
+  const root = createNode("root");
+  const snapshot = roomFixture();
+  const app = createApp({
+    render: () =>
+      h(MemberPanelForMount, {
+        readonly: options.readonly ?? false,
+        tapOpensMenu: options.tapOpensMenu ?? false,
+        snapshot,
+        channelId: "channel-1",
+        busy: false,
+        interruptingMemberIds: [],
+        resumingMemberIds: [],
+        onSelect: options.onSelect,
+        onViewMemberDetails: options.onViewMemberDetails,
+        onVnodeMounted: (vnode: VNode) => {
+          setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
+            ?.setupState;
+        },
+      }),
+  });
+  app.provide(ssrContextKey, { modules: new Set() });
+  app.use(createPinia());
+  app.use(createAppI18n("zh-CN"));
+  app.mount(root);
+
+  return {
+    snapshot,
+    setupState: setupState!,
+    unmount: () => app.unmount(),
+  };
 }
 
 describe("MemberPanel presence visibility", () => {
@@ -231,6 +342,110 @@ describe("MemberPanel member node click behavior", () => {
     expect(onViewMemberDetails).toHaveBeenCalledOnce();
     expect(onViewMemberDetails.mock.calls[0]?.[0]).toMatchObject({ id: "frontend-worker" });
   });
+
+  it("opens the human member menu on mobile active tap, opens details on mobile readonly tap, and selects on desktop click", () => {
+    const onSelect = vi.fn();
+    const onViewMemberDetails = vi.fn();
+
+    const activeMount = mountMemberPanelSetup({
+      tapOpensMenu: true,
+      readonly: false,
+      onSelect,
+      onViewMemberDetails,
+    });
+    const humanMember = activeMount.snapshot.members.find((item) => item.kind === "human")!;
+    const selectHumanActive = activeMount.setupState.selectHumanMember as (
+      member: typeof humanMember,
+    ) => void;
+    selectHumanActive(humanMember);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onViewMemberDetails).not.toHaveBeenCalled();
+    expect(activeMount.setupState.openMenuKey).toBe(`member:${humanMember.id}`);
+    selectHumanActive(humanMember);
+    expect(activeMount.setupState.openMenuKey).toBeNull();
+    activeMount.unmount();
+
+    const readonlyMount = mountMemberPanelSetup({
+      tapOpensMenu: true,
+      readonly: true,
+      onSelect,
+      onViewMemberDetails,
+    });
+    const selectHumanReadonly = readonlyMount.setupState.selectHumanMember as (
+      member: typeof humanMember,
+    ) => void;
+    selectHumanReadonly(humanMember);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onViewMemberDetails).toHaveBeenCalledOnce();
+    expect(onViewMemberDetails.mock.calls[0]?.[0]).toMatchObject({ kind: "human" });
+    readonlyMount.unmount();
+
+    const desktopMount = mountMemberPanelSetup({
+      tapOpensMenu: false,
+      readonly: false,
+      onSelect,
+      onViewMemberDetails,
+    });
+    const selectHumanDesktop = desktopMount.setupState.selectHumanMember as (
+      member: typeof humanMember,
+    ) => void;
+    selectHumanDesktop(humanMember);
+    expect(onSelect).toHaveBeenCalledOnce();
+    expect(onSelect).toHaveBeenCalledWith(humanMember.id);
+    expect(desktopMount.setupState.openMenuKey).toBeNull();
+    desktopMount.unmount();
+  });
+
+  it("exposes leading view-details in folder menus and supports mobile tap for root and group folders", async () => {
+    const group: MemberGroup = { id: "group-1", name: "研发组", parentGroupId: null };
+    const onSelectGroup = vi.fn();
+    const onViewGroupDetails = vi.fn();
+
+    await renderMemberPanel({
+      tapOpensMenu: true,
+      groups: [group],
+      onSelectGroup,
+      onViewGroupDetails,
+    });
+
+    const rootItem = capturedTreeItems.find((item) => item.id === "root");
+    const groupItem = capturedTreeItems.find((item) => item.id === "group:group-1");
+    expect(rootItem?.onSelect).toBeTypeOf("function");
+    expect(groupItem?.onSelect).toBeTypeOf("function");
+
+    rootItem!.onSelect!({ preventDefault: vi.fn() });
+    groupItem!.onSelect!({ preventDefault: vi.fn() });
+    expect(onSelectGroup).not.toHaveBeenCalled();
+    expect(onViewGroupDetails).not.toHaveBeenCalled();
+
+    const rootViewDetails = capturedMenuItems.find(
+      (item) => item.menuLabel?.includes("全部") && item.label === "查看详情",
+    );
+    const groupMenuItems = capturedMenuItems.filter((item) => item.menuLabel?.includes("研发组"));
+    expect(rootViewDetails).toBeDefined();
+    expect(groupMenuItems[0]?.label).toBe("查看详情");
+
+    rootViewDetails!.onSelect?.();
+    groupMenuItems[0]!.onSelect?.();
+    expect(onViewGroupDetails).toHaveBeenNthCalledWith(1, null);
+    expect(onViewGroupDetails).toHaveBeenNthCalledWith(2, group);
+
+    onViewGroupDetails.mockClear();
+    await renderMemberPanel({
+      readonly: true,
+      tapOpensMenu: true,
+      groups: [group],
+      onSelectGroup,
+      onViewGroupDetails,
+    });
+    capturedTreeItems.find((item) => item.id === "root")!.onSelect!({ preventDefault: vi.fn() });
+    capturedTreeItems.find((item) => item.id === "group:group-1")!.onSelect!({
+      preventDefault: vi.fn(),
+    });
+    expect(onSelectGroup).not.toHaveBeenCalled();
+    expect(onViewGroupDetails).toHaveBeenNthCalledWith(1, null);
+    expect(onViewGroupDetails).toHaveBeenNthCalledWith(2, group);
+  });
 });
 
 describe("MemberPanel folder batch session close menu", () => {
@@ -248,11 +463,12 @@ describe("MemberPanel folder batch session close menu", () => {
 
     const rootMenuItems = capturedMenuItems.filter((item) => item.menuLabel?.includes("全部"));
     expect(rootMenuItems.map((item) => item.label)).toEqual([
+      "查看详情",
       "添加成员",
       "关闭所有会话",
       "批量恢复成员",
     ]);
-    const closeAllItem = rootMenuItems[1]!;
+    const closeAllItem = rootMenuItems[2]!;
     expect(closeAllItem.disabled).toBe(false);
 
     closeAllItem.onSelect?.();
@@ -266,13 +482,13 @@ describe("MemberPanel folder batch session close menu", () => {
   it("disables Close all sessions when batchClosingSessions is active or no closable members exist", async () => {
     await renderMemberPanel({ batchClosingSessions: true });
     let rootMenuItems = capturedMenuItems.filter((item) => item.menuLabel?.includes("全部"));
-    expect(rootMenuItems[1]!.label).toBe("正在关闭会话…");
-    expect(rootMenuItems[1]!.disabled).toBe(true);
+    expect(rootMenuItems[2]!.label).toBe("正在关闭会话…");
+    expect(rootMenuItems[2]!.disabled).toBe(true);
 
     await renderMemberPanel({ allOffline: true });
     rootMenuItems = capturedMenuItems.filter((item) => item.menuLabel?.includes("全部"));
-    expect(rootMenuItems[1]!.label).toBe("关闭所有会话");
-    expect(rootMenuItems[1]!.disabled).toBe(true);
+    expect(rootMenuItems[2]!.label).toBe("关闭所有会话");
+    expect(rootMenuItems[2]!.disabled).toBe(true);
   });
 
   it("exposes Filter messages in both human and agent member menus and emits filterMemberMessages", async () => {

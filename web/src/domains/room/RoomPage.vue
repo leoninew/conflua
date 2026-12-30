@@ -698,7 +698,12 @@
   } from "@/services/desktopShellUx";
   import { useNetworkStatus } from "@/services/networkStatus";
   import { activePeer } from "@/services/remoteContext";
-  import { fetchRoomSessions, type Member, type RoomMessage } from "@/services/roomApi";
+  import {
+    fetchRoomSessions,
+    type Member,
+    type MemberGroup,
+    type RoomMessage,
+  } from "@/services/roomApi";
   import { useChannelsStore } from "@/stores/channels";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useRoomsStore } from "@/stores/rooms";
@@ -1337,6 +1342,11 @@
     openDetailsPanel();
   }
 
+  function viewGroupDetails(group: MemberGroup | null): void {
+    void selectGroup(group);
+    openDetailsPanel();
+  }
+
   async function handleTimelineLoadOlder(): Promise<void> {
     if (!search.timelineFilterActive.value) {
       await dataSync.loadOlder();
@@ -1401,6 +1411,7 @@
       resumeMembers,
       openMemberTerminal,
       viewMemberDetails,
+      viewGroupDetails,
       selectMember,
       selectGroup,
       messageMember,

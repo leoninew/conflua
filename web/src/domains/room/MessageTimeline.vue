@@ -155,15 +155,6 @@
                         <AppIcon name="reply" />
                       </button>
                       <button
-                        type="button"
-                        class="message-copy-link icon-button"
-                        :aria-label="t('timeline.copyLinkMessage', { seq: message.seq })"
-                        :title="t('timeline.copyLink')"
-                        @click.stop="emit('copyLink', message)"
-                      >
-                        <AppIcon name="link" />
-                      </button>
-                      <button
                         v-if="speech.isSupported()"
                         type="button"
                         class="message-speak icon-button"
@@ -221,6 +212,12 @@
                               @select="handleViewMessageDetails(message)"
                             >
                               <AppIcon name="info" />{{ t("timeline.view") }}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              class="room-menu-action"
+                              @select="$emit('copyLink', message)"
+                            >
+                              <AppIcon name="link" />{{ t("timeline.copyLink") }}
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               class="room-menu-action"

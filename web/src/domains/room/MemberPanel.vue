@@ -32,9 +32,10 @@
           })
         "
         :aria-pressed="selectedMemberId === humanMember.id"
-        @click="$emit('select', humanMember.id)"
-        @keydown.enter.self.prevent="$emit('select', humanMember.id)"
-        @keydown.space.self.prevent="$emit('select', humanMember.id)"
+        @pointerdown="recordOpenMenuPointerDown($event, memberNodeKey(humanMember.id))"
+        @click="selectHumanMember(humanMember)"
+        @keydown.enter.self.prevent="selectHumanMember(humanMember)"
+        @keydown.space.self.prevent="selectHumanMember(humanMember)"
       >
         <span class="sidebar-tree-row">
           <MemberIdentity :member="humanMember" />
@@ -200,6 +201,16 @@
                         :collision-padding="12"
                         @close-auto-focus="handleMenuCloseAutoFocus"
                       >
+                        <DropdownMenuItem
+                          class="room-menu-action"
+                          @select="
+                            handleViewGroupDetails(
+                              item.value.kind === 'root' ? null : item.value.group,
+                            )
+                          "
+                        >
+                          <AppIcon name="info" />{{ t("timeline.view") }}
+                        </DropdownMenuItem>
                         <DropdownMenuItem
                           v-if="item.value.kind === 'group'"
                           class="room-menu-action"
@@ -502,6 +513,7 @@
     resumeMembers: [members: Member[]];
     openTerminal: [member: Member];
     viewMemberDetails: [member: Member];
+    viewGroupDetails: [group: MemberGroup | null];
     editMember: [member: Member];
     deleteMember: [member: Member];
     editGroup: [group: MemberGroup];
@@ -626,6 +638,11 @@
     emit("viewMemberDetails", member);
   }
 
+  function handleViewGroupDetails(group: MemberGroup | null): void {
+    skipMenuCloseAutoFocus = true;
+    emit("viewGroupDetails", group);
+  }
+
   function handleMessageGroup(group: MemberGroup): void {
     skipMenuCloseAutoFocus = true;
     emit("messageGroup", group);
@@ -639,6 +656,21 @@
     }
     closedOnPointerDownKey = null;
     openMenuKey.value = openMenuKey.value === key ? null : key;
+  }
+
+  function selectHumanMember(member: Member): void {
+    const key = memberNodeKey(member.id);
+    if (props.tapOpensMenu && !props.readonly) {
+      toggleRowMenu(key);
+      return;
+    }
+    openMenuKey.value = null;
+    closedOnPointerDownKey = null;
+    if (props.tapOpensMenu) {
+      emit("viewMemberDetails", member);
+      return;
+    }
+    emit("select", member.id);
   }
 
   function selectTreeNode(node: PanelTreeNode): void {
@@ -656,16 +688,19 @@
       emit("select", node.member.id);
       return;
     }
-    if (props.tapOpensMenu && node.kind === "group" && !props.readonly) {
-      toggleRowMenu(node.key);
-      return;
-    }
-    if (node.kind === "root") {
-      emit("selectGroup", null);
-      return;
-    }
-    if (node.kind === "group") {
-      emit("selectGroup", node.group);
+    if (node.kind === "root" || node.kind === "group") {
+      const targetGroup = node.kind === "root" ? null : node.group;
+      if (props.tapOpensMenu && !props.readonly) {
+        toggleRowMenu(node.key);
+        return;
+      }
+      openMenuKey.value = null;
+      closedOnPointerDownKey = null;
+      if (props.tapOpensMenu) {
+        emit("viewGroupDetails", targetGroup);
+        return;
+      }
+      emit("selectGroup", targetGroup);
       return;
     }
     emit("select", node.member.id);

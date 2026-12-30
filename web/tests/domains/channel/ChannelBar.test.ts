@@ -19,6 +19,7 @@ type CapturedMenuItem = {
 };
 
 const capturedItems: CapturedMenuItem[] = [];
+const capturedCloseAutoFocusHandlers: Array<(event: Event) => void> = [];
 let currentChannelLabel: string | undefined;
 
 vi.mock("reka-ui", () => {
@@ -59,6 +60,10 @@ vi.mock("reka-ui", () => {
   const DropdownMenuContent = (props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
     const label = attrs["aria-label"] ?? props["aria-label"];
     currentChannelLabel = typeof label === "string" ? label : undefined;
+    const handler = attrs.onCloseAutoFocus;
+    if (typeof handler === "function") {
+      capturedCloseAutoFocusHandlers.push(handler as (event: Event) => void);
+    }
     return h("div", slots.default?.());
   };
 
@@ -132,6 +137,7 @@ function makeChannel(overrides: Partial<Channel> = {}): Channel {
 describe("ChannelBar archived channel menu", () => {
   beforeEach(() => {
     capturedItems.length = 0;
+    capturedCloseAutoFocusHandlers.length = 0;
     currentChannelLabel = undefined;
     setActivePinia(createPinia());
     resetRemoteContextForTest();
@@ -219,6 +225,10 @@ describe("ChannelBar archived channel menu", () => {
     ]);
 
     defaultItems[0]!.onSelect?.();
+    const closeEvent = { preventDefault: vi.fn() } as unknown as Event;
+    capturedCloseAutoFocusHandlers[0]?.(closeEvent);
+    expect(closeEvent.preventDefault).toHaveBeenCalledOnce();
+
     customItems[0]!.onSelect?.();
     archivedItems[0]!.onSelect?.();
     expect(onViewDetails).toHaveBeenNthCalledWith(1, defaultChannel);

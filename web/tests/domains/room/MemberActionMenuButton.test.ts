@@ -248,6 +248,7 @@ describe("MemberActionMenuButton", () => {
     const onOpenTerminal = vi.fn();
     const onInterruptMember = vi.fn();
     const onViewMessageDetails = vi.fn();
+    const onCopyLink = vi.fn();
     const onExportMessage = vi.fn();
     const onDeleteMessage = vi.fn();
 
@@ -267,6 +268,7 @@ describe("MemberActionMenuButton", () => {
           onViewMemberDetails,
           onOpenTerminal,
           onInterruptMember,
+          onCopyLink,
           onViewMessageDetails,
           onExportMessage,
           onDeleteMessage,
@@ -276,7 +278,7 @@ describe("MemberActionMenuButton", () => {
     app.use(createAppI18n("en"));
     await renderToString(app);
 
-    // 7 items for available sender + 5 items for busy recipient + 3 items for message more menu
+    // 7 items for available sender + 5 items for busy recipient + 4 items for message more menu
     expect(capturedItems.map((item) => item.label)).toEqual([
       "View details",
       "Send message",
@@ -291,6 +293,7 @@ describe("MemberActionMenuButton", () => {
       "Filter messages",
       "Interrupt",
       "View details",
+      "Copy link",
       "Export Markdown",
       "Delete",
     ]);
@@ -303,16 +306,18 @@ describe("MemberActionMenuButton", () => {
     capturedItems[12]?.onSelect?.();
     capturedItems[13]?.onSelect?.();
     capturedItems[14]?.onSelect?.();
+    capturedItems[15]?.onSelect?.();
     expect(onViewMemberDetails).toHaveBeenCalledWith(sender);
     expect(onMessageMember).toHaveBeenCalledWith(sender);
     expect(onFilterMemberMessages).toHaveBeenCalledWith(sender);
     expect(onOpenTerminal).toHaveBeenCalledWith(recipient);
     expect(onInterruptMember).toHaveBeenCalledWith(recipient);
     expect(onViewMessageDetails).toHaveBeenCalledWith(message);
+    expect(onCopyLink).toHaveBeenCalledWith(message);
     expect(onExportMessage).toHaveBeenCalledWith(message);
     expect(onDeleteMessage).toHaveBeenCalledWith(message);
 
-    // Archived readonly channels keep View details + Export Markdown in the message menu and omit Delete
+    // Archived readonly channels keep View details + Copy link + Export Markdown in the message menu and omit Delete
     capturedItems.length = 0;
     const readonlyApp = createSSRApp({
       render: () =>
@@ -326,6 +331,7 @@ describe("MemberActionMenuButton", () => {
           hasMore: false,
           hasNewer: false,
           loadingOlder: false,
+          onCopyLink,
           onViewMessageDetails,
           onExportMessage,
         }),
@@ -334,8 +340,14 @@ describe("MemberActionMenuButton", () => {
     readonlyApp.use(createAppI18n("en"));
     await renderToString(readonlyApp);
 
-    expect(capturedItems.map((item) => item.label)).toEqual(["View details", "Export Markdown"]);
+    expect(capturedItems.map((item) => item.label)).toEqual([
+      "View details",
+      "Copy link",
+      "Export Markdown",
+    ]);
     capturedItems[0]?.onSelect?.();
+    capturedItems[1]?.onSelect?.();
     expect(onViewMessageDetails).toHaveBeenCalledTimes(2);
+    expect(onCopyLink).toHaveBeenCalledTimes(2);
   });
 });

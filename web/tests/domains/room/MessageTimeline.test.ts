@@ -394,7 +394,7 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders code block copy header, jump target highlight, copyLink action, and long-message collapse", async () => {
+  it("renders code block copy header, jump target highlight, more menu without standalone copy-link, and long-message collapse", async () => {
     const longContent = Array.from({ length: 25 }, (_, i) => `Line ${i + 1}`).join("\n");
     const messages: RoomMessage[] = [
       makeMessage("msg-code", 1, "m-agent", "```ts\nconst x = 1;\n```"),
@@ -425,7 +425,8 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     expect(html).toContain('data-code-copy="true"');
     expect(html).toContain('aria-label="复制代码块"');
     expect(html).toContain("复制</span>");
-    expect(html).toContain('aria-label="复制消息 #1 链接"');
+    expect(html).not.toContain("message-copy-link");
+    expect(html).toContain("message-more");
 
     const codeArticle = extractArticle(html, "msg-code");
     expect(codeArticle).not.toContain("message-collapse-action");
@@ -457,7 +458,7 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     expect(html).toContain("回到底部 · 有新消息");
   });
 
-  it("hides received delivery summary in timeline, shows active/error statuses, and places reply before copy-link", async () => {
+  it("hides received delivery summary in timeline, shows active/error statuses, and keeps copy-link inside the more menu", async () => {
     stubWebSpeech();
     resetSpeechPlaybackForTest();
 
@@ -547,16 +548,15 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     expect(unknownArticle).toContain('data-tone="warning"');
     expect(unknownArticle).toContain("发送待确认");
 
-    // Verify action button order: copy -> reply -> copy-link -> speak -> more
+    // Verify action button order: copy -> reply -> speak -> more (copy-link lives inside more)
     const copyIndex = receivedArticle.indexOf("message-copy ");
     const replyIndex = receivedArticle.indexOf("message-reply ");
-    const copyLinkIndex = receivedArticle.indexOf("message-copy-link ");
     const speakIndex = receivedArticle.indexOf("message-speak ");
     const moreIndex = receivedArticle.indexOf("message-more ");
     expect(copyIndex).toBeGreaterThan(-1);
     expect(replyIndex).toBeGreaterThan(copyIndex);
-    expect(copyLinkIndex).toBeGreaterThan(replyIndex);
-    expect(speakIndex).toBeGreaterThan(copyLinkIndex);
+    expect(receivedArticle).not.toContain("message-copy-link");
+    expect(speakIndex).toBeGreaterThan(replyIndex);
     expect(moreIndex).toBeGreaterThan(speakIndex);
   });
 

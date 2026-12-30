@@ -40,6 +40,7 @@ export type RoomSidebarBindingsOptions = {
   resumeMembers: (members: Member[]) => Promise<void> | void;
   openMemberTerminal: (member: Member) => void;
   viewMemberDetails: (member: Member) => void;
+  viewGroupDetails: (group: MemberGroup | null) => void;
   selectMember: (memberId: string) => Promise<void>;
   selectGroup: (group: MemberGroup | null) => Promise<void>;
   messageMember: (member: Member) => Promise<void>;
@@ -135,6 +136,7 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
       resumeMembers: options.resumeMembers,
       openTerminal: closeAfter(options.openMemberTerminal),
       viewMemberDetails: options.viewMemberDetails,
+      viewGroupDetails: options.viewGroupDetails,
       editMember: mutations.editMember,
       deleteMember: (node: Member) => mutations.openDelete({ kind: "member", node }),
       editGroup: (group: MemberGroup) => mutations.openMemberGroup(group),
