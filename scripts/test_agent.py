@@ -1315,3 +1315,213 @@ def test_command_runner_reports_unrunnable_client_as_unavailable(
     target = sync.ClientTarget("claude", ("/bin/claude",))
     with pytest.raises(sync.ClientUnavailableError):
         runner.inspect(target, ("plugin", "list", "--json"))
+
+
+# ===== 9. Claude SessionStart Hook 与多端插件打包隔离 =====
+
+
+def _load_claude_hook_module() -> Any:
+    repo_root = Path(__file__).resolve().parent.parent
+    hook_script = repo_root / "plugins" / "conflua" / "hooks" / "export_session_id.py"
+    spec = importlib.util.spec_from_file_location("conflua_claude_session_hook", hook_script)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_claude_session_start_hook_exports_valid_uuid_to_claude_env_file(
+    tmp_path: Path,
+) -> None:
+    repo_root = Path(__file__).resolve().parent.parent
+    hook_script = repo_root / "plugins" / "conflua" / "hooks" / "export_session_id.py"
+    env_file = tmp_path / "env dir with spaces" / "claude.env"
+    env_file.parent.mkdir(parents=True, exist_ok=True)
+    env_file.write_bytes(b"export EXISTING_VAR='keep'\n")
+
+    sid = "A853EDAE-E83F-4509-8DCF-6C8F13B9CE53"
+    proc = subprocess.run(
+        [sys.executable, str(hook_script)],
+        input=json.dumps({"session_id": f"  {sid}  ", "hook_event_name": "SessionStart"}),
+        text=True,
+        capture_output=True,
+        env={**os.environ, "CLAUDE_ENV_FILE": str(env_file)},
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert proc.stdout == ""
+    assert proc.stderr == ""
+    assert env_file.read_bytes() == (
+        b"export EXISTING_VAR='keep'\n"
+        b"export CONFLUA_SESSION_ID='a853edae-e83f-4509-8dcf-6c8f13b9ce53'\n"
+    )
+
+    # Also verify the real hooks.json shell wrapper command with spaces in plugin root
+    hooks_json_path = repo_root / "plugins" / "conflua" / ".claude-plugin" / "hooks.json"
+    hooks_cfg = json.loads(hooks_json_path.read_text(encoding="utf-8"))
+    cmd_template = hooks_cfg["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    assert "${CLAUDE_PLUGIN_ROOT}/hooks/export_session_id.py" in cmd_template
+    if os.name != "nt":
+        staged_root = tmp_path / "plugin root with spaces"
+        shutil.copytree(repo_root / "plugins" / "conflua", staged_root)
+        wrapper_env_file = tmp_path / "wrapper env.sh"
+        cmd = cmd_template.replace("${CLAUDE_PLUGIN_ROOT}", str(staged_root))
+        wrapper_proc = subprocess.run(
+            cmd,
+            shell=True,
+            input=json.dumps({"session_id": sid}),
+            text=True,
+            capture_output=True,
+            env={
+                **os.environ,
+                "CLAUDE_ENV_FILE": str(wrapper_env_file),
+                "CLAUDE_PLUGIN_ROOT": str(staged_root),
+            },
+            check=False,
+        )
+        assert wrapper_proc.returncode == 0
+        assert wrapper_proc.stdout == ""
+        assert wrapper_proc.stderr == ""
+        assert (
+            wrapper_env_file.read_bytes()
+            == b"export CONFLUA_SESSION_ID='a853edae-e83f-4509-8dcf-6c8f13b9ce53'\n"
+        )
+
+        # Without CLAUDE_ENV_FILE (e.g. non-Claude client), wrapper exits 0 silently
+        non_claude_env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
+        noop_proc = subprocess.run(
+            cmd_template,
+            shell=True,
+            input=json.dumps({"session_id": sid}),
+            text=True,
+            capture_output=True,
+            env=non_claude_env,
+            check=False,
+        )
+        assert noop_proc.returncode == 0
+        assert noop_proc.stdout == ""
+        assert noop_proc.stderr == ""
+
+
+@pytest.mark.parametrize(
+    "raw_stdin",
+    [
+        "",
+        "not-json",
+        "[]",
+        "{}",
+        json.dumps({"session_id": ""}),
+        json.dumps({"session_id": 12345}),
+        json.dumps({"session_id": "not-a-uuid"}),
+        json.dumps({"session_id": "$(whoami)"}),
+        json.dumps({"session_id": "a853edae-e83f-4509-8dcf-6c8f13b9ce53'; rm -rf /"}),
+    ],
+)
+def test_claude_session_start_hook_ignores_invalid_payloads_and_missing_env_file(
+    tmp_path: Path, raw_stdin: str
+) -> None:
+    hook = _load_claude_hook_module()
+    assert hook.extract_session_id(raw_stdin) is None
+
+    env_file = tmp_path / "claude.env"
+    repo_root = Path(__file__).resolve().parent.parent
+    hook_script = repo_root / "plugins" / "conflua" / "hooks" / "export_session_id.py"
+    proc = subprocess.run(
+        [sys.executable, str(hook_script)],
+        input=raw_stdin,
+        text=True,
+        capture_output=True,
+        env={**os.environ, "CLAUDE_ENV_FILE": str(env_file)},
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert proc.stdout == ""
+    assert proc.stderr == ""
+    assert not env_file.exists()
+
+    # Missing CLAUDE_ENV_FILE exits 0 silently even with a valid UUID payload
+    clean_env = {k: v for k, v in os.environ.items() if k != "CLAUDE_ENV_FILE"}
+    proc_no_env = subprocess.run(
+        [sys.executable, str(hook_script)],
+        input=json.dumps({"session_id": "a853edae-e83f-4509-8dcf-6c8f13b9ce53"}),
+        text=True,
+        capture_output=True,
+        env=clean_env,
+        check=False,
+    )
+    assert proc_no_env.returncode == 0
+    assert proc_no_env.stdout == ""
+    assert proc_no_env.stderr == ""
+
+
+def test_claude_only_hooks_isolated_from_agy_codex_and_grok_packages(tmp_path: Path) -> None:
+    repo = _create_sample_repo(tmp_path, include_skills=False, include_global_mcp=False)
+    pkg = repo / "plugins" / "demo"
+    _write_json(
+        pkg / ".claude-plugin" / "hooks.json",
+        {
+            "hooks": {
+                "SessionStart": [
+                    {"hooks": [{"type": "command", "command": "echo noop"}]}
+                ]
+            }
+        },
+    )
+    hook_py = pkg / "hooks" / "export_session_id.py"
+    hook_py.parent.mkdir(parents=True, exist_ok=True)
+    hook_py.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+
+    manifest = sync.load_manifest(repo)
+    sync.sync_manifests(manifest, dry_run=False)
+    sync.check_derived_drift(manifest)
+
+    # Only Claude's derived plugin.json gets the hooks pointer
+    claude_plugin = json.loads((pkg / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    codex_plugin = json.loads((pkg / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    agy_plugin = json.loads((pkg / ".antigravity-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert claude_plugin["hooks"] == "./.claude-plugin/hooks.json"
+    assert "hooks" not in codex_plugin
+    assert "hooks" not in agy_plugin
+
+    # Claude collects hooks manifest & script; AGY/Codex/Grok exclude Claude-only hooks
+    claude_files = set(sync._collect_client_plugin_files(pkg, "claude"))
+    assert ".claude-plugin/hooks.json" in claude_files
+    assert "hooks/export_session_id.py" in claude_files
+
+    for other_client in ("agy", "codex", "grok"):
+        other_files = set(sync._collect_client_plugin_files(pkg, other_client))
+        assert ".claude-plugin/hooks.json" not in other_files
+        assert "hooks/export_session_id.py" not in other_files
+
+    # AGY staged directory contains zero Claude hook artifacts
+    agy_stage = tmp_path / "agy-stage"
+    sync._stage_agy_plugin_tree(manifest.plugins[0], agy_stage)
+    assert not (agy_stage / "hooks").exists()
+    assert not (agy_stage / ".claude-plugin").exists()
+
+    # Modifying Claude hook script invalidates Claude cache snapshot and triggers refresh
+    claude_cache = tmp_path / "claude-cache" / "demo" / "0.1.0"
+    shutil.copytree(pkg, claude_cache)
+    target = sync.ClientTarget("claude", ("/bin/claude",))
+    runner = FakeRunner(
+        inspect_handler={
+            ("claude", ("plugin", "marketplace", "list", "--json")): [
+                {"name": "demo-local", "path": str(repo)}
+            ],
+            ("claude", ("plugin", "list", "--json")): [
+                {"id": "demo@demo-local", "version": "0.1.0", "installPath": str(claude_cache)}
+            ],
+        }
+    )
+    assert sync.plan_claude_plugin(manifest.plugins[0], manifest.marketplace, target, runner).commands == ()
+    hook_py.write_text("#!/usr/bin/env python3\n# updated\n", encoding="utf-8")
+    refresh_plan = sync.plan_claude_plugin(manifest.plugins[0], manifest.marketplace, target, runner)
+    assert [c.arguments for c in refresh_plan.commands] == [
+        ("plugin", "uninstall", "demo@demo-local", "--scope", "user"),
+        ("plugin", "install", "demo@demo-local", "--scope", "user"),
+    ]
+
+    # Repository's own derived manifests stay in sync with agent.json + Claude hook
+    real_repo = Path(__file__).resolve().parent.parent
+    sync.check_derived_drift(sync.load_manifest(real_repo))
