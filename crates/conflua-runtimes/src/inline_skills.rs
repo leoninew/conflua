@@ -96,6 +96,13 @@ pub fn make_codex_skill_id(
     format!("skill-{}", hex::encode(Sha256::digest(identity.as_bytes())))
 }
 
+/// Compute a deterministic `mcp-<sha256>` ID for an MCP server option,
+/// guaranteeing `CapabilityReference.id` contract compliance (no colons or unsafe characters).
+pub fn make_mcp_server_id(runtime: &str, name: &str) -> String {
+    let identity = serde_json::json!(["mcp", runtime, name]).to_string();
+    format!("mcp-{}", hex::encode(Sha256::digest(identity.as_bytes())))
+}
+
 /// Find inline `[label](skill:<id>)` references in `content`, leaving fenced code blocks,
 /// indented code blocks, inline code spans, backslash escapes, and image syntax literal.
 pub fn inline_skills(content: &str) -> Vec<InlineSkill> {
@@ -276,8 +283,15 @@ mod tests {
 
         assert!(!is_valid_capability_id("skill:user:plugin:dbtalk:dbtalk"));
         assert!(!is_valid_capability_id("codex:skill:lead"));
+        assert!(!is_valid_capability_id("mcp:conflua"));
         assert!(!is_valid_capability_id(""));
         assert!(!is_valid_capability_id("-leading-dash"));
+
+        let mcp_id = make_mcp_server_id("codex", "plugin:conflua:conflua");
+        assert!(mcp_id.starts_with("mcp-"));
+        assert_eq!(mcp_id.len(), 4 + 64);
+        assert!(!mcp_id.contains(':'));
+        assert!(is_valid_capability_id(&mcp_id));
     }
 
     #[test]

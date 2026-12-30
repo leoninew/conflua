@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::inline_skills::make_codex_skill_id;
+use crate::inline_skills::{make_codex_skill_id, make_mcp_server_id};
 use crate::traits::{
     CatalogIssue, McpServerOption, McpToolOption, ModelInfo, RuntimeError, RuntimeKind,
     RuntimeResult, SessionInfo, SessionStatus, SkillOption,
@@ -527,7 +527,7 @@ pub fn parse_mcp_catalog(payload: &Value) -> (Vec<McpServerOption>, Option<Strin
             let available = status == "ready";
             out.push(McpServerOption {
                 kind: "mcp_server".into(),
-                id: format!("mcp:{name}"),
+                id: make_mcp_server_id("codex", name),
                 name: name.to_string(),
                 available,
                 status: status.to_string(),
@@ -692,6 +692,11 @@ mod tests {
         assert_eq!(servers.len(), 2);
         assert!(servers[0].available);
         assert!(!servers[1].available);
+        for server in &servers {
+            assert!(server.id.starts_with("mcp-"));
+            assert!(!server.id.contains(':'));
+            assert!(crate::inline_skills::is_valid_capability_id(&server.id));
+        }
         assert_eq!(cursor.as_deref(), Some("c2"));
 
         let skills = parse_skill_list(&json!({

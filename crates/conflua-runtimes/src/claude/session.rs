@@ -695,7 +695,7 @@ impl ManagedClaudeSession {
                 })
                 .unwrap_or_default();
             servers.push(ClaudeMcpServerOption {
-                id: format!("mcp-{name}"),
+                id: crate::inline_skills::make_mcp_server_id("claude", name),
                 name: name.to_string(),
                 available: status_raw == "connected",
                 status: status.to_string(),
