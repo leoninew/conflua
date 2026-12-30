@@ -409,7 +409,7 @@ mod tests {
             handle_line_sync(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap();
         let tools_val: Value = serde_json::from_str(&tools_reply).unwrap();
         let tools = tools_val["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 55);
+        assert_eq!(tools.len(), 57);
         for tool in tools {
             let name = tool["name"].as_str().unwrap();
             assert!(

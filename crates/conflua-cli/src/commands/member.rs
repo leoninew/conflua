@@ -1,7 +1,11 @@
 use clap::{Args, Subcommand};
+use serde_json::{json, Map, Value};
 
-use super::{validate_limit, validate_non_negative_i64, validate_positive_i64, AgentRuntimeArg};
-use crate::client::{ClientResult, ConfluaClient};
+use super::{
+    validate_limit, validate_non_negative_i64, validate_positive_i64, AgentRuntimeArg,
+    HostingModeArg,
+};
+use crate::client::{ClientResult, ConfluaClient, ConfluaClientError};
 
 #[derive(Debug, Args)]
 pub struct MemberArgs {
@@ -29,6 +33,27 @@ pub enum MemberCommand {
         command: MemberGroupCommand,
     },
 
+    /// 创建并绑定成员（支持绑定已有会话或新建托管会话）
+    Add {
+        #[arg(long)]
+        name: String,
+        #[arg(long = "group-id")]
+        group_id: Option<String>,
+        /// 绑定已有会话 ID（与 --model 二选一）
+        #[arg(id = "target_session_id", long = "session-id")]
+        session_id: Option<String>,
+        /// 新建托管会话使用的模型（与 --session-id 二选一）
+        #[arg(short = 'm', long = "model")]
+        model: Option<String>,
+        #[arg(long, value_enum, default_value_t = AgentRuntimeArg::Codex)]
+        runtime: AgentRuntimeArg,
+        #[arg(long = "reasoning-effort")]
+        reasoning_effort: Option<String>,
+        /// 托管模式：managed（Conflua 托管）或 external（外部终端非托管，仅限已有会话）
+        #[arg(long = "hosting-mode", value_enum)]
+        hosting_mode: Option<HostingModeArg>,
+    },
+
     /// 创建未绑定会话的成员
     Create {
         #[arg(long)]
@@ -40,16 +65,19 @@ pub enum MemberCommand {
     /// 将已有会话绑定到未绑定成员
     Bind {
         member_id: String,
-        #[arg(long = "session-id")]
+        #[arg(id = "target_session_id", long = "session-id")]
         session_id: String,
         #[arg(long, value_enum, default_value_t = AgentRuntimeArg::Codex)]
         runtime: AgentRuntimeArg,
+        /// 托管模式：managed（Conflua 托管）或 external（外部终端非托管）
+        #[arg(long = "hosting-mode", value_enum)]
+        hosting_mode: Option<HostingModeArg>,
     },
 
     /// 解绑成员与智能体会话，保留成员和会话
     Unbind { member_id: String },
 
-    /// 修改成员名称、分组或迁移到同目录活跃频道，不改变会话绑定
+    /// 修改成员名称、分组、托管模式或迁移到同目录活跃频道，不改变会话绑定
     Update {
         member_id: String,
         #[arg(long)]
@@ -60,6 +88,9 @@ pub enum MemberCommand {
         ungroup: bool,
         #[arg(long = "target-channel-id")]
         target_channel_id: Option<String>,
+        /// 托管模式：managed（Conflua 托管）或 external（外部终端非托管）
+        #[arg(long = "hosting-mode", value_enum)]
+        hosting_mode: Option<HostingModeArg>,
     },
 
     /// 删除成员，保留历史且不关闭会话
@@ -82,7 +113,7 @@ pub enum MemberCommand {
     #[command(name = "model-update")]
     ModelUpdate {
         member_id: String,
-        #[arg(long = "session-id")]
+        #[arg(id = "target_session_id", long = "session-id")]
         session_id: String,
         #[arg(short = 'm', long = "model")]
         model: String,
@@ -191,6 +222,55 @@ pub async fn run(client: &ConfluaClient, args: MemberArgs) -> ClientResult {
                     .await
             }
         },
+        MemberCommand::Add {
+            name,
+            group_id,
+            session_id,
+            model,
+            runtime,
+            reasoning_effort,
+            hosting_mode,
+        } => {
+            if session_id.is_some() && model.is_some() {
+                return Err(ConfluaClientError::new(
+                    2,
+                    "conflicting_session_options",
+                    "不能同时指定 --session-id 和 --model",
+                ));
+            }
+            let session_payload = if let Some(sid) = session_id {
+                let mut map = Map::new();
+                map.insert("kind".into(), json!("existing"));
+                map.insert("id".into(), json!(sid));
+                map.insert("runtime".into(), json!(runtime.as_str()));
+                if let Some(hm) = hosting_mode {
+                    map.insert("hostingMode".into(), json!(hm.as_str()));
+                }
+                Some(Value::Object(map))
+            } else if let Some(m) = model {
+                let mut map = Map::new();
+                map.insert("kind".into(), json!("new"));
+                map.insert("model".into(), json!(m));
+                map.insert("runtime".into(), json!(runtime.as_str()));
+                if let Some(effort) = reasoning_effort {
+                    map.insert("reasoningEffort".into(), json!(effort));
+                }
+                if let Some(hm) = hosting_mode {
+                    map.insert("hostingMode".into(), json!(hm.as_str()));
+                }
+                Some(Value::Object(map))
+            } else {
+                None
+            };
+            client
+                .member_add(
+                    &name,
+                    session_payload.as_ref(),
+                    group_id.as_deref(),
+                    hosting_mode.map(HostingModeArg::as_str),
+                )
+                .await
+        }
         MemberCommand::Create { name, group_id } => {
             client.member_create(&name, group_id.as_deref()).await
         }
@@ -198,9 +278,15 @@ pub async fn run(client: &ConfluaClient, args: MemberArgs) -> ClientResult {
             member_id,
             session_id,
             runtime,
+            hosting_mode,
         } => {
             client
-                .member_bind(&member_id, &session_id, runtime.as_str())
+                .member_bind(
+                    &member_id,
+                    &session_id,
+                    runtime.as_str(),
+                    hosting_mode.map(HostingModeArg::as_str),
+                )
                 .await
         }
         MemberCommand::Unbind { member_id } => client.member_unbind(&member_id).await,
@@ -210,6 +296,7 @@ pub async fn run(client: &ConfluaClient, args: MemberArgs) -> ClientResult {
             group_id,
             ungroup,
             target_channel_id,
+            hosting_mode,
         } => {
             client
                 .member_update(
@@ -219,6 +306,7 @@ pub async fn run(client: &ConfluaClient, args: MemberArgs) -> ClientResult {
                     ungroup,
                     None,
                     target_channel_id.as_deref(),
+                    hosting_mode.map(HostingModeArg::as_str),
                 )
                 .await
         }

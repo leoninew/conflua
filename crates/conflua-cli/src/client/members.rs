@@ -398,8 +398,16 @@ impl ConfluaClient {
         name: &str,
         session: Option<&Value>,
         group_id: Option<&str>,
+        hosting_mode: Option<&str>,
     ) -> ClientResult {
         let Some(sess) = session else {
+            if hosting_mode == Some("external") {
+                return Err(ConfluaClientError::new(
+                    2,
+                    "member_not_bound",
+                    "未绑定会话的成员不能设为外部会话模式",
+                ));
+            }
             return self.member_create(name, group_id).await;
         };
         let mut body = Map::new();
@@ -407,6 +415,9 @@ impl ConfluaClient {
         body.insert("session".into(), sess.clone());
         if let Some(gid) = group_id {
             body.insert("groupId".into(), json!(gid));
+        }
+        if let Some(hm) = hosting_mode {
+            body.insert("hostingMode".into(), json!(hm));
         }
         self.request(
             Method::POST,
@@ -424,11 +435,15 @@ impl ConfluaClient {
         member_id: &str,
         session_id: &str,
         runtime: &str,
+        hosting_mode: Option<&str>,
     ) -> ClientResult {
         let mut body = Map::new();
         body.insert("sessionId".into(), json!(session_id));
         if runtime != "codex" {
             body.insert("runtime".into(), json!(runtime));
+        }
+        if let Some(hm) = hosting_mode {
+            body.insert("hostingMode".into(), json!(hm));
         }
         self.request(
             Method::POST,
@@ -462,6 +477,7 @@ impl ConfluaClient {
         clear_group: bool,
         session_name: Option<&str>,
         target_channel_id: Option<&str>,
+        hosting_mode: Option<&str>,
     ) -> ClientResult {
         let mut extra = Map::new();
         if let Some(target) = target_channel_id {
@@ -484,6 +500,9 @@ impl ConfluaClient {
         }
         if let Some(sname) = session_name {
             extra.insert("sessionName".into(), json!(sname));
+        }
+        if let Some(hm) = hosting_mode {
+            extra.insert("hostingMode".into(), json!(hm));
         }
         let body = group_patch(
             name,

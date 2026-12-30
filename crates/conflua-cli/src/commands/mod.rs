@@ -3,6 +3,7 @@ pub mod channel;
 pub mod codex;
 pub mod delivery;
 pub mod image;
+pub mod inbox;
 pub mod member;
 pub mod message;
 pub mod preferences;
@@ -38,6 +39,21 @@ impl AgentRuntimeArg {
             Self::Antigravity => "antigravity",
             Self::Grok => "grok",
             Self::Claude => "claude",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum HostingModeArg {
+    Managed,
+    External,
+}
+
+impl HostingModeArg {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Managed => "managed",
+            Self::External => "external",
         }
     }
 }

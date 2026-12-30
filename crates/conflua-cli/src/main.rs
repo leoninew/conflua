@@ -16,8 +16,8 @@ use crate::client::{
     DEFAULT_BASE_URL,
 };
 use crate::commands::{
-    agy, channel, codex, delivery, emit_failure, emit_success, image, member, message, preferences,
-    queue, room, session, task, worktree,
+    agy, channel, codex, delivery, emit_failure, emit_success, image, inbox, member, message,
+    preferences, queue, room, session, task, worktree,
 };
 
 #[derive(Debug, Parser)]
@@ -44,7 +44,11 @@ struct Cli {
     channel_id: Option<String>,
 
     /// 绑定会话 ID；CLI 默认依次读取 CODEX_THREAD_ID 和 ANTIGRAVITY_CONVERSATION_ID
-    #[arg(long = "session-id", env = "CONFLUA_SESSION_ID", global = true)]
+    #[arg(
+        id = "global_session_id",
+        long = "session-id",
+        env = "CONFLUA_SESSION_ID"
+    )]
     session_id: Option<String>,
 
     /// Conflua 服务地址
@@ -52,7 +56,7 @@ struct Cli {
     base_url: Option<String>,
 
     /// 单次 HTTP 请求超时秒数。默认按操作类型自动分档（15s/60s/120s），显式设置覆盖所有请求。
-    #[arg(long = "timeout", env = "CONFLUA_HTTP_TIMEOUT", global = true)]
+    #[arg(id = "global_timeout", long = "timeout", env = "CONFLUA_HTTP_TIMEOUT")]
     timeout: Option<f64>,
 
     /// 输出格式；仅显式选择 json 时输出 JSON
@@ -135,6 +139,9 @@ enum Commands {
 
     /// 上传图片并定位图片读取地址。
     Image(image::ImageArgs),
+
+    /// 外部非托管会话收件箱拉取、确认与事件驱动等待。
+    Inbox(inbox::InboxArgs),
 }
 
 fn build_client_with_default_session(
@@ -304,33 +311,50 @@ async fn main() {
         Some(Commands::Codex(args)) => finish_opt_api(codex::run(args, output), output),
         Some(Commands::Agy(args)) => finish_opt_api(agy::run(args, output), output),
         Some(Commands::Worktree(args)) => finish_api(worktree::run(args), output),
-        Some(cmd) => match build_client(
-            client_session,
-            client_base.as_deref(),
-            client_timeout,
-            client_channel,
-            true,
-        ) {
-            Err(err) => {
-                emit_failure(&err, output);
-                err.exit_code
-            }
-            Ok(client) => match cmd {
-                Commands::Room(args) => finish_api(room::run(&client, args).await, output),
-                Commands::Channel(args) => finish_api(channel::run(&client, args).await, output),
-                Commands::Member(args) => finish_api(member::run(&client, args).await, output),
-                Commands::Message(args) => finish_api(message::run(&client, args).await, output),
-                Commands::Task(args) => finish_api(task::run(&client, args).await, output),
-                Commands::Queue(args) => finish_api(queue::run(&client, args).await, output),
-                Commands::Delivery(args) => finish_api(delivery::run(&client, args).await, output),
-                Commands::Image(args) => finish_api(image::run(&client, args).await, output),
-                Commands::Session(args) => finish_api(session::run(&client, args).await, output),
-                Commands::Preferences(args) => {
-                    finish_api(preferences::run(&client, args).await, output)
+        Some(cmd) => {
+            let effective_http_timeout = match &cmd {
+                Commands::Inbox(inbox::InboxArgs {
+                    command: inbox::InboxCommand::Wait { .. },
+                }) => None,
+                _ => client_timeout,
+            };
+            match build_client(
+                client_session,
+                client_base.as_deref(),
+                effective_http_timeout,
+                client_channel,
+                true,
+            ) {
+                Err(err) => {
+                    emit_failure(&err, output);
+                    err.exit_code
                 }
-                _ => unreachable!(),
-            },
-        },
+                Ok(client) => match cmd {
+                    Commands::Room(args) => finish_api(room::run(&client, args).await, output),
+                    Commands::Channel(args) => {
+                        finish_api(channel::run(&client, args).await, output)
+                    }
+                    Commands::Member(args) => finish_api(member::run(&client, args).await, output),
+                    Commands::Message(args) => {
+                        finish_api(message::run(&client, args).await, output)
+                    }
+                    Commands::Task(args) => finish_api(task::run(&client, args).await, output),
+                    Commands::Queue(args) => finish_api(queue::run(&client, args).await, output),
+                    Commands::Delivery(args) => {
+                        finish_api(delivery::run(&client, args).await, output)
+                    }
+                    Commands::Image(args) => finish_api(image::run(&client, args).await, output),
+                    Commands::Inbox(args) => finish_api(inbox::run(&client, args).await, output),
+                    Commands::Session(args) => {
+                        finish_api(session::run(&client, args).await, output)
+                    }
+                    Commands::Preferences(args) => {
+                        finish_api(preferences::run(&client, args).await, output)
+                    }
+                    _ => unreachable!(),
+                },
+            }
+        }
     };
 
     if exit_code != 0 {
@@ -378,6 +402,54 @@ mod tests {
             vec!["conflua", "queue", "list", "--channel-id", "c1"],
             vec!["conflua", "delivery", "list", "m1", "--channel-id", "c1"],
             vec!["conflua", "image", "read", "img1", "--channel-id", "c1"],
+            vec!["conflua", "inbox", "pull", "--channel-id", "c1"],
+            vec![
+                "conflua",
+                "inbox",
+                "ack",
+                "--channel-id",
+                "c1",
+                "--up-to-seq",
+                "3",
+            ],
+            vec![
+                "conflua",
+                "inbox",
+                "wait",
+                "--channel-id",
+                "c1",
+                "--timeout",
+                "5",
+                "--watch-tasks",
+                "--task-id",
+                "t1",
+                "--auto-ack",
+                "-o",
+                "json",
+            ],
+            vec![
+                "conflua",
+                "member",
+                "add",
+                "--channel-id",
+                "c1",
+                "--name",
+                "lead",
+                "--session-id",
+                "0194f1c1-1111-7000-8000-000000000001",
+                "--hosting-mode",
+                "external",
+            ],
+            vec![
+                "conflua",
+                "member",
+                "update",
+                "m1",
+                "--channel-id",
+                "c1",
+                "--hosting-mode",
+                "managed",
+            ],
             vec!["conflua", "session", "models"],
             vec!["conflua", "preferences", "get"],
             vec!["conflua", "codex", "models"],
@@ -455,6 +527,108 @@ mod tests {
         ] {
             let parsed = Cli::try_parse_from(&argv);
             assert!(parsed.is_ok(), "failed parsing {argv:?}: {parsed:?}");
+        }
+    }
+
+    #[test]
+    fn cli_isolates_root_session_id_and_timeout_from_subcommand_flags() {
+        let caller_sid = "0194f1c1-1111-7000-8000-000000000001";
+        let target_sid = "0194f1c1-2222-7000-8000-000000000002";
+
+        let add_model = Cli::try_parse_from([
+            "conflua",
+            "--session-id",
+            caller_sid,
+            "member",
+            "add",
+            "--channel-id",
+            "ch1",
+            "--name",
+            "worker",
+            "--model",
+            "gpt-5.4",
+        ])
+        .unwrap();
+        assert_eq!(add_model.session_id.as_deref(), Some(caller_sid));
+        match add_model.command {
+            Some(Commands::Member(member::MemberArgs {
+                command:
+                    member::MemberCommand::Add {
+                        session_id, model, ..
+                    },
+            })) => {
+                assert_eq!(session_id, None);
+                assert_eq!(model.as_deref(), Some("gpt-5.4"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let add_existing = Cli::try_parse_from([
+            "conflua",
+            "--session-id",
+            caller_sid,
+            "member",
+            "add",
+            "--channel-id",
+            "ch1",
+            "--name",
+            "lead",
+            "--session-id",
+            target_sid,
+            "--hosting-mode",
+            "external",
+        ])
+        .unwrap();
+        assert_eq!(add_existing.session_id.as_deref(), Some(caller_sid));
+        match add_existing.command {
+            Some(Commands::Member(member::MemberArgs {
+                command: member::MemberCommand::Add { session_id, .. },
+            })) => {
+                assert_eq!(session_id.as_deref(), Some(target_sid));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let wait_default = Cli::try_parse_from([
+            "conflua",
+            "--timeout",
+            "0.3",
+            "inbox",
+            "wait",
+            "--channel-id",
+            "ch1",
+        ])
+        .unwrap();
+        assert_eq!(wait_default.timeout, Some(0.3));
+        match wait_default.command {
+            Some(Commands::Inbox(inbox::InboxArgs {
+                command: inbox::InboxCommand::Wait { timeout, .. },
+            })) => {
+                assert!((timeout - 300.0).abs() < f64::EPSILON);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let wait_explicit = Cli::try_parse_from([
+            "conflua",
+            "--timeout",
+            "10",
+            "inbox",
+            "wait",
+            "--channel-id",
+            "ch1",
+            "--timeout",
+            "45",
+        ])
+        .unwrap();
+        assert_eq!(wait_explicit.timeout, Some(10.0));
+        match wait_explicit.command {
+            Some(Commands::Inbox(inbox::InboxArgs {
+                command: inbox::InboxCommand::Wait { timeout, .. },
+            })) => {
+                assert!((timeout - 45.0).abs() < f64::EPSILON);
+            }
+            other => panic!("unexpected command: {other:?}"),
         }
     }
 }

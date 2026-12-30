@@ -9,6 +9,9 @@ from uuid import uuid4
 from contract.conftest import (
     FULL_MCP_TOOL_COUNT,
     MCP_PROTOCOL_VERSION,
+    RUST_EXTRA_MCP_TOOL_ARGS,
+    RUST_EXTRA_MCP_TOOLS,
+    RUST_FULL_MCP_TOOL_COUNT,
     ContractTarget,
     IsolatedEnv,
     LiveServer,
@@ -178,7 +181,8 @@ def test_mcp_stdio_handshake_and_stdout_purity(
         assert "member_catalog" in tool_map
         return
 
-    assert len(tool_map) == FULL_MCP_TOOL_COUNT
+    expected_count = RUST_FULL_MCP_TOOL_COUNT if contract_target.is_rust else FULL_MCP_TOOL_COUNT
+    assert len(tool_map) == expected_count
     if contract_target.command == python_reference_target.command:
         golden_tools = tools
     else:
@@ -187,14 +191,28 @@ def test_mcp_stdio_handshake_and_stdout_purity(
         )
     golden_map = {str(tool["name"]): tool for tool in golden_tools}
     assert len(golden_map) == FULL_MCP_TOOL_COUNT
-    assert set(tool_map.keys()) == set(golden_map.keys())
+    expected_names = (
+        set(golden_map.keys()) | set(RUST_EXTRA_MCP_TOOLS)
+        if contract_target.is_rust
+        else set(golden_map.keys())
+    )
+    assert set(tool_map.keys()) == expected_names
 
     for name in sorted(golden_map.keys()):
         actual = _normalize_tool_contract(tool_map[name])
         expected = _normalize_tool_contract(golden_map[name])
+        if contract_target.is_rust and name in RUST_EXTRA_MCP_TOOL_ARGS:
+            expected["properties"] = sorted(
+                set(expected["properties"]) | set(RUST_EXTRA_MCP_TOOL_ARGS[name])
+            )
         assert actual == expected, (
             f"MCP schema/annotations mismatch for {name}: actual={actual}, expected={expected}"
         )
+
+    if contract_target.is_rust:
+        for extra_name in sorted(RUST_EXTRA_MCP_TOOLS):
+            extra_contract = _normalize_tool_contract(tool_map[extra_name])
+            assert "channel_id" in extra_contract["required"]
 
 
 def test_mcp_tools_call_missing_session_and_local_tool(

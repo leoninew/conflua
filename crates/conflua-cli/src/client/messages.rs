@@ -1,11 +1,19 @@
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::Duration;
 
+use futures_util::{SinkExt, StreamExt};
 use reqwest::Method;
 use serde_json::{json, Map, Value};
+use tokio::time::Instant;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue as WsHeaderValue;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use url::Url;
 
 use super::{
-    format_params, nonempty_string, segment, ApiResult, ClientResult, ConfluaClient,
-    ConfluaClientError, HttpTimeoutProfile, DESKTOP_EXITED_PUBLISH_MESSAGE,
+    format_params, nonempty_string, segment, validate_base_url, ApiResult, ClientResult,
+    ConfluaClient, ConfluaClientError, HttpTimeoutProfile, DESKTOP_EXITED_PUBLISH_MESSAGE,
 };
 
 fn require_entity_selector(
@@ -662,6 +670,475 @@ impl ConfluaClient {
             json!({
                 "imageId": image_id,
                 "url": format!("{}{path}", self.base_url),
+            }),
+            None,
+        ))
+    }
+
+    pub async fn inbox_pull(
+        &self,
+        member_id: Option<&str>,
+        limit: i64,
+        include_acked: bool,
+    ) -> ClientResult {
+        if !(1..=200).contains(&limit) {
+            return Err(ConfluaClientError::new(
+                2,
+                "invalid_limit",
+                "limit 必须在 1..=200 之间",
+            ));
+        }
+        let resolved = self.resolve_member_id(member_id).await?;
+        let params = format_params(vec![
+            ("limit", Some(limit.to_string())),
+            (
+                "include_acked",
+                Some(if include_acked { "true" } else { "false" }.to_string()),
+            ),
+        ]);
+        self.request(
+            Method::GET,
+            &format!("{}/inbox", self.member_path(&resolved)?),
+            Some(params.as_slice()),
+            None,
+            HttpTimeoutProfile::Fast,
+            None,
+        )
+        .await
+    }
+
+    pub async fn inbox_ack(
+        &self,
+        member_id: Option<&str>,
+        delivery_ids: &[String],
+        up_to_seq: Option<i64>,
+    ) -> ClientResult {
+        let cleaned_ids: Vec<String> = delivery_ids
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        if cleaned_ids.is_empty() && up_to_seq.is_none() {
+            return Err(ConfluaClientError::new(
+                2,
+                "ack_target_required",
+                "请至少指定 delivery_ids 或 up_to_seq 中的一个",
+            ));
+        }
+        if up_to_seq.is_some_and(|seq| seq < 1) {
+            return Err(ConfluaClientError::new(
+                2,
+                "invalid_up_to_seq",
+                "up_to_seq 必须为大于等于 1 的整数",
+            ));
+        }
+        let resolved = self.resolve_member_id(member_id).await?;
+        let mut body = Map::new();
+        if !cleaned_ids.is_empty() {
+            body.insert("deliveryIds".into(), json!(cleaned_ids));
+        }
+        if let Some(seq) = up_to_seq {
+            body.insert("upToSeq".into(), json!(seq));
+        }
+        self.request(
+            Method::POST,
+            &format!("{}/inbox/ack", self.member_path(&resolved)?),
+            None,
+            Some(&Value::Object(body)),
+            HttpTimeoutProfile::Fast,
+            None,
+        )
+        .await
+    }
+
+    fn build_event_stream_ws_request(
+        &self,
+        channel_id: &str,
+        after_event_id: i64,
+    ) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, ConfluaClientError>
+    {
+        let base_url = validate_base_url(&self.base_url)?;
+        let mut parsed = Url::parse(&base_url)
+            .map_err(|_| ConfluaClientError::new(2, "invalid_base_url", "服务地址格式无效"))?;
+        let ws_scheme = match parsed.scheme() {
+            "https" => "wss",
+            _ => "ws",
+        };
+        let _ = parsed.set_scheme(ws_scheme);
+        let base_path = parsed.path().trim_end_matches('/');
+        parsed.set_path(&format!(
+            "{base_path}/api/channel/{}/event/stream",
+            segment(channel_id)
+        ));
+        parsed.set_query(Some(&format!(
+            "after_event_id={}&limit=100",
+            after_event_id.max(0)
+        )));
+
+        let mut req = parsed.as_str().into_client_request().map_err(|err| {
+            ConfluaClientError::new(
+                5,
+                "transport_error",
+                format!("无法构建事件流 WebSocket 请求: {err}"),
+            )
+        })?;
+        if let Some(sid) = &self.session_id {
+            if let Ok(val) = WsHeaderValue::from_str(sid) {
+                req.headers_mut().insert("x-conflua-session-id", val);
+            }
+        }
+        Ok(req)
+    }
+
+    async fn pull_inbox_with_optional_ack(
+        &self,
+        member_id: &str,
+        auto_ack: bool,
+    ) -> Result<(i64, Vec<Value>, Option<String>), ConfluaClientError> {
+        let pulled = self.inbox_pull(Some(member_id), 50, false).await?;
+        let mut event_id = pulled
+            .data
+            .get("eventId")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        let items = pulled
+            .data
+            .get("items")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut req_id = pulled.request_id;
+        if auto_ack && !items.is_empty() {
+            let delivery_ids: Vec<String> = items
+                .iter()
+                .filter_map(|item| item.get("deliveryId").and_then(Value::as_str))
+                .map(ToOwned::to_owned)
+                .collect();
+            if !delivery_ids.is_empty() {
+                let acked = self.inbox_ack(Some(member_id), &delivery_ids, None).await?;
+                if let Some(ack_ev) = acked.data.get("eventId").and_then(Value::as_i64) {
+                    event_id = event_id.max(ack_ev);
+                }
+                if acked.request_id.is_some() {
+                    req_id = acked.request_id;
+                }
+            }
+        }
+        Ok((event_id, items, req_id))
+    }
+
+    async fn fetch_channel_tasks_snapshot(&self) -> Result<Vec<Value>, ConfluaClientError> {
+        let res = self.list_tasks(None, None, None, true).await?;
+        Ok(res
+            .data
+            .get("tasks")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    pub async fn inbox_wait(
+        &self,
+        member_id: Option<&str>,
+        timeout_secs: f64,
+        watch_tasks: bool,
+        task_ids: &[String],
+        auto_ack: bool,
+    ) -> ClientResult {
+        if !timeout_secs.is_finite() || timeout_secs <= 0.0 {
+            return Err(ConfluaClientError::new(
+                2,
+                "invalid_timeout",
+                "等待超时必须为大于 0 的有限数值",
+            ));
+        }
+        let channel_id = self
+            .channel_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ConfluaClientError::new(2, "channel_required", "请显式指定频道 ID"))?
+            .to_string();
+        let resolved_member_id = self.resolve_member_id(member_id).await?;
+        let task_filter: HashSet<String> = task_ids
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        let watch_tasks_enabled = watch_tasks || !task_filter.is_empty();
+
+        // Phase 1: Initial snapshot before opening WebSocket (zero-miss guarantee).
+        let (mut cursor_event_id, initial_items, initial_req_id) = self
+            .pull_inbox_with_optional_ack(&resolved_member_id, auto_ack)
+            .await?;
+        if !initial_items.is_empty() {
+            return Ok(ApiResult::new(
+                json!({
+                    "reason": "inbox",
+                    "channelId": channel_id,
+                    "memberId": resolved_member_id,
+                    "eventId": cursor_event_id,
+                    "items": initial_items,
+                    "tasks": [],
+                }),
+                initial_req_id,
+            ));
+        }
+
+        let mut baseline_task_statuses: HashMap<String, String> = HashMap::new();
+        if watch_tasks_enabled {
+            let tasks = self.fetch_channel_tasks_snapshot().await?;
+            let mut immediate_terminal = Vec::new();
+            for task in &tasks {
+                let Some(tid) = task.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let status = task
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                baseline_task_statuses.insert(tid.to_string(), status.clone());
+                if !task_filter.is_empty()
+                    && task_filter.contains(tid)
+                    && matches!(status.as_str(), "done" | "blocked")
+                {
+                    immediate_terminal.push(task.clone());
+                }
+            }
+            if !immediate_terminal.is_empty() {
+                return Ok(ApiResult::new(
+                    json!({
+                        "reason": "task",
+                        "channelId": channel_id,
+                        "memberId": resolved_member_id,
+                        "eventId": cursor_event_id,
+                        "items": [],
+                        "tasks": immediate_terminal,
+                    }),
+                    None,
+                ));
+            }
+        }
+
+        let detect_new_terminal_tasks = |tasks: &[Value],
+                                         baseline: &mut HashMap<String, String>|
+         -> Vec<Value> {
+            let mut newly_terminal = Vec::new();
+            for task in tasks {
+                let Some(tid) = task.get("id").and_then(Value::as_str) else {
+                    continue;
+                };
+                let status = task
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let prev = baseline.insert(tid.to_string(), status.clone());
+                let matches_filter = task_filter.is_empty() || task_filter.contains(tid);
+                let was_terminal = matches!(prev.as_deref(), Some("done" | "blocked"));
+                if matches_filter && matches!(status.as_str(), "done" | "blocked") && !was_terminal
+                {
+                    newly_terminal.push(task.clone());
+                }
+            }
+            newly_terminal
+        };
+
+        // Phase 2: Subscribe to channel WS event stream from `cursor_event_id`, with
+        // reconnect-after-repull to guarantee zero missed messages across disconnects.
+        let deadline = Instant::now() + Duration::from_secs_f64(timeout_secs);
+        let mut backoff = Duration::from_millis(150);
+
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let ws_req = self.build_event_stream_ws_request(&channel_id, cursor_event_id)?;
+            let connect_timeout = remaining.min(Duration::from_secs(10));
+            let ws_conn =
+                tokio::time::timeout(connect_timeout, tokio_tungstenite::connect_async(ws_req))
+                    .await;
+
+            if let Ok(Ok((mut ws_stream, _))) = ws_conn {
+                backoff = Duration::from_millis(150);
+                loop {
+                    let loop_now = Instant::now();
+                    if loop_now >= deadline {
+                        let _ = ws_stream.close(None).await;
+                        return Ok(ApiResult::new(
+                            json!({
+                                "reason": "timeout",
+                                "channelId": channel_id,
+                                "memberId": resolved_member_id,
+                                "eventId": cursor_event_id,
+                                "items": [],
+                                "tasks": [],
+                            }),
+                            None,
+                        ));
+                    }
+                    let wait_rem = deadline.saturating_duration_since(loop_now);
+                    match tokio::time::timeout(wait_rem, ws_stream.next()).await {
+                        Err(_) => {
+                            let _ = ws_stream.close(None).await;
+                            return Ok(ApiResult::new(
+                                json!({
+                                    "reason": "timeout",
+                                    "channelId": channel_id,
+                                    "memberId": resolved_member_id,
+                                    "eventId": cursor_event_id,
+                                    "items": [],
+                                    "tasks": [],
+                                }),
+                                None,
+                            ));
+                        }
+                        Ok(Some(Ok(WsMessage::Text(text)))) => {
+                            let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
+                                continue;
+                            };
+                            if let Some(next_ev) = frame.get("nextEventId").and_then(Value::as_i64)
+                            {
+                                cursor_event_id = cursor_event_id.max(next_ev);
+                            }
+                            let resync = frame
+                                .get("resyncRequired")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let events = frame
+                                .get("events")
+                                .and_then(Value::as_array)
+                                .map(Vec::as_slice)
+                                .unwrap_or(&[]);
+                            let inbox_trigger = resync
+                                || events.iter().any(|ev| {
+                                    matches!(
+                                        ev.get("kind").and_then(Value::as_str),
+                                        Some("delivery" | "message" | "clear")
+                                    )
+                                });
+                            let task_trigger = watch_tasks_enabled
+                                && (resync
+                                    || events.iter().any(|ev| {
+                                        ev.get("kind").and_then(Value::as_str) == Some("task")
+                                    }));
+
+                            if inbox_trigger {
+                                let (ev_id, items, req_id) = self
+                                    .pull_inbox_with_optional_ack(&resolved_member_id, auto_ack)
+                                    .await?;
+                                cursor_event_id = cursor_event_id.max(ev_id);
+                                if !items.is_empty() {
+                                    let _ = ws_stream.close(None).await;
+                                    return Ok(ApiResult::new(
+                                        json!({
+                                            "reason": "inbox",
+                                            "channelId": channel_id,
+                                            "memberId": resolved_member_id,
+                                            "eventId": cursor_event_id,
+                                            "items": items,
+                                            "tasks": [],
+                                        }),
+                                        req_id,
+                                    ));
+                                }
+                            }
+
+                            if task_trigger {
+                                let tasks = self.fetch_channel_tasks_snapshot().await?;
+                                let matched =
+                                    detect_new_terminal_tasks(&tasks, &mut baseline_task_statuses);
+                                if !matched.is_empty() {
+                                    let _ = ws_stream.close(None).await;
+                                    return Ok(ApiResult::new(
+                                        json!({
+                                            "reason": "task",
+                                            "channelId": channel_id,
+                                            "memberId": resolved_member_id,
+                                            "eventId": cursor_event_id,
+                                            "items": [],
+                                            "tasks": matched,
+                                        }),
+                                        None,
+                                    ));
+                                }
+                            }
+
+                            if resync {
+                                let _ = ws_stream.close(None).await;
+                                break;
+                            }
+                        }
+                        Ok(Some(Ok(WsMessage::Ping(payload)))) => {
+                            let _ = ws_stream.send(WsMessage::Pong(payload)).await;
+                        }
+                        Ok(Some(Ok(WsMessage::Pong(_))))
+                        | Ok(Some(Ok(WsMessage::Binary(_))))
+                        | Ok(Some(Ok(WsMessage::Frame(_)))) => {}
+                        Ok(Some(Ok(WsMessage::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Backoff before reconnecting and ALWAYS re-pull to avoid missing events during disconnect.
+            let after_disc = Instant::now();
+            if after_disc >= deadline {
+                break;
+            }
+            let sleep_for = backoff.min(deadline.saturating_duration_since(after_disc));
+            tokio::time::sleep(sleep_for).await;
+            backoff = (backoff * 2).min(Duration::from_secs(2));
+
+            let (ev_id, items, req_id) = self
+                .pull_inbox_with_optional_ack(&resolved_member_id, auto_ack)
+                .await?;
+            cursor_event_id = cursor_event_id.max(ev_id);
+            if !items.is_empty() {
+                return Ok(ApiResult::new(
+                    json!({
+                        "reason": "inbox",
+                        "channelId": channel_id,
+                        "memberId": resolved_member_id,
+                        "eventId": cursor_event_id,
+                        "items": items,
+                        "tasks": [],
+                    }),
+                    req_id,
+                ));
+            }
+            if watch_tasks_enabled {
+                let tasks = self.fetch_channel_tasks_snapshot().await?;
+                let matched = detect_new_terminal_tasks(&tasks, &mut baseline_task_statuses);
+                if !matched.is_empty() {
+                    return Ok(ApiResult::new(
+                        json!({
+                            "reason": "task",
+                            "channelId": channel_id,
+                            "memberId": resolved_member_id,
+                            "eventId": cursor_event_id,
+                            "items": [],
+                            "tasks": matched,
+                        }),
+                        None,
+                    ));
+                }
+            }
+        }
+
+        Ok(ApiResult::new(
+            json!({
+                "reason": "timeout",
+                "channelId": channel_id,
+                "memberId": resolved_member_id,
+                "eventId": cursor_event_id,
+                "items": [],
+                "tasks": [],
             }),
             None,
         ))

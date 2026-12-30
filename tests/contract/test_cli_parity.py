@@ -32,6 +32,7 @@ EXPECTED_TOP_LEVEL_COMMANDS = frozenset(
         "worktree",
     }
 )
+RUST_ONLY_TOP_LEVEL_COMMANDS = frozenset({"inbox"})
 
 
 def _extract_commands_from_help(help_text: str) -> set[str]:
@@ -106,7 +107,12 @@ def test_cli_help_lists_all_top_level_commands(
     result = contract_target.run(["--help"], env=isolated_env.env, cwd=isolated_env.root)
     assert result.returncode == 0, f"stderr={result.stderr!r}"
     commands = _extract_commands_from_help(result.stdout)
-    assert commands == EXPECTED_TOP_LEVEL_COMMANDS
+    expected = (
+        EXPECTED_TOP_LEVEL_COMMANDS | RUST_ONLY_TOP_LEVEL_COMMANDS
+        if contract_target.is_rust
+        else EXPECTED_TOP_LEVEL_COMMANDS
+    )
+    assert commands == expected
 
 
 def test_cli_crud_parity_and_output_flag_positions(

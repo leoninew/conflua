@@ -26,6 +26,7 @@ from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 from contract.conftest import (
     DESKTOP_TOKEN_HEADER,
     EXPECTED_SQLITE_REVISION,
+    RUST_SQLITE_REVISION,
     LiveServer,
     _prepare_isolated_dirs,
     default_python_cli_command,
@@ -486,17 +487,29 @@ def test_python_to_rust_to_python_upgrade_and_rollback_lossless(tmp_path: Path) 
             body={"title": f"task-from-{middle_label}", "dependsOnTaskIds": [task_py["id"]]},
         )
 
-    assert _read_sqlite_revision(db_path) == [EXPECTED_SQLITE_REVISION]
+    mid_revisions = _read_sqlite_revision(db_path)
+    explicit_rust_env = bool(os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip())
+    if rust_cmd is None:
+        assert mid_revisions == [EXPECTED_SQLITE_REVISION]
+    elif explicit_rust_env:
+        assert mid_revisions == [RUST_SQLITE_REVISION]
+    else:
+        assert mid_revisions in ([RUST_SQLITE_REVISION], [EXPECTED_SQLITE_REVISION])
     assert _read_device_id(user_root) == seeded_device_id
     assert _read_remote_user_version(remote_db_path) == REMOTE_ACCESS_SCHEMA_VERSION
 
-    # Step 3: Rollback to Python server on the exact same data directory.
+    # Step 3: Restart on the exact same data directory.
+    # For Rust-only 0006 evolution (Q1), verify lossless persistence across Rust restart;
+    # at 0005 (Python baseline or pre-0006 release binary), verify Python rollback/restart.
+    upgraded_to_rust_only = mid_revisions == [RUST_SQLITE_REVISION]
+    step3_cmd = rust_cmd if (upgraded_to_rust_only and rust_cmd is not None) else py_cmd
+    step3_label = "rust-restart" if upgraded_to_rust_only else "python-rollback"
     with _run_server_on_dir(
         root=tmp_path,
         user_root=user_root,
         env=env,
-        command=py_cmd,
-        label="python-rollback",
+        command=step3_cmd,
+        label=step3_label,
     ) as rb_server:
         rb_msgs = _api_json(
             rb_server,
@@ -529,6 +542,6 @@ def test_python_to_rust_to_python_upgrade_and_rollback_lossless(tmp_path: Path) 
         )
         assert rb_state["config"]["serverDeviceId"] == seeded_device_id
 
-    assert _read_sqlite_revision(db_path) == [EXPECTED_SQLITE_REVISION]
+    assert _read_sqlite_revision(db_path) == mid_revisions
     assert _read_device_id(user_root) == seeded_device_id
     assert _read_remote_user_version(remote_db_path) == REMOTE_ACCESS_SCHEMA_VERSION

@@ -6,6 +6,7 @@ import sqlite3
 from contract.conftest import (
     EXPECTED_SQLITE_REVISION,
     EXPECTED_SQLITE_TABLES,
+    RUST_SQLITE_REVISION,
     ContractTarget,
     IsolatedEnv,
 )
@@ -45,10 +46,13 @@ def test_migrate_creates_schema_and_is_idempotent(
     assert first.stderr == ""
     _assert_migrated_envelope(first.stdout)
 
+    expected_revision = (
+        RUST_SQLITE_REVISION if contract_target.is_rust else EXPECTED_SQLITE_REVISION
+    )
     assert isolated_env.db_path.is_file()
     tables, revisions = _read_sqlite_schema_state(str(isolated_env.db_path))
     assert tables >= EXPECTED_SQLITE_TABLES
-    assert revisions == [EXPECTED_SQLITE_REVISION]
+    assert revisions == [expected_revision]
 
     second = contract_target.run(
         ["-o", "json", "migrate"], env=isolated_env.env, cwd=isolated_env.root
@@ -59,7 +63,7 @@ def test_migrate_creates_schema_and_is_idempotent(
 
     tables_after, revisions_after = _read_sqlite_schema_state(str(isolated_env.db_path))
     assert tables_after >= EXPECTED_SQLITE_TABLES
-    assert revisions_after == [EXPECTED_SQLITE_REVISION]
+    assert revisions_after == [expected_revision]
 
 
 def test_migrate_invalid_dsn_exits_with_error_code(

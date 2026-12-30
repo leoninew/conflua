@@ -500,11 +500,94 @@
     {
       "annotations": {
         "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false
+      },
+      "description": "Idempotently acknowledge pull-mode inbox deliveries for the caller member by delivery_ids and/or up_to_seq.",
+      "inputSchema": {
+        "properties": {
+          "delivery_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Delivery Ids"
+          },
+          "up_to_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Up To Seq"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "inbox_ackArguments"
+      },
+      "name": "inbox_ack"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true
+      },
+      "description": "Pull pending (or also acknowledged) pull-mode inbox deliveries for the caller member in a channel.",
+      "inputSchema": {
+        "properties": {
+          "limit": {
+            "default": 50,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "include_acked": {
+            "default": false,
+            "title": "Include Acked",
+            "type": "boolean"
+          },
+          "channel_id": {
+            "title": "Channel Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel_id"
+        ],
+        "type": "object",
+        "title": "inbox_pullArguments"
+      },
+      "name": "inbox_pull"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Add an agent member (Codex/Antigravity/Grok/Claude) or an unbound member.\n\n        Choose session={kind: new, model, runtime?, reasoningEffort?} or\n        {kind: existing, id, runtime?}. runtime defaults to codex. New sessions start in\n        the target channel workingPath; existing sessions must have cwd == target workingPath\n        and do not accept model or reasoningEffort. Works cross-channel without joining first.\n        ",
+      "description": "Add an agent member (Codex/Antigravity/Grok/Claude) or an unbound member.\n\n        Choose session={kind: new, model, runtime?, reasoningEffort?} or\n        {kind: existing, id, runtime?, hostingMode?}. runtime defaults to codex. New sessions start in\n        the target channel workingPath; existing sessions must have cwd == target workingPath\n        and do not accept model or reasoningEffort. Pass hosting_mode='external' for an external\n        terminal/IDE session that consumes messages via inbox pull/wait. Works cross-channel without joining first.\n        ",
       "inputSchema": {
         "properties": {
           "name": {
@@ -549,6 +632,18 @@
             "default": null,
             "title": "Group Id"
           },
+          "hosting_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HostingMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hosting Mode"
+          },
           "channel_id": {
             "title": "Channel Id",
             "type": "string"
@@ -569,6 +664,13 @@
             ],
             "type": "string"
           },
+          "HostingMode": {
+            "enum": [
+              "managed",
+              "external"
+            ],
+            "type": "string"
+          },
           "ExistingMemberSession": {
             "additionalProperties": false,
             "properties": {
@@ -586,6 +688,18 @@
               "runtime": {
                 "$ref": "#/$defs/AgentRuntime",
                 "default": "codex"
+              },
+              "hostingMode": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/HostingMode"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Hosting Mode"
               }
             },
             "required": [
@@ -661,6 +775,18 @@
             "$ref": "#/$defs/AgentRuntime",
             "default": "codex"
           },
+          "hosting_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HostingMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hosting Mode"
+          },
           "channel_id": {
             "title": "Channel Id",
             "type": "string"
@@ -679,6 +805,13 @@
               "antigravity",
               "grok",
               "claude"
+            ],
+            "type": "string"
+          },
+          "HostingMode": {
+            "enum": [
+              "managed",
+              "external"
             ],
             "type": "string"
           }
@@ -1324,6 +1457,18 @@
             "default": null,
             "title": "Target Channel Id"
           },
+          "hosting_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/HostingMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Hosting Mode"
+          },
           "channel_id": {
             "title": "Channel Id",
             "type": "string"
@@ -1334,6 +1479,15 @@
           "channel_id"
         ],
         "type": "object",
+        "$defs": {
+          "HostingMode": {
+            "enum": [
+              "managed",
+              "external"
+            ],
+            "type": "string"
+          }
+        },
         "title": "member_updateArguments"
       },
       "name": "member_update"

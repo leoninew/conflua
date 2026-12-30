@@ -25,6 +25,7 @@ from conflua import __version__
 
 EXPECTED_VERSION = __version__
 EXPECTED_SQLITE_REVISION = "sqlite_dispatch_leases_20261228"
+RUST_SQLITE_REVISION = "sqlite_external_session_inbox_20261230"
 EXPECTED_SQLITE_TABLES = frozenset(
     {
         "alembic_version",
@@ -68,6 +69,13 @@ REQUIRED_WINDOW_KEYS = frozenset(
 DESKTOP_TOKEN_HEADER = "X-Conflua-Desktop-Token"
 MCP_PROTOCOL_VERSION = "2025-03-26"
 FULL_MCP_TOOL_COUNT = 55
+RUST_EXTRA_MCP_TOOLS = frozenset({"inbox_pull", "inbox_ack"})
+RUST_FULL_MCP_TOOL_COUNT = FULL_MCP_TOOL_COUNT + len(RUST_EXTRA_MCP_TOOLS)
+RUST_EXTRA_MCP_TOOL_ARGS: dict[str, frozenset[str]] = {
+    "member_add": frozenset({"hosting_mode"}),
+    "member_bind": frozenset({"hosting_mode"}),
+    "member_update": frozenset({"hosting_mode"}),
+}
 _AMBIENT_CONTEXT_ENV_KEYS = (
     "CONFLUA_SESSION_ID",
     "CODEX_THREAD_ID",
@@ -220,6 +228,12 @@ def _prepare_isolated_dirs(root: Path) -> tuple[Path, Path, Path, dict[str, str]
 class ContractTarget:
     command: tuple[str, ...]
     is_poc: bool
+
+    @property
+    def is_rust(self) -> bool:
+        if not self.command:
+            return False
+        return Path(self.command[0]).stem.lower() == "conflua-cli"
 
     def run(
         self,

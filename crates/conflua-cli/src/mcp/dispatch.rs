@@ -56,6 +56,9 @@ const STRICT_AND_LOCAL_AND_TASK_TOOLS: &[&str] = &[
     "task_create",
     "task_update",
     "task_delete",
+    // INBOX_TOOLS
+    "inbox_pull",
+    "inbox_ack",
 ];
 
 #[cfg(test)]
@@ -72,6 +75,8 @@ const ALL_TOOLS: &[&str] = &[
     "channel_worktree_removal_preview",
     "codex_queue_list",
     "image_upload",
+    "inbox_ack",
+    "inbox_pull",
     "member_add",
     "member_bind",
     "member_catalog",
@@ -513,7 +518,12 @@ pub async fn call_tool(
             let member_name = req_str(args, "name")?;
             let session = opt_value(args, "session");
             let group_id = opt_str(args, "group_id")?;
-            map_client(caller.member_add(member_name, session, group_id).await)
+            let hosting_mode = opt_str(args, "hosting_mode")?;
+            map_client(
+                caller
+                    .member_add(member_name, session, group_id, hosting_mode)
+                    .await,
+            )
         }
         "member_update" => {
             let caller = scoped_caller(client, meta_session, args)?;
@@ -523,6 +533,7 @@ pub async fn call_tool(
             let clear_group = opt_bool(args, "clear_group", false)?;
             let session_name = opt_str(args, "session_name")?;
             let target_channel_id = opt_str(args, "target_channel_id")?;
+            let hosting_mode = opt_str(args, "hosting_mode")?;
             map_client(
                 caller
                     .member_update(
@@ -532,6 +543,7 @@ pub async fn call_tool(
                         clear_group,
                         session_name,
                         target_channel_id,
+                        hosting_mode,
                     )
                     .await,
             )
@@ -622,7 +634,12 @@ pub async fn call_tool(
             let member_id = req_str(args, "member_id")?;
             let session_id = req_str(args, "session_id")?;
             let runtime = opt_str(args, "runtime")?.unwrap_or("codex");
-            map_client(caller.member_bind(member_id, session_id, runtime).await)
+            let hosting_mode = opt_str(args, "hosting_mode")?;
+            map_client(
+                caller
+                    .member_bind(member_id, session_id, runtime, hosting_mode)
+                    .await,
+            )
         }
         "member_unbind" => {
             let caller = scoped_caller(client, meta_session, args)?;
@@ -763,6 +780,18 @@ pub async fn call_tool(
             let file_path = req_str(args, "file_path")?;
             map_client(caller.image_upload(file_path).await)
         }
+        "inbox_pull" => {
+            let caller = scoped_caller(client, meta_session, args)?;
+            let limit = opt_i64(args, "limit")?.unwrap_or(50);
+            let include_acked = opt_bool(args, "include_acked", false)?;
+            map_client(caller.inbox_pull(None, limit, include_acked).await)
+        }
+        "inbox_ack" => {
+            let caller = scoped_caller(client, meta_session, args)?;
+            let delivery_ids = opt_str_vec(args, "delivery_ids")?.unwrap_or_default();
+            let up_to_seq = opt_i64(args, "up_to_seq")?;
+            map_client(caller.inbox_ack(None, &delivery_ids, up_to_seq).await)
+        }
         other => Err(DispatchError::InvalidParams(format!(
             "Unknown tool: {other}"
         ))),
@@ -774,10 +803,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_tools_has_exactly_55_unique_entries() {
+    fn all_tools_has_exactly_57_unique_entries() {
         let unique: std::collections::HashSet<&str> = ALL_TOOLS.iter().copied().collect();
-        assert_eq!(unique.len(), 55);
-        assert_eq!(ALL_TOOLS.len(), 55);
+        assert_eq!(unique.len(), 57);
+        assert_eq!(ALL_TOOLS.len(), 57);
         for name in STRICT_AND_LOCAL_AND_TASK_TOOLS {
             assert!(unique.contains(name), "strict tool {name} missing");
         }
