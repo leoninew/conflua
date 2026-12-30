@@ -24,6 +24,18 @@ import type {
   UpdateRoom,
 } from "@/services/roomApi";
 
+function isSameRoom(left: Room, right: Room): boolean {
+  return (
+    left.id === right.id &&
+    left.name === right.name &&
+    left.workspacePath === right.workspacePath &&
+    left.rawWorkspacePath === right.rawWorkspacePath &&
+    left.description === right.description &&
+    (left.createdAt ?? null) === (right.createdAt ?? null) &&
+    (left.repositoryKey ?? null) === (right.repositoryKey ?? null)
+  );
+}
+
 function orderedMessages(messages: RoomMessage[]): RoomMessage[] {
   return [...new Map(messages.map((message) => [message.id, message])).values()].sort(
     (left, right) => left.seq - right.seq,
@@ -209,9 +221,10 @@ export const useRoomsStore = defineStore("rooms", () => {
 
   function updateRoomName(room: Room): void {
     const index = rooms.value.findIndex((candidate) => candidate.id === room.id);
-    if (index !== -1) {
-      rooms.value.splice(index, 1, room);
+    if (index === -1 || isSameRoom(rooms.value[index], room)) {
+      return;
     }
+    rooms.value.splice(index, 1, room);
   }
 
   function syncMetadata(metadata: RoomMetadata, channelId: string): void {

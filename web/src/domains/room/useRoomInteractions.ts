@@ -231,8 +231,28 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
   });
 
   async function selectChannelFromMobile(channelId: string): Promise<void> {
+    const roomId = currentRoomId.value;
+    const targetChannel = roomId
+      ? (channelsStore.channel(roomId, channelId) ??
+        channelsStore.archivedChannels(roomId).find((candidate) => candidate.id === channelId))
+      : undefined;
+    const targetArchived = targetChannel?.status === "archived";
+    options.withoutMainTabPersist(() => {
+      activeMainTab.value = "chat";
+    });
+    if (roomId && targetChannel && !targetArchived) {
+      options.saveMainTab(roomId, "chat");
+    }
     await dataSync.selectChannel(channelId);
-    activeMainTab.value = "chat";
+    if (
+      roomId &&
+      !targetChannel &&
+      currentRoomId.value === roomId &&
+      !isArchivedChannel.value &&
+      activeMainTab.value === "chat"
+    ) {
+      options.saveMainTab(roomId, "chat");
+    }
   }
 
   function syncDraftTargetsWhenUnmounted(
@@ -311,6 +331,9 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
 
   async function selectGroup(group: MemberGroup | null): Promise<void> {
     roomPanel.selectGroup(group);
+    if (isArchivedChannel.value) {
+      return;
+    }
     composer.value?.selectGroup(group?.id ?? null);
     if (group === null) {
       syncDraftTargetsWhenUnmounted(activeAgents.value.map((member) => member.id));

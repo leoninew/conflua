@@ -80,9 +80,13 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
     members: options.activeAgents.value,
     groups: options.orderedGroups.value,
     treeOrder: options.treeOrder.value,
-    snapshot: options.snapshot.value!,
+    snapshot: options.snapshot.value,
     channelId: options.currentChannelId.value,
-    busy: options.sending.value || mutations.saving.value || mutations.clearing.value,
+    busy:
+      options.sending.value ||
+      mutations.saving.value ||
+      mutations.clearing.value ||
+      !options.snapshot.value,
     selectedMemberId: options.selectedMemberId.value,
     selectedGroupId: options.selectedGroupId.value,
     interruptingMemberIds: options.interruptingMemberIds.value,

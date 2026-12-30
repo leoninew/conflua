@@ -220,6 +220,7 @@
                         </DropdownMenuItem>
                         <DropdownMenuItem
                           class="room-menu-action"
+                          :disabled="busy"
                           @select="addToFolder(item.value)"
                         >
                           <AppIcon name="plus" />{{ t("sidebar.addMember") }}
@@ -251,12 +252,14 @@
                         <template v-if="item.value.kind === 'group'">
                           <DropdownMenuItem
                             class="room-menu-action"
+                            :disabled="busy"
                             @select="$emit('editGroup', item.value.group)"
                           >
                             <AppIcon name="edit" />{{ t("groups.edit") }}
                           </DropdownMenuItem>
                           <DropdownMenuItem
                             class="room-menu-action room-menu-danger"
+                            :disabled="busy"
                             @select="$emit('deleteGroup', item.value.group)"
                           >
                             <AppIcon name="trash" />{{ t("common.delete") }}
@@ -275,8 +278,8 @@
                         item.value.member,
                         memberSessionRuntime(
                           item.value.member,
-                          snapshot.members,
-                          snapshot.sessions,
+                          snapshot?.members ?? [],
+                          snapshot?.sessions ?? [],
                         ),
                       )
                     "
@@ -294,7 +297,7 @@
                       </span>
                     </TooltipTrigger>
                     <MemberTreeTooltip
-                      v-if="open && !draggingKey && !openMenuKey"
+                      v-if="open && !draggingKey && !openMenuKey && snapshot"
                       :room-id="snapshot.room.id"
                       :channel-id="readonly ? undefined : channelId"
                       :readonly="readonly"
@@ -479,7 +482,7 @@
   const props = defineProps<{
     readonly?: boolean;
     tapOpensMenu?: boolean;
-    snapshot: RoomSnapshot;
+    snapshot?: RoomSnapshot;
     channelId?: string;
     members?: Member[];
     groups?: MemberGroup[];
@@ -521,14 +524,15 @@
   }>();
 
   const humanMember = computed(() =>
-    props.snapshot.members.find((member) => member.kind === "human" && !member.deletedAt),
+    props.snapshot?.members.find((member) => member.kind === "human" && !member.deletedAt),
   );
   const activeMembers = computed(
     () =>
       props.members ??
-      props.snapshot.members.filter((member) => member.kind === "agent" && !member.deletedAt),
+      props.snapshot?.members.filter((member) => member.kind === "agent" && !member.deletedAt) ??
+      [],
   );
-  const activeGroups = computed(() => props.groups ?? props.snapshot.groups ?? []);
+  const activeGroups = computed(() => props.groups ?? props.snapshot?.groups ?? []);
   const panelTree = computed(() =>
     buildPanelTree(activeGroups.value, activeMembers.value, props.treeOrder ?? []),
   );

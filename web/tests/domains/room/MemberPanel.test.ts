@@ -511,4 +511,24 @@ describe("MemberPanel folder batch session close menu", () => {
     expect(onFilterMemberMessages.mock.calls[0]?.[0]).toMatchObject({ kind: "human" });
     expect(onFilterMemberMessages.mock.calls[1]?.[0]).toMatchObject({ id: "frontend-worker" });
   });
+
+  it("renders safely when snapshot is temporarily undefined during uncached channel load", async () => {
+    const app = createSSRApp({
+      render: () =>
+        h(MemberPanel, {
+          snapshot: undefined,
+          channelId: "ch-uncached",
+          members: [],
+          groups: [],
+          busy: true,
+          interruptingMemberIds: [],
+          resumingMemberIds: [],
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+
+    const html = await renderToString(app);
+    expect(html).toContain("sidebar-member-list");
+  });
 });

@@ -175,4 +175,76 @@ describe("useRoomSidebarBindings", () => {
     expect(closeMemberSessions).toHaveBeenCalledTimes(2);
     expect(resumeMembers).toHaveBeenCalledTimes(2);
   });
+
+  it("handles undefined snapshot safely while switching to an uncached channel", () => {
+    const mutations = {
+      saving: ref(false),
+      clearing: ref(false),
+      archiving: ref(false),
+      editChannel: vi.fn(),
+      openArchive: vi.fn(),
+      openClear: vi.fn(),
+      openRestore: vi.fn(),
+      openDelete: vi.fn(),
+      openChannelCreate: vi.fn(),
+      moveMemberToGroup: vi.fn(),
+      moveGroupToParent: vi.fn(),
+      editMember: vi.fn(),
+      openMemberGroup: vi.fn(),
+      openMemberSetup: vi.fn(),
+    } as unknown as ReturnType<typeof useRoomResourceMutations>;
+    const rawTreeOrder = ref<string[]>([]);
+    const treeOrder = computed({
+      get: () => rawTreeOrder.value,
+      set: (value: string[]) => {
+        rawTreeOrder.value = value;
+      },
+    });
+
+    const bindings = useRoomSidebarBindings({
+      currentRoomId: ref("room-1"),
+      currentChannelId: ref("channel-2"),
+      defaultChannel: computed(() => undefined),
+      archivedChannels: computed(() => []),
+      archivedTotal: computed(() => 0),
+      isArchivedChannel: computed(() => false),
+      activeAgents: computed(() => []),
+      orderedGroups: computed(() => []),
+      treeOrder,
+      snapshot: computed(() => undefined),
+      sending: ref(false),
+      selectedMemberId: ref<string>(),
+      selectedGroupId: ref<string | null | undefined>(),
+      selectedDirectoryId: computed(() => undefined),
+      interruptingMemberIds: computed(() => []),
+      resumingMemberIds: computed(() => []),
+      closingSessionMemberIds: computed(() => []),
+      batchResuming: computed(() => false),
+      batchClosingSessions: computed(() => false),
+      sessionNameMaxLength: ref(24),
+      mutations,
+      moveChannel: vi.fn(),
+      selectChannelDesktop: vi.fn(async () => {}),
+      selectChannelFromMobile: vi.fn(async () => {}),
+      viewChannelDetails: vi.fn(),
+      interruptMember: vi.fn(),
+      resumeMember: vi.fn(),
+      closeMemberSession: vi.fn(),
+      closeMemberSessions: vi.fn(),
+      resumeMembers: vi.fn(),
+      openMemberTerminal: vi.fn(),
+      viewMemberDetails: vi.fn(),
+      viewGroupDetails: vi.fn(),
+      selectMember: vi.fn(async () => {}),
+      selectGroup: vi.fn(async () => {}),
+      messageMember: vi.fn(async () => {}),
+      filterMemberMessages: vi.fn(async () => {}),
+      messageGroup: vi.fn(async () => {}),
+    });
+
+    expect(bindings.memberPanelProps.value.snapshot).toBeUndefined();
+    expect(bindings.memberPanelProps.value.busy).toBe(true);
+    expect(bindings.memberPanelProps.value.members).toEqual([]);
+    expect(bindings.memberPanelProps.value.groups).toEqual([]);
+  });
 });

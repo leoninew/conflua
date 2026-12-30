@@ -801,8 +801,9 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     channelsStore.retainArchived(roomId, channelId);
     cancelQueries();
     const scope = roomsStore.snapshotKey(roomId, channelId);
-    loadedQueryKey.value = undefined;
-    delete roomsStore.snapshots[scope];
+    const hasCachedSnapshot = Boolean(roomsStore.snapshots[scope]);
+    loadedQueryKey.value =
+      hasCachedSnapshot && requestedSeq === undefined ? currentQueryKey.value : undefined;
     options.onBeforeOpenChannel();
     roomPanel.changeChannel();
     if (showDetails || isArchivedChannel.value) {
@@ -821,7 +822,14 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
       await focusRequestedSeqMessage(roomId, channelId, requestedSeq);
       return;
     }
-    if (!(await loadRoom({ initial: true }))) {
+    const loadPromise = loadRoom({ initial: true, preservePosition: false });
+    if (hasCachedSnapshot) {
+      await nextTick();
+      if (currentRoomId.value === roomId && currentChannelId.value === channelId) {
+        timeline.value?.scrollToEnd();
+      }
+    }
+    if (!(await loadPromise)) {
       return;
     }
     await nextTick();
@@ -852,8 +860,19 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     }
     if (currentRoomId.value && !currentChannelId.value) {
       await openRoom(currentRoomId.value, options.getProps().channelId);
-    } else if (currentRoomId.value) {
-      await loadRoom();
+    } else if (currentRoomId.value && currentChannelId.value) {
+      const roomId = currentRoomId.value;
+      const channelId = currentChannelId.value;
+      const wasInitialEmpty = !messagesCurrent.value;
+      if (!(await loadRoom(wasInitialEmpty ? { preservePosition: false } : {}))) {
+        return;
+      }
+      if (wasInitialEmpty) {
+        await nextTick();
+        if (currentRoomId.value === roomId && currentChannelId.value === channelId) {
+          timeline.value?.scrollToEnd();
+        }
+      }
     } else {
       await initialize();
     }

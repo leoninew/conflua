@@ -744,12 +744,28 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     (setupState.handleScrollToBottomClick as () => void)();
     expect(onLatest).toHaveBeenCalledTimes(1);
 
-    // Switching channelKey resets collapsedIds and unreadCount (long messages default to expanded)
+    // Simulate scrolled away + open lightbox before switching channelKey.
     hasNewer.value = false;
+    timelineNode.scrollTop = 200;
+    (setupState.sticky as { syncPinned: () => void }).syncPinned();
+    setupState.lightboxOpen = true;
+    await nextTick();
+    expect(setupState.showScrollToBottom).toBe(true);
+    expect(setupState.lightboxOpen).toBe(true);
+
+    // Switching channelKey resets collapsedIds, sticky pinned/distance, lightboxOpen, and unreadCount.
     channelKey.value = "room-1:ch-2";
     messages.value = [makeMessage("msg-long", 1, "m-agent", longContent)];
     await nextTick();
     expect(getRow().isCollapsed).toBe(false);
+    expect(setupState.unreadCount).toBe(0);
+    expect(setupState.showScrollToBottom).toBe(false);
+    expect((setupState.sticky as { isPinned: () => boolean }).isPinned()).toBe(true);
+    expect(setupState.lightboxOpen).toBe(false);
+
+    // Arriving messages in the newly opened pinned channel must not falsely accumulate unreadCount.
+    messages.value = [...messages.value, makeMessage("msg-next", 2, "m-user", "Follow-up")];
+    await nextTick();
     expect(setupState.unreadCount).toBe(0);
   });
 });

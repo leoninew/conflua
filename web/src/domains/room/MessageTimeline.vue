@@ -474,7 +474,9 @@
         lastChannelKey = channelKey;
         collapsedIds.value = new Set();
         openMessageMenuId.value = null;
+        lightboxOpen.value = false;
         unreadCount.value = 0;
+        sticky.markPinned(true);
         lastTailSeq = nextTailSeq;
         return;
       }

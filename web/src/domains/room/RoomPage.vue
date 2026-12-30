@@ -1,6 +1,6 @@
 <template>
-  <RoomLoadingSkeleton v-if="!snapshot && dataSync.loading.value" :visible="true" />
-  <div v-else-if="!snapshot" class="room-initial-state">
+  <RoomLoadingSkeleton v-if="!hasRoomContext && dataSync.loading.value" :visible="true" />
+  <div v-else-if="!hasRoomContext" class="room-initial-state">
     <template v-if="dataSync.loadError.value">
       <AppIcon name="chat" />
       <h1>{{ t("room.unavailable") }}</h1>
@@ -293,7 +293,7 @@
           </div>
           <div v-else-if="dataSync.loadError.value" class="room-alert" role="alert">
             <span>{{ translateMessage(dataSync.loadError.value) }}</span>
-            <button type="button" @click="dataSync.loadRoom()">{{ t("common.retry") }}</button>
+            <button type="button" @click="dataSync.retry()">{{ t("common.retry") }}</button>
           </div>
           <RoomConnectionBanner
             :offline="!network.isOnline.value"
@@ -307,8 +307,12 @@
             :channel-key="timelineChannelKey"
             :readonly="isArchivedChannel"
             :messages="timelineMessages"
-            :has-more="search.timelineFilterActive.value ? search.hasMore.value : snapshot.hasMore"
-            :has-newer="search.timelineFilterActive.value ? false : snapshot.hasNewer"
+            :has-more="
+              search.timelineFilterActive.value
+                ? search.hasMore.value
+                : (snapshot?.hasMore ?? false)
+            "
+            :has-newer="search.timelineFilterActive.value ? false : (snapshot?.hasNewer ?? false)"
             :loading-older="
               search.timelineFilterActive.value
                 ? search.loadingMore.value
@@ -321,7 +325,7 @@
                 : dataSync.loadError.value !== null && !dataSync.messagesCurrent.value
             "
             :members="orderedMembers"
-            :sessions="snapshot.sessions"
+            :sessions="snapshot?.sessions ?? []"
             :skill-descriptions="skillDescriptions"
             :selected-message-id="detailMessage?.id"
             :jump-target-message-id="dataSync.jumpTargetMessageId.value"
@@ -393,19 +397,19 @@
           </footer>
           <RoomComposer
             v-else
-            :key="`${snapshot.room.id}:${currentChannelId}`"
+            :key="`${currentRoomId ?? ''}:${currentChannelId ?? ''}`"
             ref="composer"
             v-model:draft="drafts[composerScope]"
-            :channel-id="currentChannelId!"
-            :room-id="snapshot.room.id"
+            :channel-id="currentChannelId ?? ''"
+            :room-id="snapshot?.room.id ?? currentRoomId ?? ''"
             :members="orderedMembers"
             :groups="orderedGroups"
             :messages="dataSync.messagesCurrent.value ? visibleMessages : []"
-            :sessions="snapshot.sessions"
+            :sessions="snapshot?.sessions ?? []"
             :reply-to="replyTo"
             :send-failure="interactions.sendFailure.value"
             :sending="sending || mutations.clearing.value"
-            :ready="true"
+            :ready="Boolean(snapshot)"
             :collapsible="mobile"
             :catalog="capabilities.catalog.value"
             :skill-descriptions="skillDescriptions"
@@ -493,8 +497,8 @@
         v-else
         :readonly="isArchivedChannel"
         :details-tab="detailsTab"
-        :room-id="snapshot.room.id"
-        :channel-id="currentChannelId!"
+        :room-id="snapshot?.room.id ?? currentRoomId ?? ''"
+        :channel-id="currentChannelId ?? ''"
         :message="detailMessage"
         :channel="detailChannel"
         :member="detailMember"
@@ -504,7 +508,7 @@
         :members="orderedMembers"
         :groups="orderedGroups"
         :tree-order="treeOrder"
-        :sessions="snapshot.sessions"
+        :sessions="snapshot?.sessions ?? []"
         :interrupting-member-ids="interruptingMemberIds"
         :resuming-member-ids="resumingMemberIds"
         :closing-session-member-ids="closingSessionMemberIds"
@@ -514,7 +518,8 @@
           sending ||
           mutations.saving.value ||
           mutations.clearing.value ||
-          messageDelete.deleting.value
+          messageDelete.deleting.value ||
+          !snapshot
         "
         @select-details-tab="roomPanel.selectDetailsTab"
         @collapse="collapse"
@@ -678,6 +683,7 @@
     normalizeSessionNameMaxLength,
   } from "@/services/appInfoApi";
   import { markWorkspaceFrameMounted } from "@/services/appFrameReadiness";
+  import { roomCacheKey } from "@/services/cacheKeys";
   import {
     consumeAndroidPendingShare,
     sharedImageToFile,
@@ -751,6 +757,20 @@
   );
   const currentRoom = computed(
     () => snapshot.value?.room ?? roomsStore.rooms.find((room) => room.id === currentRoomId.value),
+  );
+  const currentRoomChannelsLoaded = computed(() =>
+    Boolean(
+      currentRoomId.value &&
+      channelsStore.loadedRooms[roomCacheKey(currentRoomId.value, "channels")],
+    ),
+  );
+  const hasRoomContext = computed(() =>
+    Boolean(
+      snapshot.value ||
+      (currentRoomId.value &&
+        currentChannelId.value &&
+        (currentRoom.value || currentRoomChannelsLoaded.value)),
+    ),
   );
   const messageWorkspaceImageContext = computed<WorkspaceImageContext | undefined>(() => {
     const roomId = currentRoomId.value;
@@ -1232,7 +1252,7 @@
 
   const skeletonVisible = useDelayedSkeleton(
     () => active.value && dataSync.loading.value && !dataSync.messagesCurrent.value,
-    () => (snapshot.value ? dataSync.currentQueryKey.value : "initial"),
+    () => dataSync.currentQueryKey.value || "initial",
   );
 
   const { interruptingMemberIds, interruptMember } = useMemberInterrupt(
@@ -1428,7 +1448,7 @@
     return true;
   }
 
-  const workbenchShortcutsEnabled = () => active.value && !mobile.value && Boolean(snapshot.value);
+  const workbenchShortcutsEnabled = () => active.value && !mobile.value && hasRoomContext.value;
 
   useKeyboardShortcut(
     "focus-composer",

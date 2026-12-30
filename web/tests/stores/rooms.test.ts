@@ -587,4 +587,26 @@ describe("room state", () => {
     expect(store.rooms.map((room) => room.id)).toEqual(["room-1", "room-2"]);
     expect(store.entryRoomId()).toBe("room-1");
   });
+
+  it("skips replacing room entries when sync/syncMetadata receives identical room fields", () => {
+    const store = useRoomsStore();
+    const initial = roomFixture();
+    store.rooms = [{ ...initial.room }];
+    const storedRoom = store.rooms[0];
+    const spliceSpy = vi.spyOn(store.rooms, "splice");
+
+    store.sync({ ...initial, room: { ...initial.room } }, "channel-default");
+    expect(spliceSpy).not.toHaveBeenCalled();
+    expect(store.rooms[0]).toBe(storedRoom);
+
+    store.syncMetadata({ ...initial, eventId: 20, room: { ...initial.room } }, "channel-default");
+    expect(spliceSpy).not.toHaveBeenCalled();
+    expect(store.rooms[0]).toBe(storedRoom);
+
+    const renamedRoom = { ...initial.room, name: "Updated Project" };
+    store.syncMetadata({ ...initial, eventId: 21, room: renamedRoom }, "channel-default");
+    expect(spliceSpy).toHaveBeenCalledTimes(1);
+    expect(store.rooms[0]).toEqual(renamedRoom);
+    expect(store.rooms[0]?.name).toBe("Updated Project");
+  });
 });
