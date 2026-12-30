@@ -36,7 +36,14 @@ pub(crate) fn validate_existing_dir(
 }
 
 pub(crate) fn normalize_workspace_path(raw: &str) -> String {
-    let normalized = raw.replace('\\', "/");
+    let mut normalized = raw.replace('\\', "/");
+    if let Some(rest) = normalized.strip_prefix("//?/") {
+        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("UNC/") {
+            normalized = format!("//{}", &rest[4..]);
+        } else {
+            normalized = rest.to_string();
+        }
+    }
     let stripped = if normalized.len() >= 3
         && normalized.as_bytes()[0] == b'/'
         && normalized.as_bytes()[1].is_ascii_alphabetic()
@@ -412,6 +419,19 @@ pub(crate) async fn run_cli_command_with_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_workspace_path_strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            normalize_workspace_path(r"\\?\C:\Users\Demo\Repo\"),
+            "C:/Users/Demo/Repo"
+        );
+        assert_eq!(
+            normalize_workspace_path(r"\\?\UNC\server\share\repo\"),
+            "//server/share/repo"
+        );
+        assert_eq!(normalize_workspace_path(r"\\?\D:\"), "D:/");
+    }
 
     #[test]
     fn loads_agent_path_and_proxy_from_preferences_json() {

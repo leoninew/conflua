@@ -825,7 +825,7 @@ pub fn open_file_location(path: &Path) -> io::Result<()> {
                 .creation_flags(CREATE_NO_WINDOW)
                 .spawn()?;
         }
-        return Ok(());
+        Ok(())
     }
     #[cfg(target_os = "macos")]
     {

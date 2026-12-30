@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::process::Command;
+#[cfg(windows)]
+use std::process::Stdio;
 use std::time::Duration;
 #[cfg(unix)]
 use std::time::Instant;
@@ -153,7 +155,10 @@ pub fn terminate_process_tree(pid: u32, _grace: Duration) {
         return;
     }
     let mut cmd = Command::new("taskkill");
-    cmd.args(["/T", "/F", "/PID", &pid.to_string()]);
+    cmd.args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     configure_process_group(&mut cmd);
     let _ = cmd.status();
 }
