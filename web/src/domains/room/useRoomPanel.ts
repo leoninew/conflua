@@ -172,14 +172,9 @@ type PanelTarget =
   | { kind: "member"; id: string }
   | { kind: "group"; id: string | null };
 
-export function useRoomPanel(
-  messages: () => RoomMessage[],
-  taskChannelId: () => string | undefined = () => undefined,
-  initialMainTab: RoomMainTab = "chat",
-) {
+export function useRoomPanel(messages: () => RoomMessage[], initialMainTab: RoomMainTab = "chat") {
   const selectedMemberId = ref<string>();
   const target = ref<PanelTarget>();
-  const selectedTaskIds = new Map<string, string>();
   const selectedGroupId = computed(() =>
     target.value?.kind === "group" ? target.value.id : undefined,
   );
@@ -233,10 +228,6 @@ export function useRoomPanel(
   }
 
   function selectTask(taskId: string): void {
-    const channelId = taskChannelId();
-    if (channelId !== undefined) {
-      selectedTaskIds.set(channelId, taskId);
-    }
     target.value = { kind: "task", id: taskId };
     detailsTab.value = "details";
   }
@@ -245,21 +236,12 @@ export function useRoomPanel(
     detailsTab.value = tab;
   }
 
-  function syncTasks(tasks: Task[], fallbackId?: string): void {
+  function syncTasks(tasks: Task[]): void {
     const current = target.value;
-    if (mainTab.value !== "tasks" || (current && current.kind !== "task")) {
+    if (mainTab.value !== "tasks" || current?.kind !== "task") {
       return;
     }
-    if (current && tasks.some((task) => task.id === current.id)) {
-      return;
-    }
-    const channelId = taskChannelId();
-    const rememberedId = channelId === undefined ? undefined : selectedTaskIds.get(channelId);
-    if (rememberedId && tasks.some((task) => task.id === rememberedId)) {
-      selectTask(rememberedId);
-    } else if (fallbackId) {
-      selectTask(fallbackId);
-    } else {
+    if (!tasks.some((task) => task.id === current.id)) {
       closeDetails();
     }
   }

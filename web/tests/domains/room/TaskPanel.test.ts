@@ -302,10 +302,7 @@ describe("TaskPanel responsive layout and columns", () => {
 
   it("expands the desktop details panel via openDetails when selecting a task in useRoomTasks", () => {
     const fetchSpy = vi.spyOn(taskApi, "fetchTasks").mockResolvedValue([]);
-    const roomPanel = useRoomPanel(
-      () => [],
-      () => "ch-1",
-    );
+    const roomPanel = useRoomPanel(() => []);
     const openDrawerSpy = vi.spyOn(roomPanel, "openDrawer");
     const openDetails = vi.fn();
 

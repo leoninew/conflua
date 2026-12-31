@@ -211,11 +211,7 @@ async function setupHarness(options: { initialUrl: string; rooms: Room[] }) {
   );
 
   const mainTabStorage = createRoomMainTabStorage();
-  const roomPanel = useRoomPanel(
-    () => visibleMessages.value,
-    () => currentChannelId.value,
-    defaultMainTabForViewport(false),
-  );
+  const roomPanel = useRoomPanel(() => visibleMessages.value, defaultMainTabForViewport(false));
   const messageQueue = {
     reset: vi.fn(),
     cancel: vi.fn(),

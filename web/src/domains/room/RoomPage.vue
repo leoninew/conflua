@@ -907,7 +907,6 @@
 
   const roomPanel = useRoomPanel(
     () => visibleMessages.value,
-    () => taskChannelId.value,
     defaultMainTabForViewport(mobile.value),
   );
   const {

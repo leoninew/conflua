@@ -224,7 +224,6 @@ async function setupHarness(options: { initialUrl: string; mobile: boolean }) {
 
   const roomPanel = useRoomPanel(
     () => visibleMessages.value,
-    () => currentChannelId.value,
     defaultMainTabForViewport(mobile.value),
   );
   const messageQueue = {

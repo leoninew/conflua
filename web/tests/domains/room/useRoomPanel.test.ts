@@ -45,19 +45,19 @@ function memoryStorage(): Storage {
 }
 
 describe("room panel", () => {
-  it("selects a default task and falls back when the current task is removed", () => {
+  it("does not auto-select a task on sync and clears selection when the active task is removed", () => {
     const panel = useRoomPanel(() => roomFixture().messages);
     const first = taskFixture(1);
     const next = taskFixture(2);
     panel.mainTab.value = "tasks";
 
-    panel.syncTasks([first, next], first.id);
-    expect(panel.target.value).toEqual({ kind: "task", id: first.id });
+    panel.syncTasks([first, next]);
+    expect(panel.target.value).toBeUndefined();
     panel.selectTask(next.id);
-    panel.syncTasks([first, next], first.id);
+    panel.syncTasks([first, next]);
     expect(panel.target.value).toEqual({ kind: "task", id: next.id });
-    panel.syncTasks([first], first.id);
-    expect(panel.target.value).toEqual({ kind: "task", id: first.id });
+    panel.syncTasks([first]);
+    expect(panel.target.value).toBeUndefined();
     panel.syncTasks([]);
     expect(panel.target.value).toBeUndefined();
   });
@@ -69,7 +69,7 @@ describe("room panel", () => {
     panel.mainTab.value = "tasks";
     panel.selectChannel("channel");
 
-    panel.syncTasks([task], task.id);
+    panel.syncTasks([task]);
     expect(panel.target.value).toEqual({ kind: "channel", id: "channel" });
     panel.selectTask(task.id);
     expect(panel.target.value).toEqual({ kind: "task", id: task.id });
@@ -90,31 +90,27 @@ describe("room panel", () => {
     expect(panel.selectedMemberId.value).toBeUndefined();
   });
 
-  it("restores the task selection for the channel after switching rooms", () => {
-    const channel = ref("first-channel");
-    const panel = useRoomPanel(
-      () => [],
-      () => channel.value,
-    );
+  it("does not restore previous task selection after resetting or switching rooms", () => {
+    const panel = useRoomPanel(() => []);
     const first = taskFixture(1);
     const selected = taskFixture(2);
     const other = taskFixture(3);
     panel.mainTab.value = "tasks";
-    panel.syncTasks([first, selected], first.id);
+    panel.syncTasks([first, selected]);
+    expect(panel.target.value).toBeUndefined();
     panel.selectTask(selected.id);
+    expect(panel.target.value).toEqual({ kind: "task", id: selected.id });
 
     panel.reset();
-    channel.value = "other-channel";
     panel.mainTab.value = "tasks";
-    panel.syncTasks([other], other.id);
-    expect(panel.target.value).toEqual({ kind: "task", id: other.id });
+    panel.syncTasks([other]);
+    expect(panel.target.value).toBeUndefined();
 
     panel.reset();
-    channel.value = "first-channel";
     panel.mainTab.value = "tasks";
     panel.syncTasks([]);
-    panel.syncTasks([first, selected], first.id);
-    expect(panel.target.value).toEqual({ kind: "task", id: selected.id });
+    panel.syncTasks([first, selected]);
+    expect(panel.target.value).toBeUndefined();
   });
 
   it("derives the last message from the current results when nothing is selected", () => {
@@ -491,11 +487,7 @@ describe("room panel", () => {
   });
 
   it("supports an optional initial mainTab and reset target tab", () => {
-    const panel = useRoomPanel(
-      () => roomFixture().messages,
-      () => undefined,
-      "channels",
-    );
+    const panel = useRoomPanel(() => roomFixture().messages, "channels");
     expect(panel.mainTab.value).toBe("channels");
 
     panel.mainTab.value = "tasks";

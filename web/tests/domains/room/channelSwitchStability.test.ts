@@ -601,10 +601,7 @@ describe("channel switch stability & top-bar jitter fixes", () => {
         ? `${currentRoomId.value}:${currentChannelId.value}`
         : undefined,
     );
-    const roomPanel = useRoomPanel(
-      () => visibleMessages.value,
-      () => currentChannelId.value,
-    );
+    const roomPanel = useRoomPanel(() => visibleMessages.value);
     const mainTabStorage = createRoomMainTabStorage();
 
     let dataSync!: ReturnType<typeof useRoomDataSync>;
@@ -836,10 +833,7 @@ describe("channel switch stability & top-bar jitter fixes", () => {
         ? `${currentRoomId.value}:${currentChannelId.value}`
         : undefined,
     );
-    const roomPanel = useRoomPanel(
-      () => visibleMessages.value,
-      () => currentChannelId.value,
-    );
+    const roomPanel = useRoomPanel(() => visibleMessages.value);
     const mainTabStorage = createRoomMainTabStorage();
     let dataSync!: ReturnType<typeof useRoomDataSync>;
 
@@ -950,11 +944,7 @@ describe("channel switch stability & top-bar jitter fixes", () => {
             .archivedChannels(currentRoomId.value!)
             .some((candidate) => candidate.id === currentChannelId.value)),
     );
-    const roomPanel = useRoomPanel(
-      () => [],
-      () => currentChannelId.value,
-      defaultMainTabForViewport(true),
-    );
+    const roomPanel = useRoomPanel(() => [], defaultMainTabForViewport(true));
     let persistSuspended = false;
     const mainTabStorage = createRoomMainTabStorage();
 

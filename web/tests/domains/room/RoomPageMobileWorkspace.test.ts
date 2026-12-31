@@ -362,11 +362,7 @@ describe("RoomPage mobile workspace integration", () => {
     const mobileViewerOpen = ref(false);
     const mobileViewerEntry = ref<MobileViewerEntry | null>(null);
 
-    const panel = useRoomPanel(
-      () => [],
-      () => activeChannel.value.id,
-      "chat",
-    );
+    const panel = useRoomPanel(() => [], "chat");
 
     const workspaceStore = scope.run(() =>
       useWorkspaceMultiRoot({

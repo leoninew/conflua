@@ -1,6 +1,5 @@
 import { computed, onBeforeUnmount, ref, watch, type ComputedRef, type Ref } from "vue";
 
-import { pickDefaultTask } from "@/domains/room/taskTree";
 import type { RoomMainTab, useRoomPanel } from "@/domains/room/useRoomPanel";
 import {
   createTask,
@@ -60,7 +59,7 @@ export function useRoomTasks(options: RoomTasksOptions) {
   });
 
   watch([tasks, options.activeMainTab, options.roomPanel.target], () => {
-    options.roomPanel.syncTasks(tasks.value, pickDefaultTask(tasks.value)?.id);
+    options.roomPanel.syncTasks(tasks.value);
   });
 
   watch(tasksById, (index) => {
