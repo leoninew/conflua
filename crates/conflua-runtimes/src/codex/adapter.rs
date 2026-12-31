@@ -2934,7 +2934,10 @@ mod tests {
 
     fn write_stub_script(dir: &std::path::Path, name: &str, body: &str) -> String {
         let script = dir.join(name);
-        fs::write(&script, body).unwrap();
+        let wrapped = format!(
+            "import sys\nsys.stdin.reconfigure(encoding=\"utf-8\", errors=\"strict\")\nsys.stdout.reconfigure(encoding=\"utf-8\", errors=\"strict\")\n{body}"
+        );
+        fs::write(&script, wrapped).unwrap();
         script.display().to_string()
     }
 

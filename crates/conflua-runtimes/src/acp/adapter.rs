@@ -1429,6 +1429,8 @@ mod tests {
     fn write_stub_acp(dir: &std::path::Path) -> String {
         let script = dir.join("stub_acp.py");
         let body = r#"import json, os, sys, threading, time
+sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+sys.stdout.reconfigure(encoding="utf-8", errors="strict")
 thought_key = "reasoning_effort" if "--always-approve" in sys.argv else "thought_level"
 write_lock = threading.Lock()
 pending_prompts = {}
@@ -1744,6 +1746,9 @@ for line in sys.stdin:
             r#"import json, os, sys, threading, time, uuid
 from contextlib import contextmanager
 from pathlib import Path
+
+sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+sys.stdout.reconfigure(encoding="utf-8", errors="strict")
 
 STATE_FILE = Path({state:?})
 CALLS_FILE = Path({calls:?})
@@ -2263,6 +2268,9 @@ for line in sys.stdin:
     fn write_streaming_events_stub_acp(dir: &std::path::Path) -> String {
         let script = dir.join("streaming_events_stub_acp.py");
         let body = r#"import json, os, sys, threading, time
+
+sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+sys.stdout.reconfigure(encoding="utf-8", errors="strict")
 
 write_lock = threading.Lock()
 pending_lock = threading.Lock()
@@ -2786,6 +2794,8 @@ for line in sys.stdin:
         let body = format!(
             r#"import json, sys, time
 from pathlib import Path
+sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+sys.stdout.reconfigure(encoding="utf-8", errors="strict")
 COUNTER = Path({counter:?})
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
