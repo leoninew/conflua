@@ -257,7 +257,7 @@ impl ManagedAcpSession {
         let mut block_items = vec![json!({ "type": "text", "text": text })];
         let mut has_images = false;
         for image in images {
-            if let Some(encoded) = crate::traits::read_image_base64(&image.path) {
+            if let Some(encoded) = crate::traits::read_image_base64_async(&image.path).await {
                 has_images = true;
                 block_items.push(json!({
                     "type": "image",

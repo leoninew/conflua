@@ -206,6 +206,7 @@ fn sync_bundled_plugin_for_runtime(runtime: AgentRuntime) -> bool {
 
 impl RuntimeManager {
     pub fn new(config: RuntimeManagerConfig, prefs_fn: PreferencesSnapshotFn) -> Self {
+        crate::shell_env::prewarm_hydrated_env();
         let setup_prefs = Arc::new(ClosureSetupPrefs(Arc::clone(&prefs_fn)));
         let inspector = Arc::new(LocalAgentEnvironmentInspector::default());
         let installer = Arc::new(LocalAgentInstaller::default());
@@ -275,36 +276,40 @@ impl RuntimeManager {
         self.agent_setup.invalidate_cache(None);
     }
 
-    fn resolve_agent_settings(&self, kind: RuntimeKind) -> (String, String, String) {
-        let prefs = (self.prefs_fn)();
-        let agents = prefs.agents.unwrap_or_default();
+    fn resolve_agent_settings_from_prefs(
+        prefs: &StoredPreferences,
+        kind: RuntimeKind,
+    ) -> (String, String, String) {
+        let agents = prefs.agents.as_ref();
         let (entry, default_cmd) = match kind {
-            RuntimeKind::Codex => (agents.codex, "codex"),
-            RuntimeKind::Antigravity => (agents.antigravity, "agy"),
-            RuntimeKind::Grok => (agents.grok, "grok"),
-            RuntimeKind::Claude => (agents.claude, "claude"),
+            RuntimeKind::Codex => (agents.and_then(|a| a.codex.as_ref()), "codex"),
+            RuntimeKind::Antigravity => (agents.and_then(|a| a.antigravity.as_ref()), "agy"),
+            RuntimeKind::Grok => (agents.and_then(|a| a.grok.as_ref()), "grok"),
+            RuntimeKind::Claude => (agents.and_then(|a| a.claude.as_ref()), "claude"),
         };
         let path = entry
-            .as_ref()
             .and_then(|e| e.path.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(default_cmd)
             .to_string();
         let permission = entry
-            .as_ref()
             .and_then(|e| e.permission.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("full-access")
             .to_string();
         let proxy = entry
-            .as_ref()
             .and_then(|e| e.https_proxy.as_deref())
             .map(str::trim)
             .unwrap_or("")
             .to_string();
         (path, permission, proxy)
+    }
+
+    fn resolve_agent_settings(&self, kind: RuntimeKind) -> (String, String, String) {
+        let prefs = (self.prefs_fn)();
+        Self::resolve_agent_settings_from_prefs(&prefs, kind)
     }
 
     fn codex_command(path: &str) -> Vec<String> {
@@ -430,10 +435,11 @@ impl RuntimeManager {
     }
 
     fn snapshot_adapters(&self) -> CachedAdapters {
-        let codex_key = self.resolve_agent_settings(RuntimeKind::Codex);
-        let agy_key = self.resolve_agent_settings(RuntimeKind::Antigravity);
-        let grok_key = self.resolve_agent_settings(RuntimeKind::Grok);
-        let claude_key = self.resolve_agent_settings(RuntimeKind::Claude);
+        let prefs = (self.prefs_fn)();
+        let codex_key = Self::resolve_agent_settings_from_prefs(&prefs, RuntimeKind::Codex);
+        let agy_key = Self::resolve_agent_settings_from_prefs(&prefs, RuntimeKind::Antigravity);
+        let grok_key = Self::resolve_agent_settings_from_prefs(&prefs, RuntimeKind::Grok);
+        let claude_key = Self::resolve_agent_settings_from_prefs(&prefs, RuntimeKind::Claude);
 
         let mut guard = self.adapters.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut cached) = *guard {
@@ -638,29 +644,33 @@ impl RuntimeManager {
                     .find(|s| Self::same_session_id(&s.id, session_id)))
             }
             RuntimeKind::Claude => {
-                Ok(cached.claude.find_session(session_id).map(|c| SessionInfo {
-                    id: c.id,
-                    runtime: RuntimeKind::Claude,
-                    provider: if c.provider.trim().is_empty() {
-                        "claude".into()
-                    } else {
-                        c.provider
-                    },
-                    name: c.name,
-                    status: match c.status.as_str() {
-                        "active" | "busy" => SessionStatus::Active,
-                        "idle" => SessionStatus::Idle,
-                        "offline" => SessionStatus::Offline,
-                        "error" => SessionStatus::Error,
-                        _ => SessionStatus::Unavailable,
-                    },
-                    archived: false,
-                    model: c.model,
-                    reasoning_effort: c.reasoning_effort,
-                    cwd: c.cwd,
-                    updated_at: None,
-                    extra: Value::Null,
-                }))
+                Ok(cached
+                    .claude
+                    .find_session_async(session_id)
+                    .await
+                    .map(|c| SessionInfo {
+                        id: c.id,
+                        runtime: RuntimeKind::Claude,
+                        provider: if c.provider.trim().is_empty() {
+                            "claude".into()
+                        } else {
+                            c.provider
+                        },
+                        name: c.name,
+                        status: match c.status.as_str() {
+                            "active" | "busy" => SessionStatus::Active,
+                            "idle" => SessionStatus::Idle,
+                            "offline" => SessionStatus::Offline,
+                            "error" => SessionStatus::Error,
+                            _ => SessionStatus::Unavailable,
+                        },
+                        archived: false,
+                        model: c.model,
+                        reasoning_effort: c.reasoning_effort,
+                        cwd: c.cwd,
+                        updated_at: None,
+                        extra: Value::Null,
+                    }))
             }
         }
     }
@@ -813,7 +823,8 @@ impl RuntimeManager {
             RuntimeKind::Grok => cached.grok.list_sessions(cwd).await?,
             RuntimeKind::Claude => cached
                 .claude
-                .list_sessions(cwd)
+                .list_sessions_async(cwd)
+                .await
                 .into_iter()
                 .map(|c| SessionInfo {
                     id: c.id,
@@ -1318,7 +1329,8 @@ impl RuntimeManager {
                     })?;
                 let mut blocks = vec![json!({ "type": "text", "text": request.render_text() })];
                 for image in &request.images {
-                    if let Some(encoded) = crate::traits::read_image_base64(&image.path) {
+                    if let Some(encoded) = crate::traits::read_image_base64_async(&image.path).await
+                    {
                         blocks.push(json!({
                             "type": "image",
                             "source": {
@@ -2402,6 +2414,32 @@ mod tests {
             format!("---\nname: {name}\ndescription: {desc}\n---\nbody\n"),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn snapshot_adapters_reads_preferences_once_per_call() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_ref = Arc::clone(&calls);
+        let prefs_fn: PreferencesSnapshotFn = Arc::new(move || {
+            calls_ref.fetch_add(1, Ordering::SeqCst);
+            StoredPreferences::default()
+        });
+        let mgr = RuntimeManager::new(
+            RuntimeManagerConfig::new("http://127.0.0.1:9081", dir.path().to_path_buf()),
+            prefs_fn,
+        );
+
+        let _ = mgr.snapshot_adapters();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "snapshot_adapters must invoke prefs_fn only once for all 4 runtimes"
+        );
+        let _ = mgr.snapshot_adapters();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     #[test]

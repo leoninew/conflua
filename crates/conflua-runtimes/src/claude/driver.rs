@@ -93,33 +93,70 @@ impl ClaudeRuntimeAdapter {
             .unwrap_or_default()
     }
 
+    fn merge_live_workers(
+        &self,
+        mut by_id: HashMap<String, ClaudeSessionInfo>,
+        cwd: Option<&str>,
+    ) -> Vec<ClaudeSessionInfo> {
+        let norm_target = cwd.map(|target_cwd| {
+            Path::new(target_cwd)
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from(target_cwd))
+        });
+        let worker_snaps: Vec<(String, String, ClaudeSessionInfo)> = self
+            .workers
+            .lock()
+            .map(|map| {
+                map.values()
+                    .map(|worker| {
+                        (
+                            worker.session_id.clone(),
+                            worker.cwd.clone(),
+                            worker.snapshot(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        for (session_id, worker_cwd, snap) in worker_snaps {
+            if let Some(ref expected) = norm_target {
+                let norm_worker = Path::new(&worker_cwd)
+                    .canonicalize()
+                    .unwrap_or_else(|_| PathBuf::from(&worker_cwd));
+                if *expected != norm_worker {
+                    continue;
+                }
+            }
+            by_id.insert(session_id, snap);
+        }
+        by_id.into_values().collect()
+    }
+
     pub fn list_sessions(&self, cwd: Option<&str>) -> Vec<ClaudeSessionInfo> {
-        let mut by_id: HashMap<String, ClaudeSessionInfo> = self
+        let by_id: HashMap<String, ClaudeSessionInfo> = self
             .store()
             .list_sessions(cwd)
             .into_iter()
             .map(|info| (info.id.clone(), info))
             .collect();
-        if let Ok(map) = self.workers.lock() {
-            for worker in map.values() {
-                if let Some(target_cwd) = cwd {
-                    let norm_target = Path::new(target_cwd)
-                        .canonicalize()
-                        .unwrap_or_else(|_| PathBuf::from(target_cwd));
-                    let norm_worker = Path::new(&worker.cwd)
-                        .canonicalize()
-                        .unwrap_or_else(|_| PathBuf::from(&worker.cwd));
-                    if norm_target != norm_worker {
-                        continue;
-                    }
-                }
-                by_id.insert(worker.session_id.clone(), worker.snapshot());
-            }
-        }
-        by_id.into_values().collect()
+        self.merge_live_workers(by_id, cwd)
     }
 
-    pub fn find_session(&self, session_id: &str) -> Option<ClaudeSessionInfo> {
+    pub async fn list_sessions_async(&self, cwd: Option<&str>) -> Vec<ClaudeSessionInfo> {
+        let store = self.store();
+        let cwd_owned = cwd.map(ToOwned::to_owned);
+        let stored = tokio::task::spawn_blocking(move || store.list_sessions(cwd_owned.as_deref()))
+            .await
+            .unwrap_or_default();
+        let by_id: HashMap<String, ClaudeSessionInfo> = stored
+            .into_iter()
+            .map(|info| (info.id.clone(), info))
+            .collect();
+        self.merge_live_workers(by_id, cwd)
+    }
+
+    fn find_live_worker_session(&self, session_id: &str) -> Option<ClaudeSessionInfo> {
         if let Ok(mut map) = self.workers.lock() {
             if let Some(worker) = map.get(session_id) {
                 let snap = worker.snapshot();
@@ -134,9 +171,31 @@ impl ClaudeRuntimeAdapter {
                 return Some(snap);
             }
         }
+        None
+    }
+
+    pub fn find_session(&self, session_id: &str) -> Option<ClaudeSessionInfo> {
+        if let Some(snap) = self.find_live_worker_session(session_id) {
+            return Some(snap);
+        }
         let store = self.store();
         let path = store.path_for(session_id)?;
         ClaudeSessionStore::summary(&path, None)
+    }
+
+    pub async fn find_session_async(&self, session_id: &str) -> Option<ClaudeSessionInfo> {
+        if let Some(snap) = self.find_live_worker_session(session_id) {
+            return Some(snap);
+        }
+        let store = self.store();
+        let sid = session_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            let path = store.path_for(&sid)?;
+            ClaudeSessionStore::summary(&path, None)
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     pub async fn ensure_worker(

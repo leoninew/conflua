@@ -192,12 +192,26 @@ impl AgentSetupService {
     }
 
     pub fn get_all_setup(&self, refresh: bool, local_access: bool) -> AgentsSetupSnapshot {
+        let items: Vec<(AgentRuntime, AgentSetupItem)> = thread::scope(|scope| {
+            let handles: Vec<_> = ALL_AGENT_RUNTIMES
+                .into_iter()
+                .map(|runtime| {
+                    scope.spawn(move || {
+                        (
+                            runtime,
+                            self.build_setup_item(runtime, refresh, local_access, None),
+                        )
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("agent setup probe thread panicked"))
+                .collect()
+        });
         let mut agents = BTreeMap::new();
-        for runtime in ALL_AGENT_RUNTIMES {
-            agents.insert(
-                runtime_key(runtime).to_string(),
-                self.build_setup_item(runtime, refresh, local_access, None),
-            );
+        for (runtime, item) in items {
+            agents.insert(runtime_key(runtime).to_string(), item);
         }
         AgentsSetupSnapshot {
             platform: self.inspector.platform(),
@@ -628,5 +642,119 @@ impl AgentSetupService {
             guard.error_message = error_message;
             guard.plugin_sync_triggered = plugin_sync_triggered;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct StaticPrefs;
+
+    impl AgentSetupPreferencesProvider for StaticPrefs {
+        fn get_agent_prefs(&self, runtime: AgentRuntime) -> AgentPrefEntry {
+            AgentPrefEntry {
+                path: runtime.as_str().to_string(),
+                https_proxy: String::new(),
+            }
+        }
+    }
+
+    struct SlowInspector {
+        delay: Duration,
+        in_flight: AtomicUsize,
+        max_in_flight: AtomicUsize,
+    }
+
+    impl AgentEnvironmentInspector for SlowInspector {
+        fn platform(&self) -> AgentSetupPlatform {
+            AgentSetupPlatform::Macos
+        }
+
+        fn can_install(&self) -> bool {
+            true
+        }
+
+        fn can_open_login_terminal(&self) -> bool {
+            true
+        }
+
+        fn build_guide(&self, runtime: AgentRuntime) -> AgentInstallGuide {
+            crate::agent_setup::catalog::build_install_guide(runtime, AgentSetupPlatform::Macos)
+        }
+
+        fn probe(&self, runtime: AgentRuntime, configured_path: &str) -> ProbeSnapshot {
+            let cur = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_in_flight.fetch_max(cur, Ordering::SeqCst);
+            thread::sleep(self.delay);
+            self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            ProbeSnapshot {
+                runtime,
+                status: AgentInstallStatus::Installed,
+                configured_path: configured_path.to_string(),
+                resolved_path: Some(format!("/usr/local/bin/{configured_path}")),
+                detected_default_path: None,
+                version: Some("1.0.0".to_string()),
+                prerequisites: Vec::new(),
+            }
+        }
+    }
+
+    struct NoopInstaller;
+
+    impl AgentInstallerRunner for NoopInstaller {
+        fn ensure_install_available(&self, _runtime: AgentRuntime) -> Result<(), AgentSetupError> {
+            Ok(())
+        }
+
+        fn run_install(
+            &self,
+            _runtime: AgentRuntime,
+            _https_proxy: &str,
+            _timeout_secs: f64,
+            _on_log: &(dyn Fn(&str) + Send + Sync),
+            _cancellation: &InstallCancellation,
+        ) -> Result<InstallExecutionResult, AgentSetupError> {
+            Ok(InstallExecutionResult::default())
+        }
+
+        fn open_login_terminal(
+            &self,
+            _runtime: AgentRuntime,
+            _resolved_path: &str,
+            _https_proxy: &str,
+        ) -> Result<String, AgentSetupError> {
+            Ok(String::new())
+        }
+    }
+
+    #[test]
+    fn get_all_setup_probes_all_four_runtimes_concurrently() {
+        let inspector = Arc::new(SlowInspector {
+            delay: Duration::from_millis(80),
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
+        });
+        let svc = AgentSetupService::new(
+            Arc::new(StaticPrefs),
+            inspector.clone(),
+            Arc::new(NoopInstaller),
+        );
+
+        let started = Instant::now();
+        let snapshot = svc.get_all_setup(true, true);
+        let elapsed = started.elapsed();
+
+        assert_eq!(snapshot.agents.len(), ALL_AGENT_RUNTIMES.len());
+        assert!(
+            inspector.max_in_flight.load(Ordering::SeqCst) >= 2,
+            "expected concurrent runtime probes, max_in_flight={}",
+            inspector.max_in_flight.load(Ordering::SeqCst)
+        );
+        assert!(
+            elapsed < Duration::from_millis(280),
+            "expected parallel 4-runtime probe to beat serial 320ms, took {elapsed:?}"
+        );
     }
 }

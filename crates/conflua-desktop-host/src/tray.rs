@@ -2,16 +2,57 @@ use crate::messages::{native_message, ResolvedLanguage};
 use image::codecs::png::PngEncoder;
 use image::imageops::FilterType;
 use image::{ColorType, ImageEncoder, Rgba, RgbaImage};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 use tracing::warn;
 
 pub const TRAY_TOOLTIP_MAX_LENGTH: usize = 63;
 const TRAY_ICON_SIZE: u32 = 64;
+const MAX_TRAY_PNG_CACHE_ENTRIES: usize = 64;
 const FALLBACK_BG_RGBA: [u8; 4] = [37, 99, 235, 255];
 const FALLBACK_RING_RGBA: [u8; 4] = [255, 255, 255, 235];
 const UNREAD_RING_RGBA: [u8; 4] = [255, 255, 255, 255];
 const UNREAD_DOT_RGBA: [u8; 4] = [249, 115, 22, 255];
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TrayIconCacheKey {
+    icon_path: Option<PathBuf>,
+    mtime_nanos: u128,
+    file_len: u64,
+    size: u32,
+    unread: bool,
+}
+
+fn tray_png_cache() -> &'static Mutex<HashMap<TrayIconCacheKey, Vec<u8>>> {
+    static CACHE: OnceLock<Mutex<HashMap<TrayIconCacheKey, Vec<u8>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn icon_cache_key(base_icon_path: Option<&Path>, size: u32, unread: bool) -> TrayIconCacheKey {
+    let resolved = base_icon_path.filter(|p| p.is_file());
+    let (mtime_nanos, file_len) = resolved
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|meta| {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t: SystemTime| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            (mtime, meta.len())
+        })
+        .unwrap_or((0, 0));
+    TrayIconCacheKey {
+        icon_path: resolved.map(Path::to_path_buf),
+        mtime_nanos,
+        file_len,
+        size,
+        unread,
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum TrayError {
@@ -192,10 +233,19 @@ fn build_fallback_icon(size: u32) -> RgbaImage {
 }
 
 /// Render a 64x64 RGBA PNG tray icon with an optional unread orange dot indicator.
+/// Results are cached in-memory by `(icon_path, mtime, len, size, unread)` to avoid repeated
+/// disk I/O, Lanczos3 resizing, and PNG encoding.
 pub fn render_tray_icon_png(
     base_icon_path: Option<&Path>,
     unread: bool,
 ) -> Result<Vec<u8>, TrayError> {
+    let cache_key = icon_cache_key(base_icon_path, TRAY_ICON_SIZE, unread);
+    if let Ok(cache) = tray_png_cache().lock() {
+        if let Some(cached) = cache.get(&cache_key) {
+            return Ok(cached.clone());
+        }
+    }
+
     let mut canvas = base_icon_path
         .filter(|p| p.is_file())
         .and_then(|path| match image::open(path) {
@@ -227,6 +277,13 @@ pub fn render_tray_icon_png(
         TRAY_ICON_SIZE,
         ColorType::Rgba8.into(),
     )?;
+
+    if let Ok(mut cache) = tray_png_cache().lock() {
+        if cache.len() >= MAX_TRAY_PNG_CACHE_ENTRIES && !cache.contains_key(&cache_key) {
+            cache.clear();
+        }
+        cache.insert(cache_key, out.clone());
+    }
     Ok(out)
 }
 
@@ -293,5 +350,30 @@ mod tests {
             "Conflua - 3 channels with unread messages"
         );
         assert!(format_tray_tooltip(ResolvedLanguage::En, true, 0).contains("Unread"));
+    }
+
+    #[test]
+    fn tray_icon_cache_reuses_encoded_png_and_invalidates_on_file_update() {
+        let tmp = TempDir::new().expect("tempdir");
+        let icon_path = tmp.path().join("custom-tray.png");
+
+        let img1 = RgbaImage::from_pixel(32, 32, Rgba([10, 20, 30, 255]));
+        img1.save(&icon_path).expect("save img1");
+
+        let rendered1 = render_tray_icon_png(Some(&icon_path), false).expect("render 1");
+        let rendered1_cached = render_tray_icon_png(Some(&icon_path), false).expect("render 1 hit");
+        assert_eq!(rendered1, rendered1_cached);
+
+        // Overwrite with a larger / differently colored image so file_len changes cleanly.
+        let mut img2 = RgbaImage::from_pixel(64, 64, Rgba([200, 50, 40, 255]));
+        for y in 0..64 {
+            for x in 0..64 {
+                img2.put_pixel(x, y, Rgba([(x * 4) as u8, (y * 4) as u8, 128, 255]));
+            }
+        }
+        img2.save(&icon_path).expect("save img2");
+
+        let rendered2 = render_tray_icon_png(Some(&icon_path), false).expect("render 2");
+        assert_ne!(rendered1, rendered2);
     }
 }

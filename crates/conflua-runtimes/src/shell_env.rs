@@ -342,6 +342,21 @@ pub fn cached_hydrated_env() -> &'static BTreeMap<String, String> {
     CACHED.get_or_init(current_hydrated_env)
 }
 
+/// Trigger login-shell environment hydration on a detached background OS thread so the first
+/// HTTP handler or runtime subprocess spawn never blocks a Tokio worker waiting for the shell.
+///
+/// Idempotent and cheap to call repeatedly.
+pub fn prewarm_hydrated_env() {
+    static PREWARMED: OnceLock<()> = OnceLock::new();
+    PREWARMED.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("conflua-shell-env-prewarm".to_string())
+            .spawn(|| {
+                let _ = cached_hydrated_env();
+            });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

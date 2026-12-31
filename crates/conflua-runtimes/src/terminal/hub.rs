@@ -1,5 +1,6 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use chrono::{SecondsFormat, Utc};
 use thiserror::Error;
@@ -33,10 +34,11 @@ fn utc_now_iso() -> String {
 enum BufferEntry {
     Event {
         byte_size: usize,
-        event: Box<TerminalActivityEvent>,
+        wire_json: Arc<str>,
+        event: Arc<TerminalActivityEvent>,
     },
     RawBytes {
-        bytes: Vec<u8>,
+        bytes: Arc<[u8]>,
     },
 }
 
@@ -49,16 +51,20 @@ impl BufferEntry {
     }
 }
 
+type SerializedEvent = (Arc<TerminalActivityEvent>, Arc<str>);
+
 struct SessionBuffer {
     entries: VecDeque<BufferEntry>,
     byte_count: usize,
     next_seq: u64,
     has_live_data: bool,
     ansi_renderer: AnsiEventStreamRenderer,
-    bytes_subscribers: usize,
-    event_subscribers: usize,
+    /// Tracks whether `ansi_renderer` has processed every entry currently in `entries`.
+    /// When `bytes_subscribers == 0`, live appends skip ANSI rendering and set this to `false`
+    /// so we pay zero ANSI/Regex cost until an ANSI subscriber actually attaches.
+    ansi_renderer_synced: bool,
     bytes_tx: broadcast::Sender<Vec<u8>>,
-    event_tx: broadcast::Sender<TerminalActivityEvent>,
+    event_tx: broadcast::Sender<SerializedEvent>,
 }
 
 impl SessionBuffer {
@@ -72,8 +78,7 @@ impl SessionBuffer {
             next_seq: 1,
             has_live_data: false,
             ansi_renderer: AnsiEventStreamRenderer::new(),
-            bytes_subscribers: 0,
-            event_subscribers: 0,
+            ansi_renderer_synced: true,
             bytes_tx,
             event_tx,
         }
@@ -84,10 +89,7 @@ impl SessionBuffer {
         self.byte_count = 0;
         self.has_live_data = false;
         self.ansi_renderer = AnsiEventStreamRenderer::new();
-    }
-
-    fn has_subscribers(&self) -> bool {
-        self.bytes_subscribers > 0 || self.event_subscribers > 0
+        self.ansi_renderer_synced = true;
     }
 
     fn append_entry(&mut self, entry: BufferEntry, max_bytes: usize) {
@@ -103,69 +105,150 @@ impl SessionBuffer {
         }
     }
 
-    fn stamp_event(&mut self, event: TerminalActivityEvent) -> (TerminalActivityEvent, usize) {
-        let mut sanitized = sanitize_event(event);
+    /// Stamp an already-sanitized event with monotonic `seq` + `ts` and serialize its wire JSON
+    /// once so byte accounting, history storage, and live broadcast share the same `Arc<str>`.
+    fn stamp_sanitized_event(
+        &mut self,
+        mut sanitized: TerminalActivityEvent,
+    ) -> (Arc<TerminalActivityEvent>, Arc<str>, usize) {
         let seq = self.next_seq;
         self.next_seq += 1;
         sanitized.set_stamp(seq, utc_now_iso);
-        let byte_size = sanitized.to_wire_bytes().len();
-        (sanitized, byte_size)
+        let wire_json: Arc<str> = serde_json::to_string(&sanitized)
+            .unwrap_or_else(|_| "{}".to_string())
+            .into();
+        let byte_size = wire_json.len();
+        (Arc::new(sanitized), wire_json, byte_size)
+    }
+
+    fn render_entries_with(
+        entries: &[BufferEntry],
+        renderer: &mut AnsiEventStreamRenderer,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        for entry in entries {
+            match entry {
+                BufferEntry::Event { event, .. } => {
+                    let rendered = renderer.render_event(event);
+                    if !rendered.is_empty() {
+                        out.extend_from_slice(&rendered);
+                    }
+                }
+                BufferEntry::RawBytes { bytes } => out.extend_from_slice(bytes),
+            }
+        }
+        out
+    }
+
+    fn render_deque_with(
+        entries: &VecDeque<BufferEntry>,
+        renderer: &mut AnsiEventStreamRenderer,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        for entry in entries {
+            match entry {
+                BufferEntry::Event { event, .. } => {
+                    let rendered = renderer.render_event(event);
+                    if !rendered.is_empty() {
+                        out.extend_from_slice(&rendered);
+                    }
+                }
+                BufferEntry::RawBytes { bytes } => out.extend_from_slice(bytes),
+            }
+        }
+        out
     }
 }
 
-struct HubInner {
+/// Per-session isolated state with atomic subscriber counters so the global registry never
+/// needs to lock a session buffer to inspect subscriber counts or evict idle sessions.
+struct SessionSlot {
+    bytes_subscribers: AtomicUsize,
+    event_subscribers: AtomicUsize,
+    buffer: Mutex<SessionBuffer>,
+}
+
+impl SessionSlot {
+    fn new(queue_size: usize) -> Self {
+        Self {
+            bytes_subscribers: AtomicUsize::new(0),
+            event_subscribers: AtomicUsize::new(0),
+            buffer: Mutex::new(SessionBuffer::new(queue_size)),
+        }
+    }
+
+    fn has_subscribers(&self) -> bool {
+        self.bytes_subscribers.load(Ordering::Acquire) > 0
+            || self.event_subscribers.load(Ordering::Acquire) > 0
+    }
+
+    fn subscriber_count(&self) -> usize {
+        self.bytes_subscribers.load(Ordering::Acquire)
+            + self.event_subscribers.load(Ordering::Acquire)
+    }
+}
+
+/// Lightweight global registry mapping `session_id -> Arc<SessionSlot>`, LRU order, and global
+/// subscription quota. Never holds any per-session `Mutex<SessionBuffer>`.
+struct HubRegistry {
     max_session_bytes: usize,
     max_sessions: usize,
     subscriber_queue_size: usize,
     max_subscriptions: usize,
     reserved_subscriptions: usize,
     closed: bool,
-    buffers: HashMap<String, SessionBuffer>,
+    sessions: HashMap<String, Arc<SessionSlot>>,
     /// LRU order: front = least recently used, back = most recently used.
     order: VecDeque<String>,
 }
 
-impl HubInner {
+impl HubRegistry {
     fn has_session_slot(&self, session_id: &str) -> bool {
-        if self.buffers.contains_key(session_id) || self.buffers.len() < self.max_sessions {
+        if self.sessions.contains_key(session_id) || self.sessions.len() < self.max_sessions {
             return true;
         }
-        self.buffers.values().any(|buf| !buf.has_subscribers())
+        self.sessions.values().any(|slot| !slot.has_subscribers())
     }
 
     fn touch(&mut self, session_id: &str) {
+        if self.order.back().is_some_and(|back| back == session_id) {
+            return;
+        }
         if let Some(pos) = self.order.iter().position(|id| id == session_id) {
-            self.order.remove(pos);
+            if let Some(existing) = self.order.remove(pos) {
+                self.order.push_back(existing);
+                return;
+            }
         }
         self.order.push_back(session_id.to_string());
     }
 
-    fn get_or_create(&mut self, session_id: &str) -> Option<&mut SessionBuffer> {
-        if self.buffers.contains_key(session_id) {
+    fn get_or_create_slot(&mut self, session_id: &str) -> Option<(Arc<SessionSlot>, usize)> {
+        let max_bytes = self.max_session_bytes;
+        if let Some(existing) = self.sessions.get(session_id).cloned() {
             self.touch(session_id);
-            return self.buffers.get_mut(session_id);
+            return Some((existing, max_bytes));
         }
-        if self.buffers.len() >= self.max_sessions {
+        if self.sessions.len() >= self.max_sessions {
             let evict_key = self
                 .order
                 .iter()
                 .find(|key| {
-                    self.buffers
+                    self.sessions
                         .get(key.as_str())
-                        .is_some_and(|buf| !buf.has_subscribers())
+                        .is_some_and(|slot| !slot.has_subscribers())
                 })
                 .cloned()?;
-            self.buffers.remove(&evict_key);
+            self.sessions.remove(&evict_key);
             if let Some(pos) = self.order.iter().position(|id| id == &evict_key) {
                 self.order.remove(pos);
             }
         }
-        self.buffers.insert(
-            session_id.to_string(),
-            SessionBuffer::new(self.subscriber_queue_size),
-        );
+        let slot = Arc::new(SessionSlot::new(self.subscriber_queue_size));
+        self.sessions
+            .insert(session_id.to_string(), Arc::clone(&slot));
         self.order.push_back(session_id.to_string());
-        self.buffers.get_mut(session_id)
+        Some((slot, max_bytes))
     }
 }
 
@@ -174,7 +257,7 @@ impl HubInner {
 /// Acquired before invoking `prepare_terminal` so concurrent connections cannot exceed the
 /// global subscription cap or race during preparation; automatically released on drop.
 pub struct SubscriptionReservation {
-    inner: Arc<Mutex<HubInner>>,
+    registry: Arc<Mutex<HubRegistry>>,
     active: bool,
 }
 
@@ -188,8 +271,8 @@ impl SubscriptionReservation {
             return;
         }
         self.active = false;
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.reserved_subscriptions = inner.reserved_subscriptions.saturating_sub(1);
+        if let Ok(mut reg) = self.registry.lock() {
+            reg.reserved_subscriptions = reg.reserved_subscriptions.saturating_sub(1);
         }
     }
 }
@@ -203,8 +286,8 @@ impl Drop for SubscriptionReservation {
 /// Real-time ANSI byte subscription backed by `tokio::sync::broadcast`.
 pub struct TerminalSubscription {
     pub initial_bytes: Vec<u8>,
-    session_id: String,
-    inner: Arc<Mutex<HubInner>>,
+    registry: Arc<Mutex<HubRegistry>>,
+    slot: Weak<SessionSlot>,
     rx: broadcast::Receiver<Vec<u8>>,
     renderer: AnsiEventStreamRenderer,
     reservation: Option<SubscriptionReservation>,
@@ -239,11 +322,11 @@ impl TerminalSubscription {
         if let Some(mut res) = self.reservation.take() {
             res.disarm();
         }
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.reserved_subscriptions = inner.reserved_subscriptions.saturating_sub(1);
-            if let Some(buf) = inner.buffers.get_mut(&self.session_id) {
-                buf.bytes_subscribers = buf.bytes_subscribers.saturating_sub(1);
-            }
+        if let Some(slot) = self.slot.upgrade() {
+            slot.bytes_subscribers.fetch_sub(1, Ordering::AcqRel);
+        }
+        if let Ok(mut reg) = self.registry.lock() {
+            reg.reserved_subscriptions = reg.reserved_subscriptions.saturating_sub(1);
         }
     }
 }
@@ -257,18 +340,29 @@ impl Drop for TerminalSubscription {
 /// Real-time structured activity event subscription backed by `tokio::sync::broadcast`.
 pub struct TerminalEventSubscription {
     pub initial_events: Vec<TerminalActivityEvent>,
-    session_id: String,
-    inner: Arc<Mutex<HubInner>>,
-    rx: broadcast::Receiver<TerminalActivityEvent>,
+    initial_events_json: Vec<Arc<str>>,
+    registry: Arc<Mutex<HubRegistry>>,
+    slot: Weak<SessionSlot>,
+    rx: broadcast::Receiver<SerializedEvent>,
     reservation: Option<SubscriptionReservation>,
     active: bool,
 }
 
 impl TerminalEventSubscription {
+    /// Pre-serialized wire JSON strings corresponding 1-to-1 with `initial_events`.
+    pub fn initial_events_json(&self) -> &[Arc<str>] {
+        &self.initial_events_json
+    }
+
     pub async fn recv(&mut self) -> Option<TerminalActivityEvent> {
+        self.recv_serialized().await.map(|(ev, _)| (*ev).clone())
+    }
+
+    /// Receive the next live event along with its pre-serialized wire JSON payload.
+    pub async fn recv_serialized(&mut self) -> Option<(Arc<TerminalActivityEvent>, Arc<str>)> {
         loop {
             match self.rx.recv().await {
-                Ok(event) => return Some(event),
+                Ok(pair) => return Some(pair),
                 Err(broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
@@ -287,11 +381,11 @@ impl TerminalEventSubscription {
         if let Some(mut res) = self.reservation.take() {
             res.disarm();
         }
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.reserved_subscriptions = inner.reserved_subscriptions.saturating_sub(1);
-            if let Some(buf) = inner.buffers.get_mut(&self.session_id) {
-                buf.event_subscribers = buf.event_subscribers.saturating_sub(1);
-            }
+        if let Some(slot) = self.slot.upgrade() {
+            slot.event_subscribers.fetch_sub(1, Ordering::AcqRel);
+        }
+        if let Ok(mut reg) = self.registry.lock() {
+            reg.reserved_subscriptions = reg.reserved_subscriptions.saturating_sub(1);
         }
     }
 }
@@ -302,10 +396,11 @@ impl Drop for TerminalEventSubscription {
     }
 }
 
-/// Thread-safe in-memory ring-buffered terminal hub with broadcast live streaming.
+/// Thread-safe in-memory ring-buffered terminal hub with per-session locks, pre-serialized
+/// event JSON, and on-demand ANSI rendering.
 #[derive(Clone)]
 pub struct TerminalHub {
-    inner: Arc<Mutex<HubInner>>,
+    registry: Arc<Mutex<HubRegistry>>,
 }
 
 pub type SessionTerminalHub = TerminalHub;
@@ -337,35 +432,49 @@ impl TerminalHub {
         max_subscriptions: usize,
     ) -> Self {
         Self {
-            inner: Arc::new(Mutex::new(HubInner {
+            registry: Arc::new(Mutex::new(HubRegistry {
                 max_session_bytes: max_session_bytes.max(1),
                 max_sessions: max_sessions.max(1),
                 subscriber_queue_size: subscriber_queue_size.max(1),
                 max_subscriptions: max_subscriptions.max(1),
                 reserved_subscriptions: 0,
                 closed: false,
-                buffers: HashMap::new(),
+                sessions: HashMap::new(),
                 order: VecDeque::new(),
             })),
         }
     }
 
     pub fn with_max_subscriptions(self, max_subscriptions: usize) -> Self {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.max_subscriptions = max_subscriptions.max(1);
+        if let Ok(mut reg) = self.registry.lock() {
+            reg.max_subscriptions = max_subscriptions.max(1);
         }
         self
     }
 
     pub fn active_reservations(&self) -> usize {
-        self.inner
+        self.registry
             .lock()
-            .map(|inner| inner.reserved_subscriptions)
+            .map(|reg| reg.reserved_subscriptions)
             .unwrap_or(0)
     }
 
     pub fn is_closed(&self) -> bool {
-        self.inner.lock().map(|inner| inner.closed).unwrap_or(true)
+        self.registry.lock().map(|reg| reg.closed).unwrap_or(true)
+    }
+
+    fn get_slot(&self, session_id: &str, touch: bool) -> Option<Arc<SessionSlot>> {
+        let mut reg = self.registry.lock().ok()?;
+        let slot = reg.sessions.get(session_id).cloned()?;
+        if touch {
+            reg.touch(session_id);
+        }
+        Some(slot)
+    }
+
+    fn get_or_create_slot(&self, session_id: &str) -> Option<(Arc<SessionSlot>, usize)> {
+        let mut reg = self.registry.lock().ok()?;
+        reg.get_or_create_slot(session_id)
     }
 
     pub fn append_event(
@@ -373,26 +482,32 @@ impl TerminalHub {
         session_id: &str,
         event: TerminalActivityEvent,
     ) -> Option<TerminalActivityEvent> {
-        let mut inner = self.inner.lock().ok()?;
-        let max_bytes = inner.max_session_bytes;
-        let buffer = inner.get_or_create(session_id)?;
-        let (stamped, byte_size) = buffer.stamp_event(event);
+        // Sanitize outside all locks so regex/string work never blocks any mutex.
+        let sanitized = sanitize_event(event);
+        let (slot, max_bytes) = self.get_or_create_slot(session_id)?;
+        let mut buffer = slot.buffer.lock().ok()?;
+        let (stamped, wire_json, byte_size) = buffer.stamp_sanitized_event(sanitized);
         buffer.append_entry(
             BufferEntry::Event {
                 byte_size,
-                event: Box::new(stamped.clone()),
+                wire_json: Arc::clone(&wire_json),
+                event: Arc::clone(&stamped),
             },
             max_bytes,
         );
         buffer.has_live_data = true;
-        let rendered = buffer.ansi_renderer.render_event(&stamped);
-        if buffer.event_subscribers > 0 {
-            let _ = buffer.event_tx.send(stamped.clone());
+        if slot.event_subscribers.load(Ordering::Acquire) > 0 {
+            let _ = buffer.event_tx.send((Arc::clone(&stamped), wire_json));
         }
-        if buffer.bytes_subscribers > 0 && !rendered.is_empty() {
-            let _ = buffer.bytes_tx.send(rendered);
+        if slot.bytes_subscribers.load(Ordering::Acquire) > 0 {
+            let rendered = buffer.ansi_renderer.render_event(&stamped);
+            if !rendered.is_empty() {
+                let _ = buffer.bytes_tx.send(rendered);
+            }
+        } else {
+            buffer.ansi_renderer_synced = false;
         }
-        Some(stamped)
+        Some((*stamped).clone())
     }
 
     pub fn append_events(
@@ -403,36 +518,48 @@ impl TerminalHub {
         if events.is_empty() {
             return Vec::new();
         }
-        let Ok(mut inner) = self.inner.lock() else {
+        // Sanitize the entire batch outside all locks.
+        let sanitized_batch: Vec<TerminalActivityEvent> =
+            events.into_iter().map(sanitize_event).collect();
+        let Some((slot, max_bytes)) = self.get_or_create_slot(session_id) else {
             return Vec::new();
         };
-        let max_bytes = inner.max_session_bytes;
-        let Some(buffer) = inner.get_or_create(session_id) else {
+        let Ok(mut buffer) = slot.buffer.lock() else {
             return Vec::new();
         };
-        let mut stamped_events = Vec::with_capacity(events.len());
-        for event in events {
-            let (stamped, byte_size) = buffer.stamp_event(event);
+        let mut stamped_entries = Vec::with_capacity(sanitized_batch.len());
+        for sanitized in sanitized_batch {
+            let (stamped, wire_json, byte_size) = buffer.stamp_sanitized_event(sanitized);
             buffer.append_entry(
                 BufferEntry::Event {
                     byte_size,
-                    event: Box::new(stamped.clone()),
+                    wire_json: Arc::clone(&wire_json),
+                    event: Arc::clone(&stamped),
                 },
                 max_bytes,
             );
-            stamped_events.push(stamped);
+            stamped_entries.push((stamped, wire_json));
         }
         buffer.has_live_data = true;
-        for stamped in &stamped_events {
-            let rendered = buffer.ansi_renderer.render_event(stamped);
-            if buffer.event_subscribers > 0 {
-                let _ = buffer.event_tx.send(stamped.clone());
-            }
-            if buffer.bytes_subscribers > 0 && !rendered.is_empty() {
-                let _ = buffer.bytes_tx.send(rendered);
-            }
+        let has_event_subs = slot.event_subscribers.load(Ordering::Acquire) > 0;
+        let has_bytes_subs = slot.bytes_subscribers.load(Ordering::Acquire) > 0;
+        if !has_bytes_subs {
+            buffer.ansi_renderer_synced = false;
         }
-        stamped_events
+        let mut out = Vec::with_capacity(stamped_entries.len());
+        for (stamped, wire_json) in stamped_entries {
+            if has_event_subs {
+                let _ = buffer.event_tx.send((Arc::clone(&stamped), wire_json));
+            }
+            if has_bytes_subs {
+                let rendered = buffer.ansi_renderer.render_event(&stamped);
+                if !rendered.is_empty() {
+                    let _ = buffer.bytes_tx.send(rendered);
+                }
+            }
+            out.push((*stamped).clone());
+        }
+        out
     }
 
     pub fn seed_events_if_empty(
@@ -443,22 +570,25 @@ impl TerminalHub {
         if events.is_empty() {
             return false;
         }
-        let Ok(mut inner) = self.inner.lock() else {
+        // Sanitize outside all locks.
+        let sanitized_batch: Vec<TerminalActivityEvent> =
+            events.into_iter().map(sanitize_event).collect();
+        let Some((slot, max_bytes)) = self.get_or_create_slot(session_id) else {
             return false;
         };
-        let max_bytes = inner.max_session_bytes;
-        let Some(buffer) = inner.get_or_create(session_id) else {
+        let Ok(mut buffer) = slot.buffer.lock() else {
             return false;
         };
         if !buffer.entries.is_empty() || buffer.has_live_data {
             return false;
         }
-        for event in events {
-            let (stamped, byte_size) = buffer.stamp_event(event);
+        for sanitized in sanitized_batch {
+            let (stamped, wire_json, byte_size) = buffer.stamp_sanitized_event(sanitized);
             buffer.append_entry(
                 BufferEntry::Event {
                     byte_size,
-                    event: Box::new(stamped),
+                    wire_json,
+                    event: stamped,
                 },
                 max_bytes,
             );
@@ -466,23 +596,44 @@ impl TerminalHub {
         if buffer.entries.is_empty() {
             return false;
         }
+        let has_event_subs = slot.event_subscribers.load(Ordering::Acquire) > 0;
+        let has_bytes_subs = slot.bytes_subscribers.load(Ordering::Acquire) > 0;
         buffer.ansi_renderer = AnsiEventStreamRenderer::new();
+        if !has_bytes_subs {
+            buffer.ansi_renderer_synced = false;
+            if has_event_subs {
+                for entry in &buffer.entries {
+                    if let BufferEntry::Event {
+                        event, wire_json, ..
+                    } = entry
+                    {
+                        let _ = buffer
+                            .event_tx
+                            .send((Arc::clone(event), Arc::clone(wire_json)));
+                    }
+                }
+            }
+            return true;
+        }
+
+        buffer.ansi_renderer_synced = true;
         let SessionBuffer {
             entries,
             ansi_renderer,
-            event_subscribers,
-            bytes_subscribers,
             event_tx,
             bytes_tx,
             ..
-        } = buffer;
+        } = &mut *buffer;
         for entry in entries.iter() {
-            if let BufferEntry::Event { event, .. } = entry {
+            if let BufferEntry::Event {
+                event, wire_json, ..
+            } = entry
+            {
                 let rendered = ansi_renderer.render_event(event);
-                if *event_subscribers > 0 {
-                    let _ = event_tx.send(event.as_ref().clone());
+                if has_event_subs {
+                    let _ = event_tx.send((Arc::clone(event), Arc::clone(wire_json)));
                 }
-                if *bytes_subscribers > 0 && !rendered.is_empty() {
+                if !rendered.is_empty() {
                     let _ = bytes_tx.send(rendered);
                 }
             }
@@ -494,28 +645,27 @@ impl TerminalHub {
         if data.is_empty() {
             return;
         }
-        let Ok(mut inner) = self.inner.lock() else {
+        let Some((slot, max_bytes)) = self.get_or_create_slot(session_id) else {
             return;
         };
-        let max_bytes = inner.max_session_bytes;
         let slice = if data.len() > max_bytes {
             &data[data.len() - max_bytes..]
         } else {
             data
         };
-        let Some(buffer) = inner.get_or_create(session_id) else {
+        let owned_arc: Arc<[u8]> = Arc::from(slice);
+        let Ok(mut buffer) = slot.buffer.lock() else {
             return;
         };
-        let owned = slice.to_vec();
         buffer.append_entry(
             BufferEntry::RawBytes {
-                bytes: owned.clone(),
+                bytes: Arc::clone(&owned_arc),
             },
             max_bytes,
         );
         buffer.has_live_data = true;
-        if buffer.bytes_subscribers > 0 {
-            let _ = buffer.bytes_tx.send(owned);
+        if slot.bytes_subscribers.load(Ordering::Acquire) > 0 {
+            let _ = buffer.bytes_tx.send(owned_arc.to_vec());
         }
     }
 
@@ -523,79 +673,67 @@ impl TerminalHub {
         if data.is_empty() {
             return false;
         }
-        let Ok(mut inner) = self.inner.lock() else {
+        let Some((slot, max_bytes)) = self.get_or_create_slot(session_id) else {
             return false;
         };
-        let max_bytes = inner.max_session_bytes;
         let slice = if data.len() > max_bytes {
             &data[data.len() - max_bytes..]
         } else {
             data
         };
-        let Some(buffer) = inner.get_or_create(session_id) else {
+        let owned_arc: Arc<[u8]> = Arc::from(slice);
+        let Ok(mut buffer) = slot.buffer.lock() else {
             return false;
         };
         if !buffer.entries.is_empty() || buffer.has_live_data {
             return false;
         }
-        let owned = slice.to_vec();
         buffer.append_entry(
             BufferEntry::RawBytes {
-                bytes: owned.clone(),
+                bytes: Arc::clone(&owned_arc),
             },
             max_bytes,
         );
-        if buffer.bytes_subscribers > 0 {
-            let _ = buffer.bytes_tx.send(owned);
+        if slot.bytes_subscribers.load(Ordering::Acquire) > 0 {
+            let _ = buffer.bytes_tx.send(owned_arc.to_vec());
         }
         true
     }
 
     pub fn has_buffer(&self, session_id: &str) -> bool {
-        let Ok(mut inner) = self.inner.lock() else {
+        let Some(slot) = self.get_slot(session_id, true) else {
             return false;
         };
-        if !inner.buffers.contains_key(session_id) {
-            return false;
-        }
-        inner.touch(session_id);
-        inner
-            .buffers
-            .get(session_id)
-            .is_some_and(|b| !b.entries.is_empty())
+        slot.buffer
+            .lock()
+            .map(|b| !b.entries.is_empty())
+            .unwrap_or(false)
     }
 
     pub fn buffer_byte_count(&self, session_id: &str) -> usize {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|inner| inner.buffers.get(session_id).map(|b| b.byte_count))
-            .unwrap_or(0)
+        let Some(slot) = self.get_slot(session_id, false) else {
+            return 0;
+        };
+        slot.buffer.lock().map(|b| b.byte_count).unwrap_or(0)
     }
 
     pub fn subscriber_count(&self, session_id: &str) -> usize {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|inner| {
-                inner
-                    .buffers
-                    .get(session_id)
-                    .map(|b| b.bytes_subscribers + b.event_subscribers)
-            })
-            .unwrap_or(0)
+        let Some(slot) = self.get_slot(session_id, false) else {
+            return 0;
+        };
+        slot.subscriber_count()
     }
 
     /// Return whether `subscribe` / `subscribe_events` currently has capacity for `session_id`
     /// without mutating hub state or evicting any session buffer.
     pub fn has_subscriber_capacity(&self, session_id: &str) -> bool {
-        let Ok(inner) = self.inner.lock() else {
+        let Ok(reg) = self.registry.lock() else {
             return false;
         };
-        if inner.closed || inner.reserved_subscriptions >= inner.max_subscriptions {
+        if reg.closed || reg.reserved_subscriptions >= reg.max_subscriptions {
             return false;
         }
-        inner.has_session_slot(session_id)
+        reg.has_session_slot(session_id)
     }
 
     /// Atomically reserve a global subscription slot (and check session slot + closed state)
@@ -604,21 +742,20 @@ impl TerminalHub {
         &self,
         session_id: &str,
     ) -> Result<SubscriptionReservation, TerminalSubscribeError> {
-        let mut inner = self
-            .inner
+        let mut reg = self
+            .registry
             .lock()
             .map_err(|_| TerminalSubscribeError::Unavailable)?;
-        if inner.closed {
+        if reg.closed {
             return Err(TerminalSubscribeError::Unavailable);
         }
-        if inner.reserved_subscriptions >= inner.max_subscriptions
-            || !inner.has_session_slot(session_id)
+        if reg.reserved_subscriptions >= reg.max_subscriptions || !reg.has_session_slot(session_id)
         {
             return Err(TerminalSubscribeError::CapacityExceeded);
         }
-        inner.reserved_subscriptions += 1;
+        reg.reserved_subscriptions += 1;
         Ok(SubscriptionReservation {
-            inner: Arc::clone(&self.inner),
+            registry: Arc::clone(&self.registry),
             active: true,
         })
     }
@@ -628,35 +765,56 @@ impl TerminalHub {
         session_id: &str,
         reservation: SubscriptionReservation,
     ) -> Result<TerminalSubscription, TerminalSubscribeError> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| TerminalSubscribeError::Unavailable)?;
-        if inner.closed {
-            return Err(TerminalSubscribeError::Unavailable);
-        }
-        let buffer = inner
-            .get_or_create(session_id)
-            .ok_or(TerminalSubscribeError::CapacityExceeded)?;
-        let mut renderer = AnsiEventStreamRenderer::new();
-        let mut initial_bytes = Vec::new();
-        for entry in &buffer.entries {
-            match entry {
-                BufferEntry::Event { event, .. } => {
-                    let rendered = renderer.render_event(event);
-                    if !rendered.is_empty() {
-                        initial_bytes.extend_from_slice(&rendered);
-                    }
-                }
-                BufferEntry::RawBytes { bytes } => initial_bytes.extend_from_slice(bytes),
+        let slot = {
+            let mut reg = self
+                .registry
+                .lock()
+                .map_err(|_| TerminalSubscribeError::Unavailable)?;
+            if reg.closed {
+                return Err(TerminalSubscribeError::Unavailable);
             }
-        }
-        let rx = buffer.bytes_tx.subscribe();
-        buffer.bytes_subscribers += 1;
+            let (slot, _) = reg
+                .get_or_create_slot(session_id)
+                .ok_or(TerminalSubscribeError::CapacityExceeded)?;
+            // Increment under registry lock so concurrent eviction immediately sees this subscriber.
+            slot.bytes_subscribers.fetch_add(1, Ordering::AcqRel);
+            slot
+        };
+
+        let (rx, initial_bytes, renderer) = {
+            let Ok(mut buffer) = slot.buffer.lock() else {
+                slot.bytes_subscribers.fetch_sub(1, Ordering::AcqRel);
+                return Err(TerminalSubscribeError::Unavailable);
+            };
+            let rx = buffer.bytes_tx.subscribe();
+            if !buffer.ansi_renderer_synced {
+                // Bring the session's live ANSI renderer up to date with all buffered entries
+                // in one pass, reusing the rendered output as `initial_bytes`.
+                buffer.ansi_renderer = AnsiEventStreamRenderer::new();
+                let SessionBuffer {
+                    entries,
+                    ansi_renderer,
+                    ..
+                } = &mut *buffer;
+                let initial_bytes = SessionBuffer::render_deque_with(entries, ansi_renderer);
+                let renderer = ansi_renderer.clone();
+                buffer.ansi_renderer_synced = true;
+                (rx, initial_bytes, renderer)
+            } else {
+                // Live renderer is already synced; clone lightweight Arc entries and render
+                // the historical snapshot completely outside the session mutex.
+                let snapshot: Vec<BufferEntry> = buffer.entries.iter().cloned().collect();
+                drop(buffer);
+                let mut renderer = AnsiEventStreamRenderer::new();
+                let initial_bytes = SessionBuffer::render_entries_with(&snapshot, &mut renderer);
+                (rx, initial_bytes, renderer)
+            }
+        };
+
         Ok(TerminalSubscription {
             initial_bytes,
-            session_id: session_id.to_string(),
-            inner: Arc::clone(&self.inner),
+            registry: Arc::clone(&self.registry),
+            slot: Arc::downgrade(&slot),
             rx,
             renderer,
             reservation: Some(reservation),
@@ -669,30 +827,52 @@ impl TerminalHub {
         session_id: &str,
         reservation: SubscriptionReservation,
     ) -> Result<TerminalEventSubscription, TerminalSubscribeError> {
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| TerminalSubscribeError::Unavailable)?;
-        if inner.closed {
-            return Err(TerminalSubscribeError::Unavailable);
+        let slot = {
+            let mut reg = self
+                .registry
+                .lock()
+                .map_err(|_| TerminalSubscribeError::Unavailable)?;
+            if reg.closed {
+                return Err(TerminalSubscribeError::Unavailable);
+            }
+            let (slot, _) = reg
+                .get_or_create_slot(session_id)
+                .ok_or(TerminalSubscribeError::CapacityExceeded)?;
+            slot.event_subscribers.fetch_add(1, Ordering::AcqRel);
+            slot
+        };
+
+        let (rx, snapshot): (broadcast::Receiver<SerializedEvent>, Vec<SerializedEvent>) = {
+            let Ok(buffer) = slot.buffer.lock() else {
+                slot.event_subscribers.fetch_sub(1, Ordering::AcqRel);
+                return Err(TerminalSubscribeError::Unavailable);
+            };
+            let rx = buffer.event_tx.subscribe();
+            let snapshot = buffer
+                .entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    BufferEntry::Event {
+                        event, wire_json, ..
+                    } => Some((Arc::clone(event), Arc::clone(wire_json))),
+                    BufferEntry::RawBytes { .. } => None,
+                })
+                .collect();
+            (rx, snapshot)
+        };
+
+        let mut initial_events = Vec::with_capacity(snapshot.len());
+        let mut initial_events_json = Vec::with_capacity(snapshot.len());
+        for (ev, json_str) in snapshot {
+            initial_events.push((*ev).clone());
+            initial_events_json.push(json_str);
         }
-        let buffer = inner
-            .get_or_create(session_id)
-            .ok_or(TerminalSubscribeError::CapacityExceeded)?;
-        let initial_events = buffer
-            .entries
-            .iter()
-            .filter_map(|entry| match entry {
-                BufferEntry::Event { event, .. } => Some((**event).clone()),
-                BufferEntry::RawBytes { .. } => None,
-            })
-            .collect();
-        let rx = buffer.event_tx.subscribe();
-        buffer.event_subscribers += 1;
+
         Ok(TerminalEventSubscription {
             initial_events,
-            session_id: session_id.to_string(),
-            inner: Arc::clone(&self.inner),
+            initial_events_json,
+            registry: Arc::clone(&self.registry),
+            slot: Arc::downgrade(&slot),
             rx,
             reservation: Some(reservation),
             active: true,
@@ -730,10 +910,10 @@ impl TerminalHub {
 
     /// Clear buffered history and reset the stateful ANSI renderer for a session.
     pub fn clear(&self, session_id: &str) -> bool {
-        let Ok(mut inner) = self.inner.lock() else {
+        let Some(slot) = self.get_slot(session_id, false) else {
             return false;
         };
-        let Some(buffer) = inner.buffers.get_mut(session_id) else {
+        let Ok(mut buffer) = slot.buffer.lock() else {
             return false;
         };
         buffer.clear();
@@ -742,21 +922,21 @@ impl TerminalHub {
 
     /// Remove a session buffer completely, resetting its ANSI renderer state and closing subscribers.
     pub fn remove(&self, session_id: &str) -> bool {
-        let Ok(mut inner) = self.inner.lock() else {
+        let Ok(mut reg) = self.registry.lock() else {
             return false;
         };
-        let removed = inner.buffers.remove(session_id).is_some();
-        if let Some(pos) = inner.order.iter().position(|id| id == session_id) {
-            inner.order.remove(pos);
+        let removed = reg.sessions.remove(session_id).is_some();
+        if let Some(pos) = reg.order.iter().position(|id| id == session_id) {
+            reg.order.remove(pos);
         }
         removed
     }
 
     pub fn close_all(&self) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.closed = true;
-            inner.buffers.clear();
-            inner.order.clear();
+        if let Ok(mut reg) = self.registry.lock() {
+            reg.closed = true;
+            reg.sessions.clear();
+            reg.order.clear();
         }
     }
 }
@@ -1104,5 +1284,71 @@ mod tests {
         );
         drop(sub2);
         assert_eq!(hub.active_reservations(), 0);
+    }
+
+    #[tokio::test]
+    async fn deferred_ansi_rendering_and_preserialized_event_json_stay_consistent() {
+        let hub = TerminalHub::default();
+
+        // Append events while NO ANSI subscriber is attached (bytes_subscribers == 0).
+        let e1 = hub
+            .append_event(
+                "lazy-ansi",
+                TerminalActivityEvent::ReasoningDelta {
+                    seq: 0,
+                    ts: String::new(),
+                    turn_id: "t1".into(),
+                    item_id: "r1".into(),
+                    delta: "alpha ".into(),
+                },
+            )
+            .unwrap();
+        let e2 = hub
+            .append_event(
+                "lazy-ansi",
+                TerminalActivityEvent::ReasoningDelta {
+                    seq: 0,
+                    ts: String::new(),
+                    turn_id: "t1".into(),
+                    item_id: "r1".into(),
+                    delta: "beta".into(),
+                },
+            )
+            .unwrap();
+
+        // Structured event subscription exposes matching pre-serialized wire JSON.
+        let mut ev_sub = hub.subscribe_events("lazy-ansi").unwrap();
+        assert_eq!(ev_sub.initial_events_json().len(), 2);
+        assert_eq!(
+            ev_sub.initial_events_json()[0].as_ref(),
+            serde_json::to_string(&e1).unwrap()
+        );
+        assert_eq!(
+            ev_sub.initial_events_json()[1].as_ref(),
+            serde_json::to_string(&e2).unwrap()
+        );
+
+        // Now attach an ANSI subscriber late and verify it syncs state for subsequent live deltas.
+        let mut ansi_sub = hub.subscribe("lazy-ansi").unwrap();
+        let e3 = hub
+            .append_event(
+                "lazy-ansi",
+                TerminalActivityEvent::AssistantDelta {
+                    seq: 0,
+                    ts: String::new(),
+                    turn_id: "t1".into(),
+                    item_id: "m1".into(),
+                    delta: "reply".into(),
+                },
+            )
+            .unwrap();
+
+        let (live_ev, live_json) = ev_sub.recv_serialized().await.unwrap();
+        assert_eq!(*live_ev, e3);
+        assert_eq!(live_json.as_ref(), serde_json::to_string(&e3).unwrap());
+
+        let mut combined_ansi = ansi_sub.initial_bytes.clone();
+        combined_ansi.extend_from_slice(&drain_available(&mut ansi_sub));
+        assert_eq!(combined_ansi, render_events_to_ansi(&[e1, e2, e3]));
     }
 }

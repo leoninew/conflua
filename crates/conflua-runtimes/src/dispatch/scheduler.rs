@@ -82,15 +82,17 @@ pub struct DeliveryRunnerConfig {
     pub complete_delay: Duration,
 }
 
+const DEFAULT_IDLE_POLL_INTERVAL: Duration = Duration::from_millis(2_000);
+
 impl Default for DeliveryRunnerConfig {
     fn default() -> Self {
         Self {
             concurrency: 4,
-            poll_interval: Duration::from_millis(200),
+            poll_interval: DEFAULT_IDLE_POLL_INTERVAL,
             lock_retry_interval: Duration::from_millis(500),
             lock_verify_interval: Duration::from_secs(30),
             observation_interval: Duration::from_secs(2),
-            complete_delay: Duration::from_secs(1),
+            complete_delay: Duration::ZERO,
         }
     }
 }
@@ -168,8 +170,11 @@ impl DeliveryRunner {
                 let mut next_lock_verify = Instant::now() + config.lock_verify_interval;
                 let mut prefer_observation = true;
                 let mut prefer_activation = true;
+                let mut idle_cycles: u32 = 0;
+                let idle_poll_max = config.poll_interval.max(DEFAULT_IDLE_POLL_INTERVAL);
 
                 while !stop_bg.load(Ordering::SeqCst) {
+                    let mut did_work = false;
                     if Instant::now() >= next_lock_verify {
                         if !lock.verify().await {
                             tracing::warn!(
@@ -183,6 +188,7 @@ impl DeliveryRunner {
 
                     // Drain finished tasks without blocking.
                     while let Some(res) = tasks.try_join_next() {
+                        did_work = true;
                         handle_task_result(
                             res,
                             &mut active_submissions,
@@ -227,6 +233,7 @@ impl DeliveryRunner {
                                         coord.complete(outcome).await;
                                         TaskResult::Complete { task_id: tid }
                                     });
+                                    did_work = true;
                                     prefer_observation = true;
                                     continue;
                                 }
@@ -300,6 +307,7 @@ impl DeliveryRunner {
                                 }
                             }
                             if spawned {
+                                did_work = true;
                                 continue;
                             }
                         }
@@ -314,6 +322,7 @@ impl DeliveryRunner {
                                     coord.observe(sid, ids).await;
                                     TaskResult::Observation { task_id: tid }
                                 });
+                                did_work = true;
                                 prefer_observation = false;
                                 continue;
                             }
@@ -321,10 +330,25 @@ impl DeliveryRunner {
                         break;
                     }
 
-                    let now = Instant::now();
-                    let mut wait_duration = config
+                    if did_work
+                        || !tasks.is_empty()
+                        || !pending_results.is_empty()
+                        || !due_observations.is_empty()
+                    {
+                        idle_cycles = 0;
+                    } else {
+                        idle_cycles = idle_cycles.saturating_add(1);
+                    }
+
+                    let shift = idle_cycles.saturating_sub(1).min(4);
+                    let effective_poll = config
                         .poll_interval
-                        .min(next_lock_verify.saturating_duration_since(now));
+                        .saturating_mul(1u32 << shift)
+                        .min(idle_poll_max);
+
+                    let now = Instant::now();
+                    let mut wait_duration =
+                        effective_poll.min(next_lock_verify.saturating_duration_since(now));
                     if let Some(earliest_due) = pending_results.values().map(|(_, due)| *due).min()
                     {
                         wait_duration =
@@ -333,6 +357,7 @@ impl DeliveryRunner {
 
                     tokio::select! {
                         Some(res) = tasks.join_next(), if !tasks.is_empty() => {
+                            idle_cycles = 0;
                             handle_task_result(
                                 res,
                                 &mut active_submissions,
@@ -341,7 +366,12 @@ impl DeliveryRunner {
                                 config.complete_delay,
                             );
                         }
-                        _ = tokio::time::timeout(wait_duration, notify_bg.notified()) => {}
+                        waited = tokio::time::timeout(wait_duration, notify_bg.notified()) => {
+                            if waited.is_ok() {
+                                // Explicit wakeup (e.g. new push message published): reset backoff immediately.
+                                idle_cycles = 0;
+                            }
+                        }
                     }
                 }
 
@@ -612,5 +642,12 @@ mod tests {
             elapsed < Duration::from_secs(2),
             "expected wake_handle to trigger dispatch immediately, took {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn delivery_runner_default_config_uses_idle_poll_and_zero_complete_delay() {
+        let cfg = DeliveryRunnerConfig::default();
+        assert_eq!(cfg.poll_interval, Duration::from_millis(2_000));
+        assert_eq!(cfg.complete_delay, Duration::ZERO);
     }
 }

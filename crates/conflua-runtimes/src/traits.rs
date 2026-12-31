@@ -328,9 +328,9 @@ pub(crate) fn encode_base64(input: &[u8]) -> String {
     out
 }
 
-/// Read an existing local image file and return its standard Base64 encoding.
-pub(crate) fn read_image_base64(path: &str) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
+/// Read an existing local image file and return its standard Base64 encoding (async via `tokio::fs`).
+pub(crate) async fn read_image_base64_async(path: &str) -> Option<String> {
+    let bytes = tokio::fs::read(path).await.ok()?;
     Some(encode_base64(&bytes))
 }
 
