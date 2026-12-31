@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 import urllib.error
 import urllib.request
@@ -19,6 +20,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import pytest
 
@@ -58,25 +60,6 @@ EXPECTED_SQLITE_TABLES = frozenset(
         "task_dependencies",
         "tasks",
     }
-)
-REQUIRED_READY_KEYS = frozenset(
-    {
-        "activationToken",
-        "backgroundColor",
-        "closeBehavior",
-        "desktopToken",
-        "event",
-        "language",
-        "messages",
-        "url",
-        "userRoot",
-        "webviewDataDir",
-        "window",
-        "windowRevealTimeoutSeconds",
-    }
-)
-REQUIRED_WINDOW_KEYS = frozenset(
-    {"width", "height", "x", "y", "maximized", "minWidth", "minHeight"}
 )
 MCP_PROTOCOL_VERSION = "2025-03-26"
 FULL_MCP_TOOL_COUNT = 55
@@ -121,13 +104,19 @@ def default_server_command() -> tuple[str, ...]:
         if not command:
             raise RuntimeError("CONFLUA_CONTRACT_SERVER_CMD must not be empty")
         return command
-    return (
-        *default_rust_cli_command(),
-        "desktop-host",
-        "--shell",
-        "tauri",
-        "--parent-pid",
-        str(os.getpid()),
+    repo_root = Path(__file__).resolve().parents[2]
+    exe_names = ("conflua-server.exe", "conflua-server")
+    for profile in ("release", "debug"):
+        for name in exe_names:
+            candidate = repo_root / "target" / profile / name
+            if candidate.is_file():
+                return (str(candidate),)
+    resolved = shutil.which("conflua-server")
+    if resolved is not None:
+        return (resolved,)
+    raise RuntimeError(
+        "Could not locate Rust conflua-server executable; run "
+        "`cargo build -p conflua-server --locked` or set CONFLUA_CONTRACT_SERVER_CMD"
     )
 
 
@@ -234,6 +223,7 @@ def _build_clean_env(home: Path, static_dir: Path) -> dict[str, str]:
     env["CONFLUA_PROFILE"] = ""
     env["CONFLUA_SERVER__PORT"] = "0"
     env["CONFLUA_REMOTE_ACCESS__ENABLED"] = "false"
+    env["CONFLUA_REMOTE_ACCESS__VISIBLE"] = "true"
     env["CONFLUA_STATIC__DIRECTORY"] = str(static_dir)
     env["PYTHONUTF8"] = "1"
     env["PYTHONUNBUFFERED"] = "1"
@@ -439,15 +429,110 @@ def terminate_process(process: subprocess.Popen[str]) -> None:
                 stream.close()
 
 
-def _drain_stream_async(stream: Any) -> None:
+def _drain_stream_async(stream: Any, *, sink: list[str] | None = None) -> None:
     """Drain a child pipe continuously so long-lived servers never block on full OS buffers."""
 
     def _drain() -> None:
         with contextlib.suppress(OSError, ValueError):
-            for _ in stream:
-                pass
+            for line in stream:
+                if sink is not None and len(sink) < 200:
+                    sink.append(line)
 
     threading.Thread(target=_drain, daemon=True).start()
+
+
+def wait_for_ready_file(
+    process: subprocess.Popen[str],
+    ready_file: Path,
+    *,
+    stderr_lines: list[str],
+    timeout: float = 30.0,
+    label: str = "conflua-server",
+) -> str:
+    """Wait until ``conflua-server`` atomically writes its ready JSON file and return its URL."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if ready_file.is_file():
+            try:
+                payload = json.loads(ready_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                payload = None
+            if isinstance(payload, dict):
+                url = str(payload.get("url") or "")
+                if url.startswith("http://127.0.0.1:"):
+                    return url
+        if process.poll() is not None:
+            tail = "".join(stderr_lines[-40:]).strip()
+            raise AssertionError(
+                f"{label} exited before writing ready file {ready_file} "
+                f"(rc={process.returncode}, stderr={tail!r})"
+            )
+        time.sleep(0.05)
+    tail = "".join(stderr_lines[-40:]).strip()
+    raise TimeoutError(
+        f"Timed out after {timeout:.1f}s waiting for {label} ready file {ready_file} "
+        f"(rc={process.poll()}, stderr={tail!r})"
+    )
+
+
+@contextlib.contextmanager
+def run_conflua_server(
+    *,
+    root: Path,
+    user_root: Path,
+    env: dict[str, str],
+    command: tuple[str, ...] | None = None,
+    label: str = "conflua-server",
+) -> Iterator[LiveServer]:
+    """Start an isolated ``conflua-server`` instance synchronized via CONFLUA_SERVER__READY_FILE."""
+    ready_file = root / f"server-ready-{uuid4().hex[:8]}.json"
+    run_env = {
+        **env,
+        "CONFLUA_SERVER__PORT": "0",
+        "CONFLUA_SERVER__READY_FILE": str(ready_file),
+        "CONFLUA_REMOTE_ACCESS__VISIBLE": "true",
+    }
+    stderr_lines: list[str] = []
+    process = subprocess.Popen(
+        list(command or default_server_command()),
+        env=run_env,
+        cwd=root,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        bufsize=1,
+    )
+    if process.stdout is not None:
+        _drain_stream_async(process.stdout)
+    if process.stderr is not None:
+        _drain_stream_async(process.stderr, sink=stderr_lines)
+    try:
+        url = wait_for_ready_file(
+            process,
+            ready_file,
+            stderr_lines=stderr_lines,
+            timeout=30.0,
+            label=label,
+        )
+        yield LiveServer(
+            url=url,
+            root=root,
+            user_root=user_root,
+            db_path=user_root / "data" / "conflua.db",
+            desktop_token="",
+            base_env=env,
+        )
+        if process.poll() is None:
+            with contextlib.suppress(OSError):
+                process.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=15.0)
+    finally:
+        terminate_process(process)
+        with contextlib.suppress(OSError):
+            ready_file.unlink(missing_ok=True)
 
 
 @pytest.fixture(scope="session")
@@ -480,42 +565,14 @@ def _start_server_fixture(
 ) -> Iterator[LiveServer]:
     root = tmp_path_factory.mktemp(prefix)
     _home, user_root, _static_dir, env = _prepare_isolated_dirs(root)
-    process = subprocess.Popen(
-        list(command),
+    with run_conflua_server(
+        root=root,
+        user_root=user_root,
         env=env,
-        cwd=root,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        bufsize=1,
-    )
-    try:
-        ready = read_json_line(process, timeout=30.0, label=f"{prefix} D02 ready")
-        if ready.get("event") != "ready":
-            raise AssertionError(f"{prefix} failed to reach ready: {ready!r}")
-        if process.stderr is not None:
-            _drain_stream_async(process.stderr)
-        url = str(ready["url"])
-        token = str(ready.get("desktopToken") or "")
-        yield LiveServer(
-            url=url,
-            root=root,
-            user_root=user_root,
-            db_path=user_root / "data" / "conflua.db",
-            desktop_token=token,
-            base_env=env,
-        )
-        if process.stdin is not None:
-            with contextlib.suppress(OSError):
-                process.stdin.close()
-        with contextlib.suppress(TimeoutError, AssertionError, json.JSONDecodeError):
-            read_json_line(process, timeout=15.0, label=f"{prefix} D02 stopped")
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=15.0)
-    finally:
-        terminate_process(process)
+        command=command,
+        label=prefix,
+    ) as server:
+        yield server
 
 
 @pytest.fixture(scope="session")

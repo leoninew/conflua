@@ -20,7 +20,7 @@ import pytest
 from contract.conftest import (
     _prepare_isolated_dirs,
     default_server_command,
-    read_json_line,
+    run_conflua_server,
     terminate_process,
 )
 from contract.support import (
@@ -94,30 +94,19 @@ def _run_server(root: Path, *, extra_env: dict[str, str] | None = None) -> Itera
     _home, user_root, _static_dir, env = _prepare_isolated_dirs(root)
     if extra_env:
         env.update(extra_env)
-    command = _target_server_command()
-    process = subprocess.Popen(
-        list(command),
+    with run_conflua_server(
+        root=root,
+        user_root=user_root,
         env=env,
-        cwd=root,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        bufsize=1,
-    )
-    try:
-        ready = read_json_line(process, timeout=30.0, label="remote-parity server ready")
-        assert ready.get("event") == "ready", f"server failed to reach ready: {ready!r}"
+        command=_target_server_command(),
+        label="remote-parity server",
+    ) as server:
         yield {
-            "url": str(ready["url"]),
+            "url": server.url,
             "user_root": user_root,
             "root": root,
             "env": env,
-            "process": process,
         }
-    finally:
-        terminate_process(process)
 
 
 @pytest.fixture(scope="module")

@@ -4,14 +4,14 @@
 
 - [ ] 核对本版本是否改变安装、应用菜单或 Agent 首次回复流程；如有变化，同步更新使用指南、截图及适用版本，并核对 README 与菜单的帮助入口。
 
-在目标平台运行 `make desktop-build`（Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 原生环境，均需 Rust 1.90+ 工具链，固定构建 Rust 后端 sidecar `conflua-cli`）：
+在目标平台运行 `make desktop-build`（Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 原生环境，均需 Rust 1.90+ 工具链，构建 Tauri 2 单进程桌面主程序与极薄 Rust CLI `conflua-cli`）：
 
-- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe`、`conflua-cli.exe`、`_internal/resources/`），通过结构与 CLI 冒烟校验后归档为便携包 `dist/conflua-<version>-windows-x64.zip` 及 `.sha256`；`make desktop-bundle` 自动合并 `.env.release`（终端环境变量优先），配置了 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时产出按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`，本地未配置私钥且未设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 时自动回退为未签名 NSIS（跳过 `.sig` 与 `latest.json`）。
-- **macOS `amd64` / `arm64`**：`make desktop-build` 组装并签名 `dist/Conflua.app`（`Contents/Resources/backend/{conflua-cli,_internal/resources}`），保留 `_internal/resources/` 布局以兼容存量 Python 桌面版原地升级校验，通过架构、签名与冒烟校验后归档为 `dist/conflua-<version>-macos-amd64.zip` 或 `dist/conflua-<version>-macos-arm64.zip` 及对应 `.sha256`。
-- 无头容器镜像（`Dockerfile` / `Dockerfile.cn`）同样默认采用多阶段 Rust `conflua-server` 构建，保持端口 `80`、静态目录 `./static` 与 `appuser (10001)` 契约不变。
-- 包内布局、冒烟检查（`make desktop-smoke`）、本地重建重启/替换应用（`make desktop-build restart=1`）与运行要求见 [Windows 指南](windows-desktop.md) 和 [macOS 指南](macos-desktop.md)。
+- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe` 单进程桌面应用、`conflua-cli.exe` 极薄 CLI/MCP、`_internal/resources/`），通过结构与 CLI 冒烟校验后归档为便携包 `dist/conflua-<version>-windows-x64.zip` 及 `.sha256`；`make desktop-bundle` 自动合并 `.env.release`（终端环境变量优先），配置了 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时产出按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`，本地未配置私钥且未设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 时自动回退为未签名 NSIS（跳过 `.sig` 与 `latest.json`）。
+- **macOS `amd64` / `arm64`**：`make desktop-build` 组装并签名 `dist/Conflua.app`（`Contents/MacOS/conflua` 单进程主程序 + `Contents/Resources/backend/{conflua-cli,_internal/resources}`），保留 `_internal/resources/` 布局以兼容存量桌面版原地升级校验，对双二进制均通过架构、零动态 OpenSSL、签名与冒烟校验后归档为 `dist/conflua-<version>-macos-amd64.zip` 或 `dist/conflua-<version>-macos-arm64.zip` 及对应 `.sha256`。
+- 无头容器镜像（`Dockerfile` / `Dockerfile.cn`）采用多阶段 Rust `conflua-server` 构建，保持端口 `80`、静态目录 `./static` 与 `appuser (10001)` 契约不变。
+- 包内布局、冒烟检查（`make desktop-smoke`，含单进程 `--smoke-embedded`、极薄 CLI 与 stdio MCP 验证）、本地重建重启/替换应用（`make desktop-build restart=1`）与运行要求见 [Windows 指南](windows-desktop.md) 和 [macOS 指南](macos-desktop.md)。
 
-macOS 制品为包含 Tauri 2 外壳与 `Contents/Resources/backend/conflua-cli` 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。构建脚本支持通过 `.env.release` 或 GitHub Secrets 注入固定 `.p12` 代码签名证书（含临时钥匙串与 Designated Requirement 强校验）：GitHub CI 全量强制要求 `.p12` 不回退，仅本地未配置证书且未开严格模式时回退规范 `ad-hoc` 签名（见 [macOS 签名与发布指南](./macos-signing-release.md)）；当前尚未接入 Apple Developer ID 公证与 DMG 安装器。
+macOS 制品为包含单进程 Tauri 2 主程序 `Contents/MacOS/conflua` 与极薄 `Contents/Resources/backend/conflua-cli` 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。构建脚本支持通过 `.env.release` 或 GitHub Secrets 注入固定 `.p12` 代码签名证书（含临时钥匙串与 Designated Requirement 强校验）：GitHub CI 全量强制要求 `.p12` 不回退，仅本地未配置证书且未开严格模式时回退规范 `ad-hoc` 签名（见 [macOS 签名与发布指南](./macos-signing-release.md)）；当前尚未接入 Apple Developer ID 公证与 DMG 安装器。
 
 ## 版本计算与更新
 
@@ -119,7 +119,7 @@ Windows Tauri 2 正式版采用 **NSIS 按用户安装（`installMode: currentUs
    - 若已发布版本发现严重缺陷，撤下该 GitHub Release 中的 `latest.json` 即可立即阻止存量 Tauri 安装版继续发现该版本。
 
 5. **旧版（`v0.228.0` / `v0.237.1`）迁入 NSIS 说明**：
-   - `v0.239.2` 为最后一个保留 `-tauri-setup.exe` 命名的过渡版本，可供存量 `v0.228.0` / `v0.237.1` PyWebView 与旧便携 ZIP 客户端自动迁入签名 NSIS 安装版，再经 `latest.json` 自动升级至无后缀新版（也可直接下载最新 `-setup.exe` 手动安装）；迁入后旧便携目录原样保留，新安装版首次启动通过 `portable-migration.json` / `GET /local/desktop/shell` 提示用户手动清理（程序绝不自动删除旧目录），命令行入口由 `conflua.com` 切换为 `conflua-cli.exe`。
+   - `v0.239.2` 为最后一个保留 `-tauri-setup.exe` 命名的过渡版本，可供存量 `v0.228.0` / `v0.237.1` PyWebView 与旧便携 ZIP 客户端自动迁入签名 NSIS 安装版，再经 `latest.json` 自动升级至无后缀新版（也可直接下载最新 `-setup.exe` 手动安装）；迁入后旧便携目录原样保留，新安装版首次启动通过 `portable-migration.json` 与原生控制面 `desktop_shell_get_state` 提示用户手动清理（程序绝不自动删除旧目录），命令行入口由 `conflua.com` 切换为 `conflua-cli.exe`。
 
 ### Android APK
 

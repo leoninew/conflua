@@ -12,6 +12,7 @@ conflua-desktop-host.workspace = true
 conflua-domain.workspace = true
 conflua-http.workspace = true
 conflua-remote.workspace = true
+conflua-runtimes.workspace = true
 conflua-storage.workspace = true
 conflua-workspace.workspace = true
 

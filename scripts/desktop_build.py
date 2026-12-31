@@ -17,9 +17,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -1245,7 +1242,7 @@ def assemble_macos_tauri_app(
     version: str,
     icon_generator: Callable[[Path, Path], None] = generate_macos_icns,
 ) -> Path:
-    """Assemble ``Conflua.app`` with Rust shell in Contents/MacOS and Python sidecar in backend/."""
+    """Assemble ``Conflua.app`` with embedded desktop in Contents/MacOS and thin CLI in backend/."""
     if not shell_binary.is_file():
         raise FileNotFoundError(f"Built Tauri macOS shell binary not found: {shell_binary}")
     cli_source = sidecar_dir / "conflua-cli"
@@ -1324,7 +1321,7 @@ def build_tauri_package(
     package_dir = resolved_dist / "conflua"
 
     cli_cmd = rust_sidecar_build_command(cargo)
-    run_step("Building Rust backend sidecar (conflua-cli)...", cli_cmd, repo_root, process_env)
+    run_step("Building thin Rust CLI (conflua-cli)...", cli_cmd, repo_root, process_env)
     if copy_shell_binary:
         assemble_rust_sidecar(
             repo_root,
@@ -1332,7 +1329,9 @@ def build_tauri_package(
             target_system=target_system,
         )
     cargo_cmd = cargo_build_command(cargo)
-    run_step("Building Tauri desktop shell with Cargo...", cargo_cmd, repo_root, process_env)
+    run_step(
+        "Building single-process Tauri desktop app with Cargo...", cargo_cmd, repo_root, process_env
+    )
     if target_system == "macos":
         app_bundle = resolved_dist / "Conflua.app"
         if copy_shell_binary:
@@ -1611,7 +1610,7 @@ def build_tauri_bundle(
     sidecar_dir = (dist_root if dist_root.is_absolute() else repo_root / dist_root) / "conflua"
     cargo = resolve_cargo_executable(process_env, which=which)
     cli_cmd = rust_sidecar_build_command(cargo)
-    run_step("Building Rust backend sidecar (conflua-cli)...", cli_cmd, repo_root, process_env)
+    run_step("Building thin Rust CLI (conflua-cli)...", cli_cmd, repo_root, process_env)
     assemble_rust_sidecar(
         repo_root,
         sidecar_dir=sidecar_dir,
@@ -1838,7 +1837,8 @@ def validate_package(
         icon_file = package / "Contents" / "Resources" / info["CFBundleIconFile"]
         if not icon_file.is_file():
             raise FileNotFoundError(f"Missing bundle icon: {icon_file}")
-        verify_macos_no_openssl_linkage(macos_cli)
+        for binary_target in (executable, macos_cli):
+            verify_macos_no_openssl_linkage(binary_target)
         verify_macos_code_signature(package, signing_config=signing_config)
 
     return executable
@@ -1862,35 +1862,17 @@ def smoke_cli(executable: Path, cwd: Path) -> None:
             raise ValueError(f"Packaged CLI failed invalid-option stderr/exit check: {target}")
 
 
-def _read_sidecar_event(proc: subprocess.Popen[str], *, timeout: float = 30.0) -> dict[str, Any]:
-    assert proc.stdout is not None
-    lines: list[str] = []
-
-    def _reader() -> None:
-        assert proc.stdout is not None
-        lines.append(proc.stdout.readline())
-
-    thread = threading.Thread(target=_reader, daemon=True)
-    thread.start()
-    thread.join(timeout=timeout)
-    if thread.is_alive():
-        raise TimeoutError(f"Timed out waiting for sidecar stdout event (pid={proc.pid})")
-    if not lines or not lines[0].strip():
-        stderr_tail = proc.stderr.read()[:400] if proc.stderr is not None else ""
-        raise RuntimeError(
-            f"Packaged sidecar closed stdout before emitting event "
-            f"(code={proc.poll()}): {stderr_tail}"
-        )
-    parsed: Any = json.loads(lines[0])
-    if not isinstance(parsed, dict):
-        raise ValueError(f"Expected JSON object from sidecar stdout, got {type(parsed).__name__}")
-    return parsed
+def _expected_packaged_cli_path(executable: Path) -> Path:
+    if executable.suffix.lower() == ".exe":
+        return executable.parent / "conflua-cli.exe"
+    return executable.parents[1] / "Resources" / "backend" / "conflua-cli"
 
 
-def smoke_tauri_sidecar(cli_executable: Path, cwd: Path) -> None:
-    """Smoke-test packaged ``conflua-cli.exe desktop-host`` in an isolated USERPROFILE."""
+def smoke_embedded_desktop(executable: Path, cwd: Path) -> dict[str, Any]:
+    """Smoke-test the packaged single-process desktop binary in an isolated HOME/USERPROFILE."""
+    expected_cli = _expected_packaged_cli_path(executable)
     with tempfile.TemporaryDirectory(
-        prefix="conflua-tauri-smoke-", ignore_cleanup_errors=True
+        prefix="conflua-desktop-smoke-", ignore_cleanup_errors=True
     ) as temp_dir:
         home_dir = Path(temp_dir) / "home"
         user_root = home_dir / ".conflua"
@@ -1903,90 +1885,54 @@ def smoke_tauri_sidecar(cli_executable: Path, cwd: Path) -> None:
         env["HOME"] = str(home_dir)
         env["USERPROFILE"] = str(home_dir)
         env["CONFLUA_PROFILE"] = ""
-        env["PYTHONUTF8"] = "1"
-        env["PYTHONUNBUFFERED"] = "1"
 
-        process = subprocess.Popen(
-            [
-                str(cli_executable),
-                "desktop-host",
-                "--shell",
-                "tauri",
-                "--parent-pid",
-                str(os.getpid()),
-            ],
+        result = subprocess.run(
+            [str(executable), "--smoke-embedded"],
             cwd=cwd,
             env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             encoding="utf-8",
+            timeout=60,
+            check=False,
         )
-        try:
-            ready = _read_sidecar_event(process, timeout=30.0)
-            if ready.get("event") != "ready":
-                raise RuntimeError(f"Packaged sidecar failed to reach ready: {ready}")
-            url = str(ready.get("url") or "")
-            token = str(ready.get("desktopToken") or "")
-            if not url.startswith("http://127.0.0.1:") or not token:
-                raise ValueError(f"Invalid packaged sidecar ready payload: {ready}")
-
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(f"{url}/static/", timeout=10) as static_res:
-                if static_res.status != 200:
-                    raise ValueError(f"Unexpected /static/ status: {static_res.status}")
-
-            try:
-                opener.open(f"{url}/local/desktop/shell", timeout=10)
-            except urllib.error.HTTPError as exc:
-                if exc.code != 403:
-                    raise ValueError(
-                        f"Expected 403 without desktop token, got {exc.code}"
-                    ) from None
-            else:
-                raise ValueError("Expected /local/desktop/shell without token to return 403")
-
-            shell_req = urllib.request.Request(
-                f"{url}/local/desktop/shell",
-                headers={"X-Conflua-Desktop-Token": token},
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[:500]
+            raise RuntimeError(
+                f"Packaged embedded desktop smoke failed (code={result.returncode}): {detail}"
             )
-            with opener.open(shell_req, timeout=10) as shell_res:
-                shell_data = json.loads(shell_res.read().decode("utf-8"))
-                if shell_res.status != 200 or shell_data.get("trayAvailable") is not True:
-                    raise ValueError(f"Unexpected /local/desktop/shell response: {shell_data}")
 
-            shutdown_req = urllib.request.Request(
-                f"{url}/local/desktop/shutdown",
-                data=b'{"notifyOffline":false}',
-                method="POST",
-                headers={
-                    "X-Conflua-Desktop-Token": token,
-                    "Content-Type": "application/json",
-                },
+        lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if not lines:
+            raise RuntimeError(
+                f"Packaged embedded desktop smoke produced empty stdout: {result.stderr[:400]}"
             )
-            with opener.open(shutdown_req, timeout=10) as shutdown_res:
-                shutdown_data = json.loads(shutdown_res.read().decode("utf-8"))
-                if shutdown_res.status != 200 or shutdown_data.get("status") != "stopping":
-                    raise ValueError(f"Unexpected shutdown response: {shutdown_data}")
+        parsed: Any = json.loads(lines[-1])
+        if not isinstance(parsed, dict):
+            raise ValueError(
+                f"Expected JSON object from --smoke-embedded, got {type(parsed).__name__}"
+            )
+        if parsed.get("status") != "ok":
+            raise RuntimeError(f"Packaged embedded desktop smoke returned non-ok status: {parsed}")
+        url = str(parsed.get("url") or "")
+        if not url.startswith("http://127.0.0.1:"):
+            raise ValueError(f"Invalid embedded desktop smoke URL: {parsed}")
+        cli_reported = str(parsed.get("cliExecutable") or "")
+        if not cli_reported or not Path(cli_reported).is_file():
+            raise ValueError(f"Invalid embedded desktop cliExecutable: {parsed}")
+        if Path(cli_reported).resolve() != expected_cli.resolve():
+            raise ValueError(
+                f"Expected embedded desktop cliExecutable {expected_cli}, got {cli_reported}"
+            )
 
-            stopped = _read_sidecar_event(process, timeout=15.0)
-            if stopped != {"event": "stopped"}:
-                raise ValueError(f"Expected stopped event, got {stopped}")
-            exit_code = process.wait(timeout=15.0)
-            if exit_code != 0:
-                raise RuntimeError(f"Packaged sidecar exited with non-zero code {exit_code}")
-
-            log_file = user_root / "logs" / "conflua.log"
-            if log_file.is_file() and token in log_file.read_text(encoding="utf-8"):
-                raise ValueError("Desktop token leaked into packaged sidecar log")
-        finally:
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=5)
-            for stream in (process.stdin, process.stdout, process.stderr):
-                if stream is not None:
-                    stream.close()
+        log_file = user_root / "logs" / "conflua.log"
+        if not log_file.is_file() or log_file.stat().st_size == 0:
+            raise RuntimeError(f"Embedded desktop smoke did not write log file: {log_file}")
+        if (user_root / "runtime.json").exists():
+            raise RuntimeError(
+                f"Embedded desktop smoke left stale runtime.json: {user_root / 'runtime.json'}"
+            )
+        return parsed
 
 
 async def smoke_mcp(executable: Path, cwd: Path) -> None:
@@ -2157,7 +2103,10 @@ def main() -> None:
     parser.add_argument(
         "--build",
         action="store_true",
-        help="Build the frontend, Rust conflua-cli sidecar, and Tauri shell before validating",
+        help=(
+            "Build the frontend, thin Rust CLI, and single-process Tauri desktop app "
+            "before validating"
+        ),
     )
     parser.add_argument(
         "--bundle",
@@ -2204,7 +2153,10 @@ def main() -> None:
     parser.add_argument(
         "--smoke",
         action="store_true",
-        help="Smoke-test the built CLI and stdio MCP server without creating a ZIP",
+        help=(
+            "Smoke-test the built single-process desktop app, thin CLI, and stdio MCP server "
+            "without creating a ZIP"
+        ),
     )
     parser.add_argument(
         "--restart",
@@ -2369,8 +2321,11 @@ def main() -> None:
             else package / "conflua-cli.exe"
         )
         asyncio.run(smoke_mcp(cli_executable, package.parent))
-        smoke_tauri_sidecar(cli_executable, package.parent)
-        print("Packaged Tauri CLI, stdio MCP, and sidecar handshake smoke checks passed")
+        smoke_report = smoke_embedded_desktop(executable, package.parent)
+        print(
+            "Packaged single-process Tauri desktop, thin CLI, and stdio MCP smoke checks passed "
+            f"(readyMs={smoke_report.get('readyMs')}, rssMib={smoke_report.get('rssMib')})"
+        )
         return
     artifact_name = f"conflua-{version}-{system}-{architecture}"
     archive_dir = ROOT / "dist"

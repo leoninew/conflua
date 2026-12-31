@@ -431,6 +431,30 @@ fn shutdown_embedded_if_initialized(state_cell: &OnceLock<AppState>, timeout: Du
 fn main() {
     startup::strip_current_process_host_terminal_env();
 
+    if std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--smoke-embedded")
+    {
+        let current_exe = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(err) => {
+                eprintln!("Unable to resolve executable path: {err}");
+                std::process::exit(1);
+            }
+        };
+        startup::detach_cwd_from_install_dir(&current_exe);
+        match conflua_desktop_runtime::run_embedded_smoke(current_exe) {
+            Ok(report) => {
+                println!("{report}");
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let context = tauri::generate_context!();
     let current_exe = match std::env::current_exe() {
         Ok(path) => path,

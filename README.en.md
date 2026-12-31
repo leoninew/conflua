@@ -65,12 +65,12 @@ make test               # Run backend, Web, and Rust unit tests
 ### Packaging & Distribution
 
 ```bash
-make desktop-build      # Build desktop app (Windows / macOS, Rust conflua-cli sidecar)
+make desktop-build      # Build single-process desktop app & thin conflua-cli (Windows / macOS)
 make gate-build         # Build the Go Gate proxy binary
 make android-build      # Build the Android APK
 ```
 
-Desktop bundles and headless container images (`Dockerfile` / `Dockerfile.cn`) use the Rust backend (`conflua-cli` sidecar / `conflua-server`) while preserving the `_internal/resources/` layout for seamless in-place upgrades from legacy desktop builds. Run `make help` or see [`docs/guide/releases.md`](docs/guide/releases.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for packaging, signing, and contribution details.
+Desktop bundles embed the Rust backend directly inside the single-process Tauri 2 app (shipping a thin `conflua-cli` binary for terminal commands and agent stdio MCP), headless container images (`Dockerfile` / `Dockerfile.cn`) run `conflua-server`, and the `_internal/resources/` layout is preserved for seamless in-place upgrades from legacy desktop builds. Run `make help` or see [`docs/guide/releases.md`](docs/guide/releases.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for packaging, signing, and contribution details.
 
 ## Docs & License
 

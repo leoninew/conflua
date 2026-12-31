@@ -8,6 +8,7 @@
 pub mod logging;
 pub mod ports;
 pub mod resources;
+pub mod smoke;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
@@ -56,6 +57,7 @@ pub use resources::{
     bundled_resources_candidates, resolve_bundled_tray_icon_path,
     resolve_bundled_tray_icon_path_for_platform, resolve_static_dir_with_exe,
 };
+pub use smoke::{run_embedded_smoke, run_embedded_smoke_with_options, EmbeddedSmokeOptions};
 
 pub const DARK_BACKGROUND_COLOR: &str = "#101216";
 pub const DEFAULT_DATABASE_URL: &str = "sqlite+pysqlite:///./data/conflua.db";

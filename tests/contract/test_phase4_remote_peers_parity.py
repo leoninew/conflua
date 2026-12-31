@@ -5,7 +5,6 @@ import contextlib
 import hashlib
 import json
 import socket
-import subprocess
 import threading
 import time
 import urllib.error
@@ -21,8 +20,7 @@ from uuid import uuid4
 from contract.conftest import (
     _prepare_isolated_dirs,
     default_server_command,
-    read_json_line,
-    terminate_process,
+    run_conflua_server,
 )
 from contract.support import verify_device_auth_signature, ws_read_first_text_and_close
 
@@ -66,29 +64,18 @@ def _http_call(
 @contextlib.contextmanager
 def _run_server(root: Path) -> Iterator[dict[str, Any]]:
     _home, user_root, _static_dir, env = _prepare_isolated_dirs(root)
-    command = _target_server_command()
-    process = subprocess.Popen(
-        list(command),
+    with run_conflua_server(
+        root=root,
+        user_root=user_root,
         env=env,
-        cwd=root,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        bufsize=1,
-    )
-    try:
-        ready = read_json_line(process, timeout=30.0, label="phase4-remote-peers server ready")
-        assert ready.get("event") == "ready", f"server failed to reach ready: {ready!r}"
+        command=_target_server_command(),
+        label="phase4-remote-peers server",
+    ) as server:
         yield {
-            "url": str(ready["url"]),
+            "url": server.url,
             "user_root": user_root,
             "root": root,
-            "process": process,
         }
-    finally:
-        terminate_process(process)
 
 
 class _MockLanPeerState:

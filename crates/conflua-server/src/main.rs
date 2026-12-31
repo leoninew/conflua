@@ -33,6 +33,7 @@ struct ServerRuntimeConfig {
     images_backend: String,
     images_root: PathBuf,
     static_dir: PathBuf,
+    ready_file: Option<PathBuf>,
     remote_auto_enable: bool,
     remote_access_visible: bool,
 }
@@ -148,6 +149,9 @@ impl ServerRuntimeConfig {
             None => path_root.join("web").join("dist"),
         };
 
+        let ready_file = lookup_setting("CONFLUA_SERVER__READY_FILE", env_map, dotenv)
+            .map(|raw| resolve_path(Path::new(&raw), cwd));
+
         let remote_auto_enable = lookup_setting("CONFLUA_REMOTE_ACCESS__ENABLED", env_map, dotenv)
             .map(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
             .unwrap_or(false);
@@ -171,10 +175,51 @@ impl ServerRuntimeConfig {
             images_backend,
             images_root,
             static_dir,
+            ready_file,
             remote_auto_enable,
             remote_access_visible,
         })
     }
+}
+
+fn write_ready_file(path: &Path, url: &str, pid: u32) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|err| {
+                format!(
+                    "failed to create parent directory for ready file {}: {err}",
+                    path.display()
+                )
+            })?;
+        }
+    }
+    let payload = serde_json::json!({
+        "url": url,
+        "pid": pid,
+    })
+    .to_string();
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("ready.json");
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{pid}"));
+    std::fs::write(&tmp_path, format!("{payload}\n")).map_err(|err| {
+        format!(
+            "failed to write temporary ready file {}: {err}",
+            tmp_path.display()
+        )
+    })?;
+    if let Err(first_err) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(path);
+        if let Err(second_err) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!(
+                "failed to atomically replace ready file {}: {first_err}; retry failed: {second_err}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn init_logging() {
@@ -356,10 +401,22 @@ async fn main() {
     {
         tracing::warn!(error = %err, "failed to start remote access manager");
     }
+    if let Some(ref ready_file) = runtime_cfg.ready_file {
+        if let Err(err) = write_ready_file(ready_file, &url, std::process::id()) {
+            tracing::error!(error = %err, "failed to write server ready file");
+            remote_handle.shutdown().await;
+            runtime_handle.shutdown().await;
+            pool.close().await;
+            std::process::exit(1);
+        }
+    }
     let app = router.into_make_service_with_connect_info::<SocketAddr>();
     let serve_res = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await;
+    if let Some(ref ready_file) = runtime_cfg.ready_file {
+        let _ = std::fs::remove_file(ready_file);
+    }
     remote_handle.shutdown().await;
     runtime_handle.shutdown().await;
     pool.close().await;
@@ -558,5 +615,61 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("CONFLUA_REMOTE_ACCESS__VISIBLE"));
+    }
+
+    #[test]
+    fn ready_file_setting_resolves_paths_and_writes_json_atomically() {
+        let cwd = Path::new("/workspace/conflua");
+        let home_root = Path::new("/home/dev/.conflua");
+
+        let default_cfg = ServerRuntimeConfig::from_env_and_dotenv(
+            None,
+            cwd,
+            home_root,
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert!(default_cfg.ready_file.is_none());
+
+        let rel_env = map_of(&[("CONFLUA_SERVER__READY_FILE", "./tmp/ready.json")]);
+        let rel_cfg = ServerRuntimeConfig::from_env_and_dotenv(
+            None,
+            cwd,
+            home_root,
+            &rel_env,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(rel_cfg.ready_file, Some(cwd.join("tmp").join("ready.json")));
+
+        let abs_env = map_of(&[("CONFLUA_SERVER__READY_FILE", "/var/run/conflua-ready.json")]);
+        let abs_cfg = ServerRuntimeConfig::from_env_and_dotenv(
+            Some("debug"),
+            cwd,
+            home_root,
+            &abs_env,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            abs_cfg.ready_file,
+            Some(PathBuf::from("/var/run/conflua-ready.json"))
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let ready_path = dir.path().join("nested").join("ready.json");
+        write_ready_file(&ready_path, "http://127.0.0.1:45678", 4242).unwrap();
+        let raw = std::fs::read_to_string(&ready_path).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["url"], "http://127.0.0.1:45678");
+        assert_eq!(parsed["pid"], 4242);
+
+        // Overwriting an existing ready file must succeed cleanly.
+        write_ready_file(&ready_path, "http://127.0.0.1:56789", 4343).unwrap();
+        let overwritten: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&ready_path).unwrap()).unwrap();
+        assert_eq!(overwritten["url"], "http://127.0.0.1:56789");
+        assert_eq!(overwritten["pid"], 4343);
     }
 }

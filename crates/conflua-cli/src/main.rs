@@ -1,6 +1,5 @@
 pub mod client;
 mod commands;
-mod desktop_host;
 pub mod local;
 mod logging;
 mod mcp;
@@ -81,26 +80,6 @@ enum Commands {
 
     /// 启动 stdio MCP 服务，连接同一 Conflua HTTP 服务
     Mcp,
-
-    /// Run the windowless desktop host sidecar using the D02 JSON Lines protocol.
-    #[command(name = "desktop-host", hide = true)]
-    DesktopHost {
-        /// Native shell adapter identifier (only "tauri" is supported).
-        #[arg(long)]
-        shell: String,
-
-        /// Parent native shell process ID for watchdog shutdown.
-        #[arg(long = "parent-pid")]
-        parent_pid: Option<u32>,
-
-        /// Updater mode ("bridge" or "tauri").
-        #[arg(long = "updater-mode", default_value = "bridge")]
-        updater_mode: String,
-
-        /// Override listening port (defaults to CONFLUA_SERVER__PORT or 9081 with fallback).
-        #[arg(long)]
-        port: Option<u16>,
-    },
 
     /// 管理 Codex、Antigravity、Grok Build 和 Claude Code 的服务端会话。
     Session(session::SessionArgs),
@@ -273,13 +252,8 @@ async fn main() {
         return;
     }
 
-    // Defer global subscriber initialization for `desktop-host` so it can attach
-    // the rotating `~/.conflua/logs/conflua.log` writer before any tracing event,
-    // and skip it for hidden `hook` commands to stay silent and fast.
-    if !matches!(
-        cli.command,
-        Some(Commands::DesktopHost { .. } | Commands::Hook(_))
-    ) {
+    // Skip subscriber initialization for hidden `hook` commands so they stay silent and fast.
+    if !matches!(cli.command, Some(Commands::Hook(_))) {
         logging::init_stderr_logging();
     }
 
@@ -311,12 +285,6 @@ async fn main() {
                 err.exit_code
             }
         },
-        Some(Commands::DesktopHost {
-            shell,
-            parent_pid,
-            updater_mode,
-            port,
-        }) => desktop_host::run(&shell, parent_pid, &updater_mode, port).await,
         Some(Commands::Codex(args)) => finish_opt_api(codex::run(args, output), output),
         Some(Commands::Agy(args)) => finish_opt_api(agy::run(args, output), output),
         Some(Commands::Worktree(args)) => finish_api(worktree::run(args), output),
@@ -466,13 +434,13 @@ mod tests {
             vec!["conflua", "worktree", "create", "feat-1"],
             vec!["conflua", "migrate"],
             vec!["conflua", "mcp"],
-            vec!["conflua", "desktop-host", "--shell", "tauri"],
         ] {
             assert!(
                 Cli::try_parse_from(&argv).is_ok(),
                 "failed parsing {argv:?}"
             );
         }
+        assert!(Cli::try_parse_from(["conflua", "desktop-host", "--shell", "tauri"]).is_err());
     }
 
     #[test]

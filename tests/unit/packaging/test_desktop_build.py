@@ -93,11 +93,8 @@ def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
         "resources/config/conflua.yaml",
         "resources/web/dist/index.html",
         "resources/web/dist/conflua.png",
-        "resources/alembic.ini",
-        "resources/migrations/sqlite/env.py",
         "resources/plugins/conflua/.claude-plugin/mcp.json",
         "resources/plugins/conflua/.codex-plugin/mcp.json",
-        "conflua/logging.yaml",
     ):
         target = runtime / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -185,7 +182,7 @@ def test_validate_package(
     assert executable.name == ("conflua" if system == "macos" else "conflua.exe")
     assert inspect_arch.call_count == (2 if system == "macos" else 0)
     assert verify_sig.call_count == (1 if system == "macos" else 0)
-    assert verify_openssl.call_count == (1 if system == "macos" else 0)
+    assert verify_openssl.call_count == (2 if system == "macos" else 0)
 
 
 @pytest.mark.parametrize("extra", ["conflua.com", "conflua-gui.exe", "extra.com"])
@@ -454,10 +451,11 @@ def test_smoke_mcp_surfaces_exit_code_and_stderr_on_early_eof(
         asyncio.run(binary.smoke_mcp(tmp_path / "conflua", tmp_path))
 
 
-def test_isolated_package_smokes_windows_tauri_cli_mcp_and_sidecar(
+def test_isolated_package_smokes_windows_tauri_cli_mcp_and_embedded_desktop(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     package = create_package(tmp_path / "isolated package", "windows")
+    executable = package / "conflua.exe"
     cli = package / "conflua-cli.exe"
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
@@ -474,8 +472,8 @@ def test_isolated_package_smokes_windows_tauri_cli_mcp_and_sidecar(
     monkeypatch.setattr(binary, "project_version", lambda: "0.48.2")
     smoke = AsyncMock()
     monkeypatch.setattr(binary, "smoke_mcp", smoke)
-    smoke_sidecar = Mock()
-    monkeypatch.setattr(binary, "smoke_tauri_sidecar", smoke_sidecar)
+    smoke_embedded = Mock(return_value={"status": "ok", "readyMs": 12.3, "rssMib": 45.6})
+    monkeypatch.setattr(binary, "smoke_embedded_desktop", smoke_embedded)
     run = Mock(side_effect=[Mock(stdout=b"Usage: conflua"), Mock(returncode=2, stderr=b"invalid")])
     monkeypatch.setattr(binary.subprocess, "run", run)
 
@@ -486,7 +484,73 @@ def test_isolated_package_smokes_windows_tauri_cli_mcp_and_sidecar(
         [str(cli), "--invalid-smoke-option"],
     ]
     smoke.assert_awaited_once_with(cli, package.parent)
-    smoke_sidecar.assert_called_once_with(cli, package.parent)
+    smoke_embedded.assert_called_once_with(executable, package.parent)
+
+
+def test_smoke_embedded_desktop_validates_json_cli_path_and_log(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    package = create_package(tmp_path, "macos")
+    executable = package / "Contents" / "MacOS" / "conflua"
+    cli = package / "Contents" / "Resources" / "backend" / "conflua-cli"
+
+    def fake_ok_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert cmd == [str(executable), "--smoke-embedded"]
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        assert env["CONFLUA_PROFILE"] == ""
+        user_root = Path(env["HOME"]) / ".conflua"
+        log_file = user_root / "logs" / "conflua.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text("INFO embedded desktop runtime ready\n", encoding="utf-8")
+        payload = json.dumps(
+            {
+                "status": "ok",
+                "version": "0.48.2",
+                "url": "http://127.0.0.1:54321",
+                "cliExecutable": str(cli),
+                "readyMs": 18.5,
+                "rssMib": 42.0,
+            }
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{payload}\n", stderr="")
+
+    monkeypatch.setattr(binary.subprocess, "run", fake_ok_run)
+    report = binary.smoke_embedded_desktop(executable, package.parent)
+    assert report["status"] == "ok"
+    assert report["readyMs"] == 18.5
+
+    # Non-zero exit fails immediately
+    monkeypatch.setattr(
+        binary.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom"),
+    )
+    with pytest.raises(RuntimeError, match="embedded desktop smoke failed.*boom"):
+        binary.smoke_embedded_desktop(executable, package.parent)
+
+    # Mismatched cliExecutable is rejected
+    wrong_cli = tmp_path / "other-cli"
+    wrong_cli.write_bytes(b"other")
+
+    def fake_wrong_cli(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        log_file = Path(env["HOME"]) / ".conflua" / "logs" / "conflua.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text("ok\n", encoding="utf-8")
+        payload = json.dumps(
+            {
+                "status": "ok",
+                "url": "http://127.0.0.1:54321",
+                "cliExecutable": str(wrong_cli),
+            }
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{payload}\n", stderr="")
+
+    monkeypatch.setattr(binary.subprocess, "run", fake_wrong_cli)
+    with pytest.raises(ValueError, match="Expected embedded desktop cliExecutable"):
+        binary.smoke_embedded_desktop(executable, package.parent)
 
 
 def test_main_windows_build_archives_tauri_zip_and_sha256(
@@ -1244,12 +1308,18 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
         return "arm64\n"
 
     monkeypatch.setattr(binary.subprocess, "check_output", fake_check_output)
-    monkeypatch.setattr(binary, "verify_macos_no_openssl_linkage", lambda *_a, **_kw: None)
+    openssl_checked: list[Path] = []
+    monkeypatch.setattr(
+        binary,
+        "verify_macos_no_openssl_linkage",
+        lambda target, **_kw: openssl_checked.append(target),
+    )
     verify_sig = Mock()
     monkeypatch.setattr(binary, "verify_macos_code_signature", verify_sig)
     executable = binary.validate_package(app_bundle, "macos", "arm64", version)
     assert executable == shell_exe
     assert verify_sig.call_count == 1
+    assert openssl_checked == [shell_exe, cli_exe]
     assert lipo_calls == [
         ["/usr/bin/lipo", "-archs", str(shell_exe)],
         ["/usr/bin/lipo", "-archs", str(cli_exe)],
@@ -1285,9 +1355,9 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
         lambda *_a, **_kw: binary.MacosSigningConfig(mode="adhoc"),
     )
     smoke_mcp_mock = AsyncMock()
-    smoke_sidecar_mock = Mock()
+    smoke_embedded_mock = Mock(return_value={"status": "ok", "readyMs": 15.0, "rssMib": 40.0})
     monkeypatch.setattr(binary, "smoke_mcp", smoke_mcp_mock)
-    monkeypatch.setattr(binary, "smoke_tauri_sidecar", smoke_sidecar_mock)
+    monkeypatch.setattr(binary, "smoke_embedded_desktop", smoke_embedded_mock)
     monkeypatch.setattr(binary.sys, "argv", ["desktop_build.py", "--smoke"])
 
     binary.main()
@@ -1297,7 +1367,7 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
         [str(cli_exe), "--invalid-smoke-option"],
     ]
     smoke_mcp_mock.assert_awaited_once_with(cli_exe, app_bundle.parent)
-    smoke_sidecar_mock.assert_called_once_with(cli_exe, app_bundle.parent)
+    smoke_embedded_mock.assert_called_once_with(shell_exe, app_bundle.parent)
 
 
 def test_default_rust_sidecar_builds_flat_internal_resources_and_checks_openssl(

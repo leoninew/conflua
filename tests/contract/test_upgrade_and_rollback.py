@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-import contextlib
 import json
 import sqlite3
-import subprocess
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -18,8 +15,7 @@ from contract.conftest import (
     _prepare_isolated_dirs,
     default_server_command,
     http_request,
-    read_json_line,
-    terminate_process,
+    run_conflua_server,
 )
 from contract.support import (
     REMOTE_ACCESS_SCHEMA_VERSION,
@@ -148,51 +144,6 @@ def test_updater_rejects_mismatched_and_unsafe_archives(tmp_path: Path) -> None:
         validate_desktop_archive(mac_traversal, _MACOS_ARM64_TARGET)
 
 
-@contextlib.contextmanager
-def _run_server_on_dir(
-    *,
-    root: Path,
-    user_root: Path,
-    env: dict[str, str],
-    command: tuple[str, ...],
-    label: str,
-) -> Iterator[LiveServer]:
-    process = subprocess.Popen(
-        list(command),
-        env=env,
-        cwd=root,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        bufsize=1,
-    )
-    try:
-        ready = read_json_line(process, timeout=30.0, label=f"{label} ready")
-        if ready.get("event") != "ready":
-            raise AssertionError(f"{label} did not emit ready: {ready!r}")
-        url = str(ready["url"])
-        token = str(ready.get("desktopToken") or "")
-        yield LiveServer(
-            url=url,
-            root=root,
-            user_root=user_root,
-            db_path=user_root / "data" / "conflua.db",
-            desktop_token=token,
-            base_env=env,
-        )
-        if process.stdin is not None:
-            with contextlib.suppress(OSError):
-                process.stdin.close()
-        with contextlib.suppress(TimeoutError, AssertionError, json.JSONDecodeError):
-            read_json_line(process, timeout=15.0, label=f"{label} stopped")
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=15.0)
-    finally:
-        terminate_process(process)
-
-
 def _api_json(
     server: LiveServer,
     method: str,
@@ -277,7 +228,7 @@ def test_rust_inplace_upgrade_and_restart_lossless(tmp_path: Path) -> None:
 
     rust_cmd = default_server_command()
 
-    with _run_server_on_dir(
+    with run_conflua_server(
         root=tmp_path,
         user_root=user_root,
         env=env,
@@ -370,7 +321,7 @@ def test_rust_inplace_upgrade_and_restart_lossless(tmp_path: Path) -> None:
     )
 
     # Restart on the exact same user_root and append new state.
-    with _run_server_on_dir(
+    with run_conflua_server(
         root=tmp_path,
         user_root=user_root,
         env=env,
@@ -402,7 +353,7 @@ def test_rust_inplace_upgrade_and_restart_lossless(tmp_path: Path) -> None:
         )
 
     # Final restart confirms messages, task DAG, preferences, and device identity persist cleanly.
-    with _run_server_on_dir(
+    with run_conflua_server(
         root=tmp_path,
         user_root=user_root,
         env=env,
