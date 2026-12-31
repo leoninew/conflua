@@ -13,9 +13,11 @@ import android.os.Build;
 import android.os.Environment;
 import android.provider.MediaStore;
 import androidx.core.content.FileProvider;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Base64;
 import java.util.Locale;
@@ -26,6 +28,110 @@ final class AndroidMediaHelper {
     static final String SHARED_MEDIA_DIR = "shared_media";
     static final long STALE_CACHE_AGE_MS = 60L * 60L * 1000L;
     private static final int MAX_BASE_NAME_LENGTH = 80;
+    private static final int STREAM_BUFFER_BYTES = 16 * 1024;
+
+    static final class MediaMetadata {
+        final String mimeType;
+        final String fileName;
+        final int estimatedBytes;
+        final String errorCode;
+
+        private MediaMetadata(String mimeType, String fileName, int estimatedBytes, String errorCode) {
+            this.mimeType = mimeType;
+            this.fileName = fileName;
+            this.estimatedBytes = estimatedBytes;
+            this.errorCode = errorCode;
+        }
+
+        static MediaMetadata ok(String mimeType, String fileName, int estimatedBytes) {
+            return new MediaMetadata(mimeType, fileName, estimatedBytes, "");
+        }
+
+        static MediaMetadata error(String errorCode) {
+            return new MediaMetadata("", "", 0, errorCode);
+        }
+
+        boolean isOk() {
+            return errorCode.isEmpty();
+        }
+    }
+
+    static final class StreamDecodeResult {
+        final long bytesWritten;
+        final String mimeType;
+        final String fileName;
+        final String errorCode;
+
+        private StreamDecodeResult(long bytesWritten, String mimeType, String fileName, String errorCode) {
+            this.bytesWritten = bytesWritten;
+            this.mimeType = mimeType;
+            this.fileName = fileName;
+            this.errorCode = errorCode;
+        }
+
+        static StreamDecodeResult ok(long bytesWritten, String mimeType, String fileName) {
+            return new StreamDecodeResult(bytesWritten, mimeType, fileName, "");
+        }
+
+        static StreamDecodeResult error(String errorCode) {
+            return new StreamDecodeResult(0L, "", "", errorCode);
+        }
+
+        boolean isOk() {
+            return bytesWritten > 0L && errorCode.isEmpty();
+        }
+    }
+
+    private static final class WhitespaceSkippingAsciiInputStream extends InputStream {
+        private final CharSequence source;
+        private final int length;
+        private int cursor;
+
+        WhitespaceSkippingAsciiInputStream(CharSequence source) {
+            this.source = source;
+            this.length = source.length();
+        }
+
+        @Override
+        public int read() throws IOException {
+            while (cursor < length) {
+                char ch = source.charAt(cursor++);
+                if (Character.isWhitespace(ch)) {
+                    continue;
+                }
+                if (ch > 0x7F) {
+                    throw new IllegalArgumentException("Non-ASCII base64 character");
+                }
+                return ch;
+            }
+            return -1;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int count) throws IOException {
+            if (buffer == null) {
+                throw new NullPointerException("buffer is null");
+            }
+            if (offset < 0 || count < 0 || count > buffer.length - offset) {
+                throw new IndexOutOfBoundsException();
+            }
+            if (count == 0) {
+                return 0;
+            }
+            int written = 0;
+            while (written < count && cursor < length) {
+                char ch = source.charAt(cursor++);
+                if (Character.isWhitespace(ch)) {
+                    continue;
+                }
+                if (ch > 0x7F) {
+                    throw new IllegalArgumentException("Non-ASCII base64 character");
+                }
+                buffer[offset + written++] = (byte) ch;
+            }
+            return written == 0 ? -1 : written;
+        }
+    }
 
     static final class DecodedMedia {
         final byte[] bytes;
@@ -137,33 +243,120 @@ final class AndroidMediaHelper {
         return base + ext;
     }
 
-    static DecodedMedia decodeMedia(String base64Data, String rawMime, String rawFileName) {
+    private static boolean isBase64DataChar(char ch) {
+        return (ch >= 'A' && ch <= 'Z')
+            || (ch >= 'a' && ch <= 'z')
+            || (ch >= '0' && ch <= '9')
+            || ch == '+'
+            || ch == '/';
+    }
+
+    static MediaMetadata validateMediaMetadata(
+        String base64Data,
+        String rawMime,
+        String rawFileName
+    ) {
         String normalizedMime = normalizeAllowedImageMime(rawMime);
         if (normalizedMime == null || base64Data == null) {
-            return DecodedMedia.error("invalid_media");
+            return MediaMetadata.error("invalid_media");
         }
-        String compact = stripWhitespace(base64Data);
-        if (compact.isEmpty()) {
-            return DecodedMedia.error("invalid_media");
+        long nonWsCount = 0L;
+        int paddingCount = 0;
+        int len = base64Data.length();
+        for (int i = 0; i < len; i++) {
+            char ch = base64Data.charAt(i);
+            if (Character.isWhitespace(ch)) {
+                continue;
+            }
+            if (ch == '=') {
+                paddingCount++;
+                if (paddingCount > 2) {
+                    return MediaMetadata.error("invalid_media");
+                }
+            } else if (paddingCount > 0 || !isBase64DataChar(ch)) {
+                return MediaMetadata.error("invalid_media");
+            }
+            nonWsCount++;
         }
-        long estimatedMaxBytes = ((long) compact.length() * 3L) / 4L;
-        if (estimatedMaxBytes > MAX_MEDIA_BYTES + 4L) {
-            return DecodedMedia.error("too_large");
+        if (nonWsCount == 0L || (nonWsCount & 3L) == 1L) {
+            return MediaMetadata.error("invalid_media");
         }
-        byte[] bytes;
-        try {
-            bytes = Base64.getDecoder().decode(compact);
-        } catch (IllegalArgumentException error) {
-            return DecodedMedia.error("invalid_media");
+        long estimatedBytes = ((nonWsCount * 3L) / 4L) - paddingCount;
+        if (estimatedBytes <= 0L) {
+            return MediaMetadata.error("invalid_media");
         }
-        if (bytes.length == 0) {
-            return DecodedMedia.error("invalid_media");
-        }
-        if (bytes.length > MAX_MEDIA_BYTES) {
-            return DecodedMedia.error("too_large");
+        if (estimatedBytes > MAX_MEDIA_BYTES) {
+            return MediaMetadata.error("too_large");
         }
         String safeName = sanitizeFileName(rawFileName, normalizedMime);
-        return DecodedMedia.ok(bytes, normalizedMime, safeName);
+        return MediaMetadata.ok(normalizedMime, safeName, (int) estimatedBytes);
+    }
+
+    static StreamDecodeResult decodeMediaToStream(
+        String base64Data,
+        String rawMime,
+        String rawFileName,
+        OutputStream output
+    ) throws IOException {
+        MediaMetadata meta = validateMediaMetadata(base64Data, rawMime, rawFileName);
+        if (!meta.isOk()) {
+            return StreamDecodeResult.error(meta.errorCode);
+        }
+        return decodeValidatedMediaToStream(base64Data, meta, output);
+    }
+
+    private static StreamDecodeResult decodeValidatedMediaToStream(
+        String base64Data,
+        MediaMetadata meta,
+        OutputStream output
+    ) throws IOException {
+        if (output == null) {
+            return StreamDecodeResult.error("invalid_media");
+        }
+        byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+        long totalWritten = 0L;
+        try (InputStream decodedStream = Base64.getDecoder().wrap(
+            new WhitespaceSkippingAsciiInputStream(base64Data)
+        )) {
+            while (true) {
+                int read;
+                try {
+                    read = decodedStream.read(buffer, 0, buffer.length);
+                } catch (IOException | IllegalArgumentException decodeError) {
+                    return StreamDecodeResult.error("invalid_media");
+                }
+                if (read < 0) {
+                    break;
+                }
+                totalWritten += read;
+                if (totalWritten > MAX_MEDIA_BYTES) {
+                    return StreamDecodeResult.error("too_large");
+                }
+                output.write(buffer, 0, read);
+            }
+        }
+        if (totalWritten == 0L) {
+            return StreamDecodeResult.error("invalid_media");
+        }
+        output.flush();
+        return StreamDecodeResult.ok(totalWritten, meta.mimeType, meta.fileName);
+    }
+
+    static DecodedMedia decodeMedia(String base64Data, String rawMime, String rawFileName) {
+        MediaMetadata meta = validateMediaMetadata(base64Data, rawMime, rawFileName);
+        if (!meta.isOk()) {
+            return DecodedMedia.error(meta.errorCode);
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(64, meta.estimatedBytes));
+        try {
+            StreamDecodeResult result = decodeValidatedMediaToStream(base64Data, meta, out);
+            if (!result.isOk()) {
+                return DecodedMedia.error(result.errorCode);
+            }
+            return DecodedMedia.ok(out.toByteArray(), result.mimeType, result.fileName);
+        } catch (IOException error) {
+            return DecodedMedia.error("invalid_media");
+        }
     }
 
     static String saveImageToGallery(
@@ -172,17 +365,17 @@ final class AndroidMediaHelper {
         String mimeType,
         String fileName
     ) {
-        DecodedMedia media = decodeMedia(base64Data, mimeType, fileName);
-        if (!media.isOk()) {
-            return errorJson(media.errorCode);
+        MediaMetadata meta = validateMediaMetadata(base64Data, mimeType, fileName);
+        if (!meta.isOk()) {
+            return errorJson(meta.errorCode);
         }
         if (context == null) {
             return errorJson("save_failed");
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return saveImageViaMediaStoreQ(context, media);
+            return saveImageViaMediaStoreQ(context, base64Data, meta);
         }
-        return saveImageLegacyFallback(context, media);
+        return saveImageLegacyFallback(context, base64Data, meta);
     }
 
     static String shareImage(
@@ -191,9 +384,9 @@ final class AndroidMediaHelper {
         String mimeType,
         String fileName
     ) {
-        DecodedMedia media = decodeMedia(base64Data, mimeType, fileName);
-        if (!media.isOk()) {
-            return errorJson(media.errorCode);
+        MediaMetadata meta = validateMediaMetadata(base64Data, mimeType, fileName);
+        if (!meta.isOk()) {
+            return errorJson(meta.errorCode);
         }
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             return errorJson("share_failed");
@@ -203,24 +396,28 @@ final class AndroidMediaHelper {
         if (!shareDir.exists() && !shareDir.mkdirs()) {
             return errorJson("share_failed");
         }
-        File targetFile = new File(shareDir, System.currentTimeMillis() + "-" + media.fileName);
+        File targetFile = new File(shareDir, System.currentTimeMillis() + "-" + meta.fileName);
+        StreamDecodeResult decoded;
         try (FileOutputStream out = new FileOutputStream(targetFile)) {
-            out.write(media.bytes);
-            out.flush();
+            decoded = decodeValidatedMediaToStream(base64Data, meta, out);
         } catch (IOException error) {
             deleteQuietly(targetFile);
             return errorJson("share_failed");
+        }
+        if (!decoded.isOk()) {
+            deleteQuietly(targetFile);
+            return errorJson(decoded.errorCode);
         }
 
         try {
             String authority = activity.getPackageName() + ".fileprovider";
             Uri contentUri = FileProvider.getUriForFile(activity, authority, targetFile);
             Intent shareIntent = new Intent(Intent.ACTION_SEND);
-            shareIntent.setType(media.mimeType);
+            shareIntent.setType(meta.mimeType);
             shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
             shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             shareIntent.setClipData(
-                ClipData.newUri(activity.getContentResolver(), media.fileName, contentUri)
+                ClipData.newUri(activity.getContentResolver(), meta.fileName, contentUri)
             );
             Intent chooser = Intent.createChooser(
                 shareIntent,
@@ -250,14 +447,18 @@ final class AndroidMediaHelper {
         }
     }
 
-    private static String saveImageViaMediaStoreQ(Context context, DecodedMedia media) {
+    private static String saveImageViaMediaStoreQ(
+        Context context,
+        String base64Data,
+        MediaMetadata meta
+    ) {
         ContentResolver resolver = context.getContentResolver();
         if (resolver == null) {
             return errorJson("save_failed");
         }
         ContentValues values = new ContentValues();
-        values.put(MediaStore.Images.Media.DISPLAY_NAME, media.fileName);
-        values.put(MediaStore.Images.Media.MIME_TYPE, media.mimeType);
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, meta.fileName);
+        values.put(MediaStore.Images.Media.MIME_TYPE, meta.mimeType);
         values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Conflua");
         values.put(MediaStore.Images.Media.IS_PENDING, 1);
 
@@ -267,13 +468,17 @@ final class AndroidMediaHelper {
             if (itemUri == null) {
                 return errorJson("save_failed");
             }
+            StreamDecodeResult decoded;
             try (OutputStream out = resolver.openOutputStream(itemUri)) {
                 if (out == null) {
                     resolver.delete(itemUri, null, null);
                     return errorJson("save_failed");
                 }
-                out.write(media.bytes);
-                out.flush();
+                decoded = decodeValidatedMediaToStream(base64Data, meta, out);
+            }
+            if (!decoded.isOk()) {
+                resolver.delete(itemUri, null, null);
+                return errorJson(decoded.errorCode);
             }
             ContentValues doneValues = new ContentValues();
             doneValues.put(MediaStore.Images.Media.IS_PENDING, 0);
@@ -291,7 +496,11 @@ final class AndroidMediaHelper {
         }
     }
 
-    private static String saveImageLegacyFallback(Context context, DecodedMedia media) {
+    private static String saveImageLegacyFallback(
+        Context context,
+        String base64Data,
+        MediaMetadata meta
+    ) {
         File baseDir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES);
         if (baseDir == null) {
             return errorJson("save_failed");
@@ -300,32 +509,25 @@ final class AndroidMediaHelper {
         if (!targetDir.exists() && !targetDir.mkdirs()) {
             return errorJson("save_failed");
         }
-        File outFile = new File(targetDir, System.currentTimeMillis() + "-" + media.fileName);
+        File outFile = new File(targetDir, System.currentTimeMillis() + "-" + meta.fileName);
+        StreamDecodeResult decoded;
         try (FileOutputStream out = new FileOutputStream(outFile)) {
-            out.write(media.bytes);
-            out.flush();
+            decoded = decodeValidatedMediaToStream(base64Data, meta, out);
         } catch (IOException | SecurityException error) {
             deleteQuietly(outFile);
             return errorJson("save_failed");
         }
+        if (!decoded.isOk()) {
+            deleteQuietly(outFile);
+            return errorJson(decoded.errorCode);
+        }
         MediaScannerConnection.scanFile(
             context.getApplicationContext(),
             new String[] { outFile.getAbsolutePath() },
-            new String[] { media.mimeType },
+            new String[] { meta.mimeType },
             null
         );
         return "{\"ok\":true}";
-    }
-
-    private static String stripWhitespace(String raw) {
-        StringBuilder out = new StringBuilder(raw.length());
-        for (int i = 0; i < raw.length(); i++) {
-            char ch = raw.charAt(i);
-            if (!Character.isWhitespace(ch)) {
-                out.append(ch);
-            }
-        }
-        return out.toString();
     }
 
     private static void deleteQuietly(File file) {

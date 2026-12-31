@@ -29,6 +29,8 @@ public final class AndroidShellBridge {
 
         void notifyAppReady();
 
+        default void onSoftRefreshResult(long generation, String outcome) {}
+
         void openConnections();
 
         void openConnectionsWithNotice(String deviceId, String errorCode, String message);
@@ -259,6 +261,15 @@ public final class AndroidShellBridge {
     @JavascriptInterface
     public void notifyAppReady() {
         host.notifyAppReady();
+    }
+
+    @JavascriptInterface
+    public void onSoftRefreshResult(long generation, String outcome) {
+        try {
+            host.onSoftRefreshResult(generation, outcome);
+        } catch (RuntimeException error) {
+            host.logWarning("onSoftRefreshResult failed: " + error.getClass().getSimpleName());
+        }
     }
 
     @JavascriptInterface

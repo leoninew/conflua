@@ -190,6 +190,7 @@
   import { useVisualViewport } from "@/composables/useVisualViewport";
   import DesktopPeerModals from "@/domains/remote/DesktopPeerModals.vue";
   import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
+  import { checkEntryAssetsChanged } from "@/domains/remote/assetVersionProbe";
   import {
     provideDesktopPeerSwitcher,
     type PeerSwitchDestination,
@@ -250,6 +251,7 @@
   import { useChannelsStore } from "@/stores/channels";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { usePreferencesStore } from "@/stores/preferences";
+  import { resetInstanceStores } from "@/stores/remoteSession";
   import { useRoomsStore } from "@/stores/rooms";
   import { useUiOrderStore } from "@/stores/uiOrder";
 
@@ -257,6 +259,7 @@
   const currentRoute = useRoute();
   const router = useRouter();
   const switching = ref(false);
+  const softRefreshNonce = ref(0);
   const peerBlocked = computed(
     () => !!activePeer.value && activePeer.value.status !== "authorized",
   );
@@ -565,22 +568,23 @@
       : remote.remoteMode.value
         ? `:${remote.serverDeviceId.value ?? "none"}`
         : "";
+    const refreshSuffix = softRefreshNonce.value > 0 ? `:r:${softRefreshNonce.value}` : "";
     if (route.name === "remote-picker") {
-      return "remote-picker";
+      return `remote-picker${refreshSuffix}`;
     }
     if (route.name === "connections") {
-      return "connections";
+      return `connections${refreshSuffix}`;
     }
     if (route.name === "client-settings") {
-      return "client-settings";
+      return `client-settings${refreshSuffix}`;
     }
     if (route.name === "remote-pair") {
-      return `remote-pair${instanceSuffix}`;
+      return `remote-pair${instanceSuffix}${refreshSuffix}`;
     }
     if (route.name === "preferences") {
-      return "preferences";
+      return `preferences${refreshSuffix}`;
     }
-    return `room-workbench${instanceSuffix}`;
+    return `room-workbench${instanceSuffix}${refreshSuffix}`;
   }
 
   async function switchTarget(target?: RemotePeerTargetView, destination?: PeerSwitchDestination) {
@@ -639,6 +643,25 @@
     }, 200);
   }
 
+  type SoftRefreshWindow = Window & {
+    __confluaSoftRefresh?: () => Promise<"soft" | "reload">;
+  };
+
+  async function handleSoftRefresh(): Promise<"soft" | "reload"> {
+    if (switching.value) {
+      return "reload";
+    }
+    const assetsChanged = await checkEntryAssetsChanged("/", { timeoutMs: 2500 });
+    if (assetsChanged) {
+      return "reload";
+    }
+    resetInstanceStores();
+    softRefreshNonce.value += 1;
+    await nextTick();
+    notifyAndroidAppReady();
+    return "soft";
+  }
+
   let stopUiZoom: (() => void) | undefined;
   let stopDesktopShellReady: (() => void) | undefined;
   let stopDesktopShellUnreadBridge: (() => void) | undefined;
@@ -657,6 +680,9 @@
       void router.push(safePath);
       return true;
     });
+    if (typeof window !== "undefined") {
+      (window as SoftRefreshWindow).__confluaSoftRefresh = handleSoftRefresh;
+    }
     initAppUpdate();
     syncCurrentClientPreferencesToAndroid();
     stopAndroidPreferencesListener = onAndroidClientPreferencesChanged((detail) => {
@@ -704,6 +730,12 @@
     stopAndroidAlertBridge = undefined;
     stopAndroidNavigationHandler?.();
     stopAndroidNavigationHandler = undefined;
+    if (
+      typeof window !== "undefined" &&
+      (window as SoftRefreshWindow).__confluaSoftRefresh === handleSoftRefresh
+    ) {
+      delete (window as SoftRefreshWindow).__confluaSoftRefresh;
+    }
   });
   onScopeDispose(() => {
     cancelInitialFrameReady?.();
@@ -763,8 +795,9 @@
       activePeerId,
       isSettingsRoute,
       () => isWorkspaceRouteName(currentRoute.name),
+      softRefreshNonce,
     ],
-    ([isMounted, allowed, peerId, onSettings, onWorkspace], prevValues) => {
+    ([isMounted, allowed, peerId, onSettings, onWorkspace, refreshNonce], prevValues) => {
       if (!isMounted) {
         return;
       }
@@ -783,6 +816,7 @@
         prevValues[1] !== allowed ||
         prevValues[2] !== peerId ||
         prevValues[3] !== onSettings ||
+        prevValues[5] !== refreshNonce ||
         returnedToWorkspaceAfterReset
       ) {
         void preferences.load();
