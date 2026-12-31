@@ -360,4 +360,57 @@ describe("message queue", () => {
       effects.stop();
     }
   });
+
+  it("throttles rapid event-driven queue refreshes within a 250ms window", async () => {
+    vi.useFakeTimers();
+    const effects = effectScope();
+    const queue = useMessageQueue(
+      () => "room",
+      () => ({}),
+      () => "channel",
+    );
+    const cursor = effects.run(queue.followEvents)!;
+    fetchQueue.mockResolvedValue(page());
+    try {
+      cursor.resume(10);
+      await nextTick();
+      expect(fetchQueue).toHaveBeenCalledTimes(1);
+
+      // Advance past initial cooldown so first event-driven delivery triggers leading refresh
+      vi.advanceTimersByTime(300);
+      cursor.advance({
+        nextEventId: 11,
+        hasMore: false,
+        resyncRequired: false,
+        events: [{ eventId: 11, kind: "delivery", entityId: "d1", messageId: "m1" }],
+      });
+      await nextTick();
+      expect(fetchQueue).toHaveBeenCalledTimes(2);
+
+      // Burst of delivery events within 250ms coalesces into a single trailing refresh
+      vi.advanceTimersByTime(50);
+      cursor.advance({
+        nextEventId: 12,
+        hasMore: false,
+        resyncRequired: false,
+        events: [{ eventId: 12, kind: "delivery", entityId: "d2", messageId: "m2" }],
+      });
+      await nextTick();
+      vi.advanceTimersByTime(50);
+      cursor.advance({
+        nextEventId: 13,
+        hasMore: false,
+        resyncRequired: false,
+        events: [{ eventId: 13, kind: "delivery", entityId: "d3", messageId: "m3" }],
+      });
+      await nextTick();
+      expect(fetchQueue).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(150);
+      expect(fetchQueue).toHaveBeenCalledTimes(3);
+    } finally {
+      effects.stop();
+      vi.useRealTimers();
+    }
+  });
 });

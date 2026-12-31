@@ -1,11 +1,5 @@
-import { fetchRoomActivity, fetchRoomMessageUpdates, fetchRoomMetadata } from "@/services/roomApi";
-import type {
-  MessageQuery,
-  RoomActivity,
-  RoomEvent,
-  RoomMessage,
-  RoomMetadata,
-} from "@/services/roomApi";
+import { fetchRoomMessageUpdates, fetchRoomMetadata } from "@/services/roomApi";
+import type { MessageQuery, RoomEvent, RoomMessage, RoomMetadata } from "@/services/roomApi";
 
 export function queueChangedSince(events: RoomEvent[], after: number): boolean {
   return events.some(
@@ -21,7 +15,6 @@ export function tasksChanged(events: RoomEvent[]): boolean {
 
 export type RoomEventUpdateOptions = {
   metadataEventId?: number;
-  activityEventId?: number;
   fetchMetadata?: typeof fetchRoomMetadata;
 };
 
@@ -34,7 +27,7 @@ export async function loadRoomEventUpdates(
   signal?: AbortSignal,
   options?: RoomEventUpdateOptions,
 ): Promise<{
-  state: RoomActivity | RoomMetadata | undefined;
+  state: RoomMetadata | undefined;
   messages: RoomMessage[];
   deletedMessageIds: string[];
 }> {
@@ -58,21 +51,13 @@ export async function loadRoomEventUpdates(
     ),
   ];
   const metadataEventId = options?.metadataEventId ?? 0;
-  const activityEventId = options?.activityEventId ?? 0;
   const fetchMetadata = options?.fetchMetadata ?? fetchRoomMetadata;
   const resourcesChanged = events.some(
     (event) =>
       ["room", "member", "session"].includes(event.kind) && event.eventId > metadataEventId,
   );
-  const activityChanged = events.some(
-    (event) => event.kind !== "task" && event.eventId > activityEventId,
-  );
   const [state, messages] = await Promise.all([
-    resourcesChanged
-      ? fetchMetadata(roomId, signal, channelId)
-      : activityChanged
-        ? fetchRoomActivity(roomId, signal, channelId)
-        : Promise.resolve(undefined),
+    resourcesChanged ? fetchMetadata(roomId, signal, channelId) : Promise.resolve(undefined),
     messageIds.length
       ? fetchRoomMessageUpdates(
           roomId,

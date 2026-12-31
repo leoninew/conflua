@@ -5,12 +5,11 @@ import {
   queueChangedSince,
   tasksChanged,
 } from "@/domains/room/roomEventUpdates";
-import { fetchRoomActivity, fetchRoomMessageUpdates, fetchRoomMetadata } from "@/services/roomApi";
+import { fetchRoomMessageUpdates, fetchRoomMetadata } from "@/services/roomApi";
 import type { RoomEvent } from "@/services/roomApi";
 import { roomFixture } from "../../fixtures/room";
 
 vi.mock("@/services/roomApi", () => ({
-  fetchRoomActivity: vi.fn(),
   fetchRoomMessageUpdates: vi.fn(),
   fetchRoomMetadata: vi.fn(),
 }));
@@ -18,12 +17,11 @@ vi.mock("@/services/roomApi", () => ({
 describe("event update queries", () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.mocked(fetchRoomActivity).mockResolvedValue(roomFixture());
     vi.mocked(fetchRoomMetadata).mockResolvedValue(roomFixture());
     vi.mocked(fetchRoomMessageUpdates).mockResolvedValue([]);
   });
 
-  it("batches changed IDs with current filters and retains only changed visible or detail messages", async () => {
+  it("batches changed IDs with current filters and retains only changed visible or detail messages without calling /activity", async () => {
     const events: RoomEvent[] = [
       { eventId: 11, kind: "message", entityId: "new", messageId: "new" },
       { eventId: 12, kind: "delivery", entityId: "delivery", messageId: "new" },
@@ -31,7 +29,7 @@ describe("event update queries", () => {
     ];
     const query = { memberId: "worker", keyword: "needle", beforeSeq: 5 };
     const signal = new AbortController().signal;
-    await loadRoomEventUpdates(
+    const result = await loadRoomEventUpdates(
       "room",
       "channel",
       events,
@@ -39,6 +37,7 @@ describe("event update queries", () => {
       new Set(["detail", "old"]),
       signal,
     );
+    expect(result.state).toBeUndefined();
     expect(fetchRoomMessageUpdates).toHaveBeenCalledOnce();
     expect(queueChangedSince(events, 10)).toBe(true);
     expect(fetchRoomMessageUpdates).toHaveBeenCalledWith(
@@ -52,8 +51,6 @@ describe("event update queries", () => {
       signal,
       "channel",
     );
-    expect(fetchRoomActivity).toHaveBeenCalledOnce();
-    expect(fetchRoomActivity).toHaveBeenCalledWith("room", signal, "channel");
     expect(fetchRoomMetadata).not.toHaveBeenCalled();
   });
 
@@ -71,33 +68,32 @@ describe("event update queries", () => {
     expect(queueChangedSince(events, 11)).toBe(false);
   });
 
-  it("refreshes the task panel independently of message and activity queries", async () => {
+  it("refreshes the task panel independently of message and metadata queries", async () => {
     const events: RoomEvent[] = [
       { eventId: 12, kind: "task", entityId: "channel", messageId: null },
     ];
     expect(tasksChanged(events)).toBe(true);
     expect(tasksChanged([{ ...events[0], kind: "clear" }])).toBe(false);
     await loadRoomEventUpdates("room", "channel", events, {}, new Set());
-    expect(fetchRoomActivity).not.toHaveBeenCalled();
     expect(fetchRoomMessageUpdates).not.toHaveBeenCalled();
     expect(fetchRoomMetadata).not.toHaveBeenCalled();
   });
 
   it("loads resources for member changes without issuing an empty message query", async () => {
-    await loadRoomEventUpdates(
+    const result = await loadRoomEventUpdates(
       "room",
       "channel",
       [{ eventId: 11, kind: "member", entityId: "worker", messageId: null }],
       {},
       new Set(),
     );
+    expect(result.state).toBeDefined();
     expect(fetchRoomMetadata).toHaveBeenCalledOnce();
     expect(fetchRoomMetadata).toHaveBeenCalledWith("room", undefined, "channel");
-    expect(fetchRoomActivity).not.toHaveBeenCalled();
     expect(fetchRoomMessageUpdates).not.toHaveBeenCalled();
   });
 
-  it("skips metadata and activity fetches when known versions already cover the events", async () => {
+  it("skips metadata fetches when known versions already cover the events", async () => {
     const result = await loadRoomEventUpdates(
       "room",
       "channel",
@@ -105,17 +101,16 @@ describe("event update queries", () => {
       {},
       new Set(),
       undefined,
-      { metadataEventId: 12, activityEventId: 12 },
+      { metadataEventId: 12 },
     );
     expect(result).toEqual({ state: undefined, messages: [], deletedMessageIds: [] });
     expect(fetchRoomMetadata).not.toHaveBeenCalled();
-    expect(fetchRoomActivity).not.toHaveBeenCalled();
     expect(fetchRoomMessageUpdates).not.toHaveBeenCalled();
   });
 
-  it("fetches only activity when resource events are already synced but a newer message arrives", async () => {
+  it("fetches only message updates when resource events are already synced and a newer message arrives", async () => {
     const fetchMetadata = vi.fn();
-    await loadRoomEventUpdates(
+    const result = await loadRoomEventUpdates(
       "room",
       "channel",
       [
@@ -125,15 +120,15 @@ describe("event update queries", () => {
       {},
       new Set(),
       undefined,
-      { metadataEventId: 12, activityEventId: 12, fetchMetadata },
+      { metadataEventId: 12, fetchMetadata },
     );
+    expect(result.state).toBeUndefined();
     expect(fetchMetadata).not.toHaveBeenCalled();
     expect(fetchRoomMetadata).not.toHaveBeenCalled();
-    expect(fetchRoomActivity).toHaveBeenCalledOnce();
     expect(fetchRoomMessageUpdates).toHaveBeenCalledOnce();
   });
 
-  it("extracts deletedMessageIds, excludes them from message update queries, and still refreshes activity", async () => {
+  it("extracts deletedMessageIds and excludes them from message update queries", async () => {
     const events: RoomEvent[] = [
       { eventId: 11, kind: "message", entityId: "msg-removed", messageId: "msg-removed" },
       { eventId: 12, kind: "message_deleted", entityId: "msg-removed", messageId: "msg-removed" },
@@ -149,7 +144,7 @@ describe("event update queries", () => {
     );
 
     expect(result.deletedMessageIds).toEqual(["msg-removed", "msg-fallback"]);
-    expect(fetchRoomActivity).toHaveBeenCalledOnce();
+    expect(result.state).toBeUndefined();
     expect(fetchRoomMessageUpdates).toHaveBeenCalledOnce();
     expect(fetchRoomMessageUpdates).toHaveBeenCalledWith(
       "room",
@@ -175,8 +170,9 @@ describe("event update queries", () => {
 
     expect(result.deletedMessageIds).toEqual(["msg-1"]);
     expect(result.messages).toEqual([]);
+    expect(result.state).toBeUndefined();
     expect(fetchRoomMessageUpdates).not.toHaveBeenCalled();
-    expect(fetchRoomActivity).toHaveBeenCalledOnce();
+    expect(fetchRoomMetadata).not.toHaveBeenCalled();
   });
 
   it("propagates a failed batch so the caller does not advance its event cursor", async () => {

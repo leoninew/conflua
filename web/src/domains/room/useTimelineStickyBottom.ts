@@ -24,21 +24,48 @@ export function isTimelineAtEnd(
 
 export type StickyTimelineContentElement = object;
 
+const DEFAULT_SCROLLED_AWAY_THRESHOLD = 120;
+
 /** Keeps an already-bottom-pinned timeline anchored to the end when viewport shrinks or content grows. */
 export function useTimelineStickyBottom(
   elementRef: () => StickyTimelineElement | undefined,
   scrollToEnd: () => void,
   contentElementRef?: () => StickyTimelineContentElement | undefined,
+  scrolledAwayThreshold = DEFAULT_SCROLLED_AWAY_THRESHOLD,
 ) {
   const pinned = ref(true);
-  const distanceFromBottom = ref(0);
+  const scrolledAway = ref(false);
+  let rawDistanceFromBottom = 0;
+  const distanceFromBottom = {
+    get value(): number {
+      return rawDistanceFromBottom;
+    },
+  };
   let lastClientHeight = 0;
   let lastScrollHeight = 0;
   let lastScrollTop = 0;
   let adjusting = false;
+  let scrollFrameId: number | undefined;
   let observer: ResizeObserver | undefined;
   let contentObserver: ResizeObserver | undefined;
   let observedContentElement: StickyTimelineContentElement | undefined;
+
+  function cancelScheduledSync(): void {
+    if (scrollFrameId !== undefined) {
+      if (typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(scrollFrameId);
+      }
+      scrollFrameId = undefined;
+    }
+  }
+
+  function updateDistanceState(nextDistance: number, isPinnedNow: boolean): void {
+    rawDistanceFromBottom = nextDistance;
+    const nextAway = !isPinnedNow && nextDistance > scrolledAwayThreshold;
+    if (scrolledAway.value !== nextAway) {
+      scrolledAway.value = nextAway;
+    }
+  }
 
   function recordMetrics(element: StickyTimelineElement): void {
     if (element.clientHeight > 0) {
@@ -52,11 +79,12 @@ export function useTimelineStickyBottom(
     if (adjusting) {
       return;
     }
+    cancelScheduledSync();
     adjusting = true;
     try {
       scrollToEnd();
       pinned.value = true;
-      distanceFromBottom.value = 0;
+      updateDistanceState(0, true);
       recordMetrics(element);
     } finally {
       adjusting = false;
@@ -81,17 +109,37 @@ export function useTimelineStickyBottom(
       return;
     }
     recordMetrics(element);
-    pinned.value = isTimelineAtEnd(element);
-    distanceFromBottom.value = computeDistanceFromBottom(element);
+    const nextPinned = isTimelineAtEnd(element);
+    if (pinned.value !== nextPinned) {
+      pinned.value = nextPinned;
+    }
+    updateDistanceState(computeDistanceFromBottom(element), nextPinned);
+  }
+
+  function scheduleSyncPinned(): void {
+    if (typeof requestAnimationFrame !== "function") {
+      syncPinned();
+      return;
+    }
+    if (scrollFrameId !== undefined) {
+      return;
+    }
+    scrollFrameId = requestAnimationFrame(() => {
+      scrollFrameId = undefined;
+      syncPinned();
+    });
   }
 
   function markPinned(value: boolean): void {
-    pinned.value = value;
+    cancelScheduledSync();
+    if (pinned.value !== value) {
+      pinned.value = value;
+    }
     const element = elementRef();
     if (element) {
       recordMetrics(element);
     }
-    distanceFromBottom.value = value ? 0 : computeDistanceFromBottom(element);
+    updateDistanceState(value ? 0 : computeDistanceFromBottom(element), value);
   }
 
   function handleContentResize(): void {
@@ -105,10 +153,11 @@ export function useTimelineStickyBottom(
       return;
     }
     recordMetrics(element);
-    if (!pinned.value) {
-      pinned.value = isTimelineAtEnd(element);
+    const nextPinned = pinned.value ? true : isTimelineAtEnd(element);
+    if (pinned.value !== nextPinned) {
+      pinned.value = nextPinned;
     }
-    distanceFromBottom.value = computeDistanceFromBottom(element);
+    updateDistanceState(computeDistanceFromBottom(element), nextPinned);
   }
 
   function handleResize(nextHeight?: number): void {
@@ -130,10 +179,11 @@ export function useTimelineStickyBottom(
     lastClientHeight = height;
     lastScrollHeight = element.scrollHeight;
     lastScrollTop = element.scrollTop;
-    if (!pinned.value) {
-      pinned.value = isTimelineAtEnd(element);
+    const nextPinned = pinned.value ? true : isTimelineAtEnd(element);
+    if (pinned.value !== nextPinned) {
+      pinned.value = nextPinned;
     }
-    distanceFromBottom.value = computeDistanceFromBottom(element);
+    updateDistanceState(computeDistanceFromBottom(element), nextPinned);
   }
 
   function syncContentObserver(): void {
@@ -166,8 +216,9 @@ export function useTimelineStickyBottom(
     }
     if (element.clientHeight > 0) {
       recordMetrics(element);
-      pinned.value = isTimelineAtEnd(element);
-      distanceFromBottom.value = computeDistanceFromBottom(element);
+      const nextPinned = isTimelineAtEnd(element);
+      pinned.value = nextPinned;
+      updateDistanceState(computeDistanceFromBottom(element), nextPinned);
     }
     if (typeof ResizeObserver !== "function") {
       return;
@@ -180,6 +231,7 @@ export function useTimelineStickyBottom(
   }
 
   function disconnect(): void {
+    cancelScheduledSync();
     observer?.disconnect();
     observer = undefined;
     contentObserver?.disconnect();
@@ -187,12 +239,16 @@ export function useTimelineStickyBottom(
     observedContentElement = undefined;
   }
 
-  function isScrolledAway(threshold = 120): boolean {
-    return !pinned.value && distanceFromBottom.value > threshold;
+  function isScrolledAway(threshold = scrolledAwayThreshold): boolean {
+    if (threshold === scrolledAwayThreshold) {
+      return scrolledAway.value;
+    }
+    return !pinned.value && rawDistanceFromBottom > threshold;
   }
 
   return {
     syncPinned,
+    scheduleSyncPinned,
     markPinned,
     handleResize,
     handleContentResize,
@@ -200,6 +256,7 @@ export function useTimelineStickyBottom(
     observe,
     disconnect,
     pinned,
+    scrolledAway,
     distanceFromBottom,
     isPinned: () => pinned.value,
     isScrolledAway,

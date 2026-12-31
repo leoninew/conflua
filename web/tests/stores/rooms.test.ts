@@ -11,7 +11,7 @@ import {
   selectInstance,
 } from "@/services/remoteContext";
 import { useChannelsStore } from "@/stores/channels";
-import { useRoomsStore } from "@/stores/rooms";
+import { MAX_CACHED_SNAPSHOTS, useRoomsStore } from "@/stores/rooms";
 import { useUiOrderStore } from "@/stores/uiOrder";
 
 import { roomFixture } from "../fixtures/room";
@@ -775,5 +775,25 @@ describe("room state", () => {
     expect(store.snapshots[scope]!.messages).toHaveLength(6);
     store.removeOptimisticMessage(roomId, channelId, optimisticFail.id);
     expect(store.snapshots[scope]!.messages).toHaveLength(5);
+  });
+
+  it("enforces an LRU cap of 10 cached channel snapshots and evicts least-recently-used entries", () => {
+    const store = useRoomsStore();
+    const base = roomFixture();
+    const roomId = base.room.id;
+
+    for (let i = 1; i <= MAX_CACHED_SNAPSHOTS; i += 1) {
+      store.sync(roomFixture(), `ch-${i}`);
+    }
+    expect(Object.keys(store.snapshots)).toHaveLength(MAX_CACHED_SNAPSHOTS);
+
+    // Touch ch-1 so ch-2 becomes the least-recently-used snapshot
+    store.syncMetadata({ ...roomFixture(), eventId: 20 }, "ch-1");
+    store.sync(roomFixture(), "ch-11");
+
+    expect(Object.keys(store.snapshots)).toHaveLength(MAX_CACHED_SNAPSHOTS);
+    expect(store.snapshots[store.snapshotKey(roomId, "ch-1")]).toBeDefined();
+    expect(store.snapshots[store.snapshotKey(roomId, "ch-2")]).toBeUndefined();
+    expect(store.snapshots[store.snapshotKey(roomId, "ch-11")]).toBeDefined();
   });
 });

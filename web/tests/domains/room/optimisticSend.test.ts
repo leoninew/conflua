@@ -22,7 +22,6 @@ import { channelCacheKey } from "@/services/cacheKeys";
 import type * as roomApi from "@/services/roomApi";
 import {
   fetchRoom,
-  fetchRoomActivity,
   fetchRoomMessageUpdates,
   postRoomMessage,
   type Delivery,
@@ -40,7 +39,6 @@ import { useToastsStore } from "@/stores/toasts";
 vi.mock("@/services/roomApi", async (importOriginal) => ({
   ...(await importOriginal<typeof roomApi>()),
   fetchRoom: vi.fn(),
-  fetchRoomActivity: vi.fn(),
   fetchRoomMessageUpdates: vi.fn(),
   fetchRoomMetadata: vi.fn(),
   postRoomMessage: vi.fn(),
@@ -476,18 +474,6 @@ describe("0ms optimistic send and routine loadRoom elimination", () => {
       ...confirmedMessage,
       deliveries: [makeDelivery("del-2", "received", "2026-12-31T08:00:02Z")],
     };
-    vi.mocked(fetchRoomActivity).mockResolvedValueOnce({
-      summary: {
-        totalMessages: 2,
-        queuedCount: 0,
-        receivedCount: 1,
-        pendingCount: 0,
-        submittingCount: 0,
-        rejectedCount: 0,
-        unknownCount: 0,
-      },
-      eventId: 12,
-    });
     vi.mocked(fetchRoomMessageUpdates).mockResolvedValueOnce([wsDelivered]);
 
     await h.triggerWsPage({
@@ -665,18 +651,6 @@ describe("0ms optimistic send and routine loadRoom elimination", () => {
       createdAt: "2026-12-31T08:00:01Z",
       deliveries: [makeDelivery("del-1", "received", "2026-12-31T08:00:02Z")],
     };
-    vi.mocked(fetchRoomActivity).mockResolvedValueOnce({
-      eventId: 12,
-      summary: {
-        totalMessages: 2,
-        queuedCount: 0,
-        receivedCount: 1,
-        pendingCount: 0,
-        submittingCount: 0,
-        rejectedCount: 0,
-        unknownCount: 0,
-      },
-    });
     vi.mocked(fetchRoomMessageUpdates).mockResolvedValueOnce([wsMessage]);
 
     await h.triggerWsPage({

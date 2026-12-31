@@ -127,4 +127,17 @@ describe("codeHighlight", () => {
     expect(multiHtml).toContain('<mark class="search-highlight">alpha</mark>');
     expect(multiHtml).toContain('<mark class="search-highlight">beta</mark>');
   });
+
+  it("bypasses syntax tokenization for oversized (>40KB) code blocks while preserving HTML escaping and search highlights", () => {
+    const huge = `const marker = "<tag>";\n${"const x = 12345;\n".repeat(3000)}`;
+    expect(huge.length).toBeGreaterThan(40 * 1024);
+
+    const html = highlightCodeHtml(huge, "ts", {
+      highlightKeyword: "marker",
+      escapeHtml,
+    });
+    expect(html).not.toContain('<span class="code-tok-');
+    expect(html).toContain("&lt;tag&gt;");
+    expect(html).toContain('<mark class="search-highlight">marker</mark>');
+  });
 });

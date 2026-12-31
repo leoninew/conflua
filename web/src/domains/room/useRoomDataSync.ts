@@ -191,6 +191,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
   let pendingOpenRoomReplace: { channelId: string; version: number } | undefined;
   let queryController: AbortController | undefined;
   let refreshController: AbortController | undefined;
+  const paginationControl: { cancel?: () => void } = {};
   const metadataLoader = createRoomMetadataLoader(fetchRoomMetadata);
 
   const loadedQueryKey = ref<string>();
@@ -228,6 +229,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
 
   function cancelQueries(): number {
     eventStream.stop();
+    paginationControl.cancel?.();
     queryController?.abort();
     queryController = new AbortController();
     loadingOlder.value = false;
@@ -387,6 +389,7 @@ export function useRoomDataSync(options: RoomDataSyncOptions) {
     },
   });
 
+  paginationControl.cancel = messageSync.cancelPagination;
   const startEvents = eventStream.start;
   const { loadRoom, loadLatest, loadOlder, loadNewer, jumpToMessageContext, showReference } =
     messageSync;

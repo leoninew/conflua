@@ -14,10 +14,46 @@ import {
 export type SyncState = "connecting" | "connected" | "reconnecting";
 
 const WS_OPEN = 1;
-const RECONNECT_DELAY_MS = 1000;
-const FOREGROUND_RECONNECT_IDLE_MS = 3000;
+const INITIAL_RECONNECT_DELAY_MS = 1000;
+const MAX_RECONNECT_DELAY_MS = 30000;
+const HIDDEN_MIN_RECONNECT_DELAY_MS = 15000;
+const FOREGROUND_RECONNECT_IDLE_MS = 15000;
 const WATCHDOG_INTERVAL_MS = 3000;
-const STALE_CONNECTION_MS = 6000;
+const STALE_CONNECTION_MS = 15000;
+
+function isNavigatorOnline(): boolean {
+  return typeof navigator === "undefined" || navigator.onLine !== false;
+}
+
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
+
+function mergeEventPages(pages: readonly RoomEventPage[]): RoomEventPage {
+  if (pages.length === 1) {
+    return pages[0]!;
+  }
+  const events: RoomEventPage["events"] = [];
+  let nextEventId = pages[0]!.nextEventId;
+  let resyncRequired = false;
+  for (const page of pages) {
+    if (page.resyncRequired) {
+      resyncRequired = true;
+    }
+    if (page.nextEventId > nextEventId) {
+      nextEventId = page.nextEventId;
+    }
+    if (page.events.length) {
+      events.push(...page.events);
+    }
+  }
+  return {
+    events,
+    nextEventId,
+    hasMore: pages[pages.length - 1]!.hasMore,
+    resyncRequired,
+  };
+}
 
 function revocationCodeFromClose(event?: CloseEvent): RemoteRevocationCode | undefined {
   if (!event) {
@@ -44,15 +80,16 @@ export function subscribeRoomEvents(
   let socket: WebSocket | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timerDelay: number | undefined;
+  let reconnectAttempt = 0;
+  let pausedOffline = false;
   let inFlightConnect = false;
   const controller = new AbortController();
   let chain = Promise.resolve();
+  let pendingFrames: RoomEventPage[] = [];
+  let drainingFrames = false;
   let generation = 0;
   let lastServerActivityAt = Date.now();
-  let hiddenAt: number | undefined =
-    typeof document !== "undefined" && document.visibilityState === "hidden"
-      ? Date.now()
-      : undefined;
+  let hiddenAt: number | undefined = isDocumentHidden() ? Date.now() : undefined;
 
   function onVisibilityChange(): void {
     if (stopped || typeof document === "undefined") {
@@ -65,6 +102,12 @@ export function subscribeRoomEvents(
     if (document.visibilityState === "visible") {
       const hiddenDuration = hiddenAt !== undefined ? Date.now() - hiddenAt : 0;
       hiddenAt = undefined;
+      if (!isNavigatorOnline()) {
+        return;
+      }
+      if (timer || pausedOffline) {
+        reconnectAttempt = 0;
+      }
       recoverConnection(hiddenDuration);
     }
   }
@@ -75,6 +118,10 @@ export function subscribeRoomEvents(
     }
     const hiddenDuration = hiddenAt !== undefined ? Date.now() - hiddenAt : 0;
     hiddenAt = undefined;
+    if (!isNavigatorOnline()) {
+      return;
+    }
+    reconnectAttempt = 0;
     recoverConnection(hiddenDuration, true);
   }
 
@@ -82,8 +129,22 @@ export function subscribeRoomEvents(
     if (stopped) {
       return;
     }
+    pausedOffline = false;
+    reconnectAttempt = 0;
     const hiddenDuration = hiddenAt !== undefined ? Date.now() - hiddenAt : 0;
     recoverConnection(hiddenDuration, true);
+  }
+
+  function onOffline(): void {
+    if (stopped) {
+      return;
+    }
+    pausedOffline = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+      timerDelay = undefined;
+    }
   }
 
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
@@ -92,15 +153,16 @@ export function subscribeRoomEvents(
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("pageshow", onPageShow as EventListener);
     window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
   }
 
   const watchdog =
     typeof setInterval === "function"
       ? setInterval(() => {
-          if (stopped || timer) {
+          if (stopped || timer || pausedOffline || !isNavigatorOnline()) {
             return;
           }
-          if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          if (isDocumentHidden()) {
             return;
           }
           if (
@@ -119,6 +181,8 @@ export function subscribeRoomEvents(
     }
     stopped = true;
     generation++;
+    pendingFrames = [];
+    drainingFrames = false;
     controller.abort();
     if (timer) {
       clearTimeout(timer);
@@ -134,6 +198,7 @@ export function subscribeRoomEvents(
     if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
       window.removeEventListener("pageshow", onPageShow as EventListener);
       window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
     }
     unsubscribeRevoked();
     unsubscribeInstanceChange();
@@ -158,10 +223,32 @@ export function subscribeRoomEvents(
     }
   }
 
+  function nextBackoffDelayMs(): number {
+    const base = Math.min(
+      MAX_RECONNECT_DELAY_MS,
+      INITIAL_RECONNECT_DELAY_MS * 2 ** reconnectAttempt,
+    );
+    reconnectAttempt = Math.min(reconnectAttempt + 1, 10);
+    // Apply bounded jitter in [0.8, 1.0] to spread reconnect storms without exceeding each backoff step.
+    const jittered = Math.round(base * (0.8 + Math.random() * 0.2));
+    return isDocumentHidden() ? Math.max(HIDDEN_MIN_RECONNECT_DELAY_MS, jittered) : jittered;
+  }
+
   function scheduleReconnect(delayMs: number): void {
     if (stopped) {
       return;
     }
+    if (!isNavigatorOnline()) {
+      pausedOffline = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+        timerDelay = undefined;
+      }
+      status?.("reconnecting");
+      return;
+    }
+    pausedOffline = false;
     if (delayMs === 0) {
       if (timer && timerDelay === 0) {
         return;
@@ -192,7 +279,17 @@ export function subscribeRoomEvents(
   }
 
   function reconnect(): void {
-    scheduleReconnect(RECONNECT_DELAY_MS);
+    if (!isNavigatorOnline()) {
+      pausedOffline = true;
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+        timerDelay = undefined;
+      }
+      status?.("reconnecting");
+      return;
+    }
+    scheduleReconnect(nextBackoffDelayMs());
   }
 
   function replaceAndReconnect(): void {
@@ -200,6 +297,8 @@ export function subscribeRoomEvents(
       return;
     }
     generation++;
+    pendingFrames = [];
+    drainingFrames = false;
     const stale = socket;
     socket = undefined;
     stale?.close();
@@ -207,10 +306,11 @@ export function subscribeRoomEvents(
   }
 
   function recoverConnection(hiddenDuration = 0, force = false): void {
-    if (stopped) {
+    if (stopped || !isNavigatorOnline()) {
       return;
     }
-    if (timer) {
+    if (timer || pausedOffline) {
+      pausedOffline = false;
       scheduleReconnect(0);
       return;
     }
@@ -231,7 +331,17 @@ export function subscribeRoomEvents(
   }
 
   async function connect(recover = false): Promise<void> {
+    if (stopped) {
+      return;
+    }
+    if (!isNavigatorOnline()) {
+      pausedOffline = true;
+      status?.("reconnecting");
+      return;
+    }
     const currentGeneration = ++generation;
+    pendingFrames = [];
+    drainingFrames = false;
     inFlightConnect = true;
     try {
       if (recover) {
@@ -264,10 +374,13 @@ export function subscribeRoomEvents(
       url.searchParams.set("after_event_id", String(afterEventId));
       const active = new WebSocket(resolveTargetWsUrl(url));
       socket = active;
+      lastServerActivityAt = Date.now();
       active.onopen = () => {
         if (stopped || currentGeneration !== generation) {
           return;
         }
+        reconnectAttempt = 0;
+        pausedOffline = false;
         lastServerActivityAt = Date.now();
         status?.("connected");
       };
@@ -276,29 +389,54 @@ export function subscribeRoomEvents(
           return;
         }
         lastServerActivityAt = Date.now();
+        let parsed: RoomEventPage & { code?: unknown };
+        try {
+          parsed = JSON.parse(event.data) as RoomEventPage & { code?: unknown };
+        } catch {
+          generation++;
+          pendingFrames = [];
+          drainingFrames = false;
+          if (socket === active) {
+            socket = undefined;
+          }
+          active.close();
+          reconnect();
+          return;
+        }
+        if (parsed.code === "grant_revoked" || parsed.code === "grant_missing") {
+          stop();
+          notifyRemoteRevoked(parsed.code, remoteTarget);
+          return;
+        }
+        pendingFrames.push(parsed);
+        if (drainingFrames) {
+          return;
+        }
+        drainingFrames = true;
         chain = chain
           .then(async () => {
-            if (stopped || currentGeneration !== generation) {
-              return;
+            while (pendingFrames.length > 0 && !stopped && currentGeneration === generation) {
+              const batch = pendingFrames;
+              pendingFrames = [];
+              await consume(mergeEventPages(batch));
             }
-            const parsed = JSON.parse(event.data) as RoomEventPage & { code?: unknown };
-            if (parsed.code === "grant_revoked" || parsed.code === "grant_missing") {
-              stop();
-              notifyRemoteRevoked(parsed.code, remoteTarget);
-              return;
-            }
-            await consume(parsed);
           })
           .catch(() => {
             if (stopped || currentGeneration !== generation) {
               return;
             }
             generation++;
+            pendingFrames = [];
             if (socket === active) {
               socket = undefined;
             }
             active.close();
             reconnect();
+          })
+          .finally(() => {
+            if (currentGeneration === generation) {
+              drainingFrames = false;
+            }
           });
       };
       active.onclose = (event: CloseEvent) => {

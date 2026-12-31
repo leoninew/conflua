@@ -8,7 +8,7 @@
       class="message-timeline"
       :aria-busy="loading || refreshing || loadingOlder || loadingNewer"
       :aria-label="t('timeline.label')"
-      @scroll="sticky.syncPinned"
+      @scroll="sticky.scheduleSyncPinned"
       @load.capture="onImageLoad"
       @error.capture="onImageError"
     >
@@ -361,13 +361,13 @@
   import MemberActionMenuButton from "@/domains/room/MemberActionMenuButton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
-  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import { messageText } from "@/domains/room/inlineSkills";
   import { isOptimisticMessage, lastConfirmedSeq } from "@/domains/room/optimisticMessage";
   import { renderMessage, type WorkspaceImageContext } from "@/domains/room/messageMarkdown";
   import type { HighlightKeywordInput } from "@/domains/room/roomSearchHighlight";
-  import type { Member, RoomMessage, Session } from "@/services/roomApi";
+  import type { AgentRuntime, Member, RoomMessage, Session } from "@/services/roomApi";
+  import { isAgentRuntime } from "@/services/runtimeRegistry";
   import { useSpeechPlayback } from "@/services/speechPlayback";
   import { useToastsStore } from "@/stores/toasts";
   import { formatDate, formatMinute, sameLocalDay } from "@/utils/time";
@@ -812,8 +812,16 @@
     }
   }
 
+  const membersById = computed(() => new Map(props.members.map((member) => [member.id, member])));
+  const sessionsById = computed(
+    () => new Map(props.sessions.map((session) => [session.id, session])),
+  );
+  const messagesById = computed(
+    () => new Map(props.messages.map((message) => [message.id, message])),
+  );
+
   function findMember(memberId: string | null): Member | undefined {
-    return props.members.find((member) => member.id === memberId);
+    return memberId ? membersById.value.get(memberId) : undefined;
   }
 
   function memberName(memberId: string): string {
@@ -825,11 +833,20 @@
   }
 
   function sessionName(memberId: string): string | undefined {
-    return memberSessionName({ id: memberId }, props.members, props.sessions);
+    const sessionId = membersById.value.get(memberId)?.sessionId;
+    return sessionId ? sessionsById.value.get(sessionId)?.name : undefined;
   }
 
-  function sessionRuntime(memberId: string) {
-    return memberSessionRuntime({ id: memberId }, props.members, props.sessions);
+  function sessionRuntime(memberId: string): AgentRuntime | undefined {
+    const member = membersById.value.get(memberId);
+    const session = member?.sessionId ? sessionsById.value.get(member.sessionId) : undefined;
+    if (isAgentRuntime(session?.runtime)) {
+      return session.runtime;
+    }
+    if (isAgentRuntime(member?.activitySource)) {
+      return member.activitySource;
+    }
+    return undefined;
   }
 
   function recipientIds(message: RoomMessage): string[] {
@@ -885,7 +902,7 @@
   }
 
   function referenceLabel(messageId: string): string {
-    const message = props.messages.find((item) => item.id === messageId);
+    const message = messagesById.value.get(messageId);
     return message ? `#${message.seq} · ${memberName(message.senderId)}` : messageId;
   }
 

@@ -164,5 +164,14 @@ describe("messageMarkdown", () => {
     expect(proxied.html).toContain(
       'src="/local/remote-proxy/peer-1/api/room/room-1/workspace/raw?root_id=main&amp;path=img%2Fscreen.jpg"',
     );
+
+    // Switching remote peer with identical relative image markdown must not hit stale peer-1 cache
+    selectDesktopPeer(desktopPeer({ targetId: "peer-2" }));
+    const proxiedPeer2 = renderMessage("![shot](./img/screen.jpg)", [], {
+      workspaceImageContext: { roomId: "room-1", rootId: "main" },
+    });
+    expect(proxiedPeer2.html).toContain(
+      'src="/local/remote-proxy/peer-2/api/room/room-1/workspace/raw?root_id=main&amp;path=img%2Fscreen.jpg"',
+    );
   });
 });

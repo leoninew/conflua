@@ -226,7 +226,9 @@ export function useChannelMutations(options: ChannelMutationsOptions) {
       messageQueue.reset();
       options.cancelReply();
       options.resetSearch();
-      await dataSync.loadLatest();
+      dataSync.loadedQueryKey.value = dataSync.currentQueryKey.value;
+      dataSync.loadError.value = null;
+      dataSync.startEvents(roomsStore.snapshotKey(roomId, targetChannelId), roomId, version);
     } catch (caught) {
       const message = describeApiError(caught, "errors.clear");
       if (currentRoomId.value === roomId && clearTarget.value?.id === targetChannelId) {

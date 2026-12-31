@@ -117,6 +117,8 @@ function orderedMessages(messages: RoomMessage[]): RoomMessage[] {
   return [...confirmed, ...optimistic];
 }
 
+export const MAX_CACHED_SNAPSHOTS = 10;
+
 export const useRoomsStore = defineStore("rooms", () => {
   const selectionStorage = createRoomSelectionStorage();
   const rooms = ref<Room[]>([]);
@@ -124,10 +126,28 @@ export const useRoomsStore = defineStore("rooms", () => {
   const recentRoomId = ref<string>();
   const createOpen = ref(false);
   const snapshots = ref<Record<string, RoomSnapshot>>({});
+  const snapshotAccessOrder: string[] = [];
   const metadataVersions: Record<string, number> = {};
   const activityVersions: Record<string, number> = {};
   let pending: Promise<Room[]> | undefined;
   let loadGeneration = 0;
+
+  function touchSnapshot(scope: string): void {
+    const existingIndex = snapshotAccessOrder.indexOf(scope);
+    if (existingIndex !== -1) {
+      snapshotAccessOrder.splice(existingIndex, 1);
+    }
+    snapshotAccessOrder.push(scope);
+    while (snapshotAccessOrder.length > MAX_CACHED_SNAPSHOTS) {
+      const oldestScope = snapshotAccessOrder.shift();
+      if (!oldestScope) {
+        break;
+      }
+      delete snapshots.value[oldestScope];
+      delete metadataVersions[oldestScope];
+      delete activityVersions[oldestScope];
+    }
+  }
 
   async function load(): Promise<void> {
     const version = loadGeneration;
@@ -162,6 +182,7 @@ export const useRoomsStore = defineStore("rooms", () => {
     recentRoomId.value = undefined;
     createOpen.value = false;
     snapshots.value = {};
+    snapshotAccessOrder.length = 0;
     for (const key of Object.keys(metadataVersions)) {
       delete metadataVersions[key];
     }
@@ -184,6 +205,11 @@ export const useRoomsStore = defineStore("rooms", () => {
     for (const key of Object.keys(snapshots.value)) {
       if (key.startsWith(`${roomCacheKey(roomId)}:channel:`)) {
         delete snapshots.value[key];
+      }
+    }
+    for (let i = snapshotAccessOrder.length - 1; i >= 0; i -= 1) {
+      if (snapshotAccessOrder[i]?.startsWith(`${roomCacheKey(roomId)}:channel:`)) {
+        snapshotAccessOrder.splice(i, 1);
       }
     }
     for (const key of Object.keys(metadataVersions)) {
@@ -291,6 +317,7 @@ export const useRoomsStore = defineStore("rooms", () => {
     snapshots.value[scope] = snapshot;
     metadataVersions[scope] = snapshot.eventId;
     activityVersions[scope] = snapshot.eventId;
+    touchSnapshot(scope);
     updateRoomName(snapshot.room);
   }
 
@@ -313,6 +340,7 @@ export const useRoomsStore = defineStore("rooms", () => {
     snapshot.groups = metadata.groups;
     snapshot.members = metadata.members;
     snapshot.sessions = metadata.sessions;
+    touchSnapshot(scope);
     syncActivity(metadata.room.id, metadata, channelId);
     updateRoomName(metadata.room);
   }
@@ -333,6 +361,7 @@ export const useRoomsStore = defineStore("rooms", () => {
     snapshot.messages = orderedMessages([...page.messages, ...snapshot.messages]);
     snapshot.hasMore = page.hasMore;
     snapshot.nextBeforeSeq = page.nextBeforeSeq;
+    touchSnapshot(scope);
   }
 
   function appendPage(roomId: string, page: MessagePage, channelId: string): void {
@@ -344,6 +373,7 @@ export const useRoomsStore = defineStore("rooms", () => {
     snapshot.messages = orderedMessages([...snapshot.messages, ...page.messages]);
     snapshot.hasNewer = page.hasNewer;
     snapshot.nextAfterSeq = page.nextAfterSeq ?? null;
+    touchSnapshot(scope);
   }
 
   function applyMessages(
@@ -381,6 +411,7 @@ export const useRoomsStore = defineStore("rooms", () => {
           (!query.keyword || message.content.includes(query.keyword))),
     );
     snapshot.messages = orderedMessages([...snapshot.messages, ...updates]);
+    touchSnapshot(scope);
   }
 
   function insertOptimisticMessage(roomId: string, channelId: string, message: RoomMessage): void {
@@ -390,6 +421,7 @@ export const useRoomsStore = defineStore("rooms", () => {
       return;
     }
     snapshot.messages = orderedMessages([...snapshot.messages, message]);
+    touchSnapshot(scope);
   }
 
   function confirmOptimisticMessage(
@@ -425,6 +457,7 @@ export const useRoomsStore = defineStore("rooms", () => {
       return merged;
     }
     snapshot.messages = orderedMessages([...remaining, merged]);
+    touchSnapshot(scope);
     if (!existingConfirmed) {
       snapshot.summary = {
         ...snapshot.summary,
@@ -465,7 +498,18 @@ export const useRoomsStore = defineStore("rooms", () => {
     const removed = new Set(messageIds);
     const remaining = snapshot.messages.filter((message) => !removed.has(message.id));
     if (remaining.length !== snapshot.messages.length) {
+      const removedConfirmedCount = snapshot.messages.reduce(
+        (count, message) =>
+          count + (removed.has(message.id) && !isOptimisticMessage(message) ? 1 : 0),
+        0,
+      );
       snapshot.messages = remaining;
+      if (removedConfirmedCount > 0) {
+        snapshot.summary = {
+          ...snapshot.summary,
+          totalMessages: Math.max(0, snapshot.summary.totalMessages - removedConfirmedCount),
+        };
+      }
     }
   }
 

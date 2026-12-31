@@ -553,3 +553,40 @@ it("buffers presented() before first apply() without leaking stale localStorage 
   expect(patch).toHaveBeenCalledTimes(1);
   expect(patch).toHaveBeenCalledWith([{ roomId: "r1", channelId: "c1", seenSeq: 10 }]);
 });
+
+it("ignores active channel seenSeq advancement in poll stability check so polling backs off past 5s", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  useRoomsStore().rooms = [{ ...roomFixture().room, id: "r1" }];
+  const fetch = vi.mocked(fetchChannelMessageHeadsSummary);
+  fetch
+    .mockResolvedValueOnce(summary([head("r1", 10, "c1", 6), head("r1", 4, "c2", 4)], true))
+    .mockResolvedValueOnce(summary([head("r1", 10, "c1", 10), head("r1", 4, "c2", 4)], true))
+    .mockResolvedValue(summary([head("r1", 10, "c1", 10), head("r1", 4, "c2", 4)], true));
+
+  const activity = useNavigationActivity();
+  const stop = activity.subscribe();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  // User reads active channel r1/c1 -> advances seenSeq on server
+  activity.presented("r1", "c1", 10);
+
+  // First poll at 5s sees active channel seenSeq advance from 6 -> 10 with same latestSeq
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(fetch).toHaveBeenCalledTimes(2);
+
+  // Poll interval backs off to 10s (does NOT lock at 5s!)
+  await vi.advanceTimersByTimeAsync(9999);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(3);
+
+  // Next poll backs off to 20s
+  await vi.advanceTimersByTimeAsync(19999);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetch).toHaveBeenCalledTimes(4);
+
+  stop();
+});

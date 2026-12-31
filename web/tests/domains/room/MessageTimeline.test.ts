@@ -68,6 +68,7 @@ vi.mock("reka-ui", async (importOriginal) => {
 });
 
 import MessageTimeline from "@/domains/room/MessageTimeline.vue";
+import { clearRenderMessageCache, renderMessage } from "@/domains/room/messageMarkdown";
 
 class FakeUtterance {
   lang = "";
@@ -900,5 +901,26 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     await nextTick();
     expect(mounted.setupState.unreadCount).toBe(0);
     mounted.app.unmount();
+  });
+
+  it("reuses LRU-cached renderMessage results when inputs are unchanged and invalidates on option changes", () => {
+    clearRenderMessageCache();
+    const content = "Hello **world**\n```ts\nconst x = 1;\n```";
+    const first = renderMessage(content, [], {
+      copyCodeLabel: "复制",
+      highlightKeyword: "world",
+    });
+    const second = renderMessage(content, [], {
+      copyCodeLabel: "复制",
+      highlightKeyword: "world",
+    });
+    expect(second).toBe(first);
+
+    const changedHighlight = renderMessage(content, [], {
+      copyCodeLabel: "复制",
+      highlightKeyword: "Hello",
+    });
+    expect(changedHighlight).not.toBe(first);
+    expect(changedHighlight.html).toContain('<mark class="search-highlight">Hello</mark>');
   });
 });

@@ -238,4 +238,48 @@ describe("useTimelineStickyBottom", () => {
       computeDistanceFromBottom({ scrollTop: 900, scrollHeight: 1000, clientHeight: 200 }),
     ).toBe(0);
   });
+
+  it("only flips scrolledAway reactive ref across the 120px threshold and coalesces scroll events via rAF", () => {
+    const element: StickyTimelineElement = {
+      scrollTop: 1000,
+      scrollHeight: 1500,
+      clientHeight: 500,
+    };
+    const scheduled: Array<() => void> = [];
+    const cancelSpy = vi.fn();
+    vi.stubGlobal(
+      "requestAnimationFrame",
+      vi.fn((cb: () => void) => {
+        scheduled.push(cb);
+        return scheduled.length;
+      }),
+    );
+    vi.stubGlobal("cancelAnimationFrame", cancelSpy);
+
+    const sticky = useTimelineStickyBottom(() => element, vi.fn());
+    expect(sticky.scrolledAway.value).toBe(false);
+
+    // Multiple scroll events in the same frame coalesce to one rAF callback
+    element.scrollTop = 950; // 50px away
+    sticky.scheduleSyncPinned();
+    element.scrollTop = 900; // 100px away
+    sticky.scheduleSyncPinned();
+    expect(scheduled).toHaveLength(1);
+
+    scheduled.shift()!();
+    expect(sticky.scrolledAway.value).toBe(false);
+    expect(sticky.distanceFromBottom.value).toBe(100);
+
+    // Crosses > 120px threshold -> scrolledAway flips to true
+    element.scrollTop = 850; // 150px away
+    sticky.scheduleSyncPinned();
+    scheduled.shift()!();
+    expect(sticky.scrolledAway.value).toBe(true);
+
+    // Disconnect cancels pending rAF frame cleanly
+    element.scrollTop = 700;
+    sticky.scheduleSyncPinned();
+    sticky.disconnect();
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+  });
 });

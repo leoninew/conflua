@@ -51,6 +51,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
   const visible = ref(false);
   const activeGeneration = ref(0);
   let syncMode: "unknown" | "server" | "legacy" = "unknown";
+  let activeChannelKey: string | undefined;
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
   const pendingCursors = new Map<string, ReadCursorUpdate>();
   let flushingCursors = false;
@@ -259,6 +260,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     if (!visible.value || !Number.isFinite(seq) || seq <= 0) {
       return;
     }
+    activeChannelKey = cursorKey(roomId, channelId);
     if (syncMode === "server") {
       if (advanceMemory(roomId, channelId, seq)) {
         enqueueCursor(roomId, channelId, seq);
@@ -322,6 +324,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     flushingCursors = false;
     flushImmediatePending = false;
     syncMode = "unknown";
+    activeChannelKey = undefined;
     heads.value = [];
     seen.value = {};
     initializedFallback.clear();
@@ -407,12 +410,17 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
             summary.heads.length === heads.value.length &&
             summary.heads.every((row, index) => {
               const previous = heads.value[index];
-              return (
-                previous?.roomId === row.roomId &&
-                previous.channelId === row.channelId &&
-                previous.latestSeq === row.latestSeq &&
-                previous.seenSeq === row.seenSeq
-              );
+              if (
+                previous?.roomId !== row.roomId ||
+                previous.channelId !== row.channelId ||
+                previous.latestSeq !== row.latestSeq
+              ) {
+                return false;
+              }
+              if (cursorKey(row.roomId, row.channelId) === activeChannelKey) {
+                return true;
+              }
+              return previous.seenSeq === row.seenSeq;
             });
           pollMs = stable ? Math.min(maxPollMs, pollMs * 2) : fastPollMs;
           shouldPoll = summary.hasActiveAgents;

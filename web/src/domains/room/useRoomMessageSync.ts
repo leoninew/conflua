@@ -1,4 +1,4 @@
-import { nextTick, type ComputedRef, type Ref } from "vue";
+import { nextTick, onScopeDispose, type ComputedRef, type Ref } from "vue";
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import { findLastConfirmedMessage } from "@/domains/room/optimisticMessage";
@@ -74,14 +74,33 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
     timeline,
   } = options;
   const { selectedMemberId, target: detailTarget } = roomPanel;
+  let paginationController: AbortController | undefined;
 
-  async function refreshDetailMessage(roomId: string, version: number): Promise<void> {
+  function cancelPagination(): void {
+    paginationController?.abort();
+    paginationController = undefined;
+    loadingOlder.value = false;
+    loadingNewer.value = false;
+  }
+
+  onScopeDispose(() => {
+    cancelPagination();
+  });
+
+  async function refreshDetailMessage(
+    roomId: string,
+    version: number,
+    loadedMessages?: readonly RoomMessage[],
+  ): Promise<void> {
     const target = detailTarget.value;
     const channelId = currentChannelId.value;
     if (target?.kind !== "message" || !channelId) {
       return;
     }
     const selected = target.message;
+    if (loadedMessages?.some((message) => message.id === selected.id)) {
+      return;
+    }
     try {
       const message = await fetchRoomMessage(roomId, selected.id, options.getSignal(), channelId);
       if (version === options.getLoadVersion()) {
@@ -159,6 +178,7 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
         ? undefined
         : (loadOptions.beforeSeq ??
           (endSeq !== undefined && timeline.value?.isAtEnd() === false ? endSeq + 1 : undefined));
+    cancelPagination();
     const version = options.cancelQueries();
     loading.value = true;
     loadError.value = null;
@@ -190,8 +210,10 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
       if (options.clearUnavailableFilters()) {
         return await loadRoom();
       }
-      await refreshDetailMessage(roomId, version);
-      await refreshReplyTo(roomId, version);
+      await Promise.all([
+        refreshDetailMessage(roomId, version, result.messages),
+        refreshReplyTo(roomId, version),
+      ]);
       if (version !== options.getLoadVersion()) {
         return false;
       }
@@ -244,31 +266,37 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
     ) {
       return;
     }
-    const scope = roomsStore.snapshotKey(roomId, channelId);
-    const version = options.cancelQueries();
+    const version = options.getLoadVersion();
+    paginationController?.abort();
+    const controller = new AbortController();
+    paginationController = controller;
     loadingOlder.value = true;
     try {
       const page = await fetchRoomMessages(
         roomId,
         { ...options.filters(), beforeSeq },
-        options.getSignal(),
+        controller.signal,
         channelId,
       );
-      if (version !== options.getLoadVersion()) {
+      if (version !== options.getLoadVersion() || controller.signal.aborted) {
         return;
       }
       timeline.value?.rememberScroll();
       roomsStore.prependPage(roomId, page, channelId);
       await nextTick();
-      timeline.value?.restoreScroll();
+      if (version === options.getLoadVersion() && !controller.signal.aborted) {
+        timeline.value?.restoreScroll();
+      }
     } catch (caught) {
-      if (version === options.getLoadVersion()) {
+      if (version === options.getLoadVersion() && !controller.signal.aborted) {
         toasts.error(describeApiError(caught, "errors.historyLoad"));
       }
     } finally {
+      if (paginationController === controller) {
+        paginationController = undefined;
+      }
       if (version === options.getLoadVersion()) {
         loadingOlder.value = false;
-        options.startEvents(scope, roomId, version);
       }
     }
   }
@@ -291,35 +319,39 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
     ) {
       return;
     }
-    const scope = roomsStore.snapshotKey(roomId, channelId);
-    const version = options.cancelQueries();
+    const version = options.getLoadVersion();
+    paginationController?.abort();
+    const controller = new AbortController();
+    paginationController = controller;
     loadingNewer.value = true;
     try {
       const page = await fetchRoomMessages(
         roomId,
         { ...options.filters(), afterSeq },
-        options.getSignal(),
+        controller.signal,
         channelId,
       );
-      if (version !== options.getLoadVersion()) {
+      if (version !== options.getLoadVersion() || controller.signal.aborted) {
         return;
       }
       const position = timeline.value?.capturePosition();
       roomsStore.appendPage(roomId, page, channelId);
       if (position) {
         await nextTick();
-        if (version === options.getLoadVersion()) {
+        if (version === options.getLoadVersion() && !controller.signal.aborted) {
           timeline.value?.restorePosition({ ...position, atEnd: false });
         }
       }
     } catch (caught) {
-      if (version === options.getLoadVersion()) {
+      if (version === options.getLoadVersion() && !controller.signal.aborted) {
         toasts.error(describeApiError(caught, "errors.historyLoad"));
       }
     } finally {
+      if (paginationController === controller) {
+        paginationController = undefined;
+      }
       if (version === options.getLoadVersion()) {
         loadingNewer.value = false;
-        options.startEvents(scope, roomId, version);
       }
     }
   }
@@ -374,6 +406,7 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
   }
 
   return {
+    cancelPagination,
     loadRoom,
     loadLatest,
     loadOlder,
