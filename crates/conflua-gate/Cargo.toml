@@ -1,0 +1,53 @@
+[package]
+name = "conflua-gate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Pure-Rust Conflua public relay Gate server (axum + rustls + conflua-protocol, zero OpenSSL)"
+
+[[bin]]
+name = "conflua-gate"
+path = "src/main.rs"
+
+[dependencies]
+conflua-protocol.workspace = true
+
+axum.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+clap.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["server-auto", "tokio", "http1", "http2"] }
+ipnet = "2"
+mime_guess.workspace = true
+percent-encoding.workspace = true
+rand.workspace = true
+regex.workspace = true
+rustls.workspace = true
+rustls-pki-types = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2"
+thiserror.workspace = true
+tokio.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+tower-service = "0.3"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+p256.workspace = true
+reqwest.workspace = true
+tempfile.workspace = true
+tokio-tungstenite.workspace = true
+tower.workspace = true

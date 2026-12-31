@@ -69,6 +69,7 @@ WORKSPACE_PACKAGE_NAMES: tuple[str, ...] = (
     "conflua-remote",
     "conflua-runtimes",
     "conflua-http",
+    "conflua-gate",
     "conflua-server",
     "conflua-cli",
 )

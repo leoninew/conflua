@@ -111,6 +111,12 @@ def _run_server(root: Path, *, extra_env: dict[str, str] | None = None) -> Itera
 
 @pytest.fixture(scope="module")
 def gate_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    override = os.environ.get("CONFLUA_GATE_BIN", "").strip()
+    if override:
+        override_path = Path(override).expanduser().resolve()
+        if not override_path.is_file():
+            raise AssertionError(f"CONFLUA_GATE_BIN points to missing executable: {override_path}")
+        return override_path
     if shutil.which("go") is None:
         pytest.skip("Go toolchain is required for real gate end-to-end parity test")
     out_dir = tmp_path_factory.mktemp("conflua-gate-bin")

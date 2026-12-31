@@ -11,6 +11,7 @@ members = [
     "crates/conflua-remote",
     "crates/conflua-runtimes",
     "crates/conflua-http",
+    "crates/conflua-gate",
     "crates/conflua-server",
     "crates/conflua-cli",
 ]
