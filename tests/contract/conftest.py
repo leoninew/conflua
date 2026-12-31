@@ -25,7 +25,7 @@ from conflua import __version__
 
 EXPECTED_VERSION = __version__
 EXPECTED_SQLITE_REVISION = "sqlite_dispatch_leases_20261228"
-RUST_SQLITE_REVISION = "sqlite_external_session_inbox_20261230"
+RUST_SQLITE_REVISION = "sqlite_perf_indexes_20261231"
 EXPECTED_SQLITE_TABLES = frozenset(
     {
         "alembic_version",

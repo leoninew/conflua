@@ -55,6 +55,13 @@ pub const SQLITE_MIGRATIONS: &[MigrationStep] = &[
             "../../../migrations/sqlite/sql/0006_external_session_inbox/01_external_session_inbox.up.sql"
         ),
     },
+    MigrationStep {
+        revision: "sqlite_perf_indexes_20261231",
+        down_revision: Some("sqlite_external_session_inbox_20261230"),
+        sql: include_str!(
+            "../../../migrations/sqlite/sql/0007_perf_indexes/01_perf_indexes.up.sql"
+        ),
+    },
 ];
 
 /// PostgreSQL migrations matching `migrations/postgresql/versions/*.py` revision IDs verbatim.
@@ -95,6 +102,13 @@ pub const POSTGRESQL_MIGRATIONS: &[MigrationStep] = &[
         down_revision: Some("postgresql_dispatch_leases_20261228"),
         sql: include_str!(
             "../../../migrations/postgresql/sql/0006_external_session_inbox/01_external_session_inbox.up.sql"
+        ),
+    },
+    MigrationStep {
+        revision: "postgresql_perf_indexes_20261231",
+        down_revision: Some("postgresql_external_session_inbox_20261230"),
+        sql: include_str!(
+            "../../../migrations/postgresql/sql/0007_perf_indexes/01_perf_indexes.up.sql"
         ),
     },
 ];
@@ -363,7 +377,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_external_session_inbox_20261230");
+        assert_eq!(rev, "sqlite_perf_indexes_20261231");
 
         // Verify PRAGMAs
         let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
@@ -371,6 +385,21 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(synchronous, 1);
+        let temp_store: i64 = sqlx::query_scalar("PRAGMA temp_store")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(temp_store, 2);
+        let cache_size: i64 = sqlx::query_scalar("PRAGMA cache_size")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(cache_size, -16000);
         let foreign_keys: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
             .fetch_one(&pool)
             .await
@@ -441,6 +470,23 @@ mod tests {
         .unwrap();
         assert_eq!(has_pull_idx, 1);
 
+        // Verify performance indexes from migration 0007
+        for idx_name in [
+            "channels_id",
+            "messages_active_channel_seq",
+            "deliveries_active_status_message",
+            "room_events_channel_clear",
+        ] {
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?",
+            )
+            .bind(idx_name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(exists, 1, "missing 0007 index {idx_name}");
+        }
+
         // Second run: idempotent
         let second = migrate_sqlite(&pool).await.unwrap();
         assert_eq!(second.status, "migrated");
@@ -481,7 +527,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_external_session_inbox_20261230");
+        assert_eq!(rev, "sqlite_perf_indexes_20261231");
 
         let has_tasks: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tasks'",
@@ -575,7 +621,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_external_session_inbox_20261230");
+        assert_eq!(rev, "sqlite_perf_indexes_20261231");
 
         let (hosting_mode, last_seen): (String, Option<String>) = sqlx::query_as(
             "SELECT hosting_mode, last_external_seen_at FROM members WHERE id = 'm1'",
@@ -593,6 +639,61 @@ mod tests {
                 .unwrap();
         assert_eq!(delivery_mode, "push");
 
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_incremental_upgrade_from_0006_creates_perf_indexes() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("upgrade-0006.db");
+        let pool = open_sqlite_pool(Some(&db_path), DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 2)
+            .await
+            .unwrap();
+
+        sqlx::query("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for step in &SQLITE_MIGRATIONS[..6] {
+            for stmt in split_sql_statements(step.sql) {
+                sqlx::query(&stmt).execute(&pool).await.unwrap();
+            }
+        }
+        sqlx::query("INSERT INTO alembic_version (version_num) VALUES (?)")
+            .bind("sqlite_external_session_inbox_20261230")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        migrate_sqlite(&pool).await.unwrap();
+
+        let rev: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rev, "sqlite_perf_indexes_20261231");
+
+        for idx_name in [
+            "channels_id",
+            "messages_active_channel_seq",
+            "deliveries_active_status_message",
+            "room_events_channel_clear",
+        ] {
+            let exists: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name=?",
+            )
+            .bind(idx_name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                exists, 1,
+                "expected index {idx_name} after 0006 -> 0007 upgrade"
+            );
+        }
+
+        // Idempotent rerun after 0007
+        migrate_sqlite(&pool).await.unwrap();
         pool.close().await;
     }
 

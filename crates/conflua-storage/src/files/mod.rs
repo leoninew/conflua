@@ -13,8 +13,56 @@ pub use ui_order::UiOrderStore;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
+use std::time::SystemTime;
 
 use conflua_domain::domain_error::DomainError;
+
+/// Lightweight metadata fingerprint used by write-through file stores to detect
+/// out-of-band external edits, replacements, or deletions without reading file contents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileStamp {
+    Missing,
+    Present {
+        len: u64,
+        modified: Option<SystemTime>,
+        #[cfg(unix)]
+        dev: u64,
+        #[cfg(unix)]
+        ino: u64,
+        #[cfg(unix)]
+        ctime: i64,
+        #[cfg(unix)]
+        ctime_nsec: i64,
+    },
+}
+
+pub(crate) fn read_file_stamp(path: &Path) -> std::io::Result<FileStamp> {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                Ok(FileStamp::Present {
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                    dev: meta.dev(),
+                    ino: meta.ino(),
+                    ctime: meta.ctime(),
+                    ctime_nsec: meta.ctime_nsec(),
+                })
+            }
+            #[cfg(not(unix))]
+            {
+                Ok(FileStamp::Present {
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                })
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(FileStamp::Missing),
+        Err(err) => Err(err),
+    }
+}
 
 pub(crate) fn random_hex_16() -> String {
     let mut bytes = [0u8; 16];

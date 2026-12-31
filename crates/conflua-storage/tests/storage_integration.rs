@@ -2183,3 +2183,305 @@ async fn channel_event_broadcast_notifies_post_commit_across_writes() {
 
     storage.pool().close().await;
 }
+
+#[tokio::test]
+async fn batch_message_hydration_message_exists_and_heads_index_plan() {
+    use conflua_domain::models::{
+        CapabilityReference, DeliveryMode, MemberGroup, MessageGroupMention,
+    };
+
+    let (_dir, storage) = setup_storage().await;
+    let (room_id, chan_id, human_id, agent_id, session_id) = setup_channel_fixture(&storage).await;
+    let now = Utc::now();
+
+    // Add a second agent + group so messages carry multiple mentions, group_mentions, recipients,
+    // capabilities, and deliveries in deterministic order.
+    let agent2_id = new_tsid();
+    let session2_id = new_tsid();
+    storage
+        .upsert_session(
+            &room_id,
+            &Session {
+                id: session2_id.clone(),
+                name: "Worker2".into(),
+                provider: "codex".into(),
+                runtime: "codex".into(),
+                model: None,
+                presence: Presence::Available,
+                observed_at: Some(now),
+                can_rename: false,
+            },
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room_id,
+            &chan_id,
+            &Member {
+                id: agent2_id.clone(),
+                kind: MemberKind::Agent,
+                session_id: Some(session2_id.clone()),
+                group_id: None,
+                name: "Worker2".into(),
+                initials: "W2".into(),
+                presence: Presence::Available,
+                activity: String::new(),
+                activity_source: "codex".into(),
+                observed_at: Some(now),
+                deleted_at: None,
+                hosting_mode: conflua_domain::models::HostingMode::Managed,
+                last_external_seen_at: None,
+            },
+        )
+        .await
+        .unwrap();
+    let group = MemberGroup {
+        id: new_tsid(),
+        room_id: room_id.clone(),
+        channel_id: chan_id.clone(),
+        name: "Backend".into(),
+        parent_group_id: None,
+        deleted_at: None,
+    };
+    storage.insert_member_group(&group).await.unwrap();
+
+    // Insert 55 messages (exceeds typical 50-message page) with rich relations.
+    let mut created_ids = Vec::with_capacity(55);
+    for idx in 1..=55usize {
+        let sender = if idx % 2 == 1 { &human_id } else { &agent_id };
+        let sender_name = if idx % 2 == 1 { "用户" } else { "Worker" };
+        let d1 = Delivery {
+            id: format!("del-{idx}-a"),
+            target_member_id: agent_id.clone(),
+            target_session_id: session_id.clone(),
+            client_message_id: format!("cm-{idx}-a"),
+            status: if idx % 3 == 0 {
+                DeliveryStatus::Queued
+            } else {
+                DeliveryStatus::Pending
+            },
+            updated_at: now,
+            deleted_at: None,
+            queued_at: None,
+            received_at: None,
+            received_item_id: None,
+            received_turn_id: None,
+            activation_attempted_at: None,
+            note: None,
+            queued_submission_id: None,
+            receipt: None,
+            error: None,
+            submission_method: None,
+            steered_turn_id: None,
+            delivery_mode: if idx % 3 == 0 {
+                DeliveryMode::Pull
+            } else {
+                DeliveryMode::Push
+            },
+        };
+        let d2 = Delivery {
+            id: format!("del-{idx}-b"),
+            target_member_id: agent2_id.clone(),
+            target_session_id: session2_id.clone(),
+            client_message_id: format!("cm-{idx}-b"),
+            status: DeliveryStatus::Received,
+            updated_at: now,
+            deleted_at: Some(now),
+            queued_at: None,
+            received_at: Some(now),
+            received_item_id: None,
+            received_turn_id: None,
+            activation_attempted_at: None,
+            note: None,
+            queued_submission_id: None,
+            receipt: None,
+            error: None,
+            submission_method: None,
+            steered_turn_id: None,
+            delivery_mode: DeliveryMode::Push,
+        };
+        let mut msg = Message {
+            id: format!("msg-batch-{idx:03}"),
+            publication_id: Some(format!("pub-batch-{idx:03}")),
+            seq: 0,
+            sender_id: sender.clone(),
+            sender_name: sender_name.into(),
+            content: format!("batch message #{idx}"),
+            capabilities: vec![CapabilityReference::Skill {
+                id: format!("skill-{idx}"),
+                name: format!("Skill {idx}"),
+            }],
+            mentioned_member_ids: vec![agent2_id.clone(), agent_id.clone()],
+            mentioned_group_ids: vec![group.id.clone()],
+            group_mentions: vec![MessageGroupMention {
+                group_id: group.id.clone(),
+                name: group.name.clone(),
+            }],
+            recipient_ids: vec![agent_id.clone(), agent2_id.clone()],
+            reply_to_message_id: created_ids.last().cloned(),
+            created_at: now,
+            deliveries: vec![d1, d2],
+        };
+        let saved = match storage
+            .publish_message_atomic(&room_id, &chan_id, &mut msg)
+            .await
+            .unwrap()
+        {
+            PublishOutcome::Created(m) => m,
+            PublishOutcome::Existing(_) => panic!("expected Created"),
+        };
+        created_ids.push(saved.id);
+    }
+
+    // 1. Batch hydration via select_message_window_page preserves exact order and child arrays.
+    let page = storage
+        .select_message_window_page(
+            &room_id,
+            &chan_id,
+            &conflua_storage::MessageFilter {
+                limit: 50,
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.messages.len(), 50);
+    assert!(page.has_more);
+    assert!(!page.has_newer);
+    assert_eq!(page.messages[0].seq, 6);
+    assert_eq!(page.messages[49].seq, 55);
+    for msg in &page.messages {
+        let idx = msg.seq as usize;
+        assert_eq!(
+            msg.sender_name,
+            if idx % 2 == 1 { "用户" } else { "Worker" }
+        );
+        assert_eq!(
+            msg.mentioned_member_ids,
+            vec![agent2_id.clone(), agent_id.clone()]
+        );
+        assert_eq!(msg.mentioned_group_ids, vec![group.id.clone()]);
+        assert_eq!(msg.group_mentions.len(), 1);
+        assert_eq!(msg.group_mentions[0].name, "Backend");
+        assert_eq!(msg.recipient_ids, vec![agent_id.clone(), agent2_id.clone()]);
+        assert_eq!(msg.deliveries.len(), 2);
+        assert_eq!(msg.deliveries[0].id, format!("del-{idx}-a"));
+        assert_eq!(msg.deliveries[1].id, format!("del-{idx}-b"));
+    }
+
+    // 2. select_around_message_window & list_message_updates & list_member_inbox batch hydration.
+    let around = storage
+        .select_around_message_window(
+            &room_id,
+            &chan_id,
+            25,
+            &conflua_storage::MessageFilter {
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(around.messages.len(), 10);
+    let around_seqs: Vec<i64> = around.messages.iter().map(|m| m.seq).collect();
+    assert_eq!(around_seqs, (21..=30).collect::<Vec<_>>());
+    assert!(around.messages.iter().all(|m| m.deliveries.len() == 2));
+
+    let updates = storage
+        .list_message_updates(
+            &room_id,
+            &chan_id,
+            &[created_ids[0].clone(), created_ids[54].clone()],
+            &[],
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0].seq, 1);
+    assert_eq!(updates[1].seq, 55);
+    assert_eq!(updates[1].deliveries.len(), 2);
+
+    let inbox = storage
+        .list_member_inbox(&room_id, &chan_id, &agent_id, 50, false)
+        .await
+        .unwrap();
+    assert_eq!(inbox.items.len(), 18); // multiples of 3 in 1..=55
+    assert_eq!(inbox.items[0].message.seq, 3);
+    assert_eq!(inbox.items[0].message.deliveries.len(), 2);
+
+    // 3. Lightweight message_exists_in_channel check (active, soft-deleted, wrong channel, missing).
+    assert!(storage
+        .message_exists_in_channel(&room_id, &chan_id, &created_ids[0])
+        .await
+        .unwrap());
+    assert!(!storage
+        .message_exists_in_channel(&room_id, "other-channel", &created_ids[0])
+        .await
+        .unwrap());
+    assert!(!storage
+        .message_exists_in_channel(&room_id, &chan_id, "nonexistent-msg")
+        .await
+        .unwrap());
+    storage
+        .mark_message_deleted(&room_id, &chan_id, &created_ids[0], now)
+        .await
+        .unwrap();
+    assert!(!storage
+        .message_exists_in_channel(&room_id, &chan_id, &created_ids[0])
+        .await
+        .unwrap());
+
+    // 4. list_channel_message_heads_summary skips trailing human msg (#55) -> returns latest agent msg (#54),
+    //    and EXPLAIN QUERY PLAN confirms SQLite uses `messages_active_channel_seq` partial index.
+    let (heads, has_active_agents) = storage.list_channel_message_heads_summary().await.unwrap();
+    assert_eq!(heads, vec![(room_id.clone(), chan_id.clone(), 54)]);
+    assert!(has_active_agents);
+
+    if let DbPool::Sqlite(pool) = storage.pool() {
+        let plan_rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN
+             SELECT c.room_id AS room_id,
+                    c.id AS channel_id,
+                    COALESCE((
+                        SELECT m.seq
+                        FROM messages m
+                        WHERE m.room_id = c.room_id
+                          AND m.channel_id = c.id
+                          AND m.is_deleted = 0
+                          AND NOT EXISTS (
+                              SELECT 1
+                              FROM members hm
+                              WHERE hm.room_id = c.room_id
+                                AND hm.channel_id = c.id
+                                AND hm.kind = 'human'
+                                AND hm.is_deleted = 0
+                                AND hm.id = m.publisher_id
+                          )
+                        ORDER BY m.seq DESC
+                        LIMIT 1
+                    ), 0) AS latest_seq
+             FROM channels c
+             INNER JOIN rooms r ON r.id = c.room_id AND r.is_deleted = 0
+             WHERE c.is_deleted = 0 AND c.status = 'active'
+             ORDER BY c.room_id ASC, c.is_default DESC, c.created_at ASC, c.id ASC",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        let plan_text: String = plan_rows
+            .iter()
+            .map(|r| r.3.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            plan_text.contains("messages_active_channel_seq"),
+            "expected correlated subquery to use partial index messages_active_channel_seq, got:\n{plan_text}"
+        );
+    }
+
+    storage.pool().close().await;
+}

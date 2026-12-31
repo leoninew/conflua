@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use conflua_domain::domain_error::DomainError;
 use conflua_domain::read_cursors::{
@@ -10,7 +10,7 @@ use conflua_domain::read_cursors::{
 };
 use serde_json::Value;
 
-use super::atomic_write_bytes;
+use super::{atomic_write_bytes, read_file_stamp, FileStamp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadCursorsLoadState {
@@ -83,18 +83,25 @@ fn set_cursor_if_greater(
     true
 }
 
-/// Thread-safe `read-cursors.json` store with atomic writes, monotonic merges,
-/// and non-destructive degradation on corrupt files.
+#[derive(Debug, Clone)]
+struct CachedReadCursors {
+    stamp: FileStamp,
+    state: ReadCursorsLoadState,
+    cursors: Arc<ReadCursors>,
+}
+
+/// Thread-safe `read-cursors.json` store with write-through in-memory caching,
+/// atomic writes, monotonic merges, and non-destructive degradation on corrupt files.
 pub struct ReadCursorsStore {
     path: PathBuf,
-    lock: Mutex<()>,
+    cache: Mutex<Option<CachedReadCursors>>,
 }
 
 impl ReadCursorsStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
-            lock: Mutex::new(()),
+            cache: Mutex::new(None),
         }
     }
 
@@ -103,8 +110,14 @@ impl ReadCursorsStore {
     }
 
     pub fn load(&self) -> Result<ReadCursors, DomainError> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (_state, cursors) = self.load_state_unlocked()?;
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, cursors) = self.load_state_unlocked(&mut cache)?;
+        Ok((*cursors).clone())
+    }
+
+    pub fn load_cached(&self) -> Result<Arc<ReadCursors>, DomainError> {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, cursors) = self.load_state_unlocked(&mut cache)?;
         Ok(cursors)
     }
 
@@ -112,51 +125,13 @@ impl ReadCursorsStore {
         &self,
         heads: &[(String, String, i64)],
     ) -> Result<ReadCursorsSnapshot, DomainError> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (state, stored) = self.load_state_unlocked()?;
-        if state == ReadCursorsLoadState::Corrupt {
-            return Ok(ReadCursorsSnapshot {
-                cursors: stored,
-                state,
-                degraded: true,
-            });
-        }
-        if stored.initialized {
-            return Ok(ReadCursorsSnapshot {
-                cursors: stored,
-                state,
-                degraded: false,
-            });
-        }
-
-        let mut merged_channels = stored.channels;
-        for (room_id, channel_id, latest_seq) in heads {
-            if *latest_seq <= 0 {
-                continue;
-            }
-            set_cursor_if_greater(&mut merged_channels, room_id, channel_id, *latest_seq);
-        }
-        let initialized = ReadCursors {
-            version: READ_CURSORS_VERSION,
-            initialized: true,
-            channels: merged_channels,
-        };
-        if let Err(err) = self.save_unlocked(&initialized) {
-            tracing::warn!(
-                path = %self.path.display(),
-                error = %err,
-                "Unable to save initial read cursors; degrading to latestSeq"
-            );
-            return Ok(ReadCursorsSnapshot {
-                cursors: initialized,
-                state,
-                degraded: true,
-            });
-        }
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (state, cursors, degraded) =
+            self.ensure_initialized_cached_unlocked(&mut cache, heads)?;
         Ok(ReadCursorsSnapshot {
-            cursors: initialized,
-            state: ReadCursorsLoadState::Valid,
-            degraded: false,
+            cursors: (*cursors).clone(),
+            state,
+            degraded,
         })
     }
 
@@ -164,12 +139,14 @@ impl ReadCursorsStore {
         &self,
         heads: &[(String, String, i64)],
     ) -> Result<Vec<ChannelMessageHeadWithSeen>, DomainError> {
-        let snapshot = self.ensure_initialized(heads)?;
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, cursors, degraded) =
+            self.ensure_initialized_cached_unlocked(&mut cache, heads)?;
         Ok(heads
             .iter()
             .map(|(room_id, channel_id, latest_seq)| {
-                let stored_seen = snapshot.cursors.seen_seq(room_id, channel_id);
-                let seen_seq = if snapshot.degraded {
+                let stored_seen = cursors.seen_seq(room_id, channel_id);
+                let seen_seq = if degraded {
                     stored_seen.max(*latest_seq)
                 } else {
                     stored_seen
@@ -182,6 +159,42 @@ impl ReadCursorsStore {
                 }
             })
             .collect())
+    }
+
+    fn ensure_initialized_cached_unlocked(
+        &self,
+        cache: &mut Option<CachedReadCursors>,
+        heads: &[(String, String, i64)],
+    ) -> Result<(ReadCursorsLoadState, Arc<ReadCursors>, bool), DomainError> {
+        let (state, stored) = self.load_state_unlocked(cache)?;
+        if state == ReadCursorsLoadState::Corrupt {
+            return Ok((state, stored, true));
+        }
+        if stored.initialized {
+            return Ok((state, stored, false));
+        }
+
+        let mut merged_channels = stored.channels.clone();
+        for (room_id, channel_id, latest_seq) in heads {
+            if *latest_seq <= 0 {
+                continue;
+            }
+            set_cursor_if_greater(&mut merged_channels, room_id, channel_id, *latest_seq);
+        }
+        let initialized = Arc::new(ReadCursors {
+            version: READ_CURSORS_VERSION,
+            initialized: true,
+            channels: merged_channels,
+        });
+        if let Err(err) = self.save_unlocked(cache, Arc::clone(&initialized)) {
+            tracing::warn!(
+                path = %self.path.display(),
+                error = %err,
+                "Unable to save initial read cursors; degrading to latestSeq"
+            );
+            return Ok((state, initialized, true));
+        }
+        Ok((ReadCursorsLoadState::Valid, initialized, false))
     }
 
     pub fn update(&self, patch: UpdateReadCursors) -> Result<UpdatedReadCursors, DomainError> {
@@ -203,9 +216,9 @@ impl ReadCursorsStore {
             }
         }
 
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let (_state, stored) = self.load_state_unlocked()?;
-        let mut merged_channels = stored.channels;
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, stored) = self.load_state_unlocked(&mut cache)?;
+        let mut merged_channels = stored.channels.clone();
         let mut changed = !stored.initialized;
         let mut updated = Vec::with_capacity(order.len());
         for (room_id, channel_id) in order {
@@ -230,30 +243,55 @@ impl ReadCursorsStore {
             });
         }
         if changed {
-            let next = ReadCursors {
+            let next = Arc::new(ReadCursors {
                 version: READ_CURSORS_VERSION,
                 initialized: true,
                 channels: merged_channels,
-            };
-            self.save_unlocked(&next)?;
+            });
+            self.save_unlocked(&mut cache, next)?;
         }
         Ok(UpdatedReadCursors { updated })
     }
 
-    fn load_state_unlocked(&self) -> Result<(ReadCursorsLoadState, ReadCursors), DomainError> {
+    fn load_state_unlocked(
+        &self,
+        cache: &mut Option<CachedReadCursors>,
+    ) -> Result<(ReadCursorsLoadState, Arc<ReadCursors>), DomainError> {
+        let stamp_opt = read_file_stamp(&self.path).ok();
+        if let (Some(stamp), Some(cached)) = (stamp_opt, cache.as_ref()) {
+            if cached.stamp == stamp {
+                return Ok((cached.state, Arc::clone(&cached.cursors)));
+            }
+        }
+
         let raw = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok((ReadCursorsLoadState::Missing, ReadCursors::default()));
+                let cursors = Arc::new(ReadCursors::default());
+                *cache = Some(CachedReadCursors {
+                    stamp: FileStamp::Missing,
+                    state: ReadCursorsLoadState::Missing,
+                    cursors: Arc::clone(&cursors),
+                });
+                return Ok((ReadCursorsLoadState::Missing, cursors));
             }
             Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
                 tracing::warn!(
                     path = %self.path.display(),
                     "invalid UTF-8 in read-cursors.json; falling back without overwriting"
                 );
-                return Ok((ReadCursorsLoadState::Corrupt, ReadCursors::default()));
+                let cursors = Arc::new(ReadCursors::default());
+                if let Some(stamp) = read_file_stamp(&self.path).ok().or(stamp_opt) {
+                    *cache = Some(CachedReadCursors {
+                        stamp,
+                        state: ReadCursorsLoadState::Corrupt,
+                        cursors: Arc::clone(&cursors),
+                    });
+                }
+                return Ok((ReadCursorsLoadState::Corrupt, cursors));
             }
             Err(err) => {
+                *cache = None;
                 return Err(DomainError::unavailable(
                     "read_cursors_read_failed",
                     format!("Unable to read read cursors: {err}"),
@@ -261,32 +299,70 @@ impl ReadCursorsStore {
             }
         };
 
-        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
-            tracing::warn!(
-                path = %self.path.display(),
-                "invalid JSON in read-cursors.json; falling back without overwriting"
-            );
-            return Ok((ReadCursorsLoadState::Corrupt, ReadCursors::default()));
+        let (state, cursors) = match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => match value.as_object() {
+                Some(obj) => (
+                    ReadCursorsLoadState::Valid,
+                    Arc::new(parse_stored_read_cursors(obj)),
+                ),
+                None => {
+                    tracing::warn!(
+                        path = %self.path.display(),
+                        "invalid root payload in read-cursors.json; falling back without overwriting"
+                    );
+                    (
+                        ReadCursorsLoadState::Corrupt,
+                        Arc::new(ReadCursors::default()),
+                    )
+                }
+            },
+            Err(_) => {
+                tracing::warn!(
+                    path = %self.path.display(),
+                    "invalid JSON in read-cursors.json; falling back without overwriting"
+                );
+                (
+                    ReadCursorsLoadState::Corrupt,
+                    Arc::new(ReadCursors::default()),
+                )
+            }
         };
-        let Some(obj) = value.as_object() else {
-            tracing::warn!(
-                path = %self.path.display(),
-                "invalid root payload in read-cursors.json; falling back without overwriting"
-            );
-            return Ok((ReadCursorsLoadState::Corrupt, ReadCursors::default()));
-        };
-        Ok((ReadCursorsLoadState::Valid, parse_stored_read_cursors(obj)))
+
+        if let Some(stamp) = read_file_stamp(&self.path).ok().or(stamp_opt) {
+            *cache = Some(CachedReadCursors {
+                stamp,
+                state,
+                cursors: Arc::clone(&cursors),
+            });
+        } else {
+            *cache = None;
+        }
+        Ok((state, cursors))
     }
 
-    fn save_unlocked(&self, cursors: &ReadCursors) -> Result<(), DomainError> {
-        let mut serialized = serde_json::to_vec_pretty(cursors).map_err(|err| {
+    fn save_unlocked(
+        &self,
+        cache: &mut Option<CachedReadCursors>,
+        cursors: Arc<ReadCursors>,
+    ) -> Result<(), DomainError> {
+        let mut serialized = serde_json::to_vec_pretty(cursors.as_ref()).map_err(|err| {
             DomainError::unavailable(
                 "read_cursors_save_failed",
                 format!("Unable to serialize read cursors: {err}"),
             )
         })?;
         serialized.push(b'\n');
-        atomic_write_bytes(&self.path, &serialized, "read_cursors_save_failed")
+        atomic_write_bytes(&self.path, &serialized, "read_cursors_save_failed")?;
+        if let Ok(stamp) = read_file_stamp(&self.path) {
+            *cache = Some(CachedReadCursors {
+                stamp,
+                state: ReadCursorsLoadState::Valid,
+                cursors,
+            });
+        } else {
+            *cache = None;
+        }
+        Ok(())
     }
 }
 
@@ -567,5 +643,69 @@ mod tests {
             .unwrap();
         assert_eq!(third.updated[0].seen_seq, 20);
         assert_eq!(store.load().unwrap().seen_seq("r1", "c1"), 20);
+    }
+
+    #[test]
+    fn write_through_cache_reuses_arc_and_invalidates_on_external_disk_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("read-cursors.json");
+        let store = ReadCursorsStore::new(&path);
+
+        // Missing file caches default Arc across repeated reads.
+        let m1 = store.load_cached().unwrap();
+        let m2 = store.load_cached().unwrap();
+        assert!(Arc::ptr_eq(&m1, &m2));
+
+        // Write-through initialization populates cache immediately.
+        let attached = store
+            .attach_seen_seqs(&[("r1".into(), "c1".into(), 9)])
+            .unwrap();
+        assert_eq!(attached[0].seen_seq, 9);
+        let c1 = store.load_cached().unwrap();
+        let c2 = store.load_cached().unwrap();
+        assert!(Arc::ptr_eq(&c1, &c2));
+        assert_eq!(c1.seen_seq("r1", "c1"), 9);
+
+        // Write-through update refreshes cache in place.
+        store
+            .update(UpdateReadCursors {
+                cursors: vec![ReadCursorUpdate {
+                    room_id: "r1".into(),
+                    channel_id: "c1".into(),
+                    seen_seq: 15,
+                }],
+            })
+            .unwrap();
+        let c3 = store.load_cached().unwrap();
+        assert!(!Arc::ptr_eq(&c1, &c3));
+        assert_eq!(c3.seen_seq("r1", "c1"), 15);
+
+        // External file rewrite invalidates cache and reloads new cursor value.
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&json!({
+                "version": 1,
+                "initialized": true,
+                "channels": {"r1": {"c1": 42}}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let attached_ext = store
+            .attach_seen_seqs(&[("r1".into(), "c1".into(), 50)])
+            .unwrap();
+        assert_eq!(attached_ext[0].seen_seq, 42);
+
+        // External corruption degrades without overwriting.
+        std::fs::write(&path, "{broken").unwrap();
+        let attached_corrupt = store
+            .attach_seen_seqs(&[("r1".into(), "c1".into(), 50)])
+            .unwrap();
+        assert_eq!(attached_corrupt[0].seen_seq, 50);
+
+        // External removal invalidates back to Missing state.
+        std::fs::remove_file(&path).unwrap();
+        let reloaded = store.load_cached().unwrap();
+        assert!(!reloaded.initialized);
     }
 }

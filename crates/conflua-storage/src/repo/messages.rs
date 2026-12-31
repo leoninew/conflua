@@ -974,95 +974,387 @@ async fn append_room_event_pg_conn(
     .map_err(map_sqlx_error)
 }
 
+const SQLITE_BATCH_IN_CHUNK_SIZE: usize = 500;
+
+async fn hydrate_messages_sqlite_conn(
+    conn: &mut SqliteConnection,
+    room_id: &str,
+    channel_id: &str,
+    rows: &[&SqliteRow],
+) -> Result<Vec<Message>, DomainError> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut msg_ids: Vec<String> = Vec::with_capacity(rows.len());
+    let mut seen_msg_ids: HashSet<String> = HashSet::with_capacity(rows.len());
+    let mut has_duplicate_msg_ids = false;
+    let mut sender_ids: Vec<String> = Vec::new();
+    let mut seen_sender_ids: HashSet<String> = HashSet::new();
+
+    for row in rows {
+        let msg_id: String = row.get("id");
+        if seen_msg_ids.insert(msg_id.clone()) {
+            msg_ids.push(msg_id);
+        } else {
+            has_duplicate_msg_ids = true;
+        }
+        let sender_id: String = row.get("publisher_id");
+        if seen_sender_ids.insert(sender_id.clone()) {
+            sender_ids.push(sender_id);
+        }
+    }
+
+    // 1. Batch-load sender display names
+    let mut sender_names: HashMap<String, String> = HashMap::with_capacity(sender_ids.len());
+    for chunk in sender_ids.chunks(SQLITE_BATCH_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT id, name FROM members WHERE room_id = ? AND channel_id = ? AND id IN ({})",
+            sqlite_placeholders(chunk.len())
+        );
+        let mut q = sqlx::query(&sql).bind(room_id).bind(channel_id);
+        for sid in chunk {
+            q = q.bind(sid);
+        }
+        let member_rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
+        for r in member_rows {
+            sender_names.insert(r.get("id"), r.get("name"));
+        }
+    }
+
+    // 2. Batch-load member mentions ordered by position ASC
+    let mut mentions_map: HashMap<String, Vec<String>> = HashMap::with_capacity(msg_ids.len());
+    for chunk in msg_ids.chunks(SQLITE_BATCH_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT message_id, member_id FROM message_mentions
+             WHERE room_id = ? AND channel_id = ? AND message_id IN ({})
+             ORDER BY position ASC",
+            sqlite_placeholders(chunk.len())
+        );
+        let mut q = sqlx::query(&sql).bind(room_id).bind(channel_id);
+        for mid in chunk {
+            q = q.bind(mid);
+        }
+        let mention_rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
+        for r in mention_rows {
+            let mid: String = r.get("message_id");
+            let member_id: String = r.get("member_id");
+            mentions_map.entry(mid).or_default().push(member_id);
+        }
+    }
+
+    // 3. Batch-load group mentions ordered by position ASC
+    let mut group_ids_map: HashMap<String, Vec<String>> = HashMap::with_capacity(msg_ids.len());
+    let mut group_mentions_map: HashMap<String, Vec<MessageGroupMention>> =
+        HashMap::with_capacity(msg_ids.len());
+    for chunk in msg_ids.chunks(SQLITE_BATCH_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT message_id, group_id, group_name FROM message_group_mentions
+             WHERE room_id = ? AND channel_id = ? AND message_id IN ({})
+             ORDER BY position ASC",
+            sqlite_placeholders(chunk.len())
+        );
+        let mut q = sqlx::query(&sql).bind(room_id).bind(channel_id);
+        for mid in chunk {
+            q = q.bind(mid);
+        }
+        let gm_rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
+        for r in gm_rows {
+            let mid: String = r.get("message_id");
+            let gid: String = r.get("group_id");
+            let gname: String = r.get("group_name");
+            group_ids_map
+                .entry(mid.clone())
+                .or_default()
+                .push(gid.clone());
+            group_mentions_map
+                .entry(mid)
+                .or_default()
+                .push(MessageGroupMention {
+                    group_id: gid,
+                    name: gname,
+                });
+        }
+    }
+
+    // 4. Batch-load recipients ordered by position ASC
+    let mut recipients_map: HashMap<String, Vec<String>> = HashMap::with_capacity(msg_ids.len());
+    for chunk in msg_ids.chunks(SQLITE_BATCH_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT message_id, member_id FROM message_recipients
+             WHERE room_id = ? AND channel_id = ? AND message_id IN ({})
+             ORDER BY position ASC",
+            sqlite_placeholders(chunk.len())
+        );
+        let mut q = sqlx::query(&sql).bind(room_id).bind(channel_id);
+        for mid in chunk {
+            q = q.bind(mid);
+        }
+        let recipient_rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
+        for r in recipient_rows {
+            let mid: String = r.get("message_id");
+            let member_id: String = r.get("member_id");
+            recipients_map.entry(mid).or_default().push(member_id);
+        }
+    }
+
+    // 5. Batch-load deliveries ordered by rowid ASC
+    let mut deliveries_map: HashMap<String, Vec<Delivery>> = HashMap::with_capacity(msg_ids.len());
+    for chunk in msg_ids.chunks(SQLITE_BATCH_IN_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT message_id, id, target_member_id, target_session_id, client_message_id, status, delivery_mode, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
+             FROM deliveries
+             WHERE room_id = ? AND channel_id = ? AND message_id IN ({})
+             ORDER BY rowid ASC",
+            sqlite_placeholders(chunk.len())
+        );
+        let mut q = sqlx::query(&sql).bind(room_id).bind(channel_id);
+        for mid in chunk {
+            q = q.bind(mid);
+        }
+        let delivery_rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
+        for r in &delivery_rows {
+            let mid: String = r.get("message_id");
+            deliveries_map
+                .entry(mid)
+                .or_default()
+                .push(delivery_from_sqlite(r));
+        }
+    }
+
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let msg_id: String = row.get("id");
+        let sender_id: String = row.get("publisher_id");
+        let sender_name = sender_names.get(&sender_id).cloned().unwrap_or_default();
+        let (mentioned_member_ids, mentioned_group_ids, group_mentions, recipient_ids, deliveries) =
+            if has_duplicate_msg_ids {
+                (
+                    mentions_map.get(&msg_id).cloned().unwrap_or_default(),
+                    group_ids_map.get(&msg_id).cloned().unwrap_or_default(),
+                    group_mentions_map.get(&msg_id).cloned().unwrap_or_default(),
+                    recipients_map.get(&msg_id).cloned().unwrap_or_default(),
+                    deliveries_map.get(&msg_id).cloned().unwrap_or_default(),
+                )
+            } else {
+                (
+                    mentions_map.remove(&msg_id).unwrap_or_default(),
+                    group_ids_map.remove(&msg_id).unwrap_or_default(),
+                    group_mentions_map.remove(&msg_id).unwrap_or_default(),
+                    recipients_map.remove(&msg_id).unwrap_or_default(),
+                    deliveries_map.remove(&msg_id).unwrap_or_default(),
+                )
+            };
+        let caps_raw: String = row.get("capabilities");
+        let created_raw: String = row.get("created_at");
+        out.push(Message {
+            id: msg_id,
+            publication_id: row.get("publication_id"),
+            seq: row.get("seq"),
+            sender_id,
+            sender_name,
+            content: row.get("content"),
+            capabilities: parse_capabilities(&caps_raw),
+            mentioned_member_ids,
+            mentioned_group_ids,
+            group_mentions,
+            recipient_ids,
+            reply_to_message_id: row.get("reply_to_message_id"),
+            created_at: parse_ts(&created_raw),
+            deliveries,
+        });
+    }
+    Ok(out)
+}
+
 async fn hydrate_message_sqlite_conn(
     conn: &mut SqliteConnection,
     room_id: &str,
     channel_id: &str,
     row: &SqliteRow,
 ) -> Result<Message, DomainError> {
-    let msg_id: String = row.get("id");
-    let sender_id: String = row.get("publisher_id");
-    let sender_name: String = sqlx::query_scalar(
-        "SELECT name FROM members WHERE room_id = ? AND channel_id = ? AND id = ?",
-    )
-    .bind(room_id)
-    .bind(channel_id)
-    .bind(&sender_id)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(map_sqlx_error)?
-    .unwrap_or_default();
+    let mut hydrated = hydrate_messages_sqlite_conn(conn, room_id, channel_id, &[row]).await?;
+    Ok(hydrated.remove(0))
+}
 
-    let mentioned_member_ids: Vec<String> = sqlx::query_scalar(
-        "SELECT member_id FROM message_mentions WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY position ASC",
+async fn hydrate_messages_pg_conn(
+    conn: &mut PgConnection,
+    room_id: &str,
+    channel_id: &str,
+    rows: &[&PgRow],
+) -> Result<Vec<Message>, DomainError> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut msg_ids: Vec<String> = Vec::with_capacity(rows.len());
+    let mut seen_msg_ids: HashSet<String> = HashSet::with_capacity(rows.len());
+    let mut has_duplicate_msg_ids = false;
+    let mut sender_ids: Vec<String> = Vec::new();
+    let mut seen_sender_ids: HashSet<String> = HashSet::new();
+
+    for row in rows {
+        let msg_id: String = row.get("id");
+        if seen_msg_ids.insert(msg_id.clone()) {
+            msg_ids.push(msg_id);
+        } else {
+            has_duplicate_msg_ids = true;
+        }
+        let sender_id: String = row.get("publisher_id");
+        if seen_sender_ids.insert(sender_id.clone()) {
+            sender_ids.push(sender_id);
+        }
+    }
+
+    // 1. Batch-load sender display names
+    let member_rows = sqlx::query(
+        "SELECT id, name FROM members WHERE room_id = $1 AND channel_id = $2 AND id = ANY($3)",
     )
     .bind(room_id)
     .bind(channel_id)
-    .bind(&msg_id)
+    .bind(&sender_ids)
     .fetch_all(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
+    let mut sender_names: HashMap<String, String> = HashMap::with_capacity(member_rows.len());
+    for r in member_rows {
+        sender_names.insert(r.get("id"), r.get("name"));
+    }
 
+    // 2. Batch-load member mentions ordered by position ASC
+    let mention_rows = sqlx::query(
+        "SELECT message_id, member_id FROM message_mentions
+         WHERE room_id = $1 AND channel_id = $2 AND message_id = ANY($3)
+         ORDER BY position ASC",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&msg_ids)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let mut mentions_map: HashMap<String, Vec<String>> = HashMap::with_capacity(msg_ids.len());
+    for r in mention_rows {
+        let mid: String = r.get("message_id");
+        let member_id: String = r.get("member_id");
+        mentions_map.entry(mid).or_default().push(member_id);
+    }
+
+    // 3. Batch-load group mentions ordered by position ASC
     let gm_rows = sqlx::query(
-        "SELECT group_id, group_name FROM message_group_mentions WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY position ASC",
+        "SELECT message_id, group_id, group_name FROM message_group_mentions
+         WHERE room_id = $1 AND channel_id = $2 AND message_id = ANY($3)
+         ORDER BY position ASC",
     )
     .bind(room_id)
     .bind(channel_id)
-    .bind(&msg_id)
+    .bind(&msg_ids)
     .fetch_all(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
-    let mentioned_group_ids: Vec<String> = gm_rows
-        .iter()
-        .map(|r| r.get::<String, _>("group_id"))
-        .collect();
-    let group_mentions: Vec<MessageGroupMention> = gm_rows
-        .iter()
-        .map(|r| MessageGroupMention {
-            group_id: r.get("group_id"),
-            name: r.get("group_name"),
-        })
-        .collect();
+    let mut group_ids_map: HashMap<String, Vec<String>> = HashMap::with_capacity(msg_ids.len());
+    let mut group_mentions_map: HashMap<String, Vec<MessageGroupMention>> =
+        HashMap::with_capacity(msg_ids.len());
+    for r in gm_rows {
+        let mid: String = r.get("message_id");
+        let gid: String = r.get("group_id");
+        let gname: String = r.get("group_name");
+        group_ids_map
+            .entry(mid.clone())
+            .or_default()
+            .push(gid.clone());
+        group_mentions_map
+            .entry(mid)
+            .or_default()
+            .push(MessageGroupMention {
+                group_id: gid,
+                name: gname,
+            });
+    }
 
-    let recipient_ids: Vec<String> = sqlx::query_scalar(
-        "SELECT member_id FROM message_recipients WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY position ASC",
+    // 4. Batch-load recipients ordered by position ASC
+    let recipient_rows = sqlx::query(
+        "SELECT message_id, member_id FROM message_recipients
+         WHERE room_id = $1 AND channel_id = $2 AND message_id = ANY($3)
+         ORDER BY position ASC",
     )
     .bind(room_id)
     .bind(channel_id)
-    .bind(&msg_id)
+    .bind(&msg_ids)
     .fetch_all(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
+    let mut recipients_map: HashMap<String, Vec<String>> = HashMap::with_capacity(msg_ids.len());
+    for r in recipient_rows {
+        let mid: String = r.get("message_id");
+        let member_id: String = r.get("member_id");
+        recipients_map.entry(mid).or_default().push(member_id);
+    }
 
+    // 5. Batch-load deliveries ordered by insertion_order ASC
     let delivery_rows = sqlx::query(
-        "SELECT id, target_member_id, target_session_id, client_message_id, status, delivery_mode, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
-         FROM deliveries WHERE room_id = ? AND channel_id = ? AND message_id = ? ORDER BY rowid ASC",
+        "SELECT message_id, id, target_member_id, target_session_id, client_message_id, status, delivery_mode, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
+         FROM deliveries
+         WHERE room_id = $1 AND channel_id = $2 AND message_id = ANY($3)
+         ORDER BY insertion_order ASC",
     )
     .bind(room_id)
     .bind(channel_id)
-    .bind(&msg_id)
+    .bind(&msg_ids)
     .fetch_all(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
+    let mut deliveries_map: HashMap<String, Vec<Delivery>> = HashMap::with_capacity(msg_ids.len());
+    for r in &delivery_rows {
+        let mid: String = r.get("message_id");
+        deliveries_map
+            .entry(mid)
+            .or_default()
+            .push(delivery_from_pg(r));
+    }
 
-    let caps_raw: String = row.get("capabilities");
-    let created_raw: String = row.get("created_at");
-    Ok(Message {
-        id: msg_id,
-        publication_id: row.get("publication_id"),
-        seq: row.get("seq"),
-        sender_id,
-        sender_name,
-        content: row.get("content"),
-        capabilities: parse_capabilities(&caps_raw),
-        mentioned_member_ids,
-        mentioned_group_ids,
-        group_mentions,
-        recipient_ids,
-        reply_to_message_id: row.get("reply_to_message_id"),
-        created_at: parse_ts(&created_raw),
-        deliveries: delivery_rows.iter().map(delivery_from_sqlite).collect(),
-    })
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let msg_id: String = row.get("id");
+        let sender_id: String = row.get("publisher_id");
+        let sender_name = sender_names.get(&sender_id).cloned().unwrap_or_default();
+        let (mentioned_member_ids, mentioned_group_ids, group_mentions, recipient_ids, deliveries) =
+            if has_duplicate_msg_ids {
+                (
+                    mentions_map.get(&msg_id).cloned().unwrap_or_default(),
+                    group_ids_map.get(&msg_id).cloned().unwrap_or_default(),
+                    group_mentions_map.get(&msg_id).cloned().unwrap_or_default(),
+                    recipients_map.get(&msg_id).cloned().unwrap_or_default(),
+                    deliveries_map.get(&msg_id).cloned().unwrap_or_default(),
+                )
+            } else {
+                (
+                    mentions_map.remove(&msg_id).unwrap_or_default(),
+                    group_ids_map.remove(&msg_id).unwrap_or_default(),
+                    group_mentions_map.remove(&msg_id).unwrap_or_default(),
+                    recipients_map.remove(&msg_id).unwrap_or_default(),
+                    deliveries_map.remove(&msg_id).unwrap_or_default(),
+                )
+            };
+        let caps_raw: String = row.get("capabilities");
+        out.push(Message {
+            id: msg_id,
+            publication_id: row.get("publication_id"),
+            seq: row.get("seq"),
+            sender_id,
+            sender_name,
+            content: row.get("content"),
+            capabilities: parse_capabilities(&caps_raw),
+            mentioned_member_ids,
+            mentioned_group_ids,
+            group_mentions,
+            recipient_ids,
+            reply_to_message_id: row.get("reply_to_message_id"),
+            created_at: row.get("created_at"),
+            deliveries,
+        });
+    }
+    Ok(out)
 }
 
 async fn hydrate_message_pg_conn(
@@ -1071,88 +1363,8 @@ async fn hydrate_message_pg_conn(
     channel_id: &str,
     row: &PgRow,
 ) -> Result<Message, DomainError> {
-    let msg_id: String = row.get("id");
-    let sender_id: String = row.get("publisher_id");
-    let sender_name: String = sqlx::query_scalar(
-        "SELECT name FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3",
-    )
-    .bind(room_id)
-    .bind(channel_id)
-    .bind(&sender_id)
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(map_sqlx_error)?
-    .unwrap_or_default();
-
-    let mentioned_member_ids: Vec<String> = sqlx::query_scalar(
-        "SELECT member_id FROM message_mentions WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY position ASC",
-    )
-    .bind(room_id)
-    .bind(channel_id)
-    .bind(&msg_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(map_sqlx_error)?;
-
-    let gm_rows = sqlx::query(
-        "SELECT group_id, group_name FROM message_group_mentions WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY position ASC",
-    )
-    .bind(room_id)
-    .bind(channel_id)
-    .bind(&msg_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(map_sqlx_error)?;
-    let mentioned_group_ids: Vec<String> = gm_rows
-        .iter()
-        .map(|r| r.get::<String, _>("group_id"))
-        .collect();
-    let group_mentions: Vec<MessageGroupMention> = gm_rows
-        .iter()
-        .map(|r| MessageGroupMention {
-            group_id: r.get("group_id"),
-            name: r.get("group_name"),
-        })
-        .collect();
-
-    let recipient_ids: Vec<String> = sqlx::query_scalar(
-        "SELECT member_id FROM message_recipients WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY position ASC",
-    )
-    .bind(room_id)
-    .bind(channel_id)
-    .bind(&msg_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(map_sqlx_error)?;
-
-    let delivery_rows = sqlx::query(
-        "SELECT id, target_member_id, target_session_id, client_message_id, status, delivery_mode, queued_at, received_at, received_item_id, received_turn_id, activation_attempted_at, note, queued_submission_id, receipt_metadata, submission_method, steered_turn_id, error, created_at, updated_at, deleted_at
-         FROM deliveries WHERE room_id = $1 AND channel_id = $2 AND message_id = $3 ORDER BY insertion_order ASC",
-    )
-    .bind(room_id)
-    .bind(channel_id)
-    .bind(&msg_id)
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(map_sqlx_error)?;
-
-    let caps_raw: String = row.get("capabilities");
-    Ok(Message {
-        id: msg_id,
-        publication_id: row.get("publication_id"),
-        seq: row.get("seq"),
-        sender_id,
-        sender_name,
-        content: row.get("content"),
-        capabilities: parse_capabilities(&caps_raw),
-        mentioned_member_ids,
-        mentioned_group_ids,
-        group_mentions,
-        recipient_ids,
-        reply_to_message_id: row.get("reply_to_message_id"),
-        created_at: row.get("created_at"),
-        deliveries: delivery_rows.iter().map(delivery_from_pg).collect(),
-    })
+    let mut hydrated = hydrate_messages_pg_conn(conn, room_id, channel_id, &[row]).await?;
+    Ok(hydrated.remove(0))
 }
 
 async fn require_active_channel_sqlite_conn(
@@ -1547,6 +1759,46 @@ impl Storage {
         Ok(())
     }
 
+    /// Lightweight single-query existence check for a non-deleted message in a channel
+    /// (avoids hydrating sender, mentions, recipients, and deliveries when only existence matters).
+    pub async fn message_exists_in_channel(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        message_id: &str,
+    ) -> Result<bool, DomainError> {
+        match &self.pool {
+            DbPool::Sqlite(p) => {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1 FROM messages
+                     WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0
+                     LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .fetch_optional(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(exists.is_some())
+            }
+            DbPool::Postgres(p) => {
+                let exists: Option<i64> = sqlx::query_scalar(
+                    "SELECT 1::BIGINT FROM messages
+                     WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted
+                     LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(message_id)
+                .fetch_optional(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(exists.is_some())
+            }
+        }
+    }
+
     pub async fn find_message(
         &self,
         room_id: &str,
@@ -1830,11 +2082,8 @@ impl Storage {
                     };
                 }
                 let rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
-                let mut out = Vec::with_capacity(rows.len());
-                for r in &rows {
-                    out.push(hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, r).await?);
-                }
-                Ok(out)
+                let row_refs: Vec<&SqliteRow> = rows.iter().collect();
+                hydrate_messages_sqlite_conn(&mut conn, room_id, channel_id, &row_refs).await
             }
             DbPool::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
@@ -1905,11 +2154,8 @@ impl Storage {
                     };
                 }
                 let rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
-                let mut out = Vec::with_capacity(rows.len());
-                for r in &rows {
-                    out.push(hydrate_message_pg_conn(&mut conn, room_id, channel_id, r).await?);
-                }
-                Ok(out)
+                let row_refs: Vec<&PgRow> = rows.iter().collect();
+                hydrate_messages_pg_conn(&mut conn, room_id, channel_id, &row_refs).await
             }
         }
     }
@@ -1997,12 +2243,9 @@ impl Storage {
                     .map_err(map_sqlx_error)?;
                 let has_more = rows.len() > limit_usize;
                 let take_len = rows.len().min(limit_usize);
-                let mut messages = Vec::with_capacity(take_len);
-                for r in &rows[..take_len] {
-                    messages.push(
-                        hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, r).await?,
-                    );
-                }
+                let row_refs: Vec<&SqliteRow> = rows[..take_len].iter().collect();
+                let messages =
+                    hydrate_messages_sqlite_conn(&mut conn, room_id, channel_id, &row_refs).await?;
                 let next_before_seq = if has_more {
                     messages.last().map(|m| m.seq)
                 } else {
@@ -2093,11 +2336,9 @@ impl Storage {
                     .map_err(map_sqlx_error)?;
                 let has_more = rows.len() > limit_usize;
                 let take_len = rows.len().min(limit_usize);
-                let mut messages = Vec::with_capacity(take_len);
-                for r in &rows[..take_len] {
-                    messages
-                        .push(hydrate_message_pg_conn(&mut conn, room_id, channel_id, r).await?);
-                }
+                let row_refs: Vec<&PgRow> = rows[..take_len].iter().collect();
+                let messages =
+                    hydrate_messages_pg_conn(&mut conn, room_id, channel_id, &row_refs).await?;
                 let next_before_seq = if has_more {
                     messages.last().map(|m| m.seq)
                 } else {
@@ -2157,11 +2398,8 @@ impl Storage {
                 }
                 q = q.bind(limit);
                 let rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
-                let mut out = Vec::with_capacity(rows.len());
-                for r in rows.iter().rev() {
-                    out.push(hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, r).await?);
-                }
-                Ok(out)
+                let row_refs: Vec<&SqliteRow> = rows.iter().rev().collect();
+                hydrate_messages_sqlite_conn(&mut conn, room_id, channel_id, &row_refs).await
             }
             DbPool::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
@@ -2207,11 +2445,8 @@ impl Storage {
                 }
                 q = q.bind(limit);
                 let rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
-                let mut out = Vec::with_capacity(rows.len());
-                for r in rows.iter().rev() {
-                    out.push(hydrate_message_pg_conn(&mut conn, room_id, channel_id, r).await?);
-                }
-                Ok(out)
+                let row_refs: Vec<&PgRow> = rows.iter().rev().collect();
+                hydrate_messages_pg_conn(&mut conn, room_id, channel_id, &row_refs).await
             }
         }
     }
@@ -2314,20 +2549,13 @@ impl Storage {
                 };
 
                 let take_len = rows.len().min(limit_usize);
-                let mut out = Vec::with_capacity(take_len);
-                if forward {
-                    for r in &rows[..take_len] {
-                        out.push(
-                            hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, r).await?,
-                        );
-                    }
+                let row_refs: Vec<&SqliteRow> = if forward {
+                    rows[..take_len].iter().collect()
                 } else {
-                    for r in rows[..take_len].iter().rev() {
-                        out.push(
-                            hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, r).await?,
-                        );
-                    }
-                }
+                    rows[..take_len].iter().rev().collect()
+                };
+                let out =
+                    hydrate_messages_sqlite_conn(&mut conn, room_id, channel_id, &row_refs).await?;
                 Ok(MessageWindowPage {
                     messages: out,
                     has_more,
@@ -2438,16 +2666,13 @@ impl Storage {
                 };
 
                 let take_len = rows.len().min(limit_usize);
-                let mut out = Vec::with_capacity(take_len);
-                if forward {
-                    for r in &rows[..take_len] {
-                        out.push(hydrate_message_pg_conn(&mut conn, room_id, channel_id, r).await?);
-                    }
+                let row_refs: Vec<&PgRow> = if forward {
+                    rows[..take_len].iter().collect()
                 } else {
-                    for r in rows[..take_len].iter().rev() {
-                        out.push(hydrate_message_pg_conn(&mut conn, room_id, channel_id, r).await?);
-                    }
-                }
+                    rows[..take_len].iter().rev().collect()
+                };
+                let out =
+                    hydrate_messages_pg_conn(&mut conn, room_id, channel_id, &row_refs).await?;
                 Ok(MessageWindowPage {
                     messages: out,
                     has_more,
@@ -2552,13 +2777,11 @@ impl Storage {
 
                 let (older_take, newer_take, has_more, has_newer) =
                     split_counts(older_rows.len(), newer_rows.len());
-                let mut out = Vec::with_capacity(older_take + newer_take);
-                for r in older_rows[..older_take].iter().rev() {
-                    out.push(hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, r).await?);
-                }
-                for r in &newer_rows[..newer_take] {
-                    out.push(hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, r).await?);
-                }
+                let mut row_refs: Vec<&SqliteRow> = Vec::with_capacity(older_take + newer_take);
+                row_refs.extend(older_rows[..older_take].iter().rev());
+                row_refs.extend(newer_rows[..newer_take].iter());
+                let out =
+                    hydrate_messages_sqlite_conn(&mut conn, room_id, channel_id, &row_refs).await?;
                 Ok(MessageWindowPage {
                     messages: out,
                     has_more,
@@ -2632,13 +2855,11 @@ impl Storage {
 
                 let (older_take, newer_take, has_more, has_newer) =
                     split_counts(older_rows.len(), newer_rows.len());
-                let mut out = Vec::with_capacity(older_take + newer_take);
-                for r in older_rows[..older_take].iter().rev() {
-                    out.push(hydrate_message_pg_conn(&mut conn, room_id, channel_id, r).await?);
-                }
-                for r in &newer_rows[..newer_take] {
-                    out.push(hydrate_message_pg_conn(&mut conn, room_id, channel_id, r).await?);
-                }
+                let mut row_refs: Vec<&PgRow> = Vec::with_capacity(older_take + newer_take);
+                row_refs.extend(older_rows[..older_take].iter().rev());
+                row_refs.extend(newer_rows[..newer_take].iter());
+                let out =
+                    hydrate_messages_pg_conn(&mut conn, room_id, channel_id, &row_refs).await?;
                 Ok(MessageWindowPage {
                     messages: out,
                     has_more,
@@ -4710,24 +4931,29 @@ impl Storage {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let rows = sqlx::query(
-                    "SELECT c.room_id AS room_id, c.id AS channel_id, COALESCE(MAX(m.seq), 0) AS latest_seq
+                    "SELECT c.room_id AS room_id,
+                            c.id AS channel_id,
+                            COALESCE((
+                                SELECT m.seq
+                                FROM messages m
+                                WHERE m.room_id = c.room_id
+                                  AND m.channel_id = c.id
+                                  AND m.is_deleted = 0
+                                  AND NOT EXISTS (
+                                      SELECT 1
+                                      FROM members hm
+                                      WHERE hm.room_id = c.room_id
+                                        AND hm.channel_id = c.id
+                                        AND hm.kind = 'human'
+                                        AND hm.is_deleted = 0
+                                        AND hm.id = m.publisher_id
+                                  )
+                                ORDER BY m.seq DESC
+                                LIMIT 1
+                            ), 0) AS latest_seq
                      FROM channels c
                      INNER JOIN rooms r ON r.id = c.room_id AND r.is_deleted = 0
-                     LEFT JOIN messages m
-                       ON m.room_id = c.room_id
-                      AND m.channel_id = c.id
-                      AND m.is_deleted = 0
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM members hm
-                          WHERE hm.room_id = c.room_id
-                            AND hm.channel_id = c.id
-                            AND hm.kind = 'human'
-                            AND hm.is_deleted = 0
-                            AND hm.id = m.publisher_id
-                      )
                      WHERE c.is_deleted = 0 AND c.status = 'active'
-                     GROUP BY c.room_id, c.id, c.is_default, c.created_at
                      ORDER BY c.room_id ASC, c.is_default DESC, c.created_at ASC, c.id ASC",
                 )
                 .fetch_all(p)
@@ -4765,24 +4991,29 @@ impl Storage {
             }
             DbPool::Postgres(p) => {
                 let rows = sqlx::query(
-                    "SELECT c.room_id AS room_id, c.id AS channel_id, COALESCE(MAX(m.seq), 0::BIGINT) AS latest_seq
+                    "SELECT c.room_id AS room_id,
+                            c.id AS channel_id,
+                            COALESCE((
+                                SELECT m.seq
+                                FROM messages m
+                                WHERE m.room_id = c.room_id
+                                  AND m.channel_id = c.id
+                                  AND NOT m.is_deleted
+                                  AND NOT EXISTS (
+                                      SELECT 1
+                                      FROM members hm
+                                      WHERE hm.room_id = c.room_id
+                                        AND hm.channel_id = c.id
+                                        AND hm.kind = 'human'
+                                        AND NOT hm.is_deleted
+                                        AND hm.id = m.publisher_id
+                                  )
+                                ORDER BY m.seq DESC
+                                LIMIT 1
+                            ), 0::BIGINT) AS latest_seq
                      FROM channels c
                      INNER JOIN rooms r ON r.id = c.room_id AND NOT r.is_deleted
-                     LEFT JOIN messages m
-                       ON m.room_id = c.room_id
-                      AND m.channel_id = c.id
-                      AND NOT m.is_deleted
-                      AND NOT EXISTS (
-                          SELECT 1
-                          FROM members hm
-                          WHERE hm.room_id = c.room_id
-                            AND hm.channel_id = c.id
-                            AND hm.kind = 'human'
-                            AND NOT hm.is_deleted
-                            AND hm.id = m.publisher_id
-                      )
                      WHERE NOT c.is_deleted AND c.status = 'active'
-                     GROUP BY c.room_id, c.id, c.is_default, c.created_at
                      ORDER BY c.room_id ASC, c.is_default DESC, c.created_at ASC, c.id ASC",
                 )
                 .fetch_all(p)
@@ -5488,8 +5719,11 @@ impl Storage {
                 if has_more {
                     rows.truncate(bounded as usize);
                 }
+                let row_refs: Vec<&SqliteRow> = rows.iter().collect();
+                let messages =
+                    hydrate_messages_sqlite_conn(&mut conn, room_id, channel_id, &row_refs).await?;
                 let mut items = Vec::with_capacity(rows.len());
-                for row in &rows {
+                for (row, message) in rows.iter().zip(messages) {
                     let delivery_id: String = row.get("delivery_id");
                     let status_raw: String = row.get("delivery_status");
                     let mode_raw: String = row.get("delivery_mode");
@@ -5497,8 +5731,6 @@ impl Storage {
                     let received_at = row
                         .get::<Option<String>, _>("delivery_received_at")
                         .map(|s| parse_ts(&s));
-                    let message =
-                        hydrate_message_sqlite_conn(&mut conn, room_id, channel_id, row).await?;
                     items.push(InboxItem {
                         delivery_id,
                         status: DeliveryStatus::parse(&status_raw)
@@ -5569,15 +5801,16 @@ impl Storage {
                 if has_more {
                     rows.truncate(bounded as usize);
                 }
+                let row_refs: Vec<&PgRow> = rows.iter().collect();
+                let messages =
+                    hydrate_messages_pg_conn(&mut conn, room_id, channel_id, &row_refs).await?;
                 let mut items = Vec::with_capacity(rows.len());
-                for row in &rows {
+                for (row, message) in rows.iter().zip(messages) {
                     let delivery_id: String = row.get("delivery_id");
                     let status_raw: String = row.get("delivery_status");
                     let mode_raw: String = row.get("delivery_mode");
                     let created_at: DateTime<Utc> = row.get("delivery_created_at");
                     let received_at: Option<DateTime<Utc>> = row.get("delivery_received_at");
-                    let message =
-                        hydrate_message_pg_conn(&mut conn, room_id, channel_id, row).await?;
                     items.push(InboxItem {
                         delivery_id,
                         status: DeliveryStatus::parse(&status_raw)

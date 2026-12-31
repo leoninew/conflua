@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use conflua_domain::domain_error::DomainError;
 use conflua_domain::preferences::{
@@ -7,19 +7,26 @@ use conflua_domain::preferences::{
     StoredRemoteAccessPreferences,
 };
 
-use super::atomic_write_bytes;
+use super::{atomic_write_bytes, read_file_stamp, FileStamp};
 
-/// Thread-safe `preferences.json` store preserving unknown legacy fields across updates.
+#[derive(Debug, Clone)]
+struct CachedPreferences {
+    stamp: FileStamp,
+    prefs: Arc<StoredPreferences>,
+}
+
+/// Thread-safe `preferences.json` store with write-through in-memory caching,
+/// preserving unknown legacy fields across updates.
 pub struct PreferencesStore {
     path: PathBuf,
-    lock: Mutex<()>,
+    cache: Mutex<Option<CachedPreferences>>,
 }
 
 impl PreferencesStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
-            lock: Mutex::new(()),
+            cache: Mutex::new(None),
         }
     }
 
@@ -28,13 +35,17 @@ impl PreferencesStore {
     }
 
     pub fn load(&self) -> Result<StoredPreferences, DomainError> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.load_unlocked()
+        Ok((*self.load_cached()?).clone())
+    }
+
+    pub fn load_cached(&self) -> Result<Arc<StoredPreferences>, DomainError> {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        self.load_unlocked(&mut cache)
     }
 
     pub fn update(&self, patch: PreferencesPatch) -> Result<StoredPreferences, DomainError> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stored = self.load_unlocked()?;
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stored = (*self.load_unlocked(&mut cache)?).clone();
         if let Some(lang) = patch.language {
             stored.language = lang;
         }
@@ -69,32 +80,57 @@ impl PreferencesStore {
             }
             stored.agents = Some(merged);
         }
-        self.save_unlocked(&stored)?;
-        Ok(stored)
+        let next = Arc::new(stored);
+        self.save_unlocked(&mut cache, Arc::clone(&next))?;
+        Ok((*next).clone())
     }
 
     pub fn update_remote_access(
         &self,
         remote: StoredRemoteAccessPreferences,
     ) -> Result<StoredRemoteAccessPreferences, DomainError> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut stored = self.load_unlocked()?;
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut stored = (*self.load_unlocked(&mut cache)?).clone();
         stored.remote_access = Some(remote.clone());
-        self.save_unlocked(&stored)?;
+        let next = Arc::new(stored);
+        self.save_unlocked(&mut cache, next)?;
         Ok(remote)
     }
 
-    fn load_unlocked(&self) -> Result<StoredPreferences, DomainError> {
+    fn load_unlocked(
+        &self,
+        cache: &mut Option<CachedPreferences>,
+    ) -> Result<Arc<StoredPreferences>, DomainError> {
+        let stamp_opt = read_file_stamp(&self.path).ok();
+        if let (Some(stamp), Some(cached)) = (stamp_opt, cache.as_ref()) {
+            if cached.stamp == stamp {
+                return Ok(Arc::clone(&cached.prefs));
+            }
+        }
+
         let raw = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(StoredPreferences::default());
+                let prefs = Arc::new(StoredPreferences::default());
+                *cache = Some(CachedPreferences {
+                    stamp: FileStamp::Missing,
+                    prefs: Arc::clone(&prefs),
+                });
+                return Ok(prefs);
             }
             Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
                 tracing::warn!(path = %self.path.display(), "invalid UTF-8 in preferences.json; using defaults");
-                return Ok(StoredPreferences::default());
+                let prefs = Arc::new(StoredPreferences::default());
+                if let Some(stamp) = read_file_stamp(&self.path).ok().or(stamp_opt) {
+                    *cache = Some(CachedPreferences {
+                        stamp,
+                        prefs: Arc::clone(&prefs),
+                    });
+                }
+                return Ok(prefs);
             }
             Err(err) => {
+                *cache = None;
                 return Err(DomainError::unavailable(
                     "preferences_read_failed",
                     format!("Unable to read preferences: {err}"),
@@ -102,24 +138,44 @@ impl PreferencesStore {
             }
         };
 
-        match serde_json::from_str::<StoredPreferences>(&raw) {
-            Ok(parsed) => Ok(parsed),
+        let prefs = match serde_json::from_str::<StoredPreferences>(&raw) {
+            Ok(parsed) => Arc::new(parsed),
             Err(err) => {
                 tracing::warn!(path = %self.path.display(), error = %err, "invalid preferences.json; using defaults");
-                Ok(StoredPreferences::default())
+                Arc::new(StoredPreferences::default())
             }
+        };
+
+        if let Some(stamp) = read_file_stamp(&self.path).ok().or(stamp_opt) {
+            *cache = Some(CachedPreferences {
+                stamp,
+                prefs: Arc::clone(&prefs),
+            });
+        } else {
+            *cache = None;
         }
+        Ok(prefs)
     }
 
-    fn save_unlocked(&self, prefs: &StoredPreferences) -> Result<(), DomainError> {
-        let mut serialized = serde_json::to_vec_pretty(prefs).map_err(|err| {
+    fn save_unlocked(
+        &self,
+        cache: &mut Option<CachedPreferences>,
+        prefs: Arc<StoredPreferences>,
+    ) -> Result<(), DomainError> {
+        let mut serialized = serde_json::to_vec_pretty(prefs.as_ref()).map_err(|err| {
             DomainError::unavailable(
                 "preferences_save_failed",
                 format!("Unable to serialize preferences: {err}"),
             )
         })?;
         serialized.push(b'\n');
-        atomic_write_bytes(&self.path, &serialized, "preferences_save_failed")
+        atomic_write_bytes(&self.path, &serialized, "preferences_save_failed")?;
+        if let Ok(stamp) = read_file_stamp(&self.path) {
+            *cache = Some(CachedPreferences { stamp, prefs });
+        } else {
+            *cache = None;
+        }
+        Ok(())
     }
 }
 
@@ -178,5 +234,53 @@ mod tests {
         let fallback = store.load().unwrap();
         assert_eq!(fallback.language, "system");
         assert_eq!(fallback.theme, "system");
+    }
+
+    #[test]
+    fn write_through_cache_reuses_arc_and_invalidates_on_external_disk_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let store = PreferencesStore::new(&path);
+
+        // Missing file caches default Arc across repeated reads.
+        let a = store.load_cached().unwrap();
+        let b = store.load_cached().unwrap();
+        assert!(Arc::ptr_eq(&a, &b));
+
+        // Write-through updates cache immediately; subsequent load_cached returns same Arc.
+        let updated = store
+            .update(PreferencesPatch {
+                theme: Some("dark".into()),
+                language: Some("en-US".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(updated.theme, "dark");
+        let c1 = store.load_cached().unwrap();
+        let c2 = store.load_cached().unwrap();
+        assert!(Arc::ptr_eq(&c1, &c2));
+        assert_eq!(c1.theme, "dark");
+        assert_eq!(c1.language, "en-US");
+
+        // Out-of-band external modification invalidates cache and reloads new contents.
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&json!({
+                "language": "ja-JP",
+                "theme": "light"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let d = store.load_cached().unwrap();
+        assert!(!Arc::ptr_eq(&c1, &d));
+        assert_eq!(d.language, "ja-JP");
+        assert_eq!(d.theme, "light");
+
+        // External deletion invalidates cache back to defaults.
+        std::fs::remove_file(&path).unwrap();
+        let e = store.load_cached().unwrap();
+        assert_eq!(e.language, "system");
+        assert_eq!(e.theme, "system");
     }
 }

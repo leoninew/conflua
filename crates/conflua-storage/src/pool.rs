@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::{Executor, PgPool, Sqlite, SqlitePool, Transaction};
 
 use crate::url::validate_postgresql_schema;
@@ -110,8 +110,11 @@ pub async fn open_sqlite_pool(
 
     let opts = opts
         .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
-        .busy_timeout(Duration::from_millis(busy_timeout_ms));
+        .busy_timeout(Duration::from_millis(busy_timeout_ms))
+        .pragma("temp_store", "MEMORY")
+        .pragma("cache_size", "-16000");
 
     SqlitePoolOptions::new()
         .max_connections(max_connections.max(1))
@@ -193,5 +196,40 @@ mod tests {
             postgres_after_connect_sql(&cfg.schema, cfg.idle_in_transaction_timeout_secs);
         assert_eq!(search_path, "SET search_path TO \"public\"");
         assert_eq!(idle_tx, "SET idle_in_transaction_session_timeout = '60s'");
+    }
+
+    #[tokio::test]
+    async fn sqlite_pool_applies_wal_normal_sync_temp_store_and_cache_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("tuned.db");
+        let pool = open_sqlite_pool(Some(&db_path), DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 4)
+            .await
+            .unwrap();
+
+        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+
+        let synchronous: i64 = sqlx::query_scalar("PRAGMA synchronous")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(synchronous, 1, "expected PRAGMA synchronous = NORMAL (1)");
+
+        let temp_store: i64 = sqlx::query_scalar("PRAGMA temp_store")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(temp_store, 2, "expected PRAGMA temp_store = MEMORY (2)");
+
+        let cache_size: i64 = sqlx::query_scalar("PRAGMA cache_size")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(cache_size, -16000);
+
+        pool.close().await;
     }
 }
