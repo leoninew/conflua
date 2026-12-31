@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::net::Ipv6Addr;
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,13 @@ pub struct AgentPreferences {
     pub permission: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
+    #[serde(rename = "defaultModel", skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(
+        rename = "modelReasoningEfforts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub model_reasoning_efforts: Option<BTreeMap<String, String>>,
     #[serde(rename = "HTTPS_PROXY", skip_serializing_if = "Option::is_none")]
     pub https_proxy: Option<String>,
     #[serde(flatten)]
@@ -240,6 +247,157 @@ pub fn validate_agent_models(values: &[String]) -> Result<Vec<String>, DomainErr
     Ok(normalized)
 }
 
+pub fn validate_agent_default_model(value: &str) -> Result<String, DomainError> {
+    if value.contains(['\0', '\r', '\n']) {
+        return Err(validation_err(
+            "Agent default model contains invalid control characters",
+        ));
+    }
+    let model = value.trim();
+    if model.is_empty() {
+        return Ok(String::new());
+    }
+    if model.chars().count() > 256 {
+        return Err(validation_err(
+            "Agent default model must contain between 1 and 256 characters",
+        ));
+    }
+    Ok(model.to_string())
+}
+
+pub fn validate_agent_model_reasoning_efforts(
+    values: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, DomainError> {
+    if values.len() > 200 {
+        return Err(validation_err(
+            "At most 200 model reasoning effort entries are allowed",
+        ));
+    }
+    let mut normalized = BTreeMap::new();
+    for (raw_model, raw_effort) in values {
+        if raw_model.chars().any(|c| (c as u32) < 32) {
+            return Err(validation_err(
+                "Agent model IDs contain invalid control characters",
+            ));
+        }
+        let model = raw_model.trim();
+        if model.is_empty() || model.chars().count() > 256 {
+            return Err(validation_err(
+                "Agent model IDs must contain between 1 and 256 characters",
+            ));
+        }
+        if raw_effort.chars().any(|c| (c as u32) < 32) {
+            return Err(validation_err(
+                "Model reasoning effort contains invalid control characters",
+            ));
+        }
+        let effort = raw_effort.trim();
+        if effort.is_empty() {
+            continue;
+        }
+        if effort.chars().any(char::is_whitespace) || effort.chars().count() > 64 {
+            return Err(validation_err(
+                "Model reasoning effort must be 1 to 64 non-whitespace characters",
+            ));
+        }
+        normalized.insert(model.to_string(), effort.to_string());
+    }
+    Ok(normalized)
+}
+
+/// Look up persisted agent preferences by runtime name (`codex`/`antigravity`/`grok`/`claude`).
+pub fn agent_prefs_for<'a>(
+    prefs: &'a StoredPreferences,
+    runtime: &str,
+) -> Option<&'a AgentPreferences> {
+    let agents = prefs.agents.as_ref()?;
+    match runtime.trim().to_ascii_lowercase().as_str() {
+        "codex" => agents.codex.as_ref(),
+        "antigravity" | "agy" => agents.antigravity.as_ref(),
+        "grok" => agents.grok.as_ref(),
+        "claude" | "claude-code" => agents.claude.as_ref(),
+        _ => None,
+    }
+}
+
+/// Resolve the effective default model for an agent given its selectable models.
+/// - Exactly 1 selectable model: implicitly that model.
+/// - Multiple selectable models: `configured_default` if present in `selectable_models`.
+/// - Otherwise: `None`.
+pub fn resolve_effective_default_model<'a>(
+    selectable_models: &'a [String],
+    configured_default: Option<&str>,
+) -> Option<&'a str> {
+    if selectable_models.len() == 1 {
+        return Some(selectable_models[0].as_str());
+    }
+    let configured = configured_default
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    selectable_models
+        .iter()
+        .find(|m| m.as_str() == configured)
+        .map(String::as_str)
+}
+
+/// Resolve the effective default reasoning effort for a model:
+/// 1. `configured_effort` (if supported)
+/// 2. `"high"` (if supported)
+/// 3. `upstream_default` (if supported)
+/// 4. first supported effort
+///
+/// Returns `None` when `supported_efforts` is empty.
+pub fn resolve_effective_reasoning_effort(
+    supported_efforts: &[String],
+    upstream_default: Option<&str>,
+    configured_effort: Option<&str>,
+) -> Option<String> {
+    if supported_efforts.is_empty() {
+        return None;
+    }
+    if let Some(cfg) = configured_effort.map(str::trim).filter(|s| !s.is_empty()) {
+        if supported_efforts.iter().any(|e| e == cfg) {
+            return Some(cfg.to_string());
+        }
+    }
+    if supported_efforts.iter().any(|e| e == "high") {
+        return Some("high".to_string());
+    }
+    if let Some(up) = upstream_default.map(str::trim).filter(|s| !s.is_empty()) {
+        if supported_efforts.iter().any(|e| e == up) {
+            return Some(up.to_string());
+        }
+    }
+    Some(supported_efforts[0].clone())
+}
+
+/// Resolve the reasoning effort to apply when resuming or cold-starting a managed session:
+/// priority: `stored_session_effort` > `configured_model_effort` > `"high"` (if supported).
+/// When `supported_efforts` is non-empty, candidates must match `supported_efforts`; otherwise
+/// returns the first non-empty candidate among `stored_session_effort` / `configured_model_effort`
+/// so dynamic runtimes (e.g. Grok ACP) can validate after session open.
+pub fn resolve_resume_reasoning_effort(
+    stored_session_effort: Option<&str>,
+    configured_model_effort: Option<&str>,
+    supported_efforts: &[String],
+) -> Option<String> {
+    let stored = stored_session_effort
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let configured = configured_model_effort
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if supported_efforts.is_empty() {
+        return stored.or(configured).map(ToOwned::to_owned);
+    }
+    for candidate in [stored, configured, Some("high")].into_iter().flatten() {
+        if supported_efforts.iter().any(|e| e == candidate) {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
 fn validate_port(port_str: &str) -> bool {
     if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
         return false;
@@ -339,6 +497,8 @@ fn validate_agent_section_patch(
     if section.path.is_none()
         && section.permission.is_none()
         && section.models.is_none()
+        && section.default_model.is_none()
+        && section.model_reasoning_efforts.is_none()
         && section.https_proxy.is_none()
     {
         return Err(validation_err(format!(
@@ -360,6 +520,16 @@ fn validate_agent_section_patch(
             .models
             .as_deref()
             .map(validate_agent_models)
+            .transpose()?,
+        default_model: section
+            .default_model
+            .as_deref()
+            .map(validate_agent_default_model)
+            .transpose()?,
+        model_reasoning_efforts: section
+            .model_reasoning_efforts
+            .as_ref()
+            .map(validate_agent_model_reasoning_efforts)
             .transpose()?,
         https_proxy: section
             .https_proxy
@@ -453,16 +623,50 @@ pub fn merge_agent_prefs(
     match (existing, patch) {
         (None, None) => None,
         (Some(old), None) => Some(old),
-        (None, Some(new)) => Some(new),
+        (None, Some(mut new)) => {
+            if new.default_model.as_deref().is_some_and(str::is_empty) {
+                new.default_model = None;
+            }
+            if new
+                .model_reasoning_efforts
+                .as_ref()
+                .is_some_and(BTreeMap::is_empty)
+            {
+                new.model_reasoning_efforts = None;
+            }
+            Some(new)
+        }
         (Some(mut old), Some(new)) => {
+            let patch_set_non_empty_default =
+                new.default_model.as_deref().is_some_and(|s| !s.is_empty());
             if new.path.is_some() {
                 old.path = new.path;
             }
             if new.permission.is_some() {
                 old.permission = new.permission;
             }
+            let updated_models = new.models.clone();
             if new.models.is_some() {
                 old.models = new.models;
+            }
+            if let Some(dm) = new.default_model {
+                old.default_model = if dm.is_empty() { None } else { Some(dm) };
+            }
+            if let Some(efforts) = new.model_reasoning_efforts {
+                old.model_reasoning_efforts = if efforts.is_empty() {
+                    None
+                } else {
+                    Some(efforts)
+                };
+            }
+            if !patch_set_non_empty_default {
+                if let (Some(models), Some(dm)) =
+                    (updated_models.as_ref(), old.default_model.as_ref())
+                {
+                    if !models.is_empty() && !models.iter().any(|m| m == dm) {
+                        old.default_model = None;
+                    }
+                }
             }
             if new.https_proxy.is_some() {
                 old.https_proxy = new.https_proxy;
@@ -603,5 +807,139 @@ mod tests {
             let err = validate_https_proxy(bad).expect_err(&format!("must reject {bad:?}"));
             assert_eq!(err.code, "validation_error");
         }
+    }
+
+    #[test]
+    fn validates_and_merges_default_model_and_reasoning_efforts() {
+        assert_eq!(validate_agent_default_model("  ").unwrap(), "");
+        assert_eq!(
+            validate_agent_default_model("  gemini-helium  ").unwrap(),
+            "gemini-helium"
+        );
+        assert!(validate_agent_default_model("bad\nmodel").is_err());
+        assert!(validate_agent_default_model(&"a".repeat(257)).is_err());
+
+        let mut efforts = BTreeMap::new();
+        efforts.insert("  gpt-5  ".into(), "  xhigh  ".into());
+        efforts.insert("drop-me".into(), "   ".into());
+        let norm = validate_agent_model_reasoning_efforts(&efforts).unwrap();
+        assert_eq!(norm.len(), 1);
+        assert_eq!(norm.get("gpt-5").map(String::as_str), Some("xhigh"));
+
+        let mut bad_efforts = BTreeMap::new();
+        bad_efforts.insert("gpt-5".into(), "super high".into());
+        assert!(validate_agent_model_reasoning_efforts(&bad_efforts).is_err());
+
+        let existing = AgentPreferences {
+            models: Some(vec!["a".into(), "b".into()]),
+            default_model: Some("b".into()),
+            model_reasoning_efforts: Some(BTreeMap::from([("b".into(), "xhigh".into())])),
+            ..Default::default()
+        };
+        // Updating models to non-empty list excluding current default clears defaultModel.
+        let cleared = merge_agent_prefs(
+            Some(existing.clone()),
+            Some(AgentPreferences {
+                models: Some(vec!["a".into(), "c".into()]),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(cleared.default_model, None);
+        assert_eq!(
+            cleared
+                .model_reasoning_efforts
+                .as_ref()
+                .and_then(|m| m.get("b"))
+                .map(String::as_str),
+            Some("xhigh")
+        );
+
+        // Passing empty map clears all reasoning effort overrides.
+        let cleared_efforts = merge_agent_prefs(
+            Some(existing),
+            Some(AgentPreferences {
+                default_model: Some(String::new()),
+                model_reasoning_efforts: Some(BTreeMap::new()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+        assert_eq!(cleared_efforts.default_model, None);
+        assert_eq!(cleared_efforts.model_reasoning_efforts, None);
+    }
+
+    #[test]
+    fn resolves_effective_default_model_and_reasoning_efforts() {
+        let single = vec!["only-model".to_string()];
+        assert_eq!(
+            resolve_effective_default_model(&single, None),
+            Some("only-model")
+        );
+        assert_eq!(
+            resolve_effective_default_model(&single, Some("other")),
+            Some("only-model")
+        );
+
+        let multi = vec!["m1".to_string(), "m2".to_string()];
+        assert_eq!(resolve_effective_default_model(&multi, None), None);
+        assert_eq!(
+            resolve_effective_default_model(&multi, Some("m2")),
+            Some("m2")
+        );
+        assert_eq!(resolve_effective_default_model(&multi, Some("m3")), None);
+
+        let levels = vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()];
+        assert_eq!(
+            resolve_effective_reasoning_effort(&levels, Some("medium"), None).as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            resolve_effective_reasoning_effort(&levels, Some("medium"), Some("xhigh")).as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            resolve_effective_reasoning_effort(&levels, Some("medium"), Some("bogus")).as_deref(),
+            Some("high")
+        );
+
+        let no_high = vec!["low".into(), "medium".into()];
+        assert_eq!(
+            resolve_effective_reasoning_effort(&no_high, Some("medium"), None).as_deref(),
+            Some("medium")
+        );
+        assert_eq!(
+            resolve_effective_reasoning_effort(&no_high, None, None).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            resolve_effective_reasoning_effort(&[], Some("medium"), Some("high")),
+            None
+        );
+
+        // Resume precedence: stored > configured > "high" > None
+        assert_eq!(
+            resolve_resume_reasoning_effort(Some("low"), Some("xhigh"), &levels).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            resolve_resume_reasoning_effort(Some("invalid"), Some("xhigh"), &levels).as_deref(),
+            Some("xhigh")
+        );
+        assert_eq!(
+            resolve_resume_reasoning_effort(None, Some("invalid"), &levels).as_deref(),
+            Some("high")
+        );
+        assert_eq!(resolve_resume_reasoning_effort(None, None, &no_high), None);
+        // Empty supported list passes through stored/configured for dynamic ACP validation
+        assert_eq!(
+            resolve_resume_reasoning_effort(Some("low"), Some("high"), &[]).as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            resolve_resume_reasoning_effort(None, Some("high"), &[]).as_deref(),
+            Some("high")
+        );
+        assert_eq!(resolve_resume_reasoning_effort(None, None, &[]), None);
     }
 }

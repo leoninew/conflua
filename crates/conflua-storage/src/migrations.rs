@@ -62,6 +62,13 @@ pub const SQLITE_MIGRATIONS: &[MigrationStep] = &[
             "../../../migrations/sqlite/sql/0007_perf_indexes/01_perf_indexes.up.sql"
         ),
     },
+    MigrationStep {
+        revision: "sqlite_session_reasoning_effort_20261231",
+        down_revision: Some("sqlite_perf_indexes_20261231"),
+        sql: include_str!(
+            "../../../migrations/sqlite/sql/0008_session_reasoning_effort/01_session_reasoning_effort.up.sql"
+        ),
+    },
 ];
 
 /// PostgreSQL migrations matching `migrations/postgresql/versions/*.py` revision IDs verbatim.
@@ -109,6 +116,13 @@ pub const POSTGRESQL_MIGRATIONS: &[MigrationStep] = &[
         down_revision: Some("postgresql_external_session_inbox_20261230"),
         sql: include_str!(
             "../../../migrations/postgresql/sql/0007_perf_indexes/01_perf_indexes.up.sql"
+        ),
+    },
+    MigrationStep {
+        revision: "postgresql_session_reasoning_effort_20261231",
+        down_revision: Some("postgresql_perf_indexes_20261231"),
+        sql: include_str!(
+            "../../../migrations/postgresql/sql/0008_session_reasoning_effort/01_session_reasoning_effort.up.sql"
         ),
     },
 ];
@@ -377,7 +391,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_perf_indexes_20261231");
+        assert_eq!(rev, "sqlite_session_reasoning_effort_20261231");
 
         // Verify PRAGMAs
         let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
@@ -527,7 +541,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_perf_indexes_20261231");
+        assert_eq!(rev, "sqlite_session_reasoning_effort_20261231");
 
         let has_tasks: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tasks'",
@@ -621,7 +635,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_perf_indexes_20261231");
+        assert_eq!(rev, "sqlite_session_reasoning_effort_20261231");
 
         let (hosting_mode, last_seen): (String, Option<String>) = sqlx::query_as(
             "SELECT hosting_mode, last_external_seen_at FROM members WHERE id = 'm1'",
@@ -671,7 +685,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_perf_indexes_20261231");
+        assert_eq!(rev, "sqlite_session_reasoning_effort_20261231");
 
         for idx_name in [
             "channels_id",
@@ -692,7 +706,51 @@ mod tests {
             );
         }
 
-        // Idempotent rerun after 0007
+        // Idempotent rerun after 0008
+        migrate_sqlite(&pool).await.unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn sqlite_incremental_upgrade_from_0007_adds_reasoning_effort() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("upgrade-0007.db");
+        let pool = open_sqlite_pool(Some(&db_path), DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 2)
+            .await
+            .unwrap();
+
+        sqlx::query("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for step in &SQLITE_MIGRATIONS[..7] {
+            for stmt in split_sql_statements(step.sql) {
+                sqlx::query(&stmt).execute(&pool).await.unwrap();
+            }
+        }
+        sqlx::query("INSERT INTO alembic_version (version_num) VALUES (?)")
+            .bind("sqlite_perf_indexes_20261231")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        migrate_sqlite(&pool).await.unwrap();
+        let rev: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rev, "sqlite_session_reasoning_effort_20261231");
+
+        let session_cols: Vec<String> = sqlx::query("PRAGMA table_info(sessions)")
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.get::<String, _>("name"))
+            .collect();
+        assert!(session_cols.contains(&"reasoning_effort".to_string()));
+
+        // Idempotent rerun
         migrate_sqlite(&pool).await.unwrap();
         pool.close().await;
     }

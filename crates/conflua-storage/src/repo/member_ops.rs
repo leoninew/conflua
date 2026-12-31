@@ -1608,7 +1608,7 @@ impl Storage {
         match self.read_pool() {
             PoolRef::Sqlite(p) => {
                 let row = sqlx::query(
-                    "SELECT s.id, s.room_id, s.name, s.provider, s.runtime, s.presence, s.model, s.observed_at, r.workspace_path
+                    "SELECT s.id, s.room_id, s.name, s.provider, s.runtime, s.presence, s.model, s.reasoning_effort, s.observed_at, r.workspace_path
                      FROM sessions s
                      INNER JOIN rooms r ON r.id = s.room_id AND r.is_deleted = 0
                      WHERE LOWER(s.id) = LOWER(?)
@@ -1632,6 +1632,7 @@ impl Storage {
                             can_rename: runtime == "codex",
                             runtime,
                             model: r.get("model"),
+                            reasoning_effort: r.get("reasoning_effort"),
                             presence: Presence::parse(&presence_raw).unwrap_or(Presence::Unknown),
                             observed_at: r
                                 .get::<Option<String>, _>("observed_at")
@@ -1642,7 +1643,7 @@ impl Storage {
             }
             PoolRef::Postgres(p) => {
                 let row = sqlx::query(
-                    "SELECT s.id, s.room_id, s.name, s.provider, s.runtime, s.presence, s.model, s.observed_at, r.workspace_path
+                    "SELECT s.id, s.room_id, s.name, s.provider, s.runtime, s.presence, s.model, s.reasoning_effort, s.observed_at, r.workspace_path
                      FROM sessions s
                      INNER JOIN rooms r ON r.id = s.room_id AND NOT r.is_deleted
                      WHERE LOWER(s.id) = LOWER($1)
@@ -1666,11 +1667,51 @@ impl Storage {
                             can_rename: runtime == "codex",
                             runtime,
                             model: r.get("model"),
+                            reasoning_effort: r.get("reasoning_effort"),
                             presence: Presence::parse(&presence_raw).unwrap_or(Presence::Unknown),
                             observed_at: r.get("observed_at"),
                         },
                     }
                 }))
+            }
+        }
+    }
+
+    /// Look up `(runtime, model, reasoning_effort)` for a session ID across active rooms.
+    pub async fn find_session_model_and_effort_globally(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(String, Option<String>, Option<String>)>, DomainError> {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
+                let row = sqlx::query(
+                    "SELECT s.runtime, s.model, s.reasoning_effort
+                     FROM sessions s
+                     INNER JOIN rooms r ON r.id = s.room_id AND r.is_deleted = 0
+                     WHERE LOWER(s.id) = LOWER(?)
+                     ORDER BY s.rowid DESC
+                     LIMIT 1",
+                )
+                .bind(session_id)
+                .fetch_optional(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(row.map(|r| (r.get("runtime"), r.get("model"), r.get("reasoning_effort"))))
+            }
+            PoolRef::Postgres(p) => {
+                let row = sqlx::query(
+                    "SELECT s.runtime, s.model, s.reasoning_effort
+                     FROM sessions s
+                     INNER JOIN rooms r ON r.id = s.room_id AND NOT r.is_deleted
+                     WHERE LOWER(s.id) = LOWER($1)
+                     ORDER BY s.insertion_order DESC
+                     LIMIT 1",
+                )
+                .bind(session_id)
+                .fetch_optional(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(row.map(|r| (r.get("runtime"), r.get("model"), r.get("reasoning_effort"))))
             }
         }
     }
@@ -1776,6 +1817,7 @@ impl Storage {
                 activity_source,
                 None,
                 None,
+                None,
                 now,
             )
             .await?;
@@ -1783,8 +1825,8 @@ impl Storage {
         self.mark_session_offline_globally(session_id, now).await
     }
 
-    /// Atomically update a session's presence (plus optional name/model) and all active members
-    /// bound to that session, append `'room'` events, and return the refreshed member.
+    /// Atomically update a session's presence (plus optional name/model/reasoning_effort) and all
+    /// active members bound to that session, append `'room'` events, and return the refreshed member.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_member_and_session_presence_atomic(
         &self,
@@ -1797,6 +1839,7 @@ impl Storage {
         activity_source: &str,
         session_name: Option<&str>,
         session_model: Option<&str>,
+        session_reasoning_effort: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<Member, DomainError> {
         self.update_member_and_session_presence_inner(
@@ -1809,6 +1852,7 @@ impl Storage {
             activity_source,
             session_name,
             session_model,
+            session_reasoning_effort,
             now,
             false,
         )
@@ -1831,6 +1875,7 @@ impl Storage {
         activity_source: &str,
         session_name: Option<&str>,
         session_model: Option<&str>,
+        session_reasoning_effort: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<Member, DomainError> {
         self.update_member_and_session_presence_inner(
@@ -1843,47 +1888,60 @@ impl Storage {
             activity_source,
             session_name,
             session_model,
+            session_reasoning_effort,
             now,
             true,
         )
         .await
     }
 
-    /// Update only `sessions.model` for `(room_id, session_id)` and append `kind='session'`
-    /// events to all active channels in `room_id` bound to that session (without overwriting
-    /// concurrent `name`/`presence` updates).
+    /// Update `sessions.model` and/or `sessions.reasoning_effort` for `(room_id, session_id)`
+    /// (`None` preserves the existing value; `Some(None)` explicitly clears `reasoning_effort` to
+    /// `NULL`) and append `kind='session'` events to all active channels in `room_id` bound to
+    /// that session (without overwriting concurrent `name`/`presence` updates).
     pub async fn update_session_model_atomic(
         &self,
         room_id: &str,
         session_id: &str,
         model: Option<&str>,
+        reasoning_effort: Option<Option<&str>>,
         now: DateTime<Utc>,
     ) -> Result<bool, DomainError> {
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
                 let ts = format_ts(now);
-                let current: Option<Option<String>> = sqlx::query_scalar(
-                    "SELECT model FROM sessions WHERE room_id = ? AND LOWER(id) = LOWER(?)",
+                let current = sqlx::query(
+                    "SELECT model, reasoning_effort FROM sessions WHERE room_id = ? AND LOWER(id) = LOWER(?)",
                 )
                 .bind(room_id)
                 .bind(session_id)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
-                let Some(existing_model) = current else {
+                let Some(row) = current else {
                     tx.commit().await.map_err(map_sqlx_error)?;
                     return Ok(false);
                 };
-                if existing_model.as_deref() == model {
+                let existing_model: Option<String> = row.get("model");
+                let existing_effort: Option<String> = row.get("reasoning_effort");
+                let next_model = model.or(existing_model.as_deref());
+                let next_effort = match reasoning_effort {
+                    Some(v) => v,
+                    None => existing_effort.as_deref(),
+                };
+                if existing_model.as_deref() == next_model
+                    && existing_effort.as_deref() == next_effort
+                {
                     tx.commit().await.map_err(map_sqlx_error)?;
                     return Ok(false);
                 }
                 sqlx::query(
-                    "UPDATE sessions SET model = ?, updated_at = ?
+                    "UPDATE sessions SET model = ?, reasoning_effort = ?, updated_at = ?
                      WHERE room_id = ? AND LOWER(id) = LOWER(?)",
                 )
-                .bind(model)
+                .bind(next_model)
+                .bind(next_effort)
                 .bind(&ts)
                 .bind(room_id)
                 .bind(session_id)
@@ -1925,19 +1983,28 @@ impl Storage {
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
                 lock_room_pg(&mut tx, room_id).await?;
-                let current: Option<Option<String>> = sqlx::query_scalar(
-                    "SELECT model FROM sessions WHERE room_id = $1 AND LOWER(id) = LOWER($2)",
+                let current = sqlx::query(
+                    "SELECT model, reasoning_effort FROM sessions WHERE room_id = $1 AND LOWER(id) = LOWER($2)",
                 )
                 .bind(room_id)
                 .bind(session_id)
                 .fetch_optional(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
-                let Some(existing_model) = current else {
+                let Some(row) = current else {
                     tx.commit().await.map_err(map_sqlx_error)?;
                     return Ok(false);
                 };
-                if existing_model.as_deref() == model {
+                let existing_model: Option<String> = row.get("model");
+                let existing_effort: Option<String> = row.get("reasoning_effort");
+                let next_model = model.or(existing_model.as_deref());
+                let next_effort = match reasoning_effort {
+                    Some(v) => v,
+                    None => existing_effort.as_deref(),
+                };
+                if existing_model.as_deref() == next_model
+                    && existing_effort.as_deref() == next_effort
+                {
                     tx.commit().await.map_err(map_sqlx_error)?;
                     return Ok(false);
                 }
@@ -1962,10 +2029,11 @@ impl Storage {
                     .collect();
                 lock_channels_pg(&mut tx, &lock_pairs).await?;
                 sqlx::query(
-                    "UPDATE sessions SET model = $1, updated_at = $2
-                     WHERE room_id = $3 AND LOWER(id) = LOWER($4)",
+                    "UPDATE sessions SET model = $1, reasoning_effort = $2, updated_at = $3
+                     WHERE room_id = $4 AND LOWER(id) = LOWER($5)",
                 )
-                .bind(model)
+                .bind(next_model)
+                .bind(next_effort)
                 .bind(now)
                 .bind(room_id)
                 .bind(session_id)
@@ -2004,6 +2072,7 @@ impl Storage {
         activity_source: &str,
         session_name: Option<&str>,
         session_model: Option<&str>,
+        session_reasoning_effort: Option<&str>,
         now: DateTime<Utc>,
         verify_target_binding: bool,
     ) -> Result<Member, DomainError> {
@@ -2040,7 +2109,8 @@ impl Storage {
                          observed_at = ?,
                          updated_at = ?,
                          name = COALESCE(?, name),
-                         model = COALESCE(?, model)
+                         model = COALESCE(?, model),
+                         reasoning_effort = COALESCE(?, reasoning_effort)
                      WHERE LOWER(id) = LOWER(?)",
                 )
                 .bind(presence.as_str())
@@ -2048,6 +2118,7 @@ impl Storage {
                 .bind(&ts)
                 .bind(session_name)
                 .bind(session_model)
+                .bind(session_reasoning_effort)
                 .bind(session_id)
                 .execute(&mut *tx)
                 .await
@@ -2222,13 +2293,15 @@ impl Storage {
                          observed_at = $2,
                          updated_at = $2,
                          name = COALESCE($3, name),
-                         model = COALESCE($4, model)
-                     WHERE LOWER(id) = LOWER($5)",
+                         model = COALESCE($4, model),
+                         reasoning_effort = COALESCE($5, reasoning_effort)
+                     WHERE LOWER(id) = LOWER($6)",
                 )
                 .bind(presence.as_str())
                 .bind(now)
                 .bind(session_name)
                 .bind(session_model)
+                .bind(session_reasoning_effort)
                 .bind(session_id)
                 .execute(&mut *tx)
                 .await
@@ -2777,6 +2850,7 @@ mod tests {
                     provider: "codex".into(),
                     runtime: "codex".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: true,
@@ -2873,6 +2947,7 @@ mod tests {
                     provider: "antigravity".into(),
                     runtime: "antigravity".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: false,
@@ -3002,6 +3077,7 @@ mod tests {
                     provider: "openai".into(),
                     runtime: "codex".into(),
                     model: Some("gpt-5.4".into()),
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: true,
@@ -3055,6 +3131,7 @@ mod tests {
                 "codex",
                 None,
                 None,
+                None,
                 now,
             )
             .await
@@ -3095,6 +3172,7 @@ mod tests {
                 "codex",
                 Some("renamed-on-resume"),
                 None,
+                Some("xhigh"),
                 now,
             )
             .await
@@ -3111,6 +3189,72 @@ mod tests {
             .unwrap();
         assert_eq!(sess_after.presence, Presence::Offline);
         assert_eq!(sess_after.name, "renamed-on-resume");
+        assert_eq!(sess_after.reasoning_effort.as_deref(), Some("xhigh"));
+
+        // find_session_model_and_effort_globally returns persisted (runtime, model, effort)
+        let meta = storage
+            .find_session_model_and_effort_globally("SESS-SYNC")
+            .await
+            .unwrap()
+            .expect("global model/effort lookup");
+        assert_eq!(meta.0, "codex");
+        assert_eq!(meta.1.as_deref(), Some("gpt-5.4"));
+        assert_eq!(meta.2.as_deref(), Some("xhigh"));
+
+        // upsert_session with reasoning_effort: None preserves existing effort (COALESCE)
+        let mut without_effort = sess_after.clone();
+        without_effort.reasoning_effort = None;
+        storage.upsert_session("r1", &without_effort).await.unwrap();
+        assert_eq!(
+            storage
+                .find_session("r1", "sess-sync")
+                .await
+                .unwrap()
+                .unwrap()
+                .reasoning_effort
+                .as_deref(),
+            Some("xhigh")
+        );
+
+        // update_session_model_atomic preserves effort when None, updates when Some(Some), clears when Some(None)
+        let changed = storage
+            .update_session_model_atomic("r1", "sess-sync", Some("gpt-5.4-mini"), None, now)
+            .await
+            .unwrap();
+        assert!(changed);
+        let after_model_only = storage
+            .find_session("r1", "sess-sync")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_model_only.model.as_deref(), Some("gpt-5.4-mini"));
+        assert_eq!(after_model_only.reasoning_effort.as_deref(), Some("xhigh"));
+
+        let changed_effort = storage
+            .update_session_model_atomic("r1", "sess-sync", None, Some(Some("low")), now)
+            .await
+            .unwrap();
+        assert!(changed_effort);
+        let after_effort_only = storage
+            .find_session("r1", "sess-sync")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_effort_only.model.as_deref(), Some("gpt-5.4-mini"));
+        assert_eq!(after_effort_only.reasoning_effort.as_deref(), Some("low"));
+
+        let cleared_effort = storage
+            .update_session_model_atomic("r1", "sess-sync", Some("non-reasoning"), Some(None), now)
+            .await
+            .unwrap();
+        assert!(cleared_effort);
+        let after_clear = storage
+            .find_session("r1", "sess-sync")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after_clear.model.as_deref(), Some("non-reasoning"));
+        assert_eq!(after_clear.reasoning_effort, None);
     }
 
     #[test]
@@ -3149,6 +3293,7 @@ mod tests {
                     provider: "antigravity".into(),
                     runtime: "antigravity".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: false,

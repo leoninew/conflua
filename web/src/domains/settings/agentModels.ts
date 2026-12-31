@@ -5,6 +5,17 @@ export type AgentModelListItem = {
   displayName: string;
   selected: boolean;
   unavailable: boolean;
+  selectable: boolean;
+  isDefault: boolean;
+  supportedReasoningEfforts: string[];
+  defaultReasoningEffort: string | null;
+  configuredReasoningEffort: string | null;
+  effectiveReasoningEffort: string;
+};
+
+export type BuildAgentModelItemsOptions = {
+  defaultModel?: string | null;
+  modelReasoningEfforts?: Readonly<Record<string, string>>;
 };
 
 export type AgentModelDisplayState = {
@@ -13,34 +24,125 @@ export type AgentModelDisplayState = {
   canToggleUnselected: boolean;
 };
 
+export function resolveEffectiveDefaultModel(
+  selectableModels: readonly string[],
+  configuredDefault?: string | null,
+): string {
+  if (selectableModels.length === 1) {
+    return selectableModels[0] ?? "";
+  }
+  const trimmed = configuredDefault?.trim() ?? "";
+  if (selectableModels.length > 1 && trimmed && selectableModels.includes(trimmed)) {
+    return trimmed;
+  }
+  return "";
+}
+
+export function resolveEffectiveReasoningEffort(
+  supportedEfforts: readonly string[] | undefined,
+  upstreamDefault?: string | null,
+  configuredEffort?: string | null,
+): string {
+  const supported = supportedEfforts ?? [];
+  if (!supported.length) {
+    return "";
+  }
+  if (configuredEffort && supported.includes(configuredEffort)) {
+    return configuredEffort;
+  }
+  if (supported.includes("high")) {
+    return "high";
+  }
+  if (upstreamDefault && supported.includes(upstreamDefault)) {
+    return upstreamDefault;
+  }
+  return supported[0] ?? "";
+}
+
+export function shouldClearDefaultModel(
+  nextSelectedModels: readonly string[],
+  allModels: readonly SessionModelOption[],
+  currentDefaultModel?: string | null,
+): boolean {
+  const trimmed = currentDefaultModel?.trim() ?? "";
+  if (!trimmed || nextSelectedModels.length === 0) {
+    return false;
+  }
+  const availableSet = new Set(allModels.map((option) => option.model));
+  const nextSelectable = nextSelectedModels.filter((modelId) => availableSet.has(modelId));
+  return !nextSelectable.includes(trimmed);
+}
+
+export function getSelectableAgentModels(
+  items: readonly Pick<AgentModelListItem, "model" | "selected" | "unavailable">[],
+  hasSelectedFilter: boolean,
+): string[] {
+  return items
+    .filter((item) => !item.unavailable && (hasSelectedFilter ? item.selected : true))
+    .map((item) => item.model);
+}
+
 export function buildAgentModelItems(
   allModels: readonly SessionModelOption[],
   selectedModels: readonly string[],
+  options?: BuildAgentModelItemsOptions,
 ): AgentModelListItem[] {
   const selectedSet = new Set(selectedModels);
+  const hasSelectedFilter = selectedModels.length > 0;
   const knownSet = new Set<string>();
-  const items: AgentModelListItem[] = [];
+  const draft: Omit<AgentModelListItem, "isDefault">[] = [];
   for (const option of allModels) {
     knownSet.add(option.model);
-    items.push({
+    const selected = selectedSet.has(option.model);
+    const supportedReasoningEfforts = [...(option.supportedReasoningEfforts ?? [])];
+    const defaultReasoningEffort = option.defaultReasoningEffort ?? null;
+    const configuredReasoningEffort =
+      options?.modelReasoningEfforts !== undefined
+        ? (options.modelReasoningEfforts[option.model] ?? null)
+        : (option.configuredReasoningEffort ?? null);
+    const effectiveReasoningEffort = resolveEffectiveReasoningEffort(
+      supportedReasoningEfforts,
+      defaultReasoningEffort,
+      configuredReasoningEffort,
+    );
+    draft.push({
       model: option.model,
       displayName: option.displayName || option.model,
-      selected: selectedSet.has(option.model),
+      selected,
       unavailable: false,
+      selectable: hasSelectedFilter ? selected : true,
+      supportedReasoningEfforts,
+      defaultReasoningEffort,
+      configuredReasoningEffort,
+      effectiveReasoningEffort,
     });
   }
   for (const modelId of selectedModels) {
     if (!knownSet.has(modelId)) {
       knownSet.add(modelId);
-      items.push({
+      draft.push({
         model: modelId,
         displayName: modelId,
         selected: true,
         unavailable: true,
+        selectable: false,
+        supportedReasoningEfforts: [],
+        defaultReasoningEffort: null,
+        configuredReasoningEffort: null,
+        effectiveReasoningEffort: "",
       });
     }
   }
-  return items;
+  const selectableModels = getSelectableAgentModels(draft, hasSelectedFilter);
+  const configuredDefault =
+    options?.defaultModel !== undefined
+      ? options.defaultModel
+      : (allModels.find((option) => option.isDefault)?.model ?? "");
+  const effectiveDefaultModel = resolveEffectiveDefaultModel(selectableModels, configuredDefault);
+  return draft.map((item) => ({
+    ...item,
+    isDefault: item.selectable && item.model === effectiveDefaultModel,
+  }));
 }
 
 export function filterAgentModelItems(

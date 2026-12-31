@@ -202,6 +202,25 @@ describe("session model selection", () => {
     expect(resolveReasoningEffort(models[0], "medium")).toBe("medium");
     expect(resolveReasoningEffort(models[0], "ultra")).toBe("high");
     expect(resolveReasoningEffort(models[1], "high")).toBe("");
+
+    const mediumDefaultWithHigh = {
+      id: "m-high",
+      model: "m-high",
+      displayName: "Model High",
+      description: "",
+      defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: ["low", "medium", "high"],
+    };
+    const mediumDefaultNoHigh = {
+      id: "m-no-high",
+      model: "m-no-high",
+      displayName: "Model No High",
+      description: "",
+      defaultReasoningEffort: "medium",
+      supportedReasoningEfforts: ["low", "medium"],
+    };
+    expect(resolveReasoningEffort(mediumDefaultWithHigh)).toBe("high");
+    expect(resolveReasoningEffort(mediumDefaultNoHigh)).toBe("medium");
   });
 
   it("only targets exactly one directly selected active agent binding", () => {

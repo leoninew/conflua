@@ -94,6 +94,18 @@ pub trait RuntimeAdapterPort: Send + Sync {
         })
     }
 
+    fn member_model_catalog_with_effort<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: &'a str,
+        cwd: &'a str,
+        stored_model: Option<&'a str>,
+        stored_provider: Option<&'a str>,
+        _stored_reasoning_effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        self.member_model_catalog(runtime, session_id, cwd, stored_model, stored_provider)
+    }
+
     fn update_member_model<'a>(
         &'a self,
         runtime: &'a str,
@@ -177,6 +189,15 @@ pub trait RuntimeAdapterPort: Send + Sync {
         session_id: &'a str,
         cwd: &'a str,
     ) -> BoxFuture<'a, Result<Value, DomainError>>;
+
+    fn resume_session_with_effort<'a>(
+        &'a self,
+        session_id: &'a str,
+        cwd: &'a str,
+        _preferred_reasoning_effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        self.resume_session(session_id, cwd)
+    }
 
     fn interrupt_session<'a>(
         &'a self,

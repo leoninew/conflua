@@ -25,6 +25,7 @@ pub struct ClaudeRuntimeAdapter {
     model_refresh_lock: AsyncMutex<()>,
     activity_cb: Mutex<Option<ActivityCallback>>,
     terminal_cb: Mutex<Option<TerminalCallback>>,
+    effort_resolver: Option<crate::traits::ModelEffortResolver>,
 }
 
 impl ClaudeRuntimeAdapter {
@@ -42,7 +43,13 @@ impl ClaudeRuntimeAdapter {
             model_refresh_lock: AsyncMutex::new(()),
             activity_cb: Mutex::new(None),
             terminal_cb: Mutex::new(None),
+            effort_resolver: None,
         }
+    }
+
+    pub fn with_effort_resolver(mut self, resolver: crate::traits::ModelEffortResolver) -> Self {
+        self.effort_resolver = Some(resolver);
+        self
     }
 
     pub fn set_activity_callback(&self, cb: Option<ActivityCallback>) {
@@ -245,6 +252,7 @@ impl ClaudeRuntimeAdapter {
                 model,
                 stored_info.and_then(|i| i.model),
                 effort,
+                self.effort_resolver.clone(),
                 self.effective_activity_cb(),
                 self.effective_terminal_cb(),
             )
@@ -276,7 +284,16 @@ impl ClaudeRuntimeAdapter {
         session_id: &str,
         cwd: Option<&str>,
     ) -> Result<ClaudeSessionInfo, ClaudeError> {
-        let worker = self.ensure_worker(session_id, cwd, None, None).await?;
+        self.resume_session_with_effort(session_id, cwd, None).await
+    }
+
+    pub async fn resume_session_with_effort(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+        effort: Option<String>,
+    ) -> Result<ClaudeSessionInfo, ClaudeError> {
+        let worker = self.ensure_worker(session_id, cwd, None, effort).await?;
         Ok(worker.snapshot())
     }
 
@@ -359,6 +376,7 @@ impl ClaudeRuntimeAdapter {
             None,
             None,
             None,
+            None,
             Arc::new(|_| {}),
             Arc::new(|_, _, _| {}),
         )
@@ -382,7 +400,17 @@ impl ClaudeRuntimeAdapter {
         session_id: &str,
         cwd: Option<&str>,
     ) -> Result<ClaudeModelCatalog, ClaudeError> {
-        let worker = self.ensure_worker(session_id, cwd, None, None).await?;
+        self.model_catalog_with_cwd_and_effort(session_id, cwd, None)
+            .await
+    }
+
+    pub async fn model_catalog_with_cwd_and_effort(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+        effort: Option<String>,
+    ) -> Result<ClaudeModelCatalog, ClaudeError> {
+        let worker = self.ensure_worker(session_id, cwd, None, effort).await?;
         Ok(worker.catalog())
     }
 

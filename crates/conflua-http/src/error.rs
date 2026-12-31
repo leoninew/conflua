@@ -1169,6 +1169,7 @@ mod tests {
                         provider: "antigravity".into(),
                         runtime: "antigravity".into(),
                         model: None,
+                        reasoning_effort: None,
                         presence: Presence::Available,
                         observed_at: Some(now),
                         can_rename: false,

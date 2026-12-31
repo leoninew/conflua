@@ -3,11 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effectScope, nextTick, ref } from "vue";
 
 import { useRoomWorkspaceDirectoryPicker } from "@/domains/room/directoryPicker";
+import { useRoomSetupMemberState } from "@/domains/room/useRoomSetupMemberState";
 import type { MessageDescriptor } from "@/i18n";
-import type { Room } from "@/services/roomApi";
+import { appCacheKey } from "@/services/cacheKeys";
+import type { Room, SessionModelOption } from "@/services/roomApi";
 import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
 import type * as desktopBridgeModule from "@/services/shell/desktopBridge";
+import { usePreferencesStore } from "@/stores/preferences";
 import { useRoomsStore } from "@/stores/rooms";
+import { runtimeModelCacheKey, useRuntimeModelsStore } from "@/stores/runtimeModels";
 import { desktopPeer } from "../../fixtures/desktopPeer";
 
 const desktopBridgeMocks = vi.hoisted(() => ({
@@ -212,6 +216,193 @@ describe("RoomSetupDialog workspace directory picker integration", () => {
       // Reset closes embedded picker when dialog closes or mode changes
       harness.picker.reset();
       expect(harness.picker.directoryPickerOpen.value).toBe(false);
+    } finally {
+      harness.dispose();
+    }
+  });
+});
+
+describe("useRoomSetupMemberState settings defaults integration", () => {
+  afterEach(() => {
+    resetRemoteContextForTest();
+    vi.unstubAllGlobals();
+  });
+
+  function setupMemberHarness(options: {
+    models: SessionModelOption[];
+    allowedModels?: string[];
+    defaultModel?: string;
+    modelReasoningEfforts?: Record<string, string>;
+    cachedSelection?: Record<string, unknown>;
+  }) {
+    const entries = new Map<string, string>();
+    if (options.cachedSelection) {
+      entries.set(appCacheKey("member-new-session"), JSON.stringify(options.cachedSelection));
+    }
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => entries.get(key) ?? null,
+        setItem: (key: string, value: string) => entries.set(key, value),
+        removeItem: (key: string) => entries.delete(key),
+      },
+    });
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const preferences = usePreferencesStore(pinia);
+    preferences.agents.codex.models = options.allowedModels ?? [];
+    preferences.agents.codex.defaultModel = options.defaultModel ?? "";
+    preferences.agents.codex.modelReasoningEfforts = { ...(options.modelReasoningEfforts ?? {}) };
+
+    const runtimeModels = useRuntimeModelsStore(pinia);
+    runtimeModels.entries[runtimeModelCacheKey("codex")] = {
+      models: options.models,
+      loadedAt: Date.now(),
+      loading: false,
+      error: null,
+    };
+
+    const mode = ref<"room" | "member" | undefined>("member");
+    const name = ref("");
+    const errors = ref<Record<string, MessageDescriptor>>({});
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useRoomSetupMemberState({
+        mode: () => mode.value,
+        sessions: () => [],
+        sessionsLoading: () => false,
+        sessionsError: () => null,
+        name,
+        errors,
+        onReloadSessions: vi.fn(),
+      }),
+    )!;
+    return {
+      state,
+      preferences,
+      dispose: () => scope.stop(),
+    };
+  }
+
+  it("prefers settings defaultModel and modelReasoningEfforts over stale localStorage and refreshes effort on model switch", async () => {
+    const models: SessionModelOption[] = [
+      {
+        id: "m1",
+        model: "gpt-5.4",
+        displayName: "GPT-5.4",
+        description: "",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+      },
+      {
+        id: "m2",
+        model: "gpt-5.3-codex",
+        displayName: "Codex Fast",
+        description: "",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["low", "medium", "high"],
+      },
+    ];
+    const harness = setupMemberHarness({
+      models,
+      defaultModel: "gpt-5.3-codex",
+      modelReasoningEfforts: { "gpt-5.4": "xhigh", "gpt-5.3-codex": "low" },
+      cachedSelection: {
+        runtime: "codex",
+        runtimes: {
+          codex: { model: "gpt-5.4", reasoningEffort: "medium" },
+        },
+      },
+    });
+    try {
+      await flushPromises();
+      await nextTick();
+      expect(harness.state.model.value).toBe("gpt-5.3-codex");
+      expect(harness.state.reasoningEffort.value).toBe("low");
+
+      // Switching model refreshes effort to the target model's settings default (xhigh, not low).
+      harness.state.model.value = "gpt-5.4";
+      await nextTick();
+      expect(harness.state.reasoningEffort.value).toBe("xhigh");
+
+      // Manual temporary override in dialog does not mutate preferences store.
+      harness.state.reasoningEffort.value = "medium";
+      await nextTick();
+      expect(harness.state.reasoningEffort.value).toBe("medium");
+      expect(harness.preferences.agents.codex.modelReasoningEfforts).toEqual({
+        "gpt-5.4": "xhigh",
+        "gpt-5.3-codex": "low",
+      });
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("defaults reasoning effort to high when unconfigured even with stale localStorage effort", async () => {
+    const models: SessionModelOption[] = [
+      {
+        id: "m1",
+        model: "gpt-5.4",
+        displayName: "GPT-5.4",
+        description: "",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+      },
+    ];
+    const harness = setupMemberHarness({
+      models,
+      cachedSelection: {
+        runtime: "codex",
+        runtimes: {
+          codex: { model: "gpt-5.4", reasoningEffort: "low" },
+        },
+      },
+    });
+    try {
+      await flushPromises();
+      await nextTick();
+      expect(harness.state.model.value).toBe("gpt-5.4");
+      expect(harness.state.reasoningEffort.value).toBe("high");
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("falls back to cached model when multiple selectable models have no settings defaultModel", async () => {
+    const models: SessionModelOption[] = [
+      {
+        id: "m1",
+        model: "gpt-5.4",
+        displayName: "GPT-5.4",
+        description: "",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["low", "medium", "high"],
+      },
+      {
+        id: "m2",
+        model: "gpt-5.3-codex",
+        displayName: "Codex Fast",
+        description: "",
+        defaultReasoningEffort: "medium",
+        supportedReasoningEfforts: ["low", "medium", "high"],
+      },
+    ];
+    const harness = setupMemberHarness({
+      models,
+      defaultModel: "",
+      cachedSelection: {
+        runtime: "codex",
+        runtimes: {
+          codex: { model: "gpt-5.3-codex", reasoningEffort: "low" },
+        },
+      },
+    });
+    try {
+      await flushPromises();
+      await nextTick();
+      expect(harness.state.model.value).toBe("gpt-5.3-codex");
+      // Settings still has no override for gpt-5.3-codex, so default is "high", not stale "low".
+      expect(harness.state.reasoningEffort.value).toBe("high");
     } finally {
       harness.dispose();
     }

@@ -548,6 +548,7 @@ mod tests {
                 capabilities: vec![],
                 images: vec![],
                 steer_if_active: false,
+                preferred_reasoning_effort: None,
             },
         }
     }

@@ -215,13 +215,15 @@ impl ConfluaClient {
     pub async fn session_create(
         &self,
         cwd: &str,
-        model: &str,
+        model: Option<&str>,
         runtime: &str,
         reasoning_effort: Option<&str>,
     ) -> ClientResult {
         let mut body = Map::new();
         body.insert("cwd".into(), json!(cwd));
-        body.insert("model".into(), json!(model));
+        if let Some(m) = model {
+            body.insert("model".into(), json!(m));
+        }
         if runtime != "codex" {
             body.insert("runtime".into(), json!(runtime));
         }

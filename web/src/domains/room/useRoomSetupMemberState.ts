@@ -6,10 +6,13 @@ import {
   partitionExistingSessions,
 } from "@/domains/room/sessionCandidates";
 import {
+  resolveEffectiveDefaultModel,
+  resolveEffectiveReasoningEffort,
+} from "@/domains/settings/agentModels";
+import {
   createModelFilterStorage,
   createNewSessionSelectionStorage,
   filterSessionModels,
-  resolveReasoningEffort,
   resolveSessionModel,
 } from "@/domains/room/useSessionModels";
 import type { MessageDescriptor } from "@/i18n";
@@ -152,13 +155,22 @@ export function useRoomSetupMemberState(options: RoomSetupMemberStateOptions) {
       loaded.length > FILTER_VISIBILITY_THRESHOLD
         ? filterSessionModels(loaded, modelQuery.value)
         : loaded;
-    const nextModel = resolveSessionModel(
-      loaded,
-      visibleModels,
-      model.value || cachedChoice?.model,
+    const configuredDefault = preferences.agents[targetRuntime].defaultModel ?? "";
+    const effectiveDefault = resolveEffectiveDefaultModel(
+      loaded.map((option) => option.model),
+      configuredDefault,
     );
+    const preferredModel = [model.value, effectiveDefault, cachedChoice?.model].find(
+      (candidate) => candidate && loaded.some((option) => option.model === candidate),
+    );
+    const nextModel = resolveSessionModel(loaded, visibleModels, preferredModel);
     const matched = loaded.find((option) => option.model === nextModel);
-    const nextEffort = resolveReasoningEffort(matched, cachedChoice?.reasoningEffort);
+    const configuredEffort = preferences.agents[targetRuntime].modelReasoningEfforts?.[nextModel];
+    const nextEffort = resolveEffectiveReasoningEffort(
+      matched?.supportedReasoningEfforts,
+      matched?.defaultReasoningEffort,
+      configuredEffort,
+    );
     syncingSelection = true;
     try {
       model.value = nextModel;
@@ -266,7 +278,11 @@ export function useRoomSetupMemberState(options: RoomSetupMemberStateOptions) {
   });
 
   watch(
-    () => (preferences.agents[runtime.value].models ?? []).join("\0"),
+    [
+      () => (preferences.agents[runtime.value].models ?? []).join("\0"),
+      () => preferences.agents[runtime.value].defaultModel ?? "",
+      () => JSON.stringify(preferences.agents[runtime.value].modelReasoningEfforts ?? {}),
+    ],
     () => {
       if (allRuntimeModels.value !== undefined && choosingModel.value) {
         applyResolvedSelection(runtime.value, models.value);
@@ -302,10 +318,11 @@ export function useRoomSetupMemberState(options: RoomSetupMemberStateOptions) {
     if (syncingSelection || options.mode() !== "member" || !value) {
       return;
     }
-    const cachedEffort = newSessionStorage.load().runtimes?.[runtime.value]?.reasoningEffort;
-    const nextEffort = resolveReasoningEffort(
-      selectedModelOption.value,
-      reasoningEffort.value || cachedEffort,
+    const configuredEffort = preferences.agents[runtime.value].modelReasoningEfforts?.[value];
+    const nextEffort = resolveEffectiveReasoningEffort(
+      selectedModelOption.value?.supportedReasoningEfforts,
+      selectedModelOption.value?.defaultReasoningEffort,
+      configuredEffort,
     );
     syncingSelection = true;
     try {

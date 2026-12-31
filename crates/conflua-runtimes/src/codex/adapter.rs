@@ -112,6 +112,7 @@ pub struct CodexAdapter {
     model_cache: std::sync::Mutex<ModelCacheMap>,
     model_refresh_lock: Mutex<()>,
     on_notification: Option<CodexNotificationHandler>,
+    effort_resolver: Option<crate::traits::ModelEffortResolver>,
 }
 
 impl CodexAdapter {
@@ -124,7 +125,13 @@ impl CodexAdapter {
             model_cache: std::sync::Mutex::new(HashMap::new()),
             model_refresh_lock: Mutex::new(()),
             on_notification: None,
+            effort_resolver: None,
         }
+    }
+
+    pub fn with_effort_resolver(mut self, resolver: crate::traits::ModelEffortResolver) -> Self {
+        self.effort_resolver = Some(resolver);
+        self
     }
 
     pub fn with_notification_handler(mut self, handler: CodexNotificationHandler) -> Self {
@@ -1811,6 +1818,115 @@ impl CodexAdapter {
         self.resume_load(client, thread_id, cwd).await
     }
 
+    /// Best-effort alignment of reasoning effort after `thread/resume` succeeds.
+    /// Never fails resume when the runtime rejects or does not support the target effort.
+    async fn align_effort_after_resume(
+        &self,
+        client: &CodexStdioClient,
+        mut info: SessionInfo,
+        stored_effort: Option<&str>,
+    ) -> SessionInfo {
+        let configured = self
+            .effort_resolver
+            .as_ref()
+            .and_then(|f| f(info.model.as_deref()));
+        let has_stored = stored_effort.is_some_and(|s| !s.trim().is_empty());
+        if !has_stored && self.effort_resolver.is_none() {
+            return info;
+        }
+        let supported = if info.model.is_some() {
+            let mut models = self
+                .list_models_for_provider(Some(&info.provider))
+                .await
+                .unwrap_or_default();
+            if models.is_empty() {
+                models = self
+                    .list_models_for_provider(None)
+                    .await
+                    .unwrap_or_default();
+            }
+            models
+                .into_iter()
+                .find(|m| model_matches(&m.model_id, &info))
+                .map(|m| m.supported_reasoning_efforts)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let target = conflua_domain::preferences::resolve_resume_reasoning_effort(
+            stored_effort,
+            configured.as_deref(),
+            &supported,
+        );
+        let Some(eff) = target else {
+            return info;
+        };
+        if info.reasoning_effort.as_deref() == Some(eff.as_str()) {
+            return info;
+        }
+        let update_res = match client
+            .call(
+                "thread/settings/update",
+                json!({ "threadId": info.id, "effort": eff }),
+            )
+            .await
+        {
+            Ok(val) => Ok(val),
+            Err(RuntimeError::RpcRejected { code: -32601, .. }) => {
+                client
+                    .call(
+                        "thread/setModel",
+                        json!({ "threadId": info.id, "reasoningEffort": eff }),
+                    )
+                    .await
+            }
+            Err(err) => Err(err),
+        };
+        match update_res {
+            Ok(_) => {
+                info.reasoning_effort = Some(eff);
+                self.remember_session(&info);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    session_id = %info.id,
+                    effort = %eff,
+                    error = %err,
+                    "failed to restore reasoning effort on Codex resume; continuing"
+                );
+            }
+        }
+        info
+    }
+
+    pub async fn resume_thread_with_effort(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+        stored_effort: Option<&str>,
+    ) -> RuntimeResult<SessionInfo> {
+        let info = self.resume_thread(thread_id, cwd).await?;
+        let client = self.ensure_client().await?;
+        Ok(self
+            .align_effort_after_resume(&client, info, stored_effort)
+            .await)
+    }
+
+    pub async fn resume_thread_structured_with_effort(
+        &self,
+        thread_id: &str,
+        cwd: &str,
+        stored_effort: Option<&str>,
+    ) -> Result<SessionInfo, CodexResumeError> {
+        let info = self.resume_thread_structured(thread_id, cwd).await?;
+        let Ok(client) = self.ensure_client().await else {
+            return Ok(info);
+        };
+        Ok(self
+            .align_effort_after_resume(&client, info, stored_effort)
+            .await)
+    }
+
     /// Resume an existing Codex thread, transparently unarchiving archived threads and handling
     /// loaded empty threads without persisted rollouts, matching Python `resume.resume_session`.
     pub async fn resume_thread(&self, thread_id: &str, cwd: &str) -> RuntimeResult<SessionInfo> {
@@ -2760,8 +2876,12 @@ impl AgentRuntimeAdapter for CodexAdapter {
             let client = self.ensure_client().await?;
             match self.enqueue_or_steer(&client, request).await {
                 Err(err) if is_thread_not_loaded_error(&err, &request.target_session_id) => {
-                    self.resume_thread(&request.target_session_id, &request.workspace_path)
-                        .await?;
+                    self.resume_thread_with_effort(
+                        &request.target_session_id,
+                        &request.workspace_path,
+                        request.preferred_reasoning_effort.as_deref(),
+                    )
+                    .await?;
                     self.enqueue_or_steer(&client, request).await
                 }
                 other => other,
@@ -3030,6 +3150,7 @@ for line in sys.stdin:
             capabilities: vec![],
             images: vec![],
             steer_if_active: false,
+            preferred_reasoning_effort: None,
         };
         let queued = adapter.deliver(&req).await.unwrap();
         assert_eq!(queued.method, SubmissionMethod::Queue);
@@ -4148,6 +4269,140 @@ for line in sys.stdin:
             .lines()
             .count();
         assert_eq!(calls_after, 2, "expected cache clear on shutdown");
+
+        adapter.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn resume_thread_structured_with_effort_aligns_and_degrades_on_rejection() {
+        let dir = tempdir().unwrap();
+        let script = write_stub_script(
+            dir.path(),
+            "stub_codex_resume_effort.py",
+            r#"import json, sys
+
+tid_ok = "0194f1c1-1111-7000-8000-000000000051"
+tid_reject = "0194f1c1-1111-7000-8000-000000000052"
+efforts = {tid_ok: "low", tid_reject: "medium"}
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    req_id = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {}}) + "\n")
+    elif method == "initialized":
+        continue
+    elif method == "model/list":
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "data": [{
+                    "id": "gpt-5.4",
+                    "model": "gpt-5.4",
+                    "displayName": "GPT-5.4",
+                    "defaultReasoningEffort": "medium",
+                    "supportedReasoningEfforts": [
+                        {"reasoningEffort": "low"},
+                        {"reasoningEffort": "medium"},
+                        {"reasoningEffort": "high"},
+                        {"reasoningEffort": "xhigh"}
+                    ]
+                }],
+                "nextCursor": None
+            }
+        }) + "\n")
+    elif method == "thread/read":
+        tid = params.get("threadId")
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "reasoningEffort": efforts.get(tid, "low"),
+                "thread": {
+                    "id": tid,
+                    "modelProvider": "openai",
+                    "model": "gpt-5.4",
+                    "name": "Codex Worker",
+                    "status": {"type": "notLoaded"},
+                    "cwd": "/tmp/ws"
+                }
+            }
+        }) + "\n")
+    elif method == "thread/list":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {"data": [], "nextCursor": None}}) + "\n")
+    elif method == "thread/resume":
+        tid = params.get("threadId")
+        sys.stdout.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "reasoningEffort": efforts.get(tid, "low"),
+                "thread": {
+                    "id": tid,
+                    "modelProvider": "openai",
+                    "model": "gpt-5.4",
+                    "name": "Codex Worker",
+                    "status": {"type": "idle"},
+                    "cwd": "/tmp/ws"
+                }
+            }
+        }) + "\n")
+    elif method == "thread/settings/update":
+        tid = params.get("threadId")
+        eff = params.get("effort")
+        if tid == tid_reject:
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "effort rejected"}
+            }) + "\n")
+        else:
+            efforts[tid] = eff
+            sys.stdout.write(json.dumps({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {"reasoningEffort": eff}
+            }) + "\n")
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": {}}) + "\n")
+    sys.stdout.flush()
+"#,
+        );
+
+        let adapter = CodexAdapter::new(CodexConfig {
+            command: vec!["python3".into(), script],
+            timeout: Duration::from_secs(3),
+            ..Default::default()
+        })
+        .with_effort_resolver(Arc::new(|_| Some("high".into())));
+
+        // 1. Aligns stored effort ("xhigh") over resumed ("low") and configured ("high").
+        let aligned = adapter
+            .resume_thread_structured_with_effort(
+                "0194f1c1-1111-7000-8000-000000000051",
+                "/tmp/ws",
+                Some("xhigh"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(aligned.reasoning_effort.as_deref(), Some("xhigh"));
+
+        // 2. When thread/settings/update is rejected, resume still succeeds with resumed effort ("medium").
+        let degraded = adapter
+            .resume_thread_structured_with_effort(
+                "0194f1c1-1111-7000-8000-000000000052",
+                "/tmp/ws",
+                Some("xhigh"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(degraded.reasoning_effort.as_deref(), Some("medium"));
 
         adapter.shutdown().await;
     }

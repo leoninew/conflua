@@ -354,6 +354,90 @@ impl RuntimeManager {
         entry.and_then(|e| e.models).unwrap_or_default()
     }
 
+    fn effort_resolver_for(&self, kind: RuntimeKind) -> crate::traits::ModelEffortResolver {
+        let prefs_fn = Arc::clone(&self.prefs_fn);
+        Arc::new(move |model: Option<&str>| {
+            let model = model.map(str::trim).filter(|s| !s.is_empty())?;
+            let prefs = (prefs_fn)();
+            conflua_domain::preferences::agent_prefs_for(&prefs, kind.as_str())
+                .and_then(|a| a.model_reasoning_efforts.as_ref())
+                .and_then(|m| m.get(model))
+                .cloned()
+        })
+    }
+
+    pub fn resolve_default_model_and_effort(
+        &self,
+        kind: RuntimeKind,
+        model: Option<&str>,
+        effort: Option<&str>,
+        selectable: &[SessionModelOption],
+    ) -> (Option<String>, Option<String>) {
+        let prefs = (self.prefs_fn)();
+        let agent = conflua_domain::preferences::agent_prefs_for(&prefs, kind.as_str());
+        let resolved_model = match model.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(m) => Some(m.to_string()),
+            None => {
+                let ids: Vec<String> = selectable.iter().map(|o| o.model.clone()).collect();
+                conflua_domain::preferences::resolve_effective_default_model(
+                    &ids,
+                    agent.and_then(|a| a.default_model.as_deref()),
+                )
+                .map(ToOwned::to_owned)
+            }
+        };
+        let resolved_effort = match effort.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(e) => Some(e.to_string()),
+            None => resolved_model.as_deref().and_then(|m| {
+                let cfg = agent
+                    .and_then(|a| a.model_reasoning_efforts.as_ref())
+                    .and_then(|map| map.get(m))
+                    .map(String::as_str);
+                if let Some(opt) = selectable.iter().find(|o| o.model == m) {
+                    if !opt.supported_reasoning_efforts.is_empty() {
+                        conflua_domain::preferences::resolve_effective_reasoning_effort(
+                            &opt.supported_reasoning_efforts,
+                            opt.default_reasoning_effort.as_deref(),
+                            cfg,
+                        )
+                    } else {
+                        None
+                    }
+                } else {
+                    cfg.map(ToOwned::to_owned)
+                }
+            }),
+        };
+        (resolved_model, resolved_effort)
+    }
+
+    fn decorate_model_options(
+        &self,
+        kind: RuntimeKind,
+        options: &mut [SessionModelOption],
+        selectable_ids: &[String],
+    ) {
+        let prefs = (self.prefs_fn)();
+        let agent = conflua_domain::preferences::agent_prefs_for(&prefs, kind.as_str());
+        let configured_default = agent.and_then(|a| a.default_model.as_deref());
+        let effective_default = conflua_domain::preferences::resolve_effective_default_model(
+            selectable_ids,
+            configured_default,
+        )
+        .map(ToOwned::to_owned);
+        let efforts_map = agent.and_then(|a| a.model_reasoning_efforts.as_ref());
+        for opt in options.iter_mut() {
+            opt.is_default = effective_default.as_deref() == Some(opt.model.as_str());
+            opt.configured_reasoning_effort = efforts_map.and_then(|m| m.get(&opt.model)).cloned();
+            opt.effective_reasoning_effort =
+                conflua_domain::preferences::resolve_effective_reasoning_effort(
+                    &opt.supported_reasoning_efforts,
+                    opt.default_reasoning_effort.as_deref(),
+                    opt.configured_reasoning_effort.as_deref(),
+                );
+        }
+    }
+
     fn build_codex(&self, path: &str, perm: &str, proxy: &str) -> Arc<CodexAdapter> {
         Arc::new(
             CodexAdapter::new(CodexConfig {
@@ -365,7 +449,8 @@ impl RuntimeManager {
                 https_proxy: proxy.to_string(),
                 session_name_max_length: self.config.session_name_max_length,
             })
-            .with_notification_handler(self.codex_terminal_bridge.notification_handler()),
+            .with_notification_handler(self.codex_terminal_bridge.notification_handler())
+            .with_effort_resolver(self.effort_resolver_for(RuntimeKind::Codex)),
         )
     }
 
@@ -389,7 +474,8 @@ impl RuntimeManager {
                 },
             )
             .with_terminal_event_handler(self.acp_normalizer.as_handler())
-            .with_activity_callback(self.forwarding_activity_callback()),
+            .with_activity_callback(self.forwarding_activity_callback())
+            .with_effort_resolver(self.effort_resolver_for(RuntimeKind::Antigravity)),
         )
     }
 
@@ -413,7 +499,8 @@ impl RuntimeManager {
                 },
             )
             .with_terminal_event_handler(self.acp_normalizer.as_handler())
-            .with_activity_callback(self.forwarding_activity_callback()),
+            .with_activity_callback(self.forwarding_activity_callback())
+            .with_effort_resolver(self.effort_resolver_for(RuntimeKind::Grok)),
         )
     }
 
@@ -426,11 +513,10 @@ impl RuntimeManager {
             mcp_command: self.config.cli_executable.clone(),
             mcp_args: vec!["mcp".to_string()],
         };
-        let adapter = Arc::new(ClaudeRuntimeAdapter::new(
-            self.config.conflua_url.clone(),
-            cfg,
-            None,
-        ));
+        let adapter = Arc::new(
+            ClaudeRuntimeAdapter::new(self.config.conflua_url.clone(), cfg, None)
+                .with_effort_resolver(self.effort_resolver_for(RuntimeKind::Claude)),
+        );
         let normalizer = Arc::new(crate::claude::ClaudeEventNormalizer::new(
             self.terminal_hub.clone(),
         ));
@@ -842,16 +928,29 @@ impl RuntimeManager {
         kind: RuntimeKind,
         include_all: bool,
     ) -> RuntimeResult<Vec<SessionModelOption>> {
-        let options: Vec<SessionModelOption> = self
+        let mut options: Vec<SessionModelOption> = self
             .list_models(kind, None)
             .await?
             .into_iter()
             .map(SessionModelOption::from)
             .collect();
+        let allowed = self.allowed_models(kind);
         if include_all {
+            let selectable_ids: Vec<String> = if allowed.is_empty() {
+                options.iter().map(|o| o.model.clone()).collect()
+            } else {
+                filter_allowed_models(&options, &allowed)
+                    .into_iter()
+                    .map(|o| o.model)
+                    .collect()
+            };
+            self.decorate_model_options(kind, &mut options, &selectable_ids);
             Ok(options)
         } else {
-            Ok(filter_allowed_models(&options, &self.allowed_models(kind)))
+            let mut filtered = filter_allowed_models(&options, &allowed);
+            let selectable_ids: Vec<String> = filtered.iter().map(|o| o.model.clone()).collect();
+            self.decorate_model_options(kind, &mut filtered, &selectable_ids);
+            Ok(filtered)
         }
     }
 
@@ -863,12 +962,27 @@ impl RuntimeManager {
         stored_model: Option<&str>,
         stored_provider: Option<&str>,
     ) -> RuntimeResult<SessionModelCatalog> {
+        self.model_catalog_with_effort(kind, session_id, cwd, stored_model, stored_provider, None)
+            .await
+    }
+
+    pub async fn model_catalog_with_effort(
+        &self,
+        kind: RuntimeKind,
+        session_id: &str,
+        cwd: Option<&str>,
+        stored_model: Option<&str>,
+        stored_provider: Option<&str>,
+        stored_reasoning_effort: Option<&str>,
+    ) -> RuntimeResult<SessionModelCatalog> {
         self.remember_session_runtime(session_id, kind);
         let cached = self.snapshot_adapters();
         let catalog = match kind {
             RuntimeKind::Antigravity => {
-                let (current_model, current_effort, models) =
-                    cached.agy.session_model_state(session_id, cwd).await?;
+                let (current_model, current_effort, models) = cached
+                    .agy
+                    .session_model_state_with_effort(session_id, cwd, stored_reasoning_effort)
+                    .await?;
                 SessionModelCatalog {
                     session_id: session_id.to_string(),
                     provider: "antigravity".to_string(),
@@ -880,8 +994,10 @@ impl RuntimeManager {
                 }
             }
             RuntimeKind::Grok => {
-                let (current_model, current_effort, models) =
-                    cached.grok.session_model_state(session_id, cwd).await?;
+                let (current_model, current_effort, models) = cached
+                    .grok
+                    .session_model_state_with_effort(session_id, cwd, stored_reasoning_effort)
+                    .await?;
                 SessionModelCatalog {
                     session_id: session_id.to_string(),
                     provider: "grok".to_string(),
@@ -952,7 +1068,11 @@ impl RuntimeManager {
             RuntimeKind::Claude => {
                 let c = cached
                     .claude
-                    .model_catalog_with_cwd(session_id, cwd)
+                    .model_catalog_with_cwd_and_effort(
+                        session_id,
+                        cwd,
+                        stored_reasoning_effort.map(ToOwned::to_owned),
+                    )
                     .await
                     .map_err(|e| RuntimeError::Disconnected {
                         runtime: "claude".into(),
@@ -977,15 +1097,18 @@ impl RuntimeManager {
                             description: m.description,
                             default_reasoning_effort: m.default_reasoning_effort,
                             supported_reasoning_efforts: m.supported_reasoning_efforts,
+                            is_default: false,
+                            configured_reasoning_effort: None,
+                            effective_reasoning_effort: None,
                         })
                         .collect(),
                 }
             }
         };
-        Ok(apply_allowed_models_to_catalog(
-            catalog,
-            &self.allowed_models(kind),
-        ))
+        let mut filtered = apply_allowed_models_to_catalog(catalog, &self.allowed_models(kind));
+        let selectable_ids: Vec<String> = filtered.models.iter().map(|o| o.model.clone()).collect();
+        self.decorate_model_options(kind, &mut filtered.models, &selectable_ids);
+        Ok(filtered)
     }
 
     pub async fn update_member_model_catalog(
@@ -1103,15 +1226,18 @@ impl RuntimeManager {
                             description: m.description,
                             default_reasoning_effort: m.default_reasoning_effort,
                             supported_reasoning_efforts: m.supported_reasoning_efforts,
+                            is_default: false,
+                            configured_reasoning_effort: None,
+                            effective_reasoning_effort: None,
                         })
                         .collect(),
                 }
             }
         };
-        Ok(apply_allowed_models_to_catalog(
-            catalog,
-            &self.allowed_models(kind),
-        ))
+        let mut filtered = apply_allowed_models_to_catalog(catalog, &self.allowed_models(kind));
+        let selectable_ids: Vec<String> = filtered.models.iter().map(|o| o.model.clone()).collect();
+        self.decorate_model_options(kind, &mut filtered.models, &selectable_ids);
+        Ok(filtered)
     }
 
     pub async fn create_session(
@@ -1121,6 +1247,33 @@ impl RuntimeManager {
         model: Option<&str>,
         effort: Option<&str>,
     ) -> RuntimeResult<SessionInfo> {
+        let mut eff_model = model
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let mut eff_effort = effort
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        if eff_model.is_none() || eff_effort.is_none() {
+            let include_all = eff_model.is_some();
+            if let Ok(selectable) = self.list_session_model_options(kind, include_all).await {
+                let (rm, re) = self.resolve_default_model_and_effort(
+                    kind,
+                    eff_model.as_deref(),
+                    eff_effort.as_deref(),
+                    &selectable,
+                );
+                if eff_model.is_none() {
+                    eff_model = rm;
+                }
+                if eff_effort.is_none() {
+                    eff_effort = re;
+                }
+            } else if eff_effort.is_none() {
+                eff_effort = self.effort_resolver_for(kind)(eff_model.as_deref());
+            }
+        }
         let cached = self.snapshot_adapters();
         let info = match kind {
             RuntimeKind::Claude => {
@@ -1128,8 +1281,10 @@ impl RuntimeManager {
                     .claude
                     .create_session(
                         working_path,
-                        model.unwrap_or("claude-sonnet-4-5").to_string(),
-                        effort.map(ToOwned::to_owned),
+                        eff_model
+                            .clone()
+                            .unwrap_or_else(|| "claude-sonnet-4-5".to_string()),
+                        eff_effort.clone(),
                     )
                     .await
                     .map_err(|e| RuntimeError::Process {
@@ -1144,7 +1299,7 @@ impl RuntimeManager {
                     status: SessionStatus::Idle,
                     archived: false,
                     model: created.model,
-                    reasoning_effort: effort.map(ToOwned::to_owned),
+                    reasoning_effort: created.reasoning_effort.or(eff_effort),
                     cwd: created.cwd,
                     updated_at: None,
                     extra: Value::Null,
@@ -1153,19 +1308,19 @@ impl RuntimeManager {
             RuntimeKind::Codex => {
                 cached
                     .codex
-                    .create_session(working_path, model, effort)
+                    .create_session(working_path, eff_model.as_deref(), eff_effort.as_deref())
                     .await?
             }
             RuntimeKind::Antigravity => {
                 cached
                     .agy
-                    .create_session(working_path, model, effort)
+                    .create_session(working_path, eff_model.as_deref(), eff_effort.as_deref())
                     .await?
             }
             RuntimeKind::Grok => {
                 cached
                     .grok
-                    .create_session(working_path, model, effort)
+                    .create_session(working_path, eff_model.as_deref(), eff_effort.as_deref())
                     .await?
             }
         };
@@ -1259,7 +1414,7 @@ impl RuntimeManager {
                         &request.target_session_id,
                         Some(&request.workspace_path),
                         None,
-                        None,
+                        request.preferred_reasoning_effort.clone(),
                     )
                     .await
                     .map_err(|e| RuntimeError::SessionUnavailable {
@@ -1388,30 +1543,45 @@ impl RuntimeManager {
         session_id: &str,
         cwd: &str,
     ) -> Result<SessionInfo, SessionResumeError> {
+        self.resume_session_detailed_with_effort(session_id, cwd, None)
+            .await
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub async fn resume_session_detailed_with_effort(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        stored_reasoning_effort: Option<&str>,
+    ) -> Result<SessionInfo, SessionResumeError> {
         let kind = self.runtime_for_session(session_id);
         let cached = self.snapshot_adapters();
         match kind {
             RuntimeKind::Codex => cached
                 .codex
-                .resume_thread_structured(session_id, cwd)
+                .resume_thread_structured_with_effort(session_id, cwd, stored_reasoning_effort)
                 .await
                 .map_err(SessionResumeError::from),
             RuntimeKind::Antigravity => cached
                 .agy
-                .resume_session_info(session_id, cwd)
+                .resume_session_info_with_effort(session_id, cwd, stored_reasoning_effort)
                 .await
                 .map_err(|err| {
                     Self::map_acp_resume_error(RuntimeKind::Antigravity, session_id, err)
                 }),
             RuntimeKind::Grok => cached
                 .grok
-                .resume_session_info(session_id, cwd)
+                .resume_session_info_with_effort(session_id, cwd, stored_reasoning_effort)
                 .await
                 .map_err(|err| Self::map_acp_resume_error(RuntimeKind::Grok, session_id, err)),
             RuntimeKind::Claude => {
                 let info = cached
                     .claude
-                    .resume_session(session_id, Some(cwd))
+                    .resume_session_with_effort(
+                        session_id,
+                        Some(cwd),
+                        stored_reasoning_effort.map(ToOwned::to_owned),
+                    )
                     .await
                     .map_err(|err| match err {
                         ClaudeError::Rejected(msg) => SessionResumeError {
@@ -1457,7 +1627,7 @@ impl RuntimeManager {
                     status: SessionStatus::Idle,
                     archived: false,
                     model: info.model,
-                    reasoning_effort: None,
+                    reasoning_effort: info.reasoning_effort,
                     cwd: info.cwd,
                     updated_at: None,
                     extra: Value::Null,
@@ -2796,6 +2966,7 @@ for line in sys.stdin:
             capabilities: Vec::new(),
             images: Vec::new(),
             steer_if_active: false,
+            preferred_reasoning_effort: None,
         };
         mgr.deliver(&req).await.unwrap();
 
@@ -2883,6 +3054,7 @@ for line in sys.stdin:
             capabilities: Vec::new(),
             images: Vec::new(),
             steer_if_active: false,
+            preferred_reasoning_effort: None,
         };
         mgr.deliver(&codex_req).await.unwrap();
         let before_prepare = mgr

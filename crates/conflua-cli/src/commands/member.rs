@@ -39,10 +39,13 @@ pub enum MemberCommand {
         name: String,
         #[arg(long = "group-id")]
         group_id: Option<String>,
-        /// 绑定已有会话 ID（与 --model 二选一）
+        /// 绑定已有会话 ID（与 --new / --model 互斥）
         #[arg(id = "target_session_id", long = "session-id")]
         session_id: Option<String>,
-        /// 新建托管会话使用的模型（与 --session-id 二选一）
+        /// 新建托管会话（可省略 --model，自动采用设置页默认模型或唯一可选模型）
+        #[arg(long = "new", default_value_t = false)]
+        new_session: bool,
+        /// 新建托管会话使用的模型（省略时配合 --new 自动解析默认模型）
         #[arg(short = 'm', long = "model")]
         model: Option<String>,
         #[arg(long, value_enum, default_value_t = AgentRuntimeArg::Codex)]
@@ -226,16 +229,17 @@ pub async fn run(client: &ConfluaClient, args: MemberArgs) -> ClientResult {
             name,
             group_id,
             session_id,
+            new_session,
             model,
             runtime,
             reasoning_effort,
             hosting_mode,
         } => {
-            if session_id.is_some() && model.is_some() {
+            if session_id.is_some() && (new_session || model.is_some()) {
                 return Err(ConfluaClientError::new(
                     2,
                     "conflicting_session_options",
-                    "不能同时指定 --session-id 和 --model",
+                    "不能同时指定 --session-id 和 --new/--model",
                 ));
             }
             let session_payload = if let Some(sid) = session_id {
@@ -247,10 +251,12 @@ pub async fn run(client: &ConfluaClient, args: MemberArgs) -> ClientResult {
                     map.insert("hostingMode".into(), json!(hm.as_str()));
                 }
                 Some(Value::Object(map))
-            } else if let Some(m) = model {
+            } else if new_session || model.is_some() {
                 let mut map = Map::new();
                 map.insert("kind".into(), json!("new"));
-                map.insert("model".into(), json!(m));
+                if let Some(m) = model {
+                    map.insert("model".into(), json!(m));
+                }
                 map.insert("runtime".into(), json!(runtime.as_str()));
                 if let Some(effort) = reasoning_effort {
                     map.insert("reasoningEffort".into(), json!(effort));

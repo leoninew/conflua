@@ -345,32 +345,91 @@
             </p>
 
             <div v-else class="agent-models-list" role="group" :aria-labelledby="modelsLabelId">
-              <button
+              <div
                 v-for="item in modelDisplay.visibleItems"
                 :key="item.model"
-                type="button"
-                class="agent-model-option"
-                :aria-pressed="item.selected"
-                :disabled="controlsDisabled"
-                :title="
-                  item.displayName === item.model
-                    ? item.model
-                    : `${item.displayName} (${item.model})`
-                "
-                @click="toggleModel(item.model, !item.selected)"
+                class="agent-model-card"
+                :data-selected="item.selected ? 'true' : 'false'"
+                :data-default="showDefaultModelControls && item.isDefault ? 'true' : 'false'"
               >
-                <span class="agent-model-option-body">
-                  <span class="agent-model-option-heading">
-                    <span class="agent-model-option-name">{{ item.displayName }}</span>
-                    <span v-if="item.unavailable" class="agent-model-unavailable-tag">
-                      {{ t("settings.agentModelsUnavailableTag") }}
+                <button
+                  type="button"
+                  class="agent-model-toggle-btn"
+                  :aria-pressed="item.selected"
+                  :disabled="controlsDisabled"
+                  :title="
+                    item.displayName === item.model
+                      ? item.model
+                      : `${item.displayName} (${item.model})`
+                  "
+                  @click="toggleModel(item.model, !item.selected)"
+                >
+                  <span class="agent-model-option-body">
+                    <span class="agent-model-option-heading">
+                      <span class="agent-model-option-name">{{ item.displayName }}</span>
+                      <span v-if="item.unavailable" class="agent-model-unavailable-tag">
+                        {{ t("settings.agentModelsUnavailableTag") }}
+                      </span>
+                    </span>
+                    <span v-if="item.displayName !== item.model" class="agent-model-option-id">
+                      {{ item.model }}
                     </span>
                   </span>
-                  <span v-if="item.displayName !== item.model" class="agent-model-option-id">
-                    {{ item.model }}
-                  </span>
-                </span>
-              </button>
+                </button>
+
+                <div
+                  v-if="
+                    item.selectable &&
+                    (showDefaultModelControls || item.supportedReasoningEfforts.length > 0)
+                  "
+                  class="agent-model-controls"
+                >
+                  <div
+                    v-if="item.supportedReasoningEfforts.length > 0"
+                    class="agent-model-effort-group"
+                    role="group"
+                    :aria-label="
+                      t('settings.agentModelReasoningEffortLabel', { model: item.displayName })
+                    "
+                  >
+                    <span class="agent-model-control-label">
+                      {{ t("models.reasoningEffort") }}
+                    </span>
+                    <div class="agent-model-effort-pills">
+                      <button
+                        v-for="effort in item.supportedReasoningEfforts"
+                        :key="effort"
+                        type="button"
+                        class="agent-model-effort-pill"
+                        :aria-pressed="item.effectiveReasoningEffort === effort"
+                        :disabled="controlsDisabled"
+                        :title="effort"
+                        @click="setModelReasoningEffort(item.model, effort)"
+                      >
+                        {{ reasoningEffortLabel(effort) }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div v-if="showDefaultModelControls" class="agent-model-default-row">
+                    <span v-if="item.isDefault" class="agent-model-default-badge">
+                      {{ t("settings.agentModelDefaultBadge") }}
+                    </span>
+                    <button
+                      v-else
+                      type="button"
+                      class="agent-model-set-default-btn"
+                      :disabled="controlsDisabled"
+                      :aria-label="
+                        t('settings.agentModelSetDefaultAria', { model: item.displayName })
+                      "
+                      @click="setDefaultModel(item.model)"
+                    >
+                      {{ t("settings.agentModelSetDefault") }}
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <button
@@ -457,8 +516,10 @@
   import {
     buildAgentModelItems,
     filterAgentModelItems,
+    getSelectableAgentModels,
     initialAgentModelsExpanded,
     resolveAgentModelDisplay,
+    shouldClearDefaultModel,
     shouldShowAgentModelSearch,
     toggleAgentModelSelection,
   } from "@/domains/settings/agentModels";
@@ -495,7 +556,7 @@
     },
   );
 
-  const { t } = useI18n();
+  const { t, te } = useI18n();
   const preferences = usePreferencesStore();
   const agentSetup = useAgentSetupStore();
   const toasts = useToastsStore();
@@ -671,7 +732,16 @@
       : t("settings.agentModelsAllEnabled"),
   );
 
-  const modelItems = computed(() => buildAgentModelItems(allModels.value, selectedModels.value));
+  const modelItems = computed(() =>
+    buildAgentModelItems(allModels.value, selectedModels.value, {
+      defaultModel: currentConfig.value.defaultModel ?? "",
+      modelReasoningEfforts: currentConfig.value.modelReasoningEfforts ?? {},
+    }),
+  );
+  const selectableModels = computed(() =>
+    getSelectableAgentModels(modelItems.value, selectedModels.value.length > 0),
+  );
+  const showDefaultModelControls = computed(() => selectableModels.value.length > 1);
   const filteredModelItems = computed(() =>
     filterAgentModelItems(modelItems.value, modelSearch.value),
   );
@@ -1038,6 +1108,11 @@
     await savePatch({ permission: option.value });
   }
 
+  function reasoningEffortLabel(effort: string): string {
+    const key = `models.efforts.${effort}`;
+    return te(key) ? t(key) : effort;
+  }
+
   async function toggleModel(modelId: string, checked: boolean): Promise<void> {
     if (controlsDisabled.value) {
       return;
@@ -1049,7 +1124,37 @@
       modelId,
       checked,
     );
-    await savePatch({ models: nextModels });
+    const patch: Partial<AgentPreferences[AgentRuntime]> = { models: nextModels };
+    if (shouldClearDefaultModel(nextModels, allModels.value, currentConfig.value.defaultModel)) {
+      patch.defaultModel = "";
+    }
+    await savePatch(patch);
+  }
+
+  async function setDefaultModel(modelId: string): Promise<void> {
+    if (controlsDisabled.value || !showDefaultModelControls.value) {
+      return;
+    }
+    if ((currentConfig.value.defaultModel ?? "") === modelId) {
+      return;
+    }
+    await savePatch({ defaultModel: modelId });
+  }
+
+  async function setModelReasoningEffort(modelId: string, effort: string): Promise<void> {
+    if (controlsDisabled.value) {
+      return;
+    }
+    const currentEfforts = currentConfig.value.modelReasoningEfforts ?? {};
+    if (currentEfforts[modelId] === effort) {
+      return;
+    }
+    await savePatch({
+      modelReasoningEfforts: {
+        ...currentEfforts,
+        [modelId]: effort,
+      },
+    });
   }
 </script>
 
@@ -1312,8 +1417,8 @@
 
   .agent-models-list {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
-    gap: 6px;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+    gap: 8px;
   }
 
   .agent-models-toggle {
@@ -1354,7 +1459,27 @@
     transform: rotate(180deg);
   }
 
-  .agent-model-option {
+  .agent-model-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-sm);
+    background: hsl(var(--card));
+    color: hsl(var(--foreground));
+    overflow: hidden;
+  }
+
+  .agent-model-card[data-selected="true"] {
+    border-color: hsl(var(--primary) / 0.45);
+    background: hsl(var(--primary) / 0.08);
+  }
+
+  .agent-model-card[data-default="true"] {
+    border-color: hsl(var(--primary) / 0.65);
+  }
+
+  .agent-model-toggle-btn {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     align-content: center;
@@ -1362,29 +1487,138 @@
     min-width: 0;
     min-height: 40px;
     padding: 6px 8px;
-    border: 1px solid hsl(var(--border));
-    border-radius: var(--radius-sm);
-    background: hsl(var(--card));
-    color: hsl(var(--foreground));
+    border: 0;
+    background: transparent;
+    color: inherit;
     cursor: pointer;
     text-align: left;
   }
 
-  .agent-model-option:hover:not(:disabled, [aria-pressed="true"]) {
+  .agent-model-toggle-btn:hover:not(:disabled, [aria-pressed="true"]) {
     background: hsl(var(--accent));
   }
 
-  .agent-model-option[aria-pressed="true"] {
-    border-color: hsl(var(--primary) / 0.45);
-    background: hsl(var(--primary) / 0.1);
-  }
-
-  .agent-model-option:disabled {
+  .agent-model-toggle-btn:disabled {
     cursor: default;
     opacity: 0.5;
   }
 
-  .agent-model-option:focus-visible {
+  .agent-model-toggle-btn:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: -2px;
+  }
+
+  .agent-model-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px 8px 8px;
+    border-top: 1px solid hsl(var(--border) / 0.65);
+  }
+
+  .agent-model-effort-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .agent-model-control-label {
+    font-size: var(--font-size-micro);
+    line-height: var(--line-height-micro);
+    font-weight: 400;
+    color: hsl(var(--muted-foreground));
+  }
+
+  .agent-model-effort-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .agent-model-effort-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 24px;
+    padding: 2px 7px;
+    border: 1px solid hsl(var(--border));
+    border-radius: 4px;
+    background: hsl(var(--background) / 0.7);
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    line-height: var(--line-height-micro);
+    font-weight: 500;
+    cursor: pointer;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .agent-model-effort-pill:hover:not(:disabled, [aria-pressed="true"]) {
+    background: hsl(var(--accent));
+    color: hsl(var(--foreground));
+  }
+
+  .agent-model-effort-pill[aria-pressed="true"] {
+    border-color: hsl(var(--primary) / 0.6);
+    background: hsl(var(--primary) / 0.14);
+    color: hsl(var(--primary));
+  }
+
+  .agent-model-effort-pill:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+
+  .agent-model-effort-pill:focus-visible {
+    outline: 2px solid hsl(var(--primary));
+    outline-offset: 1px;
+  }
+
+  .agent-model-default-row {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    min-height: 22px;
+  }
+
+  .agent-model-default-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: hsl(var(--primary) / 0.14);
+    color: hsl(var(--primary));
+    font-size: var(--font-size-micro);
+    line-height: var(--line-height-micro);
+    font-weight: 500;
+  }
+
+  .agent-model-set-default-btn {
+    padding: 2px 6px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-micro);
+    line-height: var(--line-height-micro);
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .agent-model-set-default-btn:hover:not(:disabled) {
+    background: hsl(var(--accent));
+    color: hsl(var(--foreground));
+  }
+
+  .agent-model-set-default-btn:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+
+  .agent-model-set-default-btn:focus-visible {
     outline: 2px solid hsl(var(--primary));
     outline-offset: 1px;
   }
@@ -1432,9 +1666,17 @@
     .agent-panel-tab {
       min-height: 44px;
     }
-    .agent-model-option {
+    .agent-model-toggle-btn {
       min-height: 44px;
       padding: 8px 10px;
+    }
+    .agent-model-effort-pill {
+      min-height: 34px;
+      padding: 4px 10px;
+    }
+    .agent-model-set-default-btn {
+      min-height: 34px;
+      padding: 4px 8px;
     }
     .agent-models-toggle {
       min-height: 38px;

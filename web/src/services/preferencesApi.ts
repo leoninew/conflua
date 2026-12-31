@@ -13,6 +13,8 @@ export type CodexAgentPreferences = {
   path: string;
   permission: CodexPermission;
   models: string[];
+  defaultModel?: string;
+  modelReasoningEfforts?: Record<string, string>;
   HTTPS_PROXY?: string;
 };
 
@@ -20,6 +22,8 @@ export type AntigravityAgentPreferences = {
   path: string;
   permission: AntigravityPermission;
   models: string[];
+  defaultModel?: string;
+  modelReasoningEfforts?: Record<string, string>;
   HTTPS_PROXY?: string;
 };
 
@@ -30,12 +34,16 @@ export type AgentPreferences = {
     path: string;
     permission: GrokPermission;
     models: string[];
+    defaultModel?: string;
+    modelReasoningEfforts?: Record<string, string>;
     HTTPS_PROXY?: string;
   };
   claude: {
     path: string;
     permission: ClaudePermission;
     models: string[];
+    defaultModel?: string;
+    modelReasoningEfforts?: Record<string, string>;
     HTTPS_PROXY?: string;
   };
 };
@@ -65,10 +73,34 @@ export type PreferencesUpdate = {
 };
 
 export const DEFAULT_AGENT_PREFERENCES: AgentPreferences = {
-  codex: { path: "codex", permission: "full-access", models: [] },
-  antigravity: { path: "agy", permission: "full-access", models: [] },
-  grok: { path: "grok", permission: "full-access", models: [] },
-  claude: { path: "claude", permission: "full-access", models: [] },
+  codex: {
+    path: "codex",
+    permission: "full-access",
+    models: [],
+    defaultModel: "",
+    modelReasoningEfforts: {},
+  },
+  antigravity: {
+    path: "agy",
+    permission: "full-access",
+    models: [],
+    defaultModel: "",
+    modelReasoningEfforts: {},
+  },
+  grok: {
+    path: "grok",
+    permission: "full-access",
+    models: [],
+    defaultModel: "",
+    modelReasoningEfforts: {},
+  },
+  claude: {
+    path: "claude",
+    permission: "full-access",
+    models: [],
+    defaultModel: "",
+    modelReasoningEfforts: {},
+  },
 };
 
 export async function fetchPreferences(options?: { local?: boolean }): Promise<Preferences> {

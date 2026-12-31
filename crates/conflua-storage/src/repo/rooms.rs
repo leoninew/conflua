@@ -129,6 +129,7 @@ fn session_from_sqlite(row: &SqliteRow) -> Session {
         can_rename: runtime == "codex",
         runtime,
         model: row.get("model"),
+        reasoning_effort: row.get("reasoning_effort"),
         presence: Presence::parse(&presence_raw).unwrap_or(Presence::Unknown),
         observed_at: row
             .get::<Option<String>, _>("observed_at")
@@ -146,6 +147,7 @@ fn session_from_pg(row: &PgRow) -> Session {
         can_rename: runtime == "codex",
         runtime,
         model: row.get("model"),
+        reasoning_effort: row.get("reasoning_effort"),
         presence: Presence::parse(&presence_raw).unwrap_or(Presence::Unknown),
         observed_at: row.get("observed_at"),
     }
@@ -1284,14 +1286,15 @@ impl Storage {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
-                    "INSERT INTO sessions (id, room_id, name, provider, runtime, presence, model, observed_at, created_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    "INSERT INTO sessions (id, room_id, name, provider, runtime, presence, model, reasoning_effort, observed_at, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT(room_id, id) DO UPDATE SET
                        name = excluded.name,
                        provider = excluded.provider,
                        runtime = excluded.runtime,
                        presence = excluded.presence,
                        model = excluded.model,
+                       reasoning_effort = COALESCE(excluded.reasoning_effort, sessions.reasoning_effort),
                        observed_at = excluded.observed_at,
                        updated_at = ?",
                 )
@@ -1302,6 +1305,7 @@ impl Storage {
                 .bind(&session.runtime)
                 .bind(session.presence.as_str())
                 .bind(&session.model)
+                .bind(&session.reasoning_effort)
                 .bind(session.observed_at.map(format_ts))
                 .bind(format_ts(now))
                 .bind(format_ts(now))
@@ -1314,16 +1318,17 @@ impl Storage {
                 let mut tx = begin_pg_write(p).await?;
                 lock_room_pg(&mut tx, room_id).await?;
                 sqlx::query(
-                    "INSERT INTO sessions (id, room_id, name, provider, runtime, presence, model, observed_at, created_at)
-                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                    "INSERT INTO sessions (id, room_id, name, provider, runtime, presence, model, reasoning_effort, observed_at, created_at)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                      ON CONFLICT(room_id, id) DO UPDATE SET
                        name = excluded.name,
                        provider = excluded.provider,
                        runtime = excluded.runtime,
                        presence = excluded.presence,
                        model = excluded.model,
+                       reasoning_effort = COALESCE(excluded.reasoning_effort, sessions.reasoning_effort),
                        observed_at = excluded.observed_at,
-                       updated_at = $9",
+                       updated_at = $10",
                 )
                 .bind(&session.id)
                 .bind(room_id)
@@ -1332,6 +1337,7 @@ impl Storage {
                 .bind(&session.runtime)
                 .bind(session.presence.as_str())
                 .bind(&session.model)
+                .bind(&session.reasoning_effort)
                 .bind(session.observed_at)
                 .bind(now)
                 .execute(&mut *tx)
@@ -1347,7 +1353,7 @@ impl Storage {
         match self.read_pool() {
             PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
-                    "SELECT id, name, provider, runtime, presence, model, observed_at
+                    "SELECT id, name, provider, runtime, presence, model, reasoning_effort, observed_at
                      FROM sessions WHERE room_id = ? ORDER BY rowid ASC",
                 )
                 .bind(room_id)
@@ -1358,7 +1364,7 @@ impl Storage {
             }
             PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
-                    "SELECT id, name, provider, runtime, presence, model, observed_at
+                    "SELECT id, name, provider, runtime, presence, model, reasoning_effort, observed_at
                      FROM sessions WHERE room_id = $1 ORDER BY insertion_order ASC",
                 )
                 .bind(room_id)
@@ -1379,7 +1385,7 @@ impl Storage {
         match self.read_pool() {
             PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
-                    "SELECT s.id, s.name, s.provider, s.runtime, s.presence, s.model, s.observed_at
+                    "SELECT s.id, s.name, s.provider, s.runtime, s.presence, s.model, s.reasoning_effort, s.observed_at
                      FROM sessions s
                      WHERE s.room_id = ?
                        AND EXISTS (
@@ -1397,7 +1403,7 @@ impl Storage {
             }
             PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
-                    "SELECT s.id, s.name, s.provider, s.runtime, s.presence, s.model, s.observed_at
+                    "SELECT s.id, s.name, s.provider, s.runtime, s.presence, s.model, s.reasoning_effort, s.observed_at
                      FROM sessions s
                      WHERE s.room_id = $1
                        AND EXISTS (
@@ -1424,7 +1430,7 @@ impl Storage {
         match self.read_pool() {
             PoolRef::Sqlite(p) => {
                 let row = sqlx::query(
-                    "SELECT id, name, provider, runtime, presence, model, observed_at
+                    "SELECT id, name, provider, runtime, presence, model, reasoning_effort, observed_at
                      FROM sessions WHERE room_id = ? AND id = ?",
                 )
                 .bind(room_id)
@@ -1436,7 +1442,7 @@ impl Storage {
             }
             PoolRef::Postgres(p) => {
                 let row = sqlx::query(
-                    "SELECT id, name, provider, runtime, presence, model, observed_at
+                    "SELECT id, name, provider, runtime, presence, model, reasoning_effort, observed_at
                      FROM sessions WHERE room_id = $1 AND id = $2",
                 )
                 .bind(room_id)
@@ -3404,6 +3410,7 @@ mod tests {
                     provider: "codex".into(),
                     runtime: "codex".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: true,
@@ -3613,6 +3620,7 @@ mod tests {
                     provider: "codex".into(),
                     runtime: "codex".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: true,
@@ -3787,6 +3795,7 @@ mod tests {
                     provider: "claude".into(),
                     runtime: "claude".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(t0),
                     can_rename: false,

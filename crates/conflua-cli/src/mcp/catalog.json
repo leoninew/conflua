@@ -587,7 +587,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Add an agent member (Codex/Antigravity/Grok/Claude) or an unbound member.\n\n        Choose session={kind: new, model, runtime?, reasoningEffort?} or\n        {kind: existing, id, runtime?, hostingMode?}. runtime defaults to codex. New sessions start in\n        the target channel workingPath; existing sessions must have cwd == target workingPath\n        and do not accept model or reasoningEffort. Pass hosting_mode='external' for an external\n        terminal/IDE session that consumes messages via inbox pull/wait. Works cross-channel without joining first.\n        ",
+      "description": "Add an agent member (Codex/Antigravity/Grok/Claude) or an unbound member.\n\n        Choose session={kind: new, model?, runtime?, reasoningEffort?} or\n        {kind: existing, id, runtime?, hostingMode?}. runtime defaults to codex. When model is\n        omitted for kind=new, the server resolves the configured defaultModel or sole selectable\n        model (returning 422 if multiple models are selectable without a defaultModel). When\n        reasoningEffort is omitted, the server applies the model's configured default effort\n        (defaulting to 'high' when supported). New sessions start in the target channel\n        workingPath; existing sessions must have cwd == target workingPath and do not accept\n        model or reasoningEffort. Pass hosting_mode='external' for an external terminal/IDE\n        session that consumes messages via inbox pull/wait. Works cross-channel without joining first.\n        ",
       "inputSchema": {
         "properties": {
           "name": {
@@ -718,10 +718,18 @@
                 "type": "string"
               },
               "model": {
-                "maxLength": 200,
-                "minLength": 1,
-                "title": "Model",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "maxLength": 200,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Model"
               },
               "runtime": {
                 "$ref": "#/$defs/AgentRuntime",
@@ -742,8 +750,7 @@
               }
             },
             "required": [
-              "kind",
-              "model"
+              "kind"
             ],
             "title": "NewMemberSession",
             "type": "object"
@@ -1856,7 +1863,7 @@
         "openWorldHint": false,
         "readOnlyHint": false
       },
-      "description": "Update global preferences or agent settings.\n\n        Pass [] for models to allow all models, '' to clear user_name or inherit HTTPS_PROXY.\n        ",
+      "description": "Update global preferences or agent settings.\n\n        Pass [] for models to allow all models, '' to clear user_name/default_model or inherit\n        HTTPS_PROXY, and {} for model_reasoning_efforts (or '' value for one key) to clear\n        per-model reasoning effort overrides.\n        ",
       "inputSchema": {
         "properties": {
           "language": {
@@ -1942,6 +1949,33 @@
             "default": null,
             "title": "Codex Models"
           },
+          "codex_default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Codex Default Model"
+          },
+          "codex_model_reasoning_efforts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Codex Model Reasoning Efforts"
+          },
           "antigravity_models": {
             "anyOf": [
               {
@@ -1956,6 +1990,33 @@
             ],
             "default": null,
             "title": "Antigravity Models"
+          },
+          "antigravity_default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Antigravity Default Model"
+          },
+          "antigravity_model_reasoning_efforts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Antigravity Model Reasoning Efforts"
           },
           "codex_https_proxy": {
             "anyOf": [
@@ -2019,6 +2080,33 @@
             "default": null,
             "title": "Grok Models"
           },
+          "grok_default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Grok Default Model"
+          },
+          "grok_model_reasoning_efforts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Grok Model Reasoning Efforts"
+          },
           "grok_https_proxy": {
             "anyOf": [
               {
@@ -2068,6 +2156,33 @@
             ],
             "default": null,
             "title": "Claude Models"
+          },
+          "claude_default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Claude Default Model"
+          },
+          "claude_model_reasoning_efforts": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Claude Model Reasoning Efforts"
           },
           "claude_https_proxy": {
             "anyOf": [
@@ -2478,7 +2593,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Create a Codex or Antigravity session with model and optional reasoning effort.",
+      "description": "Create an agent session with optional model (defaults to configured defaultModel or sole selectable model) and optional reasoning effort (defaults to model config or 'high' when supported).",
       "inputSchema": {
         "properties": {
           "cwd": {
@@ -2486,8 +2601,16 @@
             "type": "string"
           },
           "model": {
-            "title": "Model",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
           },
           "runtime": {
             "$ref": "#/$defs/AgentRuntime",
@@ -2507,8 +2630,7 @@
           }
         },
         "required": [
-          "cwd",
-          "model"
+          "cwd"
         ],
         "type": "object",
         "$defs": {
@@ -2578,7 +2700,7 @@
         "openWorldHint": false,
         "readOnlyHint": true
       },
-      "description": "List allowed models and their reasoning efforts. Set include_all for the full list.",
+      "description": "List allowed models and their reasoning efforts, including isDefault, configuredReasoningEffort and effectiveReasoningEffort (defaults to 'high' when supported). Set include_all for the full list.",
       "inputSchema": {
         "properties": {
           "runtime": {

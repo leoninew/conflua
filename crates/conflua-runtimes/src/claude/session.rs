@@ -266,6 +266,7 @@ impl ManagedClaudeSession {
         model: Option<String>,
         initial_model: Option<String>,
         reasoning_effort: Option<String>,
+        effort_resolver: Option<crate::traits::ModelEffortResolver>,
         activity: ActivityCallback,
         terminal: TerminalCallback,
     ) -> Result<Self, ClaudeError> {
@@ -275,19 +276,31 @@ impl ManagedClaudeSession {
             "CONFLUA_URL".into(),
             conflua_url.trim_end_matches('/').to_string(),
         );
+        // On resume, defer effort application until after `initialize` so we can validate against
+        // the active model's supported effort levels and degrade gracefully instead of failing launch.
+        let cli_effort = if resume {
+            None
+        } else {
+            reasoning_effort.as_deref()
+        };
         let command = build_claude_cli_args(
             config,
             &session_id,
             conflua_url,
             resume,
             model.as_deref(),
-            reasoning_effort.as_deref(),
+            cli_effort,
         );
 
+        let initial_state_effort = if resume {
+            None
+        } else {
+            reasoning_effort.clone()
+        };
         let state = Arc::new(Mutex::new(SessionState {
             name,
             model: model.or(initial_model),
-            effort: reasoning_effort,
+            effort: initial_state_effort,
             sending: false,
             interrupting: false,
             turn: None,
@@ -406,6 +419,58 @@ impl ManagedClaudeSession {
             activity,
             terminal,
         };
+        if resume && (reasoning_effort.is_some() || effort_resolver.is_some()) {
+            let current_model = session
+                .state
+                .lock()
+                .ok()
+                .and_then(|st| st.model.clone())
+                .or_else(|| {
+                    session
+                        .initialized
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned)
+                });
+            let supported_efforts = current_model
+                .as_deref()
+                .and_then(|m| session.models.iter().find(|opt| opt.model == m))
+                .map(|opt| opt.supported_reasoning_efforts.clone())
+                .unwrap_or_default();
+            let configured = effort_resolver
+                .as_ref()
+                .and_then(|f| f(current_model.as_deref()));
+            if let Some(target_effort) =
+                conflua_domain::preferences::resolve_resume_reasoning_effort(
+                    reasoning_effort.as_deref(),
+                    configured.as_deref(),
+                    &supported_efforts,
+                )
+            {
+                match session
+                    .client
+                    .call(
+                        "apply_flag_settings",
+                        json!({ "settings": { "effortLevel": target_effort } }),
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        if let Ok(mut st) = session.state.lock() {
+                            st.effort = Some(target_effort);
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            session_id = %session.session_id,
+                            effort = %target_effort,
+                            error = %err,
+                            "failed to restore reasoning effort on Claude resume; continuing"
+                        );
+                    }
+                }
+            }
+        }
         let servers = session.mcp_status().await;
         if servers.iter().any(|row| {
             row.get("name").and_then(Value::as_str) == Some(PLUGIN_MCP)
@@ -805,6 +870,7 @@ for raw in sys.stdin:
             None,
             None,
             None,
+            None,
             Arc::new(|_| {}),
             Arc::new(move |s, ev, data| norm_cb.handle_event(s, ev, data)),
         )
@@ -900,6 +966,7 @@ for raw in sys.stdin:
             "http://127.0.0.1:9081",
             false,
             "未命名会话".to_string(),
+            None,
             None,
             None,
             None,
@@ -1020,6 +1087,7 @@ for raw in sys.stdin:
                 None,
                 None,
                 None,
+                None,
                 Arc::new(|_| {}),
                 Arc::new(move |s, ev, data| {
                     norm_cb.handle_event(s, ev, data);
@@ -1064,5 +1132,112 @@ for raw in sys.stdin:
                 ..
             } if turn_id == "claude-turn-1"
         ));
+    }
+}
+
+#[cfg(test)]
+mod resume_effort_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn resume_applies_reasoning_effort_via_apply_flag_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("stub_claude_resume_effort.py");
+        std::fs::write(
+            &script,
+            r#"import json, sys
+sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+sys.stdout.reconfigure(encoding="utf-8", errors="strict")
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    if msg.get("type") == "control_request":
+        rid = msg["request_id"]
+        sub = msg["request"]["subtype"]
+        if sub == "initialize":
+            print(json.dumps({
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": rid,
+                    "response": {
+                        "account": {"tokenSource": "oauth"},
+                        "models": [{
+                            "value": "claude-opus-4-6",
+                            "displayName": "Opus",
+                            "defaultEffortLevel": "medium",
+                            "supportedEffortLevels": ["low", "medium", "high", "max"],
+                        }],
+                    },
+                },
+            }), flush=True)
+        elif sub == "apply_flag_settings":
+            effort = msg["request"].get("settings", {}).get("effortLevel")
+            if effort == "unsupported":
+                print(json.dumps({
+                    "type": "control_response",
+                    "response": {"subtype": "error", "request_id": rid, "error": "unsupported effort"},
+                }), flush=True)
+            else:
+                print(json.dumps({
+                    "type": "control_response",
+                    "response": {"subtype": "success", "request_id": rid, "response": {"effortLevel": effort}},
+                }), flush=True)
+        elif sub == "mcp_status":
+            print(json.dumps({
+                "type": "control_response",
+                "response": {"subtype": "success", "request_id": rid, "response": {"mcpServers": []}},
+            }), flush=True)
+"#,
+        )
+        .unwrap();
+
+        let config = ClaudeRuntimeConfig {
+            command: vec!["python3".into(), script.display().to_string()],
+            timeout: Duration::from_secs(5),
+            ..Default::default()
+        };
+        let sid = crate::agent_setup::types::new_uuid_v4().to_string();
+        let session = ManagedClaudeSession::start(
+            sid,
+            dir.path().to_string_lossy().to_string(),
+            &config,
+            "http://127.0.0.1:9081",
+            true,
+            "Claude Worker".to_string(),
+            None,
+            Some("claude-opus-4-6".to_string()),
+            Some("max".to_string()),
+            Some(Arc::new(|_| Some("low".to_string()))),
+            Arc::new(|_| {}),
+            Arc::new(|_, _, _| {}),
+        )
+        .await
+        .expect("resume must succeed and apply stored effort");
+        assert_eq!(session.snapshot().reasoning_effort.as_deref(), Some("max"));
+        session.close();
+
+        // Fallback to configured effort when stored effort is unsupported by model.
+        let sid2 = crate::agent_setup::types::new_uuid_v4().to_string();
+        let session2 = ManagedClaudeSession::start(
+            sid2,
+            dir.path().to_string_lossy().to_string(),
+            &config,
+            "http://127.0.0.1:9081",
+            true,
+            "Claude Worker 2".to_string(),
+            None,
+            Some("claude-opus-4-6".to_string()),
+            Some("xhigh".to_string()),
+            Some(Arc::new(|_| Some("high".to_string()))),
+            Arc::new(|_| {}),
+            Arc::new(|_, _, _| {}),
+        )
+        .await
+        .expect("resume must fall back cleanly when stored effort is unsupported");
+        assert_eq!(
+            session2.snapshot().reasoning_effort.as_deref(),
+            Some("high")
+        );
+        session2.close();
     }
 }

@@ -99,7 +99,8 @@ enum AddMemberSessionBody {
     },
     #[serde(rename_all = "camelCase")]
     New {
-        model: String,
+        #[serde(default)]
+        model: Option<String>,
         #[serde(default = "default_codex")]
         runtime: String,
         #[serde(default, alias = "reasoning_effort")]
@@ -1835,6 +1836,7 @@ async fn inspect_session_for_external_binding(
             can_rename: item_rt == "codex",
             runtime: item_rt,
             model: item_model,
+            reasoning_effort: None,
             presence: Presence::Available,
             observed_at: Some(now),
         });
@@ -1848,6 +1850,7 @@ async fn inspect_session_for_external_binding(
         can_rename: runtime == AgentRuntime::Codex,
         runtime: rt_str,
         model: existing_model,
+        reasoning_effort: None,
         presence: Presence::Available,
         observed_at: Some(now),
     })
@@ -1986,6 +1989,13 @@ async fn inspect_session_for_binding(
         .map(ToOwned::to_owned)
         .or(existing_model);
 
+    let item_effort = inspected
+        .get("reasoningEffort")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+
     Ok(Session {
         id: sid.to_string(),
         name: item_name,
@@ -1993,6 +2003,7 @@ async fn inspect_session_for_binding(
         can_rename: item_rt == "codex",
         runtime: item_rt,
         model: item_model,
+        reasoning_effort: item_effort,
         presence: presence_from_session_status(status, archived),
         observed_at: Some(now),
     })
@@ -2135,42 +2146,15 @@ async fn add_member(
                     rid,
                 ));
             }
-            if model.contains('\0') {
-                return Err(AppError::new(
-                    DomainError::invalid_input("validation_error", "Validation error"),
-                    rid,
-                ));
-            }
-            let model_trimmed = model.trim().to_string();
-            if model_trimmed.is_empty() || model_trimmed.chars().count() > 200 {
-                return Err(AppError::new(
-                    DomainError::invalid_input("validation_error", "Model cannot be blank"),
-                    rid,
-                ));
-            }
             let rt = parse_strict_runtime(&runtime).map_err(|e| AppError::new(e, rid.clone()))?;
-            let effort = match reasoning_effort {
-                None => None,
-                Some(raw) => {
-                    if raw.contains('\0') {
-                        return Err(AppError::new(
-                            DomainError::invalid_input("validation_error", "Validation error"),
-                            rid,
-                        ));
-                    }
-                    let trimmed = raw.trim();
-                    if trimmed.is_empty() || trimmed.chars().count() > 64 {
-                        return Err(AppError::new(
-                            DomainError::invalid_input(
-                                "validation_error",
-                                "Reasoning effort cannot be blank",
-                            ),
-                            rid,
-                        ));
-                    }
-                    Some(trimmed.to_string())
-                }
-            };
+            let (model_trimmed, effort) = sessions::resolve_new_session_model_and_effort(
+                &state,
+                rt,
+                model.as_deref(),
+                reasoning_effort.as_deref(),
+                &rid,
+            )
+            .await?;
 
             if let Some(ref gid) = group_id {
                 let groups = state
@@ -2248,6 +2232,13 @@ async fn add_member(
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
                 .or(Some(model_trimmed));
+            let item_effort = created
+                .get("reasoningEffort")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or(effort);
             let presence = match presence_from_session_status(status, false) {
                 Presence::Unknown => Presence::Available,
                 other => other,
@@ -2260,6 +2251,7 @@ async fn add_member(
                     can_rename: item_rt == "codex",
                     runtime: item_rt,
                     model: item_model,
+                    reasoning_effort: item_effort,
                     presence,
                     observed_at: Some(now),
                 },
@@ -3251,6 +3243,7 @@ mod tests {
                     provider: "antigravity".into(),
                     runtime: "antigravity".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: false,
@@ -3776,6 +3769,7 @@ mod tests {
                     provider: "antigravity".into(),
                     runtime: "antigravity".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: false,
@@ -4090,6 +4084,7 @@ mod tests {
                     provider: "openai".into(),
                     runtime: "codex".into(),
                     model: Some("gpt-5.4".into()),
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: true,
@@ -4564,6 +4559,7 @@ mod tests {
                     provider: "openai".into(),
                     runtime: "codex".into(),
                     model: Some("gpt-5.4".into()),
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: true,
@@ -4906,6 +4902,7 @@ mod tests {
                     provider: "antigravity".into(),
                     runtime: "antigravity".into(),
                     model: Some("gemini-3-pro".into()),
+                    reasoning_effort: None,
                     presence: Presence::Offline,
                     observed_at: Some(now),
                     can_rename: false,

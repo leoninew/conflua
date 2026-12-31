@@ -16,14 +16,15 @@
 
 - **Agent（`runtime`）与 `model`**：
   - 用户已同时说明 Agent（`codex` / `antigravity` / `grok` / `claude`）与 `model`：用 `session_models(runtime=RUNTIME)` 核对可用后直接 `member_add`。
-  - **用户未提及 Agent 或未提及 `model`**：先查 `session_models` 拿到实际可用选项，一次性向用户确认拟增角色与所选 Agent/模型，收到答复后立即创建。
+  - 用户已说明 Agent 但未提及 `model`：先查 `session_models(runtime=RUNTIME)`，若返回项已有 `isDefault: true`（已配置默认模型或仅有 1 个可选模型），**直接采用该模型（或省略 `model` 由服务端自动解析），无需再次向用户确认模型**。
+  - **仅在未提及 Agent，或目标 Agent 存在多个可选模型且未配置默认模型时**：先查 `session_models` 拿到实际可用选项，一次性向用户确认拟增角色与所选 Agent/模型，收到答复后立即创建。
   - 若已有可复用的历史会话（`member_sessions`）且用户希望复用，改用 `session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME}`（不传 `model` 与 `reasoningEffort`；仅限与目标频道同一 `workingPath` 的会话）。
 - **推理强度（`reasoningEffort`）**：
   - 用户明确指定时，核对 `supportedReasoningEfforts` 后传入。
-  - **用户未提及时，默认 `"high"`**：
-    - `supportedReasoningEfforts` 包含 `"high"`：传 `"reasoningEffort": "high"`。
-    - 目标模型不支持推理强度（列表为空或无此字段）：省略 `reasoningEffort`。
-    - 支持推理强度但不含 `"high"`：取最接近的高档位（或 `defaultReasoningEffort`），建完顺口告知用户。
+  - **用户未提及时，优先采用设置页为该模型配置的 `effectiveReasoningEffort`（或省略 `reasoningEffort` 由服务端自动套用；未自定义时默认 `"high"`）**：
+    - `effectiveReasoningEffort` 非空时直接传该值（或省略交由服务端套用）。
+    - 目标模型不支持推理强度（`supportedReasoningEfforts` 为空或无此字段）：省略 `reasoningEffort`。
+    - 支持推理强度但不含 `"high"` 且未自定义时：服务端按模型自带 `defaultReasoningEffort` 或首个支持档位兜底，建完顺口告知用户。
 
 ## 3. 创建与启动一步到位
 

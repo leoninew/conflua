@@ -479,6 +479,7 @@ pub struct AcpRuntimeAdapter<D: AcpDialect> {
     terminal_event_cb: Arc<RwLock<Option<AcpTerminalEventHandler>>>,
     terminal_hub: Option<TerminalHub>,
     allow_busy_prompt: bool,
+    effort_resolver: Option<crate::traits::ModelEffortResolver>,
 }
 
 impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
@@ -498,7 +499,13 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             terminal_event_cb: Arc::new(RwLock::new(None)),
             terminal_hub: None,
             allow_busy_prompt,
+            effort_resolver: None,
         }
+    }
+
+    pub fn with_effort_resolver(mut self, resolver: crate::traits::ModelEffortResolver) -> Self {
+        self.effort_resolver = Some(resolver);
+        self
     }
 
     pub fn with_notification_handler(mut self, handler: AcpNotificationHandler) -> Self {
@@ -712,6 +719,7 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         cwd: &str,
         model: Option<&str>,
         reasoning_effort: Option<&str>,
+        resume_effort_mode: bool,
     ) -> RuntimeResult<Arc<ManagedAcpSession>> {
         if self.config.conflua_url.trim().is_empty() {
             return Err(RuntimeError::Configuration {
@@ -809,18 +817,97 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         }
         let req_model = model.map(str::trim).filter(|s| !s.is_empty());
         let req_effort = reasoning_effort.map(str::trim).filter(|s| !s.is_empty());
-        if req_model.is_some() || req_effort.is_some() {
-            state = match self
-                .dialect
-                .apply_model_and_effort(&rpc, session_id, state, req_model, req_effort)
-                .await
-            {
-                Ok(next) => next,
-                Err(err) => {
-                    rpc.close().await;
-                    return Err(err);
+        if resume_effort_mode {
+            if req_effort.is_some() || self.effort_resolver.is_some() {
+                let configured = self
+                    .effort_resolver
+                    .as_ref()
+                    .and_then(|f| f(state.current_model_id.as_deref()));
+                let target_effort = conflua_domain::preferences::resolve_resume_reasoning_effort(
+                    req_effort,
+                    configured.as_deref(),
+                    &state.thought_levels,
+                );
+                if let Some(eff) = target_effort {
+                    if state.current_reasoning_effort.as_deref() != Some(eff.as_str()) {
+                        match self
+                            .dialect
+                            .apply_model_and_effort(
+                                &rpc,
+                                session_id,
+                                state.clone(),
+                                None,
+                                Some(&eff),
+                            )
+                            .await
+                        {
+                            Ok(next) => state = next,
+                            Err(err) => {
+                                tracing::warn!(
+                                    runtime = self.dialect.runtime().as_str(),
+                                    session_id = %session_id,
+                                    effort = %eff,
+                                    error = %err,
+                                    "failed to restore reasoning effort on ACP resume; continuing"
+                                );
+                            }
+                        }
+                    }
                 }
-            };
+            }
+        } else {
+            if req_model.is_some() || req_effort.is_some() {
+                state = match self
+                    .dialect
+                    .apply_model_and_effort(&rpc, session_id, state, req_model, req_effort)
+                    .await
+                {
+                    Ok(next) => next,
+                    Err(err) => {
+                        rpc.close().await;
+                        return Err(err);
+                    }
+                };
+            }
+            if req_effort.is_none()
+                && self.effort_resolver.is_some()
+                && !state.thought_levels.is_empty()
+            {
+                let configured = self
+                    .effort_resolver
+                    .as_ref()
+                    .and_then(|f| f(state.current_model_id.as_deref()));
+                if let Some(eff) = conflua_domain::preferences::resolve_resume_reasoning_effort(
+                    None,
+                    configured.as_deref(),
+                    &state.thought_levels,
+                ) {
+                    if state.current_reasoning_effort.as_deref() != Some(eff.as_str()) {
+                        match self
+                            .dialect
+                            .apply_model_and_effort(
+                                &rpc,
+                                session_id,
+                                state.clone(),
+                                None,
+                                Some(&eff),
+                            )
+                            .await
+                        {
+                            Ok(next) => state = next,
+                            Err(err) => {
+                                tracing::warn!(
+                                    runtime = self.dialect.runtime().as_str(),
+                                    session_id = %session_id,
+                                    effort = %eff,
+                                    error = %err,
+                                    "failed to apply default reasoning effort on ACP create; continuing"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
         }
         if !state.available_models.is_empty() {
             let models: Vec<ModelInfo> = state
@@ -868,6 +955,15 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         session_id: &str,
         cwd: &str,
     ) -> RuntimeResult<Arc<ManagedAcpSession>> {
+        self.ensure_worker_with_effort(session_id, cwd, None).await
+    }
+
+    async fn ensure_worker_with_effort(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        preferred_effort: Option<&str>,
+    ) -> RuntimeResult<Arc<ManagedAcpSession>> {
         if let Some(worker) = self.get_live_worker(session_id) {
             return Ok(worker);
         }
@@ -876,7 +972,8 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         if let Some(worker) = self.get_live_worker(session_id) {
             return Ok(worker);
         }
-        self.open_worker_locked(session_id, cwd, None, None).await
+        self.open_worker_locked(session_id, cwd, None, preferred_effort, true)
+            .await
     }
 
     /// Allocate a brand-new ACP session via `session/new`, close the metadata handle,
@@ -892,7 +989,7 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         let lock = self.session_open_lock(&session_id).await;
         let _guard = lock.lock().await;
         let worker = self
-            .open_worker_locked(&session_id, working_path, model, reasoning_effort)
+            .open_worker_locked(&session_id, working_path, model, reasoning_effort, false)
             .await?;
         self.invalidate_session_list_cache();
         Ok(worker.snapshot())
@@ -924,6 +1021,16 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         &self,
         session_id: &str,
         cwd: &str,
+    ) -> RuntimeResult<SessionInfo> {
+        self.resume_session_info_with_effort(session_id, cwd, None)
+            .await
+    }
+
+    pub async fn resume_session_info_with_effort(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        preferred_effort: Option<&str>,
     ) -> RuntimeResult<SessionInfo> {
         if let Some(worker) = self.get_live_worker(session_id) {
             return Ok(worker.snapshot());
@@ -962,7 +1069,9 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
                 ),
             });
         };
-        let worker = self.ensure_worker(session_id, &resolved_cwd).await?;
+        let worker = self
+            .ensure_worker_with_effort(session_id, &resolved_cwd, preferred_effort)
+            .await?;
         let mut snap = worker.snapshot();
         let has_real_summary_title = !summary.name.trim().is_empty()
             && !summary.name.eq_ignore_ascii_case(session_id)
@@ -986,11 +1095,22 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         session_id: &str,
         cwd: Option<&str>,
     ) -> RuntimeResult<(Option<String>, Option<String>, Vec<ModelInfo>)> {
+        self.session_model_state_with_effort(session_id, cwd, None)
+            .await
+    }
+
+    pub async fn session_model_state_with_effort(
+        &self,
+        session_id: &str,
+        cwd: Option<&str>,
+        preferred_effort: Option<&str>,
+    ) -> RuntimeResult<(Option<String>, Option<String>, Vec<ModelInfo>)> {
         let worker = match self.get_live_worker(session_id) {
             Some(w) => w,
             None => {
                 let resolved_cwd = cwd.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(".");
-                self.ensure_worker(session_id, resolved_cwd).await?
+                self.ensure_worker_with_effort(session_id, resolved_cwd, preferred_effort)
+                    .await?
             }
         };
         let state = worker.open_state();
@@ -1282,7 +1402,11 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
     ) -> BoxFuture<'a, RuntimeResult<DeliveryReceipt>> {
         Box::pin(async move {
             let worker = self
-                .ensure_worker(&request.target_session_id, &request.workspace_path)
+                .ensure_worker_with_effort(
+                    &request.target_session_id,
+                    &request.workspace_path,
+                    request.preferred_reasoning_effort.as_deref(),
+                )
                 .await?;
             worker
                 .submit_prompt(request.render_text(), &request.images)
@@ -1423,6 +1547,7 @@ mod tests {
             capabilities: vec![],
             images: vec![],
             steer_if_active: false,
+            preferred_reasoning_effort: None,
         }
     }
 
@@ -2865,5 +2990,106 @@ for line in sys.stdin:
         assert_eq!(spawns_after, 1);
 
         agy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn acp_create_and_resume_apply_dynamic_effort_and_degrade_on_unsupported() {
+        let dir = tempdir().unwrap();
+        let script = dir.path().join("dynamic_effort_grok.py");
+        let body = r#"import json, sys
+sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+sys.stdout.reconfigure(encoding="utf-8", errors="strict")
+
+current_model = "grok-4"
+current_effort = "low"
+efforts = ["low", "medium", "high"]
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def config_opts():
+    return [
+        {"id": "model", "currentValue": current_model, "options": [{"value": "grok-4"}]},
+        {"id": "reasoning_effort", "currentValue": current_effort, "options": [{"value": e} for e in efforts]},
+    ]
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params") or {}
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+    elif m == "session/new":
+        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "11111111-1111-4111-8111-111111111111"}})
+    elif m == "session/close":
+        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+    elif m == "session/list":
+        send({"jsonrpc": "2.0", "id": rid, "result": {"sessions": [{"sessionId": "11111111-1111-4111-8111-111111111111", "title": "Grok Worker", "cwd": "/tmp"}]}})
+    elif m == "session/resume":
+        send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": config_opts()}})
+    elif m == "session/set_config_option":
+        if params.get("configId") == "model":
+            current_model = params.get("value")
+        elif params.get("configId") == "reasoning_effort":
+            current_effort = params.get("value")
+        send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": config_opts()}})
+    else:
+        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+"#;
+        fs::write(&script, body).unwrap();
+
+        // 1. Create without explicit effort dynamically applies default "high" against Grok thought_levels.
+        let grok = AcpRuntimeAdapter::new(
+            GrokDialect,
+            AcpLaunchConfig::new(
+                vec![
+                    "python3".into(),
+                    script.display().to_string(),
+                    "agent".into(),
+                ],
+                "http://127.0.0.1:9081",
+            ),
+        )
+        .with_effort_resolver(Arc::new(|_| None));
+        let created = grok
+            .create_session("/tmp", Some("grok-4"), None)
+            .await
+            .unwrap();
+        assert_eq!(created.reasoning_effort.as_deref(), Some("high"));
+        grok.close_session(&created.id).await.unwrap();
+
+        // 2. Resume prioritizes stored effort ("medium") over configured ("low") / default ("high").
+        let grok_with_cfg = AcpRuntimeAdapter::new(
+            GrokDialect,
+            AcpLaunchConfig::new(
+                vec![
+                    "python3".into(),
+                    script.display().to_string(),
+                    "agent".into(),
+                ],
+                "http://127.0.0.1:9081",
+            ),
+        )
+        .with_effort_resolver(Arc::new(|_| Some("low".into())));
+        let resumed = grok_with_cfg
+            .resume_session_info_with_effort(&created.id, "/tmp", Some("medium"))
+            .await
+            .unwrap();
+        assert_eq!(resumed.reasoning_effort.as_deref(), Some("medium"));
+        grok_with_cfg.close_session(&created.id).await.unwrap();
+
+        // 3. Unsupported stored effort ("ultra") falls back to configured ("low") and never blocks resume.
+        let degraded = grok_with_cfg
+            .resume_session_info_with_effort(&created.id, "/tmp", Some("ultra"))
+            .await
+            .unwrap();
+        assert_eq!(degraded.reasoning_effort.as_deref(), Some("low"));
+        grok_with_cfg.shutdown().await;
+        grok.shutdown().await;
     }
 }

@@ -12,12 +12,12 @@ pub struct SessionArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum SessionCommand {
-    /// 通过服务端创建指定运行时、模型与推理强度的智能体会话
+    /// 通过服务端创建指定运行时的智能体会话（省略 --model 时按默认模型解析）
     Create {
         #[arg(long)]
         cwd: String,
         #[arg(short = 'm', long = "model")]
-        model: String,
+        model: Option<String>,
         #[arg(long, value_enum, default_value_t = AgentRuntimeArg::Codex)]
         runtime: AgentRuntimeArg,
         #[arg(long = "reasoning-effort")]
@@ -70,7 +70,12 @@ pub async fn run(client: &ConfluaClient, args: SessionArgs) -> ClientResult {
             reasoning_effort,
         } => {
             client
-                .session_create(&cwd, &model, runtime.as_str(), reasoning_effort.as_deref())
+                .session_create(
+                    &cwd,
+                    model.as_deref(),
+                    runtime.as_str(),
+                    reasoning_effort.as_deref(),
+                )
                 .await
         }
         SessionCommand::Models {

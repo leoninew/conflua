@@ -1164,6 +1164,7 @@ mod tests {
                     runtime: "codex".into(),
                     presence: Presence::Available,
                     model: Some("gpt-5.4".into()),
+                    reasoning_effort: None,
                     observed_at: Some(now),
                 },
             )

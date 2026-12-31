@@ -175,7 +175,8 @@ struct CreateSessionBody {
     runtime: String,
     #[serde(alias = "cwd", alias = "working_path")]
     working_path: String,
-    model: String,
+    #[serde(default)]
+    model: Option<String>,
     #[serde(default, alias = "reasoning_effort")]
     reasoning_effort: Option<String>,
 }
@@ -286,25 +287,190 @@ pub(super) async fn remember_runtime_from_storage(state: &AppState, session_id: 
     }
 }
 
+pub(super) async fn resolve_new_session_model_and_effort(
+    state: &AppState,
+    runtime: AgentRuntime,
+    requested_model: Option<&str>,
+    requested_effort: Option<&str>,
+    rid: &str,
+) -> Result<(String, Option<String>), AppError> {
+    let explicit_model = match requested_model {
+        None => None,
+        Some(raw) => {
+            if raw.contains('\0') {
+                return Err(AppError::new(
+                    DomainError::invalid_input("validation_error", "Validation error"),
+                    rid.to_string(),
+                ));
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.chars().count() > 200 {
+                return Err(AppError::new(
+                    DomainError::invalid_input("validation_error", "Model cannot be blank"),
+                    rid.to_string(),
+                ));
+            }
+            Some(trimmed.to_string())
+        }
+    };
+    let explicit_effort = match requested_effort {
+        None => None,
+        Some(raw) => {
+            if raw.contains('\0') || raw.trim().is_empty() || raw.trim().chars().count() > 64 {
+                return Err(AppError::new(
+                    DomainError::invalid_input(
+                        "validation_error",
+                        "Reasoning effort cannot be blank",
+                    ),
+                    rid.to_string(),
+                ));
+            }
+            Some(raw.trim().to_string())
+        }
+    };
+
+    if let (Some(model), Some(effort)) = (explicit_model.as_ref(), explicit_effort.as_ref()) {
+        return Ok((model.clone(), Some(effort.clone())));
+    }
+
+    let prefs = state.preferences.load().ok();
+    let agent_prefs = prefs
+        .as_ref()
+        .and_then(|p| conflua_domain::preferences::agent_prefs_for(p, runtime.as_str()));
+
+    let options = if explicit_model.is_none() {
+        let val = state
+            .runtime_adapter
+            .list_session_models(runtime.as_str(), false)
+            .await
+            .map_err(|e| AppError::new(e, rid.to_string()))?;
+        val.as_array().cloned().unwrap_or_default()
+    } else {
+        state
+            .runtime_adapter
+            .list_session_models(runtime.as_str(), true)
+            .await
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+    };
+
+    let model = match explicit_model {
+        Some(m) => m,
+        None => {
+            let selectable_ids: Vec<String> = options
+                .iter()
+                .filter_map(|item| {
+                    item.get("model")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned)
+                })
+                .collect();
+            let resolved = conflua_domain::preferences::resolve_effective_default_model(
+                &selectable_ids,
+                agent_prefs.and_then(|a| a.default_model.as_deref()),
+            )
+            .map(ToOwned::to_owned);
+            match resolved {
+                Some(m) => m,
+                None => {
+                    return Err(AppError::new(
+                        DomainError::invalid_input(
+                            "validation_error",
+                            "未配置默认模型或存在多个可选模型，请在设置页配置默认模型或显式传入 model",
+                        ),
+                        rid.to_string(),
+                    ));
+                }
+            }
+        }
+    };
+
+    let effort = match explicit_effort {
+        Some(e) => Some(e),
+        None => {
+            let configured = agent_prefs
+                .and_then(|a| a.model_reasoning_efforts.as_ref())
+                .and_then(|map| map.get(&model))
+                .map(String::as_str);
+            let opt = options.iter().find(|item| {
+                item.get("model")
+                    .or_else(|| item.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    == Some(model.as_str())
+            });
+            if let Some(opt) = opt {
+                let supported: Vec<String> = opt
+                    .get("supportedReasoningEfforts")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let upstream_default = opt.get("defaultReasoningEffort").and_then(Value::as_str);
+                if !supported.is_empty() {
+                    conflua_domain::preferences::resolve_effective_reasoning_effort(
+                        &supported,
+                        upstream_default,
+                        configured,
+                    )
+                } else {
+                    None
+                }
+            } else {
+                configured.map(ToOwned::to_owned)
+            }
+        }
+    };
+
+    Ok((model, effort))
+}
+
 async fn sync_session_model_in_storage(
     state: &AppState,
     resolved: &ResolvedMemberSession,
     catalog: &serde_json::Value,
 ) {
-    let Some(current_model) = catalog
+    let current_model = catalog
         .get("currentModel")
         .and_then(|v| v.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return;
+        .filter(|s| !s.is_empty());
+    let current_effort = catalog
+        .get("currentReasoningEffort")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let clear_effort_for_non_reasoning_model = current_model.is_some()
+        && current_effort.is_none()
+        && catalog
+            .get("currentModelReasoningEfforts")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty);
+    let effort_update = if current_effort.is_some() {
+        Some(current_effort)
+    } else if clear_effort_for_non_reasoning_model {
+        Some(None)
+    } else {
+        None
     };
+    if current_model.is_none() && effort_update.is_none() {
+        return;
+    }
     if let Err(err) = state
         .storage
         .update_session_model_atomic(
             &resolved.room_id,
             &resolved.session_id,
-            Some(current_model),
+            current_model,
+            effort_update,
             Utc::now(),
         )
         .await
@@ -452,9 +618,12 @@ async fn member_resume(
         ));
     }
 
+    let stored_effort = stored_session
+        .as_ref()
+        .and_then(|s| s.reasoning_effort.as_deref());
     let res = state
         .runtime_adapter
-        .resume_session(&sid, &cwd)
+        .resume_session_with_effort(&sid, &cwd, stored_effort)
         .await
         .map_err(|mut e| {
             if !e.extra.contains_key("sessionId") {
@@ -493,6 +662,11 @@ async fn member_resume(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let resumed_effort = res
+        .get("reasoningEffort")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let effective_runtime = res
         .get("runtime")
         .and_then(Value::as_str)
@@ -512,6 +686,7 @@ async fn member_resume(
             effective_runtime,
             resumed_name,
             resumed_model,
+            resumed_effort,
             Utc::now(),
         )
         .await
@@ -631,6 +806,7 @@ async fn member_close_session(
             &runtime,
             None,
             None,
+            None,
             now,
         )
         .await
@@ -679,12 +855,16 @@ async fn member_get_models(
     }
     let res = state
         .runtime_adapter
-        .member_model_catalog(
+        .member_model_catalog_with_effort(
             &resolved.runtime,
             &resolved.session_id,
             &resolved.cwd,
             resolved.session.as_ref().and_then(|s| s.model.as_deref()),
             resolved.session.as_ref().map(|s| s.provider.as_str()),
+            resolved
+                .session
+                .as_ref()
+                .and_then(|s| s.reasoning_effort.as_deref()),
         )
         .await
         .map_err(|e| AppError::new(e, rid))?;
@@ -810,8 +990,7 @@ async fn create_session(
     JsonBody(body): JsonBody<CreateSessionBody>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    if body.runtime.contains('\0') || body.working_path.contains('\0') || body.model.contains('\0')
-    {
+    if body.runtime.contains('\0') || body.working_path.contains('\0') {
         return Err(AppError::new(
             DomainError::invalid_input("validation_error", "Validation error"),
             rid,
@@ -827,31 +1006,22 @@ async fn create_session(
     }
     let normalized_cwd =
         normalize_absolute_workspace_path(raw_cwd).map_err(|e| AppError::new(e, rid.clone()))?;
-    let model = body.model.trim();
-    if model.is_empty() || model.chars().count() > 200 {
-        return Err(AppError::new(
-            DomainError::invalid_input("validation_error", "Model cannot be blank"),
-            rid,
-        ));
-    }
-    let effort = match body.reasoning_effort.as_deref() {
-        Some(raw) => {
-            if raw.contains('\0') || raw.trim().is_empty() || raw.trim().chars().count() > 64 {
-                return Err(AppError::new(
-                    DomainError::invalid_input(
-                        "validation_error",
-                        "Reasoning effort cannot be blank",
-                    ),
-                    rid,
-                ));
-            }
-            Some(raw.trim())
-        }
-        None => None,
-    };
+    let (model, effort) = resolve_new_session_model_and_effort(
+        &state,
+        runtime,
+        body.model.as_deref(),
+        body.reasoning_effort.as_deref(),
+        &rid,
+    )
+    .await?;
     let created = state
         .runtime_adapter
-        .create_session(runtime.as_str(), &normalized_cwd, Some(model), effort)
+        .create_session(
+            runtime.as_str(),
+            &normalized_cwd,
+            Some(&model),
+            effort.as_deref(),
+        )
         .await
         .map_err(|e| AppError::new(e, rid))?;
 
@@ -1101,10 +1271,16 @@ async fn list_session_candidates(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let obs_effort = item
+                .get("reasoningEffort")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             if m.presence != presence
                 || m.activity != activity
                 || obs_name.is_some()
                 || obs_model.is_some()
+                || obs_effort.is_some()
             {
                 let _ = state
                     .storage
@@ -1118,6 +1294,7 @@ async fn list_session_candidates(
                         runtime_enum.as_str(),
                         obs_name,
                         obs_model,
+                        obs_effort,
                         observed_at,
                     )
                     .await;
@@ -1910,6 +2087,7 @@ mod tests {
                     provider: "openai".into(),
                     runtime: "codex".into(),
                     model: Some("gpt-5.4".into()),
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: true,
@@ -2015,11 +2193,24 @@ mod tests {
         assert!(obj.get("updatedAt").is_none());
         assert!(obj.get("extra").is_none());
 
-        let (st, err) = req_json(
+        // Single selectable model auto-selects default model when `model` is omitted (D05).
+        let (st, auto_created) = req_json(
             &app,
             "POST",
             "/api/session",
             Some(json!({ "runtime": "codex", "cwd": ws })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(auto_created["requestedModel"], "gpt-5.4");
+
+        // Explicit blank `model` is still rejected with 422 validation_error.
+        let (st, err) = req_json(
+            &app,
+            "POST",
+            "/api/session",
+            Some(json!({ "runtime": "codex", "cwd": ws, "model": "   " })),
             None,
         )
         .await;
@@ -2221,6 +2412,13 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(patched["currentModel"], "gpt-5.4-mini");
+        let saved_sess = storage
+            .find_session("r1", sid)
+            .await
+            .unwrap()
+            .expect("session row exists");
+        assert_eq!(saved_sess.model.as_deref(), Some("gpt-5.4-mini"));
+        assert_eq!(saved_sess.reasoning_effort.as_deref(), Some("low"));
         let after_events = storage
             .list_room_events_after("r1", "c_def", 0, 200)
             .await
@@ -2248,5 +2446,196 @@ mod tests {
         assert_eq!(err["outcome"], "partial");
         assert_eq!(err["phase"], "binding_check");
         assert_eq!(err["recovery"], "refresh_session");
+    }
+
+    #[tokio::test]
+    async fn session_create_optional_model_resolves_default_and_effort_from_preferences() {
+        struct MultiModelMock;
+        impl RuntimeAdapterPort for MultiModelMock {
+            fn list_models<'a>(
+                &'a self,
+                runtime: &'a str,
+                session_id: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_models(runtime, session_id)
+            }
+            fn list_sessions<'a>(
+                &'a self,
+                _runtime: &'a str,
+                _cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async { Ok(json!([])) })
+            }
+            fn list_session_models<'a>(
+                &'a self,
+                _runtime: &'a str,
+                _all: bool,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                Box::pin(async {
+                    Ok(json!([
+                        {
+                            "id": "m-a",
+                            "model": "m-a",
+                            "displayName": "Model A",
+                            "supportedReasoningEfforts": ["low", "high"]
+                        },
+                        {
+                            "id": "m-b",
+                            "model": "m-b",
+                            "displayName": "Model B",
+                            "supportedReasoningEfforts": ["low", "medium", "high", "xhigh"]
+                        }
+                    ]))
+                })
+            }
+            fn create_session<'a>(
+                &'a self,
+                runtime: &'a str,
+                cwd: &'a str,
+                model: Option<&'a str>,
+                effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                let rt = runtime.to_string();
+                let c = cwd.to_string();
+                let m = model.map(ToOwned::to_owned);
+                let e = effort.map(ToOwned::to_owned);
+                Box::pin(async move {
+                    Ok(json!({
+                        "id": "0194f1c1-1111-7000-8000-000000000077",
+                        "runtime": rt,
+                        "provider": rt,
+                        "name": "Created",
+                        "status": "idle",
+                        "archived": false,
+                        "model": m,
+                        "reasoningEffort": e,
+                        "cwd": c,
+                    }))
+                })
+            }
+            fn resume_session<'a>(
+                &'a self,
+                session_id: &'a str,
+                cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.resume_session(session_id, cwd)
+            }
+            fn interrupt_session<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.interrupt_session(session_id)
+            }
+            fn close_session<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.close_session(session_id)
+            }
+            fn update_session_model<'a>(
+                &'a self,
+                session_id: &'a str,
+                model: Option<&'a str>,
+                reasoning_effort: Option<&'a str>,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.update_session_model(session_id, model, reasoning_effort)
+            }
+            fn list_member_mcp<'a>(
+                &'a self,
+                session_id: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_member_mcp(session_id)
+            }
+            fn list_channel_skills<'a>(
+                &'a self,
+                cwd: &'a str,
+            ) -> BoxFuture<'a, Result<Value, DomainError>> {
+                NoopRuntimeAdapterPort.list_channel_skills(cwd)
+            }
+            fn apply_codex_proxy<'a>(&'a self) -> BoxFuture<'a, Result<(), DomainError>> {
+                NoopRuntimeAdapterPort.apply_codex_proxy()
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("db.sqlite");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 2).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let ws = dir.path().to_string_lossy().to_string();
+        let state = AppState::new(
+            AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap()
+        .with_runtime_adapter(Arc::new(MultiModelMock));
+        let app = crate::build_app(state);
+
+        // Multiple selectable models without defaultModel -> 422 validation_error
+        let (st, err) = req_json(
+            &app,
+            "POST",
+            "/api/session",
+            Some(json!({ "runtime": "codex", "cwd": ws })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err["code"], "validation_error");
+
+        // Configure defaultModel="m-b" and modelReasoningEfforts={"m-b":"xhigh"} -> 201 with resolved values
+        let (st, _prefs) = req_json(
+            &app,
+            "PATCH",
+            "/api/preferences",
+            Some(json!({
+                "agents": {
+                    "codex": {
+                        "defaultModel": "m-b",
+                        "modelReasoningEfforts": { "m-b": "xhigh" }
+                    }
+                }
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, created) = req_json(
+            &app,
+            "POST",
+            "/api/session",
+            Some(json!({ "runtime": "codex", "cwd": ws })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(created["requestedModel"], "m-b");
+        assert_eq!(created["reasoningEffort"], "xhigh");
+
+        // Explicitly specifying model="m-a" without reasoningEffort falls back to "high" (D01)
+        let (st, created_a) = req_json(
+            &app,
+            "POST",
+            "/api/session",
+            Some(json!({ "runtime": "codex", "cwd": ws, "model": "m-a" })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(created_a["requestedModel"], "m-a");
+        assert_eq!(created_a["reasoningEffort"], "high");
+
+        // Filtering models to exclude defaultModel clears defaultModel automatically
+        let (st, updated_prefs) = req_json(
+            &app,
+            "PATCH",
+            "/api/preferences",
+            Some(json!({ "agents": { "codex": { "models": ["m-a"] } } })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(updated_prefs["agents"]["codex"]["defaultModel"], "");
     }
 }

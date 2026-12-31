@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, watch } from "vue";
 
+import { resolveEffectiveReasoningEffort } from "@/domains/settings/agentModels";
 import { appCacheKey } from "@/services/cacheKeys";
 import type {
   AgentRuntime,
@@ -179,17 +180,11 @@ export function resolveReasoningEffort(
   option: SessionModelOption | undefined,
   preferred?: string,
 ): string {
-  const supported = option?.supportedReasoningEfforts ?? [];
-  if (!supported.length) {
-    return "";
-  }
-  if (preferred && supported.includes(preferred)) {
-    return preferred;
-  }
-  if (option?.defaultReasoningEffort && supported.includes(option.defaultReasoningEffort)) {
-    return option.defaultReasoningEffort;
-  }
-  return supported[0] ?? "";
+  return resolveEffectiveReasoningEffort(
+    option?.supportedReasoningEfforts,
+    option?.defaultReasoningEffort,
+    preferred,
+  );
 }
 
 export function currentModelEfforts(catalog: SessionModelCatalog | undefined): string[] {

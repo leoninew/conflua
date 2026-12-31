@@ -40,7 +40,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 
 正确步骤（注意区分新频道 `NEW_CH` 与当前原频道 `OLD_CH`）：
 1. 调 `channel_create(room_id=ROOM, name=NAME, use_worktree=True, worktree_name=SLUG, base_branch=BASE)`（或按需 `use_worktree=False`）建频道；可先调 `room_worktree_context(room_id=ROOM)` 查主仓当前分支与可选基准分支。启用 worktree 时 `worktree_name` 推荐传可读英文短名（如 `ai-mcp`），会在主仓同级目录创建 `<parent>/<repo>-<slug>` 与分支 `conflua/<slug>`（不传时自动推导短名）；`base_branch` 留空沿用主仓当前 `HEAD` 并自动记录分支名，传入不存在引用直接报 `worktree_base_branch_not_found` 而绝不静默回退 `HEAD`。记下 `NEW_CH`、分支、`baseBranch` 与 `workingPath`。
-2. 跨频道调 `member_add(channel_id=NEW_CH, name=NAME, session={"kind": "new", "model": MODEL, "runtime": RUNTIME, ...})` 在新目录创建主责/执行成员（先查 `session_models`；用户未指定运行时或模型时先确认；`kind` 必须是 `"new"`）。
+2. 跨频道调 `member_add(channel_id=NEW_CH, name=NAME, session={"kind": "new", "runtime": RUNTIME, ...})` 在新目录创建主责/执行成员（先查 `session_models`；若用户指定了运行时且返回项存在 `isDefault: true`——已配置默认模型或仅 1 个可选模型——可直接采用或省略 `model`，无需追问；仅在未指定运行时或存在多个可选模型且未设默认模型时向用户确认；`kind` 必须是 `"new"`）。
 3. 回到**当前原频道 `OLD_CH`**，调 `message_publish(channel_id=OLD_CH, ...)` 向 `用户` 汇报新频道名/ID/分支/`workingPath` 与已建成员，并附一段**可直接复制粘贴的交接提示词**（写清任务目标、文档与基线路径、约束和检查项），请用户切到 `NEW_CH` 粘贴并 `@` 新成员启动。
 
 - **Worktree 目录约定**：无论通过 Conflua 建频道还是手工建独立 worktree，均统一建在主仓同级目录 `<parent>/<repo>-<slug>`（不建在用户目录或仓库内部子目录）；不建频道时也可用本机 CLI `conflua worktree create <slug> [--repo PATH] [--branch NAME] [--base-branch REF]`（非强制；从已有 linked worktree 执行时，仍以主仓库名建同级 `<parent>/<repo>-<slug>`，默认起始提交取当前 checkout 的 `HEAD`，传 `--base-branch` 时严格解析并记录 `baseBranch`）。
@@ -48,14 +48,14 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 ## 管理成员与智能体会话
 
 `member_add` 覆盖三种场景（`runtime` 可选 `codex`/`antigravity`/`grok`/`claude`，默认 `codex`）：
-- **添加会话**：先 `session_models(runtime=RUNTIME)` 查模型与 `supportedReasoningEfforts`，再 `member_add(channel_id=CH, name=NAME, session={"kind": "new", "model": MODEL, "runtime": RUNTIME, "reasoningEffort": EFFORT})`（在目标频道 `workingPath` 建会话并绑定，默认 `hosting_mode="managed"`）。
+- **添加会话**：先 `session_models(runtime=RUNTIME)` 查模型、`isDefault`、`configuredReasoningEffort`、`effectiveReasoningEffort` 与 `supportedReasoningEfforts`，再 `member_add(channel_id=CH, name=NAME, session={"kind": "new", "runtime": RUNTIME, "model": MODEL?, "reasoningEffort": EFFORT?})`（在目标频道 `workingPath` 建会话并绑定，默认 `hosting_mode="managed"`；省略 `model` 时服务端自动采用默认模型或唯一可选模型，多可选且未设默认时返回 `422`；省略 `reasoningEffort` 时自动采用该模型的设置页配置或默认 `"high"`）。
 - **已有会话**：仅限同 `workingPath` 会话；先 `member_sessions(channel_id=CH, runtime=RUNTIME)` 筛选，再 `member_add(channel_id=CH, name=NAME, session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME, "hostingMode": "managed"|"external"})`（不传模型或推理强度；外部终端/IDE 中正在交互的会话必须传 `"external"` 防止 Conflua 二次拉起子进程撞车）。
 - **未绑定成员**：省略 `session`，后续用 `member_bind(..., hosting_mode="managed"|"external")` 绑定。
 
 | 动作 | MCP | CLI（原子命令） |
 | --- | --- | --- |
 | 查模型 / 候选会话 | `session_models(runtime=..., include_all=False)` / `member_sessions(channel_id=CH, runtime=...)` | `conflua session models [--runtime ...] [--all]` / `conflua member sessions --channel-id CH [--runtime ...]` |
-| 添加成员 / 独立建会话 | `member_add(channel_id=CH, name=..., session=..., group_id=...)` / `session_create(cwd=..., model=..., runtime=...)` | `session create` + `member create` + `member bind [--hosting-mode managed\|external]` |
+| 添加成员 / 独立建会话 | `member_add(channel_id=CH, name=..., session=..., group_id=...)` / `session_create(cwd=..., model?=..., runtime=..., reasoning_effort?=...)` | `session create [--model ...]` + `member add --new [--model ...]` 或 `member create` + `member bind [--hosting-mode managed\|external]` |
 | 绑定 / 解绑 / 查绑定 | `member_bind(..., hosting_mode=...)` / `member_unbind` / `session_get` / `session_bindings` | `conflua member bind/unbind` / `conflua session get/bindings S` |
 | 改资料 / 分组 / 托管模式 / 迁移频道 / 会话名 | `member_update(channel_id=CH, member_id=M, name=..., group_id=..., clear_group=..., hosting_mode=..., target_channel_id=..., session_name=...)` | `conflua member update M --channel-id CH [--name ...] [--group-id ...\|--ungroup] [--hosting-mode managed\|external] [--target-channel-id CH2]` / `conflua session rename S --name NAME` |
 | 中断 / 恢复 / 关会话 / 换模型 | `member_interrupt` / `member_resume` / `member_close_session` / `member_model` / `member_model_update` | `conflua member interrupt/resume/close-session/model/model-update M --channel-id CH ...` |
@@ -74,12 +74,12 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 
 | 动作 | MCP | CLI |
 | --- | --- | --- |
-| 读写全局偏好 | `preferences_get()` / `preferences_update(language, theme, user_name, <rt>_path, <rt>_permission, <rt>_models, <rt>_https_proxy)` | `conflua preferences get` / `update [--<rt>-path ...] [--<rt>-permission ...] [--<rt>-models IDS] [--<rt>-https-proxy URL]` |
+| 读写全局偏好 | `preferences_get()` / `preferences_update(language, theme, user_name, <rt>_path, <rt>_permission, <rt>_models, <rt>_default_model, <rt>_model_reasoning_efforts, <rt>_https_proxy)` | `conflua preferences get` / `update [--<rt>-path ...] [--<rt>-permission ...] [--<rt>-models IDS] [--<rt>-default-model ID] [--<rt>-model-reasoning-efforts JSON] [--<rt>-https-proxy URL]` |
 | 应用 Codex 代理 | `preferences_apply_codex_proxy(confirmed=True)` | `conflua preferences apply-codex-proxy --confirm` |
 | 查技能 / 成员 MCP | `channel_skills(channel_id=CH, force_reload=False, runtime=...)`（`runtime` 支持单端或多端列表取交集） / `member_mcp(channel_id=CH, member_id=M)` | `conflua channel skills --channel-id CH [--runtime ...]` / `conflua member mcp M --channel-id CH` |
 | 成员树与分组 | `member_tree` / `member_group_create` / `member_group_update(..., move_to_root=True)` / `member_group_delete(..., close_session=...)` | `conflua member tree` / `member group create/update/delete ...` |
 
-- `<rt>` 为 `codex`/`antigravity`/`grok`/`claude`：`models` 传 `[]`（CLI `""`）恢复全部模型；`https_proxy` 仅接受 `http(s)://host[:port]`，传 `""` 清空并继承服务环境；`user_name` 传 `""` 恢复默认名。Antigravity/Grok/Claude 在下次启动或查模型时生效；Codex 需用户明确授权后调 `preferences_apply_codex_proxy(confirmed=True)` 重启共享 daemon。
+- `<rt>` 为 `codex`/`antigravity`/`grok`/`claude`：`models` 传 `[]`（CLI `""`）恢复全部模型；`default_model` 传 `""` 清空（取消勾选当前默认模型时会自动清空）；`model_reasoning_efforts` 传 `{"<modelId>": "<effort>"}`（空串值删单条、`{}` 或 CLI `""` 清空全部，未配置时默认 `"high"` 若模型支持）；`https_proxy` 仅接受 `http(s)://host[:port]`，传 `""` 清空并继承服务环境；`user_name` 传 `""` 恢复默认名。Antigravity/Grok/Claude 在下次启动或查模型时生效；Codex 需用户明确授权后调 `preferences_apply_codex_proxy(confirmed=True)` 重启共享 daemon。
 - 成员是叶节点不可作父组；`clear_group`/`move_to_root` 不与目标 `group_id` 同传。删除分组前先用 `member_tree` 核对授权范围：MCP `member_group_delete` 默认 `confirm_contents=True` 会一并删除下级组与成员；CLI `member group delete` 不传 `--confirm-contents` 仅删空组。
 
 ## 管理聊天室、频道、消息与任务

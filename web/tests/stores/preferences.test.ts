@@ -174,17 +174,23 @@ describe("preferences", () => {
       path: "grok",
       permission: "full-access",
       models: [],
+      defaultModel: "",
+      modelReasoningEfforts: {},
     });
     expect(store.agents.claude).toEqual({
       path: "claude",
       permission: "full-access",
       models: [],
+      defaultModel: "",
+      modelReasoningEfforts: {},
     });
     expect(await store.load()).toBe(true);
     expect(store.agents.antigravity).toEqual({
       path: "agy",
       permission: "full-access",
       models: ["gemini-3-pro"],
+      defaultModel: "",
+      modelReasoningEfforts: {},
     });
     expect(store.agents.grok.permission).toBe("full-access");
     expect(store.agents.claude.permission).toBe("full-access");
@@ -219,16 +225,22 @@ describe("preferences", () => {
       path: "codex",
       permission: "workspace-write",
       models: ["gpt-5.4"],
+      defaultModel: "",
+      modelReasoningEfforts: {},
     });
     expect(store.agents.antigravity).toEqual({
       path: "C:/bin/agy.exe",
       permission: "sandbox-auto",
       models: [],
+      defaultModel: "",
+      modelReasoningEfforts: {},
     });
     expect(store.agents.claude).toEqual({
       path: "C:/bin/claude.exe",
       permission: "accept-edits",
       models: ["claude-sonnet-4-5"],
+      defaultModel: "",
+      modelReasoningEfforts: {},
       HTTPS_PROXY: "",
     });
   });
@@ -363,7 +375,67 @@ describe("preferences", () => {
     expect(fetchMemberModels).toHaveBeenCalledTimes(2);
     expect(await store.saveAgents({ claude: { models: ["group/ds"] } })).toBe(true);
     expect(fetchMemberModels).toHaveBeenCalledTimes(3);
+
+    vi.mocked(updatePreferences).mockResolvedValue({
+      language: "en",
+      resolvedLanguage: "en",
+      theme: "system",
+      agents: {
+        codex: {
+          path: "codex",
+          permission: "workspace-write",
+          models: ["gpt-5.4"],
+          defaultModel: "gpt-5.4",
+          modelReasoningEfforts: { "gpt-5.4": "xhigh" },
+        },
+        antigravity: { path: "agy", permission: "full-access", models: [] },
+        claude: { path: "claude", permission: "default", models: ["group/ds"] },
+      },
+    });
+    expect(await store.saveAgents({ codex: { defaultModel: "gpt-5.4" } })).toBe(true);
+    expect(fetchMemberModels).toHaveBeenCalledTimes(4);
+    expect(
+      await store.saveAgents({ codex: { modelReasoningEfforts: { "gpt-5.4": "xhigh" } } }),
+    ).toBe(true);
+    expect(fetchMemberModels).toHaveBeenCalledTimes(5);
     sessionModels.unsubscribe(key);
+  });
+
+  it("confirms defaultModel and modelReasoningEfforts updates after a timeout", async () => {
+    vi.mocked(updatePreferences).mockRejectedValue(new ApiClientError("timeout", "timeout"));
+    vi.mocked(fetchPreferences).mockResolvedValue({
+      language: "en",
+      resolvedLanguage: "en",
+      theme: "system",
+      agents: {
+        codex: {
+          path: "codex",
+          permission: "full-access",
+          models: ["gpt-5.4", "o3-mini"],
+          defaultModel: "gpt-5.4",
+          modelReasoningEfforts: { "gpt-5.4": "high" },
+        },
+        antigravity: {
+          path: "agy",
+          permission: "full-access",
+          models: [],
+          defaultModel: "",
+          modelReasoningEfforts: {},
+        },
+      },
+    });
+    const store = usePreferencesStore();
+    expect(
+      await store.saveAgents({
+        codex: {
+          defaultModel: "gpt-5.4",
+          modelReasoningEfforts: { "gpt-5.4": "high", "o3-mini": "" },
+        },
+      }),
+    ).toBe(true);
+    expect(store.agents.codex.defaultModel).toBe("gpt-5.4");
+    expect(store.agents.codex.modelReasoningEfforts).toEqual({ "gpt-5.4": "high" });
+    expect(updatePreferences).toHaveBeenCalledTimes(1);
   });
 
   it("allows changing reasoning effort on a current model excluded from allowed models", async () => {

@@ -140,17 +140,61 @@ function writeCachedAppearance(
   }
 }
 
+function normalizeModelReasoningEfforts(
+  value: Record<string, string> | undefined,
+): Record<string, string> {
+  if (!value) {
+    return {};
+  }
+  const normalized: Record<string, string> = {};
+  for (const [modelId, effort] of Object.entries(value)) {
+    if (effort !== "") {
+      normalized[modelId] = effort;
+    }
+  }
+  return normalized;
+}
+
 function cloneDefaultAgents(): AgentPreferences {
   return {
-    codex: { ...DEFAULT_AGENT_PREFERENCES.codex, models: [] },
-    antigravity: { ...DEFAULT_AGENT_PREFERENCES.antigravity, models: [] },
-    grok: { ...DEFAULT_AGENT_PREFERENCES.grok, models: [] },
-    claude: { ...DEFAULT_AGENT_PREFERENCES.claude, models: [] },
+    codex: {
+      ...DEFAULT_AGENT_PREFERENCES.codex,
+      models: [],
+      defaultModel: "",
+      modelReasoningEfforts: {},
+    },
+    antigravity: {
+      ...DEFAULT_AGENT_PREFERENCES.antigravity,
+      models: [],
+      defaultModel: "",
+      modelReasoningEfforts: {},
+    },
+    grok: {
+      ...DEFAULT_AGENT_PREFERENCES.grok,
+      models: [],
+      defaultModel: "",
+      modelReasoningEfforts: {},
+    },
+    claude: {
+      ...DEFAULT_AGENT_PREFERENCES.claude,
+      models: [],
+      defaultModel: "",
+      modelReasoningEfforts: {},
+    },
   };
 }
 
 function sameStringList(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function sameStringRecord(left: Record<string, string>, right: Record<string, string>): boolean {
+  const leftEntries = Object.entries(left).filter(([, value]) => value !== "");
+  const rightEntries = Object.entries(right).filter(([, value]) => value !== "");
+  if (leftEntries.length !== rightEntries.length) {
+    return false;
+  }
+  return leftEntries.every(([key, value]) => right[key] === value);
 }
 
 function agentsMatchUpdate(
@@ -175,7 +219,11 @@ function agentsMatchUpdate(
       (requested.permission === undefined || actual.permission === requested.permission) &&
       (requested.HTTPS_PROXY === undefined ||
         (actual.HTTPS_PROXY ?? "") === requested.HTTPS_PROXY) &&
-      (requested.models === undefined || sameStringList(actual.models ?? [], requested.models))
+      (requested.models === undefined || sameStringList(actual.models ?? [], requested.models)) &&
+      (requested.defaultModel === undefined ||
+        (actual.defaultModel ?? "") === requested.defaultModel) &&
+      (requested.modelReasoningEfforts === undefined ||
+        sameStringRecord(actual.modelReasoningEfforts ?? {}, requested.modelReasoningEfforts))
     );
   });
 }
@@ -233,20 +281,36 @@ export const usePreferencesStore = defineStore("preferences", () => {
         codex: {
           ...preferences.agents.codex,
           models: [...(preferences.agents.codex.models ?? [])],
+          defaultModel: preferences.agents.codex.defaultModel ?? "",
+          modelReasoningEfforts: normalizeModelReasoningEfforts(
+            preferences.agents.codex.modelReasoningEfforts,
+          ),
         },
         antigravity: {
           ...preferences.agents.antigravity,
           models: [...(preferences.agents.antigravity.models ?? [])],
+          defaultModel: preferences.agents.antigravity.defaultModel ?? "",
+          modelReasoningEfforts: normalizeModelReasoningEfforts(
+            preferences.agents.antigravity.modelReasoningEfforts,
+          ),
         },
         grok: {
           ...DEFAULT_AGENT_PREFERENCES.grok,
           ...preferences.agents.grok,
           models: [...(preferences.agents.grok?.models ?? [])],
+          defaultModel: preferences.agents.grok?.defaultModel ?? "",
+          modelReasoningEfforts: normalizeModelReasoningEfforts(
+            preferences.agents.grok?.modelReasoningEfforts,
+          ),
         },
         claude: {
           ...DEFAULT_AGENT_PREFERENCES.claude,
           ...preferences.agents.claude,
           models: [...(preferences.agents.claude?.models ?? [])],
+          defaultModel: preferences.agents.claude?.defaultModel ?? "",
+          modelReasoningEfforts: normalizeModelReasoningEfforts(
+            preferences.agents.claude?.modelReasoningEfforts,
+          ),
         },
       };
     }
@@ -426,7 +490,14 @@ export const usePreferencesStore = defineStore("preferences", () => {
           runtimeModels.invalidate(id, options);
         }
       }
-      if (AGENT_RUNTIMES.some(({ id }) => next[id]?.models !== undefined)) {
+      if (
+        AGENT_RUNTIMES.some(
+          ({ id }) =>
+            next[id]?.models !== undefined ||
+            next[id]?.defaultModel !== undefined ||
+            next[id]?.modelReasoningEfforts !== undefined,
+        )
+      ) {
         useSessionModelsStore().invalidateAll();
       }
     }

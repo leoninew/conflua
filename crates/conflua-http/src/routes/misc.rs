@@ -149,11 +149,20 @@ fn resolved_agent_response(
         .filter(|s| !s.is_empty())
         .unwrap_or(default_permission);
     let models = agent.and_then(|a| a.models.clone()).unwrap_or_default();
+    let default_model = agent
+        .and_then(|a| a.default_model.as_deref())
+        .map(str::trim)
+        .unwrap_or("");
+    let model_reasoning_efforts = agent
+        .and_then(|a| a.model_reasoning_efforts.clone())
+        .unwrap_or_default();
     let https_proxy = agent.and_then(|a| a.https_proxy.as_deref()).unwrap_or("");
     json!({
         "path": path,
         "permission": permission,
         "models": models,
+        "defaultModel": default_model,
+        "modelReasoningEfforts": model_reasoning_efforts,
         "HTTPS_PROXY": https_proxy,
     })
 }
@@ -233,6 +242,18 @@ struct UpdateAgentSectionBody {
     permission: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_some")]
     models: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        rename = "defaultModel",
+        deserialize_with = "deserialize_some"
+    )]
+    default_model: Option<Option<String>>,
+    #[serde(
+        default,
+        rename = "modelReasoningEfforts",
+        deserialize_with = "deserialize_some"
+    )]
+    model_reasoning_efforts: Option<Option<std::collections::BTreeMap<String, String>>>,
     #[serde(default, rename = "HTTPS_PROXY", deserialize_with = "deserialize_some")]
     https_proxy: Option<Option<String>>,
 }
@@ -294,8 +315,16 @@ fn convert_agent_section_body(
     let path = reject_explicit_null(section.path, msg)?;
     let permission = reject_explicit_null(section.permission, msg)?;
     let models = reject_explicit_null(section.models, msg)?;
+    let default_model = reject_explicit_null(section.default_model, msg)?;
+    let model_reasoning_efforts = reject_explicit_null(section.model_reasoning_efforts, msg)?;
     let https_proxy = reject_explicit_null(section.https_proxy, msg)?;
-    if path.is_none() && permission.is_none() && models.is_none() && https_proxy.is_none() {
+    if path.is_none()
+        && permission.is_none()
+        && models.is_none()
+        && default_model.is_none()
+        && model_reasoning_efforts.is_none()
+        && https_proxy.is_none()
+    {
         return Err(DomainError::invalid_input(
             "validation_error",
             format!("At least one {runtime} preference is required"),
@@ -305,6 +334,8 @@ fn convert_agent_section_body(
         path,
         permission,
         models,
+        default_model,
+        model_reasoning_efforts,
         https_proxy,
         extra: Default::default(),
     })
@@ -1549,6 +1580,8 @@ mod tests {
         assert_eq!(resp["agents"]["codex"]["path"], "codex");
         assert_eq!(resp["agents"]["codex"]["permission"], "full-access");
         assert_eq!(resp["agents"]["codex"]["models"], json!([]));
+        assert_eq!(resp["agents"]["codex"]["defaultModel"], "");
+        assert_eq!(resp["agents"]["codex"]["modelReasoningEfforts"], json!({}));
         assert_eq!(resp["agents"]["codex"]["HTTPS_PROXY"], "");
         assert_eq!(resp["agents"]["antigravity"]["path"], "agy");
         assert_eq!(resp["agents"]["grok"]["path"], "grok");
@@ -1566,11 +1599,24 @@ mod tests {
             antigravity: Some(AgentPreferences {
                 https_proxy: Some("http://127.0.0.1:7890".into()),
                 models: Some(vec!["gemini-4-neon".into()]),
+                default_model: Some("gemini-4-neon".into()),
+                model_reasoning_efforts: Some(std::collections::BTreeMap::from([(
+                    "gemini-4-neon".into(),
+                    "xhigh".into(),
+                )])),
                 ..Default::default()
             }),
             ..Default::default()
         });
         let resp = preferences_response_with_system(&prefs, "zh-CN");
+        assert_eq!(
+            resp["agents"]["antigravity"]["defaultModel"],
+            "gemini-4-neon"
+        );
+        assert_eq!(
+            resp["agents"]["antigravity"]["modelReasoningEfforts"],
+            json!({ "gemini-4-neon": "xhigh" })
+        );
         assert_eq!(resp["language"], "en");
         assert_eq!(resp["resolvedLanguage"], "en");
         assert_eq!(resp["agents"]["antigravity"]["path"], "agy");

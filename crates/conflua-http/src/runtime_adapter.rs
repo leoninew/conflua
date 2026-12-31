@@ -355,12 +355,38 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
         stored_model: Option<&'a str>,
         stored_provider: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        self.member_model_catalog_with_effort(
+            runtime,
+            session_id,
+            cwd,
+            stored_model,
+            stored_provider,
+            None,
+        )
+    }
+
+    fn member_model_catalog_with_effort<'a>(
+        &'a self,
+        runtime: &'a str,
+        session_id: &'a str,
+        cwd: &'a str,
+        stored_model: Option<&'a str>,
+        stored_provider: Option<&'a str>,
+        stored_reasoning_effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
         Box::pin(async move {
             let kind = parse_runtime(runtime)?;
             let cwd_opt = (!cwd.trim().is_empty()).then_some(cwd);
             let catalog = self
                 .manager
-                .model_catalog(kind, session_id, cwd_opt, stored_model, stored_provider)
+                .model_catalog_with_effort(
+                    kind,
+                    session_id,
+                    cwd_opt,
+                    stored_model,
+                    stored_provider,
+                    stored_reasoning_effort,
+                )
                 .await
                 .map_err(|err| map_model_catalog_error(kind, err))?;
             Ok(serde_json::to_value(catalog).unwrap_or_else(|_| json!({})))
@@ -514,10 +540,19 @@ impl RuntimeAdapterPort for LiveRuntimeAdapter {
         session_id: &'a str,
         cwd: &'a str,
     ) -> BoxFuture<'a, Result<Value, DomainError>> {
+        self.resume_session_with_effort(session_id, cwd, None)
+    }
+
+    fn resume_session_with_effort<'a>(
+        &'a self,
+        session_id: &'a str,
+        cwd: &'a str,
+        preferred_reasoning_effort: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Value, DomainError>> {
         Box::pin(async move {
             let session = self
                 .manager
-                .resume_session_detailed(session_id, cwd)
+                .resume_session_detailed_with_effort(session_id, cwd, preferred_reasoning_effort)
                 .await
                 .map_err(|err| {
                     let mut dom = if err.is_conflict {
@@ -1588,6 +1623,23 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                     );
                 }
 
+                let preferred_reasoning_effort = match self
+                    .storage
+                    .find_session_model_and_effort_globally(&target_session_id)
+                    .await
+                {
+                    Ok(Some((_rt, _model, effort))) => effort,
+                    Ok(None) => None,
+                    Err(err) => {
+                        tracing::warn!(
+                            session_id = %target_session_id,
+                            error = %err,
+                            "failed to load session effort for delivery resume"
+                        );
+                        None
+                    }
+                };
+
                 return Ok(Some(ClaimedDelivery {
                     request: DeliveryRequest {
                         delivery_id,
@@ -1603,6 +1655,7 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
                         capabilities,
                         images: delivery_images,
                         steer_if_active: true,
+                        preferred_reasoning_effort,
                     },
                 }));
             }
@@ -2029,6 +2082,7 @@ impl StoragePresenceRefresher {
                             kind.as_str(),
                             None,
                             None,
+                            None,
                             Utc::now(),
                         )
                         .await
@@ -2270,6 +2324,7 @@ mod tests {
                     provider: "openai".into(),
                     runtime: "codex".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: true,
@@ -2598,6 +2653,7 @@ mod tests {
                     provider: "antigravity".into(),
                     runtime: "antigravity".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: false,
@@ -3128,6 +3184,7 @@ for raw in sys.stdin:
                     provider: "openai".into(),
                     runtime: "codex".into(),
                     model: Some("gpt-5.4".into()),
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: true,
@@ -3539,6 +3596,7 @@ for raw in sys.stdin:
                         provider: "antigravity".into(),
                         runtime: "antigravity".into(),
                         model: None,
+                        reasoning_effort: None,
                         presence: Presence::Available,
                         observed_at: Some(now),
                         can_rename: false,

@@ -1186,6 +1186,10 @@ export default {
     agentModelsShowMore: "Show more ({count})",
     agentModelsShowLess: "Hide unselected models",
     agentModelsUnavailableTag: "Unavailable",
+    agentModelDefaultBadge: "Default",
+    agentModelSetDefault: "Set as default",
+    agentModelSetDefaultAria: "Set {model} as default model",
+    agentModelReasoningEffortLabel: "Default reasoning effort for {model}",
     agentsSaved: "Agent settings saved",
     agentSetup: {
       navHintInstalling: "Installing",

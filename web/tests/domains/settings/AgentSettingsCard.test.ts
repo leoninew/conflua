@@ -10,6 +10,7 @@ import { fetchSessionModels } from "@/services/roomApi";
 import type * as roomApi from "@/services/roomApi";
 import { useAgentSetupStore } from "@/stores/agentSetup";
 import { usePreferencesStore } from "@/stores/preferences";
+import { runtimeModelCacheKey, useRuntimeModelsStore } from "@/stores/runtimeModels";
 
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -100,6 +101,10 @@ async function renderCard(
     remote?: boolean;
     savedProxy?: string;
     initialTab?: AgentPanelTab;
+    models?: roomApi.SessionModelOption[];
+    selectedModels?: string[];
+    defaultModel?: string;
+    modelReasoningEfforts?: Record<string, string>;
   } = {},
 ): Promise<string> {
   if (options.remote) {
@@ -111,6 +116,24 @@ async function renderCard(
   const preferencesStore = usePreferencesStore(pinia);
   if (options.savedProxy) {
     preferencesStore.agents[runtime].HTTPS_PROXY = options.savedProxy;
+  }
+  if (options.selectedModels) {
+    preferencesStore.agents[runtime].models = [...options.selectedModels];
+  }
+  if (options.defaultModel !== undefined) {
+    preferencesStore.agents[runtime].defaultModel = options.defaultModel;
+  }
+  if (options.modelReasoningEfforts !== undefined) {
+    preferencesStore.agents[runtime].modelReasoningEfforts = { ...options.modelReasoningEfforts };
+  }
+  if (options.models) {
+    const runtimeModelsStore = useRuntimeModelsStore(pinia);
+    runtimeModelsStore.entries[runtimeModelCacheKey(runtime, { local: true })] = {
+      models: options.models,
+      loadedAt: Date.now(),
+      loading: false,
+      error: null,
+    };
   }
   setupStore.platform = options.platform ?? "windows";
   setupStore.canInstall = options.canInstall ?? true;
@@ -481,5 +504,114 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("重试");
     expect(html).not.toContain('class="agent-lifecycle-actions"');
     expect(html).not.toContain("primary-button");
+  });
+
+  it("hides default badge and set-default button when only one selectable model exists", async () => {
+    const singleHtml = await renderCard(
+      "codex",
+      makeItem("codex", { status: "installed", version: "0.118.0" }),
+      {
+        models: [
+          {
+            id: "m1",
+            model: "gpt-5.4",
+            displayName: "GPT-5.4",
+            description: "",
+            defaultReasoningEffort: "medium",
+            supportedReasoningEfforts: ["low", "medium", "high"],
+          },
+        ],
+        defaultModel: "gpt-5.4",
+      },
+    );
+
+    expect(singleHtml).toContain("GPT-5.4");
+    expect(singleHtml).not.toContain("agent-model-default-badge");
+    expect(singleHtml).not.toContain("agent-model-set-default-btn");
+    expect(singleHtml).not.toContain("设为默认");
+    expect(singleHtml).toContain("推理强度");
+    expect(singleHtml).toMatch(
+      /class="agent-model-effort-pill"[^>]*aria-pressed="true"[^>]*title="high"/,
+    );
+
+    const singleAvailableWithLegacyHtml = await renderCard(
+      "codex",
+      makeItem("codex", { status: "installed", version: "0.118.0" }),
+      {
+        models: [
+          {
+            id: "m1",
+            model: "gpt-5.4",
+            displayName: "GPT-5.4",
+            description: "",
+            supportedReasoningEfforts: ["low", "high"],
+          },
+          {
+            id: "m2",
+            model: "gpt-5.3-codex",
+            displayName: "Codex Fast",
+            description: "",
+            supportedReasoningEfforts: ["low", "high"],
+          },
+        ],
+        selectedModels: ["gpt-5.4", "legacy-removed"],
+        defaultModel: "gpt-5.4",
+      },
+    );
+
+    expect(singleAvailableWithLegacyHtml).not.toContain("agent-model-default-badge");
+    expect(singleAvailableWithLegacyHtml).not.toContain("agent-model-set-default-btn");
+    expect(singleAvailableWithLegacyHtml).not.toContain("设为默认");
+  });
+
+  it("renders default and per-model effort controls without nested buttons when multiple models are selectable", async () => {
+    const html = await renderCard(
+      "codex",
+      makeItem("codex", { status: "installed", version: "0.118.0" }),
+      {
+        models: [
+          {
+            id: "m1",
+            model: "gpt-5.4",
+            displayName: "GPT-5.4",
+            description: "",
+            defaultReasoningEffort: "medium",
+            supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+          },
+          {
+            id: "m2",
+            model: "grok-static",
+            displayName: "Grok Static",
+            description: "",
+            supportedReasoningEfforts: [],
+          },
+          {
+            id: "m3",
+            model: "o3-mini",
+            displayName: "o3-mini",
+            description: "",
+            defaultReasoningEffort: "low",
+            supportedReasoningEfforts: ["low", "medium"],
+          },
+        ],
+        selectedModels: ["gpt-5.4", "grok-static"],
+        defaultModel: "gpt-5.4",
+        modelReasoningEfforts: { "gpt-5.4": "xhigh" },
+      },
+    );
+
+    // No nested <button> tags inside any <button>.
+    expect(html).not.toMatch(/<button\b[^>]*>(?:(?!<\/button>)[\s\S])*<button\b/i);
+    // Default badge on gpt-5.4 and "设为默认" on grok-static.
+    expect(html).toContain("agent-model-default-badge");
+    expect(html).toContain(">默认<");
+    expect(html).toContain("agent-model-set-default-btn");
+    expect(html).toContain(">设为默认<");
+    // Configured xhigh is highlighted for gpt-5.4.
+    expect(html).toMatch(
+      /class="agent-model-effort-pill"[^>]*aria-pressed="true"[^>]*title="xhigh"/,
+    );
+    // Model with no supportedReasoningEfforts renders no effort group.
+    expect(html.match(/class="agent-model-effort-group"/g)).toHaveLength(1);
   });
 });

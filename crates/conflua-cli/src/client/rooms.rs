@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use reqwest::Method;
 use serde_json::{json, Map, Value};
 use url::form_urlencoded;
@@ -19,18 +21,26 @@ pub struct PreferencesUpdate {
     pub codex_path: Option<String>,
     pub codex_permission: Option<String>,
     pub codex_models: Option<Vec<String>>,
+    pub codex_default_model: Option<String>,
+    pub codex_model_reasoning_efforts: Option<BTreeMap<String, String>>,
     pub codex_https_proxy: Option<String>,
     pub antigravity_path: Option<String>,
     pub antigravity_permission: Option<String>,
     pub antigravity_models: Option<Vec<String>>,
+    pub antigravity_default_model: Option<String>,
+    pub antigravity_model_reasoning_efforts: Option<BTreeMap<String, String>>,
     pub antigravity_https_proxy: Option<String>,
     pub grok_path: Option<String>,
     pub grok_permission: Option<String>,
     pub grok_models: Option<Vec<String>>,
+    pub grok_default_model: Option<String>,
+    pub grok_model_reasoning_efforts: Option<BTreeMap<String, String>>,
     pub grok_https_proxy: Option<String>,
     pub claude_path: Option<String>,
     pub claude_permission: Option<String>,
     pub claude_models: Option<Vec<String>>,
+    pub claude_default_model: Option<String>,
+    pub claude_model_reasoning_efforts: Option<BTreeMap<String, String>>,
     pub claude_https_proxy: Option<String>,
 }
 
@@ -67,6 +77,8 @@ impl ConfluaClient {
                     update.codex_path.as_deref(),
                     update.codex_permission.as_deref(),
                     update.codex_models.as_deref(),
+                    update.codex_default_model.as_deref(),
+                    update.codex_model_reasoning_efforts.as_ref(),
                     update.codex_https_proxy.as_deref(),
                 ),
             ),
@@ -76,6 +88,8 @@ impl ConfluaClient {
                     update.antigravity_path.as_deref(),
                     update.antigravity_permission.as_deref(),
                     update.antigravity_models.as_deref(),
+                    update.antigravity_default_model.as_deref(),
+                    update.antigravity_model_reasoning_efforts.as_ref(),
                     update.antigravity_https_proxy.as_deref(),
                 ),
             ),
@@ -85,6 +99,8 @@ impl ConfluaClient {
                     update.grok_path.as_deref(),
                     update.grok_permission.as_deref(),
                     update.grok_models.as_deref(),
+                    update.grok_default_model.as_deref(),
+                    update.grok_model_reasoning_efforts.as_ref(),
                     update.grok_https_proxy.as_deref(),
                 ),
             ),
@@ -94,6 +110,8 @@ impl ConfluaClient {
                     update.claude_path.as_deref(),
                     update.claude_permission.as_deref(),
                     update.claude_models.as_deref(),
+                    update.claude_default_model.as_deref(),
+                    update.claude_model_reasoning_efforts.as_ref(),
                     update.claude_https_proxy.as_deref(),
                 ),
             ),

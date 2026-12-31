@@ -561,6 +561,8 @@ pub struct Session {
     pub provider: String,
     pub runtime: String,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     pub presence: Presence,
     pub observed_at: Option<DateTime<Utc>>,
     pub can_rename: bool,

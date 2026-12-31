@@ -9,6 +9,7 @@ use thiserror::Error;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type SessionActivityCallback = Arc<dyn Fn(&str) + Send + Sync>;
+pub type ModelEffortResolver = Arc<dyn Fn(Option<&str>) -> Option<String> + Send + Sync>;
 
 pub const CONFLUA_SYSTEM_PROMPT_APPEND: &str =
     "你正在 Conflua 协作聊天室中作为成员工作。收到聊天室投递消息时，元数据在正文末尾的空行之后，\
@@ -129,6 +130,12 @@ pub struct SessionModelOption {
     pub default_reasoning_effort: Option<String>,
     #[serde(default)]
     pub supported_reasoning_efforts: Vec<String>,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub configured_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub effective_reasoning_effort: Option<String>,
 }
 
 impl From<ModelInfo> for SessionModelOption {
@@ -140,6 +147,9 @@ impl From<ModelInfo> for SessionModelOption {
             description: info.description,
             default_reasoning_effort: info.default_reasoning_effort,
             supported_reasoning_efforts: info.supported_reasoning_efforts,
+            is_default: info.is_default,
+            configured_reasoning_effort: None,
+            effective_reasoning_effort: None,
         }
     }
 }
@@ -301,6 +311,8 @@ pub struct DeliveryRequest {
     pub images: Vec<DeliveryImage>,
     #[serde(default)]
     pub steer_if_active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_reasoning_effort: Option<String>,
 }
 
 /// Encode bytes using RFC 4648 standard Base64 (used for ACP / Claude multimodal image blocks).
@@ -511,6 +523,7 @@ mod tests {
             capabilities: vec![],
             images: vec![],
             steer_if_active: false,
+            preferred_reasoning_effort: None,
         };
         assert_eq!(
             req.render_text(),
@@ -583,6 +596,9 @@ mod tests {
                     description: String::new(),
                     default_reasoning_effort: Some("high".into()),
                     supported_reasoning_efforts: vec!["low".into(), "high".into()],
+                    is_default: false,
+                    configured_reasoning_effort: None,
+                    effective_reasoning_effort: None,
                 },
                 SessionModelOption {
                     id: "gemini-4-carbon".into(),
@@ -591,6 +607,9 @@ mod tests {
                     description: String::new(),
                     default_reasoning_effort: Some("medium".into()),
                     supported_reasoning_efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    is_default: false,
+                    configured_reasoning_effort: None,
+                    effective_reasoning_effort: None,
                 },
             ],
         };

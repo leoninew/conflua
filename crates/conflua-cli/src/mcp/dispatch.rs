@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -195,6 +197,28 @@ fn opt_str_vec(args: &Map<String, Value>, key: &str) -> Result<Option<Vec<String
     }
 }
 
+fn opt_str_map(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<BTreeMap<String, String>>, DispatchError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Object(obj)) => {
+            let mut out = BTreeMap::new();
+            for (k, v) in obj {
+                let s = v.as_str().ok_or_else(|| {
+                    DispatchError::InvalidParams(format!("Parameter '{key}.{k}' must be a string"))
+                })?;
+                out.insert(k.clone(), s.to_string());
+            }
+            Ok(Some(out))
+        }
+        Some(_) => Err(DispatchError::InvalidParams(format!(
+            "Parameter '{key}' must be an object mapping strings to strings or null"
+        ))),
+    }
+}
+
 fn opt_value_vec(
     args: &Map<String, Value>,
     key: &str,
@@ -290,18 +314,32 @@ pub async fn call_tool(
                 codex_path: opt_owned_str(args, "codex_path")?,
                 codex_permission: opt_owned_str(args, "codex_permission")?,
                 codex_models: opt_str_vec(args, "codex_models")?,
+                codex_default_model: opt_owned_str(args, "codex_default_model")?,
+                codex_model_reasoning_efforts: opt_str_map(args, "codex_model_reasoning_efforts")?,
                 codex_https_proxy: opt_owned_str(args, "codex_https_proxy")?,
                 antigravity_path: opt_owned_str(args, "antigravity_path")?,
                 antigravity_permission: opt_owned_str(args, "antigravity_permission")?,
                 antigravity_models: opt_str_vec(args, "antigravity_models")?,
+                antigravity_default_model: opt_owned_str(args, "antigravity_default_model")?,
+                antigravity_model_reasoning_efforts: opt_str_map(
+                    args,
+                    "antigravity_model_reasoning_efforts",
+                )?,
                 antigravity_https_proxy: opt_owned_str(args, "antigravity_https_proxy")?,
                 grok_path: opt_owned_str(args, "grok_path")?,
                 grok_permission: opt_owned_str(args, "grok_permission")?,
                 grok_models: opt_str_vec(args, "grok_models")?,
+                grok_default_model: opt_owned_str(args, "grok_default_model")?,
+                grok_model_reasoning_efforts: opt_str_map(args, "grok_model_reasoning_efforts")?,
                 grok_https_proxy: opt_owned_str(args, "grok_https_proxy")?,
                 claude_path: opt_owned_str(args, "claude_path")?,
                 claude_permission: opt_owned_str(args, "claude_permission")?,
                 claude_models: opt_str_vec(args, "claude_models")?,
+                claude_default_model: opt_owned_str(args, "claude_default_model")?,
+                claude_model_reasoning_efforts: opt_str_map(
+                    args,
+                    "claude_model_reasoning_efforts",
+                )?,
                 claude_https_proxy: opt_owned_str(args, "claude_https_proxy")?,
             };
             map_client(caller.preferences_update(update).await)
@@ -430,7 +468,7 @@ pub async fn call_tool(
         "session_create" => {
             let caller = resolve_caller(client, meta_session)?;
             let cwd = req_str(args, "cwd")?;
-            let model = req_str(args, "model")?;
+            let model = opt_str(args, "model")?;
             let runtime = opt_str(args, "runtime")?.unwrap_or("codex");
             let reasoning_effort = opt_str(args, "reasoning_effort")?;
             map_client(
@@ -810,5 +848,22 @@ mod tests {
         for name in STRICT_AND_LOCAL_AND_TASK_TOOLS {
             assert!(unique.contains(name), "strict tool {name} missing");
         }
+    }
+
+    #[test]
+    fn opt_str_map_validates_object_values() {
+        let mut args = Map::new();
+        assert_eq!(opt_str_map(&args, "efforts").ok().flatten(), None);
+
+        args.insert("efforts".into(), json!({ "gpt-5": "high", "o3": "" }));
+        let map = opt_str_map(&args, "efforts").ok().flatten().unwrap();
+        assert_eq!(map.get("gpt-5").map(String::as_str), Some("high"));
+        assert_eq!(map.get("o3").map(String::as_str), Some(""));
+
+        args.insert("efforts".into(), json!(["bad"]));
+        assert!(opt_str_map(&args, "efforts").is_err());
+
+        args.insert("efforts".into(), json!({ "gpt-5": 42 }));
+        assert!(opt_str_map(&args, "efforts").is_err());
     }
 }

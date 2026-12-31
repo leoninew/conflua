@@ -1100,6 +1100,10 @@ export default {
     agentModelsShowMore: "展示更多（{count}）",
     agentModelsShowLess: "收起未启用模型",
     agentModelsUnavailableTag: "当前不可用",
+    agentModelDefaultBadge: "默认",
+    agentModelSetDefault: "设为默认",
+    agentModelSetDefaultAria: "将 {model} 设为默认模型",
+    agentModelReasoningEffortLabel: "{model} 的默认推理强度",
     agentsSaved: "智能体配置已保存",
     agentSetup: {
       navHintInstalling: "安装中",

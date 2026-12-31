@@ -153,6 +153,7 @@ async fn seed_room_channel_members(
                 provider: "openai".into(),
                 runtime: "codex".into(),
                 model: Some("gpt-5".into()),
+                reasoning_effort: None,
                 presence: Presence::Available,
                 observed_at: Some(now),
                 can_rename: true,

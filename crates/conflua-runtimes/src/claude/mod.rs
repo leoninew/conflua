@@ -228,6 +228,7 @@ for raw in sys.stdin:
             None,
             None,
             None,
+            None,
             Arc::new(|_| {}),
             Arc::new(move |s, ev, data| norm_cb.handle_event(s, ev, data)),
         )

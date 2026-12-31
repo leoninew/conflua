@@ -630,5 +630,73 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+
+        let add_new_default = Cli::try_parse_from([
+            "conflua",
+            "member",
+            "add",
+            "--channel-id",
+            "ch1",
+            "--name",
+            "worker",
+            "--new",
+            "--runtime",
+            "antigravity",
+        ])
+        .unwrap();
+        match add_new_default.command {
+            Some(Commands::Member(member::MemberArgs {
+                command:
+                    member::MemberCommand::Add {
+                        new_session, model, ..
+                    },
+            })) => {
+                assert!(new_session);
+                assert_eq!(model, None);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let session_default = Cli::try_parse_from([
+            "conflua",
+            "session",
+            "create",
+            "--cwd",
+            "/tmp/ws",
+            "--runtime",
+            "codex",
+        ])
+        .unwrap();
+        match session_default.command {
+            Some(Commands::Session(session::SessionArgs {
+                command: session::SessionCommand::Create { model, .. },
+            })) => {
+                assert_eq!(model, None);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let prefs_upd = Cli::try_parse_from([
+            "conflua",
+            "preferences",
+            "update",
+            "--codex-default-model",
+            "gpt-5.4",
+            "--codex-model-reasoning-efforts",
+            r#"{"gpt-5.4":"high"}"#,
+        ])
+        .unwrap();
+        match prefs_upd.command {
+            Some(Commands::Preferences(preferences::PreferencesArgs {
+                command: preferences::PreferencesCommand::Update(u),
+            })) => {
+                assert_eq!(u.codex_default_model.as_deref(), Some("gpt-5.4"));
+                assert_eq!(
+                    u.codex_model_reasoning_efforts.as_deref(),
+                    Some(r#"{"gpt-5.4":"high"}"#)
+                );
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

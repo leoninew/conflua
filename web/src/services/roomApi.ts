@@ -36,6 +36,9 @@ export type SessionModelOption = {
   description: string;
   defaultReasoningEffort?: string | null;
   supportedReasoningEfforts?: string[];
+  isDefault?: boolean;
+  configuredReasoningEffort?: string | null;
+  effectiveReasoningEffort?: string | null;
 };
 
 export type SessionModelCatalog = {

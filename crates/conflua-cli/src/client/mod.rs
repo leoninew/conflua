@@ -860,6 +860,8 @@ pub(crate) fn agent_preferences_patch(
     path: Option<&str>,
     permission: Option<&str>,
     models: Option<&[String]>,
+    default_model: Option<&str>,
+    model_reasoning_efforts: Option<&BTreeMap<String, String>>,
     https_proxy: Option<&str>,
 ) -> Option<Value> {
     let mut map = BTreeMap::new();
@@ -871,6 +873,12 @@ pub(crate) fn agent_preferences_patch(
     }
     if let Some(v) = models {
         map.insert("models", json!(v));
+    }
+    if let Some(v) = default_model {
+        map.insert("defaultModel", json!(v));
+    }
+    if let Some(v) = model_reasoning_efforts {
+        map.insert("modelReasoningEfforts", json!(v));
     }
     if let Some(v) = https_proxy {
         map.insert("HTTPS_PROXY", json!(v));

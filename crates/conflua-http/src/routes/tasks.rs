@@ -1003,6 +1003,7 @@ mod tests {
                     provider: "codex".into(),
                     runtime: "codex".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Available,
                     observed_at: Some(now),
                     can_rename: true,

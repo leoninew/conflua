@@ -912,6 +912,7 @@ mod tests {
                     provider: "codex".into(),
                     runtime: "codex".into(),
                     model: None,
+                    reasoning_effort: None,
                     presence: Presence::Busy,
                     observed_at: None,
                     can_rename: true,
