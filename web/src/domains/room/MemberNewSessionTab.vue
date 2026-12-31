@@ -89,7 +89,7 @@
             :value="effort"
             class="member-runtime-option"
           >
-            {{ reasoningEffortLabel(effort) }}
+            {{ effort }}
           </RadioGroupItem>
         </RadioGroupRoot>
         <p v-if="reasoningEffortError" id="setup-reasoning-effort-error" class="field-error">
@@ -137,10 +137,5 @@
     "update:reasoningEffort": [value: string];
   }>();
 
-  const { t, te } = useI18n();
-
-  function reasoningEffortLabel(effort: string): string {
-    const key = `models.efforts.${effort}`;
-    return te(key) ? t(key) : effort;
-  }
+  const { t } = useI18n();
 </script>

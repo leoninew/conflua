@@ -40,7 +40,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 
 正确步骤（注意区分新频道 `NEW_CH` 与当前原频道 `OLD_CH`）：
 1. 调 `channel_create(room_id=ROOM, name=NAME, use_worktree=True, worktree_name=SLUG, base_branch=BASE)`（或按需 `use_worktree=False`）建频道；可先调 `room_worktree_context(room_id=ROOM)` 查主仓当前分支与可选基准分支。启用 worktree 时 `worktree_name` 推荐传可读英文短名（如 `ai-mcp`），会在主仓同级目录创建 `<parent>/<repo>-<slug>` 与分支 `conflua/<slug>`（不传时自动推导短名）；`base_branch` 留空沿用主仓当前 `HEAD` 并自动记录分支名，传入不存在引用直接报 `worktree_base_branch_not_found` 而绝不静默回退 `HEAD`。记下 `NEW_CH`、分支、`baseBranch` 与 `workingPath`。
-2. 跨频道调 `member_add(channel_id=NEW_CH, name=NAME, session={"kind": "new", "runtime": RUNTIME, ...})` 在新目录创建主责/执行成员（先查 `session_models`；若用户指定了运行时且返回项存在 `isDefault: true`——已配置默认模型或仅 1 个可选模型——可直接采用或省略 `model`，无需追问；仅在未指定运行时或存在多个可选模型且未设默认模型时向用户确认；`kind` 必须是 `"new"`）。
+2. 跨频道调 `member_add(channel_id=NEW_CH, name=NAME, session={"kind": "new", "runtime": RUNTIME, ...})` 在新目录创建主责/执行成员（先查 `session_models`；若用户指定了运行时且返回项存在 `isDefault: true`——已配置默认模型或自动取第 1 个已启用模型——可直接采用或省略 `model`，无需追问；仅在未指定运行时或目标 Agent 无可用模型时向用户确认；`kind` 必须是 `"new"`）。
 3. 回到**当前原频道 `OLD_CH`**，调 `message_publish(channel_id=OLD_CH, ...)` 向 `用户` 汇报新频道名/ID/分支/`workingPath` 与已建成员，并附一段**可直接复制粘贴的交接提示词**（写清任务目标、文档与基线路径、约束和检查项），请用户切到 `NEW_CH` 粘贴并 `@` 新成员启动。
 
 - **Worktree 目录约定**：无论通过 Conflua 建频道还是手工建独立 worktree，均统一建在主仓同级目录 `<parent>/<repo>-<slug>`（不建在用户目录或仓库内部子目录）；不建频道时也可用本机 CLI `conflua worktree create <slug> [--repo PATH] [--branch NAME] [--base-branch REF]`（非强制；从已有 linked worktree 执行时，仍以主仓库名建同级 `<parent>/<repo>-<slug>`，默认起始提交取当前 checkout 的 `HEAD`，传 `--base-branch` 时严格解析并记录 `baseBranch`）。
@@ -48,7 +48,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 ## 管理成员与智能体会话
 
 `member_add` 覆盖三种场景（`runtime` 可选 `codex`/`antigravity`/`grok`/`claude`，默认 `codex`）：
-- **添加会话**：先 `session_models(runtime=RUNTIME)` 查模型、`isDefault`、`configuredReasoningEffort`、`effectiveReasoningEffort` 与 `supportedReasoningEfforts`，再 `member_add(channel_id=CH, name=NAME, session={"kind": "new", "runtime": RUNTIME, "model": MODEL?, "reasoningEffort": EFFORT?})`（在目标频道 `workingPath` 建会话并绑定，默认 `hosting_mode="managed"`；省略 `model` 时服务端自动采用默认模型或唯一可选模型，多可选且未设默认时返回 `422`；省略 `reasoningEffort` 时自动采用该模型的设置页配置或默认 `"high"`）。
+- **添加会话**：先 `session_models(runtime=RUNTIME)` 查模型、`isDefault`、`configuredReasoningEffort`、`effectiveReasoningEffort` 与 `supportedReasoningEfforts`，再 `member_add(channel_id=CH, name=NAME, session={"kind": "new", "runtime": RUNTIME, "model": MODEL?, "reasoningEffort": EFFORT?})`（在目标频道 `workingPath` 建会话并绑定，默认 `hosting_mode="managed"`；省略 `model` 时服务端自动采用已配置的默认模型或第 1 个已启用/可选模型，仅无可用模型时返回 `422`；省略 `reasoningEffort` 时自动采用该模型的设置页配置或默认 `"high"`）。
 - **已有会话**：仅限同 `workingPath` 会话；先 `member_sessions(channel_id=CH, runtime=RUNTIME)` 筛选，再 `member_add(channel_id=CH, name=NAME, session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME, "hostingMode": "managed"|"external"})`（不传模型或推理强度；外部终端/IDE 中正在交互的会话必须传 `"external"` 防止 Conflua 二次拉起子进程撞车）。
 - **未绑定成员**：省略 `session`，后续用 `member_bind(..., hosting_mode="managed"|"external")` 绑定。
 

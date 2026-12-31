@@ -506,7 +506,7 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).not.toContain("primary-button");
   });
 
-  it("hides default badge and set-default button when only one selectable model exists", async () => {
+  it("hides default controls when agent has only one model, and shows default immediately on the first enabled model when multiple exist", async () => {
     const singleHtml = await renderCard(
       "codex",
       makeItem("codex", { status: "installed", version: "0.118.0" }),
@@ -531,10 +531,10 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(singleHtml).not.toContain("设为默认");
     expect(singleHtml).toContain("推理强度");
     expect(singleHtml).toMatch(
-      /class="agent-model-effort-pill"[^>]*aria-pressed="true"[^>]*title="high"/,
+      /class="agent-model-effort-choice"[^>]*aria-pressed="true"[^>]*title="high"[^>]*>high</,
     );
 
-    const singleAvailableWithLegacyHtml = await renderCard(
+    const firstEnabledOfManyHtml = await renderCard(
       "codex",
       makeItem("codex", { status: "installed", version: "0.118.0" }),
       {
@@ -559,9 +559,10 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
       },
     );
 
-    expect(singleAvailableWithLegacyHtml).not.toContain("agent-model-default-badge");
-    expect(singleAvailableWithLegacyHtml).not.toContain("agent-model-set-default-btn");
-    expect(singleAvailableWithLegacyHtml).not.toContain("设为默认");
+    expect(firstEnabledOfManyHtml).toContain('class="agent-model-default-badge"');
+    expect(firstEnabledOfManyHtml).toContain(">默认<");
+    expect(firstEnabledOfManyHtml).not.toContain("agent-model-set-default-btn");
+    expect(firstEnabledOfManyHtml).not.toContain("设为默认");
   });
 
   it("renders default and per-model effort controls without nested buttons when multiple models are selectable", async () => {
@@ -602,16 +603,46 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
 
     // No nested <button> tags inside any <button>.
     expect(html).not.toMatch(/<button\b[^>]*>(?:(?!<\/button>)[\s\S])*<button\b/i);
-    // Default badge on gpt-5.4 and "设为默认" on grok-static.
-    expect(html).toContain("agent-model-default-badge");
+    // Default label renders cleanly without pill background on gpt-5.4,
+    // and "设为默认" reuses shared muted remote-text-link on grok-static.
+    expect(html).toContain('class="agent-model-default-badge"');
     expect(html).toContain(">默认<");
-    expect(html).toContain("agent-model-set-default-btn");
+    expect(html).toContain("remote-text-link remote-text-link-muted agent-model-set-default-btn");
     expect(html).toContain(">设为默认<");
-    // Configured xhigh is highlighted for gpt-5.4.
+    // Configured xhigh is highlighted for gpt-5.4 and rendered verbatim without translation.
     expect(html).toMatch(
-      /class="agent-model-effort-pill"[^>]*aria-pressed="true"[^>]*title="xhigh"/,
+      /class="agent-model-effort-choice"[^>]*aria-pressed="true"[^>]*title="xhigh"[^>]*>xhigh</,
     );
     // Model with no supportedReasoningEfforts renders no effort group.
     expect(html.match(/class="agent-model-effort-group"/g)).toHaveLength(1);
+
+    // When defaultModel is unset, the first enabled model becomes the default automatically.
+    const fallbackHtml = await renderCard(
+      "codex",
+      makeItem("codex", { status: "installed", version: "0.118.0" }),
+      {
+        models: [
+          {
+            id: "m1",
+            model: "gpt-5.4",
+            displayName: "GPT-5.4",
+            description: "",
+            supportedReasoningEfforts: ["low", "high"],
+          },
+          {
+            id: "m2",
+            model: "gpt-5.3-codex",
+            displayName: "GPT-5.3 Codex",
+            description: "",
+            supportedReasoningEfforts: ["low", "high"],
+          },
+        ],
+        selectedModels: ["gpt-5.4", "gpt-5.3-codex"],
+        defaultModel: "",
+      },
+    );
+    expect(fallbackHtml).toMatch(
+      /GPT-5\.4[\s\S]*agent-model-default-badge[\s\S]*>默认<[\s\S]*GPT-5\.3 Codex[\s\S]*agent-model-set-default-btn/,
+    );
   });
 });

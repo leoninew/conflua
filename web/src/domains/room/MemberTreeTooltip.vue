@@ -46,7 +46,7 @@
     snapshotModel?: string;
     nameMaxLength?: number;
   }>();
-  const { t, te } = useI18n();
+  const { t } = useI18n();
   const modelMember = computed(() =>
     isModelEligibleMember(props.member) ? props.member : undefined,
   );
@@ -78,11 +78,10 @@
   const effortText = computed(() => {
     const effort = summary.value.reasoningEffort;
     if (effort.value) {
-      const key = `models.efforts.${effort.value}`;
-      return te(key) ? t(key) : effort.value;
+      return effort.value;
     }
     if (effort.state === "none") {
-      return t("models.efforts.none");
+      return t("models.none");
     }
     return effort.state === "loading" ? t("common.loading") : t("models.unknown");
   });

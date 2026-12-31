@@ -321,23 +321,22 @@ pub fn agent_prefs_for<'a>(
 }
 
 /// Resolve the effective default model for an agent given its selectable models.
-/// - Exactly 1 selectable model: implicitly that model.
-/// - Multiple selectable models: `configured_default` if present in `selectable_models`.
-/// - Otherwise: `None`.
+/// - Empty selectable list: `None`.
+/// - `configured_default` present in `selectable_models`: that model.
+/// - Otherwise: the first selectable/enabled model.
 pub fn resolve_effective_default_model<'a>(
     selectable_models: &'a [String],
     configured_default: Option<&str>,
 ) -> Option<&'a str> {
-    if selectable_models.len() == 1 {
-        return Some(selectable_models[0].as_str());
+    if selectable_models.is_empty() {
+        return None;
     }
-    let configured = configured_default
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    selectable_models
-        .iter()
-        .find(|m| m.as_str() == configured)
-        .map(String::as_str)
+    if let Some(configured) = configured_default.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = selectable_models.iter().find(|m| m.as_str() == configured) {
+            return Some(found.as_str());
+        }
+    }
+    Some(selectable_models[0].as_str())
 }
 
 /// Resolve the effective default reasoning effort for a model:
@@ -871,6 +870,9 @@ mod tests {
 
     #[test]
     fn resolves_effective_default_model_and_reasoning_efforts() {
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(resolve_effective_default_model(&empty, Some("m1")), None);
+
         let single = vec!["only-model".to_string()];
         assert_eq!(
             resolve_effective_default_model(&single, None),
@@ -882,12 +884,15 @@ mod tests {
         );
 
         let multi = vec!["m1".to_string(), "m2".to_string()];
-        assert_eq!(resolve_effective_default_model(&multi, None), None);
+        assert_eq!(resolve_effective_default_model(&multi, None), Some("m1"));
         assert_eq!(
             resolve_effective_default_model(&multi, Some("m2")),
             Some("m2")
         );
-        assert_eq!(resolve_effective_default_model(&multi, Some("m3")), None);
+        assert_eq!(
+            resolve_effective_default_model(&multi, Some("m3")),
+            Some("m1")
+        );
 
         let levels = vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()];
         assert_eq!(

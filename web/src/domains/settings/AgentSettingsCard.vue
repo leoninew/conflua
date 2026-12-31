@@ -344,81 +344,57 @@
               {{ t("setup.noMatchingModels") }}
             </p>
 
-            <div v-else class="agent-models-list" role="group" :aria-labelledby="modelsLabelId">
-              <div
+            <ul v-else class="entity-card-list agent-models-list" :aria-labelledby="modelsLabelId">
+              <li
                 v-for="item in modelDisplay.visibleItems"
                 :key="item.model"
-                class="agent-model-card"
+                class="entity-card agent-model-card"
+                :class="{ 'is-active': item.selected }"
                 :data-selected="item.selected ? 'true' : 'false'"
                 :data-default="showDefaultModelControls && item.isDefault ? 'true' : 'false'"
               >
-                <button
-                  type="button"
-                  class="agent-model-toggle-btn"
-                  :aria-pressed="item.selected"
-                  :disabled="controlsDisabled"
-                  :title="
-                    item.displayName === item.model
-                      ? item.model
-                      : `${item.displayName} (${item.model})`
-                  "
-                  @click="toggleModel(item.model, !item.selected)"
-                >
-                  <span class="agent-model-option-body">
-                    <span class="agent-model-option-heading">
-                      <span class="agent-model-option-name">{{ item.displayName }}</span>
-                      <span v-if="item.unavailable" class="agent-model-unavailable-tag">
+                <div class="agent-model-card-header">
+                  <button
+                    type="button"
+                    class="entity-card-select agent-model-select"
+                    :aria-pressed="item.selected"
+                    :disabled="controlsDisabled"
+                    :title="
+                      item.displayName === item.model
+                        ? item.model
+                        : `${item.displayName} (${item.model})`
+                    "
+                    @click="toggleModel(item.model, !item.selected)"
+                  >
+                    <span class="agent-model-heading">
+                      <span class="entity-card-name agent-model-name">{{ item.displayName }}</span>
+                      <span
+                        v-if="item.displayName !== item.model"
+                        class="entity-card-subtitle agent-model-code"
+                      >
+                        {{ item.model }}
+                      </span>
+                      <span
+                        v-if="item.unavailable"
+                        class="status-badge agent-model-status-badge"
+                        data-tone="warning"
+                      >
                         {{ t("settings.agentModelsUnavailableTag") }}
                       </span>
                     </span>
-                    <span v-if="item.displayName !== item.model" class="agent-model-option-id">
-                      {{ item.model }}
-                    </span>
-                  </span>
-                </button>
+                  </button>
 
-                <div
-                  v-if="
-                    item.selectable &&
-                    (showDefaultModelControls || item.supportedReasoningEfforts.length > 0)
-                  "
-                  class="agent-model-controls"
-                >
                   <div
-                    v-if="item.supportedReasoningEfforts.length > 0"
-                    class="agent-model-effort-group"
-                    role="group"
-                    :aria-label="
-                      t('settings.agentModelReasoningEffortLabel', { model: item.displayName })
-                    "
+                    v-if="item.selectable && showDefaultModelControls"
+                    class="entity-card-actions agent-model-default-actions"
                   >
-                    <span class="agent-model-control-label">
-                      {{ t("models.reasoningEffort") }}
-                    </span>
-                    <div class="agent-model-effort-pills">
-                      <button
-                        v-for="effort in item.supportedReasoningEfforts"
-                        :key="effort"
-                        type="button"
-                        class="agent-model-effort-pill"
-                        :aria-pressed="item.effectiveReasoningEffort === effort"
-                        :disabled="controlsDisabled"
-                        :title="effort"
-                        @click="setModelReasoningEffort(item.model, effort)"
-                      >
-                        {{ reasoningEffortLabel(effort) }}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div v-if="showDefaultModelControls" class="agent-model-default-row">
                     <span v-if="item.isDefault" class="agent-model-default-badge">
                       {{ t("settings.agentModelDefaultBadge") }}
                     </span>
                     <button
                       v-else
                       type="button"
-                      class="agent-model-set-default-btn"
+                      class="remote-text-link remote-text-link-muted agent-model-set-default-btn"
                       :disabled="controlsDisabled"
                       :aria-label="
                         t('settings.agentModelSetDefaultAria', { model: item.displayName })
@@ -429,16 +405,42 @@
                     </button>
                   </div>
                 </div>
-              </div>
-            </div>
+
+                <div
+                  v-if="item.selectable && item.supportedReasoningEfforts.length > 0"
+                  class="agent-model-effort-group"
+                  role="group"
+                  :aria-label="
+                    t('settings.agentModelReasoningEffortLabel', { model: item.displayName })
+                  "
+                >
+                  <button
+                    v-for="effort in item.supportedReasoningEfforts"
+                    :key="effort"
+                    type="button"
+                    class="agent-model-effort-choice"
+                    :aria-pressed="item.effectiveReasoningEffort === effort"
+                    :disabled="controlsDisabled"
+                    :title="effort"
+                    @click="setModelReasoningEffort(item.model, effort)"
+                  >
+                    {{ effort }}
+                  </button>
+                </div>
+              </li>
+            </ul>
 
             <button
               v-if="modelDisplay.canToggleUnselected"
               type="button"
-              class="agent-models-toggle"
+              class="entity-card-collapse-toggle"
               :aria-expanded="unselectedExpanded"
               @click="toggleUnselectedExpanded"
             >
+              <AppIcon
+                :name="unselectedExpanded ? 'chevron-down' : 'chevron'"
+                class="entity-card-collapse-chevron"
+              />
               <span>
                 {{
                   unselectedExpanded
@@ -448,13 +450,6 @@
                       })
                 }}
               </span>
-              <ChevronDown
-                :size="14"
-                :stroke-width="1.7"
-                class="agent-models-toggle-icon"
-                :class="{ expanded: unselectedExpanded }"
-                aria-hidden="true"
-              />
             </button>
           </template>
         </div>
@@ -499,12 +494,12 @@
 </template>
 
 <script setup lang="ts">
-  import { ChevronDown } from "@lucide/vue";
   import { computed, onBeforeUnmount, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
   import AppDialog from "@/components/AppDialog.vue";
+  import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
   import AppSelect from "@/components/AppSelect.vue";
@@ -516,10 +511,9 @@
   import {
     buildAgentModelItems,
     filterAgentModelItems,
-    getSelectableAgentModels,
     initialAgentModelsExpanded,
     resolveAgentModelDisplay,
-    shouldClearDefaultModel,
+    resolveNextDefaultModelAfterToggle,
     shouldShowAgentModelSearch,
     toggleAgentModelSelection,
   } from "@/domains/settings/agentModels";
@@ -556,7 +550,7 @@
     },
   );
 
-  const { t, te } = useI18n();
+  const { t } = useI18n();
   const preferences = usePreferencesStore();
   const agentSetup = useAgentSetupStore();
   const toasts = useToastsStore();
@@ -738,10 +732,7 @@
       modelReasoningEfforts: currentConfig.value.modelReasoningEfforts ?? {},
     }),
   );
-  const selectableModels = computed(() =>
-    getSelectableAgentModels(modelItems.value, selectedModels.value.length > 0),
-  );
-  const showDefaultModelControls = computed(() => selectableModels.value.length > 1);
+  const showDefaultModelControls = computed(() => allModels.value.length > 1);
   const filteredModelItems = computed(() =>
     filterAgentModelItems(modelItems.value, modelSearch.value),
   );
@@ -1108,11 +1099,6 @@
     await savePatch({ permission: option.value });
   }
 
-  function reasoningEffortLabel(effort: string): string {
-    const key = `models.efforts.${effort}`;
-    return te(key) ? t(key) : effort;
-  }
-
   async function toggleModel(modelId: string, checked: boolean): Promise<void> {
     if (controlsDisabled.value) {
       return;
@@ -1125,8 +1111,14 @@
       checked,
     );
     const patch: Partial<AgentPreferences[AgentRuntime]> = { models: nextModels };
-    if (shouldClearDefaultModel(nextModels, allModels.value, currentConfig.value.defaultModel)) {
-      patch.defaultModel = "";
+    const nextDefaultModel = resolveNextDefaultModelAfterToggle({
+      previousSelectedModels: selectedModels.value,
+      nextSelectedModels: nextModels,
+      allModels: allModels.value,
+      currentDefaultModel: currentConfig.value.defaultModel,
+    });
+    if (nextDefaultModel !== undefined) {
+      patch.defaultModel = nextDefaultModel;
     }
     await savePatch(patch);
   }
@@ -1416,271 +1408,165 @@
   }
 
   .agent-models-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
-    gap: 8px;
-  }
-
-  .agent-models-toggle {
-    display: inline-flex;
-    align-items: center;
-    justify-self: start;
-    gap: 4px;
-    min-height: 30px;
-    padding: 4px 10px;
-    border: 1px solid hsl(var(--border));
-    border-radius: 6px;
-    background: transparent;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
-    cursor: pointer;
-    transition:
-      background-color 120ms ease,
-      color 120ms ease;
-  }
-
-  .agent-models-toggle:hover {
-    background: hsl(var(--accent));
-    color: hsl(var(--foreground));
-  }
-
-  .agent-models-toggle:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 2px;
-  }
-
-  .agent-models-toggle-icon {
-    transition: transform 150ms ease;
-  }
-
-  .agent-models-toggle-icon.expanded {
-    transform: rotate(180deg);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
   }
 
   .agent-model-card {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 4px;
     min-width: 0;
-    border: 1px solid hsl(var(--border));
-    border-radius: var(--radius-sm);
-    background: hsl(var(--card));
-    color: hsl(var(--foreground));
-    overflow: hidden;
+    padding: 6px 10px 8px 8px;
   }
 
-  .agent-model-card[data-selected="true"] {
-    border-color: hsl(var(--primary) / 0.45);
-    background: hsl(var(--primary) / 0.08);
-  }
-
-  .agent-model-card[data-default="true"] {
-    border-color: hsl(var(--primary) / 0.65);
-  }
-
-  .agent-model-toggle-btn {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    align-content: center;
-    width: 100%;
+  .agent-model-card-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     min-width: 0;
-    min-height: 40px;
-    padding: 6px 8px;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
-    text-align: left;
   }
 
-  .agent-model-toggle-btn:hover:not(:disabled, [aria-pressed="true"]) {
-    background: hsl(var(--accent));
+  .agent-model-select {
+    min-height: 30px;
+    gap: 8px;
   }
 
-  .agent-model-toggle-btn:disabled {
+  .agent-model-select:disabled {
     cursor: default;
     opacity: 0.5;
   }
 
-  .agent-model-toggle-btn:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: -2px;
-  }
-
-  .agent-model-controls {
+  .agent-model-heading {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 6px 8px 8px;
-    border-top: 1px solid hsl(var(--border) / 0.65);
-  }
-
-  .agent-model-effort-group {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+    align-items: baseline;
+    gap: 8px;
     min-width: 0;
+    max-width: 100%;
   }
 
-  .agent-model-control-label {
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
+  .agent-model-name {
+    flex: 0 1 auto;
     font-weight: 400;
-    color: hsl(var(--muted-foreground));
   }
 
-  .agent-model-effort-pills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
+  .agent-model-card.is-active .agent-model-name {
+    font-weight: 400;
   }
 
-  .agent-model-effort-pill {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-height: 24px;
-    padding: 2px 7px;
-    border: 1px solid hsl(var(--border));
-    border-radius: 4px;
-    background: hsl(var(--background) / 0.7);
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-weight: 500;
-    cursor: pointer;
-    transition:
-      background-color 120ms ease,
-      border-color 120ms ease,
-      color 120ms ease;
+  .agent-model-code {
+    flex: 0 10 auto;
   }
 
-  .agent-model-effort-pill:hover:not(:disabled, [aria-pressed="true"]) {
-    background: hsl(var(--accent));
-    color: hsl(var(--foreground));
-  }
-
-  .agent-model-effort-pill[aria-pressed="true"] {
-    border-color: hsl(var(--primary) / 0.6);
-    background: hsl(var(--primary) / 0.14);
-    color: hsl(var(--primary));
-  }
-
-  .agent-model-effort-pill:disabled {
-    cursor: default;
-    opacity: 0.5;
-  }
-
-  .agent-model-effort-pill:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 1px;
-  }
-
-  .agent-model-default-row {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    min-height: 22px;
+  .agent-model-status-badge {
+    flex: none;
+    align-self: center;
   }
 
   .agent-model-default-badge {
     display: inline-flex;
     align-items: center;
-    padding: 1px 6px;
-    border-radius: 4px;
-    background: hsl(var(--primary) / 0.14);
+    flex: none;
+    padding: 2px 6px;
     color: hsl(var(--primary));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-weight: 500;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 400;
+    white-space: nowrap;
+  }
+
+  .agent-model-default-actions {
+    flex: none;
   }
 
   .agent-model-set-default-btn {
-    padding: 2px 6px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-weight: 500;
-    cursor: pointer;
+    flex: none;
+    margin-inline: 0;
+    transition:
+      opacity 120ms ease,
+      background-color 120ms ease,
+      color 120ms ease;
   }
 
-  .agent-model-set-default-btn:hover:not(:disabled) {
-    background: hsl(var(--accent));
+  @media (hover: hover) {
+    .agent-model-set-default-btn {
+      opacity: 0;
+    }
+    .agent-model-card:hover .agent-model-set-default-btn,
+    .agent-model-card:focus-within .agent-model-set-default-btn,
+    .agent-model-set-default-btn:hover,
+    .agent-model-set-default-btn:focus-visible {
+      opacity: 1;
+    }
+  }
+
+  .agent-model-effort-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px 4px;
+    margin-inline-start: -2px;
+    min-width: 0;
+  }
+
+  .agent-model-effort-choice {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 24px;
+    padding: 2px 6px;
+    border: 0;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: hsl(var(--muted-foreground) / 0.72);
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 400;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color 120ms ease;
+  }
+
+  .agent-model-effort-choice:hover:not(:disabled, [aria-pressed="true"]) {
     color: hsl(var(--foreground));
   }
 
-  .agent-model-set-default-btn:disabled {
+  .agent-model-effort-choice[aria-pressed="true"] {
+    background: transparent;
+    color: hsl(var(--primary));
+  }
+
+  .agent-model-effort-choice:disabled {
     cursor: default;
     opacity: 0.5;
   }
 
-  .agent-model-set-default-btn:focus-visible {
+  .agent-model-effort-choice:focus-visible {
     outline: 2px solid hsl(var(--primary));
     outline-offset: 1px;
-  }
-
-  .agent-model-option-body {
-    display: grid;
-    min-width: 0;
-  }
-
-  .agent-model-option-heading {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .agent-model-option-name,
-  .agent-model-option-id {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .agent-model-option-name {
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 400;
-  }
-
-  .agent-model-option-id {
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    color: hsl(var(--muted-foreground));
-  }
-
-  .agent-model-unavailable-tag {
-    flex: none;
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    color: hsl(var(--warning));
   }
 
   @media (hover: none), (pointer: coarse) {
     .agent-panel-tab {
       min-height: 44px;
     }
-    .agent-model-toggle-btn {
+    .agent-model-select {
       min-height: 44px;
-      padding: 8px 10px;
     }
-    .agent-model-effort-pill {
-      min-height: 34px;
+    .agent-model-effort-choice {
+      min-height: 36px;
       padding: 4px 10px;
     }
     .agent-model-set-default-btn {
-      min-height: 34px;
-      padding: 4px 8px;
+      margin-inline: 0;
     }
-    .agent-models-toggle {
-      min-height: 38px;
-      padding: 6px 12px;
+  }
+
+  @media (max-width: 720px) {
+    .agent-models-list {
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 

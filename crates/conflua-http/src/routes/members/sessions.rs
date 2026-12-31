@@ -380,7 +380,7 @@ pub(super) async fn resolve_new_session_model_and_effort(
                     return Err(AppError::new(
                         DomainError::invalid_input(
                             "validation_error",
-                            "未配置默认模型或存在多个可选模型，请在设置页配置默认模型或显式传入 model",
+                            "当前智能体没有可用模型，请在设置页检查模型配置或显式传入 model",
                         ),
                         rid.to_string(),
                     ));
@@ -2571,8 +2571,8 @@ mod tests {
         .with_runtime_adapter(Arc::new(MultiModelMock));
         let app = crate::build_app(state);
 
-        // Multiple selectable models without defaultModel -> 422 validation_error
-        let (st, err) = req_json(
+        // Multiple selectable models without defaultModel -> defaults to the first enabled model ("m-a") with effort "high"
+        let (st, fallback_created) = req_json(
             &app,
             "POST",
             "/api/session",
@@ -2580,8 +2580,9 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-        assert_eq!(err["code"], "validation_error");
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(fallback_created["requestedModel"], "m-a");
+        assert_eq!(fallback_created["reasoningEffort"], "high");
 
         // Configure defaultModel="m-b" and modelReasoningEfforts={"m-b":"xhigh"} -> 201 with resolved values
         let (st, _prefs) = req_json(

@@ -28,14 +28,14 @@ export function resolveEffectiveDefaultModel(
   selectableModels: readonly string[],
   configuredDefault?: string | null,
 ): string {
-  if (selectableModels.length === 1) {
-    return selectableModels[0] ?? "";
+  if (selectableModels.length === 0) {
+    return "";
   }
   const trimmed = configuredDefault?.trim() ?? "";
-  if (selectableModels.length > 1 && trimmed && selectableModels.includes(trimmed)) {
+  if (trimmed && selectableModels.includes(trimmed)) {
     return trimmed;
   }
-  return "";
+  return selectableModels[0] ?? "";
 }
 
 export function resolveEffectiveReasoningEffort(
@@ -59,18 +59,38 @@ export function resolveEffectiveReasoningEffort(
   return supported[0] ?? "";
 }
 
-export function shouldClearDefaultModel(
-  nextSelectedModels: readonly string[],
-  allModels: readonly SessionModelOption[],
-  currentDefaultModel?: string | null,
-): boolean {
-  const trimmed = currentDefaultModel?.trim() ?? "";
-  if (!trimmed || nextSelectedModels.length === 0) {
-    return false;
+export function resolveNextDefaultModelAfterToggle(options: {
+  previousSelectedModels: readonly string[];
+  nextSelectedModels: readonly string[];
+  allModels: readonly SessionModelOption[];
+  currentDefaultModel?: string | null;
+}): string | undefined {
+  const availableSet = new Set(options.allModels.map((option) => option.model));
+  const currentDefault = options.currentDefaultModel?.trim() ?? "";
+
+  if (options.nextSelectedModels.length === 0) {
+    return currentDefault ? "" : undefined;
   }
-  const availableSet = new Set(allModels.map((option) => option.model));
-  const nextSelectable = nextSelectedModels.filter((modelId) => availableSet.has(modelId));
-  return !nextSelectable.includes(trimmed);
+
+  const nextSelectable = options.nextSelectedModels.filter((modelId) => availableSet.has(modelId));
+  if (nextSelectable.length === 0) {
+    return currentDefault ? "" : undefined;
+  }
+
+  if (currentDefault && nextSelectable.includes(currentDefault)) {
+    return undefined;
+  }
+
+  if (options.previousSelectedModels.length > 0) {
+    const prevSelectedSet = new Set(options.previousSelectedModels);
+    const prevImplicitDefault =
+      options.allModels.find((option) => prevSelectedSet.has(option.model))?.model ?? "";
+    if (prevImplicitDefault && nextSelectable.includes(prevImplicitDefault)) {
+      return prevImplicitDefault;
+    }
+  }
+
+  return nextSelectable[0] ?? "";
 }
 
 export function getSelectableAgentModels(

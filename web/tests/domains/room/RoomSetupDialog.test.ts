@@ -368,7 +368,7 @@ describe("useRoomSetupMemberState settings defaults integration", () => {
     }
   });
 
-  it("falls back to cached model when multiple selectable models have no settings defaultModel", async () => {
+  it("falls back to the first enabled model when settings defaultModel is unset", async () => {
     const models: SessionModelOption[] = [
       {
         id: "m1",
@@ -400,8 +400,8 @@ describe("useRoomSetupMemberState settings defaults integration", () => {
     try {
       await flushPromises();
       await nextTick();
-      expect(harness.state.model.value).toBe("gpt-5.3-codex");
-      // Settings still has no override for gpt-5.3-codex, so default is "high", not stale "low".
+      expect(harness.state.model.value).toBe("gpt-5.4");
+      // Settings still has no override for gpt-5.4, so default is "high", not stale "low".
       expect(harness.state.reasoningEffort.value).toBe("high");
     } finally {
       harness.dispose();

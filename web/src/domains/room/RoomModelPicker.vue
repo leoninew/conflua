@@ -77,7 +77,7 @@
                 :disabled="disabled || loading || updating"
                 @click="chooseEffort(effort)"
               >
-                {{ reasoningEffortLabel(effort) }}
+                {{ effort }}
               </button>
             </div>
           </div>
@@ -118,7 +118,7 @@
     member: Member | undefined;
     disabled: boolean;
   }>();
-  const { t, te } = useI18n();
+  const { t } = useI18n();
   const { catalog, loading, updating, refresh, select, selectReasoningEffort } = useSessionModels(
     () => props.roomId,
     () => props.channelId,
@@ -133,11 +133,7 @@
     () => modelOptions.value.length > 0 || reasoningEfforts.value.length > 0,
   );
   const currentModelLabel = computed(() => catalog.value?.currentModel || t("models.label"));
-  const currentEffortLabel = computed(() =>
-    catalog.value?.currentReasoningEffort
-      ? reasoningEffortLabel(catalog.value.currentReasoningEffort)
-      : "",
-  );
+  const currentEffortLabel = computed(() => catalog.value?.currentReasoningEffort ?? "");
   const triggerTitle = computed(() => {
     const model = catalog.value?.currentModelDisplayName || catalog.value?.currentModel || "";
     if (!model) {
@@ -150,11 +146,6 @@
       ? `${t("models.choices", { name: props.member.name })}: ${triggerTitle.value}`
       : triggerTitle.value,
   );
-
-  function reasoningEffortLabel(effort: string): string {
-    const key = `models.efforts.${effort}`;
-    return te(key) ? t(key) : effort;
-  }
 
   function closePopover(): void {
     popoverOpen.value = false;

@@ -587,7 +587,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Add an agent member (Codex/Antigravity/Grok/Claude) or an unbound member.\n\n        Choose session={kind: new, model?, runtime?, reasoningEffort?} or\n        {kind: existing, id, runtime?, hostingMode?}. runtime defaults to codex. When model is\n        omitted for kind=new, the server resolves the configured defaultModel or sole selectable\n        model (returning 422 if multiple models are selectable without a defaultModel). When\n        reasoningEffort is omitted, the server applies the model's configured default effort\n        (defaulting to 'high' when supported). New sessions start in the target channel\n        workingPath; existing sessions must have cwd == target workingPath and do not accept\n        model or reasoningEffort. Pass hosting_mode='external' for an external terminal/IDE\n        session that consumes messages via inbox pull/wait. Works cross-channel without joining first.\n        ",
+      "description": "Add an agent member (Codex/Antigravity/Grok/Claude) or an unbound member.\n\n        Choose session={kind: new, model?, runtime?, reasoningEffort?} or\n        {kind: existing, id, runtime?, hostingMode?}. runtime defaults to codex. When model is\n        omitted for kind=new, the server resolves the configured defaultModel or falls back to the\n        first enabled/selectable model (returning 422 only if no selectable model exists). When\n        reasoningEffort is omitted, the server applies the model's configured default effort\n        (defaulting to 'high' when supported). New sessions start in the target channel\n        workingPath; existing sessions must have cwd == target workingPath and do not accept\n        model or reasoningEffort. Pass hosting_mode='external' for an external terminal/IDE\n        session that consumes messages via inbox pull/wait. Works cross-channel without joining first.\n        ",
       "inputSchema": {
         "properties": {
           "name": {
@@ -2593,7 +2593,7 @@
         "openWorldHint": true,
         "readOnlyHint": false
       },
-      "description": "Create an agent session with optional model (defaults to configured defaultModel or sole selectable model) and optional reasoning effort (defaults to model config or 'high' when supported).",
+      "description": "Create an agent session with optional model (defaults to configured defaultModel or the first enabled/selectable model) and optional reasoning effort (defaults to model config or 'high' when supported).",
       "inputSchema": {
         "properties": {
           "cwd": {

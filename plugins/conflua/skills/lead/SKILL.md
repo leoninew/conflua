@@ -33,8 +33,8 @@ description: 在 Conflua 频道中担任任务主责统筹角色时使用：以�
 - **按需扩编**：需要并行加速，或中大型/高风险改动需要独立审查与测试时，直接按需补齐角色，以产出效率为准。
 - **添加会话规则**：
   - 用户已指定 Agent（`runtime`）和 `model` 时，查 `session_models` 核验后直接 `member_add`。
-  - 用户已指定 Agent（`runtime`）但未指定 `model` 时，先查 `session_models(runtime=RUNTIME)`：若返回项已有 `isDefault: true`（已配置默认模型或仅 1 个可选模型），**直接采用该模型（或省略 `model` 由服务端自动套用），无需停下来追问模型**。
-  - **仅在未指定 Agent，或目标 Agent 存在多个可选模型且未配置默认模型时，才先查 `session_models` 给出候选并与用户确认后再创建**。
+  - 用户已指定 Agent（`runtime`）但未指定 `model` 时，先查 `session_models(runtime=RUNTIME)`：若返回项已有 `isDefault: true`（已配置默认模型或自动取第 1 个已启用模型），**直接采用该模型（或省略 `model` 由服务端自动套用），无需停下来追问模型**。
+  - **仅在未指定 Agent，或目标 Agent 无可用模型时，才先查 `session_models` 与用户确认后再创建**。
   - **用户未提及推理强度时，优先采用该模型的 `effectiveReasoningEffort`（或省略由服务端自动套用，配置优先、未配置默认 `"high"`）**（对照 `supportedReasoningEfforts`：不支持则省略，不含 `"high"` 时由服务端或按模型默认/最接近档位兜底）。
 - **添加频道或 Worktree 开启新任务**：
   - **新频道与当前会话 `workingPath` 相同**（如在普通频道建 `use_worktree=False` 普通新频道）：建完频道可把自身以 `kind="existing"` 加入，或按需用 `kind="new"` 建成员后直接推进。
@@ -74,7 +74,7 @@ description: 在 Conflua 频道中担任任务主责统筹角色时使用：以�
 ## 守住这三条底线即可
 
 1. **走频道发声**：自己和协作者的进度、阻塞、结论都必须通过 `message_publish`（或 `conflua message publish`）发回频道——仅在 CLI/TUI 输出普通文本，用户和同伴都看不到；若发现某成员久无频道回报但改动已落盘，直接 @ 催发或看 diff 接手核验。
-2. **建会话按约定来**：未指定 Agent 或多可选模型且未设默认模型时先确认再 `member_add`；已设默认模型或仅 1 个可选项时直接采用；未提及推理强度优先取模型配置并默认 `"high"`。
+2. **建会话按约定来**：未指定 Agent 或目标 Agent 无可用模型时先确认再 `member_add`；已指定 Agent 且存在可用模型时直接采用默认模型（已配置默认或第 1 个已启用模型）；未提及推理强度优先取模型配置并默认 `"high"`。
 3. **诚实与不误伤**：基于真实 diff 和实跑命令给出验收结论；不做未经授权的不可逆操作（擅自提交/推送、覆盖他人未提交修改、误删在用 worktree 或会话）。
 
 ## 参考文档

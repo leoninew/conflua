@@ -339,16 +339,7 @@ export default {
   models: {
     label: "Model",
     reasoningEffort: "Reasoning effort",
-    efforts: {
-      none: "None",
-      minimal: "Minimal",
-      low: "Low",
-      medium: "Medium",
-      high: "High",
-      xhigh: "Extra high",
-      max: "Max",
-      ultra: "Ultra",
-    },
+    none: "None",
     unknown: "Unknown",
     loading: "Loading models...",
     choices: "Session models for {name}",

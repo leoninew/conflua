@@ -333,16 +333,7 @@ export default {
   models: {
     label: "模型",
     reasoningEffort: "推理强度",
-    efforts: {
-      none: "无",
-      minimal: "极低",
-      low: "低",
-      medium: "中",
-      high: "高",
-      xhigh: "极高",
-      max: "最高",
-      ultra: "超强",
-    },
+    none: "无",
     unknown: "未知",
     loading: "正在读取模型…",
     choices: "{name}的会话模型",

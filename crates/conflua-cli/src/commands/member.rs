@@ -42,7 +42,7 @@ pub enum MemberCommand {
         /// 绑定已有会话 ID（与 --new / --model 互斥）
         #[arg(id = "target_session_id", long = "session-id")]
         session_id: Option<String>,
-        /// 新建托管会话（可省略 --model，自动采用设置页默认模型或唯一可选模型）
+        /// 新建托管会话（可省略 --model，自动采用设置页默认模型或第 1 个已启用/可选模型）
         #[arg(long = "new", default_value_t = false)]
         new_session: bool,
         /// 新建托管会话使用的模型（省略时配合 --new 自动解析默认模型）

@@ -842,7 +842,7 @@
       busy: false,
     },
   );
-  const { t, te } = useI18n();
+  const { t } = useI18n();
   const displayMemberName = useMemberDisplayName();
   const effectiveDetailsTab = computed(() => (props.readonly ? "details" : props.detailsTab));
   const toasts = useToastsStore();
@@ -968,8 +968,7 @@
       return "-";
     }
     if (effort.state === "value" && effort.value) {
-      const key = `models.efforts.${effort.value}`;
-      return te(key) ? t(key) : effort.value;
+      return effort.value;
     }
     return t("models.unknown");
   });

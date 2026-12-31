@@ -16,8 +16,8 @@
 
 - **Agent（`runtime`）与 `model`**：
   - 用户已同时说明 Agent（`codex` / `antigravity` / `grok` / `claude`）与 `model`：用 `session_models(runtime=RUNTIME)` 核对可用后直接 `member_add`。
-  - 用户已说明 Agent 但未提及 `model`：先查 `session_models(runtime=RUNTIME)`，若返回项已有 `isDefault: true`（已配置默认模型或仅有 1 个可选模型），**直接采用该模型（或省略 `model` 由服务端自动解析），无需再次向用户确认模型**。
-  - **仅在未提及 Agent，或目标 Agent 存在多个可选模型且未配置默认模型时**：先查 `session_models` 拿到实际可用选项，一次性向用户确认拟增角色与所选 Agent/模型，收到答复后立即创建。
+  - 用户已说明 Agent 但未提及 `model`：先查 `session_models(runtime=RUNTIME)`，若返回项已有 `isDefault: true`（已配置默认模型或自动取第 1 个已启用模型），**直接采用该模型（或省略 `model` 由服务端自动解析），无需再次向用户确认模型**。
+  - **仅在未提及 Agent，或目标 Agent 无可用模型时**：先查 `session_models` 拿到实际可用选项，一次性向用户确认拟增角色与所选 Agent/模型，收到答复后立即创建。
   - 若已有可复用的历史会话（`member_sessions`）且用户希望复用，改用 `session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME}`（不传 `model` 与 `reasoningEffort`；仅限与目标频道同一 `workingPath` 的会话）。
 - **推理强度（`reasoningEffort`）**：
   - 用户明确指定时，核对 `supportedReasoningEfforts` 后传入。

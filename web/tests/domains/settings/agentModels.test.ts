@@ -6,7 +6,7 @@ import {
   getSelectableAgentModels,
   resolveEffectiveDefaultModel,
   resolveEffectiveReasoningEffort,
-  shouldClearDefaultModel,
+  resolveNextDefaultModelAfterToggle,
   toggleAgentModelSelection,
 } from "@/domains/settings/agentModels";
 import type { SessionModelOption } from "@/services/roomApi";
@@ -126,8 +126,8 @@ describe("agent settings allowed models helpers", () => {
     expect(resolveEffectiveDefaultModel([], "gpt-5.4")).toBe("");
     expect(resolveEffectiveDefaultModel(["gpt-5.4"], "")).toBe("gpt-5.4");
     expect(resolveEffectiveDefaultModel(["gpt-5.4"], "other")).toBe("gpt-5.4");
-    expect(resolveEffectiveDefaultModel(["gpt-5.4", "o3-mini"], "")).toBe("");
-    expect(resolveEffectiveDefaultModel(["gpt-5.4", "o3-mini"], "missing")).toBe("");
+    expect(resolveEffectiveDefaultModel(["gpt-5.4", "o3-mini"], "")).toBe("gpt-5.4");
+    expect(resolveEffectiveDefaultModel(["gpt-5.4", "o3-mini"], "missing")).toBe("gpt-5.4");
     expect(resolveEffectiveDefaultModel(["gpt-5.4", "o3-mini"], "o3-mini")).toBe("o3-mini");
   });
 
@@ -144,27 +144,25 @@ describe("agent settings allowed models helpers", () => {
     expect(resolveEffectiveReasoningEffort(["minimal", "low"], null, null)).toBe("minimal");
   });
 
-  it("clears defaultModel when whitelist excludes it and ignores live cache staleness", () => {
-    expect(shouldClearDefaultModel(["gpt-5.3-codex", "o3-mini"], CATALOG, "gpt-5.4")).toBe(true);
-    expect(shouldClearDefaultModel(["gpt-5.4", "o3-mini"], CATALOG, "gpt-5.4")).toBe(false);
-    expect(shouldClearDefaultModel([], CATALOG, "gpt-5.4")).toBe(false);
-    expect(shouldClearDefaultModel(["o3-mini"], CATALOG, "")).toBe(false);
-    expect(shouldClearDefaultModel(["legacy-removed"], CATALOG, "legacy-removed")).toBe(true);
-
+  it("ignores stale catalog cache fields when live preferences are supplied", () => {
     const staleCatalog: SessionModelOption[] = [
       {
         ...CATALOG[0]!,
-        isDefault: true,
+        isDefault: false,
         configuredReasoningEffort: "low",
       },
-      CATALOG[1]!,
+      {
+        ...CATALOG[1]!,
+        isDefault: true,
+      },
     ];
     const items = buildAgentModelItems(staleCatalog, [], {
       defaultModel: "",
       modelReasoningEfforts: {},
     });
     expect(getSelectableAgentModels(items, false)).toEqual(["gpt-5.4", "gpt-5.3-codex"]);
-    expect(items[0]?.isDefault).toBe(false);
+    expect(items[0]?.isDefault).toBe(true);
+    expect(items[1]?.isDefault).toBe(false);
     expect(items[0]?.configuredReasoningEffort).toBeNull();
     expect(items[0]?.effectiveReasoningEffort).toBe("high");
 
@@ -175,5 +173,69 @@ describe("agent settings allowed models helpers", () => {
     expect(configured[0]?.isDefault).toBe(false);
     expect(configured[1]?.isDefault).toBe(true);
     expect(configured[0]?.effectiveReasoningEffort).toBe("xhigh");
+  });
+
+  it("pins the first enabled model as default so enabling an earlier catalog model second does not hijack it", () => {
+    // No models enabled yet -> enabling gpt-5.3-codex pins it as defaultModel.
+    const firstSelected = toggleAgentModelSelection([], CATALOG, "gpt-5.3-codex", true);
+    expect(firstSelected).toEqual(["gpt-5.3-codex"]);
+    const defaultAfterFirst = resolveNextDefaultModelAfterToggle({
+      previousSelectedModels: [],
+      nextSelectedModels: firstSelected,
+      allModels: CATALOG,
+      currentDefaultModel: "",
+    });
+    expect(defaultAfterFirst).toBe("gpt-5.3-codex");
+
+    // Enabling gpt-5.4 second (earlier in catalog order) preserves gpt-5.3-codex as default.
+    const secondSelected = toggleAgentModelSelection(firstSelected, CATALOG, "gpt-5.4", true);
+    expect(secondSelected).toEqual(["gpt-5.4", "gpt-5.3-codex"]);
+    expect(
+      resolveNextDefaultModelAfterToggle({
+        previousSelectedModels: firstSelected,
+        nextSelectedModels: secondSelected,
+        allModels: CATALOG,
+        currentDefaultModel: defaultAfterFirst,
+      }),
+    ).toBeUndefined();
+
+    // Even if an existing single-model config had defaultModel="", enabling an earlier model
+    // preserves the previously enabled model as default.
+    expect(
+      resolveNextDefaultModelAfterToggle({
+        previousSelectedModels: ["gpt-5.3-codex"],
+        nextSelectedModels: ["gpt-5.4", "gpt-5.3-codex"],
+        allModels: CATALOG,
+        currentDefaultModel: "",
+      }),
+    ).toBe("gpt-5.3-codex");
+
+    // Hand-edited out-of-order previousSelectedModels still follows catalog order like buildAgentModelItems.
+    expect(
+      resolveNextDefaultModelAfterToggle({
+        previousSelectedModels: ["o3-mini", "gpt-5.3-codex"],
+        nextSelectedModels: ["gpt-5.4", "gpt-5.3-codex", "o3-mini"],
+        allModels: CATALOG,
+        currentDefaultModel: "",
+      }),
+    ).toBe("gpt-5.3-codex");
+
+    // Disabling the current default falls back to the remaining enabled model; clearing all clears defaultModel.
+    expect(
+      resolveNextDefaultModelAfterToggle({
+        previousSelectedModels: ["gpt-5.4", "gpt-5.3-codex"],
+        nextSelectedModels: ["gpt-5.4"],
+        allModels: CATALOG,
+        currentDefaultModel: "gpt-5.3-codex",
+      }),
+    ).toBe("gpt-5.4");
+    expect(
+      resolveNextDefaultModelAfterToggle({
+        previousSelectedModels: ["gpt-5.4"],
+        nextSelectedModels: [],
+        allModels: CATALOG,
+        currentDefaultModel: "gpt-5.4",
+      }),
+    ).toBe("");
   });
 });
