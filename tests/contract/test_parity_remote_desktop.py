@@ -1,17 +1,12 @@
 from __future__ import annotations
 
-import http.client
 import json
 import urllib.error
-import urllib.parse
 import urllib.request
-from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from contract.conftest import DESKTOP_TOKEN_HEADER, LiveServer
-
-ACTIVATION_TOKEN_HEADER = "X-Conflua-Activation-Token"
+from contract.conftest import LiveServer
 
 
 def _http_request(
@@ -78,19 +73,6 @@ def _assert_snapshot_shape(payload: Any) -> None:
     assert isinstance(payload["gateways"], list)
     assert isinstance(payload["pendingPairings"], list)
     assert isinstance(payload["grants"], list)
-
-
-def _desktop_headers(server: LiveServer) -> dict[str, str]:
-    return {DESKTOP_TOKEN_HEADER: server.desktop_token}
-
-
-def _read_activation_token(user_root: Path) -> str:
-    runtime_path = user_root / "runtime.json"
-    assert runtime_path.is_file(), f"runtime.json not found at {runtime_path}"
-    data = json.loads(runtime_path.read_text(encoding="utf-8"))
-    token = data.get("activationToken")
-    assert isinstance(token, str) and token, f"invalid activationToken in {data!r}"
-    return token
 
 
 # ---------------------------------------------------------------------------
@@ -522,210 +504,16 @@ def test_remote_peers_headers_validation_and_proxy_guards(core_server: LiveServe
 
 
 # ---------------------------------------------------------------------------
-# /local/desktop/*
+# /local/desktop/* (retired in Flow 2.2 — migrated to Tauri native IPC/events)
 # ---------------------------------------------------------------------------
 
 
-def test_desktop_shell_window_state_and_activation_guard(core_server: LiveServer) -> None:
-    # Missing desktop token -> 403
-    status_no_tok, _, _ = _http_request(core_server.url, "GET", "/local/desktop/shell")
-    assert status_no_tok == 403
-
-    # Valid desktop token -> GET /local/desktop/shell
-    _, shell = _json_request(
-        core_server.url,
-        "GET",
-        "/local/desktop/shell",
-        expected_status=200,
-        headers=_desktop_headers(core_server),
-    )
-    for key in (
-        "trayAvailable",
-        "closeBehavior",
-        "platform",
-        "language",
-        "backgroundColor",
-        "messages",
+def test_legacy_local_desktop_http_routes_return_404(core_server: LiveServer) -> None:
+    for method, path in (
+        ("GET", "/local/desktop/shell"),
+        ("GET", "/local/desktop/events"),
+        ("GET", "/local/desktop/update/state"),
+        ("POST", "/local/desktop/shutdown"),
     ):
-        assert key in shell, f"missing shell key {key!r}: {shell!r}"
-
-    # DELETE /local/desktop/shell/portable-migration
-    _, mig = _json_request(
-        core_server.url,
-        "DELETE",
-        "/local/desktop/shell/portable-migration",
-        expected_status=200,
-        headers=_desktop_headers(core_server),
-    )
-    assert mig["dismissed"] is True
-
-    # PUT /local/desktop/shell/close-behavior (valid + invalid 400)
-    _, cb = _json_request(
-        core_server.url,
-        "PUT",
-        "/local/desktop/shell/close-behavior",
-        expected_status=200,
-        body={"behavior": "minimize_to_tray"},
-        headers=_desktop_headers(core_server),
-    )
-    assert cb["closeBehavior"] == "minimize_to_tray"
-
-    status_bad_cb, _, _ = _http_request(
-        core_server.url,
-        "PUT",
-        "/local/desktop/shell/close-behavior",
-        body={"behavior": "invalid-mode"},
-        headers=_desktop_headers(core_server),
-    )
-    assert status_bad_cb == 400
-
-    # PUT /local/desktop/window/geometry persists to user_root/desktop-window.json FILE (P0-2)
-    _, geom = _json_request(
-        core_server.url,
-        "PUT",
-        "/local/desktop/window/geometry",
-        expected_status=200,
-        body={"width": 1280, "height": 820, "x": 100, "y": 80, "maximized": False},
-        headers=_desktop_headers(core_server),
-    )
-    assert geom["width"] == 1280
-    assert geom["height"] == 820
-    window_file = core_server.user_root / "desktop-window.json"
-    assert window_file.is_file(), f"expected file at {window_file}, got dir={window_file.is_dir()}"
-
-    # POST /local/desktop/activate uses X-Conflua-Activation-Token, NOT desktop token (P0-3)
-    status_wrong_tok, _, _ = _http_request(
-        core_server.url,
-        "POST",
-        "/local/desktop/activate",
-        headers=_desktop_headers(core_server),
-    )
-    assert status_wrong_tok == 403
-
-    activation_token = _read_activation_token(core_server.user_root)
-    _, act = _json_request(
-        core_server.url,
-        "POST",
-        "/local/desktop/activate",
-        expected_status=200,
-        headers={ACTIVATION_TOKEN_HEADER: activation_token},
-    )
-    assert act["status"] == "activated"
-
-
-def test_desktop_tray_workspace_exit_update_and_events(core_server: LiveServer) -> None:
-    headers = _desktop_headers(core_server)
-
-    # GET /local/desktop/tray/icon: 0, 1 -> PNG; invalid -> 422 (P2-2)
-    for query in ("", "?unread=0", "?unread=1"):
-        status, hdrs, raw = _http_request(
-            core_server.url,
-            "GET",
-            f"/local/desktop/tray/icon{query}",
-            headers=headers,
-        )
-        assert status == 200
-        assert hdrs.get("content-type") == "image/png"
-        assert raw.startswith(b"\x89PNG\r\n\x1a\n")
-
-    status_bad_tray, _, _ = _http_request(
-        core_server.url,
-        "GET",
-        "/local/desktop/tray/icon?unread=abc",
-        headers=headers,
-    )
-    assert status_bad_tray == 422
-
-    # POST /local/desktop/workspace/* validation (P2-2) & not_found
-    for path in (
-        "/local/desktop/workspace/explorer",
-        "/local/desktop/workspace/terminal",
-        "/local/desktop/workspace/editor",
-    ):
-        st_empty, _, _ = _http_request(
-            core_server.url, "POST", path, body={"roomId": ""}, headers=headers
-        )
-        assert st_empty == 422
-
-    st_bad_line, _, _ = _http_request(
-        core_server.url,
-        "POST",
-        "/local/desktop/workspace/editor",
-        body={"roomId": "missing-room", "line": 0},
-        headers=headers,
-    )
-    assert st_bad_line == 422
-
-    st_bad_col, _, _ = _http_request(
-        core_server.url,
-        "POST",
-        "/local/desktop/workspace/editor",
-        body={"roomId": "missing-room", "column": 0},
-        headers=headers,
-    )
-    assert st_bad_col == 422
-
-    _, ed_nf = _json_request(
-        core_server.url,
-        "POST",
-        "/local/desktop/workspace/editor",
-        expected_status=200,
-        body={"roomId": "nonexistent-room"},
-        headers=headers,
-    )
-    assert ed_nf["status"] == "not_found"
-    assert ed_nf["code"] == "room_not_found"
-
-    # POST /local/desktop/dialog/initial-directory
-    _, init_dir = _json_request(
-        core_server.url,
-        "POST",
-        "/local/desktop/dialog/initial-directory",
-        expected_status=200,
-        body={"initialPath": str(core_server.root), "resolveCommand": False},
-        headers=headers,
-    )
-    assert isinstance(init_dir["path"], str) and init_dir["path"]
-
-    # Exit & update read endpoints
-    _, active_sess = _json_request(
-        core_server.url,
-        "GET",
-        "/local/desktop/exit/active-sessions",
-        expected_status=200,
-        headers=headers,
-    )
-    assert isinstance(active_sess["count"], int)
-    assert isinstance(active_sess["sessionIds"], list)
-
-    _, offline = _json_request(
-        core_server.url,
-        "POST",
-        "/local/desktop/exit/notify-offline",
-        expected_status=200,
-        headers=headers,
-    )
-    assert offline["status"] == "ok"
-
-    _, upd = _json_request(
-        core_server.url,
-        "GET",
-        "/local/desktop/update/state",
-        expected_status=200,
-        headers=headers,
-    )
-    assert "status" in upd and "currentVersion" in upd
-
-    # GET /local/desktop/events streams initial `: connected` SSE comment
-    parsed = urllib.parse.urlparse(core_server.url)
-    assert parsed.hostname is not None
-    conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5.0)
-    try:
-        conn.request("GET", "/local/desktop/events", headers=headers)
-        resp = conn.getresponse()
-        assert resp.status == 200
-        assert "text/event-stream" in (resp.getheader("Content-Type") or "")
-        first_line = resp.readline().decode("utf-8")
-        assert first_line.strip() == ": connected"
-    finally:
-        conn.close()
+        status, _, _ = _http_request(core_server.url, method, path)
+        assert status == 404, f"expected 404 for retired {method} {path}, got {status}"

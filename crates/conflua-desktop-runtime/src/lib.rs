@@ -22,11 +22,10 @@ use conflua_desktop_host::update::{
     is_packaged_desktop_executable, DesktopUpdateManager, ReqwestHttpTransport,
 };
 use conflua_desktop_host::{
-    clear_desktop_exited_marker, clear_runtime_endpoint, generate_desktop_token,
-    request_existing_instance_activation, write_desktop_exited_marker, write_runtime_endpoint,
-    CloseBehavior, DesktopEventBus, DesktopHostService, DesktopInstanceLock,
-    DesktopWindowStateStore, ResolvedLanguage, RuntimeError, UpdaterMode,
-    REMOTE_ACCESS_UPDATED_EVENT_NAME,
+    clear_desktop_exited_marker, clear_runtime_endpoint, write_desktop_exited_marker,
+    write_runtime_endpoint, CloseBehavior, DesktopEventBus, DesktopHostService,
+    DesktopInstanceLock, DesktopUiEventSink, DesktopWindowStateStore, ResolvedLanguage,
+    RuntimeError, UpdaterMode, REMOTE_ACCESS_UPDATED_EVENT_NAME,
 };
 use conflua_domain::config::{default_user_data_root, resolve_path, AppPaths};
 use conflua_domain::sidecar::{
@@ -67,6 +66,21 @@ const HTTP_SHUTDOWN_DRAIN_GRACE: Duration = Duration::from_secs(2);
 
 pub type ActivateCallback = Arc<dyn Fn() + Send + Sync>;
 pub type UpdateExitCallback = Arc<dyn Fn() + Send + Sync>;
+pub type UiEventCallback = Arc<dyn Fn(&str, serde_json::Value) + Send + Sync>;
+
+struct ForwardingUiEventSink {
+    event_bus: DesktopEventBus,
+    callback: Option<UiEventCallback>,
+}
+
+impl DesktopUiEventSink for ForwardingUiEventSink {
+    fn publish(&self, event_name: &str, detail: serde_json::Value) {
+        self.event_bus.publish_event(event_name, detail.clone());
+        if let Some(ref cb) = self.callback {
+            cb(event_name, detail);
+        }
+    }
+}
 
 struct ShutdownSignal {
     requested: OnceLock<()>,
@@ -103,6 +117,8 @@ pub struct DesktopRuntimeOptions {
     pub tray_available: Option<bool>,
     pub on_activate: Option<ActivateCallback>,
     pub on_update_exit: Option<UpdateExitCallback>,
+    /// Native UI event callback receiving `(event_name, detail)` for update & remote-access events.
+    pub on_ui_event: Option<UiEventCallback>,
     /// Override `~/.conflua` root directory (primarily for isolated tests).
     pub user_root_override: Option<PathBuf>,
     /// Whether to initialize global tracing file logging (`<user_root>/logs/conflua.log`).
@@ -120,6 +136,7 @@ impl Default for DesktopRuntimeOptions {
             tray_available: Some(true),
             on_activate: None,
             on_update_exit: None,
+            on_ui_event: None,
             user_root_override: None,
             init_logging: true,
             ignore_process_env: false,
@@ -131,8 +148,6 @@ impl Default for DesktopRuntimeOptions {
 #[derive(Clone)]
 pub struct DesktopLaunchInfo {
     pub url: String,
-    pub desktop_token: String,
-    pub activation_token: String,
     pub user_root: PathBuf,
     pub webview_data_dir: PathBuf,
     pub background_color: String,
@@ -158,9 +173,6 @@ impl DesktopLaunchInfo {
 /// Errors returned by [`start_embedded_desktop`].
 #[derive(Debug, Error)]
 pub enum DesktopLaunchError {
-    /// Another instance held the data-dir lock and was successfully activated.
-    #[error("Another Conflua desktop instance is already running and was activated")]
-    AlreadyRunning,
     /// Fatal startup failure that should be surfaced to the user.
     #[error("{message}")]
     Failed {
@@ -420,7 +432,7 @@ async fn init_database_pool(
 fn build_bridge_update_manager(
     user_root: &Path,
     parent_pid: Option<u32>,
-    event_bus: &DesktopEventBus,
+    event_sink: Arc<dyn DesktopUiEventSink>,
     shutdown: Arc<ShutdownSignal>,
     notify_offline_on_shutdown: Arc<AtomicBool>,
     on_update_exit: Option<UpdateExitCallback>,
@@ -445,7 +457,7 @@ fn build_bridge_update_manager(
         None,
         parent_pid,
     );
-    manager.attach_event_sink(Some(Arc::new(event_bus.clone())));
+    manager.attach_event_sink(Some(event_sink));
     manager.set_exit_trigger(Some(Arc::new(move || {
         let signal = Arc::clone(&shutdown);
         let notify_flag = Arc::clone(&notify_offline_on_shutdown);
@@ -516,12 +528,6 @@ async fn start_embedded_desktop_async(
 
     let mut lock = DesktopInstanceLock::new(&paths.user_root);
     if let Err(err) = lock.acquire() {
-        if matches!(err, RuntimeError::AlreadyRunning { .. })
-            && request_existing_instance_activation(&paths.user_root, Duration::from_secs(2)).await
-        {
-            tracing::info!("activated existing desktop instance; aborting duplicate launch");
-            return Err(DesktopLaunchError::AlreadyRunning);
-        }
         let code = match err {
             RuntimeError::AlreadyRunning { .. } => "already_running",
             RuntimeError::Io(_) => "startup_failed",
@@ -615,29 +621,6 @@ async fn start_embedded_desktop_async(
             }
         };
 
-    let desktop_token = match generate_desktop_token() {
-        Ok(t) => t,
-        Err(err) => {
-            pool.close().await;
-            return Err(DesktopLaunchError::Failed {
-                code: "startup_failed".into(),
-                message: format!("failed to generate desktop token: {err}"),
-                log_path: Some(log_path_str),
-            });
-        }
-    };
-    let activation_token = match generate_desktop_token() {
-        Ok(t) => t,
-        Err(err) => {
-            pool.close().await;
-            return Err(DesktopLaunchError::Failed {
-                code: "startup_failed".into(),
-                message: format!("failed to generate activation token: {err}"),
-                log_path: Some(log_path_str),
-            });
-        }
-    };
-
     let (listener, bound_port) = match bind_local_listener(port, port_fallback_span).await {
         Ok(bound) => bound,
         Err((failed_port, err)) => {
@@ -678,7 +661,11 @@ async fn start_embedded_desktop_async(
     let shutdown_cb = Arc::clone(&shutdown);
     let notify_flag_cb = Arc::clone(&notify_offline_on_shutdown);
     let event_bus_activate = event_bus.clone();
-    let event_bus_remote = event_bus.clone();
+    let ui_event_sink: Arc<dyn DesktopUiEventSink> = Arc::new(ForwardingUiEventSink {
+        event_bus: event_bus.clone(),
+        callback: options.on_ui_event.clone(),
+    });
+    let ui_event_sink_remote = Arc::clone(&ui_event_sink);
     let on_activate_cb = options.on_activate.clone();
 
     let remote_auto_enable =
@@ -726,8 +713,8 @@ async fn start_embedded_desktop_async(
             remote_handle
                 .manager()
                 .set_on_state_changed(Some(Arc::new(move || {
-                    event_bus_remote
-                        .publish_event(REMOTE_ACCESS_UPDATED_EVENT_NAME, serde_json::json!({}));
+                    ui_event_sink_remote
+                        .publish(REMOTE_ACCESS_UPDATED_EVENT_NAME, serde_json::json!({}));
                 })));
             let (rt_adapter, rt_handle) = start_live_runtimes_with_schema_images_and_exe(
                 &url,
@@ -755,7 +742,7 @@ async fn start_embedded_desktop_async(
                 build_bridge_update_manager(
                     &paths.user_root,
                     Some(std::process::id()),
-                    &event_bus,
+                    Arc::clone(&ui_event_sink),
                     Arc::clone(&shutdown),
                     Arc::clone(&notify_offline_on_shutdown),
                     options.on_update_exit.clone(),
@@ -821,11 +808,14 @@ async fn start_embedded_desktop_async(
                 desktop_builder = desktop_builder.update_manager(mgr.clone());
             }
             let desktop_service = Arc::new(desktop_builder.build());
+            // Re-attach the forwarding UI event sink after `DesktopHostServiceBuilder::build()`,
+            // which otherwise binds only `DesktopEventBus`.
+            if let Some(ref mgr) = update_manager {
+                mgr.attach_event_sink(Some(Arc::clone(&ui_event_sink)));
+            }
 
             (
-                s.with_desktop(Arc::clone(&desktop_service), desktop_token.clone())
-                    .with_activation_token(activation_token.clone())
-                    .with_remote_access(remote_handle.port())
+                s.with_remote_access(remote_handle.port())
                     .with_remote_manager(remote_handle.manager().clone())
                     .with_runtime_adapter(rt_adapter.clone()),
                 desktop_service,
@@ -846,12 +836,7 @@ async fn start_embedded_desktop_async(
     };
 
     clear_desktop_exited_marker(&paths.user_root);
-    let _ = write_runtime_endpoint(
-        &paths.user_root,
-        &url,
-        Some(std::process::id()),
-        Some(&activation_token),
-    );
+    let _ = write_runtime_endpoint(&paths.user_root, &url, Some(std::process::id()), None);
 
     let router = build_app(app_state);
     if let Err(err) = remote_handle
@@ -896,8 +881,6 @@ async fn start_embedded_desktop_async(
 
     let launch_info = DesktopLaunchInfo {
         url,
-        desktop_token,
-        activation_token,
         user_root: paths.user_root.clone(),
         webview_data_dir: paths.webview_data_dir.clone(),
         background_color,
@@ -985,10 +968,10 @@ async fn start_embedded_desktop_async(
 mod tests {
     use super::*;
     use conflua_desktop_host::{
-        is_desktop_exited, is_desktop_lock_held, read_runtime_endpoint_info, DESKTOP_TOKEN_HEADER,
+        is_desktop_exited, is_desktop_lock_held, read_runtime_endpoint_info, APP_UPDATE_EVENT_NAME,
         RUNTIME_FILENAME,
     };
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
     use tempfile::tempdir;
 
     #[test]
@@ -1044,11 +1027,12 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn embedded_desktop_lifecycle_health_lock_activation_and_graceful_cleanup() {
+    async fn embedded_desktop_lifecycle_health_lock_ui_events_and_graceful_cleanup() {
         let dir = tempdir().unwrap();
         let user_root = dir.path().join("conflua-home");
-        let activate_hits = Arc::new(AtomicUsize::new(0));
-        let activate_hits_cb = Arc::clone(&activate_hits);
+        let ui_events: Arc<Mutex<Vec<(String, serde_json::Value)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let ui_events_cb = Arc::clone(&ui_events);
 
         let handle = start_embedded_desktop(
             DesktopRuntimeOptions {
@@ -1056,10 +1040,14 @@ mod tests {
                 cli_port: Some(0),
                 current_exe: None,
                 tray_available: Some(true),
-                on_activate: Some(Arc::new(move || {
-                    activate_hits_cb.fetch_add(1, Ordering::SeqCst);
-                })),
+                on_activate: None,
                 on_update_exit: None,
+                on_ui_event: Some(Arc::new(move |name, detail| {
+                    ui_events_cb
+                        .lock()
+                        .unwrap()
+                        .push((name.to_string(), detail));
+                })),
                 user_root_override: Some(user_root.clone()),
                 init_logging: false,
                 ignore_process_env: true,
@@ -1071,16 +1059,15 @@ mod tests {
         let info = handle.launch_info();
         assert!(info.url.starts_with("http://127.0.0.1:"));
         assert!(info.app_url().ends_with("/static/"));
-        assert!(!info.desktop_token.is_empty());
-        assert!(!info.activation_token.is_empty());
 
-        // Single-instance lock and runtime.json must be active with current PID.
+        // Single-instance lock and runtime.json must be active with current PID and no activation token.
         assert!(is_desktop_lock_held(&user_root));
         let endpoint = read_runtime_endpoint_info(&user_root).expect("runtime.json must exist");
         assert_eq!(endpoint.pid, std::process::id());
         assert_eq!(endpoint.url, info.url);
+        assert!(endpoint.activation_token.is_none());
 
-        // Live HTTP health and desktop shell probe work against the embedded axum server.
+        // Live HTTP health & /local/remote-access/state work while legacy /local/desktop/* returns 404.
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
@@ -1093,13 +1080,36 @@ mod tests {
             .expect("GET /healthz");
         assert_eq!(health.status().as_u16(), 200);
 
-        let shell_resp = client
+        let remote_resp = client
+            .get(format!("{}/local/remote-access/state", info.url))
+            .send()
+            .await
+            .expect("GET /local/remote-access/state");
+        assert_eq!(remote_resp.status().as_u16(), 200);
+
+        let legacy_desktop_resp = client
             .get(format!("{}/local/desktop/shell", info.url))
-            .header(DESKTOP_TOKEN_HEADER, &info.desktop_token)
             .send()
             .await
             .expect("GET /local/desktop/shell");
-        assert_eq!(shell_resp.status().as_u16(), 200);
+        assert_eq!(legacy_desktop_resp.status().as_u16(), 404);
+
+        // Mutating LAN config triggers on_ui_event("conflua-remote-access-updated").
+        let lan_resp = client
+            .put(format!("{}/local/remote-access/lan/config", info.url))
+            .json(&serde_json::json!({ "enabled": false, "port": 19081 }))
+            .send()
+            .await
+            .expect("PUT /local/remote-access/lan/config");
+        assert_eq!(lan_resp.status().as_u16(), 200);
+        assert!(
+            ui_events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(name, _)| name == REMOTE_ACCESS_UPDATED_EVENT_NAME),
+            "expected on_ui_event to receive {REMOTE_ACCESS_UPDATED_EVENT_NAME}"
+        );
 
         // In-process service calls work directly with zero HTTP.
         assert_eq!(handle.service().get_shell_info().close_behavior, "ask");
@@ -1107,8 +1117,7 @@ mod tests {
         assert!(!handle.service().render_tray_icon(false).unwrap().is_empty());
         assert!(!handle.service().render_tray_icon(true).unwrap().is_empty());
 
-        // Second start on the same user_root detects the lock, activates the first instance,
-        // and returns DesktopLaunchError::AlreadyRunning.
+        // Second start on the same user_root fails with code="already_running".
         let duplicate = start_embedded_desktop(
             DesktopRuntimeOptions {
                 updater_mode: UpdaterMode::Bridge,
@@ -1117,14 +1126,20 @@ mod tests {
                 tray_available: Some(true),
                 on_activate: None,
                 on_update_exit: None,
+                on_ui_event: None,
                 user_root_override: Some(user_root.clone()),
                 init_logging: false,
                 ignore_process_env: true,
             },
             tokio::runtime::Handle::current(),
         );
-        assert!(matches!(duplicate, Err(DesktopLaunchError::AlreadyRunning)));
-        assert_eq!(activate_hits.load(Ordering::SeqCst), 1);
+        match duplicate {
+            Err(DesktopLaunchError::Failed { code, .. }) => assert_eq!(code, "already_running"),
+            other => panic!(
+                "expected Failed(already_running), got {}",
+                other.err().map(|e| e.to_string()).unwrap_or_default()
+            ),
+        }
 
         // Graceful shutdown cleans runtime.json, writes desktop-exited, and releases desktop.lock.
         assert!(handle.shutdown_blocking(false, Duration::from_secs(5)));
@@ -1245,12 +1260,20 @@ mod tests {
         assert!(exit_port.close_active_sessions().unwrap().is_empty());
 
         let event_bus = DesktopEventBus::default();
+        let captured_events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let captured_cb = Arc::clone(&captured_events);
+        let sink: Arc<dyn DesktopUiEventSink> = Arc::new(ForwardingUiEventSink {
+            event_bus,
+            callback: Some(Arc::new(move |name, _| {
+                captured_cb.lock().unwrap().push(name.to_string());
+            })),
+        });
         let shutdown = Arc::new(ShutdownSignal::new());
         let notify_flag = Arc::new(AtomicBool::new(false));
         let mgr = build_bridge_update_manager(
             dir.path(),
             Some(std::process::id()),
-            &event_bus,
+            Arc::clone(&sink),
             shutdown,
             notify_flag,
             None,
@@ -1259,6 +1282,11 @@ mod tests {
         )
         .expect("bridge update manager should initialize");
         assert_eq!(mgr.get_state().current_version, VERSION);
+        sink.publish(APP_UPDATE_EVENT_NAME, serde_json::json!({"status": "idle"}));
+        assert_eq!(
+            captured_events.lock().unwrap().as_slice(),
+            &[APP_UPDATE_EVENT_NAME.to_string()]
+        );
         mgr.close();
 
         storage.pool().close().await;
@@ -1284,6 +1312,7 @@ mod tests {
                 tray_available: Some(true),
                 on_activate: None,
                 on_update_exit: None,
+                on_ui_event: None,
                 user_root_override: Some(user_root.clone()),
                 init_logging: false,
                 ignore_process_env: true,

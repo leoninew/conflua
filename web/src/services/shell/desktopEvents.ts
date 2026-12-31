@@ -1,298 +1,169 @@
-import { getTauriDesktopToken, isTauriShell } from "@/services/shell/shellKind";
+import { hasTauriInternals, isTauriShell } from "@/services/shell/shellKind";
 
-export const DESKTOP_TOKEN_HEADER = "X-Conflua-Desktop-Token";
-export const DESKTOP_EVENTS_PATH = "/local/desktop/events";
+export const APP_UPDATE_STATE_EVENT_NAME = "conflua-app-update-state";
+export const REMOTE_ACCESS_UPDATED_EVENT_NAME = "conflua-remote-access-updated";
+export const REQUEST_DESKTOP_EXIT_EVENT_NAME = "conflua-request-desktop-exit";
 
 const REMOTE_ACCESS_UPDATED_EVENTS: ReadonlySet<string> = new Set([
-  "conflua-remote-access-updated",
+  REMOTE_ACCESS_UPDATED_EVENT_NAME,
   "remote-access-updated",
   "remote_access_updated",
 ]);
 
-const DEFAULT_RECONNECT_BASE_MS = 1000;
-const DEFAULT_RECONNECT_MAX_MS = 30000;
+export type TauriUnlistenFn = () => void;
 
-export interface ParsedSseEvent {
+export interface TauriEventEnvelope<T = unknown> {
   event: string;
-  data: string;
-  id?: string;
+  payload: T;
 }
 
-export interface DesktopEventsOptions {
-  baseDelayMs?: number;
-  maxDelayMs?: number;
-  fetchImpl?: typeof fetch;
-  getToken?: () => string | undefined;
-  onEvent?: (event: ParsedSseEvent) => void;
-}
+export type TauriListenFn = (
+  event: string,
+  handler: (event: TauriEventEnvelope<unknown>) => void,
+) => Promise<TauriUnlistenFn>;
 
-/**
- * Incremental RFC-compliant text/event-stream parser supporting arbitrary chunk boundaries.
- */
-export class SseParser {
-  private buffer = "";
-  private eventName = "";
-  private dataLines: string[] = [];
-  private lastEventId: string | undefined;
+export type TauriInvokeFn = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
-  push(chunk: string): ParsedSseEvent[] {
-    const events: ParsedSseEvent[] = [];
-    this.buffer += chunk;
-
-    while (true) {
-      const newlineIndex = this.findLineBreak(this.buffer);
-      if (newlineIndex < 0) {
-        break;
-      }
-      const line = this.buffer.slice(0, newlineIndex);
-      const consumeLength =
-        this.buffer[newlineIndex] === "\r" && this.buffer[newlineIndex + 1] === "\n" ? 2 : 1;
-      this.buffer = this.buffer.slice(newlineIndex + consumeLength);
-      const dispatched = this.processLine(line);
-      if (dispatched) {
-        events.push(dispatched);
-      }
-    }
-    return events;
-  }
-
-  finish(): ParsedSseEvent[] {
-    const events: ParsedSseEvent[] = [];
-    if (this.buffer.length > 0) {
-      const dispatched = this.processLine(this.buffer);
-      this.buffer = "";
-      if (dispatched) {
-        events.push(dispatched);
-      }
-    }
-    const trailing = this.flushEvent();
-    if (trailing) {
-      events.push(trailing);
-    }
-    return events;
-  }
-
-  private findLineBreak(text: string): number {
-    for (let index = 0; index < text.length; index += 1) {
-      const char = text[index];
-      if (char === "\n") {
-        return index;
-      }
-      if (char === "\r") {
-        // Defer bare trailing CR so split CRLF sequences across chunks stay intact.
-        if (index === text.length - 1) {
-          return -1;
-        }
-        return index;
-      }
-    }
-    return -1;
-  }
-
-  private processLine(line: string): ParsedSseEvent | null {
-    if (line === "") {
-      return this.flushEvent();
-    }
-    if (line.startsWith(":")) {
-      return null;
-    }
-    const colonIndex = line.indexOf(":");
-    const field = colonIndex >= 0 ? line.slice(0, colonIndex) : line;
-    let value = colonIndex >= 0 ? line.slice(colonIndex + 1) : "";
-    if (value.startsWith(" ")) {
-      value = value.slice(1);
-    }
-    if (field === "event") {
-      this.eventName = value;
-    } else if (field === "data") {
-      this.dataLines.push(value);
-    } else if (field === "id") {
-      if (!value.includes("\0")) {
-        this.lastEventId = value;
-      }
-    }
-    return null;
-  }
-
-  private flushEvent(): ParsedSseEvent | null {
-    const hasPayload = this.dataLines.length > 0;
-    const event = this.eventName || "message";
-    const data = this.dataLines.join("\n");
-    const id = this.lastEventId;
-    this.eventName = "";
-    this.dataLines = [];
-    if (!hasPayload) {
-      return null;
-    }
-    return id !== undefined ? { event, data, id } : { event, data };
-  }
-}
-
-function parseEventData(raw: string): unknown {
-  if (!raw.length) {
-    return undefined;
-  }
-  try {
-    return JSON.parse(raw) as unknown;
-  } catch {
-    return raw;
-  }
-}
-
-function unwrapEnvelope(parsed: ParsedSseEvent): { name: string; detail: unknown } {
-  const payload = parseEventData(parsed.data);
-  if (
-    parsed.event === "message" &&
-    payload &&
-    typeof payload === "object" &&
-    !Array.isArray(payload)
-  ) {
-    const record = payload as Record<string, unknown>;
-    const envelopeName =
-      typeof record.event === "string"
-        ? record.event
-        : typeof record.type === "string"
-          ? record.type
-          : undefined;
-    if (envelopeName && "detail" in record) {
-      return { name: envelopeName, detail: record.detail };
-    }
-  }
-  return { name: parsed.event, detail: payload };
-}
-
-/** Dispatches a parsed SSE event to registered window hooks and CustomEvent listeners. */
-export function dispatchDesktopEvent(parsed: ParsedSseEvent): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  const { name, detail } = unwrapEnvelope(parsed);
-  if (REMOTE_ACCESS_UPDATED_EVENTS.has(name)) {
-    const hook = (window as Window & { __confluaRemoteAccessUpdated?: () => void })
-      .__confluaRemoteAccessUpdated;
-    if (typeof hook === "function") {
-      hook();
-    }
-  }
-  if (typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
-    window.dispatchEvent(new CustomEvent(name, { detail }));
-  }
+export interface DesktopEventBridgeOptions {
+  listenImpl?: TauriListenFn;
+  invokeImpl?: TauriInvokeFn;
+  onEvent?: (eventName: string, detail: unknown) => void;
 }
 
 export interface DesktopEventStreamHandle {
   stop: () => void;
 }
 
+type DesktopEventWindow = Window & {
+  __confluaRemoteAccessUpdated?: () => void;
+  __confluaRequestDesktopExit?: (payload: { activeSessionCount: number }) => boolean;
+};
+
+function normalizeActiveSessionCount(payload: unknown): number {
+  const raw =
+    payload && typeof payload === "object" && !Array.isArray(payload)
+      ? (payload as Record<string, unknown>).activeSessionCount
+      : undefined;
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? Math.trunc(raw) : 0;
+}
+
+/** Dispatches a native Tauri desktop event to registered window hooks and CustomEvent listeners. */
+export function dispatchDesktopEvent(eventName: string, detail: unknown): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  if (REMOTE_ACCESS_UPDATED_EVENTS.has(eventName)) {
+    const hook = (window as DesktopEventWindow).__confluaRemoteAccessUpdated;
+    if (typeof hook === "function") {
+      hook();
+    }
+  }
+  if (typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+    window.dispatchEvent(new CustomEvent(eventName, { detail }));
+  }
+}
+
+async function defaultInvoke(command: string, args?: Record<string, unknown>): Promise<unknown> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke(command, args);
+}
+
 /**
- * Connects to GET /local/desktop/events via fetch + ReadableStream with header token auth (plan C04).
- * Reconnects with exponential backoff on disconnect or transient failure until stopped.
+ * Handles a native `conflua-request-desktop-exit` event emitted by the Tauri shell:
+ * invokes `desktop_exit_ack` when the page handler accepts ownership, or falls back
+ * to the native confirmation dialog via `cancel_exit({ fallbackNative: true })`.
  */
-export function startDesktopEventStream(
-  options: DesktopEventsOptions = {},
+export async function handleDesktopExitRequestEvent(
+  payload: unknown,
+  invokeImpl: TauriInvokeFn = defaultInvoke,
+): Promise<void> {
+  const activeSessionCount = normalizeActiveSessionCount(payload);
+  let handled = false;
+  if (typeof window !== "undefined") {
+    const handler = (window as DesktopEventWindow).__confluaRequestDesktopExit;
+    if (typeof handler === "function") {
+      try {
+        handled = handler({ activeSessionCount }) === true;
+      } catch {
+        handled = false;
+      }
+    }
+  }
+  try {
+    if (handled) {
+      await invokeImpl("desktop_exit_ack");
+    } else {
+      await invokeImpl("cancel_exit", { fallbackNative: true });
+    }
+  } catch {
+    // Ignore invoke errors if the shell is already shutting down.
+  }
+}
+
+/**
+ * Subscribes to native Tauri events (`conflua-app-update-state`, `conflua-remote-access-updated`,
+ * and `conflua-request-desktop-exit`) and forwards them to existing window hooks and CustomEvents.
+ */
+export function startDesktopEventBridge(
+  options: DesktopEventBridgeOptions = {},
 ): DesktopEventStreamHandle {
-  const baseDelayMs = options.baseDelayMs ?? DEFAULT_RECONNECT_BASE_MS;
-  const maxDelayMs = options.maxDelayMs ?? DEFAULT_RECONNECT_MAX_MS;
-  const fetchImpl = options.fetchImpl ?? (typeof fetch === "function" ? fetch : undefined);
-  const getToken = options.getToken ?? getTauriDesktopToken;
+  const invokeImpl = options.invokeImpl ?? defaultInvoke;
   const onEvent = options.onEvent ?? dispatchDesktopEvent;
 
   let stopped = false;
-  let attempt = 0;
-  let activeController: AbortController | null = null;
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  const unlisteners: TauriUnlistenFn[] = [];
 
-  const scheduleReconnect = (): void => {
-    if (stopped || reconnectTimer !== null) {
-      return;
-    }
-    const delay = Math.min(maxDelayMs, baseDelayMs * 2 ** attempt);
-    attempt += 1;
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      void connect();
-    }, delay);
-  };
-
-  const connect = async (): Promise<void> => {
-    if (stopped || !fetchImpl) {
-      return;
-    }
-    const token = getToken();
-    if (!token) {
-      return;
-    }
-    const controller = new AbortController();
-    activeController = controller;
+  const registerWith = async (
+    listenFn: TauriListenFn,
+    eventName: string,
+    handler: (event: TauriEventEnvelope<unknown>) => void,
+  ): Promise<void> => {
     try {
-      const response = await fetchImpl(DESKTOP_EVENTS_PATH, {
-        method: "GET",
-        credentials: "same-origin",
-        headers: {
-          Accept: "text/event-stream",
-          [DESKTOP_TOKEN_HEADER]: token,
-        },
-        signal: controller.signal,
+      const unlisten = await listenFn(eventName, (event) => {
+        if (!stopped) {
+          handler(event);
+        }
       });
       if (stopped) {
-        return;
-      }
-      if (response.status === 401 || response.status === 403) {
-        stopped = true;
-        return;
-      }
-      if (!response.ok || !response.body || typeof response.body.getReader !== "function") {
-        scheduleReconnect();
-        return;
-      }
-
-      attempt = 0;
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      const parser = new SseParser();
-
-      try {
-        while (!stopped) {
-          const { done, value } = await reader.read();
-          if (done) {
-            break;
-          }
-          if (value && value.byteLength > 0) {
-            const text = decoder.decode(value, { stream: true });
-            for (const event of parser.push(text)) {
-              onEvent(event);
-            }
-          }
-        }
-        const remainder = decoder.decode();
-        if (remainder) {
-          for (const event of parser.push(remainder)) {
-            onEvent(event);
-          }
-        }
-        for (const event of parser.finish()) {
-          onEvent(event);
-        }
-      } finally {
         try {
-          reader.releaseLock();
+          unlisten();
         } catch {
-          // Reader may already be released on abort.
+          // Ignore cleanup errors during teardown.
         }
+        return;
       }
-
-      if (!stopped) {
-        scheduleReconnect();
-      }
+      unlisteners.push(unlisten);
     } catch {
-      if (!stopped) {
-        scheduleReconnect();
-      }
-    } finally {
-      if (activeController === controller) {
-        activeController = null;
-      }
+      // Ignore listen failures outside Tauri WebView.
     }
   };
+
+  const subscribeAll = (listenFn: TauriListenFn): void => {
+    if (stopped) {
+      return;
+    }
+    void registerWith(listenFn, APP_UPDATE_STATE_EVENT_NAME, (event) => {
+      onEvent(APP_UPDATE_STATE_EVENT_NAME, event.payload);
+    });
+    void registerWith(listenFn, REMOTE_ACCESS_UPDATED_EVENT_NAME, (event) => {
+      onEvent(REMOTE_ACCESS_UPDATED_EVENT_NAME, event.payload);
+    });
+    void registerWith(listenFn, REQUEST_DESKTOP_EXIT_EVENT_NAME, (event) => {
+      void handleDesktopExitRequestEvent(event.payload, invokeImpl);
+    });
+  };
+
+  if (options.listenImpl) {
+    subscribeAll(options.listenImpl);
+  } else {
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) => {
+        subscribeAll(listen);
+      })
+      .catch(() => {
+        // Ignore dynamic import failures outside Tauri WebView.
+      });
+  }
 
   const handleUnload = (): void => {
     stop();
@@ -303,12 +174,14 @@ export function startDesktopEventStream(
       return;
     }
     stopped = true;
-    if (reconnectTimer !== null) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
+    while (unlisteners.length > 0) {
+      const unlisten = unlisteners.pop();
+      try {
+        unlisten?.();
+      } catch {
+        // Ignore unlisten errors during teardown.
+      }
     }
-    activeController?.abort();
-    activeController = null;
     if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
       window.removeEventListener("beforeunload", handleUnload);
       window.removeEventListener("pagehide", handleUnload);
@@ -320,32 +193,28 @@ export function startDesktopEventStream(
     window.addEventListener("pagehide", handleUnload);
   }
 
-  void connect();
   return { stop };
 }
 
-let activeStreamHandle: DesktopEventStreamHandle | null = null;
-let activeStreamWindow: Window | undefined;
+let activeBridgeHandle: DesktopEventStreamHandle | null = null;
+let activeBridgeWindow: Window | undefined;
 
-/** Starts the singleton Tauri SSE event bridge when running in Tauri with a token. */
+/** Starts the singleton Tauri native event bridge when running inside Tauri WebView. */
 export function ensureDesktopEventsStarted(): void {
-  if (typeof window === "undefined" || !isTauriShell() || typeof fetch !== "function") {
+  if (typeof window === "undefined" || !isTauriShell() || !hasTauriInternals()) {
     return;
   }
-  if (!getTauriDesktopToken()) {
+  if (activeBridgeHandle && activeBridgeWindow === window) {
     return;
   }
-  if (activeStreamHandle && activeStreamWindow === window) {
-    return;
-  }
-  activeStreamHandle?.stop();
-  activeStreamWindow = window;
-  activeStreamHandle = startDesktopEventStream();
+  activeBridgeHandle?.stop();
+  activeBridgeWindow = window;
+  activeBridgeHandle = startDesktopEventBridge();
 }
 
-/** Stops the singleton SSE event bridge and clears state (for unit tests). */
+/** Stops the singleton native event bridge and clears state (for unit tests). */
 export function resetDesktopEventsForTest(): void {
-  activeStreamHandle?.stop();
-  activeStreamHandle = null;
-  activeStreamWindow = undefined;
+  activeBridgeHandle?.stop();
+  activeBridgeHandle = null;
+  activeBridgeWindow = undefined;
 }

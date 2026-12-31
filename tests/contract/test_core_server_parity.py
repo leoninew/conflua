@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from contract.conftest import DESKTOP_TOKEN_HEADER, EXPECTED_VERSION, LiveServer
+from contract.conftest import EXPECTED_VERSION, LiveServer
 
 _PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -397,17 +397,11 @@ def test_sse_events_preferences_ui_order_and_image_upload(core_server: LiveServe
     workspace = core_server.root / f"ws-misc-{uuid4().hex[:8]}"
     room_id, channel_id, _human_id = _create_room_and_channel(core_server, workspace)
 
-    # SSE connectivity on /local/desktop/events when desktop token is exposed
-    if core_server.desktop_token:
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        sse_req = urllib.request.Request(
-            f"{core_server.url}/local/desktop/events",
-            headers={DESKTOP_TOKEN_HEADER: core_server.desktop_token},
-        )
-        with opener.open(sse_req, timeout=5.0) as resp:
-            assert resp.status == 200
-            content_type = resp.headers.get("Content-Type", "")
-            assert "text/event-stream" in content_type
+    # Legacy /local/desktop/* HTTP routes are retired (migrated to Tauri native IPC/events).
+    legacy_status, _legacy_hdrs, _legacy_body = _api_request(
+        core_server, "GET", "/local/desktop/shell"
+    )
+    assert legacy_status == 404
 
     # Channel snapshot, metadata, activity, and events contract parity
     snapshot = _api_json(

@@ -4,8 +4,6 @@ import contextlib
 import json
 import sqlite3
 import subprocess
-import urllib.error
-import urllib.request
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -15,7 +13,6 @@ from zipfile import ZipFile
 import pytest
 
 from contract.conftest import (
-    DESKTOP_TOKEN_HEADER,
     RUST_SQLITE_REVISION,
     LiveServer,
     _prepare_isolated_dirs,
@@ -185,23 +182,11 @@ def _run_server_on_dir(
             desktop_token=token,
             base_env=env,
         )
-        if token:
-            with contextlib.suppress(urllib.error.URLError, TimeoutError, OSError):
-                http_request(
-                    f"{url}/local/desktop/shutdown",
-                    method="POST",
-                    headers={
-                        DESKTOP_TOKEN_HEADER: token,
-                        "Content-Type": "application/json",
-                    },
-                    body=b'{"notifyOffline":false}',
-                    timeout=10.0,
-                )
-            with contextlib.suppress(TimeoutError, AssertionError, json.JSONDecodeError):
-                read_json_line(process, timeout=15.0, label=f"{label} stopped")
-        elif process.stdin is not None:
+        if process.stdin is not None:
             with contextlib.suppress(OSError):
                 process.stdin.close()
+        with contextlib.suppress(TimeoutError, AssertionError, json.JSONDecodeError):
+            read_json_line(process, timeout=15.0, label=f"{label} stopped")
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.wait(timeout=15.0)
     finally:
@@ -373,7 +358,6 @@ def test_rust_inplace_upgrade_and_restart_lossless(tmp_path: Path) -> None:
             "GET",
             "/local/remote-access/state",
             expected_status=200,
-            headers={DESKTOP_TOKEN_HEADER: server1.desktop_token},
         )
         assert state1["config"]["serverDeviceId"] == seeded_device_id
 
@@ -442,7 +426,6 @@ def test_rust_inplace_upgrade_and_restart_lossless(tmp_path: Path) -> None:
             "GET",
             "/local/remote-access/state",
             expected_status=200,
-            headers={DESKTOP_TOKEN_HEADER: server3.desktop_token},
         )
         assert state3["config"]["serverDeviceId"] == seeded_device_id
 

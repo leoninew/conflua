@@ -116,7 +116,7 @@ describe("ShellAppUpdateBridge", () => {
     vi.stubGlobal(
       "window",
       createEventWindow({
-        __confluaDesktopShell: { kind: "tauri", apiVersion: 1, token: "tok" },
+        __confluaDesktopShell: { kind: "tauri", apiVersion: 2 },
         __confluaAndroidShell: {
           getAppUpdateState: () => JSON.stringify(makeSnapshot("android")),
           checkForAppUpdate: () => JSON.stringify(makeSnapshot("android")),

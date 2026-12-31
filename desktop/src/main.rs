@@ -27,13 +27,13 @@ use geometry::{
 };
 use messages::{Locale, NativeMessages, NativeMessagesOverride};
 use navigation::{NavigationDecision, NavigationPolicy, NewWindowAction};
-use shell_scripts::{build_exit_request_script, build_init_script, CloseBehavior};
+use shell_scripts::{build_init_script, CloseBehavior};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 use tray::TrayState;
 use updater::{
@@ -222,6 +222,9 @@ fn format_error_dialog_text(locale: Locale, message: &str, log_path: Option<&str
     }
 }
 
+const REQUEST_DESKTOP_EXIT_EVENT_NAME: &str = "conflua-request-desktop-exit";
+const PAGE_EXIT_ACK_TIMEOUT: Duration = Duration::from_millis(600);
+
 pub fn handle_close_request(app: AppHandle, state: AppState, from_tray_quit: bool) {
     let tray_available = state
         .tray
@@ -236,7 +239,7 @@ pub fn handle_close_request(app: AppHandle, state: AppState, from_tray_quit: boo
             Some(state.service.get_active_exit_sessions().count as u64)
         };
 
-    let decision = {
+    let (decision, exit_request_seq) = {
         let mut guard = state.close_state.lock().unwrap_or_else(|p| p.into_inner());
         let decision = guard.decide(CloseInput {
             tray_available,
@@ -244,13 +247,15 @@ pub fn handle_close_request(app: AppHandle, state: AppState, from_tray_quit: boo
             active_session_count,
             from_tray_quit,
         });
-        if matches!(
-            decision,
-            CloseDecision::AskPage { .. } | CloseDecision::AskNative
-        ) {
-            guard.mark_dialog_open();
-        }
-        decision
+        let seq = match decision {
+            CloseDecision::AskPage { .. } => Some(guard.begin_page_exit_request()),
+            CloseDecision::AskNative => {
+                guard.mark_dialog_open();
+                None
+            }
+            _ => None,
+        };
+        (decision, seq)
     };
 
     match decision {
@@ -273,13 +278,27 @@ pub fn handle_close_request(app: AppHandle, state: AppState, from_tray_quit: boo
             active_session_count,
         } => {
             activate_main_window(&app);
-            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                let script = build_exit_request_script(active_session_count);
-                if window.eval(&script).is_err() {
-                    prompt_native_confirm(app, state);
-                }
-            } else {
+            let payload = serde_json::json!({ "activeSessionCount": active_session_count });
+            if app.emit(REQUEST_DESKTOP_EXIT_EVENT_NAME, payload).is_err() {
                 prompt_native_confirm(app, state);
+                return;
+            }
+            if let Some(seq) = exit_request_seq {
+                let watchdog_app = app.clone();
+                let watchdog_state = state.clone();
+                let _ = thread::Builder::new()
+                    .name("conflua-exit-ack-watchdog".to_string())
+                    .spawn(move || {
+                        thread::sleep(PAGE_EXIT_ACK_TIMEOUT);
+                        let should_fallback = watchdog_state
+                            .close_state
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .should_fallback_to_native_after_timeout(seq);
+                        if should_fallback {
+                            prompt_native_confirm(watchdog_app, watchdog_state);
+                        }
+                    });
             }
         }
         CloseDecision::AskNative => {
@@ -460,6 +479,22 @@ fn main() {
             commands::shell_sync_language,
             commands::shell_info,
             commands::prepare_update_install,
+            commands::desktop_shell_get_state,
+            commands::desktop_shell_set_close_behavior,
+            commands::desktop_shell_dismiss_portable_migration,
+            commands::desktop_exit_close_sessions,
+            commands::desktop_exit_notify_offline,
+            commands::desktop_exit_ack,
+            commands::desktop_update_get_state,
+            commands::desktop_update_check,
+            commands::desktop_update_download,
+            commands::desktop_update_cancel,
+            commands::desktop_update_install,
+            commands::desktop_update_open_download,
+            commands::desktop_open_workspace_explorer,
+            commands::desktop_open_workspace_terminal,
+            commands::desktop_open_workspace_editor,
+            commands::desktop_resolve_initial_directory,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -480,6 +515,13 @@ fn main() {
                 }
             });
 
+            let ui_event_handle = handle.clone();
+            let on_ui_event = Arc::new(move |event_name: &str, detail: serde_json::Value| {
+                if let Err(err) = ui_event_handle.emit(event_name, detail) {
+                    eprintln!("warning: failed to emit desktop UI event '{event_name}': {err}");
+                }
+            });
+
             let embedded = match start_embedded_desktop(
                 DesktopRuntimeOptions {
                     updater_mode: to_host_updater_mode(updater_mode),
@@ -488,14 +530,12 @@ fn main() {
                     tray_available: Some(true),
                     on_activate: Some(on_activate),
                     on_update_exit: Some(on_update_exit),
+                    on_ui_event: Some(on_ui_event),
                     ..Default::default()
                 },
                 tokio_handle,
             ) {
                 Ok(embedded_handle) => embedded_handle,
-                Err(DesktopLaunchError::AlreadyRunning) => {
-                    std::process::exit(0);
-                }
                 Err(DesktopLaunchError::Failed {
                     message, log_path, ..
                 }) => {
@@ -637,11 +677,7 @@ fn main() {
                 &screens,
             );
 
-            let init_script = build_init_script(
-                &nav_policy.origin_string(),
-                &state.launch.desktop_token,
-                state.updater_mode,
-            );
+            let init_script = build_init_script(&nav_policy.origin_string(), state.updater_mode);
             let bg_color = parse_hex_color(&state.launch.background_color);
 
             let nav_handle = handle.clone();

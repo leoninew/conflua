@@ -48,30 +48,45 @@ fn desktop_host_writes_logs_to_conflua_log_without_polluting_stdout() {
         .as_str()
         .expect("ready.activationToken");
 
-    // 2. Verify `/local/desktop/update/state` responds cleanly over loopback HTTP.
+    // 2. Verify `/healthz` and `/local/remote-access/state` respond cleanly over loopback HTTP
+    //    while legacy `/local/desktop/*` HTTP control-plane routes are no longer mounted.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("tokio runtime");
-    let state_json: Value = rt.block_on(async {
+    let remote_state_json: Value = rt.block_on(async {
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
             .build()
             .expect("reqwest client");
-        let resp = client
-            .get(format!("{url}/local/desktop/update/state"))
-            .header("X-Conflua-Desktop-Token", desktop_token)
+        let health_resp = client
+            .get(format!("{url}/healthz"))
             .send()
             .await
-            .expect("GET /local/desktop/update/state");
+            .expect("GET /healthz");
+        assert_eq!(health_resp.status().as_u16(), 200);
+
+        let legacy_resp = client
+            .get(format!("{url}/local/desktop/shell"))
+            .send()
+            .await
+            .expect("GET /local/desktop/shell");
+        assert_eq!(legacy_resp.status().as_u16(), 404);
+
+        let resp = client
+            .get(format!("{url}/local/remote-access/state"))
+            .send()
+            .await
+            .expect("GET /local/remote-access/state");
         assert_eq!(resp.status().as_u16(), 200);
-        resp.json::<Value>().await.expect("parse update state json")
+        resp.json::<Value>()
+            .await
+            .expect("parse remote access state json")
     });
-    assert_eq!(state_json["platform"], "desktop");
-    assert_eq!(state_json["status"], "idle");
+    assert!(remote_state_json.is_object());
 
     // 3. Close stdin to trigger graceful shutdown and read remaining stdout lines.
     drop(stdin);

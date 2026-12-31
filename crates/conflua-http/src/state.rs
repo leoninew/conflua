@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use conflua_desktop_host::DesktopHostService;
 use conflua_domain::models::Room;
 use conflua_domain::VERSION;
 use conflua_remote::RemoteAccessManager;
@@ -203,9 +202,6 @@ pub struct AppState {
     pub repository_resolver: Arc<GitRepositoryResolver>,
     pub session_guard: SessionGuard,
     pub external_sessions: ExternalSessionTracker,
-    pub desktop: Option<Arc<DesktopHostService>>,
-    pub desktop_token: Option<Arc<str>>,
-    pub activation_token: Option<Arc<str>>,
     pub remote_access: Arc<dyn RemoteAccessPort>,
     pub remote_manager: Option<RemoteAccessManager>,
     pub runtime_adapter: Arc<dyn RuntimeAdapterPort>,
@@ -232,28 +228,10 @@ impl AppState {
             repository_resolver: Arc::new(GitRepositoryResolver::default()),
             session_guard: SessionGuard::default(),
             external_sessions: ExternalSessionTracker::default(),
-            desktop: None,
-            desktop_token: None,
-            activation_token: None,
             remote_access: Arc::new(NoopRemoteAccessPort),
             remote_manager: None,
             runtime_adapter: Arc::new(NoopRuntimeAdapterPort),
         })
-    }
-
-    pub fn with_desktop(
-        mut self,
-        desktop: Arc<DesktopHostService>,
-        desktop_token: impl Into<Arc<str>>,
-    ) -> Self {
-        self.desktop = Some(desktop);
-        self.desktop_token = Some(desktop_token.into());
-        self
-    }
-
-    pub fn with_activation_token(mut self, activation_token: impl Into<Arc<str>>) -> Self {
-        self.activation_token = Some(activation_token.into());
-        self
     }
 
     pub fn with_remote_access(mut self, port: Arc<dyn RemoteAccessPort>) -> Self {

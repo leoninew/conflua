@@ -429,7 +429,7 @@ async fn pairing_rate_limit_lan_gate_and_silent_auth_exchange() {
     let lan_handler = TowerHttpHandler(lan_router);
 
     let local_req = axum::http::Request::builder()
-        .uri("/local/desktop/shell")
+        .uri("/local/remote-access/state")
         .body(axum::body::Body::empty())
         .unwrap();
     assert_eq!(

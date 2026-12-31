@@ -4,7 +4,6 @@ export type TauriUpdaterMode = "tauri" | "bridge";
 export interface DesktopShellMarker {
   kind: string;
   apiVersion: number;
-  token?: string;
   updaterMode?: TauriUpdaterMode;
 }
 
@@ -48,19 +47,6 @@ export function hasTauriInternals(): boolean {
     return false;
   }
   return Boolean((window as ShellProbeWindow).__TAURI_INTERNALS__);
-}
-
-/** Reads the per-run desktop API token injected by the Tauri shell (plan C05). */
-export function getTauriDesktopToken(): string | undefined {
-  if (!isTauriShell()) {
-    return undefined;
-  }
-  const raw = window.__confluaDesktopShell?.token;
-  if (typeof raw !== "string") {
-    return undefined;
-  }
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 /** Returns the active updater mode for the Tauri desktop shell (defaults to "bridge"). */

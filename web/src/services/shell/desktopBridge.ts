@@ -50,6 +50,7 @@ export interface DesktopShellBridge {
   // Shell state and unread indicator
   desktop_shell_get_state?: () => Promise<unknown> | unknown;
   desktop_shell_set_close_behavior?: (behavior: string) => Promise<unknown> | unknown;
+  desktop_shell_dismiss_portable_migration?: () => Promise<unknown> | unknown;
   desktop_shell_set_unread_state?: (
     hasUnread: boolean,
     unreadChannelCount?: number,

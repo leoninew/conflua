@@ -78,7 +78,6 @@ REQUIRED_READY_KEYS = frozenset(
 REQUIRED_WINDOW_KEYS = frozenset(
     {"width", "height", "x", "y", "maximized", "minWidth", "minHeight"}
 )
-DESKTOP_TOKEN_HEADER = "X-Conflua-Desktop-Token"
 MCP_PROTOCOL_VERSION = "2025-03-26"
 FULL_MCP_TOOL_COUNT = 55
 RUST_EXTRA_MCP_TOOLS = frozenset({"inbox_pull", "inbox_ack"})
@@ -508,23 +507,11 @@ def _start_server_fixture(
             desktop_token=token,
             base_env=env,
         )
-        if token:
-            with contextlib.suppress(urllib.error.URLError, TimeoutError, OSError):
-                http_request(
-                    f"{url}/local/desktop/shutdown",
-                    method="POST",
-                    headers={
-                        DESKTOP_TOKEN_HEADER: token,
-                        "Content-Type": "application/json",
-                    },
-                    body=b'{"notifyOffline":false}',
-                    timeout=10.0,
-                )
-            with contextlib.suppress(TimeoutError, AssertionError, json.JSONDecodeError):
-                read_json_line(process, timeout=15.0, label=f"{prefix} D02 stopped")
-        elif process.stdin is not None:
+        if process.stdin is not None:
             with contextlib.suppress(OSError):
                 process.stdin.close()
+        with contextlib.suppress(TimeoutError, AssertionError, json.JSONDecodeError):
+            read_json_line(process, timeout=15.0, label=f"{prefix} D02 stopped")
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.wait(timeout=15.0)
     finally:

@@ -6,8 +6,9 @@ pub const DYNAMIC_CAPABILITY_ID: &str = "main-dynamic-loopback";
 
 /// Minimal runtime IPC permissions granted solely to the exact bound loopback origin.
 ///
-/// Broad `core:default` is intentionally omitted; only `core:resources:allow-close` is granted
-/// so `@tauri-apps/plugin-updater`'s `Update` resource can call `close()` cleanly.
+/// Broad `core:default` is intentionally omitted; only `core:resources:allow-close`
+/// (for `@tauri-apps/plugin-updater`'s `Update.close()`) and `core:event:allow-listen` /
+/// `core:event:allow-unlisten` (for `@tauri-apps/api/event` native desktop events) are granted.
 pub const DYNAMIC_PERMISSIONS: &[&str] = &[
     "dialog:allow-open",
     "dialog:allow-message",
@@ -18,12 +19,30 @@ pub const DYNAMIC_PERMISSIONS: &[&str] = &[
     "updater:allow-download-and-install",
     "process:allow-restart",
     "core:resources:allow-close",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
     "allow-exit-app",
     "allow-cancel-exit",
     "allow-shell-set-unread",
     "allow-shell-sync-language",
     "allow-shell-info",
     "allow-prepare-update-install",
+    "allow-desktop-shell-get-state",
+    "allow-desktop-shell-set-close-behavior",
+    "allow-desktop-shell-dismiss-portable-migration",
+    "allow-desktop-exit-close-sessions",
+    "allow-desktop-exit-notify-offline",
+    "allow-desktop-exit-ack",
+    "allow-desktop-update-get-state",
+    "allow-desktop-update-check",
+    "allow-desktop-update-download",
+    "allow-desktop-update-cancel",
+    "allow-desktop-update-install",
+    "allow-desktop-update-open-download",
+    "allow-desktop-open-workspace-explorer",
+    "allow-desktop-open-workspace-terminal",
+    "allow-desktop-open-workspace-editor",
+    "allow-desktop-resolve-initial-directory",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +100,7 @@ pub fn build_dynamic_capability_spec(origin: &str) -> Result<DynamicCapabilitySp
 }
 
 /// Build the runtime `CapabilityBuilder` granting minimal IPC permissions only to
-/// the exact loopback origin bound by this sidecar instance.
+/// the exact loopback origin bound by this embedded desktop instance.
 pub fn build_dynamic_capability(origin: &str) -> Result<CapabilityBuilder, String> {
     let spec = build_dynamic_capability_spec(origin)?;
     let mut builder = CapabilityBuilder::new(spec.identifier)
@@ -139,7 +158,12 @@ mod tests {
             .permissions
             .iter()
             .filter(|p| p.starts_with("core:"))
-            .all(|p| *p == "core:resources:allow-close"));
+            .all(|p| matches!(
+                *p,
+                "core:resources:allow-close"
+                    | "core:event:allow-listen"
+                    | "core:event:allow-unlisten"
+            )));
         assert_eq!(
             spec.permissions,
             vec![
@@ -152,17 +176,58 @@ mod tests {
                 "updater:allow-download-and-install",
                 "process:allow-restart",
                 "core:resources:allow-close",
+                "core:event:allow-listen",
+                "core:event:allow-unlisten",
                 "allow-exit-app",
                 "allow-cancel-exit",
                 "allow-shell-set-unread",
                 "allow-shell-sync-language",
                 "allow-shell-info",
                 "allow-prepare-update-install",
+                "allow-desktop-shell-get-state",
+                "allow-desktop-shell-set-close-behavior",
+                "allow-desktop-shell-dismiss-portable-migration",
+                "allow-desktop-exit-close-sessions",
+                "allow-desktop-exit-notify-offline",
+                "allow-desktop-exit-ack",
+                "allow-desktop-update-get-state",
+                "allow-desktop-update-check",
+                "allow-desktop-update-download",
+                "allow-desktop-update-cancel",
+                "allow-desktop-update-install",
+                "allow-desktop-update-open-download",
+                "allow-desktop-open-workspace-explorer",
+                "allow-desktop-open-workspace-terminal",
+                "allow-desktop-open-workspace-editor",
+                "allow-desktop-resolve-initial-directory",
             ]
         );
 
         // Ensure CapabilityBuilder accepts every permission identifier without panicking.
         let _builder = build_dynamic_capability("http://127.0.0.1:53332").unwrap();
+    }
+
+    #[test]
+    fn build_rs_commands_and_dynamic_permissions_stay_in_strict_sync() {
+        let build_rs = include_str!("../build.rs");
+        let main_rs = include_str!("main.rs");
+        let app_permissions: Vec<&str> = DYNAMIC_PERMISSIONS
+            .iter()
+            .copied()
+            .filter(|p| p.starts_with("allow-"))
+            .collect();
+        assert_eq!(app_permissions.len(), 22);
+        for perm in app_permissions {
+            let cmd = perm.strip_prefix("allow-").unwrap().replace('-', "_");
+            assert!(
+                build_rs.contains(&format!("\"{cmd}\"")),
+                "build.rs AppManifest missing command {cmd}"
+            );
+            assert!(
+                main_rs.contains(&format!("commands::{cmd}")),
+                "main.rs generate_handler! missing commands::{cmd}"
+            );
+        }
     }
 
     #[test]

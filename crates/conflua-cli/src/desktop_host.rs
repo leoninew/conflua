@@ -993,12 +993,10 @@ pub async fn run(
                 if let Some(ref mgr) = update_manager {
                     desktop_builder = desktop_builder.update_manager(mgr.clone());
                 }
-                let desktop_service = Arc::new(desktop_builder.build());
+                let _desktop_service = Arc::new(desktop_builder.build());
 
                 (
-                    s.with_desktop(desktop_service, desktop_token.clone())
-                        .with_activation_token(activation_token.clone())
-                        .with_remote_access(remote_handle.port())
+                    s.with_remote_access(remote_handle.port())
                         .with_remote_manager(remote_handle.manager().clone())
                         .with_runtime_adapter(rt_adapter.clone()),
                     rt_handle,

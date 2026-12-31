@@ -182,7 +182,7 @@ async fn api_method_not_allowed(ext: Option<axum::extract::Extension<RequestId>>
     http_error_json(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", &rid)
 }
 
-/// Build the full core Conflua Axum application (REST API + `/local/desktop/*` + static `web/dist`).
+/// Build the full core Conflua Axum application (REST API + `/local/remote-*` + static `web/dist`).
 pub fn build_app(state: AppState) -> Router {
     let api = Router::new()
         .route("/app", get(routes::get_app_info))
@@ -201,18 +201,6 @@ pub fn build_app(state: AppState) -> Router {
     let mut app = Router::new()
         .route("/healthz", get(healthz).with_state(state.clone()))
         .nest("/api", api);
-
-    if let (Some(desktop_svc), Some(token)) = (&state.desktop, &state.desktop_token) {
-        app = app.nest(
-            "/local/desktop",
-            desktop_routes::desktop_router_with_activation(
-                desktop_svc.clone(),
-                token.clone(),
-                state.activation_token.clone(),
-            )
-            .layer(middleware::from_fn(reject_remote_local_access)),
-        );
-    }
 
     if let Some(remote_mgr) = &state.remote_manager {
         app = app
@@ -471,6 +459,32 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .uri("/sw.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn legacy_local_desktop_routes_are_not_mounted() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("no-desktop-http.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = build_app(state);
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/local/desktop/shell")
                     .body(Body::empty())
                     .unwrap(),
             )
