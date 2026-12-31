@@ -812,6 +812,7 @@ dependencies = [
  "conflua-runtimes",
  "conflua-storage",
  "conflua-workspace",
+ "flate2",
  "futures-util",
  "hex",
  "image",

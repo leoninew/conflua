@@ -422,9 +422,7 @@ async fn list_rooms(State(state): State<AppState>, ext: Option<Extension<Request
         .list_rooms()
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    for room in &mut rooms {
-        state.attach_room_repository_key(room);
-    }
+    state.attach_rooms_repository_keys_async(&mut rooms).await;
     Ok(Json(rooms).into_response())
 }
 
@@ -493,7 +491,9 @@ async fn create_room(
         .await
         .map_err(|e| AppError::new(e, rid))?;
 
-    state.attach_room_repository_key(&mut room);
+    state
+        .attach_room_repository_key_fresh_async(&mut room)
+        .await;
     Ok((StatusCode::CREATED, Json(room)).into_response())
 }
 
@@ -544,7 +544,9 @@ async fn update_room(
         .update_room_atomic(&room, ws_identity.as_deref())
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    state.attach_room_repository_key(&mut room);
+    state
+        .attach_room_repository_key_fresh_async(&mut room)
+        .await;
     Ok(Json(room).into_response())
 }
 
@@ -1621,7 +1623,7 @@ async fn build_metadata_object(
     ch: &Channel,
 ) -> Result<serde_json::Map<String, serde_json::Value>, DomainError> {
     let mut room = state.storage.get_room(&ch.room_id).await?;
-    state.attach_room_repository_key(&mut room);
+    state.attach_room_repository_key_async(&mut room).await;
     let (summary, event_id) = build_activity_fields(state, &ch.room_id, &ch.id).await?;
     let mut groups = state
         .storage

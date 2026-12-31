@@ -876,19 +876,22 @@ async fn list_peer_projects(
         .into_response();
     };
     let rooms = match app_state.storage.list_rooms().await {
-        Ok(list) => list
-            .into_iter()
-            .map(|mut r| {
-                app_state.attach_room_repository_key(&mut r);
-                json!({
-                    "id": r.id,
-                    "name": r.name,
-                    "workspacePath": r.workspace_path,
-                    "rawWorkspacePath": r.raw_workspace_path,
-                    "repositoryKey": r.repository_key,
+        Ok(mut list) => {
+            app_state
+                .attach_rooms_repository_keys_async(&mut list)
+                .await;
+            list.into_iter()
+                .map(|r| {
+                    json!({
+                        "id": r.id,
+                        "name": r.name,
+                        "workspacePath": r.workspace_path,
+                        "rawWorkspacePath": r.raw_workspace_path,
+                        "repositoryKey": r.repository_key,
+                    })
                 })
-            })
-            .collect::<Vec<_>>(),
+                .collect::<Vec<_>>()
+        }
         Err(_) => Vec::new(),
     };
     let local_server_device_id = mgr.local_server_device_id();
@@ -1127,6 +1130,36 @@ async fn pump_peer_websocket(
     }
 }
 
+fn should_preserve_proxied_image_cache(status: StatusCode, headers: &[(String, String)]) -> bool {
+    if status != StatusCode::OK && status != StatusCode::NOT_MODIFIED {
+        return false;
+    }
+    let has_immutable_cache = headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("cache-control") && v.to_ascii_lowercase().contains("immutable")
+    });
+    if !has_immutable_cache {
+        return false;
+    }
+    if status == StatusCode::NOT_MODIFIED {
+        return true;
+    }
+    headers.iter().any(|(k, v)| {
+        if !k.eq_ignore_ascii_case("content-type") {
+            return false;
+        }
+        let media_type = v
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        matches!(
+            media_type.as_str(),
+            "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+        )
+    })
+}
+
 async fn proxy_peer_route(
     State(mgr): State<RemoteAccessManager>,
     AxumPath((target_id, path)): AxumPath<(String, String)>,
@@ -1236,6 +1269,8 @@ async fn proxy_peer_route(
                 mgr.invalidate_peer_cache_on_revoke(&target);
             }
             let status = StatusCode::from_u16(proxied.status).unwrap_or(StatusCode::BAD_GATEWAY);
+            let preserve_image_cache =
+                should_preserve_proxied_image_cache(status, &proxied.headers);
             let mut builder = Response::builder().status(status);
             for (k, v) in proxied.headers {
                 if let (Ok(hn), Ok(hv)) = (
@@ -1248,8 +1283,10 @@ async fn proxy_peer_route(
             let mut resp = builder
                 .body(proxied.body)
                 .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
-            resp.headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if !preserve_image_cache {
+                resp.headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            }
             resp.headers_mut().insert(
                 header::X_CONTENT_TYPE_OPTIONS,
                 HeaderValue::from_static("nosniff"),
@@ -1550,5 +1587,63 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp_empty_label.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn proxied_image_cache_preservation_only_allows_immutable_raster_images() {
+        let img_headers = vec![
+            ("content-type".to_string(), "image/png".to_string()),
+            (
+                "cache-control".to_string(),
+                "private, max-age=31536000, immutable".to_string(),
+            ),
+            ("etag".to_string(), "\"abc-1\"".to_string()),
+        ];
+        assert!(should_preserve_proxied_image_cache(
+            StatusCode::OK,
+            &img_headers
+        ));
+
+        let not_modified_headers = vec![(
+            "cache-control".to_string(),
+            "private, max-age=31536000, immutable".to_string(),
+        )];
+        assert!(should_preserve_proxied_image_cache(
+            StatusCode::NOT_MODIFIED,
+            &not_modified_headers
+        ));
+
+        let json_headers = vec![
+            ("content-type".to_string(), "application/json".to_string()),
+            (
+                "cache-control".to_string(),
+                "private, max-age=31536000, immutable".to_string(),
+            ),
+        ];
+        assert!(!should_preserve_proxied_image_cache(
+            StatusCode::OK,
+            &json_headers
+        ));
+
+        let svg_headers = vec![
+            ("content-type".to_string(), "image/svg+xml".to_string()),
+            (
+                "cache-control".to_string(),
+                "private, max-age=31536000, immutable".to_string(),
+            ),
+        ];
+        assert!(!should_preserve_proxied_image_cache(
+            StatusCode::OK,
+            &svg_headers
+        ));
+
+        let non_immutable_png = vec![
+            ("content-type".to_string(), "image/png".to_string()),
+            ("cache-control".to_string(), "private, no-cache".to_string()),
+        ];
+        assert!(!should_preserve_proxied_image_cache(
+            StatusCode::OK,
+            &non_immutable_png
+        ));
     }
 }

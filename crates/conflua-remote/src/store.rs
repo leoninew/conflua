@@ -19,6 +19,7 @@ use sqlx::{Row, SqlitePool};
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 pub const REMOTE_ACCESS_SCHEMA_VERSION: i64 = 2;
 pub const MAX_PAIRING_TTL_SECONDS: i64 = 180;
@@ -367,6 +368,49 @@ fn decode_lan_interfaces(stored: &StoredRemoteAccessPreferences) -> Option<Vec<S
     Some(out)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    exists: bool,
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn read_file_stamp(path: &Path) -> FileStamp {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            #[cfg(unix)]
+            let ino = {
+                use std::os::unix::fs::MetadataExt;
+                meta.ino()
+            };
+            FileStamp {
+                exists: true,
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                #[cfg(unix)]
+                ino,
+            }
+        }
+        Err(_) => FileStamp {
+            exists: false,
+            len: 0,
+            modified: None,
+            #[cfg(unix)]
+            ino: 0,
+        },
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedConfig {
+    prefs_stamp: FileStamp,
+    identity_stamp: FileStamp,
+    config: RemoteInstanceConfig,
+    has_explicit_lan_enabled: bool,
+}
+
 /// Composing store uniting `remote_access.db`, `preferences.json`, and `device.json`.
 #[derive(Clone)]
 pub struct RemoteAccessStore {
@@ -375,6 +419,7 @@ pub struct RemoteAccessStore {
     preferences: Arc<PreferencesStore>,
     device_identity: Arc<DeviceIdentityStore>,
     config_lock: Arc<Mutex<()>>,
+    config_cache: Arc<Mutex<Option<CachedConfig>>>,
 }
 
 impl RemoteAccessStore {
@@ -431,6 +476,7 @@ impl RemoteAccessStore {
             preferences,
             device_identity,
             config_lock: Arc::new(Mutex::new(())),
+            config_cache: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -452,82 +498,106 @@ impl RemoteAccessStore {
 
     // --- Host configuration ---
 
+    fn load_config_cached_unlocked(&self) -> (RemoteInstanceConfig, bool) {
+        let prefs_stamp = read_file_stamp(self.preferences.path());
+        let identity_stamp = read_file_stamp(self.device_identity.path());
+        {
+            let guard = self.config_cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref cached) = *guard {
+                if cached.prefs_stamp == prefs_stamp && cached.identity_stamp == identity_stamp {
+                    return (cached.config.clone(), cached.has_explicit_lan_enabled);
+                }
+            }
+        }
+
+        let stored = self.preferences.load().ok().and_then(|p| p.remote_access);
+        let has_explicit_lan_enabled = stored
+            .as_ref()
+            .and_then(|r| r.extra.get("lanEnabled"))
+            .is_some_and(Value::is_boolean);
+        let identity = self.device_identity.load();
+        let config = if stored.is_none() && identity.is_none() {
+            RemoteInstanceConfig::default()
+        } else {
+            let stored_ref = stored.as_ref();
+            let gate_url = stored_ref
+                .and_then(|s| s.gate_url.clone())
+                .unwrap_or_default();
+            let gateways = stored_ref
+                .map(|s| decode_gateways(s, &gate_url))
+                .unwrap_or_default();
+            let enabled_gws: Vec<&RemoteGateway> = gateways.iter().filter(|g| g.enabled).collect();
+            let norm_gate = validate_gate_url(&gate_url).unwrap_or_default();
+            let (effective_enabled, effective_gate_url) = if !enabled_gws.is_empty() {
+                let keep_current =
+                    !norm_gate.is_empty() && enabled_gws.iter().any(|g| g.url == norm_gate);
+                (
+                    true,
+                    if keep_current {
+                        gate_url
+                    } else {
+                        enabled_gws[0].url.clone()
+                    },
+                )
+            } else {
+                (false, gate_url)
+            };
+            let lan_enabled = stored_ref
+                .and_then(|s| s.extra.get("lanEnabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let lan_port = stored_ref
+                .and_then(|s| s.extra.get("lanPort"))
+                .and_then(Value::as_u64)
+                .and_then(|p| u16::try_from(p).ok())
+                .filter(|&p| p >= 1024)
+                .unwrap_or(DEFAULT_LAN_PORT);
+            let lan_host = stored_ref
+                .and_then(|s| s.extra.get("lanHost"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let lan_interfaces = stored_ref.and_then(decode_lan_interfaces);
+
+            RemoteInstanceConfig {
+                enabled: effective_enabled,
+                gate_url: effective_gate_url,
+                server_device_id: identity
+                    .as_ref()
+                    .map(|i| i.device_id.clone())
+                    .unwrap_or_default(),
+                device_secret: identity
+                    .as_ref()
+                    .map(|i| i.device_secret.clone())
+                    .unwrap_or_default(),
+                updated_at: None,
+                lan_enabled,
+                lan_port,
+                lan_host,
+                lan_interfaces,
+                gateways,
+            }
+        };
+
+        let mut guard = self.config_cache.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(CachedConfig {
+            prefs_stamp,
+            identity_stamp,
+            config: config.clone(),
+            has_explicit_lan_enabled,
+        });
+        (config, has_explicit_lan_enabled)
+    }
+
     /// Return whether `preferences.json` already contains an explicit `remoteAccess.lanEnabled` boolean.
     pub fn has_explicit_lan_enabled(&self) -> bool {
         let _guard = self.config_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.preferences
-            .load()
-            .ok()
-            .and_then(|p| p.remote_access)
-            .and_then(|r| r.extra.get("lanEnabled").cloned())
-            .is_some_and(|v| v.is_boolean())
+        self.load_config_cached_unlocked().1
     }
 
     pub fn get_config(&self) -> RemoteInstanceConfig {
         let _guard = self.config_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let stored = self.preferences.load().ok().and_then(|p| p.remote_access);
-        let identity = self.device_identity.load();
-        if stored.is_none() && identity.is_none() {
-            return RemoteInstanceConfig::default();
-        }
-        let stored_ref = stored.as_ref();
-        let gate_url = stored_ref
-            .and_then(|s| s.gate_url.clone())
-            .unwrap_or_default();
-        let gateways = stored_ref
-            .map(|s| decode_gateways(s, &gate_url))
-            .unwrap_or_default();
-        let enabled_gws: Vec<&RemoteGateway> = gateways.iter().filter(|g| g.enabled).collect();
-        let norm_gate = validate_gate_url(&gate_url).unwrap_or_default();
-        let (effective_enabled, effective_gate_url) = if !enabled_gws.is_empty() {
-            let keep_current =
-                !norm_gate.is_empty() && enabled_gws.iter().any(|g| g.url == norm_gate);
-            (
-                true,
-                if keep_current {
-                    gate_url
-                } else {
-                    enabled_gws[0].url.clone()
-                },
-            )
-        } else {
-            (false, gate_url)
-        };
-        let lan_enabled = stored_ref
-            .and_then(|s| s.extra.get("lanEnabled"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let lan_port = stored_ref
-            .and_then(|s| s.extra.get("lanPort"))
-            .and_then(Value::as_u64)
-            .and_then(|p| u16::try_from(p).ok())
-            .filter(|&p| p >= 1024)
-            .unwrap_or(DEFAULT_LAN_PORT);
-        let lan_host = stored_ref
-            .and_then(|s| s.extra.get("lanHost"))
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let lan_interfaces = stored_ref.and_then(decode_lan_interfaces);
-
-        RemoteInstanceConfig {
-            enabled: effective_enabled,
-            gate_url: effective_gate_url,
-            server_device_id: identity
-                .as_ref()
-                .map(|i| i.device_id.clone())
-                .unwrap_or_default(),
-            device_secret: identity
-                .as_ref()
-                .map(|i| i.device_secret.clone())
-                .unwrap_or_default(),
-            updated_at: None,
-            lan_enabled,
-            lan_port,
-            lan_host,
-            lan_interfaces,
-            gateways,
-        }
+        self.load_config_cached_unlocked().0
     }
 
     pub fn save_config(
@@ -588,13 +658,26 @@ impl RemoteAccessStore {
             })
             .map_err(|e| RemoteAccessError::Storage(e.to_string()))?;
 
-        Ok(RemoteInstanceConfig {
+        let saved = RemoteInstanceConfig {
             enabled: summary_enabled,
             gate_url: summary_gate_url,
             server_device_id: resolved_id,
             device_secret: resolved_secret,
             ..config
-        })
+        };
+
+        // Write-through refresh of in-memory config cache with post-write file stamps.
+        let mut cached_copy = saved.clone();
+        cached_copy.updated_at = None;
+        let mut cache_guard = self.config_cache.lock().unwrap_or_else(|e| e.into_inner());
+        *cache_guard = Some(CachedConfig {
+            prefs_stamp: read_file_stamp(self.preferences.path()),
+            identity_stamp: read_file_stamp(self.device_identity.path()),
+            config: cached_copy,
+            has_explicit_lan_enabled: true,
+        });
+
+        Ok(saved)
     }
 
     // --- Grants & trusted devices ---
@@ -1811,5 +1894,50 @@ impl DeviceAuthCoordinator {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|c| c.access_mode != mode);
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn config_cache_is_write_through_and_invalidates_on_external_disk_change() {
+        let dir = tempdir().unwrap();
+        let store = RemoteAccessStore::open(dir.path().join("ra.db"), None, None)
+            .await
+            .unwrap();
+
+        let initial = store.get_config();
+        assert!(!initial.lan_enabled);
+        assert!(store
+            .config_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some());
+
+        let saved = store
+            .save_config(RemoteInstanceConfig {
+                lan_enabled: true,
+                lan_port: 19234,
+                server_device_id: "srv_cache_01".to_string(),
+                device_secret: "secret_value_1".to_string(),
+                ..initial
+            })
+            .unwrap();
+        assert_eq!(saved.server_device_id, "srv_cache_01");
+        assert!(store.has_explicit_lan_enabled());
+        assert_eq!(store.get_config().lan_port, 19234);
+
+        // External disk update to preferences.json must invalidate the stamp and reload.
+        let prefs_path = dir.path().join("preferences.json");
+        let raw = std::fs::read_to_string(&prefs_path).unwrap();
+        let updated = raw.replace("19234", "19555");
+        let tmp_path = dir.path().join("preferences.json.ext");
+        std::fs::write(&tmp_path, &updated).unwrap();
+        std::fs::rename(&tmp_path, &prefs_path).unwrap();
+
+        assert_eq!(store.get_config().lan_port, 19555);
     }
 }

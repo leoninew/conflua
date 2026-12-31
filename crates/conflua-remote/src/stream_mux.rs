@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
@@ -87,6 +88,98 @@ pub trait StreamGrantVerifier: Send + Sync {
 
 /// Callback sending encoded protocol frames onto the tunnel writer queues.
 pub type FrameSender = Arc<dyn Fn(bool, Vec<u8>) + Send + Sync>;
+
+const DEFAULT_DATA_SEND_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Clone)]
+enum FrameTransport {
+    Callback(FrameSender),
+    Channels {
+        control_tx: mpsc::Sender<Vec<u8>>,
+        data_tx: mpsc::Sender<Vec<u8>>,
+        send_timeout: Duration,
+    },
+}
+
+impl FrameTransport {
+    async fn send_data(&self, frame: Vec<u8>) -> Result<(), &'static str> {
+        match self {
+            Self::Callback(cb) => {
+                cb(false, frame);
+                Ok(())
+            }
+            Self::Channels {
+                data_tx,
+                send_timeout,
+                ..
+            } => match tokio::time::timeout(*send_timeout, data_tx.send(frame)).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(_)) => Err("tunnel_closed"),
+                Err(_) => Err("backpressure_timeout"),
+            },
+        }
+    }
+
+    async fn send_control(&self, frame: Vec<u8>) -> bool {
+        match self {
+            Self::Callback(cb) => {
+                cb(true, frame);
+                true
+            }
+            Self::Channels {
+                control_tx,
+                send_timeout,
+                ..
+            } => tokio::time::timeout(*send_timeout, control_tx.send(frame))
+                .await
+                .is_ok_and(|res| res.is_ok()),
+        }
+    }
+
+    fn send_nonblocking(&self, control: bool, frame: Vec<u8>) {
+        match self {
+            Self::Callback(cb) => cb(control, frame),
+            Self::Channels {
+                control_tx,
+                data_tx,
+                send_timeout,
+            } => {
+                let tx = if control { control_tx } else { data_tx };
+                match tx.try_send(frame) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(unsent)) => {
+                        let tx_owned = tx.clone();
+                        let timeout = *send_timeout;
+                        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                            handle.spawn(async move {
+                                if tokio::time::timeout(timeout, tx_owned.send(unsent))
+                                    .await
+                                    .is_err()
+                                {
+                                    tracing::warn!(
+                                        control,
+                                        "Dropped tunnel frame after outbound queue timeout"
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => {}
+                }
+            }
+        }
+    }
+
+    async fn send_reset_on_backpressure(&self, stream_id: u32, reason: &str) {
+        let reset = build_stream_reset(stream_id, "upstream_timeout", reason);
+        match self {
+            Self::Callback(cb) => cb(false, reset),
+            Self::Channels { control_tx, .. } => {
+                let _ = tokio::time::timeout(Duration::from_secs(5), control_tx.send(reset)).await;
+            }
+        }
+    }
+}
 
 struct FlowWindowInner {
     available: usize,
@@ -189,7 +282,7 @@ struct MuxState {
 pub struct TunnelStreamMux {
     app: Arc<dyn InProcessHttpHandler>,
     verifier: Arc<dyn StreamGrantVerifier>,
-    send_frame: FrameSender,
+    transport: FrameTransport,
     local_ws_base_url: Option<String>,
     max_concurrent_streams: usize,
     stream_window_bytes: usize,
@@ -232,6 +325,7 @@ impl TunnelStreamMux {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn with_limits_and_ws(
         app: Arc<dyn InProcessHttpHandler>,
         verifier: Arc<dyn StreamGrantVerifier>,
@@ -241,10 +335,81 @@ impl TunnelStreamMux {
         stream_window_bytes: usize,
         max_chunk_bytes: usize,
     ) -> Self {
+        Self::from_transport(
+            app,
+            verifier,
+            FrameTransport::Callback(send_frame),
+            local_ws_base_url,
+            max_concurrent_streams,
+            stream_window_bytes,
+            max_chunk_bytes,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_channels_and_ws(
+        app: Arc<dyn InProcessHttpHandler>,
+        verifier: Arc<dyn StreamGrantVerifier>,
+        control_tx: mpsc::Sender<Vec<u8>>,
+        data_tx: mpsc::Sender<Vec<u8>>,
+        local_ws_base_url: Option<String>,
+        max_concurrent_streams: usize,
+        stream_window_bytes: usize,
+        max_chunk_bytes: usize,
+    ) -> Self {
+        Self::with_channels_and_timeout(
+            app,
+            verifier,
+            control_tx,
+            data_tx,
+            DEFAULT_DATA_SEND_TIMEOUT,
+            local_ws_base_url,
+            max_concurrent_streams,
+            stream_window_bytes,
+            max_chunk_bytes,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_channels_and_timeout(
+        app: Arc<dyn InProcessHttpHandler>,
+        verifier: Arc<dyn StreamGrantVerifier>,
+        control_tx: mpsc::Sender<Vec<u8>>,
+        data_tx: mpsc::Sender<Vec<u8>>,
+        send_timeout: Duration,
+        local_ws_base_url: Option<String>,
+        max_concurrent_streams: usize,
+        stream_window_bytes: usize,
+        max_chunk_bytes: usize,
+    ) -> Self {
+        Self::from_transport(
+            app,
+            verifier,
+            FrameTransport::Channels {
+                control_tx,
+                data_tx,
+                send_timeout: send_timeout.max(Duration::from_millis(50)),
+            },
+            local_ws_base_url,
+            max_concurrent_streams,
+            stream_window_bytes,
+            max_chunk_bytes,
+        )
+    }
+
+    fn from_transport(
+        app: Arc<dyn InProcessHttpHandler>,
+        verifier: Arc<dyn StreamGrantVerifier>,
+        transport: FrameTransport,
+        local_ws_base_url: Option<String>,
+        max_concurrent_streams: usize,
+        stream_window_bytes: usize,
+        max_chunk_bytes: usize,
+    ) -> Self {
         Self {
             app,
             verifier,
-            send_frame,
+            transport,
             local_ws_base_url,
             max_concurrent_streams: max_concurrent_streams.max(1),
             stream_window_bytes: stream_window_bytes.max(1024),
@@ -270,7 +435,7 @@ impl TunnelStreamMux {
             return;
         }
         let Ok(payload) = decode_json_payload(frame) else {
-            (self.send_frame)(
+            self.transport.send_nonblocking(
                 false,
                 build_stream_reset(stream_id, "protocol_error", "Malformed frame payload"),
             );
@@ -292,7 +457,7 @@ impl TunnelStreamMux {
             if !st.streams.contains_key(&stream_id)
                 && st.streams.len() >= self.max_concurrent_streams
             {
-                (self.send_frame)(
+                self.transport.send_nonblocking(
                     false,
                     build_stream_reset(
                         stream_id,
@@ -339,7 +504,7 @@ impl TunnelStreamMux {
         let mux = self.clone();
         let app = Arc::clone(&self.app);
         let verifier = Arc::clone(&self.verifier);
-        let send_frame = Arc::clone(&self.send_frame);
+        let transport = self.transport.clone();
         let server_id = server_device_id.to_string();
         let window = flow_window.clone();
         let max_chunk = self.max_chunk_bytes;
@@ -348,14 +513,13 @@ impl TunnelStreamMux {
         let task = tokio::spawn(async move {
             let grant = verifier.verify_gate_grant(server_id, grant_token).await;
             let Some(grant) = grant else {
-                send_frame(
-                    false,
-                    build_stream_reset(
+                let _ = transport
+                    .send_data(build_stream_reset(
                         stream_id,
                         "grant_revoked",
                         "Device authorization revoked or missing",
-                    ),
-                );
+                    ))
+                    .await;
                 mux.cleanup_stream(stream_id);
                 return;
             };
@@ -381,10 +545,13 @@ impl TunnelStreamMux {
                 format!("{path_str}?{query_str}")
             };
             let Ok(uri) = uri_str.parse::<Uri>() else {
-                send_frame(
-                    false,
-                    build_stream_reset(stream_id, "protocol_error", "Invalid request URI"),
-                );
+                let _ = transport
+                    .send_data(build_stream_reset(
+                        stream_id,
+                        "protocol_error",
+                        "Invalid request URI",
+                    ))
+                    .await;
                 mux.cleanup_stream(stream_id);
                 return;
             };
@@ -415,10 +582,13 @@ impl TunnelStreamMux {
                 }
             }
             let Ok(mut req) = builder.body(body) else {
-                send_frame(
-                    false,
-                    build_stream_reset(stream_id, "protocol_error", "Failed to build request"),
-                );
+                let _ = transport
+                    .send_data(build_stream_reset(
+                        stream_id,
+                        "protocol_error",
+                        "Failed to build request",
+                    ))
+                    .await;
                 mux.cleanup_stream(stream_id);
                 return;
             };
@@ -438,22 +608,42 @@ impl TunnelStreamMux {
                     resp_headers.push(vec![lower, val_str.to_string()]);
                 }
             }
-            send_frame(
-                false,
-                build_http_resp_head(stream_id, status, &grant.grant_id, &resp_headers),
-            );
+            if let Err(err) = transport
+                .send_data(build_http_resp_head(
+                    stream_id,
+                    status,
+                    &grant.grant_id,
+                    &resp_headers,
+                ))
+                .await
+            {
+                if err == "backpressure_timeout" {
+                    tracing::warn!(
+                        stream_id,
+                        "Resetting HTTP tunnel stream after head send backpressure timeout"
+                    );
+                    transport
+                        .send_reset_on_backpressure(
+                            stream_id,
+                            "Tunnel outbound queue backpressure timeout",
+                        )
+                        .await;
+                }
+                window.close();
+                mux.cleanup_stream(stream_id);
+                return;
+            }
 
             let mut data_stream = resp.into_body().into_data_stream();
             while let Some(chunk_res) = data_stream.next().await {
                 let Ok(chunk) = chunk_res else {
-                    send_frame(
-                        false,
-                        build_stream_reset(
+                    let _ = transport
+                        .send_data(build_stream_reset(
                             stream_id,
                             "upstream_timeout",
                             "Upstream response stream error",
-                        ),
-                    );
+                        ))
+                        .await;
                     window.close();
                     mux.cleanup_stream(stream_id);
                     return;
@@ -470,10 +660,45 @@ impl TunnelStreamMux {
                     };
                     let slice = &chunk[offset..offset + granted];
                     offset += granted;
-                    send_frame(false, build_http_resp_body(stream_id, slice, false));
+                    if let Err(err) = transport
+                        .send_data(build_http_resp_body(stream_id, slice, false))
+                        .await
+                    {
+                        if err == "backpressure_timeout" {
+                            tracing::warn!(
+                                stream_id,
+                                "Resetting HTTP tunnel stream after body send backpressure timeout"
+                            );
+                            transport
+                                .send_reset_on_backpressure(
+                                    stream_id,
+                                    "Tunnel outbound queue backpressure timeout",
+                                )
+                                .await;
+                        }
+                        window.close();
+                        mux.cleanup_stream(stream_id);
+                        return;
+                    }
                 }
             }
-            send_frame(false, build_http_resp_body(stream_id, &[], true));
+            if let Err(err) = transport
+                .send_data(build_http_resp_body(stream_id, &[], true))
+                .await
+            {
+                if err == "backpressure_timeout" {
+                    tracing::warn!(
+                        stream_id,
+                        "Resetting HTTP tunnel stream after FIN send backpressure timeout"
+                    );
+                    transport
+                        .send_reset_on_backpressure(
+                            stream_id,
+                            "Tunnel outbound queue backpressure timeout",
+                        )
+                        .await;
+                }
+            }
             window.close();
             mux.cleanup_stream(stream_id);
         });
@@ -498,7 +723,7 @@ impl TunnelStreamMux {
             return;
         }
         let Some(ref local_base) = self.local_ws_base_url else {
-            (self.send_frame)(
+            self.transport.send_nonblocking(
                 false,
                 build_stream_reset(
                     stream_id,
@@ -509,7 +734,7 @@ impl TunnelStreamMux {
             return;
         };
         let Ok(payload) = decode_json_payload(frame) else {
-            (self.send_frame)(
+            self.transport.send_nonblocking(
                 false,
                 build_stream_reset(stream_id, "protocol_error", "Malformed WS_OPEN payload"),
             );
@@ -531,7 +756,7 @@ impl TunnelStreamMux {
             .unwrap_or("")
             .to_string();
         if !path_str.starts_with("/api/") {
-            (self.send_frame)(
+            self.transport.send_nonblocking(
                 false,
                 build_stream_reset(
                     stream_id,
@@ -549,7 +774,7 @@ impl TunnelStreamMux {
             if !st.streams.contains_key(&stream_id)
                 && st.streams.len() >= self.max_concurrent_streams
             {
-                (self.send_frame)(
+                self.transport.send_nonblocking(
                     false,
                     build_stream_reset(
                         stream_id,
@@ -591,21 +816,20 @@ impl TunnelStreamMux {
 
         let mux = self.clone();
         let verifier = Arc::clone(&self.verifier);
-        let send_frame = Arc::clone(&self.send_frame);
+        let transport = self.transport.clone();
         let server_id = server_device_id.to_string();
         let window = flow_window.clone();
 
         let task = tokio::spawn(async move {
             let grant = verifier.verify_gate_grant(server_id, grant_token).await;
             let Some(grant) = grant else {
-                send_frame(
-                    false,
-                    build_stream_reset(
+                let _ = transport
+                    .send_data(build_stream_reset(
                         stream_id,
                         "grant_revoked",
                         "Device authorization revoked or missing",
-                    ),
-                );
+                    ))
+                    .await;
                 mux.cleanup_stream(stream_id);
                 return;
             };
@@ -623,12 +847,29 @@ impl TunnelStreamMux {
             }
 
             let Ok((ws_stream, _)) = tokio_tungstenite::connect_async(&ws_url).await else {
-                send_frame(false, build_ws_close(stream_id, 1008, "WebSocket rejected"));
+                let _ = transport
+                    .send_data(build_ws_close(stream_id, 1008, "WebSocket rejected"))
+                    .await;
                 mux.cleanup_stream(stream_id);
                 return;
             };
 
-            send_frame(false, build_ws_opened(stream_id, &grant.grant_id));
+            if let Err(err) = transport
+                .send_data(build_ws_opened(stream_id, &grant.grant_id))
+                .await
+            {
+                if err == "backpressure_timeout" {
+                    transport
+                        .send_reset_on_backpressure(
+                            stream_id,
+                            "Tunnel outbound queue backpressure timeout",
+                        )
+                        .await;
+                }
+                window.close();
+                mux.cleanup_stream(stream_id);
+                return;
+            }
 
             let (mut sink, mut source) = ws_stream.split();
             let mut closed = false;
@@ -660,10 +901,46 @@ impl TunnelStreamMux {
                     outbound = source.next() => {
                         match outbound {
                             Some(Ok(TungsteniteMessage::Text(text))) => {
-                                send_frame(false, build_ws_msg(stream_id, text.as_bytes(), false));
+                                if let Err(err) = transport
+                                    .send_data(build_ws_msg(stream_id, text.as_bytes(), false))
+                                    .await
+                                {
+                                    if err == "backpressure_timeout" {
+                                        tracing::warn!(
+                                            stream_id,
+                                            "Resetting WS tunnel stream after backpressure timeout"
+                                        );
+                                        transport
+                                            .send_reset_on_backpressure(
+                                                stream_id,
+                                                "Tunnel outbound queue backpressure timeout",
+                                            )
+                                            .await;
+                                        closed = true;
+                                    }
+                                    break;
+                                }
                             }
                             Some(Ok(TungsteniteMessage::Binary(bytes))) => {
-                                send_frame(false, build_ws_msg(stream_id, &bytes, true));
+                                if let Err(err) = transport
+                                    .send_data(build_ws_msg(stream_id, &bytes, true))
+                                    .await
+                                {
+                                    if err == "backpressure_timeout" {
+                                        tracing::warn!(
+                                            stream_id,
+                                            "Resetting WS tunnel stream after backpressure timeout"
+                                        );
+                                        transport
+                                            .send_reset_on_backpressure(
+                                                stream_id,
+                                                "Tunnel outbound queue backpressure timeout",
+                                            )
+                                            .await;
+                                        closed = true;
+                                    }
+                                    break;
+                                }
                             }
                             Some(Ok(TungsteniteMessage::Ping(bytes))) => {
                                 if sink.send(TungsteniteMessage::Pong(bytes)).await.is_err() {
@@ -676,7 +953,9 @@ impl TunnelStreamMux {
                                     Some(f) => (u16::from(f.code), f.reason.to_string()),
                                     None => (1000, String::new()),
                                 };
-                                send_frame(false, build_ws_close(stream_id, code, &reason));
+                                let _ = transport
+                                    .send_data(build_ws_close(stream_id, code, &reason))
+                                    .await;
                                 closed = true;
                                 break;
                             }
@@ -687,7 +966,9 @@ impl TunnelStreamMux {
                 }
             }
             if !closed {
-                send_frame(false, build_ws_close(stream_id, 1000, ""));
+                let _ = transport
+                    .send_data(build_ws_close(stream_id, 1000, ""))
+                    .await;
             }
             window.close();
             mux.cleanup_stream(stream_id);
@@ -780,7 +1061,10 @@ impl TunnelStreamMux {
             }
         }
         if let Some(delta) = window_delta {
-            (self.send_frame)(true, build_stream_window(frame.stream_id, delta));
+            let _ = self
+                .transport
+                .send_control(build_stream_window(frame.stream_id, delta))
+                .await;
         }
     }
 
@@ -818,7 +1102,8 @@ impl TunnelStreamMux {
             active.task.abort();
             drop(active.body_tx);
             if send_reset {
-                (self.send_frame)(false, build_stream_reset(stream_id, code, reason));
+                self.transport
+                    .send_nonblocking(false, build_stream_reset(stream_id, code, reason));
             }
         }
     }
@@ -834,7 +1119,8 @@ impl TunnelStreamMux {
         for id in ids {
             self.cancel_stream(id, true, "grant_revoked", "Device authorization revoked");
         }
-        (self.send_frame)(true, build_grant_revoked(grant_id));
+        self.transport
+            .send_nonblocking(true, build_grant_revoked(grant_id));
     }
 
     pub fn cancel_all_streams(&self) {
@@ -862,5 +1148,155 @@ impl TunnelStreamMux {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{decode_frame, encode_json_frame, FrameType, FLAG_FIN};
+    use axum::routing::get;
+    use axum::Router;
+    use chrono::Utc;
+    use serde_json::json;
+
+    struct AlwaysAllowVerifier;
+
+    impl StreamGrantVerifier for AlwaysAllowVerifier {
+        fn verify_gate_grant(
+            &self,
+            server_device_id: String,
+            _grant_token: String,
+        ) -> Pin<Box<dyn Future<Output = Option<DeviceGrant>> + Send + '_>> {
+            Box::pin(async move {
+                Some(DeviceGrant {
+                    grant_id: "g_bp_1".to_string(),
+                    access_mode: AccessMode::Gate,
+                    server_device_id,
+                    client_device_id: None,
+                    device_label: "Test".to_string(),
+                    fingerprint: "fp".to_string(),
+                    created_at: Utc::now(),
+                    first_used_at: None,
+                    last_seen_at: None,
+                    revoked_at: None,
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn channel_transport_applies_backpressure_without_dropping_frames() {
+        let payload = "A".repeat(4096);
+        let expected = payload.clone();
+        let app = Router::new().route("/api/big", get(move || async move { payload.clone() }));
+
+        let (control_tx, _control_rx) = mpsc::channel::<Vec<u8>>(8);
+        // Tiny data queue capacity (1) forces async backpressure on every chunk.
+        let (data_tx, mut data_rx) = mpsc::channel::<Vec<u8>>(1);
+        let mux = TunnelStreamMux::with_channels_and_timeout(
+            Arc::new(TowerHttpHandler(app)),
+            Arc::new(AlwaysAllowVerifier),
+            control_tx,
+            data_tx,
+            Duration::from_secs(2),
+            None,
+            8,
+            64 * 1024,
+            1024,
+        );
+
+        let head = decode_frame(
+            &encode_json_frame(
+                FrameType::HttpReqHead,
+                7,
+                FLAG_FIN,
+                &json!({
+                    "method": "GET",
+                    "path": "/api/big",
+                    "query": "",
+                    "headers": [],
+                    "grantToken": "tok"
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        mux.open_http_stream(&head, "srv_bp");
+
+        let mut received = Vec::new();
+        let mut saw_head = false;
+        let mut saw_fin = false;
+        while let Some(raw) = tokio::time::timeout(Duration::from_secs(2), data_rx.recv())
+            .await
+            .unwrap()
+        {
+            let frame = decode_frame(&raw).unwrap();
+            assert_eq!(frame.stream_id, 7);
+            match frame.frame_type {
+                FrameType::HttpRespHead => saw_head = true,
+                FrameType::HttpRespBody => {
+                    received.extend_from_slice(&frame.payload);
+                    if frame.is_fin() {
+                        saw_fin = true;
+                        break;
+                    }
+                }
+                other => panic!("unexpected frame {other:?}"),
+            }
+        }
+        assert!(saw_head && saw_fin);
+        assert_eq!(received, expected.as_bytes());
+    }
+
+    #[tokio::test]
+    async fn stalled_data_queue_resets_stream_on_backpressure_timeout() {
+        let payload = "B".repeat(4096);
+        let app = Router::new().route("/api/stall", get(move || async move { payload.clone() }));
+
+        let (control_tx, mut control_rx) = mpsc::channel::<Vec<u8>>(8);
+        let (data_tx, _stalled_data_rx) = mpsc::channel::<Vec<u8>>(1);
+        let mux = TunnelStreamMux::with_channels_and_timeout(
+            Arc::new(TowerHttpHandler(app)),
+            Arc::new(AlwaysAllowVerifier),
+            control_tx,
+            data_tx,
+            Duration::from_millis(80),
+            None,
+            8,
+            64 * 1024,
+            1024,
+        );
+
+        let head = decode_frame(
+            &encode_json_frame(
+                FrameType::HttpReqHead,
+                9,
+                FLAG_FIN,
+                &json!({
+                    "method": "GET",
+                    "path": "/api/stall",
+                    "query": "",
+                    "headers": [],
+                    "grantToken": "tok"
+                }),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        mux.open_http_stream(&head, "srv_bp");
+
+        let reset_raw = tokio::time::timeout(Duration::from_secs(2), control_rx.recv())
+            .await
+            .unwrap()
+            .expect("must emit STREAM_RESET when outbound queue stalls");
+        let reset = decode_frame(&reset_raw).unwrap();
+        assert_eq!(reset.stream_id, 9);
+        assert_eq!(reset.frame_type, FrameType::StreamReset);
+        let info = decode_json_payload(&reset).unwrap();
+        assert_eq!(
+            info.get("code").and_then(Value::as_str),
+            Some("upstream_timeout")
+        );
     }
 }

@@ -28,6 +28,7 @@ use conflua_storage::repo::member_ops::ActiveBoundSessionRow;
 use conflua_storage::{
     DbPool, LocalImageStore, PreferencesStore, QueuedActivationCandidate, Storage, QUEUED_NOTE,
 };
+use futures_util::stream::{self, StreamExt};
 use regex::Regex;
 use serde_json::{json, Value};
 
@@ -1946,6 +1947,9 @@ impl DeliveryCoordinator for StorageDeliveryCoordinator {
     }
 }
 
+const PRESENCE_REFRESH_CONCURRENCY: usize = 8;
+const PRESENCE_INSPECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Persisted-storage-backed `PresenceRefresher` inspecting live runtime status and persisting
 /// changes atomically (only when `presence` or `activity` actually changed).
 pub struct StoragePresenceRefresher {
@@ -1972,49 +1976,74 @@ impl StoragePresenceRefresher {
             grouped.entry(key).or_default().push(row);
         }
 
-        for (_key, group) in grouped {
-            let Some(first) = group.first() else {
-                continue;
-            };
-            let kind = RuntimeKind::parse(&first.runtime).unwrap_or(RuntimeKind::Codex);
-            let sid = first.session_id.clone();
-            let (status, activity) = self.manager.inspect_session_presence(kind, &sid).await;
-            let next_presence = match status {
-                SessionStatus::Active => Presence::Busy,
-                SessionStatus::Idle => Presence::Available,
-                SessionStatus::Offline | SessionStatus::Unavailable | SessionStatus::Error => {
-                    Presence::Offline
+        let manager = Arc::clone(&self.manager);
+        let storage = self.storage.clone();
+        stream::iter(grouped.into_values())
+            .map(move |group| {
+                let manager = Arc::clone(&manager);
+                let storage = storage.clone();
+                async move {
+                    let Some(first) = group.first() else {
+                        return;
+                    };
+                    let kind = RuntimeKind::parse(&first.runtime).unwrap_or(RuntimeKind::Codex);
+                    let sid = first.session_id.clone();
+                    let (status, activity) = match tokio::time::timeout(
+                        PRESENCE_INSPECT_TIMEOUT,
+                        manager.inspect_session_presence(kind, &sid),
+                    )
+                    .await
+                    {
+                        Ok(result) => result,
+                        Err(_) => {
+                            tracing::warn!(
+                                runtime = kind.as_str(),
+                                session_id = %sid,
+                                timeout_secs = PRESENCE_INSPECT_TIMEOUT.as_secs(),
+                                "timed out inspecting session presence"
+                            );
+                            return;
+                        }
+                    };
+                    let next_presence = match status {
+                        SessionStatus::Active => Presence::Busy,
+                        SessionStatus::Idle => Presence::Available,
+                        SessionStatus::Offline
+                        | SessionStatus::Unavailable
+                        | SessionStatus::Error => Presence::Offline,
+                    };
+                    let changed = group.iter().any(|row| {
+                        row.current_presence != next_presence || row.current_activity != activity
+                    });
+                    if !changed {
+                        return;
+                    }
+                    if let Err(err) = storage
+                        .update_member_and_session_presence_atomic(
+                            &first.room_id,
+                            &first.channel_id,
+                            &first.member_id,
+                            &sid,
+                            next_presence,
+                            &activity,
+                            kind.as_str(),
+                            None,
+                            None,
+                            Utc::now(),
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            session_id = %sid,
+                            error = %err,
+                            "unable to persist refreshed session presence"
+                        );
+                    }
                 }
-            };
-            let changed = group.iter().any(|row| {
-                row.current_presence != next_presence || row.current_activity != activity
-            });
-            if !changed {
-                continue;
-            }
-            if let Err(err) = self
-                .storage
-                .update_member_and_session_presence_atomic(
-                    &first.room_id,
-                    &first.channel_id,
-                    &first.member_id,
-                    &sid,
-                    next_presence,
-                    &activity,
-                    kind.as_str(),
-                    None,
-                    None,
-                    Utc::now(),
-                )
-                .await
-            {
-                tracing::warn!(
-                    session_id = %sid,
-                    error = %err,
-                    "unable to persist refreshed session presence"
-                );
-            }
-        }
+            })
+            .buffer_unordered(PRESENCE_REFRESH_CONCURRENCY)
+            .collect::<Vec<()>>()
+            .await;
     }
 }
 

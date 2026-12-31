@@ -1,3 +1,4 @@
+pub mod compression;
 pub mod desktop_routes;
 pub mod error;
 pub mod ports;
@@ -260,8 +261,11 @@ pub fn build_app(state: AppState) -> Router {
             ),
         );
 
-    app.layer(middleware::from_fn(catch_panic_middleware))
-        .layer(middleware::from_fn(request_id_middleware))
+    app.layer(middleware::from_fn(
+        compression::gzip_compression_middleware,
+    ))
+    .layer(middleware::from_fn(catch_panic_middleware))
+    .layer(middleware::from_fn(request_id_middleware))
 }
 
 #[cfg(test)]

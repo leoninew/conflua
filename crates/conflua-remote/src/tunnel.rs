@@ -261,7 +261,14 @@ impl RemoteAccessTunnelClient {
                 .clone()
         };
         if let Some(sender) = tx {
-            let _ = sender.try_send(bytes);
+            if let Err(mpsc::error::TrySendError::Full(unsent)) = sender.try_send(bytes) {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        let _ =
+                            tokio::time::timeout(Duration::from_secs(5), sender.send(unsent)).await;
+                    });
+                }
+            }
         }
     }
 
@@ -429,21 +436,11 @@ impl RemoteAccessTunnelClient {
             .unwrap_or_else(|e| e.into_inner()) = Some(control_tx.clone());
         *self.inner.data_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(data_tx.clone());
 
-        let send_frame = {
-            let ctx = control_tx.clone();
-            let dtx = data_tx.clone();
-            Arc::new(move |control: bool, frame: Vec<u8>| {
-                if control {
-                    let _ = ctx.try_send(frame);
-                } else {
-                    let _ = dtx.try_send(frame);
-                }
-            })
-        };
-        let mux = TunnelStreamMux::with_limits_and_ws(
+        let mux = TunnelStreamMux::with_channels_and_ws(
             Arc::clone(&self.inner.app),
             Arc::clone(&self.inner.hooks) as Arc<dyn StreamGrantVerifier>,
-            send_frame,
+            control_tx.clone(),
+            data_tx.clone(),
             self.inner.options.local_ws_base_url.clone(),
             self.inner.options.max_concurrent_streams,
             self.inner.options.stream_window_bytes,

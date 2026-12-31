@@ -275,6 +275,65 @@ impl AppState {
     pub fn attach_room_repository_key(&self, room: &mut Room) {
         room.repository_key = self.repository_resolver.resolve(&room.workspace_path);
     }
+
+    pub async fn attach_room_repository_key_async(&self, room: &mut Room) {
+        if let Some(cached) = self
+            .repository_resolver
+            .try_get_fresh_cached(&room.workspace_path)
+        {
+            room.repository_key = cached;
+            return;
+        }
+        let resolver = Arc::clone(&self.repository_resolver);
+        let ws = room.workspace_path.clone();
+        room.repository_key = tokio::task::spawn_blocking(move || resolver.resolve(&ws))
+            .await
+            .ok()
+            .flatten();
+    }
+
+    /// Revalidate `room.repository_key` immediately off the Tokio async worker, bypassing
+    /// any positive TTL cache so explicit room creation/update reflects recent `.git/config` edits.
+    pub async fn attach_room_repository_key_fresh_async(&self, room: &mut Room) {
+        self.repository_resolver.invalidate(&room.workspace_path);
+        let resolver = Arc::clone(&self.repository_resolver);
+        let ws = room.workspace_path.clone();
+        room.repository_key = tokio::task::spawn_blocking(move || resolver.resolve(&ws))
+            .await
+            .ok()
+            .flatten();
+    }
+
+    pub async fn attach_rooms_repository_keys_async(&self, rooms: &mut [Room]) {
+        let mut misses: Vec<(usize, String)> = Vec::new();
+        for (idx, room) in rooms.iter_mut().enumerate() {
+            if let Some(cached) = self
+                .repository_resolver
+                .try_get_fresh_cached(&room.workspace_path)
+            {
+                room.repository_key = cached;
+            } else {
+                misses.push((idx, room.workspace_path.clone()));
+            }
+        }
+        if misses.is_empty() {
+            return;
+        }
+        let resolver = Arc::clone(&self.repository_resolver);
+        let resolved = tokio::task::spawn_blocking(move || {
+            misses
+                .into_iter()
+                .map(|(idx, ws)| (idx, resolver.resolve(&ws)))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        for (idx, key) in resolved {
+            if let Some(room) = rooms.get_mut(idx) {
+                room.repository_key = key;
+            }
+        }
+    }
 }
 
 /// Resolve a `worktree:<12hex>` workspace root ID under `workspace_path` via Git worktree discovery.

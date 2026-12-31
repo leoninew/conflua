@@ -495,7 +495,7 @@ pub(super) async fn build_member_metadata(
     channel_id: &str,
 ) -> Result<Value, DomainError> {
     let mut room = state.storage.get_room(room_id).await?;
-    state.attach_room_repository_key(&mut room);
+    state.attach_room_repository_key_async(&mut room).await;
     let statuses = state
         .storage
         .delivery_status_counts(room_id, channel_id)

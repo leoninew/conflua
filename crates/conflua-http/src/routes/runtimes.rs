@@ -171,7 +171,18 @@ async fn get_all_agent_setup(
         peer_ext.map(|p| p.0 .0),
         &headers,
     );
-    let snapshot = svc.get_all_setup(query.refresh, local_access);
+    let snapshot =
+        tokio::task::spawn_blocking(move || svc.get_all_setup(query.refresh, local_access))
+            .await
+            .map_err(|err| {
+                AppError::new(
+                    DomainError::internal(
+                        "internal_error",
+                        format!("agent setup task failed: {err}"),
+                    ),
+                    rid,
+                )
+            })?;
     Ok(Json(snapshot).into_response())
 }
 
@@ -192,7 +203,16 @@ async fn get_agent_setup(
         peer_ext.map(|p| p.0 .0),
         &headers,
     );
-    let detail = svc.get_agent_setup(runtime, query.refresh, local_access);
+    let detail = tokio::task::spawn_blocking(move || {
+        svc.get_agent_setup(runtime, query.refresh, local_access)
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(
+            DomainError::internal("internal_error", format!("agent setup task failed: {err}")),
+            rid,
+        )
+    })?;
     Ok(Json(detail).into_response())
 }
 
@@ -225,8 +245,14 @@ async fn start_agent_install(
         ));
     }
     let svc = require_agent_setup(&state, &rid)?;
-    let resp = svc
-        .start_install(runtime)
+    let resp = tokio::task::spawn_blocking(move || svc.start_install(runtime))
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal("internal_error", format!("agent setup task failed: {err}")),
+                rid.clone(),
+            )
+        })?
         .map_err(|e| map_setup_error(e, rid))?;
     Ok((StatusCode::ACCEPTED, Json(resp)).into_response())
 }
@@ -248,7 +274,16 @@ async fn get_agent_install_status(
         peer_ext.map(|p| p.0 .0),
         &headers,
     );
-    let resp = svc.get_install_status(runtime, query.after, local_access);
+    let resp = tokio::task::spawn_blocking(move || {
+        svc.get_install_status(runtime, query.after, local_access)
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(
+            DomainError::internal("internal_error", format!("agent setup task failed: {err}")),
+            rid,
+        )
+    })?;
     Ok(Json(resp).into_response())
 }
 
@@ -276,8 +311,14 @@ async fn cancel_agent_install(
     }
     let runtime = parse_agent_runtime(&runtime_raw, &rid)?;
     let svc = require_agent_setup(&state, &rid)?;
-    let resp = svc
-        .cancel_install(runtime)
+    let resp = tokio::task::spawn_blocking(move || svc.cancel_install(runtime))
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal("internal_error", format!("agent setup task failed: {err}")),
+                rid.clone(),
+            )
+        })?
         .map_err(|e| map_setup_error(e, rid))?;
     Ok(Json(resp).into_response())
 }
@@ -306,8 +347,14 @@ async fn open_agent_login_terminal(
     }
     let runtime = parse_agent_runtime(&runtime_raw, &rid)?;
     let svc = require_agent_setup(&state, &rid)?;
-    let resp = svc
-        .open_login_terminal(runtime)
+    let resp = tokio::task::spawn_blocking(move || svc.open_login_terminal(runtime))
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal("internal_error", format!("agent setup task failed: {err}")),
+                rid.clone(),
+            )
+        })?
         .map_err(|e| map_setup_error(e, rid))?;
     Ok(Json(resp).into_response())
 }

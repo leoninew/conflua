@@ -8,6 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::worktree::normalize_workspace_identity;
 
+/// Default positive cache TTL (skips repeated filesystem stat/git checks within the window).
+pub const DEFAULT_POSITIVE_CACHE_TTL_SECONDS: u64 = 30;
 /// Default negative cache TTL (non-Git or unreadable workspace), matching Python `DEFAULT_NEGATIVE_CACHE_TTL_SECONDS`.
 pub const DEFAULT_NEGATIVE_CACHE_TTL_SECONDS: u64 = 10;
 const DEFAULT_GIT_CONFIG_TIMEOUT_SECONDS: u64 = 2;
@@ -605,6 +607,7 @@ struct CacheEntry {
 /// supports standard `.git/config`, worktree `.git` pointer + `commondir` + `config.worktree`,
 /// validates cache entries by `(path, mtime, size)`, and caches negative results for `negative_ttl`.
 pub struct GitRepositoryResolver {
+    positive_ttl: Duration,
     negative_ttl: Duration,
     max_entries: usize,
     cache: Mutex<HashMap<String, CacheEntry>>,
@@ -622,15 +625,55 @@ impl Default for GitRepositoryResolver {
 impl GitRepositoryResolver {
     pub fn new(negative_ttl: Duration, max_entries: usize) -> Self {
         Self {
+            positive_ttl: Duration::from_secs(DEFAULT_POSITIVE_CACHE_TTL_SECONDS),
             negative_ttl,
             max_entries: max_entries.max(1),
             cache: Mutex::new(HashMap::new()),
         }
     }
 
+    pub fn with_positive_ttl(mut self, positive_ttl: Duration) -> Self {
+        self.positive_ttl = positive_ttl;
+        self
+    }
+
     pub fn clear(&self) {
         if let Ok(mut guard) = self.cache.lock() {
             guard.clear();
+        }
+    }
+
+    pub fn invalidate(&self, workspace_path: &str) {
+        if workspace_path.trim().is_empty() {
+            return;
+        }
+        let cache_key = workspace_cache_key(workspace_path);
+        if let Ok(mut guard) = self.cache.lock() {
+            guard.remove(&cache_key);
+        }
+    }
+
+    /// Pure in-memory fast-path cache lookup without touching the filesystem.
+    ///
+    /// Returns `Some(cached_key)` when a fresh entry exists within `positive_ttl` / `negative_ttl`,
+    /// or `None` when a blocking resolution/revalidation is needed.
+    pub fn try_get_fresh_cached(&self, workspace_path: &str) -> Option<Option<String>> {
+        if workspace_path.trim().is_empty() {
+            return Some(None);
+        }
+        let cache_key = workspace_cache_key(workspace_path);
+        let now = Instant::now();
+        let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.get(&cache_key)?;
+        let ttl = if entry.is_negative {
+            self.negative_ttl
+        } else {
+            self.positive_ttl
+        };
+        if now.saturating_duration_since(entry.cached_at) < ttl {
+            Some(entry.repository_key.clone())
+        } else {
+            None
         }
     }
 
@@ -653,18 +696,23 @@ impl GitRepositoryResolver {
             guard.get(&cache_key).cloned()
         };
 
-        if let Some(entry) = cached_entry {
+        if let Some(mut entry) = cached_entry {
             if entry.is_negative {
                 if now.saturating_duration_since(entry.cached_at) < self.negative_ttl {
                     return entry.repository_key;
                 }
+            } else if now.saturating_duration_since(entry.cached_at) < self.positive_ttl {
+                return entry.repository_key;
             } else {
                 let unchanged = entry.tracked_files.iter().all(|stamp| {
                     stat_file(&stamp.path)
                         .is_some_and(|curr| curr.mtime == stamp.mtime && curr.size == stamp.size)
                 });
                 if unchanged {
-                    return entry.repository_key;
+                    let key = entry.repository_key.clone();
+                    entry.cached_at = now;
+                    self.store(cache_key, entry);
+                    return key;
                 }
             }
         }
@@ -866,7 +914,7 @@ mod tests {
             &["remote", "add", "alpha", "git@github.com:Team/Alpha.git"],
         );
 
-        let resolver = GitRepositoryResolver::default();
+        let resolver = GitRepositoryResolver::default().with_positive_ttl(Duration::ZERO);
         assert_eq!(resolver.resolve(non_git.to_str().unwrap()), None);
         assert_eq!(
             resolver.resolve(repo.to_str().unwrap()).as_deref(),
@@ -903,6 +951,52 @@ mod tests {
         fs::create_dir_all(&sub).unwrap();
         assert_eq!(
             resolver.resolve(sub.to_str().unwrap()).as_deref(),
+            Some("github.com/leoninew/conflua")
+        );
+    }
+
+    #[test]
+    fn default_positive_ttl_serves_fresh_cache_without_restat_until_cleared() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        run_git(&repo, &["init", "-b", "main"]);
+        run_git(
+            &repo,
+            &["remote", "add", "alpha", "git@github.com:Team/Alpha.git"],
+        );
+
+        let resolver = GitRepositoryResolver::default();
+        let repo_str = repo.to_str().unwrap();
+        assert_eq!(resolver.try_get_fresh_cached(repo_str), None);
+        assert_eq!(
+            resolver.resolve(repo_str).as_deref(),
+            Some("github.com/team/alpha")
+        );
+        assert_eq!(
+            resolver.try_get_fresh_cached(repo_str),
+            Some(Some("github.com/team/alpha".to_string()))
+        );
+
+        // Within 30s positive TTL, cached value is returned without re-statting `.git/config`.
+        run_git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/LeonineW/Conflua.git",
+            ],
+        );
+        assert_eq!(
+            resolver.resolve(repo_str).as_deref(),
+            Some("github.com/team/alpha")
+        );
+
+        // Explicit clear forces fresh resolution.
+        resolver.clear();
+        assert_eq!(
+            resolver.resolve(repo_str).as_deref(),
             Some("github.com/leoninew/conflua")
         );
     }

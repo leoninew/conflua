@@ -77,13 +77,13 @@ fn build_streaming_http_client() -> Result<reqwest::Client, RemoteAccessError> {
         .map_err(|e| RemoteAccessError::peer(502, format!("http_client_error: {e}")))
 }
 
-fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, RemoteAccessError> {
+fn build_reusable_http_client() -> Result<reqwest::Client, RemoteAccessError> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(timeout_secs))
+        .connect_timeout(Duration::from_secs(10))
         .use_rustls_tls()
         .build()
         .map_err(|e| RemoteAccessError::peer(502, format!("http_client_error: {e}")))
@@ -315,6 +315,7 @@ struct PairSession {
 /// Outbound HTTP client for peer discovery, pairing, auth exchange, and room sync.
 #[derive(Clone)]
 pub struct RemotePeerClient {
+    client: reqwest::Client,
     sessions: Arc<Mutex<HashMap<(String, String), PairSession>>>,
     max_sessions: usize,
 }
@@ -327,7 +328,9 @@ impl Default for RemotePeerClient {
 
 impl RemotePeerClient {
     pub fn new(max_sessions: usize) -> Self {
+        let client = build_reusable_http_client().unwrap_or_else(|_| reqwest::Client::new());
         Self {
+            client,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             max_sessions: max_sessions.max(1),
         }
@@ -346,15 +349,16 @@ impl RemotePeerClient {
         payload: Option<Value>,
         timeout_secs: u64,
     ) -> Result<(Value, reqwest::header::HeaderMap), RemoteAccessError> {
-        let client = build_http_client(timeout_secs)?;
         let url = format!(
             "{}/{}/{}",
             target.base_url.trim_end_matches('/'),
             target.mode.as_str(),
             path
         );
-        let mut req = client
+        let mut req = self
+            .client
             .request(method, &url)
+            .timeout(Duration::from_secs(timeout_secs))
             .header("Origin", &target.base_url)
             .header("Accept-Encoding", "identity");
 
@@ -515,11 +519,12 @@ impl RemotePeerClient {
             AccessMode::Lan => LAN_ACCESS_TIMEOUT_SECONDS,
             AccessMode::Gate => GATE_ACCESS_TIMEOUT_SECONDS,
         });
-        let client = build_http_client(timeout)?;
         let cookie = credential_cookie(target)?;
         let url = peer_url(target, "room", "", false)?;
-        let mut req = client
+        let mut req = self
+            .client
             .get(url)
+            .timeout(Duration::from_secs(timeout))
             .header("Origin", &target.base_url)
             .header("Accept-Encoding", "identity")
             .header("Cookie", cookie);
@@ -1024,10 +1029,36 @@ impl RemotePeerProxy {
         for (name, val) in relay_headers(headers, false) {
             req = req.header(name, val);
         }
+        let accepts_gzip = headers.iter().any(|(name, val)| {
+            name.eq_ignore_ascii_case("accept-encoding")
+                && val.split(',').any(|part| {
+                    let mut segs = part.split(';');
+                    let Some(enc) = segs.next().map(|s| s.trim().to_ascii_lowercase()) else {
+                        return false;
+                    };
+                    if enc != "gzip" && enc != "x-gzip" {
+                        return false;
+                    }
+                    let mut q = 1.0f32;
+                    for p in segs {
+                        if let Some((k, v)) = p.trim().split_once('=') {
+                            if k.trim().eq_ignore_ascii_case("q") {
+                                if let Ok(parsed) = v.trim().parse::<f32>() {
+                                    q = parsed;
+                                }
+                            }
+                        }
+                    }
+                    q > 0.0
+                })
+        });
         req = req
             .header("origin", &target.base_url)
             .header("cookie", cookie)
-            .header("accept-encoding", "identity");
+            .header(
+                "accept-encoding",
+                if accepts_gzip { "gzip" } else { "identity" },
+            );
         if target.mode == AccessMode::Gate {
             req = req.header("x-conflua-device", &target.server_device_id);
         }

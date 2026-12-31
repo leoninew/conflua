@@ -1,6 +1,7 @@
 use crate::dto::{
     WorkspaceFileResponse, WorkspaceGitChangesResponse, WorkspaceGitDiffResponse,
-    WorkspaceRootItem, WorkspaceRootsResponse, WorkspaceSearchResponse, WorkspaceTreeResponse,
+    WorkspaceGitRootChanges, WorkspaceRootItem, WorkspaceRootsResponse, WorkspaceSearchResponse,
+    WorkspaceTreeResponse,
 };
 use crate::errors::WorkspaceFilesError;
 use crate::local_files::LocalWorkspaceFileReader;
@@ -168,13 +169,47 @@ impl WorkspaceFilesService {
             }
             None => roots,
         };
-        let mut root_results = Vec::with_capacity(targets.len());
-        let mut total_count = 0usize;
-        for root in targets {
-            let changes = self.git_reader.changes(root, self.max_git_files)?;
-            total_count += changes.files.len();
-            root_results.push(changes);
-        }
+        let root_results: Vec<WorkspaceGitRootChanges> = if targets.len() <= 1 {
+            let mut single = Vec::with_capacity(targets.len());
+            for root in targets {
+                single.push(self.git_reader.changes(root, self.max_git_files)?);
+            }
+            single
+        } else {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            use std::sync::Mutex;
+
+            let worker_count = targets.len().min(4);
+            let next_idx = AtomicUsize::new(0);
+            let slots: Mutex<Vec<Option<Result<WorkspaceGitRootChanges, WorkspaceFilesError>>>> =
+                Mutex::new((0..targets.len()).map(|_| None).collect());
+
+            std::thread::scope(|scope| {
+                for _ in 0..worker_count {
+                    let reader = &self.git_reader;
+                    let max_files = self.max_git_files;
+                    let next_idx = &next_idx;
+                    let slots = &slots;
+                    scope.spawn(move || loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= targets.len() {
+                            break;
+                        }
+                        let res = reader.changes(&targets[idx], max_files);
+                        let mut guard = slots.lock().unwrap_or_else(|e| e.into_inner());
+                        guard[idx] = Some(res);
+                    });
+                }
+            });
+
+            let mut out = Vec::with_capacity(targets.len());
+            let mut guard = slots.into_inner().unwrap_or_else(|e| e.into_inner());
+            for res in guard.drain(..).flatten() {
+                out.push(res?);
+            }
+            out
+        };
+        let total_count = root_results.iter().map(|c| c.files.len()).sum();
         Ok(WorkspaceGitChangesResponse {
             room_id: room_id.to_string(),
             total_count,

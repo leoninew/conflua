@@ -3,8 +3,11 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use crate::worktree::normalize_workspace_identity;
 
 use crate::dto::{WorkspaceGitDiffResponse, WorkspaceGitFileChange, WorkspaceGitRootChanges};
 use crate::errors::WorkspaceFilesError;
@@ -475,15 +478,169 @@ fn build_unified_diff(
     (out, truncated)
 }
 
+struct ParsedPorcelainV2 {
+    branch: Option<String>,
+    head_sha: Option<String>,
+    entries: HashMap<String, ParsedStatusEntry>,
+}
+
+/// Parse `git status --porcelain=v2 --branch -z -uall` extracting branch, HEAD SHA, and changed files in one call.
+fn parse_porcelain_v2_z(payload: &[u8]) -> ParsedPorcelainV2 {
+    let tokens: Vec<&[u8]> = payload.split(|&b| b == 0).collect();
+    let mut branch: Option<String> = None;
+    let mut head_sha: Option<String> = None;
+    let mut entries = HashMap::new();
+    let mut index = 0usize;
+
+    while index < tokens.len() {
+        let raw_entry = tokens[index];
+        index += 1;
+        if raw_entry.is_empty() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(raw_entry);
+        if let Some(rest) = text.strip_prefix("# ") {
+            if let Some(oid) = rest.strip_prefix("branch.oid ") {
+                let trimmed = oid.trim();
+                if !trimmed.is_empty() && trimmed != "(initial)" {
+                    head_sha = Some(trimmed.to_string());
+                }
+            } else if let Some(head) = rest.strip_prefix("branch.head ") {
+                let trimmed = head.trim();
+                if !trimmed.is_empty() && trimmed != "(detached)" {
+                    branch = Some(trimmed.to_string());
+                }
+            }
+            continue;
+        }
+        if let Some(rest) = text.strip_prefix("? ") {
+            let path = normalize_git_path(rest);
+            if !path.is_empty() && !is_git_internal_path(&path) {
+                entries.insert(
+                    path.clone(),
+                    ParsedStatusEntry {
+                        path,
+                        old_path: None,
+                        status: WorkspaceGitFileStatus::Untracked,
+                    },
+                );
+            }
+            continue;
+        }
+        if text.starts_with("1 ") {
+            let mut parts = text.splitn(9, ' ');
+            let _tag = parts.next();
+            let Some(xy) = parts.next() else {
+                continue;
+            };
+            let Some(raw_path) = parts.nth(6) else {
+                continue;
+            };
+            let mut xy_chars = xy.chars();
+            let (Some(ix), Some(wt)) = (xy_chars.next(), xy_chars.next()) else {
+                continue;
+            };
+            let path = normalize_git_path(raw_path);
+            if path.is_empty() || is_git_internal_path(&path) {
+                continue;
+            }
+            entries.insert(
+                path.clone(),
+                ParsedStatusEntry {
+                    path,
+                    old_path: None,
+                    status: collapse_status(ix, wt),
+                },
+            );
+            continue;
+        }
+        if text.starts_with("2 ") {
+            let mut parts = text.splitn(10, ' ');
+            let _tag = parts.next();
+            let Some(xy) = parts.next() else {
+                continue;
+            };
+            let Some(raw_path) = parts.nth(7) else {
+                continue;
+            };
+            let mut old_path = None;
+            if index < tokens.len() {
+                let raw_old = tokens[index];
+                index += 1;
+                if !raw_old.is_empty() {
+                    let norm_old = normalize_git_path(&String::from_utf8_lossy(raw_old));
+                    if !norm_old.is_empty() && !is_git_internal_path(&norm_old) {
+                        old_path = Some(norm_old);
+                    }
+                }
+            }
+            let mut xy_chars = xy.chars();
+            let (Some(ix), Some(wt)) = (xy_chars.next(), xy_chars.next()) else {
+                continue;
+            };
+            let path = normalize_git_path(raw_path);
+            if path.is_empty() || is_git_internal_path(&path) {
+                continue;
+            }
+            entries.insert(
+                path.clone(),
+                ParsedStatusEntry {
+                    path,
+                    old_path,
+                    status: collapse_status(ix, wt),
+                },
+            );
+            continue;
+        }
+        if text.starts_with("u ") {
+            let mut parts = text.splitn(11, ' ');
+            let Some(raw_path) = parts.nth(10) else {
+                continue;
+            };
+            let path = normalize_git_path(raw_path);
+            if path.is_empty() || is_git_internal_path(&path) {
+                continue;
+            }
+            entries.insert(
+                path.clone(),
+                ParsedStatusEntry {
+                    path,
+                    old_path: None,
+                    status: WorkspaceGitFileStatus::Unmerged,
+                },
+            );
+        }
+    }
+
+    ParsedPorcelainV2 {
+        branch,
+        head_sha,
+        entries,
+    }
+}
+
 struct GitOutput {
     status_code: Option<i32>,
     stdout: Vec<u8>,
+    stderr: Vec<u8>,
 }
 
-/// Read-only Git subprocess adapter with bounded timeout and no optional locks.
+/// Default TTL (seconds) for caching `git worktree list --porcelain` output per workspace root.
+pub const DEFAULT_WORKTREE_CACHE_TTL_SECONDS: u64 = 4;
+const MAX_WORKTREE_CACHE_ENTRIES: usize = 256;
+
+#[derive(Debug, Clone)]
+struct CachedWorktrees {
+    worktrees: Vec<GitWorktreeInfo>,
+    cached_at: Instant,
+}
+
+/// Read-only Git subprocess adapter with bounded timeout, worktree TTL cache, and no optional locks.
 #[derive(Debug, Clone)]
 pub struct LocalWorkspaceGitReader {
     timeout: Duration,
+    worktree_cache_ttl: Duration,
+    worktree_cache: Arc<Mutex<HashMap<String, CachedWorktrees>>>,
 }
 
 impl Default for LocalWorkspaceGitReader {
@@ -496,6 +653,19 @@ impl LocalWorkspaceGitReader {
     pub fn new(timeout_seconds: f64) -> Self {
         Self {
             timeout: Duration::from_secs_f64(timeout_seconds.max(0.2)),
+            worktree_cache_ttl: Duration::from_secs(DEFAULT_WORKTREE_CACHE_TTL_SECONDS),
+            worktree_cache: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn with_worktree_cache_ttl(mut self, ttl: Duration) -> Self {
+        self.worktree_cache_ttl = ttl;
+        self
+    }
+
+    pub fn clear_worktree_cache(&self) {
+        if let Ok(mut guard) = self.worktree_cache.lock() {
+            guard.clear();
         }
     }
 
@@ -575,10 +745,11 @@ impl LocalWorkspaceGitReader {
         };
 
         let stdout = out_handle.join().unwrap_or_default();
-        let _ = err_handle.join();
+        let stderr = err_handle.join().unwrap_or_default();
         Ok(GitOutput {
             status_code: status.code(),
             stdout,
+            stderr,
         })
     }
 
@@ -628,13 +799,52 @@ impl LocalWorkspaceGitReader {
     }
 
     pub fn list_worktrees(&self, root_path: &str) -> Vec<GitWorktreeInfo> {
-        if !self.is_git_repo(root_path) {
+        let path = Path::new(root_path);
+        if !path.is_dir() {
             return Vec::new();
         }
-        match self.run_git(root_path, &["worktree", "list", "--porcelain"]) {
+        let cache_key = normalize_workspace_identity(root_path);
+        let now = Instant::now();
+        if !self.worktree_cache_ttl.is_zero() {
+            let guard = self
+                .worktree_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.get(&cache_key) {
+                if now.saturating_duration_since(entry.cached_at) < self.worktree_cache_ttl {
+                    return entry.worktrees.clone();
+                }
+            }
+        }
+
+        let worktrees = match self.run_git(root_path, &["worktree", "list", "--porcelain"]) {
             Ok(out) if out.status_code == Some(0) => parse_worktree_list_porcelain(&out.stdout),
             _ => Vec::new(),
+        };
+
+        if !self.worktree_cache_ttl.is_zero() {
+            let mut guard = self
+                .worktree_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !guard.contains_key(&cache_key) && guard.len() >= MAX_WORKTREE_CACHE_ENTRIES {
+                let ttl = self.worktree_cache_ttl;
+                guard.retain(|_, v| now.saturating_duration_since(v.cached_at) < ttl);
+                if guard.len() >= MAX_WORKTREE_CACHE_ENTRIES {
+                    if let Some(evict) = guard.keys().next().cloned() {
+                        guard.remove(&evict);
+                    }
+                }
+            }
+            guard.insert(
+                cache_key,
+                CachedWorktrees {
+                    worktrees: worktrees.clone(),
+                    cached_at: now,
+                },
+            );
         }
+        worktrees
     }
 
     pub fn changes(
@@ -642,7 +852,8 @@ impl LocalWorkspaceGitReader {
         root: &WorkspaceRoot,
         max_files: usize,
     ) -> Result<WorkspaceGitRootChanges, WorkspaceFilesError> {
-        if !self.is_git_repo(&root.path) {
+        let root_dir = Path::new(&root.path);
+        if !root_dir.is_dir() {
             return Ok(WorkspaceGitRootChanges {
                 root_id: root.root_id.clone(),
                 root_label: root.label.clone(),
@@ -657,21 +868,39 @@ impl LocalWorkspaceGitReader {
             });
         }
 
-        let branch = self.read_branch(&root.path);
-        let head_sha = self.read_head_sha(&root.path)?;
-
+        // Single porcelain=v2 --branch call replaces separate rev-parse, symbolic-ref, head-sha, and status calls.
         let status_out = self.run_git(
             &root.path,
             &[
                 "-c",
                 "core.quotepath=false",
                 "status",
-                "--porcelain=v1",
+                "--porcelain=v2",
+                "--branch",
                 "-z",
                 "-uall",
             ],
         )?;
         if status_out.status_code != Some(0) {
+            let stderr_lower = String::from_utf8_lossy(&status_out.stderr).to_ascii_lowercase();
+            if stderr_lower.contains("not a git repository")
+                || stderr_lower.contains("must be run in a work tree")
+                || stderr_lower.contains("bare repository")
+                || !self.is_git_repo(&root.path)
+            {
+                return Ok(WorkspaceGitRootChanges {
+                    root_id: root.root_id.clone(),
+                    root_label: root.label.clone(),
+                    kind: root.kind,
+                    channel_id: root.channel_id.clone(),
+                    channel_name: root.channel_name.clone(),
+                    is_git_repo: false,
+                    branch: None,
+                    head_sha: None,
+                    files: Vec::new(),
+                    truncated: false,
+                });
+            }
             return Err(WorkspaceFilesError::new(
                 "Failed to read Git status",
                 "workspace_git_failed",
@@ -679,8 +908,18 @@ impl LocalWorkspaceGitReader {
             ));
         }
 
-        let parsed = parse_porcelain_z(&status_out.stdout);
-        let numstat = if head_sha.is_some() {
+        let ParsedPorcelainV2 {
+            branch,
+            head_sha,
+            entries: parsed,
+        } = parse_porcelain_v2_z(&status_out.stdout);
+
+        let has_tracked_changes = parsed
+            .values()
+            .any(|entry| entry.status != WorkspaceGitFileStatus::Untracked);
+        let numstat = if !has_tracked_changes {
+            HashMap::new()
+        } else if head_sha.is_some() {
             let diff_out = self.run_git(
                 &root.path,
                 &[
@@ -1038,5 +1277,49 @@ mod tests {
         assert!(cr_diff.contains("-two\r"));
         assert!(cr_diff.contains("+TWO\r"));
         assert!(!cr_diff.contains("-one\r"));
+    }
+
+    #[test]
+    fn parse_porcelain_v2_z_extracts_branch_head_and_all_change_kinds() {
+        let payload = concat!(
+            "# branch.oid 0123456789abcdef0123456789abcdef01234567\0",
+            "# branch.head feat/perf\0",
+            "1 .M N... 100644 100644 100644 aaaa bbbb src/main file.rs\0",
+            "2 R. N... 100644 100644 100644 aaaa bbbb R100 new name.rs\0old name.rs\0",
+            "u UU N... 100644 100644 100644 100644 aaaa bbbb cccc conflict.rs\0",
+            "? untracked.txt\0",
+        );
+        let parsed = parse_porcelain_v2_z(payload.as_bytes());
+        assert_eq!(parsed.branch.as_deref(), Some("feat/perf"));
+        assert_eq!(
+            parsed.head_sha.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
+        assert_eq!(parsed.entries.len(), 4);
+        assert_eq!(
+            parsed.entries["src/main file.rs"].status,
+            WorkspaceGitFileStatus::Modified
+        );
+        assert_eq!(
+            parsed.entries["new name.rs"].status,
+            WorkspaceGitFileStatus::Renamed
+        );
+        assert_eq!(
+            parsed.entries["new name.rs"].old_path.as_deref(),
+            Some("old name.rs")
+        );
+        assert_eq!(
+            parsed.entries["conflict.rs"].status,
+            WorkspaceGitFileStatus::Unmerged
+        );
+        assert_eq!(
+            parsed.entries["untracked.txt"].status,
+            WorkspaceGitFileStatus::Untracked
+        );
+
+        let unborn = parse_porcelain_v2_z(b"# branch.oid (initial)\0# branch.head (detached)\0");
+        assert_eq!(unborn.head_sha, None);
+        assert_eq!(unborn.branch, None);
+        assert!(unborn.entries.is_empty());
     }
 }
