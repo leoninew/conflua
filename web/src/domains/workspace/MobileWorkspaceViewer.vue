@@ -296,6 +296,7 @@
               <img
                 :src="activeImageUrl"
                 :alt="entryName"
+                decoding="async"
                 class="ws-mv-image-preview"
                 @load="onImageLoad"
                 @error="onImageError"
@@ -347,7 +348,6 @@
 
         <WorkspaceMarkdownView
           v-else-if="currentEntry.viewKind === 'preview'"
-          :key="entryKey"
           :content="fileData.content"
           :path="currentEntry.path"
           :room-id="workspace.roomId.value"
@@ -357,17 +357,27 @@
           @preview-image="onPreviewMarkdownImage"
         />
 
-        <WorkspaceMonacoEditor
+        <div
           v-else
-          :key="entryKey"
-          :content="fileData.content"
-          :language="inferLanguageFromPath(currentEntry.path, fileData.languageHint)"
-          :path="currentEntry.path"
-          :line="currentEntry.line"
-          :column="currentEntry.column"
-          :mobile="true"
-          :word-wrap="wordWrap"
-        />
+          ref="sourceViewerRef"
+          class="ws-mv-code-viewer"
+          :class="{ 'is-word-wrap': wordWrap }"
+          data-testid="ws-mobile-viewer-source"
+        >
+          <div class="ws-mv-code-lines" role="region" :aria-label="entryName">
+            <div
+              v-for="row in sourceLines"
+              :key="row.number"
+              class="ws-mv-code-line"
+              :class="{ 'is-target-line': currentEntry.line === row.number }"
+              :data-line-number="row.number"
+            >
+              <span class="ws-mv-code-ln" aria-hidden="true">{{ row.number }}</span>
+              <!-- eslint-disable-next-line vue/no-v-html -->
+              <code class="ws-mv-code-text" v-html="row.html || '&nbsp;'" />
+            </div>
+          </div>
+        </div>
       </template>
     </main>
 
@@ -410,10 +420,11 @@
     RefreshCw,
     WrapText,
   } from "@lucide/vue";
-  import { computed, onBeforeUnmount, onDeactivated, ref, watch } from "vue";
+  import { computed, nextTick, onBeforeUnmount, onDeactivated, ref, watch } from "vue";
 
   import ImageLightbox from "@/components/ImageLightbox.vue";
   import type { LightboxImage } from "@/components/imageLightboxState";
+  import { highlightCodeHtml } from "@/domains/room/codeHighlight";
   import { useBackHandler } from "@/services/mobileBack";
   import {
     buildWorkspaceRawUrl,
@@ -430,7 +441,6 @@
   import WorkspaceDiffView from "./WorkspaceDiffView.vue";
   import { useWorkspaceText } from "./workspaceI18n";
   import WorkspaceMarkdownView from "./WorkspaceMarkdownView.vue";
-  import WorkspaceMonacoEditor from "./WorkspaceMonacoEditor.vue";
   import {
     fileBaseName,
     fileParentDir,
@@ -480,6 +490,41 @@
   const hunkCurrent = ref(0);
   const hunkTotal = ref(0);
   const diffViewRef = ref<InstanceType<typeof WorkspaceDiffView> | null>(null);
+  const sourceViewerRef = ref<HTMLElement | null>(null);
+
+  const MAX_HIGHLIGHT_CHARS = 200_000;
+
+  function escapeCodeHtml(raw: string): string {
+    return raw
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function splitHighlightedHtmlLines(html: string): string[] {
+    const rawLines = html.split("\n");
+    const result: string[] = [];
+    const openTags: string[] = [];
+    for (const rawLine of rawLines) {
+      let line = openTags.join("") + rawLine;
+      const tagRe = /<(\/?)span([^>]*)>/g;
+      let match: RegExpExecArray | null;
+      while ((match = tagRe.exec(rawLine)) !== null) {
+        if (match[1] === "/") {
+          openTags.pop();
+        } else {
+          openTags.push(`<span${match[2]}>`);
+        }
+      }
+      for (let i = openTags.length - 1; i >= 0; i -= 1) {
+        line += "</span>";
+      }
+      result.push(line);
+    }
+    return result;
+  }
 
   const imageNaturalSize = ref<{ width: number; height: number } | null>(null);
   const imageLoadError = ref(false);
@@ -541,6 +586,35 @@
       return false;
     }
     return !(isSvgPath(entry.path) && entry.viewKind === "source");
+  });
+
+  const sourceLines = computed<Array<{ number: number; html: string }>>(() => {
+    const entry = currentEntry.value;
+    const data = fileData.value;
+    if (
+      !entry ||
+      entry.viewKind !== "source" ||
+      !data ||
+      data.isBinary ||
+      data.truncated ||
+      isInlineImagePreview.value
+    ) {
+      return [];
+    }
+    const normalized = data.content.replace(/\r\n?/g, "\n");
+    const trimmedTrailingNewline = normalized.endsWith("\n") ? normalized.slice(0, -1) : normalized;
+    const highlighted =
+      trimmedTrailingNewline.length <= MAX_HIGHLIGHT_CHARS
+        ? highlightCodeHtml(
+            trimmedTrailingNewline,
+            inferLanguageFromPath(entry.path, data.languageHint),
+            { escapeHtml: escapeCodeHtml },
+          )
+        : escapeCodeHtml(trimmedTrailingNewline);
+    return splitHighlightedHtmlLines(highlighted).map((html, idx) => ({
+      number: idx + 1,
+      html,
+    }));
   });
 
   const activeImageUrl = computed(() => {
@@ -992,6 +1066,22 @@
     { immediate: true },
   );
 
+  watch(
+    () => [sourceLines.value.length, currentEntry.value?.line, entryKey.value] as const,
+    async ([lineCount, targetLine]) => {
+      if (!lineCount || !targetLine) {
+        return;
+      }
+      await nextTick();
+      const container = sourceViewerRef.value;
+      if (!container || typeof container.querySelector !== "function") {
+        return;
+      }
+      const lineEl = container.querySelector<HTMLElement>(`[data-line-number="${targetLine}"]`);
+      lineEl?.scrollIntoView?.({ block: "center" });
+    },
+  );
+
   onDeactivated(() => {
     abortActiveRequest();
     lightboxOpen.value = false;
@@ -1389,6 +1479,157 @@
 
   .ws-mv-lightbox-btn {
     flex-shrink: 0;
+  }
+
+  .ws-mv-code-viewer {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+    contain: layout style;
+    background: hsl(var(--card));
+    color: hsl(var(--foreground));
+    font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+    font-size: 13px;
+    line-height: 1.55;
+    tab-size: 2;
+  }
+
+  .ws-mv-code-lines {
+    display: flex;
+    flex-direction: column;
+    min-width: max-content;
+    padding: 8px 0 16px;
+  }
+
+  .ws-mv-code-viewer.is-word-wrap .ws-mv-code-lines {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .ws-mv-code-line {
+    display: flex;
+    align-items: flex-start;
+    padding: 0 12px 0 0;
+  }
+
+  .ws-mv-code-line.is-target-line {
+    background: hsl(var(--primary) / 0.14);
+  }
+
+  .ws-mv-code-ln {
+    flex-shrink: 0;
+    min-width: 44px;
+    padding: 0 10px 0 8px;
+    color: hsl(var(--muted-foreground) / 0.7);
+    text-align: right;
+    user-select: none;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ws-mv-code-line.is-target-line .ws-mv-code-ln {
+    color: hsl(var(--primary));
+    font-weight: 600;
+  }
+
+  .ws-mv-code-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-family: inherit;
+    white-space: pre;
+  }
+
+  .ws-mv-code-viewer.is-word-wrap .ws-mv-code-text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+
+  .ws-mv-code-viewer :deep(.code-tok-comment) {
+    color: #6a737d;
+    font-style: italic;
+  }
+
+  .ws-mv-code-viewer :deep(.code-tok-string) {
+    color: #0a6e31;
+  }
+
+  .ws-mv-code-viewer :deep(.code-tok-number) {
+    color: #0550ae;
+  }
+
+  .ws-mv-code-viewer :deep(.code-tok-keyword) {
+    color: #2563eb;
+  }
+
+  .ws-mv-code-viewer :deep(.code-tok-type) {
+    color: #7c3aed;
+  }
+
+  .ws-mv-code-viewer :deep(.code-tok-property) {
+    color: #953800;
+  }
+
+  .ws-mv-code-viewer :deep(.code-tok-flag) {
+    color: #0969da;
+  }
+
+  .ws-mv-code-viewer :deep(.code-tok-diff-add) {
+    color: #116329;
+    background: rgba(46, 160, 67, 0.14);
+  }
+
+  .ws-mv-code-viewer :deep(.code-tok-diff-del) {
+    color: #82071e;
+    background: rgba(248, 81, 73, 0.14);
+  }
+
+  .ws-mv-code-viewer :deep(.code-tok-diff-hunk) {
+    color: #0550ae;
+    font-weight: 500;
+  }
+
+  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-comment) {
+    color: #8b949e;
+  }
+
+  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-string) {
+    color: #7ee787;
+  }
+
+  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-number) {
+    color: #79c0ff;
+  }
+
+  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-keyword) {
+    color: #ff7b72;
+  }
+
+  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-type) {
+    color: #d2a8ff;
+  }
+
+  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-property) {
+    color: #ffa657;
+  }
+
+  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-flag) {
+    color: #79c0ff;
+  }
+
+  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-diff-add) {
+    color: #7ee787;
+    background: rgba(46, 160, 67, 0.2);
+  }
+
+  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-diff-del) {
+    color: #ffa198;
+    background: rgba(248, 81, 73, 0.2);
+  }
+
+  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-diff-hunk) {
+    color: #79c0ff;
   }
 
   .ws-mv-status-bar {

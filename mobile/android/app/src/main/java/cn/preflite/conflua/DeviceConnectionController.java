@@ -6,17 +6,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
 final class DeviceConnectionController {
 
     private static final long PROBE_BARRIER_TIMEOUT_SECONDS = 10L;
+    static final long GATE_GRACE_FOR_LAN_MS = 400L;
 
     interface ProbeRunner {
         GatewayReachabilityProbe.Result probe(DeviceRecords.EndpointRecord endpoint);
@@ -165,6 +164,7 @@ final class DeviceConnectionController {
     private final Host host;
     private final ProbeRunner probeRunner;
     private final ExecutorService probeExecutor;
+    private final long gateGraceForLanMs;
     private final AtomicLong requestGeneration = new AtomicLong(0);
     private final DeviceAddCoordinator addCoordinator;
     private final EndpointStatusMonitor statusMonitor;
@@ -195,10 +195,21 @@ final class DeviceConnectionController {
         ProbeRunner probeRunner,
         ExecutorService probeExecutor
     ) {
+        this(profiles, host, probeRunner, probeExecutor, GATE_GRACE_FOR_LAN_MS);
+    }
+
+    DeviceConnectionController(
+        ServerProfiles profiles,
+        Host host,
+        ProbeRunner probeRunner,
+        ExecutorService probeExecutor,
+        long gateGraceForLanMs
+    ) {
         this.profiles = profiles;
         this.host = host;
         this.probeRunner = probeRunner;
         this.probeExecutor = probeExecutor;
+        this.gateGraceForLanMs = Math.max(0L, gateGraceForLanMs);
         this.addCoordinator = new DeviceAddCoordinator(
             profiles, host, probeRunner, probeExecutor, requestGeneration
         );
@@ -436,18 +447,129 @@ final class DeviceConnectionController {
         }
 
         List<CompletableFuture<GatewayReachabilityProbe.Result>> futures = launchProbes(request, candidates);
-        try {
-            CompletableFuture.allOf(futures.toArray(new CompletableFuture<?>[0]))
-                .get(PROBE_BARRIER_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-        } catch (TimeoutException | ExecutionException | RuntimeException ignored) {
-            // Any unfinished or failing probes are treated as unreachable below.
+        Map<String, GatewayReachabilityProbe.Result> completedResults = raceProbes(
+            request, candidates, futures
+        );
+        for (CompletableFuture<GatewayReachabilityProbe.Result> future : futures) {
+            if (!future.isDone()) {
+                future.cancel(true);
+            }
+        }
+        if (!host.isUiAlive() || request.generation != requestGeneration.get()) {
+            return;
         }
 
-        Map<String, GatewayReachabilityProbe.Result> results = collectResults(candidates, futures);
+        Map<String, GatewayReachabilityProbe.Result> results = collectResults(candidates, completedResults);
         DeviceRecords.EndpointRecord chosen = EndpointRouteSelector.chooseEndpoint(candidates, results);
+        if (chosen == null) {
+            for (DeviceRecords.EndpointRecord endpoint : candidates) {
+                if (!results.containsKey(endpoint.id)) {
+                    results.put(
+                        endpoint.id,
+                        GatewayReachabilityProbe.Result.accessFailure(
+                            GatewayReachabilityProbe.ERROR_TIMEOUT,
+                            0,
+                            "Probe timeout",
+                            false
+                        )
+                    );
+                }
+            }
+        }
         host.runOnUiThread(() -> finishDeviceRequest(request, candidates, results, chosen));
+    }
+
+    private Map<String, GatewayReachabilityProbe.Result> raceProbes(
+        DeviceRequest request,
+        List<DeviceRecords.EndpointRecord> candidates,
+        List<CompletableFuture<GatewayReachabilityProbe.Result>> futures
+    ) {
+        final Object monitor = new Object();
+        final Map<String, GatewayReachabilityProbe.Result> completed = new LinkedHashMap<>();
+        int lanCount = 0;
+        for (DeviceRecords.EndpointRecord endpoint : candidates) {
+            if ("lan".equals(endpoint.mode)) {
+                lanCount++;
+            }
+        }
+        final int[] remaining = new int[] { candidates.size(), lanCount };
+        final boolean[] lanAuthorizedFound = new boolean[] { false };
+        final boolean[] gateGraceArmed = new boolean[] { false };
+        final long[] gateGraceDeadlineNanos = new long[] { 0L };
+
+        for (int index = 0; index < candidates.size(); index++) {
+            final DeviceRecords.EndpointRecord endpoint = candidates.get(index);
+            final CompletableFuture<GatewayReachabilityProbe.Result> future = futures.get(index);
+            future.whenComplete((probeResult, error) -> {
+                GatewayReachabilityProbe.Result resolved;
+                if (error != null || probeResult == null) {
+                    Throwable cause = error != null && error.getCause() != null ? error.getCause() : error;
+                    resolved = GatewayReachabilityProbe.Result.accessFailure(
+                        GatewayReachabilityProbe.ERROR_UNREACHABLE,
+                        0,
+                        cause != null ? cause.getMessage() : "Probe failed",
+                        false
+                    );
+                } else {
+                    resolved = probeResult;
+                }
+                String effectiveAuth = "authorized".equals(endpoint.authState)
+                    ? endpoint.authState
+                    : (resolved.authState != null && !"unknown".equals(resolved.authState)
+                        ? resolved.authState
+                        : endpoint.authState);
+                int rank = EndpointRouteSelector.endpointRouteRank(
+                    endpoint.mode, resolved.reachable, effectiveAuth
+                );
+                synchronized (monitor) {
+                    completed.put(endpoint.id, resolved);
+                    remaining[0]--;
+                    if ("lan".equals(endpoint.mode)) {
+                        remaining[1]--;
+                    }
+                    if (rank == 0) {
+                        lanAuthorizedFound[0] = true;
+                    } else if (rank == 1 && !gateGraceArmed[0]) {
+                        gateGraceArmed[0] = true;
+                        gateGraceDeadlineNanos[0] =
+                            System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(gateGraceForLanMs);
+                    }
+                    monitor.notifyAll();
+                }
+            });
+        }
+
+        long barrierDeadlineNanos =
+            System.nanoTime() + TimeUnit.SECONDS.toNanos(PROBE_BARRIER_TIMEOUT_SECONDS);
+        synchronized (monitor) {
+            while (remaining[0] > 0 && !lanAuthorizedFound[0]) {
+                if (!host.isUiAlive() || request.generation != requestGeneration.get()) {
+                    break;
+                }
+                long effectiveDeadline = barrierDeadlineNanos;
+                if (gateGraceArmed[0]) {
+                    if (remaining[1] <= 0) {
+                        break;
+                    }
+                    if (gateGraceDeadlineNanos[0] - effectiveDeadline < 0L) {
+                        effectiveDeadline = gateGraceDeadlineNanos[0];
+                    }
+                }
+                long remainingNanos = effectiveDeadline - System.nanoTime();
+                if (remainingNanos <= 0L) {
+                    break;
+                }
+                long waitMillis = remainingNanos / 1_000_000L;
+                int waitNanos = (int) (remainingNanos % 1_000_000L);
+                try {
+                    monitor.wait(waitMillis, waitNanos);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            return new LinkedHashMap<>(completed);
+        }
     }
 
     private List<CompletableFuture<GatewayReachabilityProbe.Result>> launchProbes(
@@ -487,28 +609,13 @@ final class DeviceConnectionController {
 
     private Map<String, GatewayReachabilityProbe.Result> collectResults(
         List<DeviceRecords.EndpointRecord> candidates,
-        List<CompletableFuture<GatewayReachabilityProbe.Result>> futures
+        Map<String, GatewayReachabilityProbe.Result> completedResults
     ) {
         Map<String, GatewayReachabilityProbe.Result> results = new LinkedHashMap<>();
-        for (int index = 0; index < candidates.size(); index++) {
-            DeviceRecords.EndpointRecord endpoint = candidates.get(index);
-            GatewayReachabilityProbe.Result result;
-            try {
-                result = futures.get(index).getNow(
-                    GatewayReachabilityProbe.Result.accessFailure(
-                        GatewayReachabilityProbe.ERROR_TIMEOUT,
-                        0,
-                        "Probe timeout",
-                        false
-                    )
-                );
-            } catch (RuntimeException error) {
-                result = GatewayReachabilityProbe.Result.accessFailure(
-                    GatewayReachabilityProbe.ERROR_UNREACHABLE,
-                    0,
-                    error.getMessage(),
-                    false
-                );
+        for (DeviceRecords.EndpointRecord endpoint : candidates) {
+            GatewayReachabilityProbe.Result result = completedResults.get(endpoint.id);
+            if (result == null) {
+                continue;
             }
             results.put(endpoint.id, result);
             if (result.reachable) {

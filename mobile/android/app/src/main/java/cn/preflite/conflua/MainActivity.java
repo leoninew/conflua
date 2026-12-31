@@ -754,7 +754,6 @@ public class MainActivity extends BridgeActivity {
             startServer();
             return;
         }
-        webView.clearCache(true);
         String target = webView.getUrl();
         if (target == null || target.isEmpty() || "about:blank".equals(target)) {
             target = profiles.activeEntryUrl();
@@ -924,7 +923,6 @@ public class MainActivity extends BridgeActivity {
     public void onPause() {
         appInForeground = false;
         super.onPause();
-        flushCookies();
     }
 
     @Override

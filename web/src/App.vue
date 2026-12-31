@@ -341,7 +341,6 @@
   });
   const mobileWebSplash = ref(claimMobileWebColdSplash());
   const mobileWebSplashFading = ref(false);
-  let mobileWebSplashTimer: ReturnType<typeof setTimeout> | undefined;
   let mobileWebSplashFadeTimer: ReturnType<typeof setTimeout> | undefined;
   let mobileWebSplashSafetyTimer: ReturnType<typeof setTimeout> | undefined;
   let stopAndroidPreferencesListener: (() => void) | undefined;
@@ -665,7 +664,6 @@
     });
     mounted.value = true;
 
-    const splashStartedAt = Date.now();
     if (mobileWebSplash.value) {
       mobileWebSplashSafetyTimer = setTimeout(dismissMobileWebSplash, 3500);
     }
@@ -679,8 +677,7 @@
       onReady: () => {
         notifyAndroidAppReady();
         if (mobileWebSplash.value) {
-          const remaining = Math.max(0, 650 - (Date.now() - splashStartedAt));
-          mobileWebSplashTimer = setTimeout(dismissMobileWebSplash, remaining);
+          dismissMobileWebSplash();
         }
       },
     });
@@ -716,9 +713,6 @@
     stopDesktopShellReady = undefined;
     stopAndroidPreferencesListener?.();
     stopAndroidPreferencesListener = undefined;
-    if (mobileWebSplashTimer !== undefined) {
-      clearTimeout(mobileWebSplashTimer);
-    }
     if (mobileWebSplashFadeTimer !== undefined) {
       clearTimeout(mobileWebSplashFadeTimer);
     }
@@ -798,10 +792,37 @@
     { immediate: true },
   );
 
+  function resolveRouteRoomId(
+    routeName: typeof currentRoute.name,
+    params: typeof currentRoute.params,
+  ): string | undefined {
+    const routeRoomId = firstRouteParam(params.roomId);
+    if (routeRoomId) {
+      return routeRoomId;
+    }
+    if (routeName === "channel") {
+      const routeChannelId = firstRouteParam(params.channelId);
+      if (routeChannelId) {
+        return roomsStore.rooms.find((room) =>
+          Boolean(channelsStore.channel(room.id, routeChannelId)),
+        )?.id;
+      }
+    }
+    return undefined;
+  }
+
+  let lastActivityWakeRoomId = resolveRouteRoomId(currentRoute.name, currentRoute.params);
+
   watch(
     () => currentRoute.fullPath,
     () => {
+      const nextRoomId = resolveRouteRoomId(currentRoute.name, currentRoute.params);
+      const prevRoomId = lastActivityWakeRoomId;
+      lastActivityWakeRoomId = nextRoomId;
       if (currentRoute.name === "room" || currentRoute.name === "room-entry") {
+        return;
+      }
+      if (currentRoute.name === "channel" && nextRoomId && nextRoomId === prevRoomId) {
         return;
       }
       if (canRunWorkspaceSession.value) {

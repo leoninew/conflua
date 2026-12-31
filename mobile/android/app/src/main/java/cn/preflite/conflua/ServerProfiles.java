@@ -40,13 +40,20 @@ final class ServerProfiles {
         );
         this.bootstrapOrigin = storedBootstrap != null ? storedBootstrap : GateUrlPolicy.DEFAULT_ORIGIN;
 
+        boolean dirty = false;
         String savedDevicesRaw = store.getString(KEY_DEVICES, null);
         if (savedDevicesRaw != null) {
-            for (Map<String, Object> raw : SimpleJson.parseObjectArray(savedDevicesRaw)) {
+            List<Map<String, Object>> parsedDevices = SimpleJson.parseObjectArray(savedDevicesRaw);
+            for (Map<String, Object> raw : parsedDevices) {
                 DeviceRecords.DeviceRecord device = DeviceRecords.decodeDevice(raw);
                 if (device != null && !device.endpoints.isEmpty()) {
                     mergeStoredDevice(device);
+                } else {
+                    dirty = true;
                 }
+            }
+            if (devices.size() != parsedDevices.size()) {
+                dirty = true;
             }
             String storedDeviceValue = store.getString(KEY_ACTIVE_DEVICE_ID, null);
             String storedEndpointValue = store.getString(KEY_ACTIVE_ENDPOINT_ID, null);
@@ -62,6 +69,9 @@ final class ServerProfiles {
                 DeviceRecords.DeviceRecord first = listDevices().get(0);
                 activeDeviceId = first.id;
                 activeEndpointId = first.endpoints.get(0).id;
+                dirty = true;
+            } else if (storedDevice != null || storedEndpoint != null) {
+                dirty = true;
             }
         } else {
             LegacyGatewayMigrator.Result migration = LegacyGatewayMigrator.migrate(store, storedBootstrap != null);
@@ -79,9 +89,14 @@ final class ServerProfiles {
                 activeDeviceId = first.id;
                 activeEndpointId = first.endpoints.get(0).id;
             }
+            dirty = true;
         }
-        projectIndex.retainDevices(devices.keySet());
-        persist();
+        if (projectIndex.retainDevices(devices.keySet())) {
+            dirty = true;
+        }
+        if (dirty) {
+            persist();
+        }
     }
 
     synchronized DeviceRecords.DeviceRecord activeDevice() {
@@ -249,7 +264,43 @@ final class ServerProfiles {
         );
     }
 
+    private static final class SyncEndpointOutcome {
+        final DeviceRecords.DeviceSelection selection;
+        final boolean changed;
+
+        SyncEndpointOutcome(DeviceRecords.DeviceSelection selection, boolean changed) {
+            this.selection = selection;
+            this.changed = changed;
+        }
+    }
+
     synchronized DeviceRecords.DeviceSelection syncEndpointState(
+        String mode,
+        String rawOrigin,
+        String serverDeviceId,
+        String remoteLabel,
+        String authState
+    ) {
+        SyncEndpointOutcome outcome = syncEndpointStateInternal(
+            mode, rawOrigin, serverDeviceId, remoteLabel, authState
+        );
+        return outcome != null ? outcome.selection : null;
+    }
+
+    synchronized boolean syncEndpointStateIfChanged(
+        String mode,
+        String rawOrigin,
+        String serverDeviceId,
+        String remoteLabel,
+        String authState
+    ) {
+        SyncEndpointOutcome outcome = syncEndpointStateInternal(
+            mode, rawOrigin, serverDeviceId, remoteLabel, authState
+        );
+        return outcome != null && outcome.changed;
+    }
+
+    private SyncEndpointOutcome syncEndpointStateInternal(
         String mode,
         String rawOrigin,
         String serverDeviceId,
@@ -266,6 +317,7 @@ final class ServerProfiles {
         }
         String endpointId = DeviceRecords.endpointIdOf(mode, origin, resolvedServerDeviceId);
         DeviceRecords.DeviceRecord target = findDeviceByEndpoint(endpointId);
+        boolean changed = false;
         if (target == null) {
             if (!"authorized".equals(DeviceRecords.normalizeAuthState(authState))) {
                 return null;
@@ -277,43 +329,74 @@ final class ServerProfiles {
                 return null;
             }
             target = created.device;
+            changed = true;
         }
         DeviceRecords.EndpointRecord previous = target.endpoint(endpointId);
-        String label = DeviceRecords.sanitizeLabel(remoteLabel);
-        if (!target.labelCustomized && !label.isEmpty()) {
-            target = DeviceRecords.withLabel(target, label, false);
+        if (previous == null) {
+            return null;
         }
+        String label = DeviceRecords.sanitizeLabel(remoteLabel);
+        String nextLabel = (!target.labelCustomized && !label.isEmpty()) ? label : target.label;
         String nextAuthState = (authState == null || authState.isEmpty())
             ? previous.authState
             : DeviceRecords.normalizeAuthState(authState);
-        DeviceRecords.EndpointRecord updated = new DeviceRecords.EndpointRecord(
-            endpointId,
-            mode,
-            origin,
-            !resolvedServerDeviceId.isEmpty() ? resolvedServerDeviceId : previous.serverDeviceId,
-            previous.lastUsedAt,
-            nextAuthState
-        );
-        target = DeviceRecords.withEndpoint(target, updated, target.label, target.labelCustomized, target.lastUsedAt);
-        devices.put(target.id, target);
-        if (!updated.serverDeviceId.isEmpty()) {
-            target = new DeviceRecords.DeviceRecord(
-                target.id,
-                updated.serverDeviceId,
-                target.label,
-                target.labelCustomized,
-                target.lastUsedAt,
-                target.endpoints
+        String nextServerDeviceId = !resolvedServerDeviceId.isEmpty()
+            ? resolvedServerDeviceId
+            : previous.serverDeviceId;
+
+        boolean labelChanged = !nextLabel.equals(target.label);
+        boolean endpointChanged = !nextAuthState.equals(previous.authState)
+            || !nextServerDeviceId.equals(previous.serverDeviceId);
+        boolean deviceServerIdChanged = !nextServerDeviceId.isEmpty()
+            && !nextServerDeviceId.equals(target.serverDeviceId);
+
+        if (labelChanged || endpointChanged || deviceServerIdChanged) {
+            changed = true;
+            if (labelChanged) {
+                target = DeviceRecords.withLabel(target, nextLabel, false);
+            }
+            DeviceRecords.EndpointRecord updated = new DeviceRecords.EndpointRecord(
+                endpointId,
+                mode,
+                origin,
+                nextServerDeviceId,
+                previous.lastUsedAt,
+                nextAuthState
             );
+            target = DeviceRecords.withEndpoint(
+                target, updated, target.label, target.labelCustomized, target.lastUsedAt
+            );
+            if (!updated.serverDeviceId.isEmpty()) {
+                target = new DeviceRecords.DeviceRecord(
+                    target.id,
+                    updated.serverDeviceId,
+                    target.label,
+                    target.labelCustomized,
+                    target.lastUsedAt,
+                    target.endpoints
+                );
+            }
             devices.put(target.id, target);
-            mergeMatchingDevices(target);
+        }
+
+        if (!nextServerDeviceId.isEmpty() && mergeMatchingDevices(target)) {
+            changed = true;
             target = findDeviceByEndpoint(endpointId);
         }
         if (target != null && target.id.equals(activeDeviceId) && target.endpoint(activeEndpointId) == null) {
             activeEndpointId = endpointId;
+            changed = true;
         }
-        persist();
-        return new DeviceRecords.DeviceSelection(target, target.endpoint(endpointId), false);
+        if (changed) {
+            persist();
+        }
+        if (target == null) {
+            return null;
+        }
+        return new SyncEndpointOutcome(
+            new DeviceRecords.DeviceSelection(target, target.endpoint(endpointId), false),
+            changed
+        );
     }
 
     synchronized DeviceRecords.DeviceRecord findDeviceByEndpointId(String endpointId) {
@@ -423,15 +506,17 @@ final class ServerProfiles {
         mergeMatchingDevices(merged);
     }
 
-    private void mergeMatchingDevices(DeviceRecords.DeviceRecord target) {
+    private boolean mergeMatchingDevices(DeviceRecords.DeviceRecord target) {
         if (target.serverDeviceId.isEmpty()) {
-            return;
+            return false;
         }
+        boolean mutated = false;
         String canonicalId = DeviceRecords.uuidOf("device:" + target.serverDeviceId);
         for (DeviceRecords.DeviceRecord other : listDevices()) {
             if (other.id.equals(target.id) || !target.serverDeviceId.equals(other.serverDeviceId)) {
                 continue;
             }
+            mutated = true;
             boolean custom = target.labelCustomized || other.labelCustomized;
             String label = target.labelCustomized
                 ? target.label
@@ -467,6 +552,7 @@ final class ServerProfiles {
             target = merged;
         }
         if (!canonicalId.equals(target.id)) {
+            mutated = true;
             devices.remove(target.id);
             projectIndex.mergeDevices(canonicalId, target.id);
             if (target.id.equals(activeDeviceId)) {
@@ -477,6 +563,7 @@ final class ServerProfiles {
             );
             devices.put(canonicalId, target);
         }
+        return mutated;
     }
 
     private DeviceRecords.DeviceRecord findDeviceByServerDeviceId(String serverDeviceId) {

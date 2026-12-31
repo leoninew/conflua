@@ -27,7 +27,7 @@ final class ColdSplashOverlay {
     private static final int LIGHT_SPINNER_COLOR = 0xFF64748B;
     private static final int DARK_SPINNER_COLOR = 0xFF94A3B8;
 
-    private static final long MIN_COLD_SPLASH_MS = 700L;
+    static final long MIN_COLD_SPLASH_MS = 0L;
     private static final long MAX_COLD_SPLASH_MS = 4500L;
     static final long MAX_CURTAIN_MS = 10_500L;
     private static final long FALLBACK_AFTER_PAGE_FINISHED_MS = 450L;

@@ -607,6 +607,8 @@ export function provideProjectShuttle(options: {
     };
   }
 
+  const PEER_GATE_GRACE_FOR_LAN_MS = 400;
+
   async function shuttleDesktopPeer(
     entry: ShuttleDeviceEntry,
     room: ShuttleRoomItem,
@@ -624,9 +626,10 @@ export function provideProjectShuttle(options: {
       return false;
     }
 
-    let firstUnauthorized: RemotePeerTargetView | undefined;
-    let lastError: unknown;
-    for (const targetId of candidateIds) {
+    if (candidateIds.length === 1) {
+      const targetId = candidateIds[0]!;
+      let firstUnauthorized: RemotePeerTargetView | undefined;
+      let lastError: unknown;
       try {
         const { state, target: verified } = await checkPeerAccess(targetId);
         if (state === "authorized") {
@@ -636,32 +639,163 @@ export function provideProjectShuttle(options: {
         }
         if (state === "unpaired" || state === "revoked") {
           peerSwitcher.setLiveStatus(verified.targetId, "online");
-          firstUnauthorized ??= verified;
-          continue;
+          firstUnauthorized = verified;
+        } else {
+          peerSwitcher.setLiveStatus(targetId, "offline");
         }
-        peerSwitcher.setLiveStatus(targetId, "offline");
       } catch (caught) {
         lastError = caught;
         peerSwitcher.setLiveStatus(targetId, "offline");
       }
+      if (firstUnauthorized) {
+        peerSwitcher.openPairing(firstUnauthorized, false, {
+          navigateOnSuccess: true,
+          roomId: room.id,
+          repositoryKey: repoKey,
+        });
+        return true;
+      }
+      updateDesktopPeerOffline(entry.key);
+      toasts.error(
+        lastError
+          ? describePeerSwitchError(lastError, entry.label)
+          : buildUnreachableToastMessage(entry.label),
+      );
+      return false;
     }
 
-    if (firstUnauthorized) {
-      peerSwitcher.openPairing(firstUnauthorized, false, {
-        navigateOnSuccess: true,
-        roomId: room.id,
-        repositoryKey: repoKey,
-      });
-      return true;
-    }
-
-    updateDesktopPeerOffline(entry.key);
-    toasts.error(
-      lastError
-        ? describePeerSwitchError(lastError, entry.label)
-        : buildUnreachableToastMessage(entry.label),
+    const knownTargetsById = new Map(
+      peerSwitcher.targets.value.map((target) => [target.targetId, target]),
     );
-    return false;
+    const candidateIsLan = candidateIds.map(
+      (targetId) => knownTargetsById.get(targetId)?.mode !== "gate",
+    );
+
+    return await new Promise<boolean>((resolve) => {
+      const controllers = candidateIds.map(() => new AbortController());
+      const unauthorizedByIndex: Array<RemotePeerTargetView | undefined> = candidateIds.map(
+        () => undefined,
+      );
+      let remaining = candidateIds.length;
+      let remainingLan = candidateIsLan.filter(Boolean).length;
+      let gateAuthorized: RemotePeerTargetView | undefined;
+      let lastError: unknown;
+      let settled = false;
+      let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearGraceTimer = () => {
+        if (graceTimer !== null) {
+          clearTimeout(graceTimer);
+          graceTimer = null;
+        }
+      };
+
+      const abortAll = () => {
+        for (const controller of controllers) {
+          if (!controller.signal.aborted) {
+            controller.abort();
+          }
+        }
+      };
+
+      const finishAuthorized = (verified: RemotePeerTargetView) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearGraceTimer();
+        abortAll();
+        peerSwitcher.setLiveStatus(verified.targetId, "online");
+        peerSwitcher.select(verified, { roomId: room.id, repositoryKey: repoKey });
+        resolve(true);
+      };
+
+      const finishAllCompleted = () => {
+        if (settled) {
+          return;
+        }
+        if (gateAuthorized) {
+          finishAuthorized(gateAuthorized);
+          return;
+        }
+        settled = true;
+        clearGraceTimer();
+        const firstUnauthorized = unauthorizedByIndex.find(Boolean);
+        if (firstUnauthorized) {
+          peerSwitcher.openPairing(firstUnauthorized, false, {
+            navigateOnSuccess: true,
+            roomId: room.id,
+            repositoryKey: repoKey,
+          });
+          resolve(true);
+          return;
+        }
+        updateDesktopPeerOffline(entry.key);
+        toasts.error(
+          lastError
+            ? describePeerSwitchError(lastError, entry.label)
+            : buildUnreachableToastMessage(entry.label),
+        );
+        resolve(false);
+      };
+
+      candidateIds.forEach((targetId, index) => {
+        const controller = controllers[index]!;
+        void checkPeerAccess(targetId, controller.signal)
+          .then(({ state, target: verified }) => {
+            if (settled || controller.signal.aborted) {
+              return;
+            }
+            if (state === "authorized") {
+              peerSwitcher.setLiveStatus(verified.targetId, "online");
+              if (verified.mode === "lan") {
+                finishAuthorized(verified);
+                return;
+              }
+              gateAuthorized ??= verified;
+              return;
+            }
+            if (state === "unpaired" || state === "revoked") {
+              peerSwitcher.setLiveStatus(verified.targetId, "online");
+              unauthorizedByIndex[index] = verified;
+              return;
+            }
+            peerSwitcher.setLiveStatus(targetId, "offline");
+          })
+          .catch((caught) => {
+            if (settled || controller.signal.aborted) {
+              return;
+            }
+            lastError = caught;
+            peerSwitcher.setLiveStatus(targetId, "offline");
+          })
+          .finally(() => {
+            remaining -= 1;
+            if (candidateIsLan[index]) {
+              remainingLan -= 1;
+            }
+            if (settled) {
+              return;
+            }
+            if (gateAuthorized) {
+              if (remainingLan <= 0) {
+                finishAuthorized(gateAuthorized);
+                return;
+              }
+              if (graceTimer === null) {
+                graceTimer = setTimeout(() => {
+                  if (gateAuthorized) {
+                    finishAuthorized(gateAuthorized);
+                  }
+                }, PEER_GATE_GRACE_FOR_LAN_MS);
+              }
+            }
+            if (remaining <= 0) {
+              finishAllCompleted();
+            }
+          });
+      });
+    });
   }
 
   async function shuttleTo(entry: ShuttleDeviceEntry, room: ShuttleRoomItem): Promise<boolean> {

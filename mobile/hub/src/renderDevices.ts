@@ -134,18 +134,16 @@ function menuItem(
   return button;
 }
 
-function appendEndpointLiveStatus(
-  parent: HTMLElement,
+function createEndpointLiveStatusElement(
   switching: boolean,
   refreshing: boolean,
   liveStatus: EndpointLiveStatus | undefined,
-): void {
+): HTMLSpanElement | null {
   if (switching) {
     const status = document.createElement("span");
     status.className = "device-status";
     status.textContent = t("connecting");
-    parent.appendChild(status);
-    return;
+    return status;
   }
   if (refreshing) {
     const status = document.createElement("span");
@@ -160,8 +158,7 @@ function appendEndpointLiveStatus(
     label.textContent = t("refreshing");
     status.appendChild(spinner);
     status.appendChild(label);
-    parent.appendChild(status);
-    return;
+    return status;
   }
   if (liveStatus === "checking") {
     const status = document.createElement("span");
@@ -173,15 +170,27 @@ function appendEndpointLiveStatus(
     spinner.className = "device-spinner";
     spinner.setAttribute("aria-hidden", "true");
     status.appendChild(spinner);
-    parent.appendChild(status);
-    return;
+    return status;
   }
   if (liveStatus === "offline") {
     const status = document.createElement("span");
     status.className = "device-live-status";
     status.textContent = t("statusOffline");
     status.title = t("statusOffline");
-    parent.appendChild(status);
+    return status;
+  }
+  return null;
+}
+
+function appendEndpointLiveStatus(
+  parent: HTMLElement,
+  switching: boolean,
+  refreshing: boolean,
+  liveStatus: EndpointLiveStatus | undefined,
+): void {
+  const statusEl = createEndpointLiveStatusElement(switching, refreshing, liveStatus);
+  if (statusEl) {
+    parent.appendChild(statusEl);
   }
 }
 
@@ -338,6 +347,8 @@ function renderEndpointCard(item: FlatEndpointItem, busyAny: boolean): HTMLDivEl
     (active ? " is-active" : "") +
     (refreshing ? " is-refreshing" : "") +
     (menuOpen ? " is-menu-open" : "");
+  card.dataset.endpointId = endpoint.id;
+  card.dataset.deviceId = device.id;
   card.setAttribute("role", "listitem");
 
   const main = document.createElement("div");
@@ -456,4 +467,54 @@ export function renderDeviceList(): void {
   for (const item of visibleItems) {
     container.appendChild(renderEndpointCard(item, busyAny));
   }
+}
+
+export function updateEndpointCardStatus(endpointId: string): boolean {
+  if (!endpointId) return false;
+  const container = byId("device-list");
+  let targetCard: HTMLElement | null = null;
+  for (let i = 0; i < container.children.length; i += 1) {
+    const child = container.children[i];
+    if (child instanceof HTMLElement && child.dataset.endpointId === endpointId) {
+      targetCard = child;
+      break;
+    }
+  }
+  if (!targetCard) return false;
+
+  let matchedDevice: HubDevice | null = null;
+  let matchedEndpoint: DeviceEndpoint | null = null;
+  for (const device of state.devices) {
+    const found = (device.endpoints || []).find((ep) => ep.id === endpointId);
+    if (found) {
+      matchedDevice = device;
+      matchedEndpoint = found;
+      break;
+    }
+  }
+  if (!matchedDevice || !matchedEndpoint) return false;
+
+  const rowState = getEndpointRowState(matchedDevice, matchedEndpoint);
+  const selectBtn = targetCard.querySelector<HTMLButtonElement>(".device-select");
+  if (selectBtn) {
+    selectBtn.classList.toggle("is-offline", !rowState.active && rowState.liveStatus === "offline");
+  }
+
+  for (const existing of targetCard.querySelectorAll(":scope > .device-status, :scope > .device-live-status")) {
+    existing.remove();
+  }
+  const nextStatusEl = createEndpointLiveStatusElement(
+    rowState.switching,
+    rowState.refreshing,
+    rowState.liveStatus,
+  );
+  if (nextStatusEl) {
+    const menuWrap = targetCard.querySelector(":scope > .row-menu-wrap");
+    if (menuWrap) {
+      targetCard.insertBefore(nextStatusEl, menuWrap);
+    } else {
+      targetCard.appendChild(nextStatusEl);
+    }
+  }
+  return true;
 }

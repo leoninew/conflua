@@ -830,4 +830,143 @@ public final class DeviceConnectionControllerTest {
             controller.shutdown();
         }
     }
+
+    @Test
+    public void happyEyeballsSelectsFastAuthorizedLanWithoutWaitingForHungGate() throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        DeviceRecords.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.20:9082", "desk_fast_lan", "Desk", true, false
+        );
+        DeviceRecords.DeviceSelection gate = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://gate.example", "desk_fast_lan", "", false, true
+        );
+        profiles.syncEndpointState("lan", lan.endpoint.origin, "desk_fast_lan", "Desk", "authorized");
+        profiles.syncEndpointState("gate", gate.endpoint.origin, "desk_fast_lan", "Desk", "authorized");
+
+        FakeHost host = new FakeHost(profiles, 1);
+        CountDownLatch releaseGate = new CountDownLatch(1);
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> {
+                if ("gate".equals(endpoint.mode)) {
+                    try {
+                        releaseGate.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return new GatewayReachabilityProbe.Result(
+                    true, null, 200, null, "desk_fast_lan", "Desk", "authorized", true, true
+                );
+            },
+            Executors.newCachedThreadPool()
+        );
+        try {
+            long started = System.nanoTime();
+            controller.connectDeviceForStartup(lan.device.id);
+            assertTrue(host.resultLatch.await(1, TimeUnit.SECONDS));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+            assertEquals(1, host.activations.size());
+            assertEquals("lan", host.activations.get(0).endpoint.mode);
+            assertTrue("Expected immediate LAN short-circuit, took " + elapsedMs + "ms", elapsedMs < 800L);
+        } finally {
+            releaseGate.countDown();
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void happyEyeballsSelectsAuthorizedGateAfterLanGraceWithoutWaitingForHungLan()
+        throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        DeviceRecords.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.21:9082", "desk_slow_lan", "Desk", true, true
+        );
+        DeviceRecords.DeviceSelection gate = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://gate.example", "desk_slow_lan", "", false, false
+        );
+        profiles.syncEndpointState("lan", lan.endpoint.origin, "desk_slow_lan", "Desk", "authorized");
+        profiles.syncEndpointState("gate", gate.endpoint.origin, "desk_slow_lan", "Desk", "authorized");
+
+        FakeHost host = new FakeHost(profiles, 1);
+        CountDownLatch releaseLan = new CountDownLatch(1);
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> {
+                if ("lan".equals(endpoint.mode)) {
+                    try {
+                        releaseLan.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return GatewayReachabilityProbe.Result.accessFailure(
+                        GatewayReachabilityProbe.ERROR_TIMEOUT, 0, "LAN hung", false
+                    );
+                }
+                return new GatewayReachabilityProbe.Result(
+                    true, null, 200, null, "desk_slow_lan", "Desk", "authorized", true, true
+                );
+            },
+            Executors.newCachedThreadPool(),
+            120L
+        );
+        try {
+            long started = System.nanoTime();
+            controller.connectDeviceForStartup(lan.device.id);
+            assertTrue(host.resultLatch.await(1, TimeUnit.SECONDS));
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+            assertEquals(1, host.activations.size());
+            assertEquals("gate", host.activations.get(0).endpoint.mode);
+            assertTrue("Expected Gate after short grace, took " + elapsedMs + "ms", elapsedMs < 900L);
+        } finally {
+            releaseLan.countDown();
+            controller.shutdown();
+        }
+    }
+
+    @Test
+    public void happyEyeballsPrefersAuthorizedLanFinishingWithinGateGraceWindow() throws Exception {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        DeviceRecords.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.22:9082", "desk_grace_lan", "Desk", true, false
+        );
+        DeviceRecords.DeviceSelection gate = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://gate.example", "desk_grace_lan", "", false, true
+        );
+        profiles.syncEndpointState("lan", lan.endpoint.origin, "desk_grace_lan", "Desk", "authorized");
+        profiles.syncEndpointState("gate", gate.endpoint.origin, "desk_grace_lan", "Desk", "authorized");
+
+        FakeHost host = new FakeHost(profiles, 1);
+        DeviceConnectionController controller = new DeviceConnectionController(
+            profiles,
+            host,
+            endpoint -> {
+                if ("lan".equals(endpoint.mode)) {
+                    try {
+                        Thread.sleep(60L);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                return new GatewayReachabilityProbe.Result(
+                    true, null, 200, null, "desk_grace_lan", "Desk", "authorized", true, true
+                );
+            },
+            Executors.newCachedThreadPool(),
+            400L
+        );
+        try {
+            controller.connectDeviceForStartup(lan.device.id);
+            assertTrue(host.resultLatch.await(2, TimeUnit.SECONDS));
+
+            assertEquals(1, host.activations.size());
+            assertEquals("lan", host.activations.get(0).endpoint.mode);
+        } finally {
+            controller.shutdown();
+        }
+    }
 }
