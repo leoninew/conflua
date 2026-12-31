@@ -23,35 +23,32 @@ fn system_time_to_ms(time: SystemTime) -> i64 {
 }
 
 fn is_hidden_entry(name: &str, _metadata: &fs::Metadata) -> bool {
-    if name.starts_with('.') {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
         const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
-        let attrs = _metadata.file_attributes();
-        if (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0 {
-            return true;
-        }
+        name.starts_with('.')
+            || (_metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        name.starts_with('.')
+    }
 }
 
 fn is_reparse_or_symlink(metadata: &fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
+        metadata.file_type().is_symlink()
+            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
 }
 
 fn map_fs_err(err: std::io::Error, perm_msg: &str, io_msg: &str) -> WorkspaceFilesError {

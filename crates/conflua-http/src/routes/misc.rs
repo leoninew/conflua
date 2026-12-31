@@ -105,7 +105,7 @@ fn detect_system_language() -> &'static str {
     DETECTED.get_or_init(|| {
         #[cfg(windows)]
         {
-            return detect_windows_system_language();
+            detect_windows_system_language()
         }
         #[cfg(not(windows))]
         {
@@ -948,25 +948,24 @@ fn resolve_directory_target(
     }
 }
 
-fn is_hidden_dir_entry(name: &str, entry: &std::fs::DirEntry) -> bool {
-    if name.starts_with('.') {
-        return true;
-    }
+fn is_hidden_dir_entry(name: &str, _entry: &std::fs::DirEntry) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
         const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
-        if let Ok(meta) = entry.metadata() {
-            let attrs = meta.file_attributes();
-            if (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0 {
-                return true;
-            }
-        }
+        name.starts_with('.')
+            || _entry
+                .metadata()
+                .map(|meta| {
+                    (meta.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0
+                })
+                .unwrap_or(false)
     }
     #[cfg(not(windows))]
-    let _ = entry;
-    false
+    {
+        name.starts_with('.')
+    }
 }
 
 fn list_host_roots() -> Vec<DirectoryRootDto> {

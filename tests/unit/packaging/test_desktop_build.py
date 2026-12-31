@@ -177,12 +177,15 @@ def test_validate_package(
     monkeypatch.setattr(binary.subprocess, "check_output", inspect_arch)
     verify_sig = Mock()
     monkeypatch.setattr(binary, "verify_macos_code_signature", verify_sig)
+    verify_openssl = Mock()
+    monkeypatch.setattr(binary, "verify_macos_no_openssl_linkage", verify_openssl)
 
     executable = binary.validate_package(package, system, architecture, "0.48.2")
 
     assert executable.name == ("conflua" if system == "macos" else "conflua.exe")
     assert inspect_arch.call_count == (2 if system == "macos" else 0)
     assert verify_sig.call_count == (1 if system == "macos" else 0)
+    assert verify_openssl.call_count == (1 if system == "macos" else 0)
 
 
 @pytest.mark.parametrize("extra", ["conflua.com", "conflua-gui.exe", "extra.com"])
@@ -541,6 +544,7 @@ def test_main_macos_build_archives_tauri_zip_and_sha256(
     monkeypatch.setattr(binary, "build_tauri_package", Mock(return_value=package))
     monkeypatch.setattr(binary.subprocess, "check_output", Mock(return_value="arm64\n"))
     monkeypatch.setattr(binary, "verify_macos_code_signature", Mock())
+    monkeypatch.setattr(binary, "verify_macos_no_openssl_linkage", Mock())
     monkeypatch.setattr(binary, "validate_pyz_hygiene", Mock())
     monkeypatch.setattr(binary, "smoke_cli", Mock())
 

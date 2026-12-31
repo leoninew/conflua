@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from conflua.domain.rooms.rules import normalize_workspace_identity
 from contract.conftest import EXPECTED_VERSION, LiveServer
 
 _PNG_1X1 = base64.b64decode(
@@ -557,7 +558,7 @@ def test_filesystem_and_workspace_parity(core_server: LiveServer) -> None:
     )
     assert len(roots_resp["roots"]) >= 2
     wt_root = next(r for r in roots_resp["roots"] if r["rootId"].startswith("worktree:"))
-    wt_identity = wt_root["path"]
+    wt_identity = normalize_workspace_identity(wt_root["path"])
     expected_wt_id = "worktree:" + hashlib.sha256(wt_identity.encode("utf-8")).hexdigest()[:12]
     assert wt_root["rootId"] == expected_wt_id
 

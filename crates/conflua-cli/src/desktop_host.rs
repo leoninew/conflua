@@ -493,18 +493,16 @@ fn resolve_port_fallback_span(dotenv: &HashMap<String, String>) -> Result<u16, S
 }
 
 fn is_port_in_use(err: &io::Error) -> bool {
-    if err.kind() == io::ErrorKind::AddrInUse {
-        return true;
-    }
     #[cfg(windows)]
     {
         // Match Python desktop host handling of WSAEADDRINUSE (10048) and
         // WSAEACCES (10013, e.g. Windows/Hyper-V excluded port ranges).
-        if matches!(err.raw_os_error(), Some(10048 | 10013)) {
-            return true;
-        }
+        err.kind() == io::ErrorKind::AddrInUse || matches!(err.raw_os_error(), Some(10048 | 10013))
     }
-    false
+    #[cfg(not(windows))]
+    {
+        err.kind() == io::ErrorKind::AddrInUse
+    }
 }
 
 fn build_port_candidates(preferred_port: u16, fallback_span: u16) -> Vec<u16> {

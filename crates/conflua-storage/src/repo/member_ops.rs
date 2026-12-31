@@ -3243,7 +3243,10 @@ mod tests {
         assert_eq!(updated.hosting_mode, HostingMode::External);
         assert_eq!(updated.activity, "外部会话待拉取");
 
-        let seen_at = now + chrono::Duration::seconds(42);
+        let seen_at = chrono::DateTime::from_timestamp_micros(
+            (now + chrono::Duration::seconds(42)).timestamp_micros(),
+        )
+        .unwrap();
         assert!(storage
             .touch_member_external_seen("r1", "c1", "m-agy", seen_at)
             .await

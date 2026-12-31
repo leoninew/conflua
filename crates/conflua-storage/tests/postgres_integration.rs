@@ -884,7 +884,11 @@ async fn pg_concurrent_atomic_writes_channel_parallelism_and_delivery_claim() {
             .await
             .unwrap();
         let rev: String = rev_row.get("version_num");
-        assert_eq!(rev, "postgresql_dispatch_leases_20261228");
+        let expected_rev = conflua_storage::POSTGRESQL_MIGRATIONS
+            .last()
+            .expect("POSTGRESQL_MIGRATIONS must not be empty")
+            .revision;
+        assert_eq!(rev, expected_rev);
     })
     .await;
 }

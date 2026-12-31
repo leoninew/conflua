@@ -530,10 +530,16 @@ mod tests {
         let transcript = proj.join(format!("{sid}.jsonl"));
 
         let mut content = String::new();
-        content.push_str(&format!(
-            "{{\"type\":\"user\",\"sessionId\":\"{sid}\",\"cwd\":\"{}\",\"message\":{{\"content\":\"first prompt text\"}}}}\n",
-            dir.path().display()
-        ));
+        content.push_str(
+            &serde_json::to_string(&serde_json::json!({
+                "type": "user",
+                "sessionId": sid,
+                "cwd": dir.path().display().to_string(),
+                "message": { "content": "first prompt text" },
+            }))
+            .unwrap(),
+        );
+        content.push('\n');
         content.push_str(&format!(
             "{{\"type\":\"assistant\",\"sessionId\":\"{sid}\",\"message\":{{\"model\":\"claude-old\"}}}}\n"
         ));
