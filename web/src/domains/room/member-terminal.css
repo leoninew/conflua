@@ -254,22 +254,45 @@
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid hsl(var(--primary) / 0.22);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, hsl(var(--primary)) 6%, hsl(var(--card)));
+}
+
+.activity-turn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding-block: 1px;
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
+  min-block-size: 1.5em;
+  color: hsl(var(--primary));
+}
+
+.activity-turn-icon svg {
+  width: 15px;
+  height: 15px;
 }
 
 .activity-turn-prompt-wrap {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
   flex: 1 1 auto;
+  padding-block: 1px;
 }
 
 .activity-turn-prompt-button {
   padding: 0;
   border: 0;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: inherit;
   text-align: left;
@@ -279,7 +302,7 @@
 }
 
 .activity-turn-prompt-button:hover .activity-turn-prompt {
-  color: hsl(var(--foreground));
+  color: hsl(var(--primary));
 }
 
 .activity-turn-prompt {
@@ -288,13 +311,12 @@
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
   font-weight: 500;
-  color: hsl(var(--muted-foreground));
+  color: hsl(var(--foreground));
   overflow-wrap: anywhere;
 }
 
 .activity-turn-prompt.is-expanded {
   white-space: pre-wrap;
-  color: hsl(var(--foreground));
 }
 
 .activity-turn-meta {
@@ -832,8 +854,8 @@
 /* Markdown surface inside activity drawer */
 .activity-markdown {
   min-width: 0;
-  font-size: var(--font-size-body);
-  line-height: var(--line-height-body);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
   color: hsl(var(--foreground) / 0.92);
   overflow-wrap: anywhere;
 }
@@ -874,14 +896,14 @@
 .activity-markdown h5,
 .activity-markdown h6 {
   color: hsl(var(--foreground));
-  font-size: var(--font-size-body);
-  line-height: var(--line-height-body);
+  font-size: var(--font-size-caption);
+  line-height: var(--line-height-caption);
   font-weight: 600;
 }
 
 .activity-markdown h1 {
-  font-size: var(--font-size-title);
-  line-height: var(--line-height-title);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
 }
 
 .activity-markdown ul,
@@ -926,12 +948,13 @@
   border-radius: var(--radius-xs);
   background: hsl(var(--muted));
   font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
-  font-size: 0.9em;
+  font-size: 0.92em;
 }
 
 .activity-markdown pre code {
   padding: 0;
   background: transparent;
+  font-size: inherit;
 }
 
 .activity-markdown a {

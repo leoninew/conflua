@@ -1,6 +1,9 @@
 <template>
   <section class="activity-turn-block" :data-status="turn.status">
     <header class="activity-turn-header">
+      <span class="activity-turn-icon" aria-hidden="true">
+        <AppIcon name="user" />
+      </span>
       <div class="activity-turn-prompt-wrap">
         <button
           v-if="hasExpandablePrompt"

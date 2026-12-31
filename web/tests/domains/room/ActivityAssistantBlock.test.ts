@@ -86,4 +86,30 @@ describe("ActivityAssistantBlock runtime identity", () => {
     expect(html).toContain("M19.94 20.59");
     expect(html).not.toContain("助手回复");
   });
+
+  it("renders user icon inside the activity turn prompt header", async () => {
+    const turn: ActivityTurn = {
+      turnId: "turn-2",
+      implicit: false,
+      prompt: "Align rust toolchain",
+      hasImages: false,
+      status: "completed",
+      startedAt: "2026-12-16T00:00:00Z",
+      updatedAt: "2026-12-16T00:00:01Z",
+      items: [],
+    };
+    const app = createSSRApp({
+      render: () =>
+        h(ActivityTurnBlock, {
+          turn,
+          filterMode: "all",
+          isItemExpanded: () => false,
+        }),
+    });
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    expect(html).toContain('class="activity-turn-icon"');
+    expect(html).toContain("Align rust toolchain");
+  });
 });
