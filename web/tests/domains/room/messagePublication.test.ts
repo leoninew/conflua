@@ -148,4 +148,29 @@ describe("message publication", () => {
     expect(saved.has(key)).toBe(false);
     expect(flow.getLastError()).not.toBeNull();
   });
+
+  it("invokes onStart synchronously with the resolved publicationId before postRoomMessage settles", async () => {
+    const { flow, saved, snapshot } = fixture();
+    saved.delete(key);
+
+    let resolvePost!: (value: RoomMessage) => void;
+    vi.mocked(postRoomMessage).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePost = resolve;
+        }),
+    );
+
+    const onStart = vi.fn();
+    const pendingSend = flow.send(roomId, channelId, draft, snapshot, onStart);
+
+    expect(onStart).toHaveBeenCalledOnce();
+    const startedRequest = onStart.mock.calls[0]?.[0];
+    expect(startedRequest.publicationId).toBeTruthy();
+    expect(startedRequest.content).toBe(draft.content);
+    expect(vi.mocked(postRoomMessage)).toHaveBeenCalledWith(roomId, startedRequest, channelId);
+
+    resolvePost({ ...message, publicationId: startedRequest.publicationId });
+    expect(await pendingSend).toMatchObject({ publicationId: startedRequest.publicationId });
+  });
 });

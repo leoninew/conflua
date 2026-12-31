@@ -40,7 +40,13 @@ export function createMessagePublication(
     return true;
   }
 
-  async function send(roomId: string, channelId: string, draft: MessageDraft, snapshot: string) {
+  async function send(
+    roomId: string,
+    channelId: string,
+    draft: MessageDraft,
+    snapshot: string,
+    onStart?: (request: CreateMessage) => void,
+  ) {
     lastError = null;
     const scope = channelCacheKey(roomId, channelId);
     const key = channelResourceKey(scope, "publication");
@@ -56,6 +62,7 @@ export function createMessagePublication(
     const attempt: PendingPublication = { ...request, draftSnapshot: snapshot };
     const cached = JSON.stringify(attempt);
     storage.setItem(key, cached);
+    onStart?.(request);
     let message: RoomMessage;
     try {
       message = await postRoomMessage(roomId, request, channelId);

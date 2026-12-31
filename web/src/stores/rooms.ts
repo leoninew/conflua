@@ -5,6 +5,7 @@ import { ApiClientError } from "@/services/api";
 import { useChannelsStore } from "@/stores/channels";
 import { useUiOrderStore } from "@/stores/uiOrder";
 import { snapshotScope } from "@/domains/channel/channelRoutes";
+import { isOptimisticMessage, lastConfirmedSeq } from "@/domains/room/optimisticMessage";
 import { createRoomSelectionStorage, resolveEntryRoomId } from "@/domains/room/roomSelection";
 import { roomCacheKey } from "@/services/cacheKeys";
 import { removeRoomCacheStorage } from "@/services/cacheStorage";
@@ -14,6 +15,7 @@ import type {
   ClearedRoom,
   CreateRoom,
   DeleteRoomOptions,
+  Delivery,
   MessagePage,
   MessageQuery,
   Room,
@@ -36,10 +38,83 @@ function isSameRoom(left: Room, right: Room): boolean {
   );
 }
 
+function deliveryStatusRank(status: Delivery["status"]): number {
+  switch (status) {
+    case "pending":
+      return 0;
+    case "submitting":
+      return 1;
+    case "queued":
+      return 2;
+    case "received":
+    case "rejected":
+    case "unknown":
+      return 3;
+    default:
+      return 0;
+  }
+}
+
+function pickNewerDelivery(existing: Delivery, incoming: Delivery): Delivery {
+  if (existing.updatedAt !== incoming.updatedAt) {
+    return existing.updatedAt > incoming.updatedAt ? existing : incoming;
+  }
+  const existingRank = deliveryStatusRank(existing.status);
+  const incomingRank = deliveryStatusRank(incoming.status);
+  if (existingRank !== incomingRank) {
+    return existingRank > incomingRank ? existing : incoming;
+  }
+  return existing;
+}
+
+function mergeConfirmedMessage(existing: RoomMessage, incoming: RoomMessage): RoomMessage {
+  if (!existing.deliveries.length) {
+    return incoming;
+  }
+  if (!incoming.deliveries.length) {
+    return { ...incoming, deliveries: existing.deliveries };
+  }
+  const merged = new Map<string, Delivery>();
+  for (const delivery of existing.deliveries) {
+    merged.set(delivery.id, delivery);
+  }
+  for (const delivery of incoming.deliveries) {
+    const previous = merged.get(delivery.id);
+    merged.set(delivery.id, previous ? pickNewerDelivery(previous, delivery) : delivery);
+  }
+  return {
+    ...incoming,
+    deliveries: [...merged.values()],
+  };
+}
+
 function orderedMessages(messages: RoomMessage[]): RoomMessage[] {
-  return [...new Map(messages.map((message) => [message.id, message])).values()].sort(
-    (left, right) => left.seq - right.seq,
-  );
+  const confirmedById = new Map<string, RoomMessage>();
+  const confirmedPublicationIds = new Set<string>();
+  const optimisticEntries: RoomMessage[] = [];
+
+  for (const message of messages) {
+    if (isOptimisticMessage(message)) {
+      optimisticEntries.push(message);
+      continue;
+    }
+    confirmedById.set(message.id, message);
+    if (message.publicationId) {
+      confirmedPublicationIds.add(message.publicationId);
+    }
+  }
+
+  const confirmed = [...confirmedById.values()].sort((left, right) => left.seq - right.seq);
+  const optimisticByKey = new Map<string, RoomMessage>();
+  for (const message of optimisticEntries) {
+    if (message.publicationId && confirmedPublicationIds.has(message.publicationId)) {
+      continue;
+    }
+    const dedupKey = message.publicationId ? `pub:${message.publicationId}` : message.id;
+    optimisticByKey.set(dedupKey, message);
+  }
+  const optimistic = [...optimisticByKey.values()].sort((left, right) => left.seq - right.seq);
+  return [...confirmed, ...optimistic];
 }
 
 export const useRoomsStore = defineStore("rooms", () => {
@@ -279,11 +354,25 @@ export const useRoomsStore = defineStore("rooms", () => {
   ): void {
     const scope = snapshotScope(roomId, channelId);
     const snapshot = snapshots.value[scope];
-    const included = new Set(snapshot.messages.map((message) => message.id));
-    const newestSeq = snapshot.messages.at(-1)?.seq ?? 0;
+    if (!snapshot) {
+      return;
+    }
+    const included = new Set(
+      snapshot.messages
+        .filter((message) => !isOptimisticMessage(message))
+        .map((message) => message.id),
+    );
+    const optimisticPublicationIds = new Set(
+      snapshot.messages
+        .filter((message) => isOptimisticMessage(message) && Boolean(message.publicationId))
+        .map((message) => message.publicationId as string),
+    );
+    const newestSeq = lastConfirmedSeq(snapshot.messages);
     const updates = messages.filter(
       (message) =>
         included.has(message.id) ||
+        (Boolean(message.publicationId) &&
+          optimisticPublicationIds.has(message.publicationId as string)) ||
         (!snapshot.hasNewer &&
           message.seq > newestSeq &&
           (!query.memberId ||
@@ -292,6 +381,76 @@ export const useRoomsStore = defineStore("rooms", () => {
           (!query.keyword || message.content.includes(query.keyword))),
     );
     snapshot.messages = orderedMessages([...snapshot.messages, ...updates]);
+  }
+
+  function insertOptimisticMessage(roomId: string, channelId: string, message: RoomMessage): void {
+    const scope = snapshotScope(roomId, channelId);
+    const snapshot = snapshots.value[scope];
+    if (!snapshot) {
+      return;
+    }
+    snapshot.messages = orderedMessages([...snapshot.messages, message]);
+  }
+
+  function confirmOptimisticMessage(
+    roomId: string,
+    channelId: string,
+    optimisticId: string | undefined,
+    confirmed: RoomMessage,
+  ): RoomMessage {
+    const scope = snapshotScope(roomId, channelId);
+    const snapshot = snapshots.value[scope];
+    if (!snapshot) {
+      return confirmed;
+    }
+    const remaining = snapshot.messages.filter(
+      (message) =>
+        message.id !== optimisticId &&
+        !(
+          isOptimisticMessage(message) &&
+          Boolean(confirmed.publicationId) &&
+          message.publicationId === confirmed.publicationId
+        ),
+    );
+    const existingConfirmed = remaining.find(
+      (message) => !isOptimisticMessage(message) && message.id === confirmed.id,
+    );
+    const merged = existingConfirmed
+      ? mergeConfirmedMessage(existingConfirmed, confirmed)
+      : confirmed;
+    if (snapshot.hasNewer && !existingConfirmed) {
+      if (remaining.length !== snapshot.messages.length) {
+        snapshot.messages = remaining;
+      }
+      return merged;
+    }
+    snapshot.messages = orderedMessages([...remaining, merged]);
+    if (!existingConfirmed) {
+      snapshot.summary = {
+        ...snapshot.summary,
+        totalMessages: snapshot.summary.totalMessages + 1,
+      };
+    }
+    return merged;
+  }
+
+  function removeOptimisticMessage(
+    roomId: string,
+    channelId: string,
+    optimisticId: string | undefined,
+  ): void {
+    if (!optimisticId) {
+      return;
+    }
+    const scope = snapshotScope(roomId, channelId);
+    const snapshot = snapshots.value[scope];
+    if (!snapshot) {
+      return;
+    }
+    const remaining = snapshot.messages.filter((message) => message.id !== optimisticId);
+    if (remaining.length !== snapshot.messages.length) {
+      snapshot.messages = remaining;
+    }
   }
 
   function removeMessages(roomId: string, messageIds: readonly string[], channelId: string): void {
@@ -342,6 +501,9 @@ export const useRoomsStore = defineStore("rooms", () => {
     prependPage,
     appendPage,
     applyMessages,
+    insertOptimisticMessage,
+    confirmOptimisticMessage,
+    removeOptimisticMessage,
     removeMessages,
     reset,
   };

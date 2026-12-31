@@ -830,4 +830,75 @@ describe("MessageTimeline reading & interactive enhancements", () => {
 
     app.unmount();
   });
+
+  it("renders optimistic messages with sending state, hides message actions, and does not count them as unread", async () => {
+    const confirmedMsg = makeMessage("msg-1", 1, "m-agent", "Confirmed message");
+    const optimisticMsg: RoomMessage = {
+      ...makeMessage("optimistic:pub-sending", 2, "m-user", "Sending right now"),
+      publicationId: "pub-sending",
+    };
+
+    const app = createSSRApp({
+      render: () =>
+        h(MessageTimeline, {
+          messages: [confirmedMsg, optimisticMsg],
+          members,
+          sessions: [],
+          loading: false,
+          unavailable: false,
+          hasMore: false,
+          hasNewer: false,
+          loadingOlder: false,
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    const confirmedArticle = extractArticle(html, "msg-1");
+    expect(confirmedArticle).not.toContain("is-optimistic");
+    expect(confirmedArticle).toContain("message-actions");
+    expect(confirmedArticle).toContain('tabindex="0"');
+
+    const optimisticArticle = extractArticle(html, "optimistic:pub-sending");
+    expect(optimisticArticle).toContain("is-optimistic");
+    expect(optimisticArticle).toContain("message-sending-indicator");
+    expect(optimisticArticle).toContain('data-icon="loader"');
+    expect(optimisticArticle).toContain("发送中");
+    expect(optimisticArticle).not.toContain("message-actions");
+    expect(optimisticArticle).not.toContain('tabindex="0"');
+
+    // Interactive check: appending an optimistic message while scrolled away must not increment unreadCount
+    const messagesRef = ref<RoomMessage[]>([confirmedMsg]);
+    const renderer = createInteractiveRenderer();
+    const container: MockNode = {
+      tag: "root",
+      parent: null,
+      children: [],
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+    };
+    const mounted = mountMessageTimeline(renderer, container, () => ({
+      channelKey: "room-1:ch-opt",
+      messages: messagesRef.value,
+      members,
+      sessions: [],
+      loading: false,
+      unavailable: false,
+      hasMore: false,
+      hasNewer: false,
+      loadingOlder: false,
+    }));
+    mounted.timelineNode.scrollHeight = 1000;
+    mounted.timelineNode.clientHeight = 400;
+    mounted.timelineNode.scrollTop = 200;
+    (mounted.setupState.sticky as { syncPinned: () => void }).syncPinned();
+    await nextTick();
+
+    messagesRef.value = [confirmedMsg, optimisticMsg];
+    await nextTick();
+    expect(mounted.setupState.unreadCount).toBe(0);
+    mounted.app.unmount();
+  });
 });

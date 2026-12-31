@@ -1,6 +1,7 @@
 import { nextTick, type ComputedRef, type Ref } from "vue";
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
+import { findLastConfirmedMessage } from "@/domains/room/optimisticMessage";
 import { messageQueryKey, mergeRefreshedSnapshot } from "@/domains/room/roomMessageQuery";
 import type { useRoomPanel } from "@/domains/room/useRoomPanel";
 import type { MessageDescriptor } from "@/i18n";
@@ -152,7 +153,7 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
       messagesCurrent.value
         ? snapshot.value
         : undefined;
-    const endSeq = previous?.messages.at(-1)?.seq;
+    const endSeq = previous ? findLastConfirmedMessage(previous.messages)?.seq : undefined;
     const beforeSeq =
       loadOptions.aroundSeq !== undefined
         ? undefined
@@ -276,7 +277,9 @@ export function useRoomMessageSync(options: RoomMessageSyncOptions) {
     const roomId = currentRoomId.value;
     const channelId = currentChannelId.value;
     const currentSnapshot = snapshot.value;
-    const afterSeq = currentSnapshot?.nextAfterSeq ?? currentSnapshot?.messages.at(-1)?.seq;
+    const afterSeq =
+      currentSnapshot?.nextAfterSeq ??
+      (currentSnapshot ? findLastConfirmedMessage(currentSnapshot.messages)?.seq : undefined);
     if (
       !roomId ||
       !channelId ||

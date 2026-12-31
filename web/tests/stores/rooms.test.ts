@@ -609,4 +609,171 @@ describe("room state", () => {
     expect(store.rooms[0]).toEqual(renamedRoom);
     expect(store.rooms[0]?.name).toBe("Updated Project");
   });
+
+  it("inserts, confirms, removes optimistic messages and deduplicates against WS events without downgrading deliveries", () => {
+    const store = useRoomsStore();
+    const initial = roomFixture();
+    const roomId = initial.room.id;
+    const channelId = "channel-default";
+    store.sync(initial, channelId);
+    const scope = store.snapshotKey(roomId, channelId);
+
+    const optimistic = {
+      ...initial.messages[0]!,
+      id: "optimistic:pub-new",
+      publicationId: "pub-new",
+      seq: 3,
+      content: "Optimistic hello",
+      deliveries: [],
+    };
+    store.insertOptimisticMessage(roomId, channelId, optimistic);
+    expect(store.snapshots[scope]!.messages.map((m) => m.id)).toEqual([
+      "msg-0001",
+      "msg-0002",
+      "optimistic:pub-new",
+    ]);
+
+    // Concurrent real message arriving via WS while optimistic is pending is accepted despite same provisional seq
+    const concurrent = {
+      ...initial.messages[1]!,
+      id: "msg-0003",
+      publicationId: "pub-other",
+      seq: 3,
+      content: "Agent reply",
+    };
+    store.applyMessages(roomId, [concurrent], {}, channelId);
+    expect(store.snapshots[scope]!.messages.map((m) => m.id)).toEqual([
+      "msg-0001",
+      "msg-0002",
+      "msg-0003",
+      "optimistic:pub-new",
+    ]);
+
+    // 201 confirms optimistic message in-place without duplicates
+    const confirmed = {
+      ...optimistic,
+      id: "msg-0004",
+      seq: 4,
+      deliveries: [
+        {
+          ...initial.messages[0]!.deliveries[0]!,
+          id: "del-4",
+          status: "pending" as const,
+          updatedAt: "2026-12-31T01:00:01Z",
+          receivedAt: null,
+        },
+      ],
+    };
+    store.confirmOptimisticMessage(roomId, channelId, optimistic.id, confirmed);
+    expect(store.snapshots[scope]!.messages.map((m) => m.id)).toEqual([
+      "msg-0001",
+      "msg-0002",
+      "msg-0003",
+      "msg-0004",
+    ]);
+
+    // Subsequent WS delivery update merges in-place without duplicates
+    const wsReceived = {
+      ...confirmed,
+      deliveries: [
+        {
+          ...confirmed.deliveries[0]!,
+          status: "received" as const,
+          updatedAt: "2026-12-31T01:00:03Z",
+          receivedAt: "2026-12-31T01:00:03Z",
+        },
+      ],
+    };
+    store.applyMessages(roomId, [wsReceived], {}, channelId);
+    expect(store.snapshots[scope]!.messages).toHaveLength(4);
+    expect(store.snapshots[scope]!.messages[3]!.deliveries[0]!.status).toBe("received");
+
+    // Case: WS arrives BEFORE 201 response -> optimistic removed by publicationId and late 201 never downgrades deliveries
+    const optimisticEarlyWs = {
+      ...optimistic,
+      id: "optimistic:pub-ws-first",
+      publicationId: "pub-ws-first",
+      seq: 5,
+      content: "WS beat 201",
+    };
+    store.insertOptimisticMessage(roomId, channelId, optimisticEarlyWs);
+    const wsBeat201 = {
+      ...optimisticEarlyWs,
+      id: "msg-0005",
+      seq: 5,
+      deliveries: [
+        {
+          ...confirmed.deliveries[0]!,
+          id: "del-5",
+          status: "received" as const,
+          updatedAt: "2026-12-31T01:00:05Z",
+          receivedAt: "2026-12-31T01:00:05Z",
+        },
+      ],
+    };
+    store.applyMessages(roomId, [wsBeat201], {}, channelId);
+    expect(store.snapshots[scope]!.messages.map((m) => m.id)).toEqual([
+      "msg-0001",
+      "msg-0002",
+      "msg-0003",
+      "msg-0004",
+      "msg-0005",
+    ]);
+
+    const late201 = {
+      ...wsBeat201,
+      deliveries: [
+        {
+          ...confirmed.deliveries[0]!,
+          id: "del-5",
+          status: "pending" as const,
+          updatedAt: "2026-12-31T01:00:04Z",
+          receivedAt: null,
+        },
+      ],
+    };
+    const mergedResult = store.confirmOptimisticMessage(
+      roomId,
+      channelId,
+      optimisticEarlyWs.id,
+      late201,
+    );
+    expect(mergedResult.deliveries[0]!.status).toBe("received");
+    expect(store.snapshots[scope]!.messages).toHaveLength(5);
+    expect(store.snapshots[scope]!.messages[4]!.deliveries[0]!.status).toBe("received");
+
+    // Historical page (hasNewer === true): late confirmation must not append a sequence gap
+    // or inflate summary.totalMessages
+    store.snapshots[scope]!.hasNewer = true;
+    const totalBeforeHistory = store.snapshots[scope]!.summary.totalMessages;
+    const gapMsg = {
+      ...confirmed,
+      id: "msg-0200",
+      publicationId: "pub-200",
+      seq: 200,
+    };
+    const gapReturned = store.confirmOptimisticMessage(roomId, channelId, undefined, gapMsg);
+    expect(gapReturned.id).toBe("msg-0200");
+    expect(store.snapshots[scope]!.messages.map((m) => m.id)).toEqual([
+      "msg-0001",
+      "msg-0002",
+      "msg-0003",
+      "msg-0004",
+      "msg-0005",
+    ]);
+    expect(store.snapshots[scope]!.summary.totalMessages).toBe(totalBeforeHistory);
+    store.snapshots[scope]!.hasNewer = false;
+
+    // Failed optimistic message removal leaves confirmed messages untouched
+    const optimisticFail = {
+      ...optimistic,
+      id: "optimistic:pub-fail",
+      publicationId: "pub-fail",
+      seq: 6,
+    };
+    store.insertOptimisticMessage(roomId, channelId, optimisticFail);
+    expect(store.snapshots[scope]!.messages).toHaveLength(6);
+    store.removeOptimisticMessage(roomId, channelId, optimisticFail.id);
+    expect(store.snapshots[scope]!.messages).toHaveLength(5);
+  });
 });

@@ -34,7 +34,9 @@
         <template
           v-for="(
             {
+              key,
               message,
+              isOptimistic,
               status,
               renderedContent,
               remainingCapabilities,
@@ -43,7 +45,7 @@
             },
             index
           ) in rows"
-          :key="message.id"
+          :key="key"
         >
           <div v-if="startsNewDay(index)" class="timeline-date">
             <span>{{ formatDate(message.createdAt) }}</span>
@@ -55,18 +57,19 @@
             class="message"
             :data-message-id="message.id"
             :class="{
-              'is-selected': message.id === selectedMessageId,
-              'is-speaking': speech.speakingMessageId.value === message.id,
-              'is-menu-open': openMessageMenuId === message.id,
+              'is-selected': !isOptimistic && message.id === selectedMessageId,
+              'is-speaking': !isOptimistic && speech.speakingMessageId.value === message.id,
+              'is-menu-open': !isOptimistic && openMessageMenuId === message.id,
               'is-collapsed': isCollapsed,
               'is-user': findMember(message.senderId)?.kind === 'human',
-              'is-jump-target': message.id === jumpTargetMessageId,
+              'is-jump-target': !isOptimistic && message.id === jumpTargetMessageId,
+              'is-optimistic': isOptimistic,
             }"
-            tabindex="0"
+            :tabindex="isOptimistic ? undefined : 0"
             :aria-label="t('timeline.authorMessage', { name: memberName(message.senderId) })"
-            @click="$emit('select', message.id)"
-            @keydown.enter.self.prevent="$emit('select', message.id)"
-            @keydown.space.self.prevent="$emit('select', message.id)"
+            @click="!isOptimistic && $emit('select', message.id)"
+            @keydown.enter.self.prevent="!isOptimistic && $emit('select', message.id)"
+            @keydown.space.self.prevent="!isOptimistic && $emit('select', message.id)"
           >
             <div class="message-body">
               <div class="message-main">
@@ -129,7 +132,18 @@
                   </div>
                   <div class="message-heading-meta">
                     <div
-                      v-if="status"
+                      v-if="isOptimistic"
+                      class="message-delivery-summary message-sending-indicator"
+                      role="status"
+                      :aria-label="t('delivery.sending')"
+                    >
+                      <AppIcon name="loader" class="message-sending-spinner" aria-hidden="true" />
+                      <span class="message-delivery-status" data-tone="muted">
+                        {{ t("delivery.sending") }}
+                      </span>
+                    </div>
+                    <div
+                      v-else-if="status"
                       class="message-delivery-summary"
                       :aria-label="t('timeline.delivery')"
                     >
@@ -137,7 +151,7 @@
                         {{ t(`delivery.${status.stage}`) }}
                       </span>
                     </div>
-                    <div class="message-actions">
+                    <div v-if="!isOptimistic" class="message-actions">
                       <button
                         type="button"
                         class="message-copy icon-button"
@@ -350,6 +364,7 @@
   import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
   import { messageText } from "@/domains/room/inlineSkills";
+  import { isOptimisticMessage, lastConfirmedSeq } from "@/domains/room/optimisticMessage";
   import { renderMessage, type WorkspaceImageContext } from "@/domains/room/messageMarkdown";
   import type { HighlightKeywordInput } from "@/domains/room/roomSearchHighlight";
   import type { Member, RoomMessage, Session } from "@/services/roomApi";
@@ -476,7 +491,7 @@
   const codeCopyTimers = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>();
 
   function latestMessageSeq(messages: readonly RoomMessage[]): number {
-    return messages.length > 0 ? messages[messages.length - 1].seq : 0;
+    return lastConfirmedSeq(messages);
   }
 
   let lastChannelKey = props.channelKey;
@@ -512,7 +527,9 @@
         return;
       }
       if (nextTailSeq > lastTailSeq) {
-        const added = messages.filter((item) => item.seq > lastTailSeq).length;
+        const added = messages.filter(
+          (item) => !isOptimisticMessage(item) && item.seq > lastTailSeq,
+        ).length;
         if (added > 0 && (!sticky.pinned.value || props.hasNewer)) {
           unreadCount.value += added;
         }
@@ -581,8 +598,23 @@
   function toggleSpeakMessage(message: RoomMessage): void {
     speech.toggleMessageSpeech(message.id, message.content, locale.value);
   }
-  const rows = computed(() =>
-    props.messages.map((message) => {
+  const rows = computed(() => {
+    const confirmedPublicationCounts = new Map<string, number>();
+    for (const message of props.messages) {
+      if (!isOptimisticMessage(message) && message.publicationId) {
+        confirmedPublicationCounts.set(
+          message.publicationId,
+          (confirmedPublicationCounts.get(message.publicationId) ?? 0) + 1,
+        );
+      }
+    }
+    return props.messages.map((message) => {
+      const isOptimistic = isOptimisticMessage(message);
+      const pubId = message.publicationId;
+      const key =
+        pubId && (isOptimistic || confirmedPublicationCounts.get(pubId) === 1)
+          ? `pub:${pubId}`
+          : message.id;
       const rendered = renderMessage(message.content, message.capabilities, {
         imageFailureText: t("timeline.imageFailed"),
         skillDescriptions: props.skillDescriptions,
@@ -595,20 +627,22 @@
       const collapsibleByContent = isMessageCollapsible(message.content, {
         highlightKeyword: props.highlightKeyword,
       });
-      const isJumpTarget = message.id === props.jumpTargetMessageId;
+      const isJumpTarget = !isOptimistic && message.id === props.jumpTargetMessageId;
       const isCollapsed =
         collapsibleByContent && collapsedIds.value.has(message.id) && !isJumpTarget;
       const showCollapseToggle = collapsibleByContent;
       return {
+        key,
         message,
-        status: deliverySummary(message),
+        isOptimistic,
+        status: isOptimistic ? undefined : deliverySummary(message),
         renderedContent: rendered.html,
         remainingCapabilities: rendered.remainingCapabilities,
         isCollapsed,
         showCollapseToggle,
       };
-    }),
-  );
+    });
+  });
   let previousScroll = 0;
 
   function resetCodeCopyButton(button: HTMLButtonElement): void {

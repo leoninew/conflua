@@ -14,6 +14,12 @@ import {
 import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
 import { buildMessageDeepLink } from "@/domains/room/messageDeepLink";
 import type { FailedSendState } from "@/domains/room/messageSendState";
+import {
+  buildOptimisticMessage,
+  findLastConfirmedMessage,
+  isOptimisticMessage,
+  lastConfirmedSeq,
+} from "@/domains/room/optimisticMessage";
 import type { useComposerFocus } from "@/domains/room/useComposerFocus";
 import type { useRoomDataSync } from "@/domains/room/useRoomDataSync";
 import { draftSnapshot } from "@/domains/room/useRoomDraft";
@@ -28,6 +34,7 @@ import type { MessageDescriptor } from "@/i18n";
 import type { Channel } from "@/services/channelApi";
 import { getGateServerDeviceId, useRemoteContext } from "@/services/remoteContext";
 import type {
+  CreateMessage,
   Member,
   MemberGroup,
   MessageDraft,
@@ -72,6 +79,7 @@ export type RoomInteractionsOptions = {
       channelId: string,
       draft: MessageDraft,
       snapshot: ReturnType<typeof draftSnapshot>,
+      onStart?: (request: CreateMessage) => void,
     ) => Promise<RoomMessage | undefined>;
     getLastError?: () => MessageDescriptor | null;
   };
@@ -224,7 +232,7 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     ) {
       return;
     }
-    const last = visibleMessages.value.at(-1);
+    const last = findLastConfirmedMessage(visibleMessages.value);
     if (last) {
       activity.presented(roomId, channelId, last.seq);
     }
@@ -352,7 +360,7 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     const message =
       visibleMessages.value.find((item) => item.id === messageId) ??
       queueMessages.value.find((item) => item.id === messageId);
-    if (message) {
+    if (message && !isOptimisticMessage(message)) {
       roomPanel.selectMessage(message);
       composer.value?.selectSenderIfEmpty(message.senderId);
     }
@@ -456,11 +464,51 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
         ? { capabilities: draft.capabilities.map((capability) => ({ ...capability })) }
         : {}),
     };
+    const currentSnapshot = snapshot.value;
+    const timelineFiltered =
+      Boolean(search.timelineFilterActive?.value) || Boolean(selectedMemberId.value);
+    const canOptimistic = Boolean(
+      currentSnapshot &&
+      !currentSnapshot.hasNewer &&
+      dataSync.messagesCurrent.value &&
+      !timelineFiltered,
+    );
+    let optimisticId: string | undefined;
     sendFailure.value = null;
     sending.value = true;
     try {
-      const sentMessage = await publication.send(roomId, channelId, draft, snapshotStr);
+      const sentMessage = await publication.send(
+        roomId,
+        channelId,
+        draft,
+        snapshotStr,
+        (request) => {
+          if (!canOptimistic || !currentSnapshot || !current()) {
+            return;
+          }
+          const humanMember =
+            currentSnapshot.members.find(
+              (member) => member.kind === "human" && !member.deletedAt,
+            ) ?? currentSnapshot.members.find((member) => member.kind === "human");
+          const optimisticMessage = buildOptimisticMessage({
+            publicationId: request.publicationId,
+            draft: draftCopy,
+            members: currentSnapshot.members,
+            groups: currentSnapshot.groups ?? [],
+            fallbackSenderName: displayMemberName(humanMember, "human"),
+            seq: lastConfirmedSeq(currentSnapshot.messages) + 1,
+          });
+          optimisticId = optimisticMessage.id;
+          roomsStore.insertOptimisticMessage(roomId, channelId, optimisticMessage);
+          void nextTick(() => {
+            if (current() && activeMainTab.value === "chat") {
+              timeline.value?.scrollToEnd();
+            }
+          });
+        },
+      );
       if (!sentMessage) {
+        roomsStore.removeOptimisticMessage(roomId, channelId, optimisticId);
         if (current()) {
           sendFailure.value = {
             scope,
@@ -474,20 +522,45 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
       sendFailure.value = null;
       toasts.success({ key: "notice.published" });
       if (!current()) {
+        roomsStore.confirmOptimisticMessage(roomId, channelId, optimisticId, sentMessage);
         return;
       }
       speech.stopSpeech();
+      selectedMemberId.value = undefined;
+      const latestSnapshot = snapshot.value;
+      const needsReload =
+        !latestSnapshot || latestSnapshot.hasNewer || !dataSync.messagesCurrent.value;
+      let confirmedMessage: RoomMessage = sentMessage;
+      if (needsReload) {
+        roomsStore.removeOptimisticMessage(roomId, channelId, optimisticId);
+        await dataSync.loadRoom({ preservePosition: false });
+        confirmedMessage =
+          visibleMessages.value.find((message) => message.id === sentMessage.id) ?? sentMessage;
+      } else {
+        confirmedMessage = roomsStore.confirmOptimisticMessage(
+          roomId,
+          channelId,
+          optimisticId,
+          sentMessage,
+        );
+      }
+      if (!current()) {
+        return;
+      }
       if (activeMainTab.value !== "tasks") {
-        roomPanel.selectMessage(sentMessage);
+        roomPanel.selectMessage(confirmedMessage);
       } else {
         savedChatPosition = undefined;
         savedChatQuery = undefined;
       }
-      selectedMemberId.value = undefined;
-      await dataSync.loadRoom({ preservePosition: false });
-      const latest = visibleMessages.value.at(-1);
-      if (current() && activeMainTab.value !== "tasks" && latest && latest.seq > sentMessage.seq) {
-        roomPanel.followLatestMessage(latest, sentMessage.id);
+      const latest = findLastConfirmedMessage(visibleMessages.value);
+      if (
+        current() &&
+        activeMainTab.value !== "tasks" &&
+        latest &&
+        latest.seq > confirmedMessage.seq
+      ) {
+        roomPanel.followLatestMessage(latest, confirmedMessage.id);
       }
     } finally {
       sending.value = false;

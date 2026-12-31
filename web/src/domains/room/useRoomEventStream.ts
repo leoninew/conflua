@@ -1,6 +1,7 @@
 import { nextTick, ref, type ComputedRef, type Ref } from "vue";
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
+import { findLastConfirmedMessage, isOptimisticMessage } from "@/domains/room/optimisticMessage";
 import { loadRoomEventUpdates, tasksChanged } from "@/domains/room/roomEventUpdates";
 import { normalizeSearchPreviewText } from "@/domains/room/roomSearchHighlight";
 import type { useMessageQueue } from "@/domains/room/useMessageQueue";
@@ -157,11 +158,15 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
           }
         }
         const signal = options.getSignal();
-        const retainedIds = new Set(current.messages.map((message) => message.id));
-        if (detailMessage.value) {
+        const retainedIds = new Set(
+          current.messages
+            .filter((message) => !isOptimisticMessage(message))
+            .map((message) => message.id),
+        );
+        if (detailMessage.value && !isOptimisticMessage(detailMessage.value)) {
           retainedIds.add(detailMessage.value.id);
         }
-        if (replyTo.value) {
+        if (replyTo.value && !isOptimisticMessage(replyTo.value)) {
           retainedIds.add(replyTo.value.id);
         }
         const { state, messages, deletedMessageIds } = await loadRoomEventUpdates(
@@ -200,7 +205,7 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
           return;
         }
         const wasAtEnd = timeline.value?.isAtEnd();
-        const previousLast = current.messages.at(-1);
+        const previousLast = findLastConfirmedMessage(current.messages);
         const previousSeq = previousLast?.seq ?? 0;
         if (deletedMessageIds.length > 0) {
           const deletedSet = new Set(deletedMessageIds);
@@ -226,10 +231,13 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
           replyTo.value = updatedReply;
         }
         current.eventId = page.nextEventId;
-        const newest = current.messages.at(-1);
+        const newest = findLastConfirmedMessage(current.messages);
         if (newest && newest.seq > previousSeq) {
+          const confirmedMessages = current.messages.filter(
+            (message) => !isOptimisticMessage(message),
+          );
           const speechPlan = planIncomingSpeech(
-            current.messages,
+            confirmedMessages,
             previousSeq,
             (senderId) => current.members.find((member) => member.id === senderId)?.kind,
           );
@@ -261,7 +269,7 @@ export function useRoomEventStream(options: RoomEventStreamOptions) {
             current.members.filter((member) => member.kind === "human").map((member) => member.id),
           );
           const channelName = options.getChannelName?.(channelId);
-          for (const item of current.messages) {
+          for (const item of confirmedMessages) {
             if (item.seq <= previousSeq) {
               continue;
             }
