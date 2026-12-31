@@ -1,5 +1,8 @@
-use serde::{Deserialize, Serialize};
+//! Shared desktop shell configuration defaults, window geometry, and localized shell strings.
+
 use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1200;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 800;
@@ -7,10 +10,9 @@ pub const MIN_WINDOW_WIDTH: u32 = 900;
 pub const MIN_WINDOW_HEIGHT: u32 = 600;
 pub const DEFAULT_BACKGROUND_COLOR: &str = "#f5f7fa";
 pub const DEFAULT_WINDOW_REVEAL_TIMEOUT_SECONDS: f64 = 3.0;
-pub const DEFAULT_CLOSE_BEHAVIOR: &str = "ask";
 pub const DEFAULT_LANGUAGE: &str = "zh-CN";
 
-/// Window geometry block inside the D02 `ready` payload.
+/// Initial and persisted main window geometry for the Tauri desktop shell.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowGeometry {
@@ -37,52 +39,7 @@ impl Default for WindowGeometry {
     }
 }
 
-/// D02 `ready` handshake payload matching Python `build_ready_payload`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct ReadyPayload {
-    pub url: String,
-    pub activation_token: String,
-    pub desktop_token: String,
-    pub user_root: String,
-    pub webview_data_dir: String,
-    pub background_color: String,
-    pub window: WindowGeometry,
-    pub close_behavior: String,
-    pub language: String,
-    pub window_reveal_timeout_seconds: f64,
-    pub messages: BTreeMap<String, String>,
-}
-
-/// D02 `error` handshake payload matching Python `build_error_payload`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct ErrorPayload {
-    pub code: String,
-    pub message: String,
-    pub log_path: String,
-}
-
-/// D02 sidecar JSON Lines events emitted on stdout.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "event", rename_all = "lowercase")]
-pub enum SidecarEvent {
-    Ready(Box<ReadyPayload>),
-    Error(ErrorPayload),
-    Activate,
-    Stopped,
-}
-
-impl SidecarEvent {
-    /// Format as a single compact UTF-8 JSON line terminated with `\n`.
-    pub fn to_json_line(&self) -> Result<String, serde_json::Error> {
-        let mut line = serde_json::to_string(self)?;
-        line.push('\n');
-        Ok(line)
-    }
-}
-
-/// Localized desktop shell messages matching `src/conflua/bootstrap/desktop/host/messages.py`.
+/// Localized desktop shell messages (`zh-CN` default, `en` when English is selected).
 pub fn shell_messages(language: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     if language.eq_ignore_ascii_case("en") {
@@ -127,47 +84,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ready_event_serializes_compact_single_line_with_required_keys() {
-        let event = SidecarEvent::Ready(Box::new(ReadyPayload {
-            url: "http://127.0.0.1:4123".into(),
-            activation_token: "act-1".into(),
-            desktop_token: "tok-1".into(),
-            user_root: "/tmp/user".into(),
-            webview_data_dir: "/tmp/user/desktop/webview".into(),
-            background_color: DEFAULT_BACKGROUND_COLOR.into(),
-            window: WindowGeometry::default(),
-            close_behavior: DEFAULT_CLOSE_BEHAVIOR.into(),
-            language: DEFAULT_LANGUAGE.into(),
-            window_reveal_timeout_seconds: DEFAULT_WINDOW_REVEAL_TIMEOUT_SECONDS,
-            messages: shell_messages(DEFAULT_LANGUAGE),
-        }));
-        let line = event.to_json_line().expect("serialize");
-        assert!(line.ends_with('\n'));
-        assert_eq!(line.trim_end().lines().count(), 1);
-        let parsed: serde_json::Value = serde_json::from_str(&line).expect("parse");
-        for key in [
-            "event",
-            "url",
-            "activationToken",
-            "desktopToken",
-            "userRoot",
-            "webviewDataDir",
-            "backgroundColor",
-            "window",
-            "closeBehavior",
-            "language",
-            "windowRevealTimeoutSeconds",
-            "messages",
-        ] {
-            assert!(parsed.get(key).is_some(), "missing key {key}");
-        }
-        assert_eq!(parsed["event"], "ready");
-    }
-
-    #[test]
-    fn stopped_event_matches_d02() {
-        let line = SidecarEvent::Stopped.to_json_line().expect("serialize");
-        assert_eq!(line, "{\"event\":\"stopped\"}\n");
+    fn window_geometry_default_serializes_with_camel_case_keys() {
+        let geom = WindowGeometry::default();
+        let val = serde_json::to_value(&geom).expect("serialize");
+        assert_eq!(val["width"], DEFAULT_WINDOW_WIDTH);
+        assert_eq!(val["height"], DEFAULT_WINDOW_HEIGHT);
+        assert_eq!(val["x"], serde_json::Value::Null);
+        assert_eq!(val["y"], serde_json::Value::Null);
+        assert_eq!(val["maximized"], false);
+        assert_eq!(val["minWidth"], MIN_WINDOW_WIDTH);
+        assert_eq!(val["minHeight"], MIN_WINDOW_HEIGHT);
+        let roundtrip: WindowGeometry = serde_json::from_value(val).expect("deserialize");
+        assert_eq!(roundtrip, geom);
     }
 
     #[test]
@@ -184,6 +112,7 @@ mod tests {
         ];
         for lang in ["zh-CN", "en"] {
             let msgs = shell_messages(lang);
+            assert_eq!(msgs.len(), expected.len());
             for key in expected {
                 assert!(msgs.contains_key(key), "missing {key} for {lang}");
             }

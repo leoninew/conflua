@@ -13,7 +13,7 @@ Download the matching package from [GitHub Releases](https://github.com/leoninew
 
 > After auto-upgrading from legacy `v0.228.0` / `v0.237.1` PyWebView builds, the Windows CLI changes from `conflua.com` to `conflua-cli.exe`, and the macOS CLI moves from `Contents/MacOS/conflua` to `Contents/Resources/backend/conflua-cli`.
 
-Run `<binary> --help` for full flags, or `uv run --locked conflua` inside a source checkout. Run `conflua --version` to print the installed version.
+Run `<binary> --help` for full flags; inside a source checkout, use `cargo run --locked -p conflua-cli -- ...` (or run `make install` first to install the local `conflua` binary). Run `conflua --version` to print the installed version.
 
 ## Command Tree {#cli-commands}
 

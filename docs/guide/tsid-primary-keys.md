@@ -2,27 +2,27 @@
 
 ## 结论
 
-对 Conflua 当前的单实例 `make webapi` 开发运行和单实例桌面端（Tauri sidecar），`tsidpy==1.1.5` 生成的 TSID 可用于 SQLite 文本主键。写入同一数据库的服务实例必须避免并发共用相同发号节点。
+对 Conflua 当前的单实例 `make webapi`（Rust `conflua-server`）开发运行和单实例桌面端（Tauri 2 单进程嵌入式后端），`crates/conflua-domain/src/tsid.rs` 生成的 TSID 可用于 SQLite 文本主键。写入同一数据库的服务实例必须避免并发共用相同发号节点。
 
-当前 `new_tsid` 使用进程内共享生成器，默认节点为 `0`。应用启动时会自动读取配置 `database.tsid_node`（环境变量 `CONFLUA_DATABASE__TSID_NODE`，范围 `0..1023`）并通过线程安全的 `configure_tsid_node(...)` 切换默认生成器的节点位。生成器的线程锁能协调同一进程内的线程，但不能协调独立进程。发生数据库主键冲突时，SQLite 会拒绝写入；业务事务会回滚，不会覆盖已有记录，但请求会失败。
+当前 `conflua_domain::tsid::new_tsid` 使用进程内共享生成器，默认节点为 `0`。应用启动时会自动读取配置 `database.tsid_node`（环境变量 `CONFLUA_DATABASE__TSID_NODE`，范围 `0..1023`）并通过线程安全的 `configure_tsid_node(...)` 切换默认生成器的节点位。生成器的进程内锁能协调同一进程内的并发任务与线程，但不能协调独立进程。发生数据库主键冲突时，SQLite 会拒绝写入；业务事务会回滚，不会覆盖已有记录，但请求会失败。
 
 ## 本项目的运行方式
 
 ### `make webapi`
 
-Makefile 默认使用 `debug` profile，启动参数由 `config/config.yaml`、`.env.debug` 和环境变量共同决定。仓库中的 `config/config.yaml` 默认 `reload: false`；本次评估工作区读取到的 debug 生效值为 `reload: true`。启用 reload 时，项目的 `DevelopmentReload` supervisor 同一时刻只运行一个服务子进程，重载时等待旧进程退出后再启动新进程。因此，正常 reload 本身不会形成多个同时发号的服务子进程。
+`make webapi` 默认以 `CONFLUA_PROFILE=debug` 启动单个 `conflua-server` 进程，配置由 `.env.<profile>`（或 `~/.conflua/.env`）与环境变量共同决定。单个 `conflua-server` 进程内所有异步请求共享同一进程级 TSID 生成器，由进程内互斥锁串行分配同毫秒序号。
 
-普通 Uvicorn 启动未在项目代码中指定 worker 数，默认是一个 worker。不过 Uvicorn 会读取 `WEB_CONCURRENCY`：当 reload 关闭且该变量设为大于 `1` 时，会启动多个 worker。要让多个 worker 访问同一数据库，不能直接沿用默认节点 `0`。reload 重启会重建进程内生成器，计数状态不持久化；极端情况下若重启后复用相同时间和初始计数，仍有重复可能。
+若人工在同一机器或容器集群中启动多个 `conflua-server` 实例并指向同一数据库（例如共享 PostgreSQL），不可沿用相同的默认节点 `0`，必须为每个同时活跃的发号进程分配唯一的 `CONFLUA_DATABASE__TSID_NODE`。开发数据库默认位于工作目录下的 `data/conflua.db`。
 
-开发数据库默认位于工作目录下的 `data/conflua.db`。
+### 桌面端（Tauri 2 单进程）
 
-### 桌面端（Tauri sidecar）
+`make desktop` 与正式桌面安装包均采用单进程形态：Tauri 2 主进程通过 `conflua-desktop-runtime` 在共享 Tokio 运行时内直接承载业务后端，并通过 `DesktopInstanceLock`（`~/.conflua/desktop.lock`）防止同一用户数据目录启动多个桌面实例。进程内所有 HTTP 请求与后台调度任务共享同一 TSID 生成器。
 
-`make desktop` 启动 Tauri 2 桌面外壳及单一 Python sidecar 进程（`conflua desktop-host`）。sidecar 在该进程内创建一个 `conflua-api` 服务线程，Uvicorn 使用已构造的应用对象并明确设置 `reload=False`。按此启动方式，线程共享同一进程的 TSID 生成器，由生成器锁协调。
+桌面数据库默认位于 `~/.conflua/data/conflua.db`。开发服务 `make webapi` 和桌面端默认都绑定 `127.0.0.1:9081`（桌面端支持端口冲突自动顺延回退），且默认数据库路径相互隔离。若通过显式修改数据库配置使两个独立进程同时写入同一数据库，仍存在相同节点的多进程冲突风险；项目不会为多个并发进程自动分配节点。
 
-桌面数据库默认位于 `~/.conflua/data/conflua.db`。开发 API 和桌面端默认都绑定 `127.0.0.1:9081`，通常不能同时占用该端口；两者默认数据库路径也不同。若通过更改端口和数据库配置使两个应用进程同时写同一数据库，仍会有相同节点的多进程冲突风险。项目没有为多个并发实例自动分配节点。
+## SQLite 主键压力测试（历史评估基准样本）
 
-## SQLite 主键压力测试
+> 注：以下压力测试数据保留自早期 TSID 主键选型评估样本（使用独立进程写入内存 SQLite 探测表验证同节点 vs 异节点冲突概率），用于说明跨进程节点隔离原则，不代表日常请求失败率。
 
 测试使用独立进程生成 ID，并逐条插入内存 SQLite 表：
 
@@ -43,15 +43,13 @@ CREATE TABLE pk_probe (id TEXT NOT NULL PRIMARY KEY);
 
 ## 数据与顺序验证
 
-- TSID 作为 13 字符大写文本保存；隔离表验证并发生成的 TSID 可作为主键和外键写入，并保持数字排序。
-- 发布消息会持久化消息与投递的 TSID；使用相同发布标识重放时返回原消息。
-- 模拟后续消息的 TSID 字符串小于前一条消息，列表和游标分页仍按消息 `seq` 返回；业务顺序不依赖 TSID 字符串顺序。事件使用 `event_id`。
-- 当前项目验证器将 TSID 限定在 SQLite 有符号 64 位范围，按 TSID epoch 推算，上界时间约为 2089-09-06。达到范围边界前需要重新评估标识方案。
-
-重复主键比例压力测试是一次性临时脚本，使用内存 SQLite，不触及项目数据库。
+- TSID 作为 13 字符大写 Crockford Base32 文本保存；Rust `conflua-domain::tsid` 与既有 13 位文本格式 100% 兼容并保持单调排序特性。
+- 发布消息会持久化消息与投递的 TSID；使用相同 `publication_id` 重放时返回原消息。
+- 列表和游标分页按消息 `seq` 排序，事件按 `event_id` 排序；业务顺序不依赖 TSID 字符串顺序。
+- TSID 限定在 SQLite 有符号 64 位范围，按 TSID epoch 推算，上界时间约为 2089-09-06。达到范围边界前需要重新评估标识方案。
 
 ## 使用建议
 
-- 当前 `make webapi` 和单实例桌面端可继续使用 TSID；开发环境确认 reload/worker 的有效配置。
-- 不要让多个 worker 或多个 Conflua 进程共用默认节点 `0` 并写入同一数据库。开发服务与桌面默认使用不同数据库，但同时启动时要注意默认端口冲突。
-- 若多个进程共享同一数据库，必须通过 `database.tsid_node` / `CONFLUA_DATABASE__TSID_NODE`（`0..1023`）为每个同时活跃的发号进程分配互不重复的节点；不要由每个进程随机选节点。还要单独验证重启、时钟回拨和节点回收策略。
+- 当前单实例 `make webapi`（`conflua-server`）和单进程 Tauri 2 桌面端可继续使用 TSID 默认节点 `0`。
+- 不要让多个独立 Conflua 服务进程共用默认节点 `0` 并写入同一数据库。
+- 若多个进程共享同一数据库，必须通过 `CONFLUA_DATABASE__TSID_NODE`（`0..1023`）为每个同时活跃的发号进程分配互不重复的节点；不要由每个进程随机选节点，同时需结合部署环境评估重启、时钟回拨和节点回收策略。

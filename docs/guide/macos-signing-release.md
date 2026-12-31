@@ -72,7 +72,7 @@ openssl x509 -noout -fingerprint -sha1 -inform DER -in data/conflua-macos-codesi
 
 ## 2. 本地签名打包与校验
 
-`scripts/desktop_build.py` 与 `scripts/desktop_restart.py` 统一读取以下环境变量（优先级：**终端环境变量 > 仓库根 `.env.release`**）。这些键已加入 `src/conflua/bootstrap/config.py` 的 `_CLIENT_ENVIRONMENT_VARIABLES`，写入 `.env.release` 不会影响运行时 `load_settings()`。
+`scripts/desktop_build.py` 与 `scripts/desktop_restart.py` 统一读取以下环境变量（优先级：**终端环境变量 > 仓库根 `.env.release`**）。这些签名专用环境变量不会被 Rust 运行时配置加载（`crates/conflua-domain/src/config.rs`、`conflua-server` 与 `conflua-desktop-runtime` 仅读取已知运行时配置键）消费或拒收，写入 `.env.release` 不影响应用运行。
 
 | 变量名 | 默认行为与说明 |
 | --- | --- |

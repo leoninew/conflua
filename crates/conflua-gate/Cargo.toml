@@ -22,25 +22,25 @@ clap.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 hex.workspace = true
-http = "1"
-http-body-util = "0.1"
-hyper = { version = "1", features = ["server", "http1", "http2"] }
-hyper-util = { version = "0.1", features = ["server-auto", "tokio", "http1", "http2"] }
-ipnet = "2"
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+ipnet.workspace = true
 mime_guess.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
 regex.workspace = true
 rustls.workspace = true
-rustls-pki-types = "1"
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-subtle = "2"
+subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
-tower-service = "0.3"
+tokio-rustls.workspace = true
+tower-service.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true

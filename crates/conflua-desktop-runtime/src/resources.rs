@@ -7,7 +7,7 @@ use conflua_domain::config::resolve_path;
 /// Return packaged resource root candidates relative to the running executable.
 ///
 /// Supports both:
-/// 1. Windows / flat sidecar layout: `<exe_dir>/_internal/resources`
+/// 1. Windows / flat packaged layout: `<exe_dir>/_internal/resources`
 /// 2. macOS single-process `.app` layout: `<exe_dir>/../Resources/backend/_internal/resources`
 pub fn bundled_resources_candidates(exe_path: Option<&Path>) -> Vec<PathBuf> {
     let Some(exe_dir) = exe_path.and_then(Path::parent) else {

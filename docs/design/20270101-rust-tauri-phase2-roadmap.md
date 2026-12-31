@@ -1,6 +1,6 @@
 # Phase II 核心业务全 Rust 与 Tauri 原生化实施蓝图
 
-最后修改时间: 2027-01-01 00:39:00
+最后修改时间: 2027-01-01 04:20:00
 
 本文档基于主线 `develop @ a5ad7a7a` 的实测代码与耦合盘点，将 [20261228-pure-rust-evolution-assessment.md](./20261228-pure-rust-evolution-assessment.md) 中粗粒度的 Phase II（Stage 6 [20261228-rust-native-tauri-fusion.md](../intent/20261228-rust-native-tauri-fusion.md) 与 Stage 7 [20261228-rust-architecture-and-debt-cleanup.md](../intent/20261228-rust-architecture-and-debt-cleanup.md)）细化为**由浅入深、严格对等实现、无实施期未决项、可逐项自主推进验证和提交的 4 个实施阶段与 10 个 `/conflua:flow` 任务**，最终达成**核心业务 100% 纯 Rust 化**与 **Tauri 2 真单进程原生融合**。
 
@@ -103,3 +103,36 @@ flowchart TB
 待本轮 10 个 Flow 全部交付后再独立评估：
 1. **工程脚本 `xtask` 化与契约测试 Rust 化**：将 `scripts/` 收编为 Cargo `xtask`、将 `tests/contract/` 高价值用例迁入 Rust 集成测试，实现开发机与 CI 零 Python 依赖；
 2. **移动端技术栈评估**：评估 `mobile/`（Capacitor 9 + Kotlin Android）是否长期保持原生壳或引入共享 Rust 核心原语。
+
+## 5. Phase II 完工状态与核心实测成果
+
+4 个阶段共 10 个 `/conflua:flow` 任务（`Flow 1.1`–`Flow 4.1`）已全部实施并通过终局全栈验证，核心业务达成 **100% 纯 Rust** 与 **Tauri 2 单进程原生融合**。
+
+### 5.1 交付闭环总览
+
+| 阶段 | Flow | 状态 | 交付结果 |
+| --- | --- | --- | --- |
+| 阶段一 | `1.1` `rust-dev-entrypoints-and-version-ssot` | 已交付（`9b76c758`） | `make webapi`/`migrate`/`install`/`uninstall` 切至 Rust，根 `Cargo.toml` 确立为版本唯一真源 |
+| 阶段一 | `1.2` `rust-claude-session-hook` | 已交付（`920cae35`） | `conflua hook claude-session-start` 收编至 Rust CLI，删除 `export_session_id.py` |
+| 阶段一 | `1.3` `retire-python-backend-and-pyinstaller` | 已交付（`cfef7fdc`） | 彻底退役 `src/conflua/`、PyInstaller `backend.spec`、Alembic Python 脚手架与旧 Python 后端单测 |
+| 阶段二 | `2.1` `tauri-embedded-backend-single-process` | 已交付（`ce472b1a`） | 新增 `crates/conflua-desktop-runtime`，Rust 后端直嵌 Tauri 2 主进程，拆除 D02 sidecar/`ureq`/Job Object |
+| 阶段二 | `2.2` `tauri-native-control-plane-ipc` | 已交付（`ea346cc3`） | 桌面控制面全面迁至 Tauri 2 原生 IPC + Event，彻底拆除 21 条 `/local/desktop/*` HTTP/SSE 路由与 token |
+| 阶段二 | `2.3` `thin-rust-cli-and-single-process-packaging` | 已交付（`8d5ea705`） | 拆离 `conflua-cli` 全部服务端依赖产出极薄 CLI，适配单进程打包、升级兼容布局与 `--smoke-embedded` |
+| 阶段三 | `3.1` `rust-conflua-protocol-crate` | 已交付（`61ed83d8`） | 抽取零重依赖 `crates/conflua-protocol` 与 `fixtures/v1/` 黄金向量，`conflua-remote` 切换直接消费 |
+| 阶段三 | `3.2` `rust-conflua-gate-service` | 已交付（`01337e45`） | 新增纯 Rust `crates/conflua-gate`（零 OpenSSL），100% 行为对等复刻 Go `gate/` 并完成双实现黑盒对拍 |
+| 阶段三 | `3.3` `rust-gate-cutover-and-go-retirement` | 已交付（`d837406c`） | 黄金向量、`gate/Dockerfile*`、`Makefile` 与契约测试全量切至 Rust `conflua-gate`，彻底退役 Go 源码与 `go.mod`/`go.sum` |
+| 阶段四 | `4.1` `rust-core-architecture-debt-cleanup` | 已交付（终局验收通过） | 10 处 3k–7.8k 行巨型 Rust 文件零行为变更拆解、删除废弃 `sidecar.rs`、统一 workspace 依赖与全仓文档收口 |
+
+### 5.2 核心实测指标对比
+
+| 指标 | Phase II 基线（`a5ad7a7a`） | Phase II 终局实测（`Flow 4.1`） | 变化说明 |
+| --- | --- | --- | --- |
+| 遗留 Python 核心后端 `src/conflua/` | `64,037` 行 + `52,147` 行旧单测 | **0 行（已删除）** | 维护脚本与黑盒契约测试保留轻量 `pyproject.toml`（`package = false`） |
+| Go 中继源码 `gate/**/*.go` | `29` 文件 / `8,773` 行 | **0 文件 / 0 行（已删除）** | 仅保留 `gate/Dockerfile` 与 `gate/Dockerfile.cn`（构建 Rust `conflua-gate`） |
+| Rust 核心规模（12 crates + `desktop/`） | `9` crates / `181` `.rs` / `140,172` 行 | **`12` crates + `desktop/` / `264` `.rs` / `154,514` 行** | 完整吸收桌面单进程与公网中继网关，模块层次单向无环 |
+| 10 处巨型 Rust 单文件（`> 3,000` 行） | `10` 文件合计 `44,224` 行（最大 `7,843` 行） | **52 个生产子文件（最大 `1,066` 行，全部 `≤ 1,200` 行）+ 10 个独立 `tests.rs`** | 严格零行为变更，全部公开与 `pub(crate)` 符号再导出 |
+| 极薄 `conflua-cli` release 二进制（macOS arm64） | `~21.53 MiB`（内嵌 `axum`/`conflua-http`） | **`11.72 MiB`（`12,289,056` bytes）** | 体积缩减 `45.6%`，零服务端与 HTTP 框架依赖 |
+| 单进程 `Conflua.app` / ZIP（macOS arm64） | 双进程 Tauri + Rust sidecar | **`Conflua.app` `71 MiB` / ZIP `28.58 MiB`（`29,966,752` bytes）** | 保持 `_internal/resources/` 与薄 CLI 布局，兼容存量客户端原地升级 |
+| 单进程无头冒烟（`--smoke-embedded`） | 双进程 D02 JSON Lines 启动 | **就绪 `32.08 ms`，RSS `30.48 MiB`** | 含 `/healthz`、`/static/`、`/local/desktop/shell=404`、托盘 PNG、薄 CLI 与 stdio MCP 闭环验证 |
+| 纯 Rust `build/gate`（macOS arm64） | Go `gate` 二进制 | **`7.01 MiB`（`7,353,584` bytes），零外部 OpenSSL 动态链接** | [Flow 3.3 压测验证](../verification/20270101-rust-gate-cutover-and-go-retirement.md)：12 实例并发代理 `5,959 req/s`、64 并发流大载荷背压 `167.6 MiB/s`（`64/64` 槽位回收）、WS 1,200 帧突发 `69,902 msg/s` |
+| 全栈终局自动化验证 | 含遗留 Python 后端单测 | **`make check` 全绿；`make test`（Python `214` + Web `210` 文件/`1,428` + Rust `502`）；`make gate-test`（`52`）；`pytest tests/contract`（`94` 全通过）** | 全部黑盒 HTTP / CLI / MCP / 远程访问 / Worktree / 升级回滚契约 100% 通过 |

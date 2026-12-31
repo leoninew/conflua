@@ -244,12 +244,25 @@ where
 }
 
 #[derive(Debug)]
-#[allow(dead_code)]
 pub(crate) enum StdioRpcError {
     Io(String),
     Timeout,
     Rejected { code: i64, message: String },
 }
+
+impl std::fmt::Display for StdioRpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(msg) => write!(f, "stdio RPC I/O error: {msg}"),
+            Self::Timeout => write!(f, "stdio RPC timed out"),
+            Self::Rejected { code, message } => {
+                write!(f, "stdio RPC rejected (code {code}): {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for StdioRpcError {}
 
 /// Timeout-protected async stdio JSON-RPC 2.0 session for local CLI diagnostics.
 /// Guarantees child process termination and reaping on close or drop (no orphan processes).

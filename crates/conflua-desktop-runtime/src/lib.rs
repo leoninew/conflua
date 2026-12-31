@@ -29,7 +29,7 @@ use conflua_desktop_host::{
     RuntimeError, UpdaterMode, REMOTE_ACCESS_UPDATED_EVENT_NAME,
 };
 use conflua_domain::config::{default_user_data_root, resolve_path, AppPaths};
-use conflua_domain::sidecar::{
+use conflua_domain::desktop_shell::{
     shell_messages, WindowGeometry, DEFAULT_BACKGROUND_COLOR, DEFAULT_LANGUAGE,
     DEFAULT_WINDOW_REVEAL_TIMEOUT_SECONDS,
 };

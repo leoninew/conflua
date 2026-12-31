@@ -13,7 +13,7 @@
 
 > 从旧版 `v0.228.0` / `v0.237.1` PyWebView 自动跨壳升级后，Windows CLI 由 `conflua.com` 换为 `conflua-cli.exe`，macOS CLI 由 `Contents/MacOS/conflua` 调整为 `Contents/Resources/backend/conflua-cli`。
 
-在终端执行 `<可执行文件> --help` 查看完整参数；源码仓库中可用 `uv run --locked conflua` 替代示例中的 `conflua`。运行 `conflua --version` 查看当前安装版本。
+在终端执行 `<可执行文件> --help` 查看完整参数；源码仓库中可使用 `cargo run --locked -p conflua-cli -- ...`（或先执行 `make install` 安装本地 `conflua` 命令）替代示例中的 `conflua`。运行 `conflua --version` 查看当前安装版本。
 
 ## 命令树 {#cli-commands}
 
