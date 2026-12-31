@@ -64,6 +64,7 @@ WORKSPACE_PACKAGE_NAMES: tuple[str, ...] = (
     "conflua-storage",
     "conflua-workspace",
     "conflua-desktop-host",
+    "conflua-desktop-runtime",
     "conflua-remote",
     "conflua-runtimes",
     "conflua-http",

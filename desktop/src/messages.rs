@@ -1,4 +1,5 @@
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 /// Maximum tray tooltip length matching WinForms `NotifyIcon.Text` (63 chars).
 pub const TRAY_TOOLTIP_MAX_LENGTH: usize = 63;
@@ -121,7 +122,7 @@ fn detect_macos_system_locale() -> Option<Locale> {
     None
 }
 
-/// Optional localized message overrides passed by sidecar `ready` payload.
+/// Optional localized message overrides passed from embedded desktop launch metadata.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeMessagesOverride {
@@ -143,6 +144,23 @@ pub struct NativeMessagesOverride {
     pub tray_tooltip_unread: Option<String>,
     #[serde(alias = "tray_tooltip_unread_count")]
     pub tray_tooltip_unread_count: Option<String>,
+}
+
+impl NativeMessagesOverride {
+    pub fn from_map(map: &BTreeMap<String, String>) -> Self {
+        let get = |camel: &str, snake: &str| map.get(camel).or_else(|| map.get(snake)).cloned();
+        Self {
+            exit_title: get("exitTitle", "exit_title"),
+            exit_body: get("exitBody", "exit_body"),
+            startup_failed: get("startupFailed", "startup_failed"),
+            log_file: get("logFile", "log_file"),
+            tray_open: get("trayOpen", "tray_open"),
+            tray_quit: get("trayQuit", "tray_quit"),
+            tray_tooltip: get("trayTooltip", "tray_tooltip"),
+            tray_tooltip_unread: get("trayTooltipUnread", "tray_tooltip_unread"),
+            tray_tooltip_unread_count: get("trayTooltipUnreadCount", "tray_tooltip_unread_count"),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -2216,8 +2216,36 @@ pub fn start_live_runtimes_with_schema_and_images_root(
     images_root: Option<PathBuf>,
     sqlite_db_path: Option<PathBuf>,
 ) -> (Arc<LiveRuntimeAdapter>, RuntimeBackgroundHandle) {
+    start_live_runtimes_with_schema_images_and_exe(
+        conflua_url,
+        user_root,
+        storage,
+        preferences,
+        pg_schema,
+        images_root,
+        sqlite_db_path,
+        None,
+    )
+}
+
+/// Same as [`start_live_runtimes_with_schema_and_images_root`], also allowing callers (such as
+/// the embedded desktop runtime) to pass an explicit `current_exe` for MCP CLI resolution.
+#[allow(clippy::too_many_arguments)]
+pub fn start_live_runtimes_with_schema_images_and_exe(
+    conflua_url: impl Into<String>,
+    user_root: PathBuf,
+    storage: Storage,
+    preferences: Arc<PreferencesStore>,
+    pg_schema: Option<String>,
+    images_root: Option<PathBuf>,
+    sqlite_db_path: Option<PathBuf>,
+    current_exe: Option<&Path>,
+) -> (Arc<LiveRuntimeAdapter>, RuntimeBackgroundHandle) {
     let prefs_fn = Arc::new(move || preferences.load().unwrap_or_default());
-    let cfg = RuntimeManagerConfig::new(conflua_url, user_root.clone());
+    let cfg = match current_exe {
+        Some(exe) => RuntimeManagerConfig::new_with_exe(conflua_url, user_root.clone(), Some(exe)),
+        None => RuntimeManagerConfig::new(conflua_url, user_root.clone()),
+    };
     let manager = Arc::new(RuntimeManager::new(cfg, prefs_fn));
     let external_sessions = ExternalSessionTracker::default();
     let adapter = Arc::new(LiveRuntimeAdapter::new_with_external_sessions(

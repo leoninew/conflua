@@ -14,6 +14,6 @@ pub mod terminal;
 pub mod traits;
 
 pub use manager::{
-    domain_to_runtime, runtime_to_domain, PreferencesSnapshotFn, RuntimeManager,
-    RuntimeManagerConfig,
+    domain_to_runtime, resolve_cli_executable, runtime_to_domain, PreferencesSnapshotFn,
+    RuntimeManager, RuntimeManagerConfig,
 };

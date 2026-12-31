@@ -751,6 +751,9 @@ dependencies = [
 name = "conflua-desktop"
 version = "0.251.0"
 dependencies = [
+ "conflua-desktop-host",
+ "conflua-desktop-runtime",
+ "conflua-domain",
  "serde",
  "serde_json",
  "tauri",
@@ -760,7 +763,6 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
- "ureq",
  "url",
  "windows-sys 0.101.0",
 ]
@@ -785,6 +787,29 @@ dependencies = [
  "tracing",
  "url",
  "zip",
+]
+
+[[package]]
+name = "conflua-desktop-runtime"
+version = "0.251.0"
+dependencies = [
+ "axum",
+ "conflua-desktop-host",
+ "conflua-domain",
+ "conflua-http",
+ "conflua-remote",
+ "conflua-storage",
+ "conflua-workspace",
+ "dotenvy",
+ "futures-util",
+ "reqwest",
+ "rustls",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.26",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -6191,31 +6216,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
-name = "ureq"
-version = "3.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b019e091c7f0b7d69ff216293c10bfaffc2073516b55ee4bb38e897fbed17559"
-dependencies = [
- "base64 0.23.1",
- "log",
- "percent-encoding",
- "ureq-proto",
- "utf8-zero",
-]
-
-[[package]]
-name = "ureq-proto"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c52bf72dd94070b2931265ffa590a5a6db92a6878e1795ce0c5591196edb0704"
-dependencies = [
- "base64 0.23.1",
- "http",
- "httparse",
- "log",
-]
-
-[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6239,12 +6239,6 @@ dependencies = [
  "serde",
  "url",
 ]
-
-[[package]]
-name = "utf8-zero"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"

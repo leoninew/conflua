@@ -1,0 +1,30 @@
+[package]
+name = "conflua-desktop-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Headless embedded desktop backend assembly for the Conflua Tauri shell"
+
+[dependencies]
+conflua-desktop-host.workspace = true
+conflua-domain.workspace = true
+conflua-http.workspace = true
+conflua-remote.workspace = true
+conflua-storage.workspace = true
+conflua-workspace.workspace = true
+
+axum.workspace = true
+dotenvy.workspace = true
+futures-util.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+tempfile.workspace = true

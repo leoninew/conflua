@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -98,15 +98,60 @@ pub struct RuntimeManagerConfig {
     pub model_cache_ttl: Duration,
 }
 
+/// Resolve the `conflua-cli` executable path injected into managed agent MCP server configs.
+///
+/// Precedence:
+/// 1. If `current_exe` itself has file stem `conflua-cli` (case-insensitive), keep it as-is.
+/// 2. Probe sibling `<exe_dir>/conflua-cli[.exe]` (Windows packaged install & Cargo dev builds).
+/// 3. Probe macOS single-process `.app` layout `<exe_dir>/../Resources/backend/conflua-cli`.
+/// 4. Fall back to `"conflua"` (resolved via `$PATH`); never return a GUI shell binary or
+///    `conflua-server`, neither of which implements the `mcp` subcommand.
+pub fn resolve_cli_executable(current_exe: Option<&Path>) -> String {
+    if let Some(exe) = current_exe {
+        if exe
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("conflua-cli"))
+        {
+            return exe.display().to_string();
+        }
+        if let Some(exe_dir) = exe.parent() {
+            let names: &[&str] = if cfg!(windows) {
+                &["conflua-cli.exe", "conflua-cli"]
+            } else {
+                &["conflua-cli", "conflua-cli.exe"]
+            };
+            let mut dirs = vec![exe_dir.to_path_buf()];
+            if let Some(contents_dir) = exe_dir.parent() {
+                dirs.push(contents_dir.join("Resources").join("backend"));
+            }
+            for dir in dirs {
+                for name in names {
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        return candidate.display().to_string();
+                    }
+                }
+            }
+        }
+    }
+    "conflua".to_string()
+}
+
 impl RuntimeManagerConfig {
     pub fn new(conflua_url: impl Into<String>, user_root: PathBuf) -> Self {
-        let cli_executable = std::env::current_exe()
-            .ok()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "conflua-cli".to_string());
+        let current_exe = std::env::current_exe().ok();
+        Self::new_with_exe(conflua_url, user_root, current_exe.as_deref())
+    }
+
+    pub fn new_with_exe(
+        conflua_url: impl Into<String>,
+        user_root: PathBuf,
+        current_exe: Option<&Path>,
+    ) -> Self {
         Self {
             conflua_url: conflua_url.into(),
-            cli_executable,
+            cli_executable: resolve_cli_executable(current_exe),
             user_root,
             default_timeout: Duration::from_secs(30),
             session_name_max_length: 40,
@@ -3379,5 +3424,78 @@ for line in sys.stdin:
         );
 
         mgr.shutdown().await;
+    }
+
+    #[test]
+    fn resolve_cli_executable_handles_cli_self_windows_macos_dev_and_fallback() {
+        let dir = tempdir().unwrap();
+
+        // 1. Direct conflua-cli executable keeps itself verbatim.
+        let cli_unix = dir.path().join("bin").join("conflua-cli");
+        assert_eq!(
+            resolve_cli_executable(Some(&cli_unix)),
+            cli_unix.display().to_string()
+        );
+        let cli_win = dir.path().join("bin").join("conflua-cli.exe");
+        assert_eq!(
+            resolve_cli_executable(Some(&cli_win)),
+            cli_win.display().to_string()
+        );
+
+        // 2. Windows packaged layout & Cargo dev target/ dir resolve sibling conflua-cli[.exe].
+        let win_dir = dir.path().join("install-win");
+        fs::create_dir_all(&win_dir).unwrap();
+        let win_gui = win_dir.join("conflua.exe");
+        let win_cli = win_dir.join("conflua-cli.exe");
+        fs::write(&win_gui, b"gui").unwrap();
+        fs::write(&win_cli, b"cli").unwrap();
+        assert_eq!(
+            resolve_cli_executable(Some(&win_gui)),
+            win_cli.display().to_string()
+        );
+
+        let dev_dir = dir.path().join("target").join("debug");
+        fs::create_dir_all(&dev_dir).unwrap();
+        let dev_gui = dev_dir.join("conflua");
+        let dev_cli = dev_dir.join("conflua-cli");
+        fs::write(&dev_gui, b"gui").unwrap();
+        fs::write(&dev_cli, b"cli").unwrap();
+        assert_eq!(
+            resolve_cli_executable(Some(&dev_gui)),
+            dev_cli.display().to_string()
+        );
+
+        // 3. macOS single-process .app resolves Contents/Resources/backend/conflua-cli.
+        let app_contents = dir.path().join("Conflua.app").join("Contents");
+        let mac_macos = app_contents.join("MacOS");
+        let mac_backend = app_contents.join("Resources").join("backend");
+        fs::create_dir_all(&mac_macos).unwrap();
+        fs::create_dir_all(&mac_backend).unwrap();
+        let mac_gui = mac_macos.join("conflua");
+        let mac_cli = mac_backend.join("conflua-cli");
+        fs::write(&mac_gui, b"gui").unwrap();
+        fs::write(&mac_cli, b"cli").unwrap();
+        assert_eq!(
+            resolve_cli_executable(Some(&mac_gui)),
+            mac_cli.display().to_string()
+        );
+
+        // 4. Missing sibling CLI falls back to "conflua" (never returns GUI or conflua-server).
+        let isolated = dir.path().join("isolated");
+        fs::create_dir_all(&isolated).unwrap();
+        let solo_gui = isolated.join("conflua");
+        let solo_server = isolated.join("conflua-server");
+        fs::write(&solo_gui, b"gui").unwrap();
+        fs::write(&solo_server, b"srv").unwrap();
+        assert_eq!(resolve_cli_executable(Some(&solo_gui)), "conflua");
+        assert_eq!(resolve_cli_executable(Some(&solo_server)), "conflua");
+        assert_eq!(resolve_cli_executable(None), "conflua");
+
+        let cfg = RuntimeManagerConfig::new_with_exe(
+            "http://127.0.0.1:9081",
+            dir.path().to_path_buf(),
+            Some(&mac_gui),
+        );
+        assert_eq!(cfg.cli_executable, mac_cli.display().to_string());
     }
 }

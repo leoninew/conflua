@@ -77,24 +77,21 @@ pub fn resolve_updater_mode(
 
 /// Execute the pre-install shutdown sequence for `prepare_update_install`:
 /// 1. Mark close confirmed so window teardown does not trigger exit confirmation;
-/// 2. Atomically set `shutdown_started` (idempotent; prevents crash dialogs when sidecar exits);
+/// 2. Atomically set `shutdown_started` (idempotent);
 /// 3. Stop geometry debouncer and flush any pending geometry update;
-/// 4. Call `POST /local/desktop/shutdown` with `notifyOffline: true`;
-/// 5. Close sidecar stdin and wait for sidecar exit (killing on timeout).
+/// 4. Gracefully shut down the embedded backend in-process with `notify_offline = true`.
 ///
 /// Does NOT exit the Tauri shell itself — frontend invokes `update.install()` + `relaunch()` next.
-pub fn run_prepare_update_install<FMark, FStopGeo, FShutdown, FStopSidecar>(
+pub fn run_prepare_update_install<FMark, FStopGeo, FShutdown>(
     shutdown_started: &AtomicBool,
     mark_confirmed: FMark,
     stop_and_flush_geometry: FStopGeo,
-    post_shutdown_notify_offline: FShutdown,
-    stop_sidecar: FStopSidecar,
+    shutdown_embedded_backend: FShutdown,
 ) -> Result<(), String>
 where
     FMark: FnOnce(),
     FStopGeo: FnOnce(),
     FShutdown: FnOnce() -> Result<(), String>,
-    FStopSidecar: FnOnce(),
 {
     mark_confirmed();
     if shutdown_started.swap(true, Ordering::SeqCst) {
@@ -102,12 +99,9 @@ where
     }
 
     stop_and_flush_geometry();
-    if let Err(err) = post_shutdown_notify_offline() {
-        eprintln!(
-            "warning: prepare_update_install shutdown request failed ({err}); stopping sidecar"
-        );
+    if let Err(err) = shutdown_embedded_backend() {
+        eprintln!("warning: prepare_update_install embedded backend shutdown failed ({err})");
     }
-    stop_sidecar();
     Ok(())
 }
 
@@ -210,10 +204,9 @@ mod tests {
             || events.borrow_mut().push("mark_confirmed"),
             || events.borrow_mut().push("stop_and_flush_geometry"),
             || {
-                events.borrow_mut().push("post_shutdown_notify_offline");
+                events.borrow_mut().push("shutdown_embedded_backend");
                 Ok(())
             },
-            || events.borrow_mut().push("stop_sidecar"),
         );
         assert!(first.is_ok());
         assert!(shutdown_started.load(Ordering::SeqCst));
@@ -222,29 +215,27 @@ mod tests {
             vec![
                 "mark_confirmed",
                 "stop_and_flush_geometry",
-                "post_shutdown_notify_offline",
-                "stop_sidecar",
+                "shutdown_embedded_backend",
             ]
         );
 
-        // Second call is idempotent and does not re-run shutdown or sidecar stop.
+        // Second call is idempotent and does not re-run geometry flush or backend shutdown.
         events.borrow_mut().clear();
         let second = run_prepare_update_install(
             &shutdown_started,
             || events.borrow_mut().push("mark_confirmed"),
             || events.borrow_mut().push("stop_and_flush_geometry"),
             || {
-                events.borrow_mut().push("post_shutdown_notify_offline");
+                events.borrow_mut().push("shutdown_embedded_backend");
                 Ok(())
             },
-            || events.borrow_mut().push("stop_sidecar"),
         );
         assert!(second.is_ok());
         assert_eq!(*events.borrow(), vec!["mark_confirmed"]);
     }
 
     #[test]
-    fn prepare_update_install_still_stops_sidecar_when_http_shutdown_errors() {
+    fn prepare_update_install_tolerates_backend_shutdown_warning() {
         let shutdown_started = AtomicBool::new(false);
         let events: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
 
@@ -253,10 +244,9 @@ mod tests {
             || events.borrow_mut().push("mark_confirmed"),
             || events.borrow_mut().push("stop_and_flush_geometry"),
             || {
-                events.borrow_mut().push("post_shutdown_err");
-                Err("connection refused".to_string())
+                events.borrow_mut().push("shutdown_embedded_backend_err");
+                Err("timeout".to_string())
             },
-            || events.borrow_mut().push("stop_sidecar"),
         );
         assert!(res.is_ok());
         assert_eq!(
@@ -264,8 +254,7 @@ mod tests {
             vec![
                 "mark_confirmed",
                 "stop_and_flush_geometry",
-                "post_shutdown_err",
-                "stop_sidecar",
+                "shutdown_embedded_backend_err",
             ]
         );
     }

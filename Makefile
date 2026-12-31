@@ -104,8 +104,7 @@ webapi:
 
 desktop:
 	cd web && $(PNPM) build
-	cargo build -p conflua-cli --locked
-	CONFLUA_DESKTOP_HOST_CMD="target/debug/conflua-cli desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
+	cargo run --manifest-path desktop/Cargo.toml --locked
 
 migrate:
 	cargo run --locked -p conflua-cli -- migrate

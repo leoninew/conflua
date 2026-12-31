@@ -6,6 +6,7 @@ members = [
     "crates/conflua-storage",
     "crates/conflua-workspace",
     "crates/conflua-desktop-host",
+    "crates/conflua-desktop-runtime",
     "crates/conflua-remote",
     "crates/conflua-runtimes",
     "crates/conflua-http",
@@ -25,6 +26,7 @@ conflua-domain = { path = "crates/conflua-domain" }
 conflua-storage = { path = "crates/conflua-storage" }
 conflua-workspace = { path = "crates/conflua-workspace" }
 conflua-desktop-host = { path = "crates/conflua-desktop-host" }
+conflua-desktop-runtime = { path = "crates/conflua-desktop-runtime" }
 conflua-remote = { path = "crates/conflua-remote" }
 conflua-runtimes = { path = "crates/conflua-runtimes" }
 conflua-http = { path = "crates/conflua-http" }

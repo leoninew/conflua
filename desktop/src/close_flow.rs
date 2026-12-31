@@ -1,4 +1,4 @@
-use crate::protocol::CloseBehavior;
+use crate::shell_scripts::CloseBehavior;
 
 #[derive(Debug, Clone, Default)]
 pub struct CloseState {
