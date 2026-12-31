@@ -12,8 +12,24 @@ use super::locks::{
     begin_pg_write, begin_sqlite_write, lock_channel_pg, lock_room_channels_pg, lock_room_pg,
     lock_workspace_pg,
 };
-use super::{format_ts, map_sqlx_error, parse_ts, Storage};
+use super::{escape_like, format_ts, map_sqlx_error, parse_ts, PoolRef, Storage};
 use crate::pool::DbPool;
+
+/// SQL-pushed filter criteria for listing channels in a room.
+#[derive(Debug, Clone, Default)]
+pub struct ChannelListFilter<'a> {
+    pub status: Option<&'a str>,
+    pub keyword: Option<&'a str>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+/// Paginated result returned by [`Storage::list_channels_filtered`].
+#[derive(Debug, Clone)]
+pub struct ChannelListPage {
+    pub channels: Vec<Channel>,
+    pub total: usize,
+}
 
 /// Result counts returned by [`Storage::clear_channel_atomic`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,8 +255,8 @@ impl Storage {
     // -------------------- Rooms --------------------
 
     pub async fn list_rooms(&self) -> Result<Vec<Room>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
                     "SELECT id, name, workspace_path, raw_workspace_path, description, created_at, deleted_at
                      FROM rooms WHERE is_deleted = 0 ORDER BY rowid ASC",
@@ -250,7 +266,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 Ok(rows.iter().map(room_from_sqlite).collect())
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
                     "SELECT id, name, workspace_path, raw_workspace_path, description, created_at, deleted_at
                      FROM rooms WHERE NOT is_deleted ORDER BY insertion_order ASC",
@@ -264,8 +280,8 @@ impl Storage {
     }
 
     pub async fn find_room(&self, room_id: &str) -> Result<Option<Room>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let row = sqlx::query(
                     "SELECT id, name, workspace_path, raw_workspace_path, description, created_at, deleted_at
                      FROM rooms WHERE id = ? AND is_deleted = 0",
@@ -276,7 +292,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 Ok(row.as_ref().map(room_from_sqlite))
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let row = sqlx::query(
                     "SELECT id, name, workspace_path, raw_workspace_path, description, created_at, deleted_at
                      FROM rooms WHERE id = $1 AND NOT is_deleted",
@@ -893,126 +909,175 @@ impl Storage {
         room_id: &str,
         status: Option<&str>,
     ) -> Result<Vec<Channel>, DomainError> {
-        let filter_status = status.filter(|&s| s != "all");
-        match &self.pool {
-            DbPool::Sqlite(p) => {
-                let rows = match filter_status {
-                    Some("active") => {
-                        sqlx::query(
-                            "SELECT id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, archived_at
-                             FROM channels WHERE room_id = ? AND is_deleted = 0 AND status = 'active'
-                             ORDER BY is_default DESC, created_at ASC, id ASC",
-                        )
-                        .bind(room_id)
-                        .fetch_all(p)
-                        .await
-                        .map_err(map_sqlx_error)?
-                    }
-                    Some("archived") => {
-                        sqlx::query(
-                            "SELECT id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, archived_at
-                             FROM channels WHERE room_id = ? AND is_deleted = 0 AND status = 'archived'
-                             ORDER BY archived_at DESC, id DESC",
-                        )
-                        .bind(room_id)
-                        .fetch_all(p)
-                        .await
-                        .map_err(map_sqlx_error)?
-                    }
-                    Some(st) => {
-                        sqlx::query(
-                            "SELECT id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, archived_at
-                             FROM channels WHERE room_id = ? AND is_deleted = 0 AND status = ?
-                             ORDER BY is_default DESC, created_at ASC, id ASC",
-                        )
-                        .bind(room_id)
-                        .bind(st)
-                        .fetch_all(p)
-                        .await
-                        .map_err(map_sqlx_error)?
-                    }
-                    None => {
-                        sqlx::query(
-                            "SELECT id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, archived_at
-                             FROM channels WHERE room_id = ? AND is_deleted = 0
-                             ORDER BY
-                               CASE WHEN status = 'active' THEN 0 ELSE 1 END ASC,
-                               is_default DESC,
-                               CASE WHEN status = 'active' THEN created_at ELSE NULL END ASC,
-                               CASE WHEN status = 'archived' THEN archived_at ELSE NULL END DESC,
-                               CASE WHEN status = 'active' THEN id ELSE NULL END ASC,
-                               id DESC",
-                        )
-                        .bind(room_id)
-                        .fetch_all(p)
-                        .await
-                        .map_err(map_sqlx_error)?
-                    }
-                };
-                Ok(rows.iter().map(channel_from_sqlite).collect())
+        let page = self
+            .list_channels_filtered(
+                room_id,
+                &ChannelListFilter {
+                    status,
+                    keyword: None,
+                    limit: None,
+                    offset: None,
+                },
+            )
+            .await?;
+        Ok(page.channels)
+    }
+
+    /// List channels in `room_id` with SQL-pushed `status`, case-insensitive `keyword`,
+    /// `limit`, and `offset` filtering, returning both the page and exact matched `total`.
+    pub async fn list_channels_filtered(
+        &self,
+        room_id: &str,
+        filter: &ChannelListFilter<'_>,
+    ) -> Result<ChannelListPage, DomainError> {
+        let filter_status = filter.status.filter(|&s| s != "all");
+        let keyword_like = filter
+            .keyword
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|kw| format!("%{}%", escape_like(&kw.to_lowercase())));
+        let offset = filter.offset.unwrap_or(0).max(0);
+        let limit = filter.limit.map(|l| l.max(0));
+        let needs_pagination = limit.is_some() || offset > 0;
+
+        let order_by = match filter_status {
+            Some("archived") => "archived_at DESC, id DESC",
+            Some(_) => "is_default DESC, created_at ASC, id ASC",
+            None => {
+                "CASE WHEN status = 'active' THEN 0 ELSE 1 END ASC, \
+                 is_default DESC, \
+                 CASE WHEN status = 'active' THEN created_at ELSE NULL END ASC, \
+                 CASE WHEN status = 'archived' THEN archived_at ELSE NULL END DESC, \
+                 CASE WHEN status = 'active' THEN id ELSE NULL END ASC, \
+                 id DESC"
             }
-            DbPool::Postgres(p) => {
-                let rows = match filter_status {
-                    Some("active") => {
-                        sqlx::query(
-                            "SELECT id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, archived_at
-                             FROM channels WHERE room_id = $1 AND NOT is_deleted AND status = 'active'
-                             ORDER BY is_default DESC, created_at ASC, id ASC",
-                        )
-                        .bind(room_id)
-                        .fetch_all(p)
-                        .await
-                        .map_err(map_sqlx_error)?
+        };
+
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
+                let mut clauses = vec!["room_id = ?".to_string(), "is_deleted = 0".to_string()];
+                let mut text_binds: Vec<String> = vec![room_id.to_string()];
+                if let Some(st) = filter_status {
+                    clauses.push("status = ?".to_string());
+                    text_binds.push(st.to_string());
+                }
+                if let Some(ref like_pat) = keyword_like {
+                    clauses.push("LOWER(name) LIKE ? ESCAPE '\\'".to_string());
+                    text_binds.push(like_pat.clone());
+                }
+                let where_sql = clauses.join(" AND ");
+
+                let total_opt = if needs_pagination {
+                    let count_sql = format!("SELECT COUNT(*) FROM channels WHERE {where_sql}");
+                    let mut cq = sqlx::query_scalar::<_, i64>(&count_sql);
+                    for b in &text_binds {
+                        cq = cq.bind(b);
                     }
-                    Some("archived") => {
-                        sqlx::query(
-                            "SELECT id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, archived_at
-                             FROM channels WHERE room_id = $1 AND NOT is_deleted AND status = 'archived'
-                             ORDER BY archived_at DESC, id DESC",
-                        )
-                        .bind(room_id)
-                        .fetch_all(p)
-                        .await
-                        .map_err(map_sqlx_error)?
+                    let total = cq.fetch_one(p).await.map_err(map_sqlx_error)? as usize;
+                    if total == 0 || offset as usize >= total || limit == Some(0) {
+                        return Ok(ChannelListPage {
+                            channels: Vec::new(),
+                            total,
+                        });
                     }
-                    Some(st) => {
-                        sqlx::query(
-                            "SELECT id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, archived_at
-                             FROM channels WHERE room_id = $1 AND NOT is_deleted AND status = $2
-                             ORDER BY is_default DESC, created_at ASC, id ASC",
-                        )
-                        .bind(room_id)
-                        .bind(st)
-                        .fetch_all(p)
-                        .await
-                        .map_err(map_sqlx_error)?
-                    }
-                    None => {
-                        sqlx::query(
-                            "SELECT id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, archived_at
-                             FROM channels WHERE room_id = $1 AND NOT is_deleted
-                             ORDER BY
-                               CASE WHEN status = 'active' THEN 0 ELSE 1 END ASC,
-                               is_default DESC,
-                               CASE WHEN status = 'active' THEN created_at ELSE NULL END ASC,
-                               CASE WHEN status = 'archived' THEN archived_at ELSE NULL END DESC,
-                               CASE WHEN status = 'active' THEN id ELSE NULL END ASC,
-                               id DESC",
-                        )
-                        .bind(room_id)
-                        .fetch_all(p)
-                        .await
-                        .map_err(map_sqlx_error)?
-                    }
+                    Some(total)
+                } else {
+                    None
                 };
-                Ok(rows.iter().map(channel_from_pg).collect())
+
+                let mut sql = format!(
+                    "SELECT id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, archived_at
+                     FROM channels WHERE {where_sql} ORDER BY {order_by}"
+                );
+                if limit.is_some() || offset > 0 {
+                    sql.push_str(" LIMIT ? OFFSET ?");
+                }
+                let mut q = sqlx::query(&sql);
+                for b in &text_binds {
+                    q = q.bind(b);
+                }
+                if let Some(lim) = limit {
+                    q = q.bind(lim).bind(offset);
+                } else if offset > 0 {
+                    q = q.bind(-1_i64).bind(offset);
+                }
+                let rows = q.fetch_all(p).await.map_err(map_sqlx_error)?;
+                let channels: Vec<Channel> = rows.iter().map(channel_from_sqlite).collect();
+                let total = total_opt.unwrap_or(channels.len());
+                Ok(ChannelListPage { channels, total })
+            }
+            PoolRef::Postgres(p) => {
+                let mut idx = 1usize;
+                let mut next_param = || {
+                    let s = format!("${idx}");
+                    idx += 1;
+                    s
+                };
+                let mut clauses = vec![
+                    format!("room_id = {}", next_param()),
+                    "NOT is_deleted".to_string(),
+                ];
+                let mut text_binds: Vec<String> = vec![room_id.to_string()];
+                if let Some(st) = filter_status {
+                    clauses.push(format!("status = {}", next_param()));
+                    text_binds.push(st.to_string());
+                }
+                if let Some(ref like_pat) = keyword_like {
+                    clauses.push(format!("LOWER(name) LIKE {} ESCAPE '\\'", next_param()));
+                    text_binds.push(like_pat.clone());
+                }
+                let where_sql = clauses.join(" AND ");
+
+                let total_opt = if needs_pagination {
+                    let count_sql =
+                        format!("SELECT COUNT(*)::BIGINT FROM channels WHERE {where_sql}");
+                    let mut cq = sqlx::query_scalar::<_, i64>(&count_sql);
+                    for b in &text_binds {
+                        cq = cq.bind(b);
+                    }
+                    let total = cq.fetch_one(p).await.map_err(map_sqlx_error)? as usize;
+                    if total == 0 || offset as usize >= total || limit == Some(0) {
+                        return Ok(ChannelListPage {
+                            channels: Vec::new(),
+                            total,
+                        });
+                    }
+                    Some(total)
+                } else {
+                    None
+                };
+
+                let mut sql = format!(
+                    "SELECT id, room_id, name, description, worktree_path, is_default, status, workspace_kind, branch, base_branch, base_commit, created_at, archived_at
+                     FROM channels WHERE {where_sql} ORDER BY {order_by}"
+                );
+                if limit.is_some() {
+                    sql.push_str(&format!(" LIMIT {}", next_param()));
+                }
+                if offset > 0 {
+                    sql.push_str(&format!(" OFFSET {}", next_param()));
+                }
+                let mut q = sqlx::query(&sql);
+                for b in &text_binds {
+                    q = q.bind(b);
+                }
+                if let Some(lim) = limit {
+                    q = q.bind(lim);
+                }
+                if offset > 0 {
+                    q = q.bind(offset);
+                }
+                let rows = q.fetch_all(p).await.map_err(map_sqlx_error)?;
+                let channels: Vec<Channel> = rows.iter().map(channel_from_pg).collect();
+                let total = total_opt.unwrap_or(channels.len());
+                Ok(ChannelListPage { channels, total })
             }
         }
     }
 
     pub async fn find_channel(&self, channel_id: &str) -> Result<Option<Channel>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let row = sqlx::query(
                     "SELECT c.id, c.room_id, c.name, c.description, c.worktree_path, c.is_default, c.status, c.workspace_kind, c.branch, c.base_branch, c.base_commit, c.created_at, c.archived_at
                      FROM channels c
@@ -1025,7 +1090,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 Ok(row.as_ref().map(channel_from_sqlite))
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let row = sqlx::query(
                     "SELECT c.id, c.room_id, c.name, c.description, c.worktree_path, c.is_default, c.status, c.workspace_kind, c.branch, c.base_branch, c.base_commit, c.created_at, c.archived_at
                      FROM channels c
@@ -1279,8 +1344,8 @@ impl Storage {
     }
 
     pub async fn list_sessions(&self, room_id: &str) -> Result<Vec<Session>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
                     "SELECT id, name, provider, runtime, presence, model, observed_at
                      FROM sessions WHERE room_id = ? ORDER BY rowid ASC",
@@ -1291,7 +1356,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 Ok(rows.iter().map(session_from_sqlite).collect())
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
                     "SELECT id, name, provider, runtime, presence, model, observed_at
                      FROM sessions WHERE room_id = $1 ORDER BY insertion_order ASC",
@@ -1311,8 +1376,8 @@ impl Storage {
         room_id: &str,
         channel_id: &str,
     ) -> Result<Vec<Session>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
                     "SELECT s.id, s.name, s.provider, s.runtime, s.presence, s.model, s.observed_at
                      FROM sessions s
@@ -1330,7 +1395,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 Ok(rows.iter().map(session_from_sqlite).collect())
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
                     "SELECT s.id, s.name, s.provider, s.runtime, s.presence, s.model, s.observed_at
                      FROM sessions s
@@ -1356,8 +1421,8 @@ impl Storage {
         room_id: &str,
         session_id: &str,
     ) -> Result<Option<Session>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let row = sqlx::query(
                     "SELECT id, name, provider, runtime, presence, model, observed_at
                      FROM sessions WHERE room_id = ? AND id = ?",
@@ -1369,7 +1434,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 Ok(row.as_ref().map(session_from_sqlite))
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let row = sqlx::query(
                     "SELECT id, name, provider, runtime, presence, model, observed_at
                      FROM sessions WHERE room_id = $1 AND id = $2",
@@ -1391,8 +1456,8 @@ impl Storage {
         room_id: &str,
         channel_id: &str,
     ) -> Result<Vec<MemberGroup>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
                     "SELECT id, room_id, channel_id, name, parent_group_id, deleted_at
                      FROM member_groups WHERE room_id = ? AND channel_id = ? AND is_deleted = 0
@@ -1405,7 +1470,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 Ok(rows.iter().map(group_from_sqlite).collect())
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
                     "SELECT id, room_id, channel_id, name, parent_group_id, deleted_at
                      FROM member_groups WHERE room_id = $1 AND channel_id = $2 AND NOT is_deleted
@@ -1603,8 +1668,8 @@ impl Storage {
         channel_id: &str,
         include_deleted: bool,
     ) -> Result<Vec<Member>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let sql = if include_deleted {
                     "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members WHERE room_id = ? AND channel_id = ? ORDER BY (session_id IS NULL), rowid ASC"
@@ -1620,7 +1685,7 @@ impl Storage {
                     .map_err(map_sqlx_error)?;
                 Ok(rows.iter().map(member_from_sqlite).collect())
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let sql = if include_deleted {
                     "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members WHERE room_id = $1 AND channel_id = $2 ORDER BY (session_id IS NULL), insertion_order ASC"
@@ -1645,8 +1710,8 @@ impl Storage {
         channel_id: &str,
         member_id: &str,
     ) -> Result<Option<Member>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let row = sqlx::query(
                     "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0",
@@ -1659,7 +1724,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 Ok(row.as_ref().map(member_from_sqlite))
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let row = sqlx::query(
                     "SELECT id, kind, session_id, group_id, name, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
                      FROM members WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted",
@@ -1853,8 +1918,8 @@ impl Storage {
 
     /// List every active room workspace path and non-deleted worktree channel path.
     pub async fn list_all_workspace_paths(&self) -> Result<Vec<String>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut paths: Vec<String> =
                     sqlx::query_scalar("SELECT workspace_path FROM rooms WHERE is_deleted = 0")
                         .fetch_all(p)
@@ -1870,7 +1935,7 @@ impl Storage {
                 paths.extend(wt_paths);
                 Ok(paths)
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut paths: Vec<String> =
                     sqlx::query_scalar("SELECT workspace_path FROM rooms WHERE NOT is_deleted")
                         .fetch_all(p)
@@ -1895,8 +1960,8 @@ impl Storage {
         room_id: &str,
         channel_id: &str,
     ) -> Result<bool, DomainError> {
-        let found: Option<i64> = match &self.pool {
-            DbPool::Sqlite(p) => {
+        let found: Option<i64> = match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 sqlx::query_scalar("SELECT 1 FROM channels WHERE room_id = ? AND id = ? LIMIT 1")
                     .bind(room_id)
                     .bind(channel_id)
@@ -1904,7 +1969,7 @@ impl Storage {
                     .await
                     .map_err(map_sqlx_error)?
             }
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT 1::bigint FROM channels WHERE room_id = $1 AND id = $2 LIMIT 1",
             )
             .bind(room_id)
@@ -1922,8 +1987,8 @@ impl Storage {
         room_id: &str,
         channel_id: &str,
     ) -> Result<Vec<String>, DomainError> {
-        let rows: Vec<String> = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        let rows: Vec<String> = match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT session_id FROM members
                  WHERE room_id = ? AND channel_id = ? AND kind = 'agent'
                    AND session_id IS NOT NULL AND is_deleted = 0
@@ -1934,7 +1999,7 @@ impl Storage {
             .fetch_all(p)
             .await
             .map_err(map_sqlx_error)?,
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT session_id FROM members
                  WHERE room_id = $1 AND channel_id = $2 AND kind = 'agent'
                    AND session_id IS NOT NULL AND NOT is_deleted
@@ -1963,8 +2028,8 @@ impl Storage {
         room_id: &str,
         channel_id: &str,
     ) -> Result<Vec<String>, DomainError> {
-        let rows: Vec<String> = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        let rows: Vec<String> = match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT session_id FROM members
                  WHERE room_id = ? AND channel_id = ? AND kind = 'agent'
                    AND hosting_mode = 'managed'
@@ -1976,7 +2041,7 @@ impl Storage {
             .fetch_all(p)
             .await
             .map_err(map_sqlx_error)?,
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT session_id FROM members
                  WHERE room_id = $1 AND channel_id = $2 AND kind = 'agent'
                    AND hosting_mode = 'managed'
@@ -2005,8 +2070,8 @@ impl Storage {
         room_id: &str,
         channel_id: Option<&str>,
     ) -> Result<bool, DomainError> {
-        let found: Option<i64> = match &self.pool {
-            DbPool::Sqlite(p) => match channel_id {
+        let found: Option<i64> = match self.read_pool() {
+            PoolRef::Sqlite(p) => match channel_id {
                 Some(ch_id) => sqlx::query_scalar(
                     "SELECT 1 FROM deliveries
                      WHERE room_id = ? AND channel_id = ? AND status = 'submitting' AND is_deleted = 0
@@ -2027,7 +2092,7 @@ impl Storage {
                 .await
                 .map_err(map_sqlx_error)?,
             },
-            DbPool::Postgres(p) => match channel_id {
+            PoolRef::Postgres(p) => match channel_id {
                 Some(ch_id) => sqlx::query_scalar(
                     "SELECT 1::bigint FROM deliveries
                      WHERE room_id = $1 AND channel_id = $2 AND status = 'submitting' AND NOT is_deleted
@@ -2055,8 +2120,8 @@ impl Storage {
     /// Return true if `session_id` is still actively bound to any non-deleted agent member
     /// in any non-deleted `active` channel of any non-deleted room.
     pub async fn has_active_session_bindings(&self, session_id: &str) -> Result<bool, DomainError> {
-        let found: Option<i64> = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        let found: Option<i64> = match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT 1
                  FROM members m
                  JOIN channels c ON c.room_id = m.room_id AND c.id = m.channel_id
@@ -2073,7 +2138,7 @@ impl Storage {
             .fetch_optional(p)
             .await
             .map_err(map_sqlx_error)?,
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT 1::bigint
                  FROM members m
                  JOIN channels c ON c.room_id = m.room_id AND c.id = m.channel_id
@@ -2099,15 +2164,15 @@ impl Storage {
         &self,
         session_id: &str,
     ) -> Result<Option<String>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT runtime FROM sessions WHERE LOWER(id) = LOWER(?) LIMIT 1",
             )
             .bind(session_id)
             .fetch_optional(p)
             .await
             .map_err(map_sqlx_error),
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT runtime FROM sessions WHERE LOWER(id) = LOWER($1) LIMIT 1",
             )
             .bind(session_id)

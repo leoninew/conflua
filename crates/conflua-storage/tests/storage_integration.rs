@@ -2485,3 +2485,677 @@ async fn batch_message_hydration_message_exists_and_heads_index_plan() {
 
     storage.pool().close().await;
 }
+
+#[tokio::test]
+async fn sqlite_file_rw_pool_split_prevents_write_starvation_of_concurrent_reads() {
+    use std::time::Duration as StdDuration;
+
+    let (_dir, storage) = setup_storage().await;
+    assert!(
+        storage.has_split_sqlite_read_pool(),
+        "file-backed SQLite Storage::new must automatically split a concurrent read-only pool"
+    );
+    assert_eq!(
+        storage
+            .sqlite_read_pool()
+            .expect("split read pool")
+            .options()
+            .get_max_connections(),
+        conflua_storage::DEFAULT_SQLITE_READ_MAX_CONNECTIONS
+    );
+
+    let (room_id, chan_id, human_id, agent_id, session_id) = setup_channel_fixture(&storage).await;
+    let now = Utc::now();
+    let mut task = Task {
+        id: new_tsid(),
+        room_id: room_id.clone(),
+        channel_id: chan_id.clone(),
+        seq: 0,
+        parent_task_id: None,
+        depends_on_task_ids: vec![],
+        title: "Committed before write lock".into(),
+        description: None,
+        status: TaskStatus::Todo,
+        assignee_member_id: Some(agent_id.clone()),
+        created_by_member_id: Some(human_id.clone()),
+        note: None,
+        source_message_seq: None,
+        created_at: now,
+        updated_at: now,
+        started_at: None,
+        finished_at: None,
+    };
+    let created_task = storage.create_task_atomic(&mut task).await.unwrap();
+
+    // Hold the sole write connection open inside an active BEGIN IMMEDIATE transaction.
+    let write_pool = match storage.pool() {
+        DbPool::Sqlite(p) => p,
+        DbPool::Postgres(_) => unreachable!(),
+    };
+    assert_eq!(write_pool.options().get_max_connections(), 1);
+    let mut write_tx = conflua_storage::begin_sqlite_write(write_pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, is_deleted)
+         VALUES ('r_uncommitted', '/tmp/uncommitted', '/tmp/uncommitted', 'Uncommitted', '', 0)",
+    )
+    .execute(&mut *write_tx)
+    .await
+    .unwrap();
+
+    // While the write pool is 100% occupied by write_tx, 8 concurrent reads MUST complete
+    // promptly via the isolated read-only pool without blocking or seeing uncommitted state.
+    let upper_session_id = session_id.to_uppercase();
+    let task_filter = conflua_storage::TaskFilter::default();
+    let msg_filter = conflua_storage::MessageFilter {
+        limit: 20,
+        ..Default::default()
+    };
+    let read_fut = async {
+        let (r1, r2, r3, r4, r5, r6, r7, r8) = tokio::join!(
+            storage.list_rooms(),
+            storage.list_channels(&room_id, Some("active")),
+            storage.find_member_by_session_id(&room_id, &chan_id, &upper_session_id),
+            storage.list_room_active_agent_channel_bindings(&room_id),
+            storage.get_task(&room_id, &chan_id, &created_task.id),
+            storage.get_task_by_seq(&room_id, &chan_id, created_task.seq),
+            storage.list_tasks_filtered(&room_id, &chan_id, &task_filter),
+            storage.select_message_window(&room_id, &chan_id, &msg_filter),
+        );
+        let rooms = r1.unwrap();
+        assert_eq!(rooms.len(), 1, "uncommitted write must not be visible yet");
+        assert_eq!(r2.unwrap().len(), 1);
+        assert_eq!(r3.unwrap().unwrap().id, agent_id);
+        assert_eq!(r4.unwrap().len(), 1);
+        assert_eq!(r5.unwrap().unwrap().id, created_task.id);
+        assert_eq!(r6.unwrap().unwrap().id, created_task.id);
+        assert_eq!(r7.unwrap().len(), 1);
+        assert!(r8.unwrap().is_empty());
+    };
+    tokio::time::timeout(StdDuration::from_millis(500), read_fut)
+        .await
+        .expect("concurrent reads must not starve while write pool holds an active transaction");
+
+    // Once committed, the read-only pool immediately observes the new row in WAL mode.
+    write_tx.commit().await.unwrap();
+    let rooms_after = storage.list_rooms().await.unwrap();
+    assert_eq!(rooms_after.len(), 2);
+
+    storage.close().await;
+}
+
+#[tokio::test]
+async fn sqlite_in_memory_storage_shares_single_pool_safely() {
+    let pool = open_sqlite_pool(None, 5000, 8).await.unwrap();
+    migrate_sqlite(&pool).await.unwrap();
+    let storage = Storage::new(DbPool::Sqlite(pool));
+    assert!(
+        !storage.has_split_sqlite_read_pool(),
+        "in-memory SQLite must share its single pool so reads see migrated tables"
+    );
+    assert!(storage.sqlite_read_pool().is_none());
+
+    let (room_id, chan_id, human_id, agent_id, session_id) = setup_channel_fixture(&storage).await;
+    assert_eq!(storage.list_rooms().await.unwrap().len(), 1);
+    let page = storage
+        .list_channels_filtered(&room_id, &conflua_storage::ChannelListFilter::default())
+        .await
+        .unwrap();
+    assert_eq!(page.total, 1);
+    assert_eq!(page.channels[0].id, chan_id);
+
+    let member = storage
+        .find_member_by_session_id(&room_id, &chan_id, &session_id)
+        .await
+        .unwrap()
+        .expect("in-memory point lookup must find member");
+    assert_eq!(member.id, agent_id);
+    assert_eq!(
+        storage
+            .list_room_active_agent_channel_bindings(&room_id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let now = Utc::now();
+    let mut task = Task {
+        id: new_tsid(),
+        room_id: room_id.clone(),
+        channel_id: chan_id.clone(),
+        seq: 0,
+        parent_task_id: None,
+        depends_on_task_ids: vec![],
+        title: "In-memory task".into(),
+        description: None,
+        status: TaskStatus::InProgress,
+        assignee_member_id: Some(agent_id),
+        created_by_member_id: Some(human_id),
+        note: None,
+        source_message_seq: None,
+        created_at: now,
+        updated_at: now,
+        started_at: Some(now),
+        finished_at: None,
+    };
+    let saved = storage.create_task_atomic(&mut task).await.unwrap();
+    assert_eq!(
+        storage
+            .get_task(&room_id, &chan_id, &saved.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .title,
+        "In-memory task"
+    );
+    assert_eq!(
+        storage
+            .get_task_by_seq(&room_id, &chan_id, saved.seq)
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        saved.id
+    );
+
+    storage.close().await;
+}
+
+#[tokio::test]
+async fn task_point_lookups_sql_filtered_tasks_member_bindings_and_channel_pushdown() {
+    let (_dir, storage) = setup_storage().await;
+    let base = Utc::now();
+    let room_id = "r_pushdown".to_string();
+    storage
+        .insert_room(&Room {
+            id: room_id.clone(),
+            name: "Pushdown Room".into(),
+            workspace_path: "/tmp/ws-pushdown".into(),
+            raw_workspace_path: "/tmp/ws-pushdown".into(),
+            description: String::new(),
+            created_at: Some(base),
+            archived_at: None,
+            repository_key: None,
+        })
+        .await
+        .unwrap();
+
+    // Channels: active default (created later to test is_default DESC), active Beta, active Alpha_100%,
+    // archived Legacy, soft-deleted Deleted.
+    let ch_def = "ch_def".to_string();
+    let ch_beta = "ch_beta".to_string();
+    let ch_alpha = "ch_alpha".to_string();
+    let ch_arch = "ch_arch".to_string();
+    let ch_del = "ch_del".to_string();
+    for ch in [
+        Channel {
+            id: ch_beta.clone(),
+            room_id: room_id.clone(),
+            name: "Backend Beta".into(),
+            description: String::new(),
+            working_path: "/tmp/ws-pushdown".into(),
+            is_default: false,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Worktree,
+            branch: Some("feat/beta".into()),
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(base + Duration::seconds(1)),
+            archived_at: None,
+        },
+        Channel {
+            id: ch_alpha.clone(),
+            room_id: room_id.clone(),
+            name: "Backend_100% Alpha".into(),
+            description: String::new(),
+            working_path: "/tmp/ws-pushdown".into(),
+            is_default: false,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(base + Duration::seconds(2)),
+            archived_at: None,
+        },
+        Channel {
+            id: ch_def.clone(),
+            room_id: room_id.clone(),
+            name: "Main Default".into(),
+            description: String::new(),
+            working_path: "/tmp/ws-pushdown".into(),
+            is_default: true,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(base + Duration::seconds(10)),
+            archived_at: None,
+        },
+        Channel {
+            id: ch_arch.clone(),
+            room_id: room_id.clone(),
+            name: "Backend Archived".into(),
+            description: String::new(),
+            working_path: "/tmp/ws-pushdown".into(),
+            is_default: false,
+            status: ChannelStatus::Archived,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(base + Duration::seconds(3)),
+            archived_at: Some(base + Duration::seconds(20)),
+        },
+        Channel {
+            id: ch_del.clone(),
+            room_id: room_id.clone(),
+            name: "Backend Deleted".into(),
+            description: String::new(),
+            working_path: "/tmp/ws-pushdown".into(),
+            is_default: false,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(base + Duration::seconds(4)),
+            archived_at: None,
+        },
+    ] {
+        storage.insert_channel(&ch).await.unwrap();
+    }
+    storage
+        .delete_channel(&room_id, &ch_del, base + Duration::seconds(5))
+        .await
+        .unwrap();
+
+    // --- 1. list_channels_filtered SQL pushdown (status, keyword with LIKE escape, limit/offset) ---
+    let kw_active = storage
+        .list_channels_filtered(
+            &room_id,
+            &conflua_storage::ChannelListFilter {
+                status: Some("active"),
+                keyword: Some("backend"),
+                limit: None,
+                offset: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(kw_active.total, 2);
+    assert_eq!(
+        kw_active
+            .channels
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ch_beta", "ch_alpha"]
+    );
+
+    // Literal `_` and `%` in keyword must be escaped (only matches "Backend_100% Alpha", not "Backend Beta")
+    let kw_escaped = storage
+        .list_channels_filtered(
+            &room_id,
+            &conflua_storage::ChannelListFilter {
+                status: Some("all"),
+                keyword: Some("backend_100%"),
+                limit: None,
+                offset: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(kw_escaped.total, 1);
+    assert_eq!(kw_escaped.channels[0].id, "ch_alpha");
+
+    // Pagination preserves exact total and ordering across all statuses
+    let paged = storage
+        .list_channels_filtered(
+            &room_id,
+            &conflua_storage::ChannelListFilter {
+                status: Some("all"),
+                keyword: None,
+                limit: Some(2),
+                offset: Some(1),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(paged.total, 4);
+    assert_eq!(
+        paged
+            .channels
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["ch_beta", "ch_alpha"]
+    );
+    let past_end = storage
+        .list_channels_filtered(
+            &room_id,
+            &conflua_storage::ChannelListFilter {
+                status: Some("all"),
+                keyword: None,
+                limit: Some(10),
+                offset: Some(99),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(past_end.total, 4);
+    assert!(past_end.channels.is_empty());
+
+    // --- 2. find_member_by_session_id & list_room_active_agent_channel_bindings ---
+    for sid in ["Sess-Shared", "Sess-Only-Beta", "Sess-Archived"] {
+        storage
+            .upsert_session(
+                &room_id,
+                &Session {
+                    id: sid.into(),
+                    name: sid.into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(base),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let mk_member = |id: &str, kind: MemberKind, sid: Option<&str>| Member {
+        id: id.into(),
+        kind,
+        session_id: sid.map(str::to_string),
+        group_id: None,
+        name: id.into(),
+        initials: "M".into(),
+        presence: Presence::Available,
+        activity: String::new(),
+        activity_source: "codex".into(),
+        observed_at: Some(base),
+        deleted_at: None,
+        hosting_mode: conflua_domain::models::HostingMode::Managed,
+        last_external_seen_at: None,
+    };
+    storage
+        .insert_member(
+            &room_id,
+            &ch_def,
+            &mk_member("m_human", MemberKind::Human, None),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room_id,
+            &ch_def,
+            &mk_member("m_shared_def", MemberKind::Agent, Some("Sess-Shared")),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room_id,
+            &ch_def,
+            &mk_member("m_unbound", MemberKind::Agent, None),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room_id,
+            &ch_beta,
+            &mk_member("m_shared_beta", MemberKind::Agent, Some("Sess-Shared")),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room_id,
+            &ch_beta,
+            &mk_member("m_only_beta", MemberKind::Agent, Some("Sess-Only-Beta")),
+        )
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            &room_id,
+            &ch_arch,
+            &mk_member("m_arch_agent", MemberKind::Agent, Some("Sess-Archived")),
+        )
+        .await
+        .unwrap();
+
+    // Case-insensitive point lookup
+    let found = storage
+        .find_member_by_session_id(&room_id, &ch_def, "sess-shared")
+        .await
+        .unwrap()
+        .expect("should find member by session_id case-insensitively");
+    assert_eq!(found.id, "m_shared_def");
+    assert!(storage
+        .find_member_by_session_id(&room_id, &ch_def, "   ")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(storage
+        .find_member_by_session_id(&room_id, &ch_alpha, "Sess-Shared")
+        .await
+        .unwrap()
+        .is_none());
+
+    // Single-SQL cross-channel bindings match reference multi-query calculation exactly
+    let bindings = storage
+        .list_room_active_agent_channel_bindings(&room_id)
+        .await
+        .unwrap();
+    let expected = vec![
+        conflua_storage::RoomAgentChannelBinding {
+            session_id: "Sess-Shared".into(),
+            channel_id: ch_def.clone(),
+            channel_name: "Main Default".into(),
+            is_default: true,
+            workspace_kind: WorkspaceKind::Existing,
+        },
+        conflua_storage::RoomAgentChannelBinding {
+            session_id: "Sess-Only-Beta".into(),
+            channel_id: ch_beta.clone(),
+            channel_name: "Backend Beta".into(),
+            is_default: false,
+            workspace_kind: WorkspaceKind::Worktree,
+        },
+        conflua_storage::RoomAgentChannelBinding {
+            session_id: "Sess-Shared".into(),
+            channel_id: ch_beta.clone(),
+            channel_name: "Backend Beta".into(),
+            is_default: false,
+            workspace_kind: WorkspaceKind::Worktree,
+        },
+    ];
+    assert_eq!(bindings, expected);
+
+    // --- 3. get_task, get_task_by_seq, and list_tasks_filtered SQL pushdown ---
+    let mk_task = |id: &str,
+                   title: &str,
+                   status: TaskStatus,
+                   parent: Option<&str>,
+                   deps: Vec<&str>,
+                   assignee: Option<&str>| Task {
+        id: id.into(),
+        room_id: room_id.clone(),
+        channel_id: ch_def.clone(),
+        seq: 0,
+        parent_task_id: parent.map(str::to_string),
+        depends_on_task_ids: deps.into_iter().map(str::to_string).collect(),
+        title: title.into(),
+        description: None,
+        status,
+        assignee_member_id: assignee.map(str::to_string),
+        created_by_member_id: Some("m_human".into()),
+        note: None,
+        source_message_seq: None,
+        created_at: base,
+        updated_at: base,
+        started_at: None,
+        finished_at: None,
+    };
+    let t1 = storage
+        .create_task_atomic(&mut mk_task(
+            "t1",
+            "Root Todo",
+            TaskStatus::Todo,
+            None,
+            vec![],
+            Some("m_shared_def"),
+        ))
+        .await
+        .unwrap();
+    let t2 = storage
+        .create_task_atomic(&mut mk_task(
+            "t2",
+            "Done Dep",
+            TaskStatus::Done,
+            Some("t1"),
+            vec!["t1"],
+            Some("m_unbound"),
+        ))
+        .await
+        .unwrap();
+    let t3 = storage
+        .create_task_atomic(&mut mk_task(
+            "t3",
+            "InProgress Child",
+            TaskStatus::InProgress,
+            Some("t1"),
+            vec!["t2", "t1"],
+            Some("m_shared_def"),
+        ))
+        .await
+        .unwrap();
+    let _t4 = storage
+        .create_task_atomic(&mut mk_task(
+            "t4",
+            "Cancelled",
+            TaskStatus::Cancelled,
+            None,
+            vec![],
+            Some("m_shared_def"),
+        ))
+        .await
+        .unwrap();
+    let t5_del = storage
+        .create_task_atomic(&mut mk_task(
+            "t5_del",
+            "ToDelete",
+            TaskStatus::Todo,
+            None,
+            vec![],
+            None,
+        ))
+        .await
+        .unwrap();
+    storage
+        .delete_task(&room_id, &ch_def, &t5_del.id, base)
+        .await
+        .unwrap();
+
+    // Point lookups preserve exact dependency ordering and ignore soft-deleted tasks
+    let got_t3 = storage
+        .get_task(&room_id, &ch_def, &t3.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_t3.depends_on_task_ids, vec!["t2", "t1"]);
+    let got_t3_seq = storage
+        .get_task_by_seq(&room_id, &ch_def, t3.seq)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got_t3_seq, got_t3);
+    assert!(storage
+        .get_task(&room_id, &ch_def, &t5_del.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(storage
+        .get_task_by_seq(&room_id, &ch_def, t5_del.seq)
+        .await
+        .unwrap()
+        .is_none());
+
+    // Filtered queries push predicates into SQL and hydrate matching task dependencies only
+    let open_only = storage
+        .list_tasks_filtered(
+            &room_id,
+            &ch_def,
+            &conflua_storage::TaskFilter {
+                include_closed: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        open_only.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+        vec![t1.id.as_str(), t3.id.as_str()]
+    );
+    assert_eq!(open_only[1].depends_on_task_ids, vec!["t2", "t1"]);
+
+    let children_of_t1 = storage
+        .list_tasks_filtered(
+            &room_id,
+            &ch_def,
+            &conflua_storage::TaskFilter {
+                parent_task_id: Some("t1".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        children_of_t1
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![t2.id.as_str(), t3.id.as_str()]
+    );
+
+    let assigned_in_progress = storage
+        .list_tasks_filtered(
+            &room_id,
+            &ch_def,
+            &conflua_storage::TaskFilter {
+                status: Some(TaskStatus::InProgress),
+                assignee_member_id: Some("m_shared_def".into()),
+                include_closed: false,
+                parent_task_id: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(assigned_in_progress.len(), 1);
+    assert_eq!(assigned_in_progress[0].id, t3.id);
+
+    // Contradictory filter (include_closed=false + status=Done) short-circuits cleanly to empty
+    let impossible = storage
+        .list_tasks_filtered(
+            &room_id,
+            &ch_def,
+            &conflua_storage::TaskFilter {
+                status: Some(TaskStatus::Done),
+                include_closed: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(impossible.is_empty());
+
+    storage.close().await;
+}

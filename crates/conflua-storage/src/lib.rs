@@ -15,13 +15,15 @@ pub use migrations::{
 };
 pub use pool::{
     begin_sqlite_write, open_postgres_pool, open_postgres_pool_with_config, open_sqlite_pool,
-    DbBackend, DbPool, PostgresPoolConfig, DEFAULT_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_SECS,
-    DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
+    open_sqlite_read_pool, open_sqlite_rw_pools, DbBackend, DbPool, PostgresPoolConfig,
+    SqliteReadWritePools, DEFAULT_POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT_SECS,
+    DEFAULT_SQLITE_BUSY_TIMEOUT_MS, DEFAULT_SQLITE_READ_MAX_CONNECTIONS,
 };
 pub use repo::{
-    validate_publication_replay, ClaimedDeliveryRow, MessageFilter, MessageSearchFilter,
-    MessageWindowPage, PublicationRecord, PublishOutcome, QueueMessagePage,
-    QueuedActivationCandidate, Storage, UnitOfWork, QUEUED_NOTE,
+    validate_publication_replay, ChannelListFilter, ChannelListPage, ClaimedDeliveryRow,
+    MessageFilter, MessageSearchFilter, MessageWindowPage, PublicationRecord, PublishOutcome,
+    QueueMessagePage, QueuedActivationCandidate, RoomAgentChannelBinding, Storage, TaskFilter,
+    UnitOfWork, QUEUED_NOTE,
 };
 pub use url::{normalize_database_url, redact_secrets, ParsedDatabaseUrl};
 

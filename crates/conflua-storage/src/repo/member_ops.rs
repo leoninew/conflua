@@ -4,14 +4,16 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::DomainError;
-use conflua_domain::models::{HostingMode, Member, MemberGroup, MemberKind, Presence, Session};
+use conflua_domain::models::{
+    HostingMode, Member, MemberGroup, MemberKind, Presence, Session, WorkspaceKind,
+};
 use sqlx::{postgres::PgRow, sqlite::SqliteRow, Row};
 
 use super::locks::{
     begin_pg_write, begin_sqlite_write, lock_channel_pg, lock_channels_pg, lock_room_channels_pg,
     lock_room_pg,
 };
-use super::{format_ts, map_sqlx_error, parse_ts, Storage};
+use super::{format_ts, map_sqlx_error, parse_ts, PoolRef, Storage};
 use crate::pool::DbPool;
 
 /// Result of atomically migrating a member across two active same-directory channels in a room.
@@ -37,6 +39,17 @@ pub struct ActiveSessionBinding {
     pub channel_id: String,
     pub member_id: String,
     pub member_name: String,
+}
+
+/// Single-SQL projection of an active agent session's membership in an active channel
+/// within a room, ordered by channel display order (default first, then created_at ASC, id ASC).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoomAgentChannelBinding {
+    pub session_id: String,
+    pub channel_id: String,
+    pub channel_name: String,
+    pub is_default: bool,
+    pub workspace_kind: WorkspaceKind,
 }
 
 /// Active bound agent member joined with its session runtime across non-deleted rooms
@@ -1044,14 +1057,160 @@ impl Storage {
         }
     }
 
+    /// Single-row SQL point lookup of a non-deleted member bound to `session_id`
+    /// (case-insensitive) within `(room_id, channel_id)`.
+    pub async fn find_member_by_session_id(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        session_id: &str,
+    ) -> Result<Option<Member>, DomainError> {
+        let trimmed = session_id.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
+                let row = sqlx::query(
+                    "SELECT id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
+                     FROM members
+                     WHERE room_id = ?
+                       AND channel_id = ?
+                       AND is_deleted = 0
+                       AND session_id IS NOT NULL
+                       AND LOWER(session_id) = LOWER(?)
+                     LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(trimmed)
+                .fetch_optional(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(row.as_ref().map(member_from_sqlite))
+            }
+            PoolRef::Postgres(p) => {
+                let row = sqlx::query(
+                    "SELECT id, session_id, group_id, name, kind, initials, presence, activity, activity_source, observed_at, deleted_at, hosting_mode, last_external_seen_at
+                     FROM members
+                     WHERE room_id = $1
+                       AND channel_id = $2
+                       AND NOT is_deleted
+                       AND session_id IS NOT NULL
+                       AND LOWER(session_id) = LOWER($3)
+                     LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(trimmed)
+                .fetch_optional(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(row.as_ref().map(member_from_pg))
+            }
+        }
+    }
+
+    /// Single-SQL cross-channel lookup of all active agent session bindings across active channels
+    /// in `room_id`, ordered by channel display order (default first, then `created_at ASC, id ASC`).
+    pub async fn list_room_active_agent_channel_bindings(
+        &self,
+        room_id: &str,
+    ) -> Result<Vec<RoomAgentChannelBinding>, DomainError> {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
+                let rows = sqlx::query(
+                    "SELECT DISTINCT
+                            m.session_id,
+                            c.id AS channel_id,
+                            c.name AS channel_name,
+                            c.is_default,
+                            c.workspace_kind,
+                            c.created_at AS channel_created_at
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id
+                      AND c.id = m.channel_id
+                      AND c.is_deleted = 0
+                      AND c.status = 'active'
+                     WHERE m.room_id = ?
+                       AND m.is_deleted = 0
+                       AND m.kind = 'agent'
+                       AND m.session_id IS NOT NULL
+                       AND TRIM(m.session_id) != ''
+                     ORDER BY c.is_default DESC, c.created_at ASC, c.id ASC, m.session_id ASC",
+                )
+                .bind(room_id)
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| {
+                        let wk_raw: String = r.get("workspace_kind");
+                        RoomAgentChannelBinding {
+                            session_id: r.get("session_id"),
+                            channel_id: r.get("channel_id"),
+                            channel_name: r.get("channel_name"),
+                            is_default: r.get::<i64, _>("is_default") != 0,
+                            workspace_kind: WorkspaceKind::parse(&wk_raw)
+                                .unwrap_or(WorkspaceKind::Existing),
+                        }
+                    })
+                    .collect())
+            }
+            PoolRef::Postgres(p) => {
+                let rows = sqlx::query(
+                    "SELECT DISTINCT
+                            m.session_id,
+                            c.id AS channel_id,
+                            c.name AS channel_name,
+                            c.is_default,
+                            c.workspace_kind,
+                            c.created_at AS channel_created_at
+                     FROM members m
+                     INNER JOIN channels c
+                       ON c.room_id = m.room_id
+                      AND c.id = m.channel_id
+                      AND NOT c.is_deleted
+                      AND c.status = 'active'
+                     WHERE m.room_id = $1
+                       AND NOT m.is_deleted
+                       AND m.kind = 'agent'
+                       AND m.session_id IS NOT NULL
+                       AND TRIM(m.session_id) != ''
+                     ORDER BY c.is_default DESC, c.created_at ASC, c.id ASC, m.session_id ASC",
+                )
+                .bind(room_id)
+                .fetch_all(p)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(rows
+                    .into_iter()
+                    .map(|r| {
+                        let wk_raw: String = r.get("workspace_kind");
+                        RoomAgentChannelBinding {
+                            session_id: r.get("session_id"),
+                            channel_id: r.get("channel_id"),
+                            channel_name: r.get("channel_name"),
+                            is_default: r.get("is_default"),
+                            workspace_kind: WorkspaceKind::parse(&wk_raw)
+                                .unwrap_or(WorkspaceKind::Existing),
+                        }
+                    })
+                    .collect())
+            }
+        }
+    }
+
     /// Count remaining active members across all non-deleted rooms and active channels
     /// that are bound to `session_id` (case-insensitive).
     pub async fn count_active_session_bindings(
         &self,
         session_id: &str,
     ) -> Result<i64, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT COUNT(*)
                  FROM members m
                  INNER JOIN channels c
@@ -1070,7 +1229,7 @@ impl Storage {
             .fetch_one(p)
             .await
             .map_err(map_sqlx_error),
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT COUNT(*)
                  FROM members m
                  INNER JOIN channels c
@@ -1098,8 +1257,8 @@ impl Storage {
         &self,
         session_id: &str,
     ) -> Result<Vec<ActiveSessionBinding>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
                     "SELECT m.room_id, m.channel_id, m.id AS member_id, m.name AS member_name
                      FROM members m
@@ -1130,7 +1289,7 @@ impl Storage {
                     })
                     .collect())
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
                     "SELECT m.room_id, m.channel_id, m.id AS member_id, m.name AS member_name
                      FROM members m
@@ -1169,8 +1328,8 @@ impl Storage {
     pub async fn list_active_bound_sessions(
         &self,
     ) -> Result<Vec<ActiveBoundSessionRow>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
                     "SELECT m.room_id,
                             m.channel_id,
@@ -1217,7 +1376,7 @@ impl Storage {
                     })
                     .collect())
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
                     "SELECT m.room_id,
                             m.channel_id,
@@ -1446,8 +1605,8 @@ impl Storage {
         &self,
         session_id: &str,
     ) -> Result<Option<GlobalSessionRecord>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let row = sqlx::query(
                     "SELECT s.id, s.room_id, s.name, s.provider, s.runtime, s.presence, s.model, s.observed_at, r.workspace_path
                      FROM sessions s
@@ -1481,7 +1640,7 @@ impl Storage {
                     }
                 }))
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let row = sqlx::query(
                     "SELECT s.id, s.room_id, s.name, s.provider, s.runtime, s.presence, s.model, s.observed_at, r.workspace_path
                      FROM sessions s

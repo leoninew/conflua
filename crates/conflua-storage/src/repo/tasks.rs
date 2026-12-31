@@ -8,8 +8,42 @@ use conflua_domain::models::{
 use sqlx::{postgres::PgRow, sqlite::SqliteRow, PgConnection, Row, SqliteConnection};
 
 use super::locks::{begin_pg_write, begin_sqlite_write, lock_channel_pg};
-use super::{format_ts, map_sqlx_error, parse_ts, Storage};
+use super::{format_ts, map_sqlx_error, parse_ts, PoolRef, Storage};
 use crate::pool::DbPool;
+
+/// SQL-pushed filter criteria for listing channel tasks without loading full channel state.
+#[derive(Debug, Clone)]
+pub struct TaskFilter {
+    pub status: Option<TaskStatus>,
+    pub assignee_member_id: Option<String>,
+    pub parent_task_id: Option<String>,
+    /// When `false` (and `status` is `None`), excludes `done` and `cancelled` tasks in SQL.
+    pub include_closed: bool,
+}
+
+impl Default for TaskFilter {
+    fn default() -> Self {
+        Self {
+            status: None,
+            assignee_member_id: None,
+            parent_task_id: None,
+            include_closed: true,
+        }
+    }
+}
+
+const TASK_DEP_BATCH_CHUNK_SIZE: usize = 500;
+
+fn task_sqlite_placeholders(n: usize) -> String {
+    let mut out = String::with_capacity(n.saturating_mul(2));
+    for i in 0..n {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('?');
+    }
+    out
+}
 
 /// Partial patch applied atomically inside [`Storage::update_task_atomic`].
 #[derive(Debug, Clone, Default)]
@@ -254,6 +288,9 @@ async fn list_tasks_sqlite_conn(
     .fetch_all(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
 
     let dep_rows = sqlx::query(
         "SELECT task_id, depends_on_task_id FROM task_dependencies
@@ -298,6 +335,9 @@ async fn list_tasks_pg_conn(
     .fetch_all(&mut *conn)
     .await
     .map_err(map_sqlx_error)?;
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
 
     let dep_rows = sqlx::query(
         "SELECT task_id, depends_on_task_id FROM task_dependencies
@@ -632,10 +672,88 @@ async fn append_task_event_pg_conn(
     Ok(())
 }
 
+async fn hydrate_tasks_deps_sqlite_conn(
+    conn: &mut SqliteConnection,
+    room_id: &str,
+    channel_id: &str,
+    rows: &[SqliteRow],
+) -> Result<Vec<Task>, DomainError> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let task_ids: Vec<String> = rows.iter().map(|r| r.get::<String, _>("id")).collect();
+    let mut deps_map: HashMap<String, Vec<String>> = HashMap::with_capacity(task_ids.len());
+    for chunk in task_ids.chunks(TASK_DEP_BATCH_CHUNK_SIZE) {
+        let sql = format!(
+            "SELECT task_id, depends_on_task_id FROM task_dependencies
+             WHERE room_id = ? AND channel_id = ? AND task_id IN ({})
+             ORDER BY position ASC",
+            task_sqlite_placeholders(chunk.len())
+        );
+        let mut q = sqlx::query(&sql).bind(room_id).bind(channel_id);
+        for tid in chunk {
+            q = q.bind(tid);
+        }
+        let dep_rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
+        for r in dep_rows {
+            deps_map
+                .entry(r.get::<String, _>("task_id"))
+                .or_default()
+                .push(r.get::<String, _>("depends_on_task_id"));
+        }
+    }
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let tid: String = r.get("id");
+            let deps = deps_map.remove(&tid).unwrap_or_default();
+            task_from_sqlite(r, deps)
+        })
+        .collect())
+}
+
+async fn hydrate_tasks_deps_pg_conn(
+    conn: &mut PgConnection,
+    room_id: &str,
+    channel_id: &str,
+    rows: &[PgRow],
+) -> Result<Vec<Task>, DomainError> {
+    if rows.is_empty() {
+        return Ok(Vec::new());
+    }
+    let task_ids: Vec<String> = rows.iter().map(|r| r.get::<String, _>("id")).collect();
+    let dep_rows = sqlx::query(
+        "SELECT task_id, depends_on_task_id FROM task_dependencies
+         WHERE room_id = $1 AND channel_id = $2 AND task_id = ANY($3)
+         ORDER BY position ASC",
+    )
+    .bind(room_id)
+    .bind(channel_id)
+    .bind(&task_ids)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(map_sqlx_error)?;
+    let mut deps_map: HashMap<String, Vec<String>> = HashMap::with_capacity(task_ids.len());
+    for r in dep_rows {
+        deps_map
+            .entry(r.get::<String, _>("task_id"))
+            .or_default()
+            .push(r.get::<String, _>("depends_on_task_id"));
+    }
+    Ok(rows
+        .iter()
+        .map(|r| {
+            let tid: String = r.get("id");
+            let deps = deps_map.remove(&tid).unwrap_or_default();
+            task_from_pg(r, deps)
+        })
+        .collect())
+}
+
 impl Storage {
     pub async fn next_task_seq(&self, room_id: &str, channel_id: &str) -> Result<i64, DomainError> {
-        let max_seq: Option<i64> = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        let max_seq: Option<i64> = match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT MAX(seq) FROM tasks WHERE room_id = ? AND channel_id = ?",
             )
             .bind(room_id)
@@ -643,7 +761,7 @@ impl Storage {
             .fetch_one(p)
             .await
             .map_err(map_sqlx_error)?,
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT MAX(seq) FROM tasks WHERE room_id = $1 AND channel_id = $2",
             )
             .bind(room_id)
@@ -655,19 +773,244 @@ impl Storage {
         Ok(max_seq.unwrap_or(0) + 1)
     }
 
+    /// Direct SQL point lookup of a single non-deleted task by ID (fetching only its dependencies).
+    pub async fn get_task(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        task_id: &str,
+    ) -> Result<Option<Task>, DomainError> {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let row = sqlx::query(
+                    "SELECT id, room_id, channel_id, seq, parent_task_id, title, description, status, assignee_member_id, created_by_member_id, note, source_message_seq, created_at, updated_at, started_at, finished_at
+                     FROM tasks
+                     WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0
+                     LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(task_id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                let deps: Vec<String> = sqlx::query_scalar(
+                    "SELECT depends_on_task_id FROM task_dependencies
+                     WHERE room_id = ? AND channel_id = ? AND task_id = ?
+                     ORDER BY position ASC",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(task_id)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(Some(task_from_sqlite(&row, deps)))
+            }
+            PoolRef::Postgres(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let row = sqlx::query(
+                    "SELECT id, room_id, channel_id, seq, parent_task_id, title, description, status, assignee_member_id, created_by_member_id, note, source_message_seq, created_at, updated_at, started_at, finished_at
+                     FROM tasks
+                     WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted
+                     LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(task_id)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                let deps: Vec<String> = sqlx::query_scalar(
+                    "SELECT depends_on_task_id FROM task_dependencies
+                     WHERE room_id = $1 AND channel_id = $2 AND task_id = $3
+                     ORDER BY position ASC",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(task_id)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(Some(task_from_pg(&row, deps)))
+            }
+        }
+    }
+
+    /// Direct SQL point lookup of a single non-deleted task by channel-local sequence number
+    /// (fetching only its dependencies).
+    pub async fn get_task_by_seq(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        seq: i64,
+    ) -> Result<Option<Task>, DomainError> {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let row = sqlx::query(
+                    "SELECT id, room_id, channel_id, seq, parent_task_id, title, description, status, assignee_member_id, created_by_member_id, note, source_message_seq, created_at, updated_at, started_at, finished_at
+                     FROM tasks
+                     WHERE room_id = ? AND channel_id = ? AND seq = ? AND is_deleted = 0
+                     LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(seq)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                let task_id: String = row.get("id");
+                let deps: Vec<String> = sqlx::query_scalar(
+                    "SELECT depends_on_task_id FROM task_dependencies
+                     WHERE room_id = ? AND channel_id = ? AND task_id = ?
+                     ORDER BY position ASC",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&task_id)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(Some(task_from_sqlite(&row, deps)))
+            }
+            PoolRef::Postgres(p) => {
+                let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
+                let row = sqlx::query(
+                    "SELECT id, room_id, channel_id, seq, parent_task_id, title, description, status, assignee_member_id, created_by_member_id, note, source_message_seq, created_at, updated_at, started_at, finished_at
+                     FROM tasks
+                     WHERE room_id = $1 AND channel_id = $2 AND seq = $3 AND NOT is_deleted
+                     LIMIT 1",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(seq)
+                .fetch_optional(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                let task_id: String = row.get("id");
+                let deps: Vec<String> = sqlx::query_scalar(
+                    "SELECT depends_on_task_id FROM task_dependencies
+                     WHERE room_id = $1 AND channel_id = $2 AND task_id = $3
+                     ORDER BY position ASC",
+                )
+                .bind(room_id)
+                .bind(channel_id)
+                .bind(&task_id)
+                .fetch_all(&mut *conn)
+                .await
+                .map_err(map_sqlx_error)?;
+                Ok(Some(task_from_pg(&row, deps)))
+            }
+        }
+    }
+
     pub async fn list_tasks(
         &self,
         room_id: &str,
         channel_id: &str,
     ) -> Result<Vec<Task>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        self.list_tasks_filtered(room_id, channel_id, &TaskFilter::default())
+            .await
+    }
+
+    /// SQL-pushed filtered task listing that fetches only matching tasks and their dependencies.
+    pub async fn list_tasks_filtered(
+        &self,
+        room_id: &str,
+        channel_id: &str,
+        filter: &TaskFilter,
+    ) -> Result<Vec<Task>, DomainError> {
+        if !filter.include_closed && filter.status.is_some_and(TaskStatus::is_closed) {
+            return Ok(Vec::new());
+        }
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
-                list_tasks_sqlite_conn(&mut conn, room_id, channel_id).await
+                let mut clauses = vec![
+                    "room_id = ?".to_string(),
+                    "channel_id = ?".to_string(),
+                    "is_deleted = 0".to_string(),
+                ];
+                let mut binds: Vec<String> = vec![room_id.to_string(), channel_id.to_string()];
+                if let Some(st) = filter.status {
+                    clauses.push("status = ?".to_string());
+                    binds.push(st.as_str().to_string());
+                } else if !filter.include_closed {
+                    clauses.push("status NOT IN ('done', 'cancelled')".to_string());
+                }
+                if let Some(ref aid) = filter.assignee_member_id {
+                    clauses.push("assignee_member_id = ?".to_string());
+                    binds.push(aid.clone());
+                }
+                if let Some(ref pid) = filter.parent_task_id {
+                    clauses.push("parent_task_id = ?".to_string());
+                    binds.push(pid.clone());
+                }
+                let sql = format!(
+                    "SELECT id, room_id, channel_id, seq, parent_task_id, title, description, status, assignee_member_id, created_by_member_id, note, source_message_seq, created_at, updated_at, started_at, finished_at
+                     FROM tasks WHERE {} ORDER BY seq ASC",
+                    clauses.join(" AND ")
+                );
+                let mut q = sqlx::query(&sql);
+                for b in &binds {
+                    q = q.bind(b);
+                }
+                let rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
+                hydrate_tasks_deps_sqlite_conn(&mut conn, room_id, channel_id, &rows).await
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
-                list_tasks_pg_conn(&mut conn, room_id, channel_id).await
+                let mut idx = 1usize;
+                let mut next_param = || {
+                    let s = format!("${idx}");
+                    idx += 1;
+                    s
+                };
+                let mut clauses = vec![
+                    format!("room_id = {}", next_param()),
+                    format!("channel_id = {}", next_param()),
+                    "NOT is_deleted".to_string(),
+                ];
+                let mut binds: Vec<String> = vec![room_id.to_string(), channel_id.to_string()];
+                if let Some(st) = filter.status {
+                    clauses.push(format!("status = {}", next_param()));
+                    binds.push(st.as_str().to_string());
+                } else if !filter.include_closed {
+                    clauses.push("status NOT IN ('done', 'cancelled')".to_string());
+                }
+                if let Some(ref aid) = filter.assignee_member_id {
+                    clauses.push(format!("assignee_member_id = {}", next_param()));
+                    binds.push(aid.clone());
+                }
+                if let Some(ref pid) = filter.parent_task_id {
+                    clauses.push(format!("parent_task_id = {}", next_param()));
+                    binds.push(pid.clone());
+                }
+                let sql = format!(
+                    "SELECT id, room_id, channel_id, seq, parent_task_id, title, description, status, assignee_member_id, created_by_member_id, note, source_message_seq, created_at, updated_at, started_at, finished_at
+                     FROM tasks WHERE {} ORDER BY seq ASC",
+                    clauses.join(" AND ")
+                );
+                let mut q = sqlx::query(&sql);
+                for b in &binds {
+                    q = q.bind(b);
+                }
+                let rows = q.fetch_all(&mut *conn).await.map_err(map_sqlx_error)?;
+                hydrate_tasks_deps_pg_conn(&mut conn, room_id, channel_id, &rows).await
             }
         }
     }

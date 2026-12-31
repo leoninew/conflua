@@ -11,7 +11,8 @@ use sqlx::{postgres::PgRow, sqlite::SqliteRow, PgConnection, Row, SqliteConnecti
 
 use super::locks::{begin_pg_write, begin_sqlite_write, lock_channel_pg, lock_channels_pg};
 use super::{
-    escape_like, format_ts, map_sqlx_error, parse_ts, MessageFilter, MessageSearchFilter, Storage,
+    escape_like, format_ts, map_sqlx_error, parse_ts, MessageFilter, MessageSearchFilter, PoolRef,
+    Storage,
 };
 use crate::pool::DbPool;
 
@@ -1449,8 +1450,8 @@ impl Storage {
         room_id: &str,
         channel_id: &str,
     ) -> Result<i64, DomainError> {
-        let max_seq: Option<i64> = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        let max_seq: Option<i64> = match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT MAX(seq) FROM messages WHERE room_id = ? AND channel_id = ?",
             )
             .bind(room_id)
@@ -1458,7 +1459,7 @@ impl Storage {
             .fetch_one(p)
             .await
             .map_err(map_sqlx_error)?,
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT MAX(seq) FROM messages WHERE room_id = $1 AND channel_id = $2",
             )
             .bind(room_id)
@@ -1475,8 +1476,8 @@ impl Storage {
         room_id: &str,
         channel_id: &str,
     ) -> Result<i64, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT COUNT(*) FROM messages WHERE room_id = ? AND channel_id = ? AND is_deleted = 0",
             )
             .bind(room_id)
@@ -1484,7 +1485,7 @@ impl Storage {
             .fetch_one(p)
             .await
             .map_err(map_sqlx_error),
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT COUNT(*) FROM messages WHERE room_id = $1 AND channel_id = $2 AND NOT is_deleted",
             )
             .bind(room_id)
@@ -1767,8 +1768,8 @@ impl Storage {
         channel_id: &str,
         message_id: &str,
     ) -> Result<bool, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let exists: Option<i64> = sqlx::query_scalar(
                     "SELECT 1 FROM messages
                      WHERE room_id = ? AND channel_id = ? AND id = ? AND is_deleted = 0
@@ -1782,7 +1783,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 Ok(exists.is_some())
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let exists: Option<i64> = sqlx::query_scalar(
                     "SELECT 1::BIGINT FROM messages
                      WHERE room_id = $1 AND channel_id = $2 AND id = $3 AND NOT is_deleted
@@ -1805,8 +1806,8 @@ impl Storage {
         channel_id: &str,
         message_id: &str,
     ) -> Result<Option<Message>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
@@ -1825,7 +1826,7 @@ impl Storage {
                     None => Ok(None),
                 }
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
@@ -1853,8 +1854,8 @@ impl Storage {
         channel_id: &str,
         seq: i64,
     ) -> Result<Option<Message>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
@@ -1873,7 +1874,7 @@ impl Storage {
                     None => Ok(None),
                 }
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
@@ -1902,8 +1903,8 @@ impl Storage {
         publisher_id: &str,
         publication_id: &str,
     ) -> Result<Option<Message>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
@@ -1923,7 +1924,7 @@ impl Storage {
                     None => Ok(None),
                 }
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at
@@ -1955,8 +1956,8 @@ impl Storage {
         publisher_id: &str,
         publication_id: &str,
     ) -> Result<Option<PublicationRecord>, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
@@ -1981,7 +1982,7 @@ impl Storage {
                     )))),
                 }
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let row = sqlx::query(
                     "SELECT id, publisher_id, reply_to_message_id, seq, publication_id, content, capabilities, created_at, is_deleted
@@ -2024,8 +2025,8 @@ impl Storage {
             return Ok(Vec::new());
         }
         let kw_trimmed = keyword.map(str::trim).filter(|s| !s.is_empty());
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut clauses = vec![
                     "m.room_id = ?".to_string(),
@@ -2085,7 +2086,7 @@ impl Storage {
                 let row_refs: Vec<&SqliteRow> = rows.iter().collect();
                 hydrate_messages_sqlite_conn(&mut conn, room_id, channel_id, &row_refs).await
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut idx = 1usize;
                 let mut next_param = || {
@@ -2175,8 +2176,8 @@ impl Storage {
     ) -> Result<QueueMessagePage, DomainError> {
         let bounded = limit.clamp(1, 200);
         let limit_usize = bounded as usize;
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut base_clauses = vec![
                     "m.room_id = ?".to_string(),
@@ -2258,7 +2259,7 @@ impl Storage {
                     next_before_seq,
                 })
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut idx = 1usize;
                 let mut next_param = || {
@@ -2363,8 +2364,8 @@ impl Storage {
         filter: &MessageFilter,
     ) -> Result<Vec<Message>, DomainError> {
         let limit = filter.normalized_limit();
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut clauses = vec![
                     "m.room_id = ?".to_string(),
@@ -2401,7 +2402,7 @@ impl Storage {
                 let row_refs: Vec<&SqliteRow> = rows.iter().rev().collect();
                 hydrate_messages_sqlite_conn(&mut conn, room_id, channel_id, &row_refs).await
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut idx = 1usize;
                 let mut next_param = || {
@@ -2462,8 +2463,8 @@ impl Storage {
     ) -> Result<MessageWindowPage, DomainError> {
         let limit = filter.normalized_limit();
         let limit_usize = limit as usize;
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut base_clauses = vec![
                     "m.room_id = ?".to_string(),
@@ -2562,7 +2563,7 @@ impl Storage {
                     has_newer,
                 })
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut idx = 1usize;
                 let mut next_param = || {
@@ -2723,8 +2724,8 @@ impl Storage {
             )
         };
 
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut base_clauses = vec![
                     "m.room_id = ?".to_string(),
@@ -2788,7 +2789,7 @@ impl Storage {
                     has_newer,
                 })
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let mut idx = 1usize;
                 let mut next_param = || {
@@ -3150,8 +3151,8 @@ impl Storage {
         let mut excluded: Vec<&str> = excluded_sessions.iter().map(String::as_str).collect();
         excluded.sort_unstable();
 
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let now_str = format_ts(now);
                 let excl_clause = if excluded.is_empty() {
                     String::new()
@@ -3197,7 +3198,7 @@ impl Storage {
                     .map(|r| (r.get("room_id"), r.get("channel_id")))
                     .collect())
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = if excluded.is_empty() {
                     sqlx::query(
                         "SELECT DISTINCT d.room_id, d.channel_id
@@ -3911,8 +3912,8 @@ impl Storage {
     ) -> Result<HashMap<String, Vec<String>>, DomainError> {
         let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
         let mut seen: HashMap<String, HashSet<String>> = HashMap::new();
-        let pairs: Vec<(String, String)> = match &self.pool {
-            DbPool::Sqlite(p) => {
+        let pairs: Vec<(String, String)> = match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
                     "SELECT d.target_session_id, d.client_message_id
                      FROM deliveries d
@@ -3941,7 +3942,7 @@ impl Storage {
                     .map(|r| (r.get("target_session_id"), r.get("client_message_id")))
                     .collect()
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
                     "SELECT d.target_session_id, d.client_message_id
                      FROM deliveries d
@@ -4311,8 +4312,8 @@ impl Storage {
         now: DateTime<Utc>,
     ) -> Result<Vec<QueuedActivationCandidate>, DomainError> {
         let excluded: Vec<String> = excluded_sessions.iter().cloned().collect();
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let now_str = format_ts(now);
                 let mut sql = String::from(
                     "SELECT d.room_id, d.channel_id, d.id AS delivery_id, d.target_session_id,
@@ -4377,7 +4378,7 @@ impl Storage {
                     })
                     .collect())
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = if excluded.is_empty() {
                     sqlx::query(
                         "SELECT d.room_id, d.channel_id, d.id AS delivery_id, d.target_session_id,
@@ -4851,8 +4852,8 @@ impl Storage {
         room_id: &str,
         channel_id: &str,
     ) -> Result<i64, DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT COUNT(*) FROM deliveries
                  WHERE room_id = ? AND channel_id = ? AND is_deleted = 0 AND status IN ('pending', 'submitting', 'queued')",
             )
@@ -4861,7 +4862,7 @@ impl Storage {
             .fetch_one(p)
             .await
             .map_err(map_sqlx_error),
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT COUNT(*) FROM deliveries
                  WHERE room_id = $1 AND channel_id = $2 AND NOT is_deleted AND status IN ('pending', 'submitting', 'queued')",
             )
@@ -4879,8 +4880,8 @@ impl Storage {
         channel_id: &str,
     ) -> Result<HashMap<String, i64>, DomainError> {
         let mut counts = HashMap::new();
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
                     "SELECT status, COUNT(*) AS cnt FROM deliveries
                      WHERE room_id = ? AND channel_id = ? AND is_deleted = 0
@@ -4897,7 +4898,7 @@ impl Storage {
                     counts.insert(status, cnt);
                 }
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
                     "SELECT status, COUNT(*) AS cnt FROM deliveries
                      WHERE room_id = $1 AND channel_id = $2 AND NOT is_deleted
@@ -4928,8 +4929,8 @@ impl Storage {
     pub async fn list_channel_message_heads_summary(
         &self,
     ) -> Result<(Vec<(String, String, i64)>, bool), DomainError> {
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
                     "SELECT c.room_id AS room_id,
                             c.id AS channel_id,
@@ -4989,7 +4990,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 Ok((heads, has_active_agents != 0))
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
                     "SELECT c.room_id AS room_id,
                             c.id AS channel_id,
@@ -5502,8 +5503,8 @@ impl Storage {
         limit: i64,
     ) -> Result<Vec<RoomEvent>, DomainError> {
         let bounded = limit.clamp(1, 201);
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
                     "SELECT event_id, room_id, channel_id, kind, entity_id, message_id, created_at
                      FROM room_events WHERE room_id = ? AND channel_id = ? AND event_id > ?
@@ -5529,7 +5530,7 @@ impl Storage {
                     })
                     .collect())
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
                     "SELECT event_id, room_id, channel_id, kind, entity_id, message_id, created_at
                      FROM room_events WHERE room_id = $1 AND channel_id = $2 AND event_id > $3
@@ -5563,8 +5564,8 @@ impl Storage {
         room_id: &str,
         channel_id: &str,
     ) -> Result<i64, DomainError> {
-        let max_id: Option<i64> = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        let max_id: Option<i64> = match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT MAX(event_id) FROM room_events WHERE room_id = ? AND channel_id = ?",
             )
             .bind(room_id)
@@ -5572,7 +5573,7 @@ impl Storage {
             .fetch_one(p)
             .await
             .map_err(map_sqlx_error)?,
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT MAX(event_id) FROM room_events WHERE room_id = $1 AND channel_id = $2",
             )
             .bind(room_id)
@@ -5590,8 +5591,8 @@ impl Storage {
         channel_id: &str,
         after_event_id: i64,
     ) -> Result<bool, DomainError> {
-        let exists: Option<i64> = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        let exists: Option<i64> = match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT 1 FROM room_events
                  WHERE room_id = ? AND channel_id = ? AND kind = 'clear' AND event_id > ?
                  LIMIT 1",
@@ -5602,7 +5603,7 @@ impl Storage {
             .fetch_optional(p)
             .await
             .map_err(map_sqlx_error)?,
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT 1::BIGINT FROM room_events
                  WHERE room_id = $1 AND channel_id = $2 AND kind = 'clear' AND event_id > $3
                  LIMIT 1",
@@ -5622,8 +5623,8 @@ impl Storage {
         room_id: &str,
         event_id: i64,
     ) -> Result<bool, DomainError> {
-        let exists: Option<i64> = match &self.pool {
-            DbPool::Sqlite(p) => sqlx::query_scalar(
+        let exists: Option<i64> = match self.read_pool() {
+            PoolRef::Sqlite(p) => sqlx::query_scalar(
                 "SELECT 1 FROM room_events WHERE room_id = ? AND event_id = ? LIMIT 1",
             )
             .bind(room_id)
@@ -5631,7 +5632,7 @@ impl Storage {
             .fetch_optional(p)
             .await
             .map_err(map_sqlx_error)?,
-            DbPool::Postgres(p) => sqlx::query_scalar(
+            PoolRef::Postgres(p) => sqlx::query_scalar(
                 "SELECT 1::BIGINT FROM room_events WHERE room_id = $1 AND event_id = $2 LIMIT 1",
             )
             .bind(room_id)
@@ -5664,8 +5665,8 @@ impl Storage {
             "d.status = 'queued'"
         };
 
-        match &self.pool {
-            DbPool::Sqlite(p) => {
+        match self.read_pool() {
+            PoolRef::Sqlite(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let event_id: i64 = sqlx::query_scalar(
                     "SELECT COALESCE(MAX(event_id), 0)
@@ -5747,7 +5748,7 @@ impl Storage {
                     has_more,
                 })
             }
-            DbPool::Postgres(p) => {
+            PoolRef::Postgres(p) => {
                 let mut conn = p.acquire().await.map_err(map_sqlx_error)?;
                 let event_id: i64 = sqlx::query_scalar(
                     "SELECT COALESCE(MAX(event_id), 0)

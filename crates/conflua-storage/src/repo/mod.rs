@@ -5,18 +5,23 @@ pub mod messages;
 pub mod rooms;
 pub mod tasks;
 
+pub use member_ops::RoomAgentChannelBinding;
 pub use messages::{
     validate_publication_replay, ClaimedDeliveryRow, MessageWindowPage, PublicationRecord,
     PublishOutcome, QueueMessagePage, QueuedActivationCandidate, QUEUED_NOTE,
 };
+pub use rooms::{ChannelListFilter, ChannelListPage};
+pub use tasks::TaskFilter;
 
 use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::DomainError;
-use sqlx::{Postgres, Sqlite, Transaction};
+use sqlx::{PgPool, Postgres, Sqlite, SqlitePool, Transaction};
 use std::collections::HashSet;
 use tokio::sync::broadcast;
 
-use crate::pool::DbPool;
+use crate::pool::{
+    build_sqlite_read_pool_lazy, DbPool, SqliteReadWritePools, DEFAULT_SQLITE_READ_MAX_CONNECTIONS,
+};
 use locks::{
     begin_pg_write, begin_sqlite_write, lock_channel_pg, lock_channels_pg, lock_room_channels_pg,
     lock_room_pg, lock_workspace_pg,
@@ -25,24 +30,90 @@ use locks::{
 /// Default broadcast channel buffer capacity for per-channel `room_events` wakeup notifications.
 pub const CHANNEL_EVENT_BROADCAST_CAPACITY: usize = 1024;
 
+/// Borrowed database pool routed to either the read-only pool or write pool.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum PoolRef<'a> {
+    Sqlite(&'a SqlitePool),
+    Postgres(&'a PgPool),
+}
+
 /// Dual-backend storage handle exposing all 16-table repositories and single-transaction UoW.
+///
+/// For file-backed SQLite databases, read queries automatically route through a concurrent
+/// read-only pool (`max_connections = 8`) while write transactions serialize on the write pool,
+/// preventing write queueing from starving concurrent reads. In-memory SQLite databases always
+/// share a single pool.
 #[derive(Debug, Clone)]
 pub struct Storage {
     pool: DbPool,
+    sqlite_read_pool: Option<SqlitePool>,
     channel_events_tx: broadcast::Sender<String>,
 }
 
 impl Storage {
     pub fn new(pool: DbPool) -> Self {
+        let sqlite_read_pool = match &pool {
+            DbPool::Sqlite(write_pool) => {
+                build_sqlite_read_pool_lazy(write_pool, DEFAULT_SQLITE_READ_MAX_CONNECTIONS)
+            }
+            DbPool::Postgres(_) => None,
+        };
+        Self::with_sqlite_read_pool(pool, sqlite_read_pool)
+    }
+
+    pub fn from_sqlite_rw_pools(pools: SqliteReadWritePools) -> Self {
+        let read = if pools.is_split {
+            Some(pools.read)
+        } else {
+            None
+        };
+        Self::with_sqlite_read_pool(DbPool::Sqlite(pools.write), read)
+    }
+
+    pub fn with_sqlite_read_pool(pool: DbPool, sqlite_read_pool: Option<SqlitePool>) -> Self {
         let (channel_events_tx, _) = broadcast::channel(CHANNEL_EVENT_BROADCAST_CAPACITY);
+        let sqlite_read_pool = match &pool {
+            DbPool::Sqlite(_) => sqlite_read_pool,
+            DbPool::Postgres(_) => None,
+        };
         Self {
             pool,
+            sqlite_read_pool,
             channel_events_tx,
         }
     }
 
     pub fn pool(&self) -> &DbPool {
         &self.pool
+    }
+
+    /// Return the dedicated SQLite read-only pool when running against a file-backed SQLite DB.
+    pub fn sqlite_read_pool(&self) -> Option<&SqlitePool> {
+        self.sqlite_read_pool.as_ref()
+    }
+
+    /// Return `true` when file-backed SQLite reads are routed to a separate read-only pool.
+    pub fn has_split_sqlite_read_pool(&self) -> bool {
+        self.sqlite_read_pool.is_some()
+    }
+
+    /// Close both the read-only pool (if split) and the primary write pool.
+    pub async fn close(&self) {
+        if let Some(ref read_pool) = self.sqlite_read_pool {
+            read_pool.close().await;
+        }
+        self.pool.close().await;
+    }
+
+    /// Route read-only queries (`SELECT`) to the concurrent SQLite read-only pool when split,
+    /// falling back to the primary pool for `:memory:` SQLite and PostgreSQL.
+    pub(crate) fn read_pool(&self) -> PoolRef<'_> {
+        match &self.pool {
+            DbPool::Sqlite(write_pool) => {
+                PoolRef::Sqlite(self.sqlite_read_pool.as_ref().unwrap_or(write_pool))
+            }
+            DbPool::Postgres(pg) => PoolRef::Postgres(pg),
+        }
     }
 
     /// Return `true` when backed by SQLite (single-process writer), `false` for PostgreSQL.
