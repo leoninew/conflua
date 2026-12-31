@@ -27,8 +27,18 @@ pub struct PresenceRunner {
     handle: Option<JoinHandle<()>>,
 }
 
+const DEFAULT_INITIAL_PRESENCE_DELAY: Duration = Duration::from_millis(1_500);
+
 impl PresenceRunner {
     pub fn start(refresher: Arc<dyn PresenceRefresher>, interval: Duration) -> Self {
+        Self::start_with_initial_delay(refresher, interval, DEFAULT_INITIAL_PRESENCE_DELAY)
+    }
+
+    pub fn start_with_initial_delay(
+        refresher: Arc<dyn PresenceRefresher>,
+        interval: Duration,
+        initial_delay: Duration,
+    ) -> Self {
         let state = Arc::new(Mutex::new(PresenceState {
             stop: false,
             full_requested: false,
@@ -38,7 +48,7 @@ impl PresenceRunner {
         let state_bg = Arc::clone(&state);
         let notify_bg = Arc::clone(&notify);
         let handle = tokio::spawn(async move {
-            let mut next_scan = Instant::now();
+            let mut next_scan = Instant::now() + initial_delay;
             let mut initial_full_done = false;
             loop {
                 let (stop, action) = {
@@ -154,7 +164,11 @@ mod tests {
             full_calls: AtomicUsize::new(0),
             sessions: Mutex::new(Vec::new()),
         });
-        let runner = PresenceRunner::start(refresher.clone(), Duration::from_secs(60));
+        let runner = PresenceRunner::start_with_initial_delay(
+            refresher.clone(),
+            Duration::from_secs(60),
+            Duration::ZERO,
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(refresher.full_calls.load(Ordering::SeqCst) >= 1);
 
@@ -162,6 +176,33 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(refresher.sessions.lock().unwrap().as_slice(), &["sess-1"]);
 
+        runner.close().await;
+    }
+
+    #[tokio::test]
+    async fn presence_runner_defers_initial_full_scan_while_serving_targeted_refresh() {
+        let refresher = Arc::new(FakeRefresher {
+            full_calls: AtomicUsize::new(0),
+            sessions: Mutex::new(Vec::new()),
+        });
+        let runner = PresenceRunner::start_with_initial_delay(
+            refresher.clone(),
+            Duration::from_secs(60),
+            Duration::from_secs(10),
+        );
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(
+            refresher.full_calls.load(Ordering::SeqCst),
+            0,
+            "deferred initial full scan must not fire immediately on startup"
+        );
+
+        runner.request_session_refresh("sess-urgent");
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(
+            refresher.sessions.lock().unwrap().as_slice(),
+            &["sess-urgent"]
+        );
         runner.close().await;
     }
 }

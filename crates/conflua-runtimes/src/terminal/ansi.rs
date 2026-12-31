@@ -747,7 +747,7 @@ pub fn render_events_to_ansi<'a>(
     out
 }
 
-const MAX_LCS_CELLS: usize = 200_000;
+const MAX_MYERS_D: usize = 128;
 const DIFF_CONTEXT_LINES: usize = 2;
 
 #[derive(Clone, Copy)]
@@ -757,6 +757,28 @@ enum DiffOp<'a> {
     Insert(&'a str),
 }
 
+fn intern_lines<'a>(old_lines: &[&'a str], new_lines: &[&'a str]) -> (Vec<u32>, Vec<u32>) {
+    let mut table: std::collections::HashMap<&'a str, u32> =
+        std::collections::HashMap::with_capacity(old_lines.len().max(new_lines.len()));
+    let mut next_id: u32 = 0;
+    let mut intern = |line: &'a str| -> u32 {
+        if let Some(&id) = table.get(line) {
+            id
+        } else {
+            let id = next_id;
+            next_id = next_id.saturating_add(1);
+            table.insert(line, id);
+            id
+        }
+    };
+    let old_ids = old_lines.iter().map(|&l| intern(l)).collect();
+    let new_ids = new_lines.iter().map(|&l| intern(l)).collect();
+    (old_ids, new_ids)
+}
+
+/// Compute minimal line diff operations using line-interned Myers diff bounded to `MAX_MYERS_D`
+/// (avoiding O(M*N) DP matrices on large files). Edits exceeding `MAX_MYERS_D` degrade cleanly
+/// to O(M + N) delete-old / insert-new without allocating a 2D matrix.
 fn compute_diff_ops<'a>(old_lines: &[&'a str], new_lines: &[&'a str]) -> Vec<DiffOp<'a>> {
     let mut prefix = 0usize;
     while prefix < old_lines.len()
@@ -781,42 +803,16 @@ fn compute_diff_ops<'a>(old_lines: &[&'a str], new_lines: &[&'a str]) -> Vec<Dif
         ops.push(DiffOp::Equal(line));
     }
 
-    if mid_old.len().saturating_mul(mid_new.len()) <= MAX_LCS_CELLS {
-        let m = mid_old.len();
-        let n = mid_new.len();
-        let width = n + 1;
-        let mut dp = vec![0u32; (m + 1) * width];
-        for i in (0..m).rev() {
-            for j in (0..n).rev() {
-                dp[i * width + j] = if mid_old[i] == mid_new[j] {
-                    dp[(i + 1) * width + (j + 1)] + 1
-                } else {
-                    dp[(i + 1) * width + j].max(dp[i * width + (j + 1)])
-                };
-            }
+    if mid_old.is_empty() {
+        for &line in mid_new {
+            ops.push(DiffOp::Insert(line));
         }
-        let (mut i, mut j) = (0usize, 0usize);
-        while i < m && j < n {
-            if mid_old[i] == mid_new[j] {
-                ops.push(DiffOp::Equal(mid_old[i]));
-                i += 1;
-                j += 1;
-            } else if dp[(i + 1) * width + j] >= dp[i * width + (j + 1)] {
-                ops.push(DiffOp::Delete(mid_old[i]));
-                i += 1;
-            } else {
-                ops.push(DiffOp::Insert(mid_new[j]));
-                j += 1;
-            }
+    } else if mid_new.is_empty() {
+        for &line in mid_old {
+            ops.push(DiffOp::Delete(line));
         }
-        while i < m {
-            ops.push(DiffOp::Delete(mid_old[i]));
-            i += 1;
-        }
-        while j < n {
-            ops.push(DiffOp::Insert(mid_new[j]));
-            j += 1;
-        }
+    } else if let Some(mid_ops) = myers_diff_bounded(mid_old, mid_new, MAX_MYERS_D) {
+        ops.extend(mid_ops);
     } else {
         for &line in mid_old {
             ops.push(DiffOp::Delete(line));
@@ -830,6 +826,101 @@ fn compute_diff_ops<'a>(old_lines: &[&'a str], new_lines: &[&'a str]) -> Vec<Dif
         ops.push(DiffOp::Equal(line));
     }
     ops
+}
+
+fn myers_diff_bounded<'a>(
+    mid_old: &[&'a str],
+    mid_new: &[&'a str],
+    max_edit_distance: usize,
+) -> Option<Vec<DiffOp<'a>>> {
+    let (a, b) = intern_lines(mid_old, mid_new);
+    let n = a.len();
+    let m = b.len();
+    let max_d = (n + m).min(max_edit_distance);
+    let offset = max_d as isize;
+    let mut v = vec![0i32; 2 * max_d + 1];
+
+    // Store compact diagonal slices for steps 0..found_d: step `s` saves diagonals `-(s)..=s`
+    // (total across all steps bounded by `(max_d + 1)^2` i32s ≈ 66 KiB at max_d=128).
+    let mut trace: Vec<i32> = Vec::new();
+    let mut trace_starts: Vec<usize> = Vec::with_capacity(max_d + 1);
+    let mut found_d: Option<usize> = None;
+
+    for d in 0..=max_d {
+        let d_isize = d as isize;
+        let lo = (offset - d_isize) as usize;
+        let hi = (offset + d_isize) as usize;
+        trace_starts.push(trace.len());
+        trace.extend_from_slice(&v[lo..=hi]);
+
+        let mut k = -d_isize;
+        while k <= d_isize {
+            let idx = (offset + k) as usize;
+            let mut x = if k == -d_isize || (k != d_isize && v[idx - 1] < v[idx + 1]) {
+                v[idx + 1] as isize
+            } else {
+                v[idx - 1] as isize + 1
+            };
+            let mut y = x - k;
+            while (x as usize) < n && (y as usize) < m && a[x as usize] == b[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            v[idx] = x as i32;
+            if (x as usize) >= n && (y as usize) >= m {
+                found_d = Some(d);
+                break;
+            }
+            k += 2;
+        }
+        if found_d.is_some() {
+            break;
+        }
+    }
+
+    let d_final = found_d?;
+    let mut rev_ops = Vec::with_capacity(n + m);
+    let mut x = n as isize;
+    let mut y = m as isize;
+
+    for step in (1..=d_final).rev() {
+        let step_isize = step as isize;
+        // `trace[trace_starts[step]..]` holds `v` BEFORE step `step` (covering `-step..=step`).
+        let base = trace_starts[step];
+        let k = x - y;
+        let prev_k = if k == -step_isize
+            || (k != step_isize
+                && trace[base + (k - 1 + step_isize) as usize]
+                    < trace[base + (k + 1 + step_isize) as usize])
+        {
+            k + 1
+        } else {
+            k - 1
+        };
+        let prev_x = trace[base + (prev_k + step_isize) as usize] as isize;
+        let prev_y = prev_x - prev_k;
+
+        while x > prev_x && y > prev_y {
+            rev_ops.push(DiffOp::Equal(mid_old[(x - 1) as usize]));
+            x -= 1;
+            y -= 1;
+        }
+        if x == prev_x {
+            rev_ops.push(DiffOp::Insert(mid_new[(y - 1) as usize]));
+            y -= 1;
+        } else {
+            rev_ops.push(DiffOp::Delete(mid_old[(x - 1) as usize]));
+            x -= 1;
+        }
+    }
+
+    while x > 0 && y > 0 {
+        rev_ops.push(DiffOp::Equal(mid_old[(x - 1) as usize]));
+        x -= 1;
+        y -= 1;
+    }
+    rev_ops.reverse();
+    Some(rev_ops)
 }
 
 /// Build a standard unified diff with `@@ -old_start,old_count +new_start,new_count @@` hunks

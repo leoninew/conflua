@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 
 use super::errors::ClaudeError;
@@ -21,6 +22,7 @@ pub struct ClaudeRuntimeAdapter {
     config_dir: Option<PathBuf>,
     workers: Mutex<HashMap<String, Arc<ManagedClaudeSession>>>,
     model_cache: Mutex<Option<(Instant, Vec<ClaudeModelOption>)>>,
+    model_refresh_lock: AsyncMutex<()>,
     activity_cb: Mutex<Option<ActivityCallback>>,
     terminal_cb: Mutex<Option<TerminalCallback>>,
 }
@@ -37,6 +39,7 @@ impl ClaudeRuntimeAdapter {
             config_dir,
             workers: Mutex::new(HashMap::new()),
             model_cache: Mutex::new(None),
+            model_refresh_lock: AsyncMutex::new(()),
             activity_cb: Mutex::new(None),
             terminal_cb: Mutex::new(None),
         }
@@ -314,20 +317,32 @@ impl ClaudeRuntimeAdapter {
         }
     }
 
-    pub async fn list_models(&self) -> Result<Vec<ClaudeModelOption>, ClaudeError> {
+    fn cached_or_live_models(&self) -> Option<Vec<ClaudeModelOption>> {
         if let Ok(map) = self.workers.lock() {
             for worker in map.values() {
                 if worker.is_alive() && !worker.models.is_empty() {
-                    return Ok(worker.models.clone());
+                    return Some(worker.models.clone());
                 }
             }
         }
         if let Ok(cache) = self.model_cache.lock() {
             if let Some((fetched_at, models)) = cache.as_ref() {
                 if fetched_at.elapsed() < CLAUDE_MODEL_CACHE_TTL && !models.is_empty() {
-                    return Ok(models.clone());
+                    return Some(models.clone());
                 }
             }
+        }
+        None
+    }
+
+    pub async fn list_models(&self) -> Result<Vec<ClaudeModelOption>, ClaudeError> {
+        if let Some(models) = self.cached_or_live_models() {
+            return Ok(models);
+        }
+        // Async singleflight: coalesce concurrent cache-miss refreshes onto one probe CLI process.
+        let _sf = self.model_refresh_lock.lock().await;
+        if let Some(models) = self.cached_or_live_models() {
+            return Ok(models);
         }
         let probe_cwd = std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))

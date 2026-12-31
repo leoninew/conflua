@@ -99,6 +99,44 @@ mod tests {
         .is_none());
     }
 
+    #[test]
+    fn unified_myers_diff_handles_large_file_sparse_edits_and_huge_fallback() {
+        // Sparse 2-hunk edit on a 2,000-line file: Myers finds minimal diff cleanly without 2D DP.
+        let mut old_lines: Vec<String> = (1..=2000).map(|i| format!("line-{i}")).collect();
+        let mut new_lines = old_lines.clone();
+        new_lines[100] = "line-101-edited".to_string();
+        new_lines[1850] = "line-1851-edited".to_string();
+        let old_text = old_lines.join("\n");
+        let new_text = new_lines.join("\n");
+
+        let (diff_opt, used) =
+            build_unified_diff("big.rs", Some(&old_text), Some(&new_text), 16 * 1024);
+        let diff = diff_opt.expect("must produce unified diff");
+        assert_eq!(used, diff.len());
+        assert!(diff.contains("--- a/big.rs\n+++ b/big.rs"));
+        assert!(diff.contains("-line-101\n+line-101-edited"));
+        assert!(diff.contains("-line-1851\n+line-1851-edited"));
+        // Only the two local hunks are emitted, not all 2,000 lines.
+        assert!(
+            diff.len() < 1024,
+            "expected compact sparse diff, got {} bytes",
+            diff.len()
+        );
+
+        // Huge edit (> MAX_MYERS_D = 128 changed lines) degrades cleanly without panicking.
+        old_lines.truncate(200);
+        let totally_new: Vec<String> = (1..=200).map(|i| format!("brand-new-{i}")).collect();
+        let (fallback_opt, _) = build_unified_diff(
+            "rewrite.rs",
+            Some(&old_lines.join("\n")),
+            Some(&totally_new.join("\n")),
+            4096,
+        );
+        let fallback = fallback_opt.expect("fallback diff must succeed");
+        assert!(fallback.len() <= 4096);
+        assert!(fallback.contains("--- a/rewrite.rs"));
+    }
+
     #[tokio::test]
     async fn terminal_hub_ring_buffer_trims_evicts_and_broadcasts_without_leaks() {
         let hub = TerminalHub::new(200, 2, 16);

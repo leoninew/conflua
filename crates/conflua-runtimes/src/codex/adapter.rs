@@ -1,11 +1,15 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use conflua_domain::VERSION;
+use futures_util::stream::{self, StreamExt};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
+
+const CODEX_MODEL_CACHE_TTL: Duration = Duration::from_secs(60);
+const CODEX_LIST_SESSIONS_READ_CONCURRENCY: usize = 8;
 
 use crate::codex::parsing::{
     apply_thread_envelope, canonical_session_id_key, is_no_rollout_error,
@@ -97,12 +101,16 @@ impl Default for CodexConfig {
     }
 }
 
+type ModelCacheMap = HashMap<Option<String>, (Instant, Vec<ModelInfo>)>;
+
 /// Codex app-server JSON-RPC 2.0 runtime adapter.
 pub struct CodexAdapter {
     config: CodexConfig,
     client: Mutex<Option<Arc<CodexStdioClient>>>,
     known_sessions: std::sync::Mutex<HashMap<String, SessionInfo>>,
     subscribed_threads: std::sync::Mutex<HashSet<String>>,
+    model_cache: std::sync::Mutex<ModelCacheMap>,
+    model_refresh_lock: Mutex<()>,
     on_notification: Option<CodexNotificationHandler>,
 }
 
@@ -113,6 +121,8 @@ impl CodexAdapter {
             client: Mutex::new(None),
             known_sessions: std::sync::Mutex::new(HashMap::new()),
             subscribed_threads: std::sync::Mutex::new(HashSet::new()),
+            model_cache: std::sync::Mutex::new(HashMap::new()),
+            model_refresh_lock: Mutex::new(()),
             on_notification: None,
         }
     }
@@ -175,6 +185,9 @@ impl CodexAdapter {
         }
         if let Ok(mut set) = self.subscribed_threads.lock() {
             set.clear();
+        }
+        if let Ok(mut cache) = self.model_cache.lock() {
+            cache.clear();
         }
     }
 
@@ -1237,10 +1250,32 @@ impl CodexAdapter {
         }
     }
 
+    fn cached_models_for(&self, key: &Option<String>) -> Option<Vec<ModelInfo>> {
+        self.model_cache.lock().ok().and_then(|cache| {
+            cache
+                .get(key)
+                .filter(|(fetched_at, _)| fetched_at.elapsed() < CODEX_MODEL_CACHE_TTL)
+                .map(|(_, models)| models.clone())
+        })
+    }
+
     pub async fn list_models_for_provider(
         &self,
         provider: Option<&str>,
     ) -> RuntimeResult<Vec<ModelInfo>> {
+        let cache_key = provider
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        if let Some(hit) = self.cached_models_for(&cache_key) {
+            return Ok(hit);
+        }
+
+        let _sf_guard = self.model_refresh_lock.lock().await;
+        if let Some(hit) = self.cached_models_for(&cache_key) {
+            return Ok(hit);
+        }
+
         let client = self.ensure_client().await?;
         let mut all = Vec::new();
         let mut cursor: Option<String> = None;
@@ -1251,8 +1286,8 @@ impl CodexAdapter {
                 "limit": 100,
                 "cursor": cursor,
             });
-            if let Some(p) = provider.map(str::trim).filter(|s| !s.is_empty()) {
-                params["modelProvider"] = Value::String(p.to_string());
+            if let Some(ref p) = cache_key {
+                params["modelProvider"] = Value::String(p.clone());
             }
             let payload = client.call("model/list", params).await?;
             all.extend(parse_model_list(&payload));
@@ -1263,7 +1298,12 @@ impl CodexAdapter {
                 .map(ToOwned::to_owned);
             match next {
                 Some(c) if seen.insert(c.clone()) => cursor = Some(c),
-                _ => return Ok(all),
+                _ => {
+                    if let Ok(mut cache) = self.model_cache.lock() {
+                        cache.insert(cache_key, (Instant::now(), all.clone()));
+                    }
+                    return Ok(all);
+                }
             }
         }
     }
@@ -2577,18 +2617,19 @@ impl AgentRuntimeAdapter for CodexAdapter {
     ) -> BoxFuture<'a, RuntimeResult<Vec<SessionInfo>>> {
         Box::pin(async move {
             let client = self.ensure_client().await?;
+            let max_name_length = self.config.session_name_max_length;
+
+            // Fetch active history, archived history, and loaded thread IDs concurrently.
+            let (active_res, archived_res, loaded_res) = tokio::join!(
+                Self::list_history_threads(&client, workspace_path, false, max_name_length),
+                Self::list_history_threads(&client, workspace_path, true, max_name_length),
+                Self::list_loaded_thread_ids(&client),
+            );
+
             let mut order: Vec<String> = Vec::new();
             let mut result: HashMap<String, SessionInfo> = HashMap::new();
-
-            for archived in [false, true] {
-                for info in Self::list_history_threads(
-                    &client,
-                    workspace_path,
-                    archived,
-                    self.config.session_name_max_length,
-                )
-                .await?
-                {
+            for list in [active_res?, archived_res?] {
+                for info in list {
                     let key = canonical_session_id_key(&info.id);
                     if let Entry::Vacant(slot) = result.entry(key.clone()) {
                         order.push(key);
@@ -2597,7 +2638,7 @@ impl AgentRuntimeAdapter for CodexAdapter {
                 }
             }
 
-            let loaded_ids = match Self::list_loaded_thread_ids(&client).await {
+            let loaded_ids = match loaded_res {
                 Ok(ids) => ids,
                 Err(RuntimeError::RpcRejected { code: -32601, .. }) => {
                     return Ok(order
@@ -2623,42 +2664,55 @@ impl AgentRuntimeAdapter for CodexAdapter {
             sorted_loaded.sort();
             sorted_loaded.dedup_by(|a, b| same_session_id(a, b));
 
-            for sid in sorted_loaded {
+            // Bounded-concurrency `thread/read` across loaded threads (eliminates serial N+1 RPC).
+            let client_ref = Arc::clone(&client);
+            let mut read_results: Vec<(usize, String, RuntimeResult<SessionInfo>)> =
+                stream::iter(sorted_loaded.into_iter().enumerate())
+                    .map(move |(idx, sid)| {
+                        let c = Arc::clone(&client_ref);
+                        async move {
+                            let res = Self::read_thread_raw(&c, &sid, max_name_length).await;
+                            (idx, sid, res)
+                        }
+                    })
+                    .buffer_unordered(CODEX_LIST_SESSIONS_READ_CONCURRENCY)
+                    .collect()
+                    .await;
+            read_results.sort_by_key(|(idx, _, _)| *idx);
+
+            for (_, sid, read_res) in read_results {
                 let key = canonical_session_id_key(&sid);
-                let mut info =
-                    match Self::read_thread_raw(&client, &sid, self.config.session_name_max_length)
-                        .await
-                    {
-                        Ok(read_info) => {
-                            if !same_session_id(&read_info.id, &sid) {
-                                return Err(RuntimeError::Disconnected {
-                                    runtime: "codex".into(),
-                                    message: "Loaded Codex session identity mismatch".into(),
-                                });
-                            }
-                            self.remember_session(&read_info);
-                            read_info
+                let mut info = match read_res {
+                    Ok(read_info) => {
+                        if !same_session_id(&read_info.id, &sid) {
+                            return Err(RuntimeError::Disconnected {
+                                runtime: "codex".into(),
+                                message: "Loaded Codex session identity mismatch".into(),
+                            });
                         }
-                        Err(ref err) if is_no_rollout_error(err) => {
-                            if let Some(cached) = self.get_remembered_session(&sid) {
-                                let mut info = cached;
-                                info.archived = false;
-                                if !info.status.is_usable() {
-                                    info.status = SessionStatus::Idle;
-                                }
-                                info
-                            } else if let Some(existing) = result.get(&key) {
-                                let mut info = existing.clone();
-                                if !info.status.is_usable() {
-                                    info.status = SessionStatus::Idle;
-                                }
-                                info
-                            } else {
-                                self.fallback_loaded_session(&sid)
+                        self.remember_session(&read_info);
+                        read_info
+                    }
+                    Err(ref err) if is_no_rollout_error(err) => {
+                        if let Some(cached) = self.get_remembered_session(&sid) {
+                            let mut info = cached;
+                            info.archived = false;
+                            if !info.status.is_usable() {
+                                info.status = SessionStatus::Idle;
                             }
+                            info
+                        } else if let Some(existing) = result.get(&key) {
+                            let mut info = existing.clone();
+                            if !info.status.is_usable() {
+                                info.status = SessionStatus::Idle;
+                            }
+                            info
+                        } else {
+                            self.fallback_loaded_session(&sid)
                         }
-                        Err(err) => return Err(err),
-                    };
+                    }
+                    Err(err) => return Err(err),
+                };
 
                 if let Some(wp) = workspace_path {
                     match info.cwd.as_deref() {
@@ -4011,6 +4065,86 @@ for line in sys.stdin:
             .await
             .unwrap();
         assert!(missing_turns.is_empty());
+
+        adapter.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn model_list_uses_60s_cache_and_clears_on_shutdown() {
+        let dir = tempdir().unwrap();
+        let counter_path = dir.path().join("model_list_calls.txt");
+        let script = write_stub_script(
+            dir.path(),
+            "stub_codex_model_cache.py",
+            &format!(
+                r#"import json, sys
+from pathlib import Path
+COUNTER = Path({counter:?})
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    if rid is None:
+        continue
+    if m == "initialize":
+        send({{"jsonrpc":"2.0","id":rid,"result":{{"serverInfo":{{"name":"stub"}}}}}})
+    elif m == "model/list":
+        with COUNTER.open("a", encoding="utf-8") as f:
+            f.write("1\n")
+        send({{"jsonrpc":"2.0","id":rid,"result":{{"data":[{{"id":"gpt-5.4","displayName":"GPT 5.4"}}],"nextCursor":None}}}})
+    else:
+        send({{"jsonrpc":"2.0","id":rid,"result":{{}}}})
+"#,
+                counter = counter_path.to_string_lossy()
+            ),
+        );
+
+        let adapter = CodexAdapter::new(CodexConfig {
+            command: vec!["python3".into(), script],
+            ..Default::default()
+        });
+
+        let (m1, m2) = tokio::join!(
+            adapter.list_models_for_provider(Some("openai")),
+            adapter.list_models_for_provider(Some("openai")),
+        );
+        assert_eq!(m1.unwrap().len(), 1);
+        assert_eq!(m2.unwrap().len(), 1);
+        assert_eq!(
+            adapter
+                .list_models_for_provider(Some("openai"))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let calls_before = fs::read_to_string(&counter_path)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        assert_eq!(calls_before, 1, "expected 60s model/list cache hit");
+
+        // Shutdown clears cached models; subsequent query refreshes from daemon.
+        adapter.shutdown().await;
+        assert_eq!(
+            adapter
+                .list_models_for_provider(Some("openai"))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        let calls_after = fs::read_to_string(&counter_path)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        assert_eq!(calls_after, 2, "expected cache clear on shutdown");
 
         adapter.shutdown().await;
     }

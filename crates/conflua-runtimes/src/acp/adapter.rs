@@ -49,9 +49,17 @@ impl AcpLaunchConfig {
     }
 }
 
+const ACP_SESSION_LIST_CACHE_TTL: Duration = Duration::from_secs(4);
+const MAX_ACP_SESSION_LIST_CACHE_ENTRIES: usize = 64;
+
 struct CachedModels {
     fetched_at: Instant,
     models: Vec<ModelInfo>,
+}
+
+struct CachedSessionList {
+    fetched_at: Instant,
+    sessions: Vec<SessionInfo>,
 }
 
 #[derive(Default)]
@@ -462,7 +470,10 @@ pub struct AcpRuntimeAdapter<D: AcpDialect> {
     config: AcpLaunchConfig,
     workers: StdMutex<HashMap<String, Arc<ManagedAcpSession>>>,
     session_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    session_list_cache: StdMutex<HashMap<Option<String>, CachedSessionList>>,
+    session_list_locks: StdMutex<HashMap<Option<String>, Arc<Mutex<()>>>>,
     model_cache: Mutex<Option<CachedModels>>,
+    model_refresh_lock: Mutex<()>,
     on_notification: Option<AcpNotificationHandler>,
     activity_cb: Arc<RwLock<Option<SessionActivityCallback>>>,
     terminal_event_cb: Arc<RwLock<Option<AcpTerminalEventHandler>>>,
@@ -478,7 +489,10 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
             config,
             workers: StdMutex::new(HashMap::new()),
             session_locks: Mutex::new(HashMap::new()),
+            session_list_cache: StdMutex::new(HashMap::new()),
+            session_list_locks: StdMutex::new(HashMap::new()),
             model_cache: Mutex::new(None),
+            model_refresh_lock: Mutex::new(()),
             on_notification: None,
             activity_cb: Arc::new(RwLock::new(None)),
             terminal_event_cb: Arc::new(RwLock::new(None)),
@@ -533,13 +547,72 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
 
     fn get_live_worker(&self, session_id: &str) -> Option<Arc<ManagedAcpSession>> {
         let mut map = self.workers.lock().unwrap_or_else(|e| e.into_inner());
-        let existing = map.get(session_id).cloned()?;
+        let key = if map.contains_key(session_id) {
+            session_id.to_string()
+        } else {
+            map.keys()
+                .find(|k| k.eq_ignore_ascii_case(session_id))
+                .cloned()?
+        };
+        let existing = map.get(&key).cloned()?;
         if existing.is_alive() {
             Some(existing)
         } else {
-            map.remove(session_id);
+            map.remove(&key);
             None
         }
+    }
+
+    /// Return a live worker snapshot directly without spawning an external ACP subprocess.
+    pub fn live_session_snapshot(&self, session_id: &str) -> Option<SessionInfo> {
+        self.get_live_worker(session_id).map(|w| w.snapshot())
+    }
+
+    fn invalidate_session_list_cache(&self) {
+        if let Ok(mut cache) = self.session_list_cache.lock() {
+            cache.clear();
+        }
+    }
+
+    fn session_list_lock_for(&self, key: &Option<String>) -> Arc<Mutex<()>> {
+        let mut map = self
+            .session_list_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_ACP_SESSION_LIST_CACHE_ENTRIES && !map.contains_key(key) {
+            map.retain(|_, lock| Arc::strong_count(lock) > 1);
+        }
+        Arc::clone(
+            map.entry(key.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
+    }
+
+    fn overlay_live_worker_statuses(&self, mut sessions: Vec<SessionInfo>) -> Vec<SessionInfo> {
+        for item in &mut sessions {
+            if let Some(worker) = self.get_live_worker(&item.id) {
+                item.status = worker.status();
+                let open = worker.open_state();
+                if open.current_model_id.is_some() {
+                    item.model = open.current_model_id;
+                }
+                if open.current_reasoning_effort.is_some() {
+                    item.reasoning_effort = open.current_reasoning_effort;
+                }
+            } else {
+                item.status = SessionStatus::Offline;
+            }
+        }
+        sessions
+    }
+
+    fn cached_session_list(&self, key: &Option<String>) -> Option<Vec<SessionInfo>> {
+        let cached = self.session_list_cache.lock().ok().and_then(|map| {
+            map.get(key)
+                .filter(|entry| entry.fetched_at.elapsed() < ACP_SESSION_LIST_CACHE_TTL)
+                .map(|entry| entry.sessions.clone())
+        })?;
+        Some(self.overlay_live_worker_statuses(cached))
     }
 
     fn close_timeout(&self) -> Duration {
@@ -821,6 +894,7 @@ impl<D: AcpDialect + 'static> AcpRuntimeAdapter<D> {
         let worker = self
             .open_worker_locked(&session_id, working_path, model, reasoning_effort)
             .await?;
+        self.invalidate_session_list_cache();
         Ok(worker.snapshot())
     }
 
@@ -1039,13 +1113,29 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
         workspace_path: Option<&'a str>,
     ) -> BoxFuture<'a, RuntimeResult<Vec<SessionInfo>>> {
         Box::pin(async move {
+            let cache_key = workspace_path
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            if let Some(hit) = self.cached_session_list(&cache_key) {
+                return Ok(hit);
+            }
+
+            // Singleflight per `(runtime, workspace_path)`: coalesce concurrent misses onto one
+            // short-lived metadata RPC subprocess.
+            let sf_lock = self.session_list_lock_for(&cache_key);
+            let _sf_guard = sf_lock.lock().await;
+            if let Some(hit) = self.cached_session_list(&cache_key) {
+                return Ok(hit);
+            }
+
             // Short-lived metadata RPC process; always closed immediately after session/list.
             let (rpc, _init) = self
                 .spawn_initialized_rpc(&self.config.command, None, None)
                 .await?;
             let mut params = json!({});
-            if let Some(cwd) = workspace_path {
-                params["cwd"] = Value::String(cwd.to_string());
+            if let Some(ref cwd) = cache_key {
+                params["cwd"] = Value::String(cwd.clone());
             }
             let resp_res = rpc.call("session/list", params).await;
             rpc.close().await;
@@ -1098,6 +1188,20 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
                     });
                 }
             }
+            if let Ok(mut cache) = self.session_list_cache.lock() {
+                if cache.len() >= MAX_ACP_SESSION_LIST_CACHE_ENTRIES
+                    && !cache.contains_key(&cache_key)
+                {
+                    cache.clear();
+                }
+                cache.insert(
+                    cache_key,
+                    CachedSessionList {
+                        fetched_at: Instant::now(),
+                        sessions: out.clone(),
+                    },
+                );
+            }
             Ok(out)
         })
     }
@@ -1124,6 +1228,13 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
                     }
                 }
             }
+            if let Some(cached) = self.model_cache.lock().await.as_ref() {
+                if cached.fetched_at.elapsed() < self.config.model_cache_ttl {
+                    return Ok(cached.models.clone());
+                }
+            }
+            // Async singleflight: coalesce concurrent cache-miss CLI probes onto one process.
+            let _sf_guard = self.model_refresh_lock.lock().await;
             if let Some(cached) = self.model_cache.lock().await.as_ref() {
                 if cached.fetched_at.elapsed() < self.config.model_cache_ttl {
                     return Ok(cached.models.clone());
@@ -1244,6 +1355,7 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
             if let Some(worker) = removed {
                 let was_alive = worker.is_alive();
                 worker.close(true, self.close_timeout()).await;
+                self.invalidate_session_list_cache();
                 self.notify_activity(session_id);
                 if was_alive {
                     return Ok(());
@@ -1262,6 +1374,7 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
                     ),
                 });
             }
+            self.invalidate_session_list_cache();
             self.notify_activity(session_id);
             Ok(())
         })
@@ -1269,6 +1382,7 @@ impl<D: AcpDialect + 'static> AgentRuntimeAdapter for AcpRuntimeAdapter<D> {
 
     fn shutdown<'a>(&'a self) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            self.invalidate_session_list_cache();
             let all_workers: Vec<Arc<ManagedAcpSession>> = self
                 .workers
                 .lock()
@@ -2661,6 +2775,85 @@ for line in sys.stdin:
             renamed,
             "worker must survive panicking terminal handler and still apply session_info_update"
         );
+        agy.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn list_sessions_uses_ttl_cache_and_singleflight_and_live_snapshot_avoids_spawn() {
+        let dir = tempdir().unwrap();
+        let counter_path = dir.path().join("list_count.txt");
+        let script = dir.path().join("counting_acp.py");
+        let body = format!(
+            r#"import json, sys, time
+from pathlib import Path
+COUNTER = Path({counter:?})
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    if m == "initialize":
+        send({{"jsonrpc":"2.0","id":rid,"result":{{"protocolVersion":1}}}})
+    elif m == "session/list":
+        time.sleep(0.06)
+        with COUNTER.open("a", encoding="utf-8") as f:
+            f.write("1\n")
+        send({{"jsonrpc":"2.0","id":rid,"result":{{"sessions":[{{"sessionId":"s-live","title":"Live Demo","cwd":"/tmp"}}]}}}})
+    elif m == "session/resume":
+        send({{"jsonrpc":"2.0","id":rid,"result":{{"configOptions":[{{"id":"model","currentValue":"m-a","options":[{{"value":"m-a"}}]}}]}}}})
+    else:
+        send({{"jsonrpc":"2.0","id":rid,"result":{{}}}})
+"#,
+            counter = counter_path.to_string_lossy()
+        );
+        fs::write(&script, body).unwrap();
+
+        let agy = Arc::new(AcpRuntimeAdapter::new(
+            AntigravityDialect,
+            AcpLaunchConfig::new(
+                vec!["python3".into(), script.display().to_string()],
+                "http://127.0.0.1:9081",
+            ),
+        ));
+
+        // 4 concurrent calls on cold cache coalesce into 1 subprocess via singleflight.
+        let (r1, r2, r3, r4) = tokio::join!(
+            agy.list_sessions(Some("/tmp")),
+            agy.list_sessions(Some("/tmp")),
+            agy.list_sessions(Some("/tmp")),
+            agy.list_sessions(Some("/tmp")),
+        );
+        assert_eq!(r1.unwrap()[0].id, "s-live");
+        assert_eq!(r2.unwrap()[0].id, "s-live");
+        assert_eq!(r3.unwrap()[0].id, "s-live");
+        assert_eq!(r4.unwrap()[0].id, "s-live");
+
+        // Subsequent call within 4s TTL also hits cache without spawning.
+        let cached = agy.list_sessions(Some("/tmp")).await.unwrap();
+        assert_eq!(cached.len(), 1);
+        let spawns = fs::read_to_string(&counter_path)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        assert_eq!(spawns, 1, "expected exactly 1 ACP session/list spawn");
+
+        // Open live worker and confirm live_session_snapshot returns immediately without spawning.
+        agy.open_session("s-live", "/tmp").await.unwrap();
+        let snap = agy
+            .live_session_snapshot("S-LIVE")
+            .expect("must find live worker case-insensitively");
+        assert_eq!(snap.status, SessionStatus::Idle);
+        let spawns_after = fs::read_to_string(&counter_path)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        assert_eq!(spawns_after, 1);
+
         agy.shutdown().await;
     }
 }

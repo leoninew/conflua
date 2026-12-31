@@ -266,58 +266,81 @@ impl ExitSessionPort for LiveExitSessionPort {
         let storage = self.storage.clone();
         let runtime_adapter = Arc::clone(&self.runtime_adapter);
         run_async_blocking(&self.handle, async move {
+            // Close all active runtime sessions concurrently so multi-agent exits do not
+            // serialize into the Tauri shell's 8-second shutdown deadline.
+            let close_futures = session_ids.into_iter().map(|sid| {
+                let storage = storage.clone();
+                let runtime_adapter = Arc::clone(&runtime_adapter);
+                async move {
+                    let mut resolved_runtime = "unknown".to_string();
+                    if let Ok(Some(runtime)) = storage.find_session_runtime(&sid).await {
+                        let trimmed = runtime.trim();
+                        if !trimmed.is_empty() {
+                            runtime_adapter.remember_session_runtime(&sid, trimmed);
+                            resolved_runtime = trimmed.to_string();
+                        }
+                    }
+                    match runtime_adapter.close_session(&sid).await {
+                        Ok(_) => Ok((sid, resolved_runtime)),
+                        Err(err)
+                            if err.code == "session_not_found"
+                                || err.kind == DomainErrorKind::NotFound =>
+                        {
+                            Ok((sid, resolved_runtime))
+                        }
+                        Err(err) => {
+                            let status = if matches!(
+                                err.kind,
+                                DomainErrorKind::Unavailable | DomainErrorKind::Internal
+                            ) || err.code == "session_close_unknown"
+                            {
+                                "unknown"
+                            } else {
+                                "rejected"
+                            };
+                            Err(DesktopExitSessionFailure::new(sid, err.code, status))
+                        }
+                    }
+                }
+            });
+
             let mut failures = Vec::new();
             let mut closed: Vec<(String, String)> = Vec::new();
-            for sid in session_ids {
-                let mut resolved_runtime = "unknown".to_string();
-                if let Ok(Some(runtime)) = storage.find_session_runtime(&sid).await {
-                    let trimmed = runtime.trim();
-                    if !trimmed.is_empty() {
-                        runtime_adapter.remember_session_runtime(&sid, trimmed);
-                        resolved_runtime = trimmed.to_string();
-                    }
+            for outcome in futures_util::future::join_all(close_futures).await {
+                match outcome {
+                    Ok(pair) => closed.push(pair),
+                    Err(failure) => failures.push(failure),
                 }
-                match runtime_adapter.close_session(&sid).await {
-                    Ok(_) => {
-                        closed.push((sid, resolved_runtime));
-                    }
-                    Err(err)
-                        if err.code == "session_not_found"
-                            || err.kind == DomainErrorKind::NotFound =>
+            }
+
+            let offline_futures = closed.into_iter().map(|(sid, runtime)| {
+                let storage = storage.clone();
+                async move {
+                    if let Err(err) = storage
+                        .mark_session_and_members_offline_now(&sid, "会话已关闭", &runtime)
+                        .await
                     {
-                        closed.push((sid, resolved_runtime));
-                    }
-                    Err(err) => {
-                        let status = if matches!(
-                            err.kind,
-                            DomainErrorKind::Unavailable | DomainErrorKind::Internal
-                        ) || err.code == "session_close_unknown"
-                        {
-                            "unknown"
-                        } else {
-                            "rejected"
-                        };
-                        failures.push(DesktopExitSessionFailure::new(sid, err.code, status));
+                        tracing::warn!(
+                            session_id = %sid,
+                            error = %err,
+                            "unable to persist desktop exit session as offline"
+                        );
+                        Some(DesktopExitSessionFailure::new(
+                            sid,
+                            "session_offline_update_failed",
+                            "unknown",
+                        ))
+                    } else {
+                        None
                     }
                 }
-            }
-            for (sid, runtime) in closed {
-                if let Err(err) = storage
-                    .mark_session_and_members_offline_now(&sid, "会话已关闭", &runtime)
+            });
+            failures.extend(
+                futures_util::future::join_all(offline_futures)
                     .await
-                {
-                    tracing::warn!(
-                        session_id = %sid,
-                        error = %err,
-                        "unable to persist desktop exit session as offline"
-                    );
-                    failures.push(DesktopExitSessionFailure::new(
-                        sid,
-                        "session_offline_update_failed",
-                        "unknown",
-                    ));
-                }
-            }
+                    .into_iter()
+                    .flatten(),
+            );
             Ok(failures)
         })
     }
@@ -350,7 +373,6 @@ fn build_bridge_update_manager(
         None,
         parent_pid,
     );
-    manager.cleanup_stale_downloads();
     manager.attach_event_sink(Some(Arc::new(event_bus.clone())));
     manager.set_exit_trigger(Some(Arc::new(move || {
         let signal = Arc::clone(&shutdown);
@@ -572,27 +594,19 @@ fn spawn_parent_watchdog(parent_pid: u32, shutdown: Arc<ShutdownSignal>) {
     });
 }
 
-fn resolve_language_from_prefs(prefs_path: &Path) -> ResolvedLanguage {
+fn resolve_initial_ui_prefs(prefs_path: &Path) -> (ResolvedLanguage, String) {
     let Ok(raw) = std::fs::read_to_string(prefs_path) else {
-        return ResolvedLanguage::ZhCn;
+        return (ResolvedLanguage::ZhCn, DEFAULT_BACKGROUND_COLOR.to_string());
     };
     let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return ResolvedLanguage::ZhCn;
+        return (ResolvedLanguage::ZhCn, DEFAULT_BACKGROUND_COLOR.to_string());
     };
-    val.get("language")
+    let language = val
+        .get("language")
         .and_then(|v| v.as_str())
         .and_then(ResolvedLanguage::parse)
-        .unwrap_or(ResolvedLanguage::ZhCn)
-}
-
-fn resolve_background_color_from_prefs(prefs_path: &Path) -> String {
-    let Ok(raw) = std::fs::read_to_string(prefs_path) else {
-        return DEFAULT_BACKGROUND_COLOR.to_string();
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return DEFAULT_BACKGROUND_COLOR.to_string();
-    };
-    if val
+        .unwrap_or(ResolvedLanguage::ZhCn);
+    let bg = if val
         .get("theme")
         .and_then(|v| v.as_str())
         .is_some_and(|t| t.eq_ignore_ascii_case("dark"))
@@ -600,7 +614,16 @@ fn resolve_background_color_from_prefs(prefs_path: &Path) -> String {
         DARK_BACKGROUND_COLOR.to_string()
     } else {
         DEFAULT_BACKGROUND_COLOR.to_string()
-    }
+    };
+    (language, bg)
+}
+
+fn resolve_language_from_prefs(prefs_path: &Path) -> ResolvedLanguage {
+    resolve_initial_ui_prefs(prefs_path).0
+}
+
+fn resolve_background_color_from_prefs(prefs_path: &Path) -> String {
+    resolve_initial_ui_prefs(prefs_path).1
 }
 
 async fn init_database_pool(
@@ -842,8 +865,7 @@ pub async fn run(
         let p = prefs_path.clone();
         Arc::new(move || resolve_background_color_from_prefs(&p))
     };
-    let initial_language = resolve_language_from_prefs(&prefs_path);
-    let background_color = resolve_background_color_from_prefs(&prefs_path);
+    let (initial_language, background_color) = resolve_initial_ui_prefs(&prefs_path);
 
     let shutdown_cb = Arc::clone(&shutdown);
     let notify_flag_cb = Arc::clone(&notify_offline_on_shutdown);
@@ -1051,6 +1073,17 @@ pub async fn run(
         window_reveal_timeout_seconds: DEFAULT_WINDOW_REVEAL_TIMEOUT_SECONDS,
         messages: shell_messages(&lang_str),
     })));
+
+    // Defer stale update archive cleanup until after Ready so cold-start first paint is not
+    // blocked by disk traversal/deletes.
+    if let Some(ref mgr) = update_manager {
+        let mgr_cleanup = mgr.clone();
+        let _ = std::thread::Builder::new()
+            .name("conflua-update-cleanup".into())
+            .spawn(move || {
+                mgr_cleanup.cleanup_stale_downloads();
+            });
+    }
 
     spawn_stdin_watcher(Arc::clone(&shutdown));
     if let Some(pid) = parent_pid {

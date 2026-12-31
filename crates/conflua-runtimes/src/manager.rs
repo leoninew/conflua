@@ -1,7 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const SKILL_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(8);
+const MAX_SKILL_DISCOVERY_CACHE_ENTRIES: usize = 256;
+
+type SkillsCacheKey = (String, Vec<RuntimeKind>);
 
 use conflua_domain::models::AgentRuntime;
 use conflua_domain::preferences::StoredPreferences;
@@ -131,6 +136,7 @@ pub struct RuntimeManager {
     agent_setup: AgentSetupService,
     adapters: Mutex<Option<CachedAdapters>>,
     session_runtimes: Mutex<HashMap<String, RuntimeKind>>,
+    skills_cache: Mutex<HashMap<SkillsCacheKey, (Instant, Vec<SkillOption>)>>,
     activity_cb: Arc<RwLock<Option<SessionActivityCallback>>>,
 }
 
@@ -225,6 +231,7 @@ impl RuntimeManager {
             agent_setup,
             adapters: Mutex::new(None),
             session_runtimes: Mutex::new(HashMap::new()),
+            skills_cache: Mutex::new(HashMap::new()),
             activity_cb: Arc::new(RwLock::new(None)),
         }
     }
@@ -558,42 +565,8 @@ impl RuntimeManager {
                 Err(err) => Err(err),
             },
             RuntimeKind::Antigravity => {
-                let (live_status, _) = cached.agy.session_presence(session_id);
-                if matches!(live_status, SessionStatus::Idle | SessionStatus::Active) {
-                    let open_state = cached.agy.open_session(session_id, "").await.ok();
-                    if let Ok(sessions) = cached.agy.list_sessions(None).await {
-                        if let Some(mut found) = sessions
-                            .into_iter()
-                            .find(|s| Self::same_session_id(&s.id, session_id))
-                        {
-                            found.status = live_status;
-                            if found.model.is_none() {
-                                found.model =
-                                    open_state.as_ref().and_then(|s| s.current_model_id.clone());
-                            }
-                            if found.reasoning_effort.is_none() {
-                                found.reasoning_effort = open_state
-                                    .as_ref()
-                                    .and_then(|s| s.current_reasoning_effort.clone());
-                            }
-                            return Ok(Some(found));
-                        }
-                    }
-                    return Ok(Some(SessionInfo {
-                        id: session_id.to_string(),
-                        runtime: RuntimeKind::Antigravity,
-                        provider: "antigravity".into(),
-                        name: session_id.to_string(),
-                        status: live_status,
-                        archived: false,
-                        model: open_state.as_ref().and_then(|s| s.current_model_id.clone()),
-                        reasoning_effort: open_state
-                            .as_ref()
-                            .and_then(|s| s.current_reasoning_effort.clone()),
-                        cwd: None,
-                        updated_at: None,
-                        extra: Value::Null,
-                    }));
+                if let Some(snap) = cached.agy.live_session_snapshot(session_id) {
+                    return Ok(Some(snap));
                 }
                 let sessions = cached.agy.list_sessions(None).await?;
                 Ok(sessions
@@ -601,42 +574,8 @@ impl RuntimeManager {
                     .find(|s| Self::same_session_id(&s.id, session_id)))
             }
             RuntimeKind::Grok => {
-                let (live_status, _) = cached.grok.session_presence(session_id);
-                if matches!(live_status, SessionStatus::Idle | SessionStatus::Active) {
-                    let open_state = cached.grok.open_session(session_id, "").await.ok();
-                    if let Ok(sessions) = cached.grok.list_sessions(None).await {
-                        if let Some(mut found) = sessions
-                            .into_iter()
-                            .find(|s| Self::same_session_id(&s.id, session_id))
-                        {
-                            found.status = live_status;
-                            if found.model.is_none() {
-                                found.model =
-                                    open_state.as_ref().and_then(|s| s.current_model_id.clone());
-                            }
-                            if found.reasoning_effort.is_none() {
-                                found.reasoning_effort = open_state
-                                    .as_ref()
-                                    .and_then(|s| s.current_reasoning_effort.clone());
-                            }
-                            return Ok(Some(found));
-                        }
-                    }
-                    return Ok(Some(SessionInfo {
-                        id: session_id.to_string(),
-                        runtime: RuntimeKind::Grok,
-                        provider: "grok".into(),
-                        name: session_id.to_string(),
-                        status: live_status,
-                        archived: false,
-                        model: open_state.as_ref().and_then(|s| s.current_model_id.clone()),
-                        reasoning_effort: open_state
-                            .as_ref()
-                            .and_then(|s| s.current_reasoning_effort.clone()),
-                        cwd: None,
-                        updated_at: None,
-                        extra: Value::Null,
-                    }));
+                if let Some(snap) = cached.grok.live_session_snapshot(session_id) {
+                    return Ok(Some(snap));
                 }
                 let sessions = cached.grok.list_sessions(None).await?;
                 Ok(sessions
@@ -1806,6 +1745,35 @@ impl RuntimeManager {
         }
     }
 
+    fn canonical_skill_targets(runtimes: &[RuntimeKind]) -> Vec<RuntimeKind> {
+        let mut targets: Vec<RuntimeKind> = Vec::new();
+        for &rt in runtimes {
+            if !targets.contains(&rt) {
+                targets.push(rt);
+            }
+        }
+        targets.sort_by_key(|k| k.as_str());
+        targets
+    }
+
+    fn get_cached_skills(&self, key: &SkillsCacheKey) -> Option<Vec<SkillOption>> {
+        self.skills_cache.lock().ok().and_then(|cache| {
+            cache
+                .get(key)
+                .filter(|(ts, _)| ts.elapsed() < SKILL_DISCOVERY_CACHE_TTL)
+                .map(|(_, skills)| skills.clone())
+        })
+    }
+
+    fn put_cached_skills(&self, key: SkillsCacheKey, skills: &[SkillOption]) {
+        if let Ok(mut cache) = self.skills_cache.lock() {
+            if cache.len() >= MAX_SKILL_DISCOVERY_CACHE_ENTRIES && !cache.contains_key(&key) {
+                cache.clear();
+            }
+            cache.insert(key, (Instant::now(), skills.to_vec()));
+        }
+    }
+
     pub fn list_channel_skills(&self, workspace_path: &str) -> Vec<SkillOption> {
         self.list_channel_skills_for_runtimes(workspace_path, &[], false)
     }
@@ -1820,40 +1788,53 @@ impl RuntimeManager {
         &self,
         workspace_path: &str,
         runtimes: &[RuntimeKind],
-        _force_reload: bool,
+        force_reload: bool,
     ) -> Vec<SkillOption> {
-        let mut targets: Vec<RuntimeKind> = Vec::new();
-        for &rt in runtimes {
-            if !targets.contains(&rt) {
-                targets.push(rt);
+        let targets = Self::canonical_skill_targets(runtimes);
+        let cache_key = (workspace_path.to_string(), targets.clone());
+        if !force_reload {
+            if let Some(hit) = self.get_cached_skills(&cache_key) {
+                return hit;
             }
         }
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from);
-        discover_channel_skills_with_home(workspace_path, &targets, home.as_deref())
+        let skills = discover_channel_skills_with_home(workspace_path, &targets, home.as_deref());
+        self.put_cached_skills(cache_key, &skills);
+        skills
     }
 
-    /// Async variant of [`Self::list_channel_skills_for_runtimes`] that queries Codex live
-    /// `skills/list(forceReload)` when Codex is among target runtimes and merges with local disk
-    /// metadata (gracefully falling back to local discovery if Codex RPC is unavailable).
+    /// Async variant of [`Self::list_channel_skills_for_runtimes`] that offloads disk `SKILL.md`
+    /// scanning to `tokio::task::spawn_blocking` with an 8s TTL cache (`force_reload=true` bypasses
+    /// the cache) and queries Codex live `skills/list(forceReload)` when Codex is among target runtimes.
     pub async fn list_channel_skills_for_runtimes_async(
         &self,
         workspace_path: &str,
         runtimes: &[RuntimeKind],
         force_reload: bool,
     ) -> Vec<SkillOption> {
-        let mut targets: Vec<RuntimeKind> = Vec::new();
-        for &rt in runtimes {
-            if !targets.contains(&rt) {
-                targets.push(rt);
+        let targets = Self::canonical_skill_targets(runtimes);
+        let cache_key = (workspace_path.to_string(), targets.clone());
+        if !force_reload {
+            if let Some(hit) = self.get_cached_skills(&cache_key) {
+                return hit;
             }
         }
+
         let home = std::env::var_os("HOME")
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from);
         if !targets.contains(&RuntimeKind::Codex) {
-            return discover_channel_skills_with_home(workspace_path, &targets, home.as_deref());
+            let ws_owned = workspace_path.to_string();
+            let targets_owned = targets;
+            let skills = tokio::task::spawn_blocking(move || {
+                discover_channel_skills_with_home(&ws_owned, &targets_owned, home.as_deref())
+            })
+            .await
+            .unwrap_or_default();
+            self.put_cached_skills(cache_key, &skills);
+            return skills;
         }
 
         let cached = self.snapshot_adapters();
@@ -1871,81 +1852,94 @@ impl RuntimeManager {
         };
 
         let Some(live_skills) = codex_live else {
-            return discover_channel_skills_with_home(workspace_path, &targets, home.as_deref());
-        };
-
-        let disk_codex = discover_single_runtime_skills(
-            workspace_path,
-            RuntimeKind::Codex,
-            home.as_deref(),
-            true,
-        );
-        let mut codex_merged: HashMap<String, DiscoveredSkill> = HashMap::new();
-        for option in live_skills {
-            if !option.enabled {
-                continue;
-            }
-            let key = option.name.to_lowercase();
-            let meta = disk_codex.get(&key);
-            let enriched = DiscoveredSkill {
-                option,
-                version_raw: meta.and_then(|m| m.version_raw.clone()),
-                mtime: meta.and_then(|m| m.mtime),
-                is_bundled: meta.is_some_and(|m| m.is_bundled),
-            };
-            let replace = match codex_merged.get(&key) {
-                None => true,
-                Some(current) => is_newer(&enriched, current),
-            };
-            if replace {
-                codex_merged.insert(key, enriched);
-            }
-        }
-        let codex_auth_ids: HashMap<String, String> = codex_merged
-            .iter()
-            .filter(|(_, item)| item.option.enabled)
-            .map(|(k, item)| (k.clone(), item.option.id.clone()))
-            .collect();
-
-        if targets.len() == 1 {
-            return sort_skill_options(codex_merged.into_values().map(|d| d.option).collect());
-        }
-
-        let mut ordered = targets;
-        ordered.sort_by_key(|k| k.as_str());
-        ordered.dedup();
-        let per_runtime: Vec<HashMap<String, DiscoveredSkill>> = ordered
-            .iter()
-            .map(|&rt| {
-                if rt == RuntimeKind::Codex {
-                    codex_merged.clone()
-                } else {
-                    discover_single_runtime_skills(workspace_path, rt, home.as_deref(), true)
-                }
+            let ws_owned = workspace_path.to_string();
+            let targets_owned = targets;
+            let skills = tokio::task::spawn_blocking(move || {
+                discover_channel_skills_with_home(&ws_owned, &targets_owned, home.as_deref())
             })
-            .collect();
-        let Some((first, rest)) = per_runtime.split_first() else {
-            return Vec::new();
+            .await
+            .unwrap_or_default();
+            self.put_cached_skills(cache_key, &skills);
+            return skills;
         };
-        let mut intersected = Vec::new();
-        for (key, first_item) in first {
-            if rest.iter().all(|m| m.contains_key(key)) {
-                let mut winner = first_item;
-                for other in rest {
-                    if let Some(cand) = other.get(key) {
-                        if is_newer(cand, winner) {
-                            winner = cand;
+
+        let ws_owned = workspace_path.to_string();
+        let targets_owned = targets;
+        let skills = tokio::task::spawn_blocking(move || {
+            let disk_codex = discover_single_runtime_skills(
+                &ws_owned,
+                RuntimeKind::Codex,
+                home.as_deref(),
+                true,
+            );
+            let mut codex_merged: HashMap<String, DiscoveredSkill> = HashMap::new();
+            for option in live_skills {
+                if !option.enabled {
+                    continue;
+                }
+                let key = option.name.to_lowercase();
+                let meta = disk_codex.get(&key);
+                let enriched = DiscoveredSkill {
+                    option,
+                    version_raw: meta.and_then(|m| m.version_raw.clone()),
+                    mtime: meta.and_then(|m| m.mtime),
+                    is_bundled: meta.is_some_and(|m| m.is_bundled),
+                };
+                let replace = match codex_merged.get(&key) {
+                    None => true,
+                    Some(current) => is_newer(&enriched, current),
+                };
+                if replace {
+                    codex_merged.insert(key, enriched);
+                }
+            }
+            let codex_auth_ids: HashMap<String, String> = codex_merged
+                .iter()
+                .filter(|(_, item)| item.option.enabled)
+                .map(|(k, item)| (k.clone(), item.option.id.clone()))
+                .collect();
+
+            if targets_owned.len() == 1 {
+                return sort_skill_options(codex_merged.into_values().map(|d| d.option).collect());
+            }
+
+            let per_runtime: Vec<HashMap<String, DiscoveredSkill>> = targets_owned
+                .iter()
+                .map(|&rt| {
+                    if rt == RuntimeKind::Codex {
+                        codex_merged.clone()
+                    } else {
+                        discover_single_runtime_skills(&ws_owned, rt, home.as_deref(), true)
+                    }
+                })
+                .collect();
+            let Some((first, rest)) = per_runtime.split_first() else {
+                return Vec::new();
+            };
+            let mut intersected = Vec::new();
+            for (key, first_item) in first {
+                if rest.iter().all(|m| m.contains_key(key)) {
+                    let mut winner = first_item;
+                    for other in rest {
+                        if let Some(cand) = other.get(key) {
+                            if is_newer(cand, winner) {
+                                winner = cand;
+                            }
                         }
                     }
+                    let mut opt = winner.option.clone();
+                    if let Some(auth_id) = codex_auth_ids.get(key) {
+                        opt.id = auth_id.clone();
+                    }
+                    intersected.push(opt);
                 }
-                let mut opt = winner.option.clone();
-                if let Some(auth_id) = codex_auth_ids.get(key) {
-                    opt.id = auth_id.clone();
-                }
-                intersected.push(opt);
             }
-        }
-        sort_skill_options(intersected)
+            sort_skill_options(intersected)
+        })
+        .await
+        .unwrap_or_default();
+        self.put_cached_skills(cache_key, &skills);
+        skills
     }
 
     pub async fn apply_codex_proxy(&self) -> RuntimeResult<()> {
@@ -3169,6 +3163,47 @@ for line in sys.stdin:
                 .any(|id| id.eq_ignore_ascii_case(&created.id)),
             "closed Codex session {} must be removed from active_managed_session_ids()",
             created.id
+        );
+
+        mgr.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn channel_skills_async_caches_within_ttl_and_bypasses_on_force_reload() {
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        fs::create_dir_all(&ws).unwrap();
+        write_skill(&ws, ".agents/skills", "skill-alpha", "first");
+
+        let prefs_fn: PreferencesSnapshotFn = Arc::new(StoredPreferences::default);
+        let mgr = RuntimeManager::new(
+            RuntimeManagerConfig::new("http://127.0.0.1:9081", dir.path().to_path_buf()),
+            prefs_fn,
+        );
+        let ws_str = ws.to_string_lossy().to_string();
+
+        let first = mgr
+            .list_channel_skills_for_runtimes_async(&ws_str, &[], false)
+            .await;
+        assert!(first.iter().any(|s| s.name == "skill-alpha"));
+
+        // Add a second skill on disk: cached call (force_reload=false) still serves TTL snapshot.
+        write_skill(&ws, ".agents/skills", "skill-beta", "second");
+        let cached = mgr
+            .list_channel_skills_for_runtimes_async(&ws_str, &[], false)
+            .await;
+        assert!(
+            !cached.iter().any(|s| s.name == "skill-beta"),
+            "expected TTL cache hit before force_reload"
+        );
+
+        // force_reload=true bypasses cache and discovers the newly added skill.
+        let reloaded = mgr
+            .list_channel_skills_for_runtimes_async(&ws_str, &[], true)
+            .await;
+        assert!(
+            reloaded.iter().any(|s| s.name == "skill-beta"),
+            "expected force_reload=true to bypass skills TTL cache"
         );
 
         mgr.shutdown().await;
