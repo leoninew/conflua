@@ -104,11 +104,63 @@ fn activate_win32_window(window: &WebviewWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn parses_hex_colors() {
         assert_eq!(parse_hex_color("#101216"), Color(0x10, 0x12, 0x16, 255));
         assert_eq!(parse_hex_color("#abc"), Color(0xaa, 0xbb, 0xcc, 255));
         assert_eq!(parse_hex_color("invalid"), Color(0xf5, 0xf7, 0xfa, 255));
+    }
+
+    #[test]
+    fn main_window_builder_disables_native_drag_drop_handler() {
+        let main_rs = include_str!("main.rs");
+        let code_lines: String = main_rs
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let marker = "WebviewWindowBuilder::new(";
+        let start = code_lines
+            .find(marker)
+            .expect("main.rs must construct the main window via WebviewWindowBuilder::new");
+        assert!(
+            !code_lines[start + marker.len()..].contains(marker),
+            "unexpected extra WebviewWindowBuilder::new call; ensure every webview window disables the native drag-drop handler"
+        );
+        let builder_end = code_lines[start..]
+            .find("builder.build()?")
+            .map(|offset| start + offset)
+            .expect("expected builder.build()? after WebviewWindowBuilder::new");
+        let builder_section = &code_lines[start..builder_end];
+
+        assert!(
+            builder_section.contains(".disable_drag_drop_handler()"),
+            "WebviewWindowBuilder must call .disable_drag_drop_handler() so HTML5 drag-and-drop and file drops work on Windows WebView2 and macOS WKWebView"
+        );
+        assert!(
+            !builder_section.contains(".drag_and_drop(false)"),
+            "must not disable window-level drag_and_drop on Windows"
+        );
+        assert!(
+            !code_lines.contains("DragDropEvent"),
+            "shell does not consume Tauri native DragDropEvent"
+        );
+    }
+
+    #[test]
+    fn tauri_conf_declares_no_static_windows_bypassing_builder() {
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: Value = serde_json::from_str(raw).expect("valid desktop/tauri.conf.json");
+        let windows = parsed
+            .pointer("/app/windows")
+            .and_then(Value::as_array)
+            .expect("app.windows array in tauri.conf.json");
+        assert!(
+            windows.is_empty(),
+            "windows must be created programmatically via WebviewWindowBuilder so .disable_drag_drop_handler() applies"
+        );
     }
 }

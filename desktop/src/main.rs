@@ -688,6 +688,11 @@ fn main() {
             let load_state = state.clone();
             let load_maximize = restored.maximized;
 
+            // Disable Tauri's internal drag-drop handler so the webview retains native
+            // HTML5 drag-and-drop and external file drops. On Windows, Wry otherwise calls
+            // `SetAllowExternalDrop(false)` and `RevokeDragDrop` on WebView2; on macOS,
+            // `tauri-runtime-wry` returns `true` and swallows `WKWebView` drop callbacks.
+            // Neither the shell nor the frontend consumes Tauri `DragDropEvent`.
             let mut builder =
                 WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(app_url))
                     .title("Conflua")
@@ -696,6 +701,7 @@ fn main() {
                     .resizable(true)
                     .visible(false)
                     .background_color(bg_color)
+                    .disable_drag_drop_handler()
                     .initialization_script(&init_script)
                     .on_navigation(
                         move |target_url| match nav_policy_clone.evaluate(target_url) {
