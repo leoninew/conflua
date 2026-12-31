@@ -30,6 +30,7 @@ export interface AndroidShellBridge {
     projectsJson: string,
   ) => string | { ok: boolean; error?: string };
   getDeviceProjectsIndex?: () => string | AndroidDeviceProjectsIndex | null | undefined;
+  probeDeviceStatuses?: () => string | { ok: boolean; error?: string } | null | undefined;
   connectDeviceProject?: (
     deviceId: string,
     roomId: string,

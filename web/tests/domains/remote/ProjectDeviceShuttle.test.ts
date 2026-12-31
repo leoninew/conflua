@@ -77,10 +77,14 @@ import RoomConversationHeader from "@/domains/room/RoomConversationHeader.vue";
 
 function makeShuttleState(
   entries: ShuttleDeviceEntry[],
-  overrides: Partial<{ loading: boolean; refreshing: boolean }> = {},
+  overrides: Partial<{
+    loading: boolean;
+    refreshing: boolean;
+    mode: ProjectShuttleState["mode"]["value"];
+  }> = {},
 ): ProjectShuttleState {
   return {
-    mode: ref("desktop") as unknown as ProjectShuttleState["mode"],
+    mode: ref(overrides.mode ?? "desktop") as unknown as ProjectShuttleState["mode"],
     visible: ref(entries.length >= 2) as unknown as ProjectShuttleState["visible"],
     loading: ref(overrides.loading ?? false) as unknown as ProjectShuttleState["loading"],
     repositoryKey: ref(
@@ -228,7 +232,24 @@ describe("ProjectDeviceShuttle", () => {
     expect(html).toContain("src/dotrack");
     expect(html).toContain("src/dotrack-wt");
     expect(html).toContain('aria-current="true"');
+    expect(html).toContain('data-status="offline"');
     expect(html).toContain("离线");
+    expect(html).toContain('aria-label="0cafebdf-vm9agY · /workspace/dotrack · 离线"');
+    expect(html).toContain('title="0cafebdf-vm9agY · /workspace/dotrack · 离线"');
+  });
+
+  it("shows the refresh button in Android mode as well", async () => {
+    currentShuttle = makeShuttleState(sampleEntries, { mode: "android", refreshing: true });
+
+    const app = createSSRApp({
+      render: () => h(ProjectDeviceShuttle, { variant: "desktop" }),
+    });
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    expect(html).toContain("project-shuttle-refresh-button");
+    expect(html).toContain("is-spinning");
+    expect(html).toContain('aria-label="正在刷新设备状态…"');
   });
 
   it("renders a loading spinner icon while project devices are initially loading", async () => {

@@ -676,6 +676,10 @@ final class ServerProfiles {
     }
 
     synchronized String buildDeviceProjectsIndexJson() {
+        return buildDeviceProjectsIndexJson(null);
+    }
+
+    synchronized String buildDeviceProjectsIndexJson(Map<String, String> deviceLiveStatuses) {
         StringBuilder json = new StringBuilder("{\"ok\":true,\"devices\":[");
         int index = 0;
         for (DeviceRecords.DeviceRecord device : devices.values()) {
@@ -683,15 +687,26 @@ final class ServerProfiles {
                 json.append(',');
             }
             index++;
+            String liveStatus = normalizeDeviceLiveStatus(
+                deviceLiveStatuses != null ? deviceLiveStatuses.get(device.id) : null
+            );
             json.append("{\"deviceId\":").append(SimpleJson.quote(device.id))
                 .append(",\"serverDeviceId\":").append(SimpleJson.quote(device.serverDeviceId))
                 .append(",\"label\":").append(SimpleJson.quote(device.label))
                 .append(",\"isActive\":").append(device.id.equals(activeDeviceId))
+                .append(",\"liveStatus\":").append(SimpleJson.quote(liveStatus))
                 .append(",\"projects\":")
                 .append(DeviceProjectIndexStore.projectsToJson(projectIndex.getDeviceProjects(device.id)))
                 .append('}');
         }
         return json.append("]}").toString();
+    }
+
+    private static String normalizeDeviceLiveStatus(String raw) {
+        if ("online".equals(raw) || "offline".equals(raw) || "checking".equals(raw)) {
+            return raw;
+        }
+        return "unknown";
     }
 
     private DeviceRecords.DeviceRecord resolveDeviceForProjectSync(String deviceIdOrServerDeviceId) {

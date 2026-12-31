@@ -225,9 +225,27 @@ public final class AndroidShellBridge {
             if (profiles == null) {
                 return DeviceConnectionController.errorJson("unavailable");
             }
-            return profiles.buildDeviceProjectsIndexJson();
+            DeviceConnectionController controller = host.connectionController();
+            return profiles.buildDeviceProjectsIndexJson(
+                controller != null ? controller.snapshotDeviceLiveStatuses() : null
+            );
         } catch (RuntimeException error) {
             host.logWarning("getDeviceProjectsIndex failed: " + error.getClass().getSimpleName());
+            return DeviceConnectionController.errorJson("internal_error");
+        }
+    }
+
+    @JavascriptInterface
+    public String probeDeviceStatuses() {
+        try {
+            DeviceConnectionController controller = host.connectionController();
+            if (controller == null) {
+                return DeviceConnectionController.errorJson("unavailable");
+            }
+            controller.probeAllEndpointsForStatus();
+            return "{\"ok\":true}";
+        } catch (RuntimeException error) {
+            host.logWarning("probeDeviceStatuses failed: " + error.getClass().getSimpleName());
             return DeviceConnectionController.errorJson("internal_error");
         }
     }

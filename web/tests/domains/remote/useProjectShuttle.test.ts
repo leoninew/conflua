@@ -14,7 +14,10 @@ import {
 } from "@/domains/remote/useProjectShuttle";
 import { createAppI18n } from "@/i18n";
 import { ApiClientError } from "@/services/api";
-import { ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT } from "@/services/capacitorShell";
+import {
+  ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT,
+  ANDROID_DEVICE_STATUSES_CHANGED_EVENT,
+} from "@/services/capacitorShell";
 import {
   enableRemoteMode,
   markAuthorized,
@@ -423,6 +426,7 @@ describe("useProjectShuttle", () => {
   it("syncs Android projects, calls connectDeviceProject, and handles failure events", async () => {
     const listeners = new Map<string, Set<(event: Event) => void>>();
     const syncDeviceProjects = vi.fn(() => JSON.stringify({ ok: true }));
+    const probeDeviceStatuses = vi.fn(() => JSON.stringify({ ok: true }));
     const connectDeviceProject = vi.fn(() =>
       JSON.stringify({ ok: true, pending: true, requestId: "req-and-1" }),
     );
@@ -481,6 +485,7 @@ describe("useProjectShuttle", () => {
           }),
         syncDeviceProjects,
         getDeviceProjectsIndex,
+        probeDeviceStatuses,
         connectDeviceProject,
       },
       addEventListener: (type: string, fn: (event: Event) => void) => {
@@ -517,6 +522,35 @@ describe("useProjectShuttle", () => {
     expect(syncDeviceProjects).toHaveBeenCalledTimes(1);
     expect(host.shuttle.visible.value).toBe(true);
 
+    // Opening or manually refreshing triggers native passive status probing and live updates.
+    host.shuttle.refreshOnOpen();
+    expect(probeDeviceStatuses).toHaveBeenCalledTimes(1);
+    expect(host.shuttle.refreshing.value).toBe(true);
+
+    for (const fn of listeners.get(ANDROID_DEVICE_STATUSES_CHANGED_EVENT) ?? []) {
+      fn({ detail: { statuses: { "and-2": "checking" } } } as CustomEvent);
+    }
+    expect(host.shuttle.entries.value.find((e) => e.key === "android:and-2")?.liveStatus).toBe(
+      "checking",
+    );
+    expect(host.shuttle.refreshing.value).toBe(true);
+
+    for (const fn of listeners.get(ANDROID_DEVICE_STATUSES_CHANGED_EVENT) ?? []) {
+      fn({ detail: { statuses: { "and-2": "offline" } } } as CustomEvent);
+    }
+    expect(host.shuttle.entries.value.find((e) => e.key === "android:and-2")?.liveStatus).toBe(
+      "offline",
+    );
+    expect(host.shuttle.refreshing.value).toBe(false);
+
+    // Back to online before testing switch-failure immediate offline mark.
+    for (const fn of listeners.get(ANDROID_DEVICE_STATUSES_CHANGED_EVENT) ?? []) {
+      fn({ detail: { statuses: { "and-2": "online" } } } as CustomEvent);
+    }
+    expect(host.shuttle.entries.value.find((e) => e.key === "android:and-2")?.liveStatus).toBe(
+      "online",
+    );
+
     const targetEntry = host.shuttle.entries.value.find((e) => e.key === "android:and-2")!;
     expect(await host.shuttle.shuttleTo(targetEntry, targetEntry.rooms[0])).toBe(true);
     expect(connectDeviceProject).toHaveBeenCalledWith(
@@ -525,6 +559,23 @@ describe("useProjectShuttle", () => {
       "github.com/preflite/conflua",
     );
     expect(host.shuttle.switchingKey.value).toBe("android:and-2");
+
+    // Stale failure event for another request must not overwrite live status or pending switch.
+    for (const fn of listeners.get(ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT) ?? []) {
+      fn({
+        detail: {
+          requestId: "req-stale",
+          ok: false,
+          deviceId: "and-2",
+          error: "device_offline",
+          message: "Offline",
+        },
+      } as CustomEvent);
+    }
+    expect(host.shuttle.switchingKey.value).toBe("android:and-2");
+    expect(host.shuttle.entries.value.find((e) => e.key === "android:and-2")?.liveStatus).toBe(
+      "online",
+    );
 
     // Simulate native failure event
     for (const fn of listeners.get(ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT) ?? []) {
@@ -541,6 +592,9 @@ describe("useProjectShuttle", () => {
 
     const toasts = useToastsStore();
     expect(host.shuttle.switchingKey.value).toBeNull();
+    expect(host.shuttle.entries.value.find((e) => e.key === "android:and-2")?.liveStatus).toBe(
+      "offline",
+    );
     expect(toasts.items.at(-1)).toMatchObject({
       tone: "error",
       message: { key: "remote.unreachableToast", params: { device: "Office Mac" } },
@@ -773,5 +827,173 @@ describe("useProjectShuttle", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("reflects Connection Management offline status immediately and aligns fresh desktop refresh results", async () => {
+    const peerMac = desktopPeer({
+      targetId: "peer-mac-1",
+      label: "MacBook Pro",
+      serverDeviceId: "dev-mac",
+      status: "authorized",
+    });
+    listPeerDirectoryMock.mockResolvedValue({
+      targets: [peerMac],
+      localLabel: "HOME-PC",
+    });
+    let serverStatus: "online" | "offline" | "unknown" = "online";
+    fetchPeerProjectsIndexMock.mockImplementation(async () => ({
+      localDevice: {
+        serverDeviceId: "dev-local",
+        label: "HOME-PC",
+        rooms: [
+          {
+            id: "r-local-1",
+            name: "Conflua",
+            workspacePath: "D:/work/conflua",
+            rawWorkspacePath: "D:\\work\\conflua",
+            repositoryKey: "github.com/preflite/conflua",
+          },
+        ],
+      },
+      peers: [
+        {
+          deviceKey: "device:dev-mac",
+          serverDeviceId: "dev-mac",
+          label: "MacBook Pro",
+          liveStatus: serverStatus,
+          preferredTargetId: "peer-mac-1",
+          targetIds: ["peer-mac-1"],
+          rooms: [
+            {
+              id: "r-mac-1",
+              name: "Conflua",
+              workspacePath: "/Users/me/conflua",
+              rawWorkspacePath: "/Users/me/conflua",
+              repositoryKey: "github.com/preflite/conflua",
+            },
+          ],
+          syncedAt: "2026-12-17T01:00:00Z",
+        },
+      ],
+    }));
+
+    const router = createTestRouter();
+    await router.push({ name: "room-entry", params: { roomId: "r-local-1" } });
+    await router.isReady();
+    const roomsStore = useRoomsStore();
+    roomsStore.rooms = [
+      {
+        id: "r-local-1",
+        name: "Conflua",
+        workspacePath: "D:/work/conflua",
+        rawWorkspacePath: "D:\\work\\conflua",
+        description: "",
+        repositoryKey: "github.com/preflite/conflua",
+      },
+    ];
+    roomsStore.recentRoomId = "r-local-1";
+
+    const host = mountShuttleHost({ router, withDesktopSwitcher: true });
+    await flushPromises();
+
+    // Mark offline in Connection Management -> shuttle immediately shows offline.
+    host.peerSwitcher.setLiveStatus("peer-mac-1", "offline");
+    expect(host.shuttle.entries.value.find((e) => e.key === "device:dev-mac")?.liveStatus).toBe(
+      "offline",
+    );
+
+    // Forced refresh returning online aligns peerSwitcher.liveStatuses so stale offline doesn't stick.
+    serverStatus = "online";
+    host.shuttle.refreshNow();
+    await flushPromises();
+    expect(host.peerSwitcher.liveStatuses.value["peer-mac-1"]).toBe("online");
+    expect(host.shuttle.entries.value.find((e) => e.key === "device:dev-mac")?.liveStatus).toBe(
+      "online",
+    );
+
+    // Unknown status triggers refreshOnOpen even within TTL.
+    serverStatus = "unknown";
+    host.peerSwitcher.pruneLiveStatuses([]);
+    host.shuttle.refreshNow();
+    await flushPromises();
+    expect(host.shuttle.entries.value.find((e) => e.key === "device:dev-mac")?.liveStatus).toBe(
+      "unknown",
+    );
+
+    serverStatus = "offline";
+    const callsBeforeOpen = fetchPeerProjectsIndexMock.mock.calls.length;
+    host.shuttle.refreshOnOpen();
+    await flushPromises();
+    expect(fetchPeerProjectsIndexMock).toHaveBeenCalledTimes(callsBeforeOpen + 1);
+    expect(host.peerSwitcher.liveStatuses.value["peer-mac-1"]).toBe("offline");
+    expect(host.shuttle.entries.value.find((e) => e.key === "device:dev-mac")?.liveStatus).toBe(
+      "offline",
+    );
+
+    host.unmount();
+  });
+
+  it("re-probes Gate siblings on open when a cached sibling still has unknown liveStatus", async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      "conflua:remote:project-index",
+      JSON.stringify({
+        "pc-work-02": [
+          {
+            id: "r-work-1",
+            name: "Conflua",
+            workspacePath: "/Users/me/conflua",
+            repositoryKey: "github.com/preflite/conflua",
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("window", {
+      localStorage: storage,
+      sessionStorage: memoryStorage(),
+      location: { pathname: "/", search: "", origin: "https://gate.example.com" },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    enableRemoteMode("pc-home-01");
+    markAuthorized("pc-home-01", "Home PC");
+    rememberInstance("pc-work-02", "Office Mac");
+
+    fetchRoomsForGateDeviceMock.mockRejectedValue(new Error("offline"));
+
+    const router = createTestRouter();
+    await router.push({
+      name: "room-entry",
+      params: { roomId: "r-home-1" },
+      query: { device: "pc-home-01" },
+    });
+    await router.isReady();
+    const roomsStore = useRoomsStore();
+    roomsStore.rooms = [
+      {
+        id: "r-home-1",
+        name: "Conflua",
+        workspacePath: "D:/work/conflua",
+        rawWorkspacePath: "D:\\work\\conflua",
+        description: "",
+        repositoryKey: "github.com/preflite/conflua",
+      },
+    ];
+    roomsStore.recentRoomId = "r-home-1";
+
+    const host = mountShuttleHost({ router });
+    await flushPromises();
+    expect(host.shuttle.entries.value.find((e) => e.key === "device:pc-work-02")?.liveStatus).toBe(
+      "unknown",
+    );
+
+    host.shuttle.refreshOnOpen();
+    await flushPromises();
+    expect(fetchRoomsForGateDeviceMock).toHaveBeenCalledTimes(1);
+    expect(host.shuttle.entries.value.find((e) => e.key === "device:pc-work-02")?.liveStatus).toBe(
+      "offline",
+    );
+
+    host.unmount();
   });
 });

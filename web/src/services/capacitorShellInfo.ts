@@ -54,6 +54,9 @@ export interface AndroidShellInfo {
 
 export const ANDROID_CLIENT_PREFERENCES_CHANGED_EVENT = "conflua-client-preferences-changed";
 export const ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT = "conflua-device-project-switch-result";
+export const ANDROID_DEVICE_STATUSES_CHANGED_EVENT = "conflua-device-statuses-changed";
+
+export type AndroidDeviceLiveStatus = "online" | "offline" | "checking" | "unknown";
 
 export interface AndroidDeviceProjectSummary {
   id: string;
@@ -67,7 +70,12 @@ export interface AndroidDeviceProjectsEntry {
   serverDeviceId: string;
   label: string;
   isActive: boolean;
+  liveStatus?: AndroidDeviceLiveStatus;
   projects: AndroidDeviceProjectSummary[];
+}
+
+export interface AndroidDeviceStatusesChangedDetail {
+  statuses: Record<string, AndroidDeviceLiveStatus>;
 }
 
 export interface AndroidDeviceProjectsIndex {
@@ -468,6 +476,13 @@ function parseDeviceProjectSummary(value: unknown): AndroidDeviceProjectSummary 
   };
 }
 
+function parseAndroidDeviceLiveStatus(value: unknown): AndroidDeviceLiveStatus | undefined {
+  if (value === "online" || value === "offline" || value === "checking" || value === "unknown") {
+    return value;
+  }
+  return undefined;
+}
+
 function parseDeviceProjectsEntry(value: unknown): AndroidDeviceProjectsEntry | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return null;
@@ -479,6 +494,7 @@ function parseDeviceProjectsEntry(value: unknown): AndroidDeviceProjectsEntry | 
   }
   const serverDeviceId = typeof raw.serverDeviceId === "string" ? raw.serverDeviceId.trim() : "";
   const label = typeof raw.label === "string" ? raw.label.trim() : "";
+  const liveStatus = parseAndroidDeviceLiveStatus(raw.liveStatus);
   const projects = Array.isArray(raw.projects)
     ? raw.projects
         .map(parseDeviceProjectSummary)
@@ -489,6 +505,7 @@ function parseDeviceProjectsEntry(value: unknown): AndroidDeviceProjectsEntry | 
     serverDeviceId,
     label: label || serverDeviceId || deviceId,
     isActive: raw.isActive === true,
+    ...(liveStatus ? { liveStatus } : {}),
     projects,
   };
 }
@@ -623,6 +640,45 @@ export function onAndroidDeviceProjectSwitchResult(
   return subscribeAndroidWindowEvent(
     ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT,
     parseAndroidDeviceProjectSwitchResult,
+    listener,
+  );
+}
+
+export function probeAndroidDeviceStatuses(): boolean {
+  return callAndroidBridge((shell) => {
+    if (typeof shell.probeDeviceStatuses !== "function") {
+      return false;
+    }
+    const body = parseBridgeJsonRecord(shell.probeDeviceStatuses());
+    return body?.ok === true;
+  }, false);
+}
+
+export function parseAndroidDeviceStatusesChanged(
+  rawDetail: unknown,
+): AndroidDeviceStatusesChangedDetail | null {
+  const body = parseBridgeJsonRecord(rawDetail);
+  const rawStatuses = body?.statuses;
+  if (!rawStatuses || typeof rawStatuses !== "object" || Array.isArray(rawStatuses)) {
+    return null;
+  }
+  const statuses: Record<string, AndroidDeviceLiveStatus> = {};
+  for (const [deviceId, value] of Object.entries(rawStatuses as Record<string, unknown>)) {
+    const cleanId = deviceId.trim();
+    const parsed = parseAndroidDeviceLiveStatus(value);
+    if (cleanId && parsed) {
+      statuses[cleanId] = parsed;
+    }
+  }
+  return { statuses };
+}
+
+export function onAndroidDeviceStatusesChanged(
+  listener: (detail: AndroidDeviceStatusesChangedDetail) => void,
+): () => void {
+  return subscribeAndroidWindowEvent(
+    ANDROID_DEVICE_STATUSES_CHANGED_EVENT,
+    parseAndroidDeviceStatusesChanged,
     listener,
   );
 }

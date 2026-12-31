@@ -59,7 +59,6 @@
               <AppIcon name="git-branch" class="project-shuttle-repo-icon" />
               <span class="project-shuttle-repo-name">{{ shuttle.repositoryShortName.value }}</span>
               <button
-                v-if="shuttle.mode.value !== 'android'"
                 type="button"
                 class="project-shuttle-refresh-button"
                 :disabled="shuttle.refreshing.value"
@@ -88,6 +87,7 @@
                 }"
                 :aria-current="item.room.isCurrentRoom ? 'true' : undefined"
                 :title="formatSingleItemTitle(item.entry, item.room)"
+                :aria-label="formatSingleItemTitle(item.entry, item.room)"
                 @select="handleSelect(item.entry, item.room)"
               >
                 <AppIcon :name="item.entry.modeIcon" class="project-shuttle-item-icon" />
@@ -185,7 +185,6 @@
             <AppIcon name="git-branch" class="project-shuttle-repo-icon" />
             <span class="project-shuttle-repo-name">{{ shuttle.repositoryShortName.value }}</span>
             <button
-              v-if="shuttle.mode.value !== 'android'"
               type="button"
               class="project-shuttle-refresh-button"
               :disabled="shuttle.refreshing.value"
@@ -214,6 +213,8 @@
                 'is-offline': !item.entry.isCurrentDevice && item.entry.liveStatus === 'offline',
               }"
               :aria-current="item.room.isCurrentRoom ? 'true' : undefined"
+              :title="formatSingleItemTitle(item.entry, item.room)"
+              :aria-label="formatSingleItemTitle(item.entry, item.room)"
               :disabled="Boolean(shuttle.switchingKey.value)"
               @click="handleMobileSelect(item.entry, item.room)"
             >
@@ -359,6 +360,11 @@
     const parts = [entry.label];
     if (room.rawWorkspacePath || room.workspacePath) {
       parts.push(room.rawWorkspacePath || room.workspacePath);
+    }
+    if (!entry.isCurrentDevice && entry.liveStatus === "offline") {
+      parts.push(t("peers.liveStatus.offline"));
+    } else if (!entry.isCurrentDevice && entry.liveStatus === "unauthorized") {
+      parts.push(t("shuttle.unauthorized"));
     }
     return parts.join(" · ");
   }
@@ -746,12 +752,19 @@
     outline: 1.5px dashed hsl(var(--primary));
     outline-offset: -2px;
   }
-  .project-shuttle-item.is-offline,
-  .project-shuttle-sheet-item.is-offline {
+  .project-shuttle-item.is-offline .project-shuttle-item-icon,
+  .project-shuttle-item.is-offline .project-shuttle-item-main,
+  .project-shuttle-sheet-item.is-offline .project-shuttle-item-icon,
+  .project-shuttle-sheet-item.is-offline .project-shuttle-item-main {
     opacity: 0.62;
+    transition: opacity 120ms ease;
   }
-  .project-shuttle-item.is-offline:hover,
-  .project-shuttle-item.is-offline[data-highlighted] {
+  .project-shuttle-item.is-offline:hover .project-shuttle-item-icon,
+  .project-shuttle-item.is-offline:hover .project-shuttle-item-main,
+  .project-shuttle-item.is-offline[data-highlighted] .project-shuttle-item-icon,
+  .project-shuttle-item.is-offline[data-highlighted] .project-shuttle-item-main,
+  .project-shuttle-sheet-item.is-offline:hover .project-shuttle-item-icon,
+  .project-shuttle-sheet-item.is-offline:hover .project-shuttle-item-main {
     opacity: 0.92;
   }
   .project-shuttle-item-icon {

@@ -4,6 +4,7 @@ import { computed } from "vue";
 import {
   ANDROID_CLIENT_PREFERENCES_CHANGED_EVENT,
   ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT,
+  ANDROID_DEVICE_STATUSES_CHANGED_EVENT,
   canOpenAndroidLocalHub,
   canSyncAndroidDeviceEndpointState,
   canUseAndroidDeviceProjects,
@@ -16,11 +17,14 @@ import {
   notifyAndroidAppReady,
   onAndroidClientPreferencesChanged,
   onAndroidDeviceProjectSwitchResult,
+  onAndroidDeviceStatusesChanged,
   openAndroidClientSettings,
   openAndroidConnections,
   openAndroidConnectionsWithNotice,
   parseAndroidClientPreferencesChanged,
   parseAndroidDeviceProjectSwitchResult,
+  parseAndroidDeviceStatusesChanged,
+  probeAndroidDeviceStatuses,
   signAndroidDeviceAuthChallenge,
   signAndroidDevicePairingProof,
   syncAndroidClientPreferences,
@@ -546,5 +550,96 @@ describe("Android shell bridge", () => {
     expect(parseAndroidDeviceProjectSwitchResult(null)).toBeNull();
     off();
     expect(listeners.get(ANDROID_DEVICE_PROJECT_SWITCH_RESULT_EVENT)?.size).toBe(0);
+  });
+
+  it("parses Android device liveStatus, triggers passive status probe, and subscribes to status events", () => {
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ apiVersion: 6, platform: "android", devices: [] }),
+      },
+    });
+    expect(probeAndroidDeviceStatuses()).toBe(false);
+
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    const probeDeviceStatuses = vi.fn(() => JSON.stringify({ ok: true }));
+    const getDeviceProjectsIndex = vi.fn(() =>
+      JSON.stringify({
+        ok: true,
+        devices: [
+          {
+            deviceId: "dev-1",
+            serverDeviceId: "pc-1",
+            label: "Home PC",
+            isActive: false,
+            liveStatus: "offline",
+            projects: [],
+          },
+          {
+            deviceId: "dev-2",
+            serverDeviceId: "pc-2",
+            label: "Lab PC",
+            isActive: false,
+            liveStatus: "bogus",
+            projects: [],
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("window", {
+      __confluaAndroidShell: {
+        getShellInfo: () => JSON.stringify({ apiVersion: 6, platform: "android", devices: [] }),
+        getDeviceProjectsIndex,
+        probeDeviceStatuses,
+      },
+      addEventListener: (type: string, fn: (event: Event) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: (event: Event) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+
+    expect(getAndroidDeviceProjectsIndex()).toEqual({
+      ok: true,
+      devices: [
+        {
+          deviceId: "dev-1",
+          serverDeviceId: "pc-1",
+          label: "Home PC",
+          isActive: false,
+          liveStatus: "offline",
+          projects: [],
+        },
+        {
+          deviceId: "dev-2",
+          serverDeviceId: "pc-2",
+          label: "Lab PC",
+          isActive: false,
+          projects: [],
+        },
+      ],
+    });
+    expect(probeAndroidDeviceStatuses()).toBe(true);
+    expect(probeDeviceStatuses).toHaveBeenCalledTimes(1);
+
+    const statusEvents: unknown[] = [];
+    const off = onAndroidDeviceStatusesChanged((detail) => statusEvents.push(detail));
+    for (const fn of listeners.get(ANDROID_DEVICE_STATUSES_CHANGED_EVENT) ?? []) {
+      fn({
+        detail: JSON.stringify({
+          statuses: { "dev-1": "offline", "dev-2": "checking", "dev-3": "invalid", " ": "online" },
+        }),
+      } as CustomEvent);
+    }
+    expect(statusEvents).toEqual([
+      {
+        statuses: { "dev-1": "offline", "dev-2": "checking" },
+      },
+    ]);
+    expect(parseAndroidDeviceStatusesChanged({})).toBeNull();
+    off();
+    expect(listeners.get(ANDROID_DEVICE_STATUSES_CHANGED_EVENT)?.size).toBe(0);
   });
 });

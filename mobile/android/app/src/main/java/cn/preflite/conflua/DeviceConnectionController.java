@@ -350,6 +350,44 @@ final class DeviceConnectionController {
         statusMonitor.probeSingleEndpoint(deviceId, endpointId);
     }
 
+    static String aggregateDeviceLiveStatus(
+        DeviceRecords.DeviceRecord device,
+        Map<String, String> endpointStatuses
+    ) {
+        if (device == null
+            || device.endpoints.isEmpty()
+            || endpointStatuses == null
+            || endpointStatuses.isEmpty()) {
+            return "unknown";
+        }
+        boolean hasChecking = false;
+        int offlineCount = 0;
+        for (DeviceRecords.EndpointRecord endpoint : device.endpoints) {
+            String status = endpointStatuses.get(endpoint.id);
+            if ("online".equals(status)) {
+                return "online";
+            }
+            if ("checking".equals(status)) {
+                hasChecking = true;
+            } else if ("offline".equals(status)) {
+                offlineCount++;
+            }
+        }
+        if (hasChecking) {
+            return "checking";
+        }
+        return offlineCount == device.endpoints.size() ? "offline" : "unknown";
+    }
+
+    Map<String, String> snapshotDeviceLiveStatuses() {
+        Map<String, String> endpointStatuses = statusMonitor.snapshotStatuses();
+        Map<String, String> aggregated = new LinkedHashMap<>();
+        for (DeviceRecords.DeviceRecord device : profiles.listDevices()) {
+            aggregated.put(device.id, aggregateDeviceLiveStatus(device, endpointStatuses));
+        }
+        return aggregated;
+    }
+
     void shutdown() {
         requestGeneration.incrementAndGet();
         statusMonitor.cancel();

@@ -637,6 +637,35 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private void dispatchDeviceStatusesToWebView() {
+        runOnUiThread(() -> {
+            if (isFinishing()
+                || isDestroyed()
+                || bridge == null
+                || bridge.getWebView() == null
+                || connectionController == null) {
+                return;
+            }
+            Map<String, String> statuses = connectionController.snapshotDeviceLiveStatuses();
+            StringBuilder detail = new StringBuilder("{\"statuses\":{");
+            int index = 0;
+            for (Map.Entry<String, String> entry : statuses.entrySet()) {
+                if (index > 0) {
+                    detail.append(',');
+                }
+                index++;
+                detail.append(SimpleJson.quote(entry.getKey()))
+                    .append(':')
+                    .append(SimpleJson.quote(entry.getValue()));
+            }
+            detail.append("}}");
+            String script =
+                "window.dispatchEvent(new CustomEvent(\"conflua-device-statuses-changed\",{detail:"
+                    + detail + "}))";
+            bridge.getWebView().evaluateJavascript(script, null);
+        });
+    }
+
     private void applyDeviceActivation(DeviceRecords.DeviceSelection selection) {
         if (selection == null
             || isFinishing()
@@ -1486,6 +1515,7 @@ public class MainActivity extends BridgeActivity {
         @Override
         public void onEndpointOnlineStatus(String endpointId, String status) {
             localHubCoordinator.onEndpointOnlineStatus(endpointId, status);
+            MainActivity.this.dispatchDeviceStatusesToWebView();
         }
 
         @Override

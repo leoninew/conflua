@@ -45,6 +45,8 @@ import {
   getAndroidShellInfo,
   isAndroidShell,
   onAndroidDeviceProjectSwitchResult,
+  onAndroidDeviceStatusesChanged,
+  probeAndroidDeviceStatuses,
   syncAndroidDeviceProjects,
   type AndroidDeviceProjectsIndex,
   type AndroidDeviceProjectSummary,
@@ -82,7 +84,12 @@ const projectShuttleKey: InjectionKey<ProjectShuttleState> = Symbol.for(
   "conflua:project-device-shuttle",
 );
 const ANDROID_SWITCH_TIMEOUT_MS = 25_000;
+const ANDROID_STATUS_PROBE_TIMEOUT_MS = 10_000;
 const INDEX_FRESH_MS = 15_000;
+
+function hasUnknownSiblingStatus(entries: readonly ShuttleDeviceEntry[]): boolean {
+  return entries.some((entry) => !entry.isCurrentDevice && entry.liveStatus === "unknown");
+}
 
 function safeBrowserStorage(): JSONStorage | null {
   try {
@@ -106,6 +113,7 @@ export function provideProjectShuttle(options: {
 
   const desktopIndex = ref<PeerProjectsIndex | null>(null);
   const androidIndex = ref<AndroidDeviceProjectsIndex | null>(null);
+  const androidLiveStatuses = ref<Record<string, ShuttleLiveStatus>>({});
   const gateProjectIndex = ref<GateProjectIndexMap>(readGateProjectIndex(safeBrowserStorage()));
   const gateLiveStatuses = ref<Record<string, ShuttleLiveStatus>>({});
   const desktopLoading = ref(false);
@@ -121,6 +129,8 @@ export function provideProjectShuttle(options: {
   let lastPeersRevision = peerSwitcher?.peersRevision.value ?? 0;
   let lastAndroidSyncSignature = "";
   let initialGateFetchedForScope = "";
+  let androidProbePending = false;
+  let androidProbeTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingAndroidSwitch:
     | { requestId?: string; deviceId: string; label: string; timer: ReturnType<typeof setTimeout> }
     | undefined;
@@ -183,6 +193,7 @@ export function provideProjectShuttle(options: {
         currentRoomId: currentRoomId.value,
         index: androidIndex.value,
         shellInfo: getAndroidShellInfo(),
+        liveStatuses: androidLiveStatuses.value,
         currentRooms: roomsStore.rooms,
       });
     }
@@ -277,8 +288,69 @@ export function provideProjectShuttle(options: {
     toasts.error(buildUnreachableToastMessage(deviceLabel));
   }
 
+  function clearAndroidProbeState(): void {
+    androidProbePending = false;
+    if (androidProbeTimer !== undefined) {
+      clearTimeout(androidProbeTimer);
+      androidProbeTimer = undefined;
+    }
+    if (mode.value === "android") {
+      refreshing.value = false;
+    }
+  }
+
+  function triggerAndroidStatusProbe(showRefreshState: boolean): void {
+    if (mode.value !== "android" || !options.canRunWorkspaceSession.value) {
+      return;
+    }
+    const started = probeAndroidDeviceStatuses();
+    if (!started) {
+      clearAndroidProbeState();
+      return;
+    }
+    androidProbePending = true;
+    if (showRefreshState) {
+      refreshing.value = true;
+    }
+    if (androidProbeTimer !== undefined) {
+      clearTimeout(androidProbeTimer);
+    }
+    androidProbeTimer = setTimeout(() => {
+      clearAndroidProbeState();
+    }, ANDROID_STATUS_PROBE_TIMEOUT_MS);
+  }
+
+  const stopAndroidStatusesListener = onAndroidDeviceStatusesChanged((detail) => {
+    const next: Record<string, ShuttleLiveStatus> = { ...androidLiveStatuses.value };
+    let changed = false;
+    for (const [deviceId, status] of Object.entries(detail.statuses)) {
+      if (status === "unknown" && next[deviceId] && next[deviceId] !== "unknown") {
+        continue;
+      }
+      if (next[deviceId] !== status) {
+        next[deviceId] = status;
+        changed = true;
+      }
+    }
+    if (changed) {
+      androidLiveStatuses.value = next;
+    }
+    if (androidProbePending) {
+      const stillChecking = Object.values(detail.statuses).some((status) => status === "checking");
+      if (!stillChecking) {
+        clearAndroidProbeState();
+      }
+    }
+  });
+
   const stopAndroidResultListener = onAndroidDeviceProjectSwitchResult((detail) => {
     if (detail.ok) {
+      if (detail.deviceId) {
+        androidLiveStatuses.value = {
+          ...androidLiveStatuses.value,
+          [detail.deviceId]: "online",
+        };
+      }
       clearPendingAndroidSwitch();
       return;
     }
@@ -290,6 +362,17 @@ export function provideProjectShuttle(options: {
       detail.requestId !== pending.requestId
     ) {
       return;
+    }
+    if (
+      detail.deviceId &&
+      (detail.error === "device_offline" ||
+        detail.error === "network_error" ||
+        detail.error === "upstream_timeout")
+    ) {
+      androidLiveStatuses.value = {
+        ...androidLiveStatuses.value,
+        [detail.deviceId]: "offline",
+      };
     }
     const matchedEntry = entries.value.find(
       (entry) =>
@@ -306,6 +389,47 @@ export function provideProjectShuttle(options: {
 
   function isGateIndexFresh(): boolean {
     return gateFetchedAt > 0 && Date.now() - gateFetchedAt < INDEX_FRESH_MS;
+  }
+
+  function syncDesktopPeerLiveStatuses(next: PeerProjectsIndex, forceRefresh: boolean): void {
+    if (!peerSwitcher) {
+      return;
+    }
+    for (const peer of next.peers) {
+      const targetIds = Array.from(
+        new Set([...peer.targetIds, ...(peer.preferredTargetId ? [peer.preferredTargetId] : [])]),
+      ).filter(Boolean);
+      if (targetIds.length === 0) {
+        continue;
+      }
+      if (peer.liveStatus === "offline") {
+        for (const targetId of targetIds) {
+          const current = peerSwitcher.liveStatuses.value[targetId];
+          if (current !== "checking" && (forceRefresh || !current)) {
+            peerSwitcher.setLiveStatus(targetId, "offline");
+          }
+        }
+        continue;
+      }
+      if (peer.liveStatus === "online") {
+        if (targetIds.length === 1) {
+          const targetId = targetIds[0]!;
+          const current = peerSwitcher.liveStatuses.value[targetId];
+          if (current !== "checking" && (forceRefresh || !current)) {
+            peerSwitcher.setLiveStatus(targetId, "online");
+          }
+        } else if (forceRefresh) {
+          const hasOnlineOrChecking = targetIds.some((id) => {
+            const status = peerSwitcher.liveStatuses.value[id];
+            return status === "online" || status === "checking";
+          });
+          if (!hasOnlineOrChecking) {
+            const preferredId = peer.preferredTargetId || targetIds[0]!;
+            peerSwitcher.setLiveStatus(preferredId, "online");
+          }
+        }
+      }
+    }
   }
 
   async function loadDesktopProjects(optionsArg: {
@@ -337,6 +461,7 @@ export function provideProjectShuttle(options: {
       if (!controller.signal.aborted) {
         desktopIndex.value = next;
         desktopFetchedAt = Date.now();
+        syncDesktopPeerLiveStatuses(next, optionsArg.forceRefresh);
       }
     } catch {
       // Gracefully degrade if backend is older or temporarily unreachable.
@@ -385,7 +510,25 @@ export function provideProjectShuttle(options: {
         }
       }
     }
-    androidIndex.value = getAndroidDeviceProjectsIndex();
+    const nextIndex = getAndroidDeviceProjectsIndex();
+    androidIndex.value = nextIndex;
+    if (nextIndex?.ok) {
+      const nextStatuses: Record<string, ShuttleLiveStatus> = { ...androidLiveStatuses.value };
+      let changed = false;
+      for (const device of nextIndex.devices) {
+        if (
+          device.liveStatus &&
+          device.liveStatus !== "unknown" &&
+          nextStatuses[device.deviceId] !== device.liveStatus
+        ) {
+          nextStatuses[device.deviceId] = device.liveStatus;
+          changed = true;
+        }
+      }
+      if (changed) {
+        androidLiveStatuses.value = nextStatuses;
+      }
+    }
   }
 
   async function refreshGateOtherDevices(optionsArg: {
@@ -526,7 +669,9 @@ export function provideProjectShuttle(options: {
       if (currentMode !== "android" || !allowed) {
         if (currentMode !== "android") {
           androidIndex.value = null;
+          androidLiveStatuses.value = {};
           lastAndroidSyncSignature = "";
+          clearAndroidProbeState();
         }
         return;
       }
@@ -589,14 +734,18 @@ export function provideProjectShuttle(options: {
 
   function refreshOnOpen(): void {
     if (mode.value === "desktop") {
-      if (!isDesktopIndexFresh()) {
+      if (!isDesktopIndexFresh() || hasUnknownSiblingStatus(entries.value)) {
         void loadDesktopProjects({ forceRefresh: true, showRefreshState: true });
       }
     } else if (mode.value === "android") {
       syncAndroidProjectsNow();
+      triggerAndroidStatusProbe(true);
     } else if (mode.value === "gate") {
-      if (!isGateIndexFresh()) {
-        void refreshGateOtherDevices({ force: false, showRefreshState: true });
+      if (!isGateIndexFresh() || hasUnknownSiblingStatus(entries.value)) {
+        void refreshGateOtherDevices({
+          force: isGateIndexFresh(),
+          showRefreshState: true,
+        });
       }
     }
   }
@@ -607,6 +756,7 @@ export function provideProjectShuttle(options: {
       void loadDesktopProjects({ forceRefresh: true, showRefreshState: true });
     } else if (mode.value === "android") {
       syncAndroidProjectsNow();
+      triggerAndroidStatusProbe(true);
     } else if (mode.value === "gate") {
       gateFetchedAt = 0;
       void refreshGateOtherDevices({ force: true, showRefreshState: true });
@@ -927,7 +1077,9 @@ export function provideProjectShuttle(options: {
   onScopeDispose(() => {
     desktopFetchController?.abort();
     gateFetchController?.abort();
+    stopAndroidStatusesListener();
     stopAndroidResultListener();
+    clearAndroidProbeState();
     clearPendingAndroidSwitch();
   });
 

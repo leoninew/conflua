@@ -2,6 +2,7 @@ import { formatProjectPathSummary, projectDisplayPath } from "@/domains/room/pro
 import type { DeviceLiveStatus } from "@/domains/settings/unifiedDeviceTypes";
 import { remoteCacheKey } from "@/services/cacheKeys";
 import type {
+  AndroidDeviceProjectsEntry,
   AndroidDeviceProjectsIndex,
   AndroidShellDeviceItem,
   AndroidShellInfo,
@@ -144,6 +145,44 @@ function resolveDesktopPeerModeIcon(
   return "monitor-cloud";
 }
 
+function resolveDesktopPeerLiveStatus(
+  peer: PeerProjectsIndex["peers"][number],
+  isCurrentDevice: boolean,
+  liveStatuses: Readonly<Record<string, DeviceLiveStatus>> | undefined,
+): ShuttleLiveStatus {
+  if (isCurrentDevice) {
+    return "online";
+  }
+  if (peer.liveStatus === "unauthorized") {
+    return "unauthorized";
+  }
+  const allTargetIds = Array.from(
+    new Set([...peer.targetIds, ...(peer.preferredTargetId ? [peer.preferredTargetId] : [])]),
+  ).filter(Boolean);
+  if (allTargetIds.length > 0 && liveStatuses) {
+    let hasChecking = false;
+    let offlineCount = 0;
+    for (const id of allTargetIds) {
+      const status = liveStatuses[id];
+      if (status === "online") {
+        return "online";
+      }
+      if (status === "checking") {
+        hasChecking = true;
+      } else if (status === "offline") {
+        offlineCount += 1;
+      }
+    }
+    if (hasChecking) {
+      return "checking";
+    }
+    if (offlineCount === allTargetIds.length) {
+      return "offline";
+    }
+  }
+  return peer.liveStatus;
+}
+
 export function buildDesktopShuttleEntries(options: {
   currentRepositoryKey: string | null | undefined;
   currentRoomId: string | undefined;
@@ -216,12 +255,7 @@ export function buildDesktopShuttleEntries(options: {
 
     seenDeviceKeys.add(dedupeKey);
     const targetId = peer.preferredTargetId || peer.targetIds[0] || "";
-    const liveOverride = targetId ? options.liveStatuses?.[targetId] : undefined;
-    const liveStatus: ShuttleLiveStatus = isCurrentDevice
-      ? "online"
-      : liveOverride === "checking"
-        ? "checking"
-        : peer.liveStatus;
+    const liveStatus = resolveDesktopPeerLiveStatus(peer, isCurrentDevice, options.liveStatuses);
 
     entries.push({
       key: peer.deviceKey,
@@ -256,7 +290,9 @@ function resolveAndroidModeIcon(shellDevice: AndroidShellDeviceItem | undefined)
 
 function resolveAndroidLiveStatus(
   isCurrentDevice: boolean,
+  device: AndroidDeviceProjectsEntry,
   shellDevice: AndroidShellDeviceItem | undefined,
+  liveStatuses: Readonly<Record<string, ShuttleLiveStatus>> | undefined,
 ): ShuttleLiveStatus {
   if (isCurrentDevice) {
     return "online";
@@ -268,6 +304,16 @@ function resolveAndroidLiveStatus(
   ) {
     return "unauthorized";
   }
+  const serverDeviceId = device.serverDeviceId.trim();
+  const override =
+    liveStatuses?.[device.deviceId] ??
+    (serverDeviceId ? liveStatuses?.[serverDeviceId] : undefined);
+  if (override && override !== "unknown") {
+    return override;
+  }
+  if (device.liveStatus && device.liveStatus !== "unknown") {
+    return device.liveStatus;
+  }
   return "unknown";
 }
 
@@ -276,6 +322,7 @@ export function buildAndroidShuttleEntries(options: {
   currentRoomId: string | undefined;
   index: AndroidDeviceProjectsIndex | null;
   shellInfo: AndroidShellInfo | null;
+  liveStatuses?: Readonly<Record<string, ShuttleLiveStatus>>;
   currentRooms?: readonly Room[];
 }): ShuttleDeviceEntry[] {
   const repositoryKey = normalizeRepositoryKey(options.currentRepositoryKey);
@@ -320,7 +367,12 @@ export function buildAndroidShuttleEntries(options: {
       label: shellDevice?.label || device.label || serverDeviceId || device.deviceId,
       isCurrentDevice,
       modeIcon: resolveAndroidModeIcon(shellDevice),
-      liveStatus: resolveAndroidLiveStatus(isCurrentDevice, shellDevice),
+      liveStatus: resolveAndroidLiveStatus(
+        isCurrentDevice,
+        device,
+        shellDevice,
+        options.liveStatuses,
+      ),
       rooms: matchedRooms,
       switchPayload: {
         kind: "android",

@@ -392,4 +392,210 @@ describe("projectShuttle pure model", () => {
       ["device:pc-work-02", "Office Mac", "online"],
     ]);
   });
+
+  it("aggregates desktop liveStatuses across all targetIds without masking online or unauthorized", () => {
+    const dualLan = desktopPeer({
+      targetId: "dual-lan",
+      mode: "lan",
+      serverDeviceId: "dev-dual",
+      label: "Dual PC",
+    });
+    const dualGate = desktopPeer({
+      targetId: "dual-gate",
+      mode: "gate",
+      serverDeviceId: "dev-dual",
+      label: "Dual PC",
+    });
+    const index: PeerProjectsIndex = {
+      localDevice: {
+        serverDeviceId: "dev-local",
+        label: "HOME-PC",
+        rooms: [
+          {
+            id: "r-local",
+            name: "Conflua",
+            workspacePath: "D:/work/conflua",
+            rawWorkspacePath: "D:/work/conflua",
+            repositoryKey: "github.com/preflite/conflua",
+          },
+        ],
+      },
+      peers: [
+        {
+          deviceKey: "device:dev-dual",
+          serverDeviceId: "dev-dual",
+          label: "Dual PC",
+          liveStatus: "online",
+          preferredTargetId: "dual-lan",
+          targetIds: ["dual-lan", "dual-gate"],
+          rooms: [
+            {
+              id: "r-dual",
+              name: "Conflua",
+              workspacePath: "/work/conflua",
+              rawWorkspacePath: "/work/conflua",
+              repositoryKey: "github.com/preflite/conflua",
+            },
+          ],
+          syncedAt: "2026-12-17T01:00:00Z",
+        },
+        {
+          deviceKey: "device:dev-unauth",
+          serverDeviceId: "dev-unauth",
+          label: "Unauth PC",
+          liveStatus: "unauthorized",
+          preferredTargetId: "unauth-1",
+          targetIds: ["unauth-1"],
+          rooms: [
+            {
+              id: "r-unauth",
+              name: "Conflua",
+              workspacePath: "/work/conflua",
+              rawWorkspacePath: "/work/conflua",
+              repositoryKey: "github.com/preflite/conflua",
+            },
+          ],
+          syncedAt: "2026-12-17T01:00:00Z",
+        },
+      ],
+    };
+
+    const allOffline = buildDesktopShuttleEntries({
+      currentRepositoryKey: "github.com/preflite/conflua",
+      currentRoomId: "r-local",
+      activePeerTarget: undefined,
+      index,
+      targets: [dualLan, dualGate],
+      localFallbackLabel: "Local",
+      liveStatuses: { "dual-lan": "offline", "dual-gate": "offline", "unauth-1": "offline" },
+    });
+    expect(allOffline.find((e) => e.key === "device:dev-dual")?.liveStatus).toBe("offline");
+    expect(allOffline.find((e) => e.key === "device:dev-unauth")?.liveStatus).toBe("unauthorized");
+
+    const oneOnlineWins = buildDesktopShuttleEntries({
+      currentRepositoryKey: "github.com/preflite/conflua",
+      currentRoomId: "r-local",
+      activePeerTarget: undefined,
+      index,
+      targets: [dualLan, dualGate],
+      localFallbackLabel: "Local",
+      liveStatuses: { "dual-lan": "offline", "dual-gate": "online" },
+    });
+    expect(oneOnlineWins.find((e) => e.key === "device:dev-dual")?.liveStatus).toBe("online");
+
+    const checkingWins = buildDesktopShuttleEntries({
+      currentRepositoryKey: "github.com/preflite/conflua",
+      currentRoomId: "r-local",
+      activePeerTarget: undefined,
+      index,
+      targets: [dualLan, dualGate],
+      localFallbackLabel: "Local",
+      liveStatuses: { "dual-lan": "offline", "dual-gate": "checking" },
+    });
+    expect(checkingWins.find((e) => e.key === "device:dev-dual")?.liveStatus).toBe("checking");
+
+    const partialOfflineFallsBack = buildDesktopShuttleEntries({
+      currentRepositoryKey: "github.com/preflite/conflua",
+      currentRoomId: "r-local",
+      activePeerTarget: undefined,
+      index,
+      targets: [dualLan, dualGate],
+      localFallbackLabel: "Local",
+      liveStatuses: { "dual-lan": "offline" },
+    });
+    expect(partialOfflineFallsBack.find((e) => e.key === "device:dev-dual")?.liveStatus).toBe(
+      "online",
+    );
+  });
+
+  it("uses Android liveStatus map and index liveStatus while preserving current and unauthorized priority", () => {
+    const entries = buildAndroidShuttleEntries({
+      currentRepositoryKey: "github.com/preflite/conflua",
+      currentRoomId: "r-1",
+      index: {
+        ok: true,
+        devices: [
+          {
+            deviceId: "and-1",
+            serverDeviceId: "pc-1",
+            label: "Current PC",
+            isActive: true,
+            liveStatus: "offline",
+            projects: [
+              {
+                id: "r-1",
+                name: "Conflua",
+                workspacePath: "D:/work/conflua",
+                repositoryKey: "github.com/preflite/conflua",
+              },
+            ],
+          },
+          {
+            deviceId: "and-2",
+            serverDeviceId: "pc-2",
+            label: "Index Offline PC",
+            isActive: false,
+            liveStatus: "offline",
+            projects: [
+              {
+                id: "r-2",
+                name: "Conflua",
+                workspacePath: "/work/conflua",
+                repositoryKey: "github.com/preflite/conflua",
+              },
+            ],
+          },
+          {
+            deviceId: "and-3",
+            serverDeviceId: "pc-3",
+            label: "Revoked PC",
+            isActive: false,
+            liveStatus: "offline",
+            projects: [
+              {
+                id: "r-3",
+                name: "Conflua",
+                workspacePath: "/work/conflua",
+                repositoryKey: "github.com/preflite/conflua",
+              },
+            ],
+          },
+        ],
+      },
+      shellInfo: {
+        apiVersion: 6,
+        platform: "android",
+        appVersion: "1.5.0",
+        deviceLabel: "Pixel",
+        activeDeviceId: "and-1",
+        activeEndpointId: "ep-1",
+        deviceCount: 3,
+        canScanQr: false,
+        devices: [
+          {
+            id: "and-3",
+            serverDeviceId: "pc-3",
+            label: "Revoked PC",
+            labelCustomized: false,
+            lastUsedAt: 1,
+            endpoints: [
+              {
+                id: "ep-3",
+                mode: "gate",
+                origin: "https://gate.example.com",
+                serverDeviceId: "pc-3",
+                lastUsedAt: 1,
+                authState: "revoked",
+              },
+            ],
+          },
+        ],
+      },
+      liveStatuses: { "and-1": "offline", "and-3": "offline" },
+    });
+
+    expect(entries.find((e) => e.key === "android:and-1")?.liveStatus).toBe("online");
+    expect(entries.find((e) => e.key === "android:and-2")?.liveStatus).toBe("offline");
+    expect(entries.find((e) => e.key === "android:and-3")?.liveStatus).toBe("unauthorized");
+  });
 });

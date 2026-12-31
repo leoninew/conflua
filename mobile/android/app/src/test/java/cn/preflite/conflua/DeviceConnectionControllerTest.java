@@ -969,4 +969,62 @@ public final class DeviceConnectionControllerTest {
             controller.shutdown();
         }
     }
+
+    @Test
+    public void aggregatesDeviceLiveStatusAcrossMultipleEndpoints() {
+        ServerProfiles profiles = new ServerProfiles(new MemoryStore());
+        DeviceRecords.DeviceSelection lan = profiles.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.30:9082", "pc-agg", "Desk", true, false
+        );
+        DeviceRecords.DeviceSelection gate = profiles.addOrMergeDeviceEndpoint(
+            "gate", "https://gate.example", "pc-agg", "", false, false
+        );
+        DeviceRecords.DeviceRecord device = profiles.getDevice(lan.device.id);
+        assertNotNull(device);
+        assertEquals(2, device.endpoints.size());
+
+        assertEquals(
+            "unknown",
+            DeviceConnectionController.aggregateDeviceLiveStatus(device, Collections.emptyMap())
+        );
+
+        Map<String, String> onlineWins = new HashMap<>();
+        onlineWins.put(lan.endpoint.id, "offline");
+        onlineWins.put(gate.endpoint.id, "online");
+        assertEquals(
+            "online",
+            DeviceConnectionController.aggregateDeviceLiveStatus(device, onlineWins)
+        );
+
+        Map<String, String> checkingWins = new HashMap<>();
+        checkingWins.put(lan.endpoint.id, "offline");
+        checkingWins.put(gate.endpoint.id, "checking");
+        assertEquals(
+            "checking",
+            DeviceConnectionController.aggregateDeviceLiveStatus(device, checkingWins)
+        );
+
+        Map<String, String> partialOffline = Collections.singletonMap(lan.endpoint.id, "offline");
+        assertEquals(
+            "unknown",
+            DeviceConnectionController.aggregateDeviceLiveStatus(device, partialOffline)
+        );
+
+        Map<String, String> allOffline = new HashMap<>();
+        allOffline.put(lan.endpoint.id, "offline");
+        allOffline.put(gate.endpoint.id, "offline");
+        assertEquals(
+            "offline",
+            DeviceConnectionController.aggregateDeviceLiveStatus(device, allOffline)
+        );
+
+        String indexJson = profiles.buildDeviceProjectsIndexJson(
+            Collections.singletonMap(device.id, "offline")
+        );
+        Map<String, Object> parsed = SimpleJson.parseObject(indexJson);
+        assertNotNull(parsed);
+        List<?> devices = (List<?>) parsed.get("devices");
+        Map<?, ?> entry = (Map<?, ?>) devices.get(0);
+        assertEquals("offline", entry.get("liveStatus"));
+    }
 }
