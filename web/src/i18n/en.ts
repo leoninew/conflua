@@ -1373,7 +1373,7 @@ export default {
       promptExpand: "Show full prompt",
       promptCollapse: "Collapse prompt",
       reasoningRunning: "Thinking…",
-      reasoningCompleted: "Thought · Click to expand",
+      reasoningCompleted: "Thought",
       reasoningCollapse: "Collapse thought",
       stepStatus: {
         running: "Running",

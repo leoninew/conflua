@@ -16,7 +16,6 @@ import { renderToString } from "vue/server-renderer";
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import type RoomComposer from "@/domains/room/RoomComposer.vue";
-import type RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
 import {
   setDesktopSidebarMounted,
   useDesktopSidebarMounted,
@@ -297,8 +296,8 @@ vi.mock("@/domains/room/RoomDialogsHost.vue", () => ({
     name: "RoomDialogsHost",
     setup: (_props: Record<string, unknown>, { expose }: SetupContext) => {
       expose({
-        openMemberTerminal: vi.fn(),
-        closeTerminalForMember: vi.fn(),
+        openMemberActivity: vi.fn(),
+        closeActivityForMember: vi.fn(),
       });
       return () => h("div", { class: "stub-dialogs" });
     },
@@ -996,7 +995,6 @@ describe("channel switch stability & top-bar jitter fixes", () => {
           sending: ref(false),
           replyTo: ref(undefined),
           composer: ref<InstanceType<typeof RoomComposer>>(),
-          dialogsHost: ref<InstanceType<typeof RoomDialogsHost>>(),
           timeline: ref<InstanceType<typeof MessageTimeline>>(),
           composerFocus: {
             clear: vi.fn(),

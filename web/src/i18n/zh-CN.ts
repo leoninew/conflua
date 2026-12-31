@@ -1278,7 +1278,7 @@ export default {
       promptExpand: "展开提示词",
       promptCollapse: "收起提示词",
       reasoningRunning: "思考中…",
-      reasoningCompleted: "已思考 · 点击展开",
+      reasoningCompleted: "已思考",
       reasoningCollapse: "收起思考",
       stepStatus: {
         running: "运行中",

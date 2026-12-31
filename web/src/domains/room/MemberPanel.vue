@@ -496,7 +496,7 @@
     closeSession: [member: Member];
     closeMemberSessions: [members: Member[]];
     resumeMembers: [members: Member[]];
-    openTerminal: [member: Member];
+    openActivity: [member: Member];
     viewMemberDetails: [member: Member];
     viewGroupDetails: [group: MemberGroup | null];
     toggleHostingMode: [member: Member];
@@ -738,8 +738,8 @@
 
   function triggerMemberRowAction(key: MemberRowActionKey, member: Member): void {
     switch (key) {
-      case "terminal":
-        emit("openTerminal", member);
+      case "activity":
+        emit("openActivity", member);
         return;
       case "interrupt":
         emit("interrupt", member);
@@ -809,7 +809,7 @@
     const primaryActions: MemberRowAction[] = [];
     const secondaryActions: MemberRowAction[] = [];
     for (const action of actions) {
-      if (action.key === "terminal") {
+      if (action.key === "activity") {
         primaryActions.push(action);
       } else {
         secondaryActions.push(action);

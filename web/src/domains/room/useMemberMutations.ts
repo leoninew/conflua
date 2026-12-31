@@ -42,7 +42,7 @@ export type MemberMutationsOptions = {
     mutation?: MetadataMutationToken,
   ) => Promise<boolean>;
   selectMember: (memberId: string) => Promise<void>;
-  closeTerminalForMember: (memberId: string) => void;
+  closeActivityForMember: (memberId: string) => void;
   clearDeleteTarget: () => void;
 };
 
@@ -171,7 +171,7 @@ export function useMemberMutations(options: MemberMutationsOptions) {
         );
         dataSync.applyResourceChange(result.metadata, channelId);
         if (nextHostingMode === "external") {
-          options.closeTerminalForMember(member.id);
+          options.closeActivityForMember(member.id);
         }
       },
       nextHostingMode === "external" ? "notice.memberSetExternal" : "notice.memberSetManaged",
@@ -258,7 +258,7 @@ export function useMemberMutations(options: MemberMutationsOptions) {
           const result = await updateRoomMember(roomId, memberId, request, channelId);
           dataSync.applyResourceChange(result.metadata, channelId);
           if (request.hostingMode === "external") {
-            options.closeTerminalForMember(memberId);
+            options.closeActivityForMember(memberId);
           }
         } catch (caught) {
           if (caught instanceof ApiClientError && caught.code === "member_update_partial") {
@@ -302,7 +302,7 @@ export function useMemberMutations(options: MemberMutationsOptions) {
         if (editingMember.value?.id === memberId) {
           editingMember.value = undefined;
         }
-        options.closeTerminalForMember(memberId);
+        options.closeActivityForMember(memberId);
       }
     };
 

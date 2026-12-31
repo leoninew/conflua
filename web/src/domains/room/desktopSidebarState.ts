@@ -1,6 +1,7 @@
 import { readonly, ref } from "vue";
 
 const desktopSidebarMounted = ref(false);
+const desktopNavigationInset = ref(0);
 
 export function setDesktopSidebarMounted(mounted: boolean): void {
   desktopSidebarMounted.value = mounted;
@@ -8,6 +9,17 @@ export function setDesktopSidebarMounted(mounted: boolean): void {
 
 export function useDesktopSidebarMounted() {
   return readonly(desktopSidebarMounted);
+}
+
+export function setDesktopNavigationInset(inset: number): void {
+  const normalized = Number.isFinite(inset) ? Math.max(0, Math.round(inset)) : 0;
+  if (desktopNavigationInset.value !== normalized) {
+    desktopNavigationInset.value = normalized;
+  }
+}
+
+export function useDesktopNavigationInset() {
+  return readonly(desktopNavigationInset);
 }
 
 export interface HeaderDeviceSwitcherContext {

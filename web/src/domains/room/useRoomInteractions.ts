@@ -2,7 +2,6 @@ import { nextTick, ref, watch, watchPostEffect, type ComputedRef, type Ref } fro
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import type RoomComposer from "@/domains/room/RoomComposer.vue";
-import type RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
 import {
   buildChannelExportFilename,
   buildMessageExportFilename,
@@ -12,6 +11,7 @@ import {
   formatMessageMarkdownExport,
 } from "@/domains/room/channelExport";
 import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
+import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
 import { buildMessageDeepLink } from "@/domains/room/messageDeepLink";
 import type { FailedSendState } from "@/domains/room/messageSendState";
 import {
@@ -43,6 +43,7 @@ import type {
 } from "@/services/roomApi";
 import { useSpeechPlayback } from "@/services/speechPlayback";
 import { useChannelsStore } from "@/stores/channels";
+import { useMemberActivityStore } from "@/stores/memberActivity";
 import { useNavigationActivity } from "@/stores/navigationActivity";
 import { useRoomsStore } from "@/stores/rooms";
 import { useToastsStore } from "@/stores/toasts";
@@ -66,8 +67,9 @@ export type RoomInteractionsOptions = {
   sending: Ref<boolean>;
   replyTo: Ref<RoomMessage | undefined>;
   composer: Ref<InstanceType<typeof RoomComposer> | undefined>;
-  dialogsHost: Ref<InstanceType<typeof RoomDialogsHost> | undefined>;
   timeline: Ref<InstanceType<typeof MessageTimeline> | undefined>;
+  currentRoomName?: () => string | undefined;
+  currentChannelMeta?: () => { name?: string; isDefault?: boolean } | undefined;
   composerFocus: ReturnType<typeof useComposerFocus>;
   roomPanel: ReturnType<typeof useRoomPanel>;
   search: ReturnType<typeof useRoomSearch>;
@@ -92,6 +94,7 @@ export type RoomInteractionsOptions = {
 export function useRoomInteractions(options: RoomInteractionsOptions) {
   const speech = useSpeechPlayback();
   const channelsStore = useChannelsStore();
+  const memberActivityStore = useMemberActivityStore();
   const activity = useNavigationActivity();
   const toasts = useToastsStore();
   const roomsStore = useRoomsStore();
@@ -115,7 +118,6 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     sending,
     replyTo,
     composer,
-    dialogsHost,
     timeline,
     composerFocus,
     roomPanel,
@@ -319,12 +321,24 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     }
   }
 
-  function openMemberTerminal(member: Member): void {
-    dialogsHost.value?.openMemberTerminal(member);
-  }
-
-  async function messageTerminalMember(member: Member): Promise<void> {
-    await composerFocus.focusInChat({ kind: "member", id: member.id });
+  function openMemberActivity(member: Member): void {
+    const roomId = currentRoomId.value;
+    const channelId = currentChannelId.value;
+    if (!roomId || !channelId) {
+      return;
+    }
+    const channelMeta = options.currentChannelMeta?.();
+    const snap = snapshot.value;
+    memberActivityStore.open({
+      roomId,
+      roomName: options.currentRoomName?.() || snap?.room.name || roomId,
+      channelId,
+      channelName: channelMeta?.name ?? "",
+      isDefaultChannel: Boolean(channelMeta?.isDefault),
+      member,
+      sessionName: snap ? memberSessionName(member, snap.members, snap.sessions) : undefined,
+      runtime: snap ? memberSessionRuntime(member, snap.members, snap.sessions) : undefined,
+    });
   }
 
   function selectChatMember(memberId: string, expandIfCollapsed = false): void {
@@ -695,8 +709,7 @@ export function useRoomInteractions(options: RoomInteractionsOptions) {
     selectMember,
     messageMember,
     viewMemberDetails,
-    openMemberTerminal,
-    messageTerminalMember,
+    openMemberActivity,
     selectChatMember,
     selectGroup,
     messageGroup,

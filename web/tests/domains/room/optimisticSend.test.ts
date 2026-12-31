@@ -4,7 +4,6 @@ import { computed, createRenderer, defineComponent, h, nextTick, ref, ssrContext
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import type RoomComposer from "@/domains/room/RoomComposer.vue";
-import type RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
 import { createMessagePublication } from "@/domains/room/messagePublication";
 import { isOptimisticMessage } from "@/domains/room/optimisticMessage";
 import type { useComposerFocus } from "@/domains/room/useComposerFocus";
@@ -337,7 +336,6 @@ function setupHarness(options?: {
           reset: composerReset,
           selectSenderIfEmpty: vi.fn(),
         } as unknown as InstanceType<typeof RoomComposer>),
-        dialogsHost: ref<InstanceType<typeof RoomDialogsHost> | undefined>(),
         timeline: timelineRef,
         composerFocus: {
           clear: vi.fn(),

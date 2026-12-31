@@ -643,7 +643,7 @@ describe("MessageDetails member activity terminology", () => {
         observedAt: "2026-12-21T06:00:00Z",
         deletedAt: null,
       };
-      const onOpenTerminal = vi.fn();
+      const onOpenActivity = vi.fn();
       const app = createSSRApp({
         render: () =>
           h(MessageDetails, {
@@ -653,7 +653,7 @@ describe("MessageDetails member activity terminology", () => {
             member,
             members: [member],
             sessions: [],
-            onOpenTerminal,
+            onOpenActivity,
           }),
       });
       app.use(createPinia());
@@ -664,8 +664,8 @@ describe("MessageDetails member activity terminology", () => {
       const activityItem = capturedItems.find((item) => item.label === menuLabel);
       expect(activityItem).toBeDefined();
       activityItem?.onSelect?.();
-      expect(onOpenTerminal).toHaveBeenCalledOnce();
-      expect(onOpenTerminal).toHaveBeenCalledWith(member);
+      expect(onOpenActivity).toHaveBeenCalledOnce();
+      expect(onOpenActivity).toHaveBeenCalledWith(member);
     },
   );
 

@@ -481,7 +481,7 @@
                 </button>
               </dd>
               <template
-                v-if="!readonly && !isExternalMember(member) && canOpenMemberTerminal(member)"
+                v-if="!readonly && !isExternalMember(member) && canOpenMemberActivity(member)"
               >
                 <dt>{{ t("terminal.label") }}</dt>
                 <dd>
@@ -490,7 +490,7 @@
                     class="detail-action-link"
                     :aria-label="t('terminal.openMember', { name: member.name })"
                     :title="t('terminal.openMember', { name: member.name })"
-                    @click="$emit('openTerminal', member)"
+                    @click="$emit('openActivity', member)"
                   >
                     {{ t("terminal.view") }}
                   </button>
@@ -788,7 +788,7 @@
     type DesktopWorkspaceOpenResult,
   } from "@/services/desktopShellUx";
   import { formatAriaKeyshortcuts, formatShortcutKeys } from "@/services/keyboardShortcuts";
-  import { canOpenMemberTerminal } from "@/services/memberTerminal";
+  import { canOpenMemberActivity } from "@/services/memberTerminal";
   import type {
     Member,
     MemberGroup,
@@ -984,7 +984,7 @@
     unarchiveChannel: [channel: Channel];
     toggleHostingMode: [member: Member];
     editMember: [member: Member];
-    openTerminal: [member: Member];
+    openActivity: [member: Member];
     messageMember: [member: Member];
     filterMemberMessages: [member: Member];
     interruptMember: [member: Member];
@@ -1091,8 +1091,8 @@
 
   function triggerMemberAction(key: MemberRowActionKey, target: Member): void {
     switch (key) {
-      case "terminal":
-        emit("openTerminal", target);
+      case "activity":
+        emit("openActivity", target);
         return;
       case "interrupt":
         emit("interruptMember", target);
@@ -1131,10 +1131,10 @@
     }));
   });
   const primaryMemberActions = computed(() =>
-    memberActions.value.filter((action) => action.key === "terminal"),
+    memberActions.value.filter((action) => action.key === "activity"),
   );
   const secondaryMemberActions = computed(() =>
-    memberActions.value.filter((action) => action.key !== "terminal"),
+    memberActions.value.filter((action) => action.key !== "activity"),
   );
   const tabIdPrefix = useId();
   const detailsTabId = `${tabIdPrefix}-details-tab`;

@@ -52,7 +52,7 @@ describe("member sidebar actions", () => {
       expect(canOpenMemberTerminal(codexMember)).toBe(true);
       expect(canOpenMemberTerminal(antigravityMember)).toBe(true);
       const codexActions = buildMemberRowActions(codexMember);
-      expect(codexActions.find((item) => item.key === "terminal")?.icon).toBe("activity");
+      expect(codexActions.find((item) => item.key === "activity")?.icon).toBe("activity");
     }
     const offlineCodex: Member = { ...members[0], activitySource: "codex", presence: "offline" };
     const offlineAntigravity: Member = {
@@ -76,7 +76,7 @@ describe("member sidebar actions", () => {
     ]);
     expect(
       buildMemberRowActions({ ...members[0], presence: "available" }).map((item) => item.key),
-    ).toEqual(["terminal", "toggleHostingMode", "edit", "closeSession", "delete"]);
+    ).toEqual(["activity", "toggleHostingMode", "edit", "closeSession", "delete"]);
     expect(canOpenMemberTerminal({ ...members[0], sessionId: null })).toBe(false);
     expect(canOpenMemberTerminal({ ...members[0], deletedAt: "2026-11-29T00:00:00Z" })).toBe(false);
     expect(canOpenMemberTerminal(members[3])).toBe(false);

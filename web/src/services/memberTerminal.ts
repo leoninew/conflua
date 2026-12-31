@@ -77,6 +77,7 @@ export {
 export {
   buildMemberTerminalUrl,
   canOpenMemberTerminal,
+  canOpenMemberTerminal as canOpenMemberActivity,
   connectMemberTerminal,
   createMemberTerminalClient,
   memberTerminalErrorKey,
@@ -101,9 +102,14 @@ export {
 } from "@/services/terminal/readonlyTerminalViewport";
 export {
   useMemberTerminalDrawer,
+  useMemberTerminalDrawer as useMemberActivityDrawer,
   type MemberTerminalDrawerController,
+  type MemberTerminalDrawerController as MemberActivityDrawerController,
   type MemberTerminalDrawerDeps,
+  type MemberTerminalDrawerDeps as MemberActivityDrawerDeps,
   type MemberTerminalDrawerSource,
+  type MemberTerminalDrawerSource as MemberActivityDrawerSource,
   type MemberTerminalStatus,
+  type MemberTerminalStatus as MemberActivityStatus,
   type MutationObserverLike,
 } from "@/services/terminal/useMemberTerminalDrawer";

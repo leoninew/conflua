@@ -1,5 +1,5 @@
 import { isExternalMember } from "@/domains/room/memberStatusHint";
-import { canOpenMemberTerminal } from "@/services/memberTerminal";
+import { canOpenMemberActivity } from "@/services/memberTerminal";
 import type { Member } from "@/services/roomApi";
 
 export type MemberSidebarAction =
@@ -14,7 +14,7 @@ export type MemberStatusView = {
 };
 
 export type MemberRowActionKey =
-  "terminal" | "interrupt" | "toggleHostingMode" | "edit" | "resume" | "closeSession" | "delete";
+  "activity" | "interrupt" | "toggleHostingMode" | "edit" | "resume" | "closeSession" | "delete";
 
 export type MemberRowActionDescriptor = {
   key: MemberRowActionKey;
@@ -112,11 +112,11 @@ export function buildMemberRowActions(
   const external = isExternalMember(member);
   const actions: MemberRowActionDescriptor[] = [];
 
-  if (!external && canOpenMemberTerminal(member)) {
+  if (!external && canOpenMemberActivity(member)) {
     actions.push({
-      key: "terminal",
+      key: "activity",
       icon: "activity",
-      buttonClass: "sidebar-member-terminal-button",
+      buttonClass: "sidebar-member-activity-button",
       labelKey: "terminal.open",
       ariaLabelKey: "terminal.openMember",
       disabled: isClosing,

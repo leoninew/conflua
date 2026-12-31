@@ -39,7 +39,7 @@ export type RoomResourceMutationsOptions = {
   cancelReply: () => void;
   selectMember: (memberId: string) => Promise<void>;
   selectGroup: (group: MemberGroup | null) => Promise<void>;
-  closeTerminalForMember: (memberId: string) => void;
+  closeActivityForMember: (memberId: string) => void;
 };
 
 export function useRoomResourceMutations(options: RoomResourceMutationsOptions) {
@@ -169,7 +169,7 @@ export function useRoomResourceMutations(options: RoomResourceMutationsOptions) 
     saveSetup,
     refreshMemberTreeMetadata,
     selectMember: options.selectMember,
-    closeTerminalForMember: options.closeTerminalForMember,
+    closeActivityForMember: options.closeActivityForMember,
     clearDeleteTarget: () => clearDeleteTarget(),
   });
 

@@ -174,23 +174,9 @@
     @close="mutations.closeClear"
     @confirm="mutations.clearSelectedChannel"
   />
-  <MemberTerminalDrawer
-    v-if="terminalOpen"
-    :open="terminalOpen"
-    :room-id="currentRoomId ?? ''"
-    :channel-id="currentChannelId ?? ''"
-    :member="terminalMember"
-    :session-name="terminalSessionName"
-    :runtime="terminalRuntime"
-    :interrupting="Boolean(terminalMember && interruptingMemberIds.includes(terminalMember.id))"
-    @close="closeMemberTerminal"
-    @interrupt="emit('interrupt-member', $event)"
-    @message="messageTerminalMember"
-  />
 </template>
 
 <script setup lang="ts">
-  import { computed, defineAsyncComponent, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
@@ -201,8 +187,6 @@
   import ChannelUnarchiveDialog from "@/domains/channel/ChannelUnarchiveDialog.vue";
   import MemberEditDialog from "@/domains/room/MemberEditDialog.vue";
   import MemberGroupDialog from "@/domains/room/MemberGroupDialog.vue";
-  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
-  import { isExternalMember } from "@/domains/room/memberStatusHint";
   import RoomClearDialog from "@/domains/room/RoomClearDialog.vue";
   import RoomDeleteDialog from "@/domains/room/RoomDeleteDialog.vue";
   import RoomSetupDialog from "@/domains/room/RoomSetupDialog.vue";
@@ -212,118 +196,21 @@
   import type { useRoomTasks } from "@/domains/room/useRoomTasks";
   import { translateMessage } from "@/i18n";
   import type { Channel } from "@/services/channelApi";
-  import { canOpenMemberTerminal } from "@/services/memberTerminal";
-  import { useBackHandler } from "@/services/mobileBack";
-  import type { Member, MemberGroup, Room, RoomSnapshot } from "@/services/roomApi";
+  import type { Member, MemberGroup, Room } from "@/services/roomApi";
 
-  const props = defineProps<{
-    active: boolean;
+  defineProps<{
     currentRoomId?: string;
     currentChannelId?: string;
-    requestScope?: string;
-    isArchivedChannel: boolean;
-    snapshot?: RoomSnapshot;
     room?: Pick<Room, "rawWorkspacePath" | "workspacePath">;
     workingPath?: string;
     orderedMembers: Member[];
     orderedGroups: MemberGroup[];
     orderedActiveChannels: Channel[];
     sessionNameMaxLength: number;
-    interruptingMemberIds: string[];
     tasks: ReturnType<typeof useRoomTasks>;
     mutations: ReturnType<typeof useRoomResourceMutations>;
     messageDelete: ReturnType<typeof useMessageDelete>;
   }>();
 
-  const emit = defineEmits<{
-    "interrupt-member": [member: Member];
-    "message-terminal-member": [member: Member];
-  }>();
-
-  const MemberTerminalDrawer = defineAsyncComponent(
-    () => import("@/domains/room/MemberTerminalDrawer.vue"),
-  );
-
   const { t } = useI18n();
-
-  const terminalMemberId = ref<string>();
-  const terminalMember = computed(() => {
-    const memberId = terminalMemberId.value;
-    if (!memberId) {
-      return undefined;
-    }
-    const candidate = props.snapshot?.members.find((member) => member.id === memberId);
-    return candidate && !isExternalMember(candidate) && canOpenMemberTerminal(candidate)
-      ? candidate
-      : undefined;
-  });
-  const terminalOpen = computed(() =>
-    Boolean(terminalMember.value && props.currentRoomId && props.currentChannelId),
-  );
-  const terminalSessionName = computed(() =>
-    terminalMember.value && props.snapshot
-      ? memberSessionName(terminalMember.value, props.snapshot.members, props.snapshot.sessions)
-      : undefined,
-  );
-  const terminalRuntime = computed(() =>
-    terminalMember.value && props.snapshot
-      ? memberSessionRuntime(terminalMember.value, props.snapshot.members, props.snapshot.sessions)
-      : undefined,
-  );
-
-  watch(
-    () => props.requestScope,
-    () => {
-      terminalMemberId.value = undefined;
-    },
-  );
-  watch(
-    () => props.isArchivedChannel,
-    (archived) => {
-      if (archived) {
-        terminalMemberId.value = undefined;
-      }
-    },
-  );
-  watch(
-    () => [terminalMemberId.value, terminalMember.value, Boolean(props.snapshot)] as const,
-    ([memberId, member, hasSnapshot]) => {
-      if (memberId && hasSnapshot && !member) {
-        terminalMemberId.value = undefined;
-      }
-    },
-  );
-
-  function openMemberTerminal(member: Member): void {
-    if (isExternalMember(member) || !canOpenMemberTerminal(member)) {
-      return;
-    }
-    terminalMemberId.value = member.id;
-  }
-
-  function closeMemberTerminal(): void {
-    terminalMemberId.value = undefined;
-  }
-
-  function closeTerminalForMember(memberId: string): void {
-    if (terminalMemberId.value === memberId) {
-      closeMemberTerminal();
-    }
-  }
-
-  function messageTerminalMember(member: Member): void {
-    closeMemberTerminal();
-    emit("message-terminal-member", member);
-  }
-
-  useBackHandler(
-    () => props.active && terminalOpen.value,
-    () => closeMemberTerminal(),
-  );
-
-  defineExpose({
-    openMemberTerminal,
-    closeMemberTerminal,
-    closeTerminalForMember,
-  });
 </script>

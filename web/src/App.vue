@@ -117,7 +117,7 @@
         {{ t("common.retry") }}
       </button>
     </div>
-    <main>
+    <main class="app-main" :style="mainStyle">
       <RouterView
         v-if="
           !switching &&
@@ -146,6 +146,19 @@
         {{ t("peers.needsPairing", { name: activePeer?.label }) }}
         <button type="button" @click="switchTarget(undefined)">{{ t("peers.backLocal") }}</button>
       </div>
+      <MemberActivityDrawer
+        v-if="activityTarget"
+        :open="true"
+        :room-id="activityTarget.roomId"
+        :channel-id="activityTarget.channelId"
+        :member="activityTarget.member"
+        :session-name="activityTarget.sessionName"
+        :runtime="activityTarget.runtime"
+        :interrupting="memberActivityStore.interrupting"
+        @close="memberActivityStore.close()"
+        @interrupt="handleMemberActivityInterrupt"
+        @message="handleMemberActivityMessage"
+      />
     </main>
     <DesktopPeerModals v-if="desktopPeersEnabled" />
     <AppToasts />
@@ -170,7 +183,16 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, nextTick, onBeforeUnmount, onMounted, onScopeDispose, ref, watch } from "vue";
+  import {
+    computed,
+    defineAsyncComponent,
+    nextTick,
+    onBeforeUnmount,
+    onMounted,
+    onScopeDispose,
+    ref,
+    watch,
+  } from "vue";
   import { useI18n } from "vue-i18n";
   import {
     RouterLink,
@@ -211,6 +233,7 @@
   } from "@/domains/remote/workspaceReturn";
   import {
     shouldShowHeaderDeviceSwitcher,
+    useDesktopNavigationInset,
     useDesktopSidebarMounted,
   } from "@/domains/room/desktopSidebarState";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
@@ -249,11 +272,17 @@
   import { onDesktopShellReady } from "@/services/shell/desktopBridge";
   import { initUiZoom } from "@/services/uiZoom";
   import { useChannelsStore } from "@/stores/channels";
+  import { useMemberActivityStore } from "@/stores/memberActivity";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { usePreferencesStore } from "@/stores/preferences";
   import { resetInstanceStores } from "@/stores/remoteSession";
   import { useRoomsStore } from "@/stores/rooms";
   import { useUiOrderStore } from "@/stores/uiOrder";
+  import type { Member } from "@/services/roomApi";
+
+  const MemberActivityDrawer = defineAsyncComponent(
+    () => import("@/domains/room/MemberActivityDrawer.vue"),
+  );
 
   const { t } = useI18n();
   const currentRoute = useRoute();
@@ -266,6 +295,7 @@
   const preferences = usePreferencesStore();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
+  const memberActivityStore = useMemberActivityStore();
   const uiOrder = useUiOrderStore();
   const activity = useNavigationActivity();
   const network = useNetworkStatus();
@@ -304,6 +334,63 @@
   );
   provideProjectShuttle({ canRunWorkspaceSession, peerSwitcher });
   const desktopSidebarMounted = useDesktopSidebarMounted();
+  const desktopNavigationInset = useDesktopNavigationInset();
+  const activityTarget = computed(() =>
+    isWorkspaceRouteName(currentRoute.name) ? memberActivityStore.target : null,
+  );
+  const activityLeftInset = computed(() =>
+    mobile.value || !isWorkspaceRouteName(currentRoute.name) ? 0 : desktopNavigationInset.value,
+  );
+  const mainStyle = computed(() => ({
+    "--member-activity-left-inset": `${activityLeftInset.value}px`,
+  }));
+  const activityIsDifferentScope = computed(() => {
+    const current = activityTarget.value;
+    const activeScope = memberActivityStore.activeScope;
+    if (!current) {
+      return false;
+    }
+    return (
+      !isWorkspaceRouteName(currentRoute.name) ||
+      !activeScope ||
+      activeScope.roomId !== current.roomId ||
+      activeScope.channelId !== current.channelId
+    );
+  });
+
+  function activityChannelLocation(channelId: string): RouteLocationRaw {
+    const query =
+      remote.accessMode.value === "gate" && remote.serverDeviceId.value
+        ? { device: remote.serverDeviceId.value }
+        : undefined;
+    return {
+      name: "channel",
+      params: { channelId },
+      ...(query ? { query } : {}),
+    };
+  }
+
+  function handleMemberActivityInterrupt(): void {
+    void memberActivityStore.interruptTarget();
+  }
+
+  function handleMemberActivityMessage(member: Member): void {
+    const current = memberActivityStore.target;
+    if (!current) {
+      return;
+    }
+    const shouldNavigate = activityIsDifferentScope.value;
+    memberActivityStore.setPendingMessage(current.roomId, current.channelId, member.id);
+    memberActivityStore.close();
+    if (shouldNavigate) {
+      void router.push(activityChannelLocation(current.channelId));
+    }
+  }
+
+  useBackHandler(
+    () => Boolean(activityTarget.value),
+    () => memberActivityStore.close(),
+  );
   const isRemoteRoute = computed(
     () => currentRoute.name === "remote-picker" || currentRoute.name === "remote-pair",
   );
@@ -983,6 +1070,7 @@
     min-width: 0;
   }
   main {
+    position: relative;
     flex: 1;
     min-height: 0;
     overflow-y: auto;

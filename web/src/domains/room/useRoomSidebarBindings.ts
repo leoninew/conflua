@@ -38,7 +38,7 @@ export type RoomSidebarBindingsOptions = {
   closeMemberSession: (member: Member) => Promise<void> | void;
   closeMemberSessions: (members: Member[]) => Promise<void> | void;
   resumeMembers: (members: Member[]) => Promise<void> | void;
-  openMemberTerminal: (member: Member) => void;
+  openMemberActivity: (member: Member) => void;
   viewMemberDetails: (member: Member) => void;
   viewGroupDetails: (group: MemberGroup | null) => void;
   selectMember: (memberId: string) => Promise<void>;
@@ -139,7 +139,7 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
       closeSession: options.closeMemberSession,
       closeMemberSessions: options.closeMemberSessions,
       resumeMembers: options.resumeMembers,
-      openTerminal: closeAfter(options.openMemberTerminal),
+      openActivity: closeAfter(options.openMemberActivity),
       viewMemberDetails: options.viewMemberDetails,
       viewGroupDetails: options.viewGroupDetails,
       toggleHostingMode: mutations.toggleMemberHostingMode,

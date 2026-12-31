@@ -146,7 +146,7 @@ describe("MemberActionMenuButton", () => {
     const onMessageMember = vi.fn();
     const onFilterMemberMessages = vi.fn();
     const onViewMemberDetails = vi.fn();
-    const onOpenTerminal = vi.fn();
+    const onOpenActivity = vi.fn();
     const onToggleHostingMode = vi.fn();
     const onEditMember = vi.fn();
     const onCloseMemberSession = vi.fn();
@@ -177,7 +177,7 @@ describe("MemberActionMenuButton", () => {
       onMessageMember,
       onFilterMemberMessages,
       onViewMemberDetails,
-      onOpenTerminal,
+      onOpenActivity,
       onToggleHostingMode,
       onEditMember,
       onCloseMemberSession,
@@ -216,7 +216,7 @@ describe("MemberActionMenuButton", () => {
       action.onClick();
     }
     expect(onViewMemberDetails).toHaveBeenCalledWith(member);
-    expect(onOpenTerminal).toHaveBeenCalledWith(member);
+    expect(onOpenActivity).toHaveBeenCalledWith(member);
     expect(onFilterMemberMessages).toHaveBeenCalledWith(member);
     expect(onToggleHostingMode).toHaveBeenCalledWith(member);
     expect(onEditMember).toHaveBeenCalledWith(member);

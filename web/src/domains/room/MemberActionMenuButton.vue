@@ -181,7 +181,7 @@
     messageMember: [member: Member];
     filterMemberMessages: [member: Member];
     viewMemberDetails: [member: Member];
-    openTerminal: [member: Member];
+    openActivity: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];
     toggleHostingMode: [member: Member];
@@ -252,8 +252,8 @@
 
   function triggerRowAction(key: MemberRowActionKey, member: Member): void {
     switch (key) {
-      case "terminal":
-        emit("openTerminal", member);
+      case "activity":
+        emit("openActivity", member);
         return;
       case "interrupt":
         emit("interruptMember", member);
@@ -296,10 +296,10 @@
     }));
   });
   const primaryRowActions = computed(() =>
-    rowActions.value.filter((action) => action.key === "terminal"),
+    rowActions.value.filter((action) => action.key === "activity"),
   );
   const secondaryRowActions = computed(() =>
-    rowActions.value.filter((action) => action.key !== "terminal"),
+    rowActions.value.filter((action) => action.key !== "activity"),
   );
 
   defineExpose({ openLazyMenu, menuMounted, menuOpen });

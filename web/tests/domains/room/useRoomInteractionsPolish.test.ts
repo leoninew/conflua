@@ -4,7 +4,6 @@ import { computed, createRenderer, defineComponent, h, nextTick, ref, ssrContext
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import type RoomComposer from "@/domains/room/RoomComposer.vue";
-import type RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
 import type { useComposerFocus } from "@/domains/room/useComposerFocus";
 import type { useRoomDataSync } from "@/domains/room/useRoomDataSync";
 import { useRoomInteractions } from "@/domains/room/useRoomInteractions";
@@ -212,7 +211,6 @@ function setupInteractions(options?: {
         sending,
         replyTo,
         composer: ref<InstanceType<typeof RoomComposer> | undefined>(),
-        dialogsHost: ref<InstanceType<typeof RoomDialogsHost> | undefined>(),
         timeline: ref<InstanceType<typeof MessageTimeline> | undefined>({
           scrollToEnd: vi.fn(),
           scrollToMessage: vi.fn(),

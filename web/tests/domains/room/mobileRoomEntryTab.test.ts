@@ -5,7 +5,6 @@ import { createMemoryHistory, createRouter } from "vue-router";
 
 import type MessageTimeline from "@/domains/room/MessageTimeline.vue";
 import type RoomComposer from "@/domains/room/RoomComposer.vue";
-import type RoomDialogsHost from "@/domains/room/RoomDialogsHost.vue";
 import type { useComposerFocus } from "@/domains/room/useComposerFocus";
 import type { useMessageQueue } from "@/domains/room/useMessageQueue";
 import { useRoomDataSync } from "@/domains/room/useRoomDataSync";
@@ -304,7 +303,6 @@ async function setupHarness(options: { initialUrl: string; mobile: boolean }) {
         sending,
         replyTo,
         composer: ref<InstanceType<typeof RoomComposer> | undefined>(),
-        dialogsHost: ref<InstanceType<typeof RoomDialogsHost> | undefined>(),
         timeline,
         composerFocus: {
           clear: vi.fn(),

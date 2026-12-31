@@ -109,7 +109,7 @@
           @message-member="$emit('messageMember', $event)"
           @filter-member-messages="$emit('filterMemberMessages', $event)"
           @view-member-details="$emit('viewMemberDetails', $event)"
-          @open-terminal="$emit('openTerminal', $event)"
+          @open-activity="$emit('openActivity', $event)"
           @interrupt-member="$emit('interruptMember', $event)"
           @resume-member="$emit('resumeMember', $event)"
           @toggle-hosting-mode="$emit('toggleHostingMode', $event)"
@@ -243,7 +243,7 @@
     messageMember: [member: Member];
     filterMemberMessages: [member: Member];
     viewMemberDetails: [member: Member];
-    openTerminal: [member: Member];
+    openActivity: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];
     toggleHostingMode: [member: Member];

@@ -1,5 +1,5 @@
 <template>
-  <div class="room-workbench">
+  <div ref="workbenchRoot" class="room-workbench">
     <SplitterGroup
       v-if="!mobile"
       :key="compact ? 'compact' : 'wide'"
@@ -145,7 +145,10 @@
   import DesktopPeerSwitcher from "@/domains/remote/DesktopPeerSwitcher.vue";
   import { useDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import RemoteInstanceButton from "@/domains/remote/RemoteInstanceButton.vue";
-  import { setDesktopSidebarMounted } from "@/domains/room/desktopSidebarState";
+  import {
+    setDesktopNavigationInset,
+    setDesktopSidebarMounted,
+  } from "@/domains/room/desktopSidebarState";
   import { isAndroidShell } from "@/services/capacitorShell";
   import { formatAriaKeyshortcuts, formatShortcutKeys } from "@/services/keyboardShortcuts";
   import { useBackHandler } from "@/services/mobileBack";
@@ -182,6 +185,7 @@
   const mobileQuery = window.matchMedia("(max-width: 720px)");
   const compactQuery = window.matchMedia("(max-width: 1024px)");
   const mobile = ref(mobileQuery.matches);
+  const workbenchRoot = ref<HTMLElement | null>(null);
   const compact = ref(compactQuery.matches);
   const detailsDragging = ref(false);
   let lastExpandedDetailsWidth = initialDetailsWidth;
@@ -379,14 +383,74 @@
   );
 
   const workbenchActive = ref(true);
+  let navigationResizeObserver: ResizeObserver | undefined;
+
+  function syncNavigationInset(): void {
+    if (!props.trackDesktopSidebar) {
+      return;
+    }
+    if (!workbenchActive.value || mobile.value) {
+      setDesktopNavigationInset(0);
+      return;
+    }
+    const navEl = (navigationPanel.value as { $el?: HTMLElement } | undefined)?.$el;
+    const rootEl = workbenchRoot.value;
+    if (!navEl || !rootEl) {
+      setDesktopNavigationInset(0);
+      return;
+    }
+    setDesktopNavigationInset(
+      navEl.getBoundingClientRect().right - rootEl.getBoundingClientRect().left,
+    );
+  }
+
+  function disconnectNavigationObserver(): void {
+    navigationResizeObserver?.disconnect();
+    navigationResizeObserver = undefined;
+  }
+
+  function observeNavigationPanel(): void {
+    disconnectNavigationObserver();
+    if (
+      !props.trackDesktopSidebar ||
+      !workbenchActive.value ||
+      mobile.value ||
+      typeof ResizeObserver === "undefined"
+    ) {
+      syncNavigationInset();
+      return;
+    }
+    const navEl = (navigationPanel.value as { $el?: HTMLElement } | undefined)?.$el;
+    if (!navEl) {
+      syncNavigationInset();
+      return;
+    }
+    navigationResizeObserver = new ResizeObserver(syncNavigationInset);
+    navigationResizeObserver.observe(navEl);
+    if (workbenchRoot.value) {
+      navigationResizeObserver.observe(workbenchRoot.value);
+    }
+    syncNavigationInset();
+  }
+
   watch(
     [workbenchActive, mobile, () => props.trackDesktopSidebar],
     ([isActive, isMobile, trackSidebar]) => {
       if (trackSidebar) {
         setDesktopSidebarMounted(isActive && !isMobile);
       }
+      void nextTick(() => {
+        observeNavigationPanel();
+      });
     },
     { immediate: true },
+  );
+
+  watch(
+    () => navigationPanel.value?.isCollapsed,
+    () => {
+      void nextTick(syncNavigationInset);
+    },
   );
 
   mobileQuery.addEventListener("change", syncViewport);
@@ -400,12 +464,18 @@
   });
   onDeactivated(() => {
     workbenchActive.value = false;
+    disconnectNavigationObserver();
+    if (props.trackDesktopSidebar) {
+      setDesktopNavigationInset(0);
+    }
     emit("collapseDetails");
   });
   onBeforeUnmount(() => {
     workbenchActive.value = false;
+    disconnectNavigationObserver();
     if (props.trackDesktopSidebar) {
       setDesktopSidebarMounted(false);
+      setDesktopNavigationInset(0);
     }
     mobileQuery.removeEventListener("change", syncViewport);
     compactQuery.removeEventListener("change", syncViewport);

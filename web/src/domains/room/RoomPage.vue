@@ -362,7 +362,7 @@
             @message-member="messageMember"
             @filter-member-messages="filterMemberMessages"
             @view-member-details="viewMemberDetails"
-            @open-terminal="openMemberTerminal"
+            @open-activity="openMemberActivity"
             @interrupt-member="interruptMember"
             @resume-member="resumeMember"
             @toggle-hosting-mode="mutations.toggleMemberHostingMode"
@@ -529,7 +529,7 @@
         @delete-channel="mutations.openDelete({ kind: 'channel', node: $event })"
         @toggle-hosting-mode="mutations.toggleMemberHostingMode"
         @edit-member="mutations.editMember"
-        @open-terminal="openMemberTerminal"
+        @open-activity="openMemberActivity"
         @message-member="messageMember"
         @filter-member-messages="filterMemberMessages"
         @interrupt-member="interruptMember"
@@ -566,25 +566,17 @@
     </template>
   </RoomWorkbench>
   <RoomDialogsHost
-    ref="dialogsHost"
-    :active="active"
     :current-room-id="currentRoomId"
     :current-channel-id="currentChannelId"
-    :request-scope="requestScope"
-    :is-archived-channel="isArchivedChannel"
-    :snapshot="snapshot"
     :room="currentRoom"
     :working-path="editingMemberWorkingPath"
     :ordered-members="orderedMembers"
     :ordered-groups="orderedGroups"
     :ordered-active-channels="orderedActiveChannels"
     :session-name-max-length="sessionNameMaxLength"
-    :interrupting-member-ids="interruptingMemberIds"
     :tasks="tasks"
     :mutations="mutations"
     :message-delete="messageDelete"
-    @interrupt-member="interruptMember"
-    @message-terminal-member="messageTerminalMember"
   />
   <MobileWorkspaceViewer
     :open="active && mobile && mobileViewerOpen"
@@ -705,6 +697,7 @@
   import { activePeer } from "@/services/remoteContext";
   import { type Member, type MemberGroup, type RoomMessage } from "@/services/roomApi";
   import { useChannelsStore } from "@/stores/channels";
+  import { useMemberActivityStore } from "@/stores/memberActivity";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useRoomsStore } from "@/stores/rooms";
   import { useToastsStore } from "@/stores/toasts";
@@ -717,6 +710,7 @@
   const displayMemberName = useMemberDisplayName();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
+  const memberActivityStore = useMemberActivityStore();
   const preferencesStore = usePreferencesStore();
   const toasts = useToastsStore();
   const network = useNetworkStatus();
@@ -1067,7 +1061,6 @@
     openDetails: openDetailsPanel,
   });
   const conversationHeader = ref<InstanceType<typeof RoomConversationHeader>>();
-  const dialogsHost = ref<InstanceType<typeof RoomDialogsHost>>();
   const composer = ref<InstanceType<typeof RoomComposer>>();
   const composerFocus = useComposerFocus({
     activeMainTab,
@@ -1254,7 +1247,11 @@
     cancelReply: () => interactions.cancelReply(),
     selectMember: (memberId) => interactions.selectMember(memberId),
     selectGroup: (group) => interactions.selectGroup(group),
-    closeTerminalForMember: (memberId) => dialogsHost.value?.closeTerminalForMember(memberId),
+    closeActivityForMember: (memberId) => {
+      if (currentRoomId.value && currentChannelId.value) {
+        memberActivityStore.closeForMember(currentRoomId.value, currentChannelId.value, memberId);
+      }
+    },
   });
 
   const messageDelete = useMessageDelete({
@@ -1326,8 +1323,12 @@
     sending,
     replyTo,
     composer,
-    dialogsHost,
     timeline,
+    currentRoomName: () => currentRoom.value?.name,
+    currentChannelMeta: () =>
+      currentChannel.value
+        ? { name: currentChannel.value.name, isDefault: currentChannel.value.isDefault }
+        : undefined,
     composerFocus,
     roomPanel,
     search,
@@ -1344,8 +1345,7 @@
     selectMember,
     messageMember,
     viewMemberDetails,
-    openMemberTerminal,
-    messageTerminalMember,
+    openMemberActivity,
     selectChatMember,
     selectGroup,
     messageGroup,
@@ -1356,6 +1356,56 @@
     cancelReply,
     sendMessage,
   } = interactions;
+
+  watch(
+    [active, currentRoomId, currentChannelId],
+    ([isActive, roomId, channelId]) => {
+      memberActivityStore.setActiveScope(
+        isActive && roomId && channelId ? { roomId, channelId } : null,
+      );
+    },
+    { immediate: true },
+  );
+
+  watch(
+    [currentRoomId, currentChannelId, snapshot, currentRoom, currentChannel],
+    ([roomId, channelId, snap, room, channel]) => {
+      if (!roomId || !channelId || !snap) {
+        return;
+      }
+      memberActivityStore.syncFromRoom({
+        roomId,
+        roomName: room?.name,
+        channelId,
+        channelName: channel?.name,
+        isDefaultChannel: channel?.isDefault,
+        snapshot: snap,
+      });
+    },
+  );
+
+  watch(
+    [
+      active,
+      currentRoomId,
+      currentChannelId,
+      () => Boolean(snapshot.value),
+      () => memberActivityStore.pendingMessageRequest,
+    ],
+    ([isActive, roomId, channelId, hasSnapshot, request]) => {
+      if (!isActive || !roomId || !channelId || !hasSnapshot || !request) {
+        return;
+      }
+      if (request.roomId !== roomId || request.channelId !== channelId) {
+        return;
+      }
+      const memberId = memberActivityStore.consumePendingMessage(roomId, channelId);
+      if (memberId) {
+        void composerFocus.focusInChat({ kind: "member", id: memberId });
+      }
+    },
+    { flush: "post" },
+  );
 
   function selectTimelineMessage(messageId: string): void {
     if (search.timelineFilterActive.value) {
@@ -1447,7 +1497,7 @@
       closeMemberSession,
       closeMemberSessions,
       resumeMembers,
-      openMemberTerminal,
+      openMemberActivity,
       viewMemberDetails,
       viewGroupDetails,
       selectMember,
@@ -2047,10 +2097,12 @@
 
   onDeactivated(() => {
     cancelPendingWorkspaceLinkJump();
+    memberActivityStore.setActiveScope(null);
   });
 
   onBeforeUnmount(() => {
     cancelPendingWorkspaceLinkJump();
+    memberActivityStore.setActiveScope(null);
     mobileQuery.removeEventListener("change", syncMobileViewport);
     window.removeEventListener("keydown", handleWorkspaceShortcuts);
     stopAndroidShareListener?.();
