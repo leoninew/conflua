@@ -81,13 +81,14 @@ export function useMemberResume(
     currentChannel: string,
     currentScope: string,
     notify: boolean,
-  ): Promise<"resumed" | "failed" | "skipped"> {
+    deferRefresh = false,
+  ): Promise<{ outcome: "resumed" | "failed" | "skipped"; receipt?: ChangedMember }> {
     if (!isResumableMember(member)) {
-      return "skipped";
+      return { outcome: "skipped" };
     }
     const key = JSON.stringify([currentRoom, currentChannel, member.id]);
     if (pending.value.has(key)) {
-      return "skipped";
+      return { outcome: "skipped" };
     }
     pending.value.set(key, { memberId: member.id, scope: currentScope });
     let resumed: ChangedMember | undefined;
@@ -95,7 +96,7 @@ export function useMemberResume(
     try {
       resumed = await resumeRoomMember(currentRoom, member.id, currentChannel);
       if (scope() !== currentScope) {
-        return outcome;
+        return { outcome, receipt: resumed };
       }
       if (notify) {
         toasts.success({
@@ -106,14 +107,14 @@ export function useMemberResume(
     } catch (caught) {
       outcome = "failed";
       if (scope() !== currentScope) {
-        return outcome;
+        return { outcome };
       }
       if (notify) {
         toasts.error(describeResumeError(caught));
       }
     } finally {
       try {
-        if (scope() === currentScope) {
+        if (!deferRefresh && scope() === currentScope) {
           await refresh(currentRoom, currentChannel, resumed);
         }
       } catch (caught) {
@@ -124,7 +125,7 @@ export function useMemberResume(
         pending.value.delete(key);
       }
     }
-    return outcome;
+    return { outcome, receipt: resumed };
   }
 
   async function resumeMember(member: Member): Promise<void> {
@@ -165,26 +166,43 @@ export function useMemberResume(
     batchScopes.value.add(currentScope);
     let succeeded = 0;
     let failed = 0;
+    let latestReceipt: ChangedMember | undefined;
     try {
       await runWithConcurrency(
         targets,
         MEMBER_BATCH_CONCURRENCY,
         async (member) => {
-          const outcome = await resumeSingle(
+          const { outcome, receipt } = await resumeSingle(
             member,
             currentRoom,
             currentChannel,
             currentScope,
             false,
+            true,
           );
           if (outcome === "resumed") {
             succeeded += 1;
+            if (
+              receipt &&
+              (!latestReceipt || receipt.metadata.eventId >= latestReceipt.metadata.eventId)
+            ) {
+              latestReceipt = receipt;
+            }
           } else if (outcome === "failed") {
             failed += 1;
           }
         },
         () => scope() === currentScope,
       );
+      if ((succeeded > 0 || failed > 0) && scope() === currentScope) {
+        try {
+          await refresh(currentRoom, currentChannel, failed === 0 ? latestReceipt : undefined);
+        } catch (caught) {
+          if (scope() === currentScope) {
+            toasts.error(describeApiError(caught, "errors.sessionRefresh"));
+          }
+        }
+      }
     } finally {
       batchScopes.value.delete(currentScope);
     }

@@ -1,7 +1,10 @@
-import { computed, onScopeDispose, ref, watch, type ComputedRef, type Ref } from "vue";
+import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type Ref } from "vue";
 
 import type { AgentRuntime, Member } from "@/services/roomApi";
-import type { TerminalStreamProtocol } from "@/services/terminal/activityEvents";
+import type {
+  TerminalActivityEvent,
+  TerminalStreamProtocol,
+} from "@/services/terminal/activityEvents";
 import {
   applyActivityEvents,
   createEmptyActivityStreamState,
@@ -53,7 +56,9 @@ export type MemberTerminalDrawerSource = {
 };
 
 export type MemberTerminalDrawerDeps = {
-  createViewport: (initialTheme: ResolvedTheme) => ReadonlyTerminalViewport;
+  createViewport: (
+    initialTheme: ResolvedTheme,
+  ) => ReadonlyTerminalViewport | Promise<ReadonlyTerminalViewport>;
   connect?: (
     target: MemberTerminalTarget,
     callbacks: MemberTerminalCallbacks,
@@ -94,6 +99,24 @@ export type MemberTerminalDrawerController = {
 };
 
 const ELAPSED_TICK_INTERVAL_MS = 1000;
+const DELTA_BATCH_FALLBACK_MS = 40;
+
+function isBatchableDeltaEvent(event: TerminalActivityEvent): boolean {
+  return (
+    event.type === "assistant_delta" ||
+    event.type === "reasoning_delta" ||
+    event.type === "step_output_delta"
+  );
+}
+
+function isPromiseLike<T>(value: T | Promise<T>): value is Promise<T> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "then" in value &&
+    typeof (value as Promise<T>).then === "function"
+  );
+}
 
 export function useMemberTerminalDrawer(
   source: MemberTerminalDrawerSource,
@@ -108,7 +131,7 @@ export function useMemberTerminalDrawer(
   const hasOutput = ref(false);
   const readyRuntime = ref<AgentRuntime>();
   const isFullscreen = ref(false);
-  const streamState = ref<ActivityStreamState>(createEmptyActivityStreamState());
+  const streamState = shallowRef<ActivityStreamState>(createEmptyActivityStreamState());
   const expandedOverrides = ref<Map<string, boolean>>(new Map());
   const bulkExpandState = ref<ActivityBulkExpandState>("default");
   const elapsedSeconds = ref(0);
@@ -121,10 +144,14 @@ export function useMemberTerminalDrawer(
   const resolvedRuntime = computed(() => readyRuntime.value ?? source.runtime());
   const turns = computed(() => streamState.value.turns);
   const activeOperation = computed(() => resolveActiveOperation(streamState.value.turns));
-  const rawLogText = computed(() => formatTurnsAsRawLog(streamState.value.turns));
+  const rawLogText = computed(() =>
+    viewMode.value === "raw" ? formatTurnsAsRawLog(streamState.value.turns) : "",
+  );
 
   let viewport: ReadonlyTerminalViewport | undefined;
   let mountedHostElement: HTMLElement | null = null;
+  let loadingViewportHost: HTMLElement | null = null;
+  let viewportEpoch = 0;
   let client: MemberTerminalClient | undefined;
   let themeObserver: MutationObserverLike | undefined;
   let appliedTheme: ResolvedTheme | undefined;
@@ -132,6 +159,10 @@ export function useMemberTerminalDrawer(
 
   const pendingAnsiChunks: Uint8Array[] = [];
   let pendingAnsiBytes = 0;
+
+  const pendingDeltaEvents: TerminalActivityEvent[] = [];
+  let pendingDeltaRaf: number | undefined;
+  let pendingDeltaTimer: ReturnType<typeof setTimeout> | undefined;
 
   let elapsedTimer: ReturnType<typeof setInterval> | undefined;
   let trackedActiveOpId: string | null = null;
@@ -144,6 +175,55 @@ export function useMemberTerminalDrawer(
   function clearPendingAnsi(): void {
     pendingAnsiChunks.length = 0;
     pendingAnsiBytes = 0;
+  }
+
+  function cancelPendingDeltaFlush(): void {
+    if (pendingDeltaRaf !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(pendingDeltaRaf);
+    }
+    pendingDeltaRaf = undefined;
+    if (pendingDeltaTimer !== undefined) {
+      clearTimeout(pendingDeltaTimer);
+      pendingDeltaTimer = undefined;
+    }
+  }
+
+  function clearPendingDeltaEvents(): void {
+    cancelPendingDeltaFlush();
+    pendingDeltaEvents.length = 0;
+  }
+
+  function flushPendingDeltaEvents(): void {
+    cancelPendingDeltaFlush();
+    if (pendingDeltaEvents.length === 0) {
+      return;
+    }
+    const batch = pendingDeltaEvents.splice(0, pendingDeltaEvents.length);
+    streamState.value = applyActivityEvents(streamState.value, batch);
+    if (streamState.value.turns.length > 0) {
+      hasOutput.value = true;
+      status.value = "streaming";
+    }
+  }
+
+  function scheduleDeltaFlush(): void {
+    if (pendingDeltaRaf !== undefined || pendingDeltaTimer !== undefined) {
+      return;
+    }
+    const useRaf =
+      typeof requestAnimationFrame === "function" &&
+      (typeof document === "undefined" || document.visibilityState !== "hidden");
+    if (useRaf) {
+      pendingDeltaRaf = requestAnimationFrame(() => {
+        pendingDeltaRaf = undefined;
+        flushPendingDeltaEvents();
+      });
+      return;
+    }
+    pendingDeltaTimer = setTimeout(() => {
+      pendingDeltaTimer = undefined;
+      flushPendingDeltaEvents();
+    }, DELTA_BATCH_FALLBACK_MS);
   }
 
   function stopElapsedTimer(): void {
@@ -240,10 +320,19 @@ export function useMemberTerminalDrawer(
   }
 
   function disposeViewport(): void {
+    viewportEpoch += 1;
+    loadingViewportHost = null;
     disconnectThemeObserver();
     viewport?.dispose();
     viewport = undefined;
     mountedHostElement = null;
+  }
+
+  function attachViewport(instance: ReadonlyTerminalViewport, element: HTMLElement): void {
+    viewport = instance;
+    viewport.open(element);
+    mountedHostElement = element;
+    observeThemeChanges();
   }
 
   function ensureViewport(): ReadonlyTerminalViewport | undefined {
@@ -254,13 +343,42 @@ export function useMemberTerminalDrawer(
     if (viewport && mountedHostElement !== element) {
       disposeViewport();
     }
-    if (!viewport) {
-      const initialTheme = readDocumentResolvedTheme(resolveThemeRoot());
-      viewport = deps.createViewport(initialTheme);
-      viewport.open(element);
-      mountedHostElement = element;
-      observeThemeChanges();
+    if (viewport) {
+      return viewport;
     }
+    if (loadingViewportHost === element) {
+      return undefined;
+    }
+    const currentViewportEpoch = ++viewportEpoch;
+    const initialTheme = readDocumentResolvedTheme(resolveThemeRoot());
+    const created = deps.createViewport(initialTheme);
+    if (isPromiseLike(created)) {
+      loadingViewportHost = element;
+      void created
+        .then((instance) => {
+          if (loadingViewportHost === element) {
+            loadingViewportHost = null;
+          }
+          if (
+            currentViewportEpoch !== viewportEpoch ||
+            !source.open() ||
+            protocol.value !== "ansi" ||
+            source.hostElement.value !== element
+          ) {
+            instance.dispose();
+            return;
+          }
+          attachViewport(instance, element);
+          flushPendingAnsi();
+        })
+        .catch(() => {
+          if (loadingViewportHost === element) {
+            loadingViewportHost = null;
+          }
+        });
+      return undefined;
+    }
+    attachViewport(created, element);
     return viewport;
   }
 
@@ -307,6 +425,7 @@ export function useMemberTerminalDrawer(
   }
 
   function resetActivityState(): void {
+    clearPendingDeltaEvents();
     streamState.value = createEmptyActivityStreamState();
     expandedOverrides.value = new Map();
     bulkExpandState.value = "default";
@@ -391,6 +510,7 @@ export function useMemberTerminalDrawer(
           if (viewport) {
             disposeViewport();
           }
+          clearPendingDeltaEvents();
           if (events.length > 0) {
             streamState.value = applyActivityEvents(streamState.value, events);
             if (streamState.value.turns.length > 0) {
@@ -406,6 +526,16 @@ export function useMemberTerminalDrawer(
           protocol.value = "events";
           if (viewport) {
             disposeViewport();
+          }
+          if (isBatchableDeltaEvent(event)) {
+            pendingDeltaEvents.push(event);
+            scheduleDeltaFlush();
+            return;
+          }
+          if (pendingDeltaEvents.length > 0) {
+            pendingDeltaEvents.push(event);
+            flushPendingDeltaEvents();
+            return;
           }
           streamState.value = reduceActivityEvent(streamState.value, event);
           if (streamState.value.turns.length > 0) {
@@ -428,6 +558,7 @@ export function useMemberTerminalDrawer(
           if (currentEpoch !== streamEpoch) {
             return;
           }
+          flushPendingDeltaEvents();
           status.value = "error";
           errorCode.value = code;
           errorMessage.value = message;
@@ -436,6 +567,7 @@ export function useMemberTerminalDrawer(
           if (currentEpoch !== streamEpoch) {
             return;
           }
+          flushPendingDeltaEvents();
           client = undefined;
           if (status.value !== "error" && !info.hadError) {
             status.value = "disconnected";
@@ -545,9 +677,12 @@ export function useMemberTerminalDrawer(
     setFilterMode,
     clear() {
       if (protocol.value === "events") {
+        const lastQueuedSeq = pendingDeltaEvents.at(-1)?.seq ?? 0;
+        const lastSeq = Math.max(streamState.value.lastSeq, lastQueuedSeq);
+        clearPendingDeltaEvents();
         streamState.value = {
           turns: [],
-          lastSeq: streamState.value.lastSeq,
+          lastSeq,
         };
         expandedOverrides.value = new Map();
         bulkExpandState.value = "default";

@@ -1,5 +1,10 @@
 <template>
-  <div class="ws-markdown-scroll" :class="{ 'is-mobile': mobile }" @click="onContentClick">
+  <div
+    ref="scrollRef"
+    class="ws-markdown-scroll"
+    :class="{ 'is-mobile': mobile }"
+    @click="onContentClick"
+  >
     <div v-if="!content.trim()" class="ws-markdown-empty">
       {{ t("workspace.markdown.empty") }}
     </div>
@@ -8,32 +13,13 @@
   </div>
 </template>
 
-<script setup lang="ts">
+<script lang="ts">
   import MarkdownIt from "markdown-it";
-  import { computed } from "vue";
 
   import { highlightCodeHtml, normalizeCodeLanguage } from "@/domains/room/codeHighlight";
   import { resolveRemoteApiUrl } from "@/services/remoteContext";
   import { buildWorkspaceRawUrl } from "@/services/workspaceFilesApi";
-  import { copyText } from "@/utils/clipboard";
-  import { useWorkspaceText } from "./workspaceI18n";
   import { isImagePath, resolveRelativeAssetPath } from "./workspacePaths";
-
-  const props = withDefaults(
-    defineProps<{
-      content: string;
-      path?: string;
-      roomId?: string;
-      rootId?: string;
-      mobile?: boolean;
-    }>(),
-    {
-      path: undefined,
-      roomId: undefined,
-      rootId: undefined,
-      mobile: false,
-    },
-  );
 
   type MarkdownRenderEnv = {
     copyLabel: string;
@@ -42,19 +28,8 @@
     rootId: string;
   };
 
-  const emit = defineEmits<{
-    (e: "navigate-link", href: string): void;
-    (e: "preview-image", payload: { src: string; alt: string }): void;
-  }>();
-
-  const t = useWorkspaceText();
-
-  const md = new MarkdownIt({
-    html: false,
-    breaks: false,
-    linkify: true,
-    typographer: false,
-  });
+  const MAX_MARKDOWN_CACHE_ENTRIES = 24;
+  const renderedHtmlCache = new Map<string, string>();
 
   function isExternalHref(href: string): boolean {
     return /^https?:\/\//i.test(href) || /^mailto:/i.test(href);
@@ -72,7 +47,14 @@
     return true;
   }
 
-  md.renderer.rules.link_open = (tokens, index, options, _env, self) => {
+  const sharedMarkdown = new MarkdownIt({
+    html: false,
+    breaks: false,
+    linkify: true,
+    typographer: false,
+  });
+
+  sharedMarkdown.renderer.rules.link_open = (tokens, index, options, _env, self) => {
     const token = tokens[index];
     const rawHref = token.attrGet("href");
     const href = typeof rawHref === "string" ? rawHref : "";
@@ -87,8 +69,8 @@
     return self.renderToken(tokens, index, options);
   };
 
-  const defaultImageRule = md.renderer.rules.image;
-  md.renderer.rules.image = (tokens, index, options, env, self) => {
+  const defaultImageRule = sharedMarkdown.renderer.rules.image;
+  sharedMarkdown.renderer.rules.image = (tokens, index, options, env, self) => {
     const token = tokens[index];
     const envData = env as MarkdownRenderEnv | undefined;
     const rawSrc = token.attrGet("src");
@@ -124,19 +106,21 @@
       : self.renderToken(tokens, index, options);
   };
 
-  md.renderer.rules.fence = (tokens, index, options, env) => {
+  sharedMarkdown.renderer.rules.fence = (tokens, index, options, env) => {
     const token = tokens[index];
     const envData = env as MarkdownRenderEnv | undefined;
-    const info = token.info ? md.utils.unescapeAll(token.info).trim() : "";
+    const info = token.info ? sharedMarkdown.utils.unescapeAll(token.info).trim() : "";
     const rawLang = info ? info.split(/\s+/, 1)[0] : "";
     const langName = normalizeCodeLanguage(rawLang);
     const highlighted = highlightCodeHtml(token.content, langName, {
-      escapeHtml: md.utils.escapeHtml,
+      escapeHtml: sharedMarkdown.utils.escapeHtml,
     });
-    const escapedLang = md.utils.escapeHtml(langName || "text");
-    const copyLabel = md.utils.escapeHtml(envData?.copyLabel || "Copy");
+    const escapedLang = sharedMarkdown.utils.escapeHtml(langName || "text");
+    const copyLabel = sharedMarkdown.utils.escapeHtml(envData?.copyLabel || "Copy");
     const classPrefix = options.langPrefix ?? "language-";
-    const codeClass = langName ? ` class="${md.utils.escapeHtml(classPrefix + langName)}"` : "";
+    const codeClass = langName
+      ? ` class="${sharedMarkdown.utils.escapeHtml(classPrefix + langName)}"`
+      : "";
     return (
       `<div class="ws-md-code-block" data-code-lang="${escapedLang}">` +
       `<div class="ws-md-code-header">` +
@@ -148,13 +132,79 @@
     );
   };
 
+  function renderCachedWorkspaceMarkdown(
+    cacheKey: string,
+    content: string,
+    env: MarkdownRenderEnv,
+  ): string {
+    const remotePrefix = resolveRemoteApiUrl("/api/_");
+    const fullKey = `${cacheKey}\0${remotePrefix}\0${env.copyLabel}\0${env.roomId}\0${env.rootId}\0${env.basePath}\0${content}`;
+    const cached = renderedHtmlCache.get(fullKey);
+    if (cached !== undefined) {
+      renderedHtmlCache.delete(fullKey);
+      renderedHtmlCache.set(fullKey, cached);
+      return cached;
+    }
+    const html = sharedMarkdown.render(content, env);
+    renderedHtmlCache.set(fullKey, html);
+    if (renderedHtmlCache.size > MAX_MARKDOWN_CACHE_ENTRIES) {
+      const oldestKey = renderedHtmlCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        renderedHtmlCache.delete(oldestKey);
+      }
+    }
+    return html;
+  }
+</script>
+
+<script setup lang="ts">
+  import { computed, ref, watch } from "vue";
+
+  import { copyText } from "@/utils/clipboard";
+  import { useWorkspaceText } from "./workspaceI18n";
+
+  const props = withDefaults(
+    defineProps<{
+      content: string;
+      path?: string;
+      roomId?: string;
+      rootId?: string;
+      cacheKey?: string;
+      mobile?: boolean;
+    }>(),
+    {
+      path: undefined,
+      roomId: undefined,
+      rootId: undefined,
+      cacheKey: undefined,
+      mobile: false,
+    },
+  );
+
+  const emit = defineEmits<{
+    (e: "navigate-link", href: string): void;
+    (e: "preview-image", payload: { src: string; alt: string }): void;
+  }>();
+
+  const t = useWorkspaceText();
+  const scrollRef = ref<HTMLElement | null>(null);
+
   const renderedHtml = computed(() =>
-    md.render(props.content, {
+    renderCachedWorkspaceMarkdown(props.cacheKey ?? props.path ?? "", props.content, {
       copyLabel: t("workspace.markdown.copyCode"),
       basePath: props.path ?? "",
       roomId: props.roomId?.trim() ?? "",
       rootId: props.rootId?.trim() ?? "",
-    } satisfies MarkdownRenderEnv),
+    }),
+  );
+
+  watch(
+    () => [props.cacheKey, props.roomId, props.rootId, props.path] as const,
+    () => {
+      if (scrollRef.value) {
+        scrollRef.value.scrollTop = 0;
+      }
+    },
   );
 
   async function onContentClick(event: MouseEvent): Promise<void> {

@@ -1,10 +1,12 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, type SetupContext } from "vue";
+import { createSSRApp, h, ref, type SetupContext } from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
 import type { Member } from "@/services/roomApi";
+import * as taskApi from "@/services/taskApi";
+import { useChannelTasks } from "@/stores/tasks";
 import { taskFixture } from "../../fixtures/task";
 
 vi.mock("reka-ui", async (importOriginal) => {
@@ -162,5 +164,50 @@ describe("TaskPanel responsive layout and columns", () => {
     expect(html).toContain("task-dependencies-cell");
     expect(html).toContain("T1");
     expect(html).not.toContain("—");
+  });
+
+  it("caches channel tasks across switches without blanking and coalesces rapid markStale calls", async () => {
+    vi.useFakeTimers();
+    const fetchSpy = vi.spyOn(taskApi, "fetchTasks");
+    const ch1Task = taskFixture(1, { channelId: "ch-1" });
+    const ch2Task = taskFixture(2, { channelId: "ch-2" });
+    const ch1Updated = taskFixture(1, { channelId: "ch-1", status: "done" });
+
+    fetchSpy
+      .mockResolvedValueOnce([ch1Task])
+      .mockResolvedValueOnce([ch2Task])
+      .mockResolvedValueOnce([ch1Updated])
+      .mockResolvedValueOnce([ch1Updated]);
+
+    const channelId = ref("ch-1");
+    const state = useChannelTasks(() => channelId.value, { staleDebounceMs: 50 });
+
+    try {
+      await vi.waitFor(() => expect(state.tasks.value).toEqual([ch1Task]));
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+      // Switch to ch-2 then back to ch-1: ch-1 renders cached tasks immediately without loading spinner
+      channelId.value = "ch-2";
+      await vi.waitFor(() => expect(state.tasks.value).toEqual([ch2Task]));
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      channelId.value = "ch-1";
+      expect(state.tasks.value).toEqual([ch1Task]);
+      expect(state.loading.value).toBe(false);
+      await vi.waitFor(() => expect(state.tasks.value).toEqual([ch1Updated]));
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+
+      // Rapid consecutive markStale calls coalesce into a single background refresh
+      state.markStale();
+      state.markStale();
+      state.markStale();
+      expect(fetchSpy).toHaveBeenCalledTimes(3);
+      vi.advanceTimersByTime(60);
+      await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(4));
+    } finally {
+      state.dispose();
+      fetchSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

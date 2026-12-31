@@ -17,6 +17,7 @@ import {
   saveTaskDagPositions,
   taskDagLineage,
 } from "@/domains/room/taskDag";
+import { buildTaskDagBaseLayout, resolveTaskDagLayout } from "@/domains/room/taskDagLayout";
 import type { JSONStorage } from "@/services/storage";
 import { taskFixture } from "../../fixtures/task";
 
@@ -482,5 +483,25 @@ describe("taskDag", () => {
     expect(computePinchTransform(start, { x: 100, y: 100 }, 100, { x: 120, y: 120 }, -5)).toEqual(
       start,
     );
+  });
+
+  it("decouples base dagre layout from override resolution and reuses unaffected base edges", () => {
+    const t1 = taskFixture(1, { status: "done" });
+    const t2 = taskFixture(2, { dependsOnTaskIds: [t1.id] });
+    const iso = taskFixture(3);
+
+    const base = buildTaskDagBaseLayout([t1, t2, iso]);
+    const initial = resolveTaskDagLayout(base);
+    expect(initial).toEqual(buildTaskDagLayout([t1, t2, iso]));
+
+    // Dragging an isolated node far away from the connected edge reuses the exact cached edge object
+    const draggedIso = resolveTaskDagLayout(base, {
+      [iso.id]: { x: 1800, y: 900 },
+    });
+    expect(draggedIso.edges[0]).toBe(initial.edges[0]);
+    expect(draggedIso.nodes.find((node) => node.id === iso.id)).toMatchObject({
+      x: 1800,
+      y: 900,
+    });
   });
 });

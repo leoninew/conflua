@@ -208,10 +208,11 @@ describe("room skill loading", () => {
     expect(vi.mocked(fetchRoomSkills).mock.calls[1][4]).toEqual(["antigravity"]);
     expect(capabilities.catalog.value.skills).toEqual(agyCatalog.skills);
 
-    // Switching back hydrates the cached intersection catalog without a network request
+    // Switching back hydrates the cached intersection catalog synchronously without a network request
     targetRuntimes.value = ["codex", "antigravity"];
-    await setImmediate();
+    await Promise.resolve();
     expect(fetchRoomSkills).toHaveBeenCalledTimes(2);
+    expect(capabilities.catalog.value.skillsLoading).toBe(false);
     expect(capabilities.catalog.value.skills).toEqual(intersectionCatalog.skills);
   });
 

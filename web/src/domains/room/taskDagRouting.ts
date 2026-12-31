@@ -130,9 +130,14 @@ function collectCandidateLaneYs(
   if (obstacles.length) {
     const clearance = EDGE_CLEARANCE + 6;
     const sorted = [...obstacles].sort((left, right) => left.y - right.y);
+    let maxBottom = Number.NEGATIVE_INFINITY;
     for (const box of sorted) {
+      const bottom = box.y + box.height;
       candidates.push(round(box.y - clearance));
-      candidates.push(round(box.y + box.height + clearance));
+      candidates.push(round(bottom + clearance));
+      if (bottom > maxBottom) {
+        maxBottom = bottom;
+      }
     }
     for (let index = 0; index < sorted.length - 1; index++) {
       const upperBottom = sorted[index].y + sorted[index].height;
@@ -141,13 +146,14 @@ function collectCandidateLaneYs(
         candidates.push(round((upperBottom + lowerTop) / 2));
       }
     }
-    const minTop = Math.min(...sorted.map((box) => box.y)) - clearance;
-    const maxBottom = Math.max(...sorted.map((box) => box.y + box.height)) + clearance;
-    candidates.push(round(minTop), round(maxBottom));
+    candidates.push(round(sorted[0].y - clearance), round(maxBottom + clearance));
   }
   const unique: number[] = [];
+  const seenBuckets = new Set<number>();
   for (const y of candidates) {
-    if (!unique.some((existing) => Math.abs(existing - y) < 0.5)) {
+    const bucket = Math.round(y * 2);
+    if (!seenBuckets.has(bucket)) {
+      seenBuckets.add(bucket);
       unique.push(y);
     }
   }
@@ -176,7 +182,13 @@ function pickClearVerticalX(
     }
   }
   candidates.push(round(clampedMin), round(clampedMax));
+  const seenX = new Set<number>();
   for (const x of candidates) {
+    const bucket = Math.round(x * 2);
+    if (seenX.has(bucket)) {
+      continue;
+    }
+    seenX.add(bucket);
     if (isVerticalSegmentClear(x, y1, y2, obstacles)) {
       return x;
     }

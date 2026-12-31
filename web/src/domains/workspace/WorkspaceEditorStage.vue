@@ -369,7 +369,7 @@
 
           <WorkspaceMarkdownView
             v-else-if="activeTab.viewKind === 'preview'"
-            :key="activeTab.key"
+            :cache-key="activeTab.key"
             :content="activeTab.fileData.content"
             :path="activeTab.path"
             :room-id="workspace.roomId.value"

@@ -7,6 +7,29 @@ const units = [
   { unit: "second", seconds: 1 },
 ] as const;
 
+type ElapsedUnit = (typeof units)[number]["unit"];
+
+const MAX_FORMATTER_CACHE_ENTRIES = 64;
+const unitFormatterCache = new Map<string, Intl.NumberFormat>();
+
+function getUnitFormatter(locale: string, unit: ElapsedUnit): Intl.NumberFormat {
+  const key = `${locale}\0${unit}`;
+  const cached = unitFormatterCache.get(key);
+  if (cached) {
+    return cached;
+  }
+  const formatter = new Intl.NumberFormat(locale, {
+    style: "unit",
+    unit,
+    unitDisplay: "narrow",
+  });
+  if (unitFormatterCache.size >= MAX_FORMATTER_CACHE_ENTRIES) {
+    unitFormatterCache.clear();
+  }
+  unitFormatterCache.set(key, formatter);
+  return formatter;
+}
+
 export function formatTaskElapsed(
   { status, startedAt, finishedAt }: Pick<Task, "status" | "startedAt" | "finishedAt">,
   locale: string,
@@ -29,9 +52,7 @@ export function formatTaskElapsed(
       if (index > 0 && amount === 0) {
         return [];
       }
-      return new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "narrow" }).format(
-        amount,
-      );
+      return getUnitFormatter(locale, unit).format(amount);
     })
     .join(" ");
 }

@@ -116,6 +116,11 @@ export type ActivityActiveOperation = {
   confluaSummary?: ConfluaMcpSummary;
 };
 
+export const MAX_ACTIVITY_TURNS = 80;
+export const MAX_STEP_OUTPUT_CHARS = 128 * 1024;
+export const MAX_STEP_PROGRESS_LINES = 200;
+export const MAX_STREAM_TEXT_CHARS = 256 * 1024;
+
 const CONFLUA_KEY_TOOLS = new Set(["message_publish", "task_create", "task_update", "task_delete"]);
 
 const CONFLUA_READ_TOOLS = new Set([
@@ -181,6 +186,27 @@ function mergeConfluaSummary(
   };
 }
 
+function trimTailText(text: string, maxChars: number): { text: string; truncated: boolean } {
+  if (text.length <= maxChars) {
+    return { text, truncated: false };
+  }
+  return { text: text.slice(text.length - maxChars), truncated: true };
+}
+
+function appendProgressLine(
+  lines: readonly string[],
+  nextLine: string,
+): { progressLines: string[]; truncated: boolean } {
+  const combined = [...lines, nextLine];
+  if (combined.length <= MAX_STEP_PROGRESS_LINES) {
+    return { progressLines: combined, truncated: false };
+  }
+  return {
+    progressLines: combined.slice(combined.length - MAX_STEP_PROGRESS_LINES),
+    truncated: true,
+  };
+}
+
 function ensureTurnIndex(
   turns: ActivityTurn[],
   turnId: string,
@@ -200,9 +226,14 @@ function ensureTurnIndex(
     updatedAt: ts,
     items: [],
   };
+  const appended = [...turns, nextTurn];
+  const trimmed =
+    appended.length > MAX_ACTIVITY_TURNS
+      ? appended.slice(appended.length - MAX_ACTIVITY_TURNS)
+      : appended;
   return {
-    turns: [...turns, nextTurn],
-    index: turns.length,
+    turns: trimmed,
+    index: trimmed.length - 1,
   };
 }
 
@@ -317,7 +348,7 @@ export function reduceActivityEvent(
           const existing = nextItems[itemIndex] as ActivityReasoningItem;
           nextItems[itemIndex] = {
             ...existing,
-            text: existing.text + event.delta,
+            text: trimTailText(existing.text + event.delta, MAX_STREAM_TEXT_CHARS).text,
             updatedAt: event.ts,
           };
         } else {
@@ -327,7 +358,7 @@ export function reduceActivityEvent(
             turnId: event.turnId,
             itemId: event.itemId,
             status: "running",
-            text: event.delta,
+            text: trimTailText(event.delta, MAX_STREAM_TEXT_CHARS).text,
             startedAt: event.ts,
             updatedAt: event.ts,
           });
@@ -441,22 +472,27 @@ export function reduceActivityEvent(
                 updatedAt: event.ts,
               };
 
-        const updated: ActivityStepItem =
-          event.stream === "progress"
-            ? {
-                ...existing,
-                progressLines: event.delta.trim()
-                  ? [...existing.progressLines, event.delta.trim()]
-                  : existing.progressLines,
-                truncated: existing.truncated || Boolean(event.truncated),
-                updatedAt: event.ts,
-              }
-            : {
-                ...existing,
-                output: existing.output + event.delta,
-                truncated: existing.truncated || Boolean(event.truncated),
-                updatedAt: event.ts,
-              };
+        let updated: ActivityStepItem;
+        if (event.stream === "progress") {
+          const trimmedLine = event.delta.trim();
+          const progressUpdate = trimmedLine
+            ? appendProgressLine(existing.progressLines, trimmedLine)
+            : { progressLines: existing.progressLines, truncated: false };
+          updated = {
+            ...existing,
+            progressLines: progressUpdate.progressLines,
+            truncated: existing.truncated || Boolean(event.truncated) || progressUpdate.truncated,
+            updatedAt: event.ts,
+          };
+        } else {
+          const outputUpdate = trimTailText(existing.output + event.delta, MAX_STEP_OUTPUT_CHARS);
+          updated = {
+            ...existing,
+            output: outputUpdate.text,
+            truncated: existing.truncated || Boolean(event.truncated) || outputUpdate.truncated,
+            updatedAt: event.ts,
+          };
+        }
 
         if (itemIndex >= 0) {
           nextItems[itemIndex] = updated;
@@ -477,6 +513,10 @@ export function reduceActivityEvent(
         const existing: ActivityStepItem | undefined =
           itemIndex >= 0 ? (nextItems[itemIndex] as ActivityStepItem) : undefined;
 
+        const mergedOutput = trimTailText(
+          mergeStepOutput(existing?.output ?? "", event.output),
+          MAX_STEP_OUTPUT_CHARS,
+        );
         const merged: ActivityStepItem = {
           id,
           kind: "step",
@@ -491,9 +531,10 @@ export function reduceActivityEvent(
           server: existing?.server,
           tool: existing?.tool ?? event.confluaSummary?.tool,
           input: existing?.input,
-          output: mergeStepOutput(existing?.output ?? "", event.output),
+          output: mergedOutput.text,
           progressLines: existing?.progressLines ?? [],
-          truncated: Boolean(existing?.truncated) || Boolean(event.truncated),
+          truncated:
+            Boolean(existing?.truncated) || Boolean(event.truncated) || mergedOutput.truncated,
           exitCode: event.exitCode ?? existing?.exitCode,
           durationMs: event.durationMs ?? existing?.durationMs,
           error: event.error ?? existing?.error,
@@ -554,7 +595,7 @@ export function reduceActivityEvent(
           const existing = nextItems[itemIndex] as ActivityAssistantItem;
           nextItems[itemIndex] = {
             ...existing,
-            text: existing.text + event.delta,
+            text: trimTailText(existing.text + event.delta, MAX_STREAM_TEXT_CHARS).text,
             updatedAt: event.ts,
           };
         } else {
@@ -564,7 +605,7 @@ export function reduceActivityEvent(
             turnId: event.turnId,
             itemId: event.itemId,
             status: "running",
-            text: event.delta,
+            text: trimTailText(event.delta, MAX_STREAM_TEXT_CHARS).text,
             startedAt: event.ts,
             updatedAt: event.ts,
           });
@@ -824,56 +865,64 @@ function formatStepRawLines(item: ActivityStepItem): string[] {
   return lines;
 }
 
+const formattedTurnRawCache = new WeakMap<ActivityTurn, string>();
+
+function formatTurnAsRawLog(turn: ActivityTurn): string {
+  const cached = formattedTurnRawCache.get(turn);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const lines: string[] = [];
+  const durationPart =
+    turn.durationMs !== undefined ? `, ${formatDurationMs(turn.durationMs)}` : "";
+  lines.push(`=== [${turn.startedAt}] TURN ${turn.turnId} (${turn.status}${durationPart}) ===`);
+  if (turn.prompt) {
+    lines.push(`[prompt] ${turn.prompt}`);
+  }
+  if (turn.hasImages) {
+    lines.push("[attachments] images");
+  }
+  for (const item of turn.items) {
+    switch (item.kind) {
+      case "reasoning":
+        lines.push(`[${item.startedAt}] [reasoning:${item.status}]`);
+        if (item.text) {
+          lines.push(item.text);
+        }
+        break;
+      case "step":
+        lines.push(...formatStepRawLines(item));
+        break;
+      case "plan":
+        lines.push(`[${item.updatedAt}] [plan]`);
+        for (const entry of item.entries) {
+          const marker =
+            entry.status === "completed" ? "x" : entry.status === "in_progress" ? "~" : " ";
+          lines.push(`  [${marker}] ${entry.text}`);
+        }
+        break;
+      case "assistant":
+        lines.push(`[${item.startedAt}] [assistant:${item.status}]`);
+        if (item.text) {
+          lines.push(item.text);
+        }
+        break;
+      case "error":
+        lines.push(`[${item.ts}] [error${item.willRetry ? ":retry" : ""}] ${item.message}`);
+        break;
+    }
+  }
+  if (turn.error) {
+    lines.push(`[${turn.completedAt ?? turn.updatedAt}] [turn_error] ${turn.error}`);
+  }
+  const formatted = lines.join("\n");
+  formattedTurnRawCache.set(turn, formatted);
+  return formatted;
+}
+
 export function formatTurnsAsRawLog(turns: readonly ActivityTurn[]): string {
   if (turns.length === 0) {
     return "";
   }
-  const sections: string[] = [];
-  for (const turn of turns) {
-    const lines: string[] = [];
-    const durationPart =
-      turn.durationMs !== undefined ? `, ${formatDurationMs(turn.durationMs)}` : "";
-    lines.push(`=== [${turn.startedAt}] TURN ${turn.turnId} (${turn.status}${durationPart}) ===`);
-    if (turn.prompt) {
-      lines.push(`[prompt] ${turn.prompt}`);
-    }
-    if (turn.hasImages) {
-      lines.push("[attachments] images");
-    }
-    for (const item of turn.items) {
-      switch (item.kind) {
-        case "reasoning":
-          lines.push(`[${item.startedAt}] [reasoning:${item.status}]`);
-          if (item.text) {
-            lines.push(item.text);
-          }
-          break;
-        case "step":
-          lines.push(...formatStepRawLines(item));
-          break;
-        case "plan":
-          lines.push(`[${item.updatedAt}] [plan]`);
-          for (const entry of item.entries) {
-            const marker =
-              entry.status === "completed" ? "x" : entry.status === "in_progress" ? "~" : " ";
-            lines.push(`  [${marker}] ${entry.text}`);
-          }
-          break;
-        case "assistant":
-          lines.push(`[${item.startedAt}] [assistant:${item.status}]`);
-          if (item.text) {
-            lines.push(item.text);
-          }
-          break;
-        case "error":
-          lines.push(`[${item.ts}] [error${item.willRetry ? ":retry" : ""}] ${item.message}`);
-          break;
-      }
-    }
-    if (turn.error) {
-      lines.push(`[${turn.completedAt ?? turn.updatedAt}] [turn_error] ${turn.error}`);
-    }
-    sections.push(lines.join("\n"));
-  }
-  return sections.join("\n\n");
+  return turns.map((turn) => formatTurnAsRawLog(turn)).join("\n\n");
 }

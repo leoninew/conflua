@@ -709,12 +709,7 @@
   } from "@/services/desktopShellUx";
   import { useNetworkStatus } from "@/services/networkStatus";
   import { activePeer } from "@/services/remoteContext";
-  import {
-    fetchRoomSessions,
-    type Member,
-    type MemberGroup,
-    type RoomMessage,
-  } from "@/services/roomApi";
+  import { type Member, type MemberGroup, type RoomMessage } from "@/services/roomApi";
   import { useChannelsStore } from "@/stores/channels";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useRoomsStore } from "@/stores/rooms";
@@ -811,6 +806,7 @@
     }
   }
   const sidebarView = ref<RoomSidebarView>("channels");
+  const desktopWorkspaceActivatedRoomId = ref("");
   const mobileWorkspaceActivatedRoomId = ref("");
   const mobileViewerOpen = ref(false);
   const mobileViewerEntry = ref<MobileViewerEntry | null>(null);
@@ -827,13 +823,17 @@
   const workspaceStore = useWorkspaceMultiRoot({
     roomId: () => {
       const roomId = currentRoomId.value ?? "";
-      if (!mobile.value) {
-        return roomId;
+      if (!roomId) {
+        return "";
       }
-      return roomId && mobileWorkspaceActivatedRoomId.value === roomId ? roomId : "";
+      if (mobile.value) {
+        return mobileWorkspaceActivatedRoomId.value === roomId ? roomId : "";
+      }
+      return desktopWorkspaceActivatedRoomId.value === roomId ? roomId : "";
     },
     activeChannelId: () => currentChannelId.value,
     autoLoad: true,
+    autoLoadChanges: false,
   });
   const externalIdeButtonLabel = computed(() => {
     const editor = preferencesStore.externalEditor;
@@ -931,6 +931,7 @@
     (nextRoomId, prevRoomId) => {
       if (nextRoomId !== prevRoomId) {
         cancelPendingWorkspaceLinkJump();
+        desktopWorkspaceActivatedRoomId.value = "";
         mobileWorkspaceActivatedRoomId.value = "";
         closeMobileViewer();
         const nextSidebarView = nextRoomId
@@ -953,6 +954,16 @@
       sidebarViewStorage.save(currentRoomId.value, view);
     },
     { flush: "sync" },
+  );
+
+  watch(
+    [mobile, sidebarView, currentRoomId],
+    ([isMobile, view, roomId]) => {
+      if (!isMobile && view === "files" && roomId) {
+        desktopWorkspaceActivatedRoomId.value = roomId;
+      }
+    },
+    { immediate: true, flush: "sync" },
   );
 
   watch(
@@ -1273,7 +1284,6 @@
     () => (active.value ? currentRoomId.value : undefined),
     () => currentChannelId.value,
     async (roomId, channelId) => {
-      await fetchRoomSessions(roomId, undefined, channelId);
       const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, true);
       roomsStore.syncMetadata(metadata, channelId);
     },
@@ -1286,7 +1296,7 @@
         dataSync.applyResourceChange(resumed.metadata, channelId);
         return;
       }
-      const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, true);
+      const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, false);
       roomsStore.syncMetadata(metadata, channelId);
     },
   );
@@ -1299,7 +1309,7 @@
           dataSync.applyResourceChange(closed.metadata, channelId);
           return;
         }
-        const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, true);
+        const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, false);
         roomsStore.syncMetadata(metadata, channelId);
       },
     );
@@ -1525,6 +1535,14 @@
     if (workspaceStore.rootById.value.has(candidate)) {
       return candidate;
     }
+    const channel = currentChannel.value;
+    if (
+      channel?.status === "active" &&
+      channel.workspaceKind === "worktree" &&
+      channel.id === channelId
+    ) {
+      return candidate;
+    }
     return "main";
   }
 
@@ -1616,7 +1634,19 @@
           });
           return;
         }
+        const needsDesktopActivation = desktopWorkspaceActivatedRoomId.value !== roomId;
+        desktopWorkspaceActivatedRoomId.value = roomId;
         sidebarView.value = "files";
+        if (needsDesktopActivation) {
+          await nextTick();
+          if (
+            seq !== workspaceLinkJumpSeq ||
+            currentRoomId.value !== roomId ||
+            controller.signal.aborted
+          ) {
+            return;
+          }
+        }
         workspaceStore.openFile(result.rootId, result.path, {
           line: payload.line,
           column: payload.column,
@@ -1644,7 +1674,19 @@
           return;
         }
         workbench.value?.expandNavigation();
+        const needsDesktopActivation = desktopWorkspaceActivatedRoomId.value !== roomId;
+        desktopWorkspaceActivatedRoomId.value = roomId;
         sidebarView.value = "files";
+        if (needsDesktopActivation) {
+          await nextTick();
+          if (
+            seq !== workspaceLinkJumpSeq ||
+            currentRoomId.value !== roomId ||
+            controller.signal.aborted
+          ) {
+            return;
+          }
+        }
         workspaceStore.applySearchResults(result.query, result.matches, false);
         void nextTick(() => {
           void workspaceSidebarRef.value?.focusSearch();

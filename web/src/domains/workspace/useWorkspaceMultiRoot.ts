@@ -77,6 +77,7 @@ export type UseWorkspaceMultiRootOptions = {
   activeChannelId?: MaybeRefOrGetter<string | null | undefined>;
   searchDebounceMs?: number;
   autoLoad?: boolean;
+  autoLoadChanges?: boolean;
 };
 
 export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
@@ -411,8 +412,16 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     }
   }
 
+  function shouldAutoLoadChanges(): boolean {
+    return options.autoLoadChanges !== false || sidebarMode.value === "changes";
+  }
+
   async function refreshAll(): Promise<void> {
-    await Promise.all([loadRoots(true), loadChanges()]);
+    const tasks: Promise<void>[] = [loadRoots(true)];
+    if (shouldAutoLoadChanges() || rootChanges.value.length > 0) {
+      tasks.push(loadChanges());
+    }
+    await Promise.all(tasks);
     const expandedDirs = Array.from(expandedDirKeys);
     await Promise.all(
       expandedDirs.map((dirKey) => {
@@ -745,17 +754,43 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     resetState();
     if (nextRoomId && options.autoLoad !== false) {
       void loadRoots(true);
-      void loadChanges();
+      if (shouldAutoLoadChanges()) {
+        void loadChanges();
+      }
     }
   });
 
   watch(activeChannelId, () => {
+    if (!activeRoomId.value) {
+      return;
+    }
     ensureDefaultExpandedRoots();
+    const channelId = activeChannelId.value;
+    if (!channelId) {
+      return;
+    }
+    const channelRoot = roots.value.find((r) => r.channelId === channelId);
+    if (channelRoot && expandedRootIds.has(channelRoot.rootId)) {
+      void loadDir(channelRoot.rootId, "", false);
+    }
+  });
+
+  watch(sidebarMode, (mode) => {
+    if (
+      mode === "changes" &&
+      activeRoomId.value &&
+      rootChanges.value.length === 0 &&
+      !changesLoading.value
+    ) {
+      void loadChanges();
+    }
   });
 
   if (options.autoLoad !== false && activeRoomId.value) {
     void loadRoots(true);
-    void loadChanges();
+    if (shouldAutoLoadChanges()) {
+      void loadChanges();
+    }
   }
 
   onBeforeUnmount(() => {

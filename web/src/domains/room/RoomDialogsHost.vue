@@ -175,7 +175,8 @@
     @confirm="mutations.clearSelectedChannel"
   />
   <MemberTerminalDrawer
-    :open="Boolean(terminalMember && currentRoomId && currentChannelId)"
+    v-if="terminalOpen"
+    :open="terminalOpen"
     :room-id="currentRoomId ?? ''"
     :channel-id="currentChannelId ?? ''"
     :member="terminalMember"
@@ -189,7 +190,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, ref, watch } from "vue";
+  import { computed, defineAsyncComponent, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
@@ -200,7 +201,6 @@
   import ChannelUnarchiveDialog from "@/domains/channel/ChannelUnarchiveDialog.vue";
   import MemberEditDialog from "@/domains/room/MemberEditDialog.vue";
   import MemberGroupDialog from "@/domains/room/MemberGroupDialog.vue";
-  import MemberTerminalDrawer from "@/domains/room/MemberTerminalDrawer.vue";
   import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { isExternalMember } from "@/domains/room/memberStatusHint";
   import RoomClearDialog from "@/domains/room/RoomClearDialog.vue";
@@ -240,6 +240,10 @@
     "message-terminal-member": [member: Member];
   }>();
 
+  const MemberTerminalDrawer = defineAsyncComponent(
+    () => import("@/domains/room/MemberTerminalDrawer.vue"),
+  );
+
   const { t } = useI18n();
 
   const terminalMemberId = ref<string>();
@@ -253,6 +257,9 @@
       ? candidate
       : undefined;
   });
+  const terminalOpen = computed(() =>
+    Boolean(terminalMember.value && props.currentRoomId && props.currentChannelId),
+  );
   const terminalSessionName = computed(() =>
     terminalMember.value && props.snapshot
       ? memberSessionName(terminalMember.value, props.snapshot.members, props.snapshot.sessions)
@@ -310,9 +317,7 @@
   }
 
   useBackHandler(
-    () =>
-      props.active &&
-      Boolean(terminalMember.value && props.currentRoomId && props.currentChannelId),
+    () => props.active && terminalOpen.value,
     () => closeMemberTerminal(),
   );
 

@@ -266,6 +266,12 @@ describe("member session resume", () => {
 
     expect(state.batchResuming.value).toBe(false);
     expect(state.resumingMemberIds.value).toEqual([]);
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    expect(state.refresh).toHaveBeenCalledWith(
+      "room",
+      "channel",
+      expect.objectContaining({ id: "m4" }),
+    );
     expect(state.toasts.items).toHaveLength(1);
     expect(state.toasts.items[0]).toMatchObject({
       tone: "success",
@@ -284,6 +290,8 @@ describe("member session resume", () => {
     await state.resumeMembers([first, second]);
 
     expect(resumeRoomMember).toHaveBeenCalledTimes(2);
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    expect(state.refresh).toHaveBeenCalledWith("room", "channel", undefined);
     expect(state.toasts.items).toHaveLength(1);
     expect(state.toasts.items[0]).toMatchObject({
       tone: "error",
