@@ -214,6 +214,10 @@ describe("session model selection", () => {
       modelTarget([{ ...members[0], deletedAt: "2026-11-15" }], [members[0].id]),
     ).toBeUndefined();
     expect(modelTarget([{ ...members[0], sessionId: null }], [members[0].id])).toBeUndefined();
+    expect(
+      modelTarget([{ ...members[0], hostingMode: "external" }], [members[0].id]),
+    ).toBeUndefined();
+    expect(isModelEligibleMember({ ...members[0], hostingMode: "external" })).toBe(false);
   });
 
   it.each(["offline", "unknown"] as const)("does not load models for a %s session", (presence) => {
@@ -291,6 +295,33 @@ describe("session model selection", () => {
       expect(models.loading.value).toBe(false);
     },
   );
+
+  it("does not fetch for external members or intermediate channel-switch states", async () => {
+    const { channel, members, selected } = setup();
+    await setImmediate();
+    expect(fetchMemberModels).toHaveBeenCalledTimes(1);
+
+    // Simultaneous channel change + member reset in the same synchronous tick (e.g. Vue prop patch)
+    // must not issue a mismatched request against the new channel with the previous member.
+    channel.value = "next-channel";
+    selected.value = [];
+    await setImmediate();
+    expect(fetchMemberModels).toHaveBeenCalledTimes(1);
+
+    // External session members must never trigger model catalog fetches even when directly passed.
+    const externalMember = { ...members.value[0], hostingMode: "external" as const };
+    const extScope = effectScope();
+    scopes.push(extScope);
+    extScope.run(() => {
+      useSessionModels(
+        () => "room",
+        () => "channel",
+        () => externalMember,
+      );
+    });
+    await setImmediate();
+    expect(fetchMemberModels).toHaveBeenCalledTimes(1);
+  });
 
   it("ignores an old result even when selection returns to the original member", async () => {
     const old = deferred<SessionModelCatalog>();

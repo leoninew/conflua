@@ -182,16 +182,28 @@ def test_external_member_guards_and_delete_archive_safety(
     )
     assert st == 422, err
 
-    # 3. External member rejects resume, close-session, interrupt, and terminal stream with 409.
-    for method, suffix in [
-        ("POST", f"/api/channel/{ch_id}/member/{lead_id}/resume"),
-        ("POST", f"/api/channel/{ch_id}/member/{lead_id}/close-session"),
-        ("POST", f"/api/channel/{ch_id}/member/{lead_id}/interrupt"),
-        ("GET", f"/api/channel/{ch_id}/member/{lead_id}/terminal/stream"),
+    # 3. External member rejects resume, close-session, interrupt, model, and terminal stream.
+    for method, suffix, payload in [
+        ("POST", f"/api/channel/{ch_id}/member/{lead_id}/resume", None),
+        ("POST", f"/api/channel/{ch_id}/member/{lead_id}/close-session", None),
+        ("POST", f"/api/channel/{ch_id}/member/{lead_id}/interrupt", None),
+        ("GET", f"/api/channel/{ch_id}/member/{lead_id}/model", None),
+        (
+            "PATCH",
+            f"/api/channel/{ch_id}/member/{lead_id}/model",
+            {"sessionId": lead_sid, "model": "claude-sonnet-4-6"},
+        ),
+        ("GET", f"/api/channel/{ch_id}/member/{lead_id}/terminal/stream", None),
     ]:
-        st, body = _api(core_server, method, suffix)
+        st, body = _api(core_server, method, suffix, body=payload)
         assert st == 409, f"{method} {suffix} -> {st} {body}"
         assert body["code"] == "external_member_operation_unsupported"
+
+    # 3b. Clearing a channel with only an external member preserves the external member.
+    st, cleared = _api(core_server, "POST", f"/api/channel/{ch_id}/clear")
+    assert st == 200, cleared
+    assert cleared["removedMembers"] == 0
+    assert any(m["id"] == lead_id for m in cleared["metadata"]["members"])
 
     # 4. Managed member whose session was recently seen via X-Conflua-Session-Id rejects resume with
     #    409 external_session_active (runtime collision guard).

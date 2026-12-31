@@ -21,6 +21,7 @@ export function isModelEligibleMember(member: Member | undefined): member is Mem
   return Boolean(
     member &&
     member.kind === "agent" &&
+    member.hostingMode !== "external" &&
     !member.deletedAt &&
     member.sessionId &&
     (member.presence === "available" || member.presence === "busy"),
@@ -262,7 +263,12 @@ export function useSessionModels(
     const currentRoomId = roomId();
     const currentChannelId = channelId();
     const currentMember = member();
-    if (!currentRoomId || !currentChannelId || !currentMember?.sessionId) {
+    if (
+      !currentRoomId ||
+      !currentChannelId ||
+      !currentMember?.sessionId ||
+      currentMember.hostingMode === "external"
+    ) {
       return undefined;
     }
     return {
@@ -282,20 +288,45 @@ export function useSessionModels(
   );
 
   let subscribedKey: string | undefined;
+  let disposed = false;
+  let pendingGeneration = 0;
+
+  function applySubscription(): void {
+    if (disposed) {
+      return;
+    }
+    const nextTarget = target.value;
+    const nextScope = nextTarget ? sessionModelScopeKey(nextTarget) : undefined;
+    if (subscribedKey !== undefined && subscribedKey !== nextScope) {
+      store.unsubscribe(subscribedKey, options);
+      subscribedKey = undefined;
+    }
+    if (nextTarget && subscribedKey !== nextScope) {
+      subscribedKey = store.subscribe(nextTarget, options);
+    }
+  }
+
+  applySubscription();
+
   watch(
     scope,
-    () => {
-      if (subscribedKey !== undefined) {
+    (nextScope) => {
+      if (subscribedKey !== undefined && subscribedKey !== nextScope) {
         store.unsubscribe(subscribedKey, options);
         subscribedKey = undefined;
       }
-      if (target.value) {
-        subscribedKey = store.subscribe(target.value, options);
-      }
+      const generation = ++pendingGeneration;
+      queueMicrotask(() => {
+        if (generation === pendingGeneration) {
+          applySubscription();
+        }
+      });
     },
-    { immediate: true, flush: "sync" },
+    { flush: "sync" },
   );
   onScopeDispose(() => {
+    disposed = true;
+    pendingGeneration += 1;
     if (subscribedKey !== undefined) {
       store.unsubscribe(subscribedKey, options);
       subscribedKey = undefined;

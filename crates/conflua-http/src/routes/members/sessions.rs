@@ -668,6 +668,15 @@ async fn member_get_models(
         Some(("member_model_unsupported", "该成员不支持模型切换")),
     )
     .await?;
+    if resolved.hosting_mode == HostingMode::External {
+        return Err(AppError::new(
+            DomainError::conflict(
+                "external_member_operation_unsupported",
+                "外部会话成员由外部终端管理，不支持查询或切换模型",
+            ),
+            rid,
+        ));
+    }
     let res = state
         .runtime_adapter
         .member_model_catalog(
@@ -749,6 +758,15 @@ async fn member_patch_model(
         Some(("member_model_unsupported", "该成员不支持模型切换")),
     )
     .await?;
+    if resolved.hosting_mode == HostingMode::External {
+        return Err(AppError::new(
+            DomainError::conflict(
+                "external_member_operation_unsupported",
+                "外部会话成员由外部终端管理，不支持查询或切换模型",
+            ),
+            rid,
+        ));
+    }
     if !expected_sid.eq_ignore_ascii_case(&resolved.session_id) {
         return Err(AppError::new(
             DomainError::conflict("session_binding_changed", "成员会话已变化，请重新选择"),
