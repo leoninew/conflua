@@ -537,7 +537,8 @@ describe("MobileWorkspaceBrowser", () => {
     const activeChannelId = ref<string | null>("ch-wb");
 
     const loadDirSpy = vi.spyOn(store, "loadDir").mockResolvedValue();
-    const refreshAllSpy = vi.spyOn(store, "refreshAll").mockResolvedValue();
+    const loadRootsSpy = vi.spyOn(store, "loadRoots").mockResolvedValue();
+    const loadChangesSpy = vi.spyOn(store, "loadChanges").mockResolvedValue();
     const clearSearchSpy = vi.spyOn(store, "clearSearch");
 
     let exposed: {
@@ -588,15 +589,16 @@ describe("MobileWorkspaceBrowser", () => {
       await nextTick();
       expect(loadDirSpy).not.toHaveBeenCalled();
 
-      // P1-3 (3): manually select non-expanded root at root dir and call refreshCurrent() -> explicit loadDir(..., "", true)
-      loadDirSpy.mockClear();
-      refreshAllSpy.mockClear();
+      // Files mode refresh: refreshes roots + active directory ONLY (does NOT run git/changes)
       exposed!.selectRoot("channel:ch-wb");
       await nextTick();
       loadDirSpy.mockClear();
+      loadRootsSpy.mockClear();
+      loadChangesSpy.mockClear();
       await exposed!.refreshCurrent();
-      expect(refreshAllSpy).toHaveBeenCalledTimes(1);
+      expect(loadRootsSpy).toHaveBeenCalledWith(true);
       expect(loadDirSpy).toHaveBeenCalledWith("channel:ch-wb", "", true);
+      expect(loadChangesSpy).not.toHaveBeenCalled();
 
       // P1-3 (2): entering changes mode calls clearSearch() so reopening search shows no stale results
       await exposed!.openSearch();
@@ -607,6 +609,15 @@ describe("MobileWorkspaceBrowser", () => {
       expect(store.sidebarMode.value).toBe("changes");
       expect(clearSearchSpy).toHaveBeenCalledTimes(1);
       expect(handleMobileBack()).toBe(false);
+
+      // Changes mode refresh: refreshes roots + git/changes ONLY (does NOT reload file tree)
+      loadDirSpy.mockClear();
+      loadRootsSpy.mockClear();
+      loadChangesSpy.mockClear();
+      await exposed!.refreshCurrent();
+      expect(loadRootsSpy).toHaveBeenCalledWith(true);
+      expect(loadChangesSpy).toHaveBeenCalledTimes(1);
+      expect(loadDirSpy).not.toHaveBeenCalled();
     } finally {
       mounted.unmount();
       vi.restoreAllMocks();

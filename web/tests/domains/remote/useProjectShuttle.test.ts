@@ -597,7 +597,20 @@ describe("useProjectShuttle", () => {
     await flushPromises();
 
     expect(host.shuttle.mode.value).toBe("gate");
+    // On-demand Gate probing: workspace entry must NOT eagerly query sibling Gate devices.
+    expect(fetchRoomsForGateDeviceMock).not.toHaveBeenCalled();
+    expect(host.shuttle.visible.value).toBe(true);
+
+    // Opening the shuttle menu triggers sibling Gate /api/rooms probes on demand.
+    host.shuttle.refreshOnOpen();
+    await flushPromises();
     expect(fetchRoomsForGateDeviceMock).toHaveBeenCalledWith("pc-work-02", expect.any(AbortSignal));
+    const probeCallsAfterOpen = fetchRoomsForGateDeviceMock.mock.calls.length;
+
+    // Re-opening within TTL reuses cached sibling Gate rooms without re-probing.
+    host.shuttle.refreshOnOpen();
+    await flushPromises();
+    expect(fetchRoomsForGateDeviceMock).toHaveBeenCalledTimes(probeCallsAfterOpen);
     expect(host.shuttle.visible.value).toBe(true);
 
     const workEntry = host.shuttle.entries.value.find((e) => e.key === "device:pc-work-02")!;

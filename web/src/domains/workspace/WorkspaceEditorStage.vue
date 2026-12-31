@@ -277,6 +277,7 @@
               ref="diffViewRef"
               :original-content="activeTab.diffData.originalContent"
               :modified-content="activeTab.diffData.modifiedContent"
+              :cache-key="activeTab.key"
               :language="inferLanguageFromPath(activeTab.path, activeTab.diffData.languageHint)"
               :path="activeTab.path"
               :head-sha="activeHeadSha"
@@ -379,6 +380,7 @@
 
           <WorkspaceMonacoEditor
             v-else
+            :cache-key="activeTab.key"
             :content="activeTab.fileData.content"
             :language="inferLanguageFromPath(activeTab.path, activeTab.fileData.languageHint)"
             :path="activeTab.path"

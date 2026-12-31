@@ -22,6 +22,7 @@
 
   const props = withDefaults(
     defineProps<{
+      cacheKey?: string;
       content: string;
       language?: string;
       path?: string;
@@ -31,6 +32,7 @@
       wordWrap?: boolean;
     }>(),
     {
+      cacheKey: "",
       language: "plaintext",
       path: "",
       line: undefined,
@@ -45,12 +47,59 @@
   const loading = ref(true);
   const loadError = ref<unknown>(null);
 
+  const MAX_MODEL_CACHE_SIZE = 10;
+
+  type CachedEditorModel = {
+    model: Monaco.editor.ITextModel;
+    language: string;
+    viewState: Monaco.editor.ICodeEditorViewState | null;
+  };
+
   let monaco: MonacoModule | null = null;
   let editor: Monaco.editor.IStandaloneCodeEditor | null = null;
   let model: Monaco.editor.ITextModel | null = null;
+  let activeCacheKey: string | null = null;
+  const modelCache = new Map<string, CachedEditorModel>();
   let decorations: Monaco.editor.IEditorDecorationsCollection | null = null;
   let stopThemeObserver: (() => void) | null = null;
   let unmounted = false;
+
+  function resolveCacheKey(): string {
+    return props.cacheKey || props.path || `__anonymous__:${props.language || "plaintext"}`;
+  }
+
+  function touchCacheEntry(key: string, entry: CachedEditorModel): void {
+    modelCache.delete(key);
+    modelCache.set(key, entry);
+  }
+
+  function evictOverflowModels(protectedKey: string): void {
+    while (modelCache.size > MAX_MODEL_CACHE_SIZE) {
+      let victimKey: string | null = null;
+      for (const candidateKey of modelCache.keys()) {
+        if (candidateKey !== protectedKey) {
+          victimKey = candidateKey;
+          break;
+        }
+      }
+      if (victimKey === null) {
+        break;
+      }
+      const victim = modelCache.get(victimKey);
+      modelCache.delete(victimKey);
+      victim?.model.dispose();
+    }
+  }
+
+  function saveCurrentViewState(): void {
+    if (!editor || activeCacheKey === null) {
+      return;
+    }
+    const currentEntry = modelCache.get(activeCacheKey);
+    if (currentEntry && currentEntry.model === model) {
+      currentEntry.viewState = editor.saveViewState();
+    }
+  }
 
   function applyLineTarget(line?: number, column?: number): void {
     if (!editor || !monaco || !model) {
@@ -86,11 +135,51 @@
     if (!monaco || !editor) {
       return;
     }
-    const nextModel = monaco.editor.createModel(props.content, props.language || "plaintext");
-    const previous = model;
+    const nextKey = resolveCacheKey();
+    const nextLang = props.language || "plaintext";
+    const switchingKey = activeCacheKey !== nextKey;
+    if (switchingKey) {
+      saveCurrentViewState();
+    }
+
+    const cached = modelCache.get(nextKey);
+    if (cached) {
+      if (cached.model.getValue() !== props.content) {
+        cached.model.setValue(props.content);
+      }
+      if (cached.language !== nextLang) {
+        monaco.editor.setModelLanguage(cached.model, nextLang);
+        cached.language = nextLang;
+      }
+      touchCacheEntry(nextKey, cached);
+      if (model !== cached.model) {
+        model = cached.model;
+        activeCacheKey = nextKey;
+        editor.setModel(cached.model);
+        if (!props.line || props.line < 1) {
+          if (cached.viewState) {
+            editor.restoreViewState(cached.viewState);
+          } else {
+            editor.setScrollTop(0);
+            editor.setScrollLeft(0);
+          }
+        }
+      }
+      applyLineTarget(props.line, props.column);
+      return;
+    }
+
+    const nextModel = monaco.editor.createModel(props.content, nextLang);
+    const nextEntry: CachedEditorModel = {
+      model: nextModel,
+      language: nextLang,
+      viewState: null,
+    };
+    touchCacheEntry(nextKey, nextEntry);
     model = nextModel;
+    activeCacheKey = nextKey;
     editor.setModel(nextModel);
-    previous?.dispose();
+    evictOverflowModels(nextKey);
     if (!props.line || props.line < 1) {
       editor.setScrollTop(0);
       editor.setScrollLeft(0);
@@ -138,7 +227,15 @@
         return;
       }
       monaco = mod;
-      model = mod.editor.createModel(props.content, props.language || "plaintext");
+      const initialKey = resolveCacheKey();
+      const initialLang = props.language || "plaintext";
+      model = mod.editor.createModel(props.content, initialLang);
+      activeCacheKey = initialKey;
+      touchCacheEntry(initialKey, {
+        model,
+        language: initialLang,
+        viewState: null,
+      });
       editor = mod.editor.create(containerRef.value, {
         ...buildViewOptions(),
         model,
@@ -166,7 +263,7 @@
   }
 
   watch(
-    () => [props.content, props.language, props.path] as const,
+    () => [props.content, props.language, props.path, props.cacheKey] as const,
     () => {
       syncModel();
     },
@@ -196,10 +293,20 @@
     stopThemeObserver = null;
     decorations?.clear();
     decorations = null;
+    editor?.setModel(null);
     editor?.dispose();
     editor = null;
-    model?.dispose();
+    const disposedModels = new Set<Monaco.editor.ITextModel>();
+    for (const entry of modelCache.values()) {
+      entry.model.dispose();
+      disposedModels.add(entry.model);
+    }
+    modelCache.clear();
+    if (model && !disposedModels.has(model)) {
+      model.dispose();
+    }
     model = null;
+    activeCacheKey = null;
   });
 
   defineExpose({ revealLine, focus });

@@ -146,6 +146,8 @@
     const entries = node.value?.entries ?? [];
     const rootId = props.rootId;
     const activeKey = props.activeFileKey;
+    const hasRootChanges =
+      (props.workspace.changesByRootId.value.get(rootId)?.files.length ?? 0) > 0;
     return entries.map((entry) => {
       if (entry.kind === "dir") {
         return {
@@ -157,7 +159,7 @@
           statusToneValue: "",
         };
       }
-      const status = props.workspace.getFileStatus(rootId, entry.path);
+      const status = hasRootChanges ? props.workspace.getFileStatus(rootId, entry.path) : null;
       return {
         entry,
         isExpanded: false,

@@ -387,18 +387,18 @@
           <span>{{ t("workspace.sidebar.treeEmpty") }}</span>
         </div>
         <ul v-else-if="currentDirNode" class="mwb-row-list" data-testid="mobile-ws-tree-list">
-          <li v-for="entry in currentDirNode.entries" :key="`${effectiveRootId}:${entry.path}`">
+          <li v-for="item in renderedCurrentEntries" :key="`${effectiveRootId}:${item.entry.path}`">
             <button
-              v-if="entry.kind === 'dir'"
+              v-if="item.entry.kind === 'dir'"
               type="button"
               class="mwb-row is-dir"
-              :class="{ 'is-ignored': entry.ignored }"
+              :class="{ 'is-ignored': item.entry.ignored }"
               data-testid="mobile-ws-dir-row"
-              @click="navigateDir(entry.path)"
+              @click="navigateDir(item.entry.path)"
             >
               <Folder class="mwb-row-icon is-folder" :size="17" aria-hidden="true" />
               <span class="mwb-row-copy">
-                <span class="mwb-row-name">{{ entry.name }}</span>
+                <span class="mwb-row-name">{{ item.entry.name }}</span>
               </span>
               <ChevronRight class="mwb-row-arrow" :size="15" aria-hidden="true" />
             </button>
@@ -406,29 +406,20 @@
               v-else
               type="button"
               class="mwb-row is-file"
-              :class="{ 'is-ignored': entry.ignored }"
+              :class="{ 'is-ignored': item.entry.ignored }"
               data-testid="mobile-ws-file-row"
-              @click="emit('open-file', { rootId: effectiveRootId, path: entry.path })"
+              @click="emit('open-file', { rootId: effectiveRootId, path: item.entry.path })"
             >
-              <FileCode2
-                v-if="isCodeFile(entry.name)"
-                class="mwb-row-icon"
-                :size="16"
-                aria-hidden="true"
-              />
+              <FileCode2 v-if="item.isCode" class="mwb-row-icon" :size="16" aria-hidden="true" />
               <FileText v-else class="mwb-row-icon" :size="16" aria-hidden="true" />
               <span class="mwb-row-copy">
-                <span class="mwb-row-name">{{ entry.name }}</span>
+                <span class="mwb-row-name">{{ item.entry.name }}</span>
               </span>
               <span class="mwb-file-meta">
-                <span
-                  v-if="entryStatus(entry.path)"
-                  class="mwb-status-badge"
-                  :data-tone="statusTone(entryStatus(entry.path)!)"
-                >
-                  {{ entryStatus(entry.path) }}
+                <span v-if="item.status" class="mwb-status-badge" :data-tone="item.statusToneValue">
+                  {{ item.status }}
                 </span>
-                <span class="mwb-file-size">{{ formatFileSize(entry.size) }}</span>
+                <span class="mwb-file-size">{{ formatFileSize(item.entry.size) }}</span>
               </span>
             </button>
           </li>
@@ -647,6 +638,31 @@
     return props.workspace.getTreeState(effectiveRootId.value, currentDirPath.value);
   });
 
+  const renderedCurrentEntries = computed(() => {
+    const entries = currentDirNode.value?.entries ?? [];
+    const rootId = effectiveRootId.value;
+    const hasRootChanges = Boolean(
+      rootId && (props.workspace.changesByRootId.value.get(rootId)?.files.length ?? 0) > 0,
+    );
+    return entries.map((entry) => {
+      if (entry.kind === "dir") {
+        return {
+          entry,
+          isCode: false,
+          status: null as string | null,
+          statusToneValue: "",
+        };
+      }
+      const status = hasRootChanges ? props.workspace.getFileStatus(rootId, entry.path) : null;
+      return {
+        entry,
+        isCode: CODE_EXTENSIONS.has(fileExtension(entry.name)),
+        status,
+        statusToneValue: status ? statusTone(status) : "",
+      };
+    });
+  });
+
   const isBodyLoading = computed(() => {
     if (isChangesMode.value) {
       return props.workspace.changesLoading.value && props.workspace.rootChanges.value.length === 0;
@@ -741,13 +757,6 @@
 
   function isCodeFile(name: string): boolean {
     return CODE_EXTENSIONS.has(fileExtension(name));
-  }
-
-  function entryStatus(path: string): string | null {
-    if (!effectiveRootId.value) {
-      return null;
-    }
-    return props.workspace.getFileStatus(effectiveRootId.value, path);
   }
 
   function groupStats(group: WorkspaceRootChanges) {
@@ -888,18 +897,30 @@
     }
     manualRefreshCount.value += 1;
     try {
-      const tasks: Promise<void>[] = [props.workspace.refreshAll()];
+      if (isChangesMode.value) {
+        await Promise.all([props.workspace.loadRoots(true), props.workspace.loadChanges()]);
+        return;
+      }
       if (isShowingSearchResults.value) {
-        tasks.push(props.workspace.runSearch(localSearchQuery.value.trim(), searchScopeRootId()));
+        await Promise.all([
+          props.workspace.loadRoots(true),
+          props.workspace.runSearch(localSearchQuery.value.trim(), searchScopeRootId()),
+        ]);
+        return;
       }
-      if (
-        !isChangesMode.value &&
-        effectiveRootId.value &&
-        (currentDirPath.value !== "" || !props.workspace.expandedRootIds.has(effectiveRootId.value))
-      ) {
-        tasks.push(props.workspace.loadDir(effectiveRootId.value, currentDirPath.value, true));
+      const rootIdBefore = effectiveRootId.value;
+      const dirPath = currentDirPath.value;
+      if (rootIdBefore) {
+        await Promise.all([
+          props.workspace.loadRoots(true),
+          props.workspace.loadDir(rootIdBefore, dirPath, true),
+        ]);
+      } else {
+        await props.workspace.loadRoots(true);
+        if (effectiveRootId.value) {
+          await props.workspace.loadDir(effectiveRootId.value, currentDirPath.value, true);
+        }
       }
-      await Promise.all(tasks);
     } finally {
       manualRefreshCount.value = Math.max(0, manualRefreshCount.value - 1);
     }

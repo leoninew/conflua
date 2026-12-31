@@ -110,6 +110,7 @@ export function provideProjectShuttle(options: {
   const gateLiveStatuses = ref<Record<string, ShuttleLiveStatus>>({});
   const desktopLoading = ref(false);
   const gateLoading = ref(false);
+  const gateProbedForScope = ref("");
   const refreshing = ref(false);
   const switchingKey = ref<string | null>(null);
 
@@ -199,20 +200,33 @@ export function provideProjectShuttle(options: {
     return [];
   });
 
-  const visible = computed(() => hasCrossDeviceShuttleTargets(entries.value));
-  const deviceCount = computed(() => entries.value.length);
-
   const hasDesktopCandidatePeers = computed(
     () => mode.value === "desktop" && (peerSwitcher?.targets.value.length ?? 0) > 0,
   );
-  const hasGateCandidatePeers = computed(() => {
+  const currentGateScopeKey = computed(() => {
     if (mode.value !== "gate" || !remote.serverDeviceId.value) {
-      return false;
+      return "";
     }
-    return remote.knownInstances.value.some(
-      (item) => item.serverDeviceId !== remote.serverDeviceId.value,
+    const others = remote.knownInstances.value
+      .map((item) => item.serverDeviceId)
+      .filter((id) => id !== remote.serverDeviceId.value);
+    return others.length > 0 ? `${remote.serverDeviceId.value}|${others.join(",")}` : "";
+  });
+  const hasGateCandidatePeers = computed(() => Boolean(currentGateScopeKey.value));
+  const visible = computed(() => {
+    if (hasCrossDeviceShuttleTargets(entries.value)) {
+      return true;
+    }
+    return (
+      mode.value === "gate" &&
+      options.canRunWorkspaceSession.value &&
+      isWorkspaceRoute.value &&
+      Boolean(repositoryKey.value) &&
+      hasGateCandidatePeers.value &&
+      gateProbedForScope.value !== currentGateScopeKey.value
     );
   });
+  const deviceCount = computed(() => entries.value.length);
   const loading = computed(() => {
     if (
       !options.canRunWorkspaceSession.value ||
@@ -443,6 +457,7 @@ export function provideProjectShuttle(options: {
       );
       if (!controller.signal.aborted) {
         gateFetchedAt = Date.now();
+        gateProbedForScope.value = scopeKey;
       }
     } finally {
       if (gateFetchController === controller) {
@@ -552,18 +567,21 @@ export function provideProjectShuttle(options: {
       () => remote.serverDeviceId.value,
       () => remote.knownInstances.value.map((item) => item.serverDeviceId).join(","),
     ],
-    ([currentMode, allowed, inWorkspace]) => {
+    ([currentMode]) => {
       if (currentMode !== "gate") {
         gateFetchController?.abort();
         gateLoading.value = false;
         gateFetchedAt = 0;
         initialGateFetchedForScope = "";
+        gateProbedForScope.value = "";
         return;
       }
-      // Keep in-memory index aligned after forgetInstance removes entries from storage.
+      // Keep in-memory index aligned after forgetInstance removes entries from storage;
+      // defer sibling Gate /api/rooms probes until the user opens the shuttle menu.
       gateProjectIndex.value = readGateProjectIndex(safeBrowserStorage());
-      if (allowed && inWorkspace) {
-        void refreshGateOtherDevices({ force: false, showRefreshState: false });
+      if (gateProbedForScope.value && gateProbedForScope.value !== currentGateScopeKey.value) {
+        gateProbedForScope.value = "";
+        gateFetchedAt = 0;
       }
     },
     { immediate: true },
@@ -578,7 +596,7 @@ export function provideProjectShuttle(options: {
       syncAndroidProjectsNow();
     } else if (mode.value === "gate") {
       if (!isGateIndexFresh()) {
-        void refreshGateOtherDevices({ force: true, showRefreshState: true });
+        void refreshGateOtherDevices({ force: false, showRefreshState: true });
       }
     }
   }

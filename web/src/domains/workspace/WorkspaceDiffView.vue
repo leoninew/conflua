@@ -36,6 +36,7 @@
 
   const props = withDefaults(
     defineProps<{
+      cacheKey?: string;
       originalContent: string;
       modifiedContent: string;
       language?: string;
@@ -47,6 +48,7 @@
       wordWrap?: boolean;
     }>(),
     {
+      cacheKey: "",
       language: "plaintext",
       path: "",
       headSha: null,
@@ -68,15 +70,74 @@
   const loading = ref(true);
   const loadError = ref<unknown>(null);
 
+  const MAX_DIFF_MODEL_CACHE_SIZE = 10;
+
+  type CachedDiffModels = {
+    original: Monaco.editor.ITextModel;
+    modified: Monaco.editor.ITextModel;
+    language: string;
+    originalViewState: Monaco.editor.ICodeEditorViewState | null;
+    modifiedViewState: Monaco.editor.ICodeEditorViewState | null;
+  };
+
   let monaco: MonacoModule | null = null;
   let diffEditor: Monaco.editor.IStandaloneDiffEditor | null = null;
   let originalModel: Monaco.editor.ITextModel | null = null;
   let modifiedModel: Monaco.editor.ITextModel | null = null;
+  let activeCacheKey: string | null = null;
+  const diffModelCache = new Map<string, CachedDiffModels>();
   let updateListener: Monaco.IDisposable | null = null;
   let stopThemeObserver: (() => void) | null = null;
   let unmounted = false;
   let changeLines: number[] = [];
   let currentChangeIndex = 0;
+
+  function resolveCacheKey(): string {
+    if (props.cacheKey) {
+      return props.cacheKey;
+    }
+    const base = props.path || `__anonymous__:${props.language || "plaintext"}`;
+    return `${props.rootLabel || ""}\0${base}`;
+  }
+
+  function touchCacheEntry(key: string, entry: CachedDiffModels): void {
+    diffModelCache.delete(key);
+    diffModelCache.set(key, entry);
+  }
+
+  function evictOverflowModels(protectedKey: string): void {
+    while (diffModelCache.size > MAX_DIFF_MODEL_CACHE_SIZE) {
+      let victimKey: string | null = null;
+      for (const candidateKey of diffModelCache.keys()) {
+        if (candidateKey !== protectedKey) {
+          victimKey = candidateKey;
+          break;
+        }
+      }
+      if (victimKey === null) {
+        break;
+      }
+      const victim = diffModelCache.get(victimKey);
+      diffModelCache.delete(victimKey);
+      victim?.original.dispose();
+      victim?.modified.dispose();
+    }
+  }
+
+  function saveCurrentViewState(): void {
+    if (!diffEditor || activeCacheKey === null) {
+      return;
+    }
+    const currentEntry = diffModelCache.get(activeCacheKey);
+    if (
+      currentEntry &&
+      currentEntry.original === originalModel &&
+      currentEntry.modified === modifiedModel
+    ) {
+      currentEntry.originalViewState = diffEditor.getOriginalEditor().saveViewState();
+      currentEntry.modifiedViewState = diffEditor.getModifiedEditor().saveViewState();
+    }
+  }
 
   const originalHeading = computed(() => {
     const base = t("workspace.stage.diffOriginalLabel");
@@ -143,16 +204,58 @@
     if (!monaco || !diffEditor) {
       return;
     }
+    const nextKey = resolveCacheKey();
     const lang = props.language || "plaintext";
+    const switchingKey = activeCacheKey !== nextKey;
+    if (switchingKey) {
+      saveCurrentViewState();
+    }
+
+    const cached = diffModelCache.get(nextKey);
+    if (cached) {
+      if (cached.original.getValue() !== props.originalContent) {
+        cached.original.setValue(props.originalContent);
+      }
+      if (cached.modified.getValue() !== props.modifiedContent) {
+        cached.modified.setValue(props.modifiedContent);
+      }
+      if (cached.language !== lang) {
+        monaco.editor.setModelLanguage(cached.original, lang);
+        monaco.editor.setModelLanguage(cached.modified, lang);
+        cached.language = lang;
+      }
+      touchCacheEntry(nextKey, cached);
+      if (originalModel !== cached.original || modifiedModel !== cached.modified) {
+        originalModel = cached.original;
+        modifiedModel = cached.modified;
+        activeCacheKey = nextKey;
+        diffEditor.setModel({ original: cached.original, modified: cached.modified });
+        if (cached.originalViewState) {
+          diffEditor.getOriginalEditor().restoreViewState(cached.originalViewState);
+        }
+        if (cached.modifiedViewState) {
+          diffEditor.getModifiedEditor().restoreViewState(cached.modifiedViewState);
+        }
+      }
+      currentChangeIndex = 0;
+      refreshLineChanges();
+      return;
+    }
+
     const nextOriginal = monaco.editor.createModel(props.originalContent, lang);
     const nextModified = monaco.editor.createModel(props.modifiedContent, lang);
-    const prevOriginal = originalModel;
-    const prevModified = modifiedModel;
+    touchCacheEntry(nextKey, {
+      original: nextOriginal,
+      modified: nextModified,
+      language: lang,
+      originalViewState: null,
+      modifiedViewState: null,
+    });
     originalModel = nextOriginal;
     modifiedModel = nextModified;
+    activeCacheKey = nextKey;
     diffEditor.setModel({ original: nextOriginal, modified: nextModified });
-    prevOriginal?.dispose();
-    prevModified?.dispose();
+    evictOverflowModels(nextKey);
     currentChangeIndex = 0;
     refreshLineChanges();
   }
@@ -201,9 +304,18 @@
         return;
       }
       monaco = mod;
+      const initialKey = resolveCacheKey();
       const lang = props.language || "plaintext";
       originalModel = mod.editor.createModel(props.originalContent, lang);
       modifiedModel = mod.editor.createModel(props.modifiedContent, lang);
+      activeCacheKey = initialKey;
+      touchCacheEntry(initialKey, {
+        original: originalModel,
+        modified: modifiedModel,
+        language: lang,
+        originalViewState: null,
+        modifiedViewState: null,
+      });
       diffEditor = mod.editor.createDiffEditor(containerRef.value, buildDiffViewOptions());
       diffEditor.setModel({ original: originalModel, modified: modifiedModel });
       updateListener = diffEditor.onDidUpdateDiff(() => {
@@ -223,7 +335,15 @@
   }
 
   watch(
-    () => [props.originalContent, props.modifiedContent, props.language, props.path] as const,
+    () =>
+      [
+        props.originalContent,
+        props.modifiedContent,
+        props.language,
+        props.path,
+        props.rootLabel,
+        props.cacheKey,
+      ] as const,
     () => {
       syncModels();
     },
@@ -246,12 +366,26 @@
     stopThemeObserver = null;
     updateListener?.dispose();
     updateListener = null;
+    diffEditor?.setModel(null);
     diffEditor?.dispose();
     diffEditor = null;
-    originalModel?.dispose();
+    const disposedModels = new Set<Monaco.editor.ITextModel>();
+    for (const entry of diffModelCache.values()) {
+      entry.original.dispose();
+      entry.modified.dispose();
+      disposedModels.add(entry.original);
+      disposedModels.add(entry.modified);
+    }
+    diffModelCache.clear();
+    if (originalModel && !disposedModels.has(originalModel)) {
+      originalModel.dispose();
+    }
+    if (modifiedModel && !disposedModels.has(modifiedModel)) {
+      modifiedModel.dispose();
+    }
     originalModel = null;
-    modifiedModel?.dispose();
     modifiedModel = null;
+    activeCacheKey = null;
   });
 
   defineExpose({ nextChange, previousChange });
