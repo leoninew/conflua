@@ -55,7 +55,7 @@ Conflua 采用「本地主机托管 + 多端按需接入」架构：
 ```bash
 make deps               # 安装后端、Web 与帮助站依赖
 make web                # 启动前端开发服务 (http://localhost:9080)
-make webapi             # 启动后端服务 (http://127.0.0.1:9081，默认 SQLite)
+make webapi             # 启动 Rust conflua-server 后端服务 (http://127.0.0.1:9081，默认 SQLite)
 make desktop            # 构建前端并启动开发态桌面应用（Tauri 2）
 make doc                # 预览中英帮助文档 (http://127.0.0.1:9083/conflua/)
 make check              # Python / Web / Rust 类型、lint 与格式检查

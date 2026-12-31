@@ -565,3 +565,56 @@ def test_version_bump_files_and_expected_assets_include_desktop_and_android(
         "conflua-0.240.0-android.apk",
         "conflua-0.240.0-android.apk.sha256",
     )
+
+
+def test_read_package_version_uses_root_cargo_toml_without_python_package(
+    release_mod: ModuleType, tmp_path: Path
+) -> None:
+    (tmp_path / "Cargo.toml").write_text(
+        '[workspace]\nmembers = ["desktop"]\n\n[workspace.package]\nversion = "0.251.0"\n',
+        encoding="utf-8",
+    )
+    assert not (tmp_path / "src/conflua/__init__.py").exists()
+    assert release_mod.read_package_version(tmp_path) == "0.251.0"
+
+
+def test_github_draft_stages_without_python_package_init(
+    release_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for rel_path in release_mod.VERSION_BUMP_FILES:
+        if rel_path == "src/conflua/__init__.py":
+            continue
+        full = tmp_path / rel_path
+        full.parent.mkdir(parents=True, exist_ok=True)
+        full.write_text("x", encoding="utf-8")
+
+    commands: list[list[str]] = []
+
+    def fake_run_cmd(args: Any, **kw: Any) -> subprocess.CompletedProcess[str]:
+        cmd = list(args)
+        commands.append(cmd)
+        if cmd[:2] == ["git", "status"]:
+            return _ok_proc("")
+        if cmd[:2] == ["git", "rev-parse"]:
+            return _ok_proc("develop\n")
+        if cmd[:2] == ["git", "tag"] and cmd[2:3] == ["-l"]:
+            return _ok_proc("")
+        if cmd[:3] == ["git", "diff", "--cached"]:
+            return _ok_proc("Cargo.toml\nCargo.lock\n")
+        if len(cmd) >= 2 and str(cmd[1]).endswith("version_calc.py"):
+            return _ok_proc("version: 0.252.0\nandroid_version_code: 252000\n")
+        return _ok_proc()
+
+    monkeypatch.setattr(release_mod, "run_cmd", fake_run_cmd)
+    code = release_mod.run_github_draft(
+        repo_root=tmp_path,
+        explicit_version=None,
+        dry_run=False,
+        create_tag=False,
+        github_remote="github",
+        gitee_remote="gitee",
+    )
+    assert code == 0
+    add_cmd = next(cmd for cmd in commands if cmd[:3] == ["git", "add", "--"])
+    assert "Cargo.toml" in add_cmd
+    assert "src/conflua/__init__.py" not in add_cmd

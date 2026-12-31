@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import tomllib
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
@@ -21,9 +22,20 @@ from typing import Any
 
 import pytest
 
-from conflua import __version__
 
-EXPECTED_VERSION = __version__
+def _read_workspace_version() -> str:
+    cargo_toml = Path(__file__).resolve().parents[2] / "Cargo.toml"
+    with cargo_toml.open("rb") as file:
+        data = tomllib.load(file)
+    workspace = data.get("workspace")
+    package = workspace.get("package") if isinstance(workspace, dict) else None
+    version = package.get("version") if isinstance(package, dict) else None
+    if not isinstance(version, str) or not version.strip():
+        raise RuntimeError(f"Missing [workspace.package].version in {cargo_toml}")
+    return version.strip()
+
+
+EXPECTED_VERSION = _read_workspace_version()
 EXPECTED_SQLITE_REVISION = "sqlite_dispatch_leases_20261228"
 RUST_SQLITE_REVISION = "sqlite_perf_indexes_20261231"
 EXPECTED_SQLITE_TABLES = frozenset(

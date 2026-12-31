@@ -364,9 +364,9 @@ def test_project_version_requires_each_plugin_manifest_to_match(
 ) -> None:
     plugin = tmp_path / "plugins/conflua"
     create_plugin_manifests(plugin, "0.48.2")
+    _write_tauri_version_files(tmp_path, "0.48.2")
     (plugin / relative).write_text('{"name": "conflua", "version": "0.1.0"}', encoding="utf-8")
     monkeypatch.setattr(binary, "ROOT", tmp_path)
-    monkeypatch.setattr(binary, "__version__", "0.48.2")
 
     with pytest.raises(ValueError, match="Plugin version '0.1.0' does not match"):
         binary.project_version()
@@ -663,15 +663,23 @@ def test_resolve_web_build_command_prefers_pnpm_then_corepack(binary: ModuleType
         binary.resolve_web_build_command(env, which=lambda name, path=None: None)
 
 
-def _write_tauri_version_files(root: Path, version: str) -> None:
+def _write_tauri_version_files(
+    root: Path, version: str, *, workspace_inherit: bool = False
+) -> None:
+    (root / "Cargo.toml").write_text(
+        f'[workspace]\nmembers = ["desktop"]\n\n[workspace.package]\nversion = "{version}"\n',
+        encoding="utf-8",
+    )
     desktop = root / "desktop"
     desktop.mkdir(parents=True, exist_ok=True)
     (desktop / "tauri.conf.json").write_text(
         json.dumps({"productName": "Conflua", "version": version}), encoding="utf-8"
     )
+    cargo_version_line = (
+        "version.workspace = true" if workspace_inherit else f'version = "{version}"'
+    )
     (desktop / "Cargo.toml").write_text(
-        f'[package]\nname = "conflua-desktop"\nversion = "{version}"\n\n'
-        '[dependencies]\nurl = "2"\n',
+        f'[package]\nname = "conflua-desktop"\n{cargo_version_line}\n\n[dependencies]\nurl = "2"\n',
         encoding="utf-8",
     )
 
@@ -680,11 +688,11 @@ def test_project_version_checks_tauri_config_and_cargo_toml(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     create_plugin_manifests(tmp_path / "plugins/conflua", "0.48.2")
-    _write_tauri_version_files(tmp_path, "0.48.2")
+    _write_tauri_version_files(tmp_path, "0.48.2", workspace_inherit=True)
     monkeypatch.setattr(binary, "ROOT", tmp_path)
-    monkeypatch.setattr(binary, "__version__", "0.48.2")
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
     monkeypatch.delenv("GITHUB_REF_TYPE", raising=False)
+    assert not (tmp_path / "src/conflua/__init__.py").exists()
     assert binary.project_version() == "0.48.2"
 
     (tmp_path / "desktop/tauri.conf.json").write_text(

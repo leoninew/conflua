@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use conflua_domain::config::default_user_data_root;
+use conflua_domain::config::{default_user_data_root, resolve_path};
 use conflua_domain::tsid::configure_tsid_node;
-use conflua_http::runtime_adapter::start_live_runtimes_with_schema;
+use conflua_http::runtime_adapter::start_live_runtimes_with_schema_and_images_root;
 use conflua_http::{build_app, prepare_remote_access, AppConfig, AppState};
 use conflua_storage::{
     migrate_postgres, migrate_sqlite, normalize_database_url, open_postgres_pool_with_config,
@@ -17,6 +17,25 @@ use tracing_subscriber::EnvFilter;
 const DEFAULT_HOST: &str = "127.0.0.1";
 const DEFAULT_PORT: u16 = 9081;
 const DEFAULT_DATABASE_URL: &str = "sqlite+pysqlite:///./data/conflua.db";
+const DEFAULT_IMAGES_BACKEND: &str = "local";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServerRuntimeConfig {
+    path_root: PathBuf,
+    host: String,
+    port: u16,
+    database_url: String,
+    pg_schema: String,
+    sqlite_busy_timeout_ms: u64,
+    tsid_node: u16,
+    auto_migrate: bool,
+    data_root: PathBuf,
+    images_backend: String,
+    images_root: PathBuf,
+    static_dir: PathBuf,
+    remote_auto_enable: bool,
+    remote_access_visible: bool,
+}
 
 fn load_dotenv(path: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
@@ -31,12 +50,131 @@ fn load_dotenv(path: &Path) -> HashMap<String, String> {
     map
 }
 
-fn env_or_dotenv(key: &str, dotenv: &HashMap<String, String>) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .or_else(|| dotenv.get(key).cloned())
+fn lookup_setting(
+    key: &str,
+    env_map: &HashMap<String, String>,
+    dotenv: &HashMap<String, String>,
+) -> Option<String> {
+    env_map
+        .get(key)
+        .or_else(|| dotenv.get(key))
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+fn parse_bool_setting(key: &str, raw: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(format!(
+            "invalid boolean value for {key}: {other:?} (expected true/false/1/0/yes/no/on/off)"
+        )),
+    }
+}
+
+fn resolve_profile_paths(
+    profile: Option<&str>,
+    cwd: &Path,
+    default_user_root: &Path,
+) -> (PathBuf, PathBuf) {
+    if let Some(p) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+        (cwd.join(format!(".env.{p}")), cwd.to_path_buf())
+    } else {
+        (
+            default_user_root.join(".env"),
+            default_user_root.to_path_buf(),
+        )
+    }
+}
+
+impl ServerRuntimeConfig {
+    fn from_env_and_dotenv(
+        profile: Option<&str>,
+        cwd: &Path,
+        default_user_root: &Path,
+        env_map: &HashMap<String, String>,
+        dotenv: &HashMap<String, String>,
+    ) -> Result<Self, String> {
+        let normalized_profile = profile.map(str::trim).filter(|s| !s.is_empty());
+        let (_, path_root) = resolve_profile_paths(normalized_profile, cwd, default_user_root);
+
+        let host = lookup_setting("CONFLUA_SERVER__HOST", env_map, dotenv)
+            .unwrap_or_else(|| DEFAULT_HOST.to_string());
+        let port: u16 = lookup_setting("CONFLUA_SERVER__PORT", env_map, dotenv)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(DEFAULT_PORT);
+        let database_url = lookup_setting("CONFLUA_DATABASE__URL", env_map, dotenv)
+            .unwrap_or_else(|| DEFAULT_DATABASE_URL.to_string());
+        let pg_schema = lookup_setting("CONFLUA_DATABASE__POSTGRESQL_SCHEMA", env_map, dotenv)
+            .unwrap_or_else(|| "public".to_string());
+        let sqlite_busy_timeout_ms: u64 =
+            lookup_setting("CONFLUA_DATABASE__SQLITE_BUSY_TIMEOUT_MS", env_map, dotenv)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(DEFAULT_SQLITE_BUSY_TIMEOUT_MS);
+        let tsid_node: u16 = lookup_setting("CONFLUA_DATABASE__TSID_NODE", env_map, dotenv)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+
+        let auto_migrate = match lookup_setting("CONFLUA_DATABASE__AUTO_MIGRATE", env_map, dotenv) {
+            Some(raw) => parse_bool_setting("CONFLUA_DATABASE__AUTO_MIGRATE", &raw)?,
+            None => true,
+        };
+
+        let (data_root, uses_custom_data_root) =
+            match lookup_setting("CONFLUA_DATA__DIRECTORY", env_map, dotenv) {
+                Some(raw) => (resolve_path(Path::new(&raw), &path_root), true),
+                None if normalized_profile.is_some() => (path_root.join("data"), true),
+                None => (default_user_root.to_path_buf(), false),
+            };
+
+        let images_backend = lookup_setting("CONFLUA_IMAGES__BACKEND", env_map, dotenv)
+            .unwrap_or_else(|| DEFAULT_IMAGES_BACKEND.to_string())
+            .to_ascii_lowercase();
+        if images_backend != DEFAULT_IMAGES_BACKEND {
+            return Err(format!(
+                "unsupported CONFLUA_IMAGES__BACKEND: {images_backend:?} (only \"local\" is supported)"
+            ));
+        }
+
+        let images_root = match lookup_setting("CONFLUA_IMAGES__LOCAL__DIRECTORY", env_map, dotenv)
+        {
+            Some(raw) => resolve_path(Path::new(&raw), &path_root),
+            None if uses_custom_data_root => data_root.join("rooms"),
+            None => data_root.join("data").join("rooms"),
+        };
+
+        let static_dir = match lookup_setting("CONFLUA_STATIC__DIRECTORY", env_map, dotenv) {
+            Some(raw) => resolve_path(Path::new(&raw), cwd),
+            None => path_root.join("web").join("dist"),
+        };
+
+        let remote_auto_enable = lookup_setting("CONFLUA_REMOTE_ACCESS__ENABLED", env_map, dotenv)
+            .map(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            .unwrap_or(false);
+
+        let remote_access_visible =
+            match lookup_setting("CONFLUA_REMOTE_ACCESS__VISIBLE", env_map, dotenv) {
+                Some(raw) => parse_bool_setting("CONFLUA_REMOTE_ACCESS__VISIBLE", &raw)?,
+                None => true,
+            };
+
+        Ok(Self {
+            path_root,
+            host,
+            port,
+            database_url,
+            pg_schema,
+            sqlite_busy_timeout_ms,
+            tsid_node,
+            auto_migrate,
+            data_root,
+            images_backend,
+            images_root,
+            static_dir,
+            remote_auto_enable,
+            remote_access_visible,
+        })
+    }
 }
 
 fn init_logging() {
@@ -52,45 +190,36 @@ fn init_logging() {
 async fn main() {
     init_logging();
 
-    let user_root = default_user_data_root().unwrap_or_else(|| PathBuf::from(".conflua"));
-    let profile = std::env::var("CONFLUA_PROFILE")
-        .ok()
+    let default_user_root = default_user_data_root().unwrap_or_else(|| PathBuf::from(".conflua"));
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let env_map: HashMap<String, String> = std::env::vars().collect();
+    let profile = env_map
+        .get("CONFLUA_PROFILE")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
-    let (dotenv_path, path_root) = if let Some(ref p) = profile {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        (cwd.join(format!(".env.{p}")), cwd)
-    } else {
-        (user_root.join(".env"), user_root.clone())
-    };
+    let (dotenv_path, _) = resolve_profile_paths(profile.as_deref(), &cwd, &default_user_root);
     let dotenv = load_dotenv(&dotenv_path);
+    let runtime_cfg = match ServerRuntimeConfig::from_env_and_dotenv(
+        profile.as_deref(),
+        &cwd,
+        &default_user_root,
+        &env_map,
+        &dotenv,
+    ) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::error!(error = %err, "invalid server configuration");
+            std::process::exit(2);
+        }
+    };
 
-    let host =
-        env_or_dotenv("CONFLUA_SERVER__HOST", &dotenv).unwrap_or_else(|| DEFAULT_HOST.to_string());
-    let port: u16 = env_or_dotenv("CONFLUA_SERVER__PORT", &dotenv)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_PORT);
-    let db_url_raw = env_or_dotenv("CONFLUA_DATABASE__URL", &dotenv)
-        .unwrap_or_else(|| DEFAULT_DATABASE_URL.to_string());
-    let pg_schema = env_or_dotenv("CONFLUA_DATABASE__POSTGRESQL_SCHEMA", &dotenv)
-        .unwrap_or_else(|| "public".to_string());
-    let busy_timeout_ms: u64 = env_or_dotenv("CONFLUA_DATABASE__SQLITE_BUSY_TIMEOUT_MS", &dotenv)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(DEFAULT_SQLITE_BUSY_TIMEOUT_MS);
-    let tsid_node: u16 = env_or_dotenv("CONFLUA_DATABASE__TSID_NODE", &dotenv)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    if let Err(err) = configure_tsid_node(tsid_node) {
+    if let Err(err) = configure_tsid_node(runtime_cfg.tsid_node) {
         tracing::error!(error = err, "invalid TSID node configuration");
         std::process::exit(2);
     }
 
-    let static_dir = env_or_dotenv("CONFLUA_STATIC__DIRECTORY", &dotenv)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| path_root.join("web").join("dist"));
-
-    let parsed = match normalize_database_url(&db_url_raw, &path_root) {
+    let parsed = match normalize_database_url(&runtime_cfg.database_url, &runtime_cfg.path_root) {
         Ok(p) => p,
         Err(err) => {
             tracing::error!(error = %err, "invalid database URL");
@@ -98,25 +227,38 @@ async fn main() {
         }
     };
 
+    let sqlite_db_path = match &parsed {
+        ParsedDatabaseUrl::Sqlite { file_path, .. } => file_path.clone(),
+        ParsedDatabaseUrl::Postgres { .. } => None,
+    };
+
     let pool = match &parsed {
         ParsedDatabaseUrl::Sqlite { file_path, .. } => {
-            let sqlite_pool = match open_sqlite_pool(file_path.as_deref(), busy_timeout_ms, 8).await
-            {
-                Ok(p) => p,
-                Err(err) => {
-                    tracing::error!(error = %err, "failed to open SQLite pool");
+            let sqlite_pool =
+                match open_sqlite_pool(file_path.as_deref(), runtime_cfg.sqlite_busy_timeout_ms, 8)
+                    .await
+                {
+                    Ok(p) => p,
+                    Err(err) => {
+                        tracing::error!(error = %err, "failed to open SQLite pool");
+                        std::process::exit(5);
+                    }
+                };
+            if runtime_cfg.auto_migrate {
+                if let Err(err) = migrate_sqlite(&sqlite_pool).await {
+                    tracing::error!(error = %err, "failed to migrate SQLite database");
                     std::process::exit(5);
                 }
-            };
-            if let Err(err) = migrate_sqlite(&sqlite_pool).await {
-                tracing::error!(error = %err, "failed to migrate SQLite database");
-                std::process::exit(5);
+            } else {
+                tracing::info!(
+                    "skipping SQLite auto-migration (CONFLUA_DATABASE__AUTO_MIGRATE=false)"
+                );
             }
             DbPool::Sqlite(sqlite_pool)
         }
         ParsedDatabaseUrl::Postgres { url, .. } => {
             let mut cfg = PostgresPoolConfig::new(url);
-            cfg.schema = pg_schema.clone();
+            cfg.schema = runtime_cfg.pg_schema.clone();
             let pg_pool = match open_postgres_pool_with_config(&cfg).await {
                 Ok(p) => p,
                 Err(err) => {
@@ -124,20 +266,26 @@ async fn main() {
                     std::process::exit(5);
                 }
             };
-            if let Err(err) = migrate_postgres(&pg_pool, &pg_schema).await {
-                tracing::error!(error = %parsed.redact(&err.to_string()), "failed to migrate PostgreSQL database");
-                std::process::exit(5);
+            if runtime_cfg.auto_migrate {
+                if let Err(err) = migrate_postgres(&pg_pool, &runtime_cfg.pg_schema).await {
+                    tracing::error!(error = %parsed.redact(&err.to_string()), "failed to migrate PostgreSQL database");
+                    std::process::exit(5);
+                }
+            } else {
+                tracing::info!(
+                    "skipping PostgreSQL auto-migration (CONFLUA_DATABASE__AUTO_MIGRATE=false)"
+                );
             }
             DbPool::Postgres(pg_pool)
         }
     };
 
-    let remote_auto_enable = env_or_dotenv("CONFLUA_REMOTE_ACCESS__ENABLED", &dotenv)
-        .map(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-        .unwrap_or(false);
-
-    let mut config = AppConfig::new(user_root.clone(), static_dir);
-    config.remote_access_visible = true;
+    let mut config = AppConfig::new(
+        runtime_cfg.data_root.clone(),
+        runtime_cfg.static_dir.clone(),
+    );
+    config.images_root = Some(runtime_cfg.images_root.clone());
+    config.remote_access_visible = runtime_cfg.remote_access_visible;
     let storage = Storage::new(pool.clone());
     let state = match AppState::new(config, storage.clone()) {
         Ok(s) => s,
@@ -147,9 +295,9 @@ async fn main() {
         }
     };
     let remote_handle = match prepare_remote_access(
-        &user_root,
+        &runtime_cfg.data_root,
         state.preferences.clone(),
-        remote_auto_enable,
+        runtime_cfg.remote_auto_enable,
     )
     .await
     {
@@ -164,10 +312,10 @@ async fn main() {
         .with_remote_access(remote_handle.port())
         .with_remote_manager(remote_handle.manager().clone());
 
-    let bind_addr: SocketAddr = match format!("{host}:{port}").parse() {
+    let bind_addr: SocketAddr = match format!("{}:{}", runtime_cfg.host, runtime_cfg.port).parse() {
         Ok(addr) => addr,
         Err(err) => {
-            tracing::error!(host, port, error = %err, "invalid bind address");
+            tracing::error!(host = %runtime_cfg.host, port = runtime_cfg.port, error = %err, "invalid bind address");
             std::process::exit(2);
         }
     };
@@ -180,18 +328,24 @@ async fn main() {
     };
     let local_addr = listener.local_addr().unwrap_or(bind_addr);
     let url = format!("http://{local_addr}");
-    let (runtime_adapter, runtime_handle) = start_live_runtimes_with_schema(
+    let (runtime_adapter, runtime_handle) = start_live_runtimes_with_schema_and_images_root(
         &url,
-        user_root,
+        runtime_cfg.data_root.clone(),
         storage,
         state.preferences.clone(),
-        Some(pg_schema),
+        Some(runtime_cfg.pg_schema.clone()),
+        Some(runtime_cfg.images_root.clone()),
+        sqlite_db_path,
     );
     let state = state.with_runtime_adapter(runtime_adapter);
 
     tracing::info!(
         url = %url,
         backend = pool.backend().as_str(),
+        data_root = %runtime_cfg.data_root.display(),
+        images_backend = %runtime_cfg.images_backend,
+        images_root = %runtime_cfg.images_root.display(),
+        auto_migrate = runtime_cfg.auto_migrate,
         "conflua-server started"
     );
 
@@ -234,5 +388,175 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map_of(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn profile_defaults_isolate_data_and_images_from_user_home() {
+        let cwd = Path::new("/workspace/conflua");
+        let home_root = Path::new("/home/dev/.conflua");
+        let (dotenv_path, path_root) = resolve_profile_paths(Some("debug"), cwd, home_root);
+        assert_eq!(dotenv_path, cwd.join(".env.debug"));
+        assert_eq!(path_root, cwd);
+
+        let cfg = ServerRuntimeConfig::from_env_and_dotenv(
+            Some("debug"),
+            cwd,
+            home_root,
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(cfg.data_root, cwd.join("data"));
+        assert_eq!(cfg.images_root, cwd.join("data").join("rooms"));
+        assert_eq!(cfg.static_dir, cwd.join("web").join("dist"));
+        assert_eq!(cfg.images_backend, "local");
+        assert!(cfg.auto_migrate);
+        assert!(cfg.remote_access_visible);
+    }
+
+    #[test]
+    fn no_profile_keeps_default_user_root_layout() {
+        let cwd = Path::new("/srv/app");
+        let home_root = Path::new("/home/app/.conflua");
+        let (dotenv_path, path_root) = resolve_profile_paths(None, cwd, home_root);
+        assert_eq!(dotenv_path, home_root.join(".env"));
+        assert_eq!(path_root, home_root);
+
+        let cfg = ServerRuntimeConfig::from_env_and_dotenv(
+            None,
+            cwd,
+            home_root,
+            &HashMap::new(),
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(cfg.data_root, home_root);
+        assert_eq!(cfg.images_root, home_root.join("data").join("rooms"));
+        assert_eq!(cfg.static_dir, home_root.join("web").join("dist"));
+    }
+
+    #[test]
+    fn resolves_relative_and_absolute_paths_and_env_precedence() {
+        let cwd = Path::new("/workspace/conflua");
+        let home_root = Path::new("/home/dev/.conflua");
+        let dotenv = map_of(&[
+            ("CONFLUA_DATA__DIRECTORY", "./dev-data"),
+            ("CONFLUA_IMAGES__LOCAL__DIRECTORY", "./dev-images"),
+            ("CONFLUA_STATIC__DIRECTORY", "./static"),
+            ("CONFLUA_DATABASE__AUTO_MIGRATE", "false"),
+            ("CONFLUA_REMOTE_ACCESS__VISIBLE", "false"),
+            ("CONFLUA_IMAGES__BACKEND", "local"),
+        ]);
+        let cfg = ServerRuntimeConfig::from_env_and_dotenv(
+            Some("debug"),
+            cwd,
+            home_root,
+            &map_of(&[]),
+            &dotenv,
+        )
+        .unwrap();
+        assert_eq!(cfg.data_root, cwd.join("dev-data"));
+        assert_eq!(cfg.images_root, cwd.join("dev-images"));
+        assert_eq!(cfg.static_dir, cwd.join("static"));
+        assert!(!cfg.auto_migrate);
+        assert!(!cfg.remote_access_visible);
+
+        let env_overrides = map_of(&[
+            ("CONFLUA_DATA__DIRECTORY", "/var/lib/conflua"),
+            ("CONFLUA_DATABASE__AUTO_MIGRATE", "1"),
+            ("CONFLUA_REMOTE_ACCESS__VISIBLE", "yes"),
+        ]);
+        let overridden =
+            ServerRuntimeConfig::from_env_and_dotenv(None, cwd, home_root, &env_overrides, &dotenv)
+                .unwrap();
+        assert_eq!(overridden.data_root, PathBuf::from("/var/lib/conflua"));
+        assert_eq!(overridden.images_root, home_root.join("dev-images"));
+        assert_eq!(overridden.static_dir, cwd.join("static"));
+        assert!(overridden.auto_migrate);
+        assert!(overridden.remote_access_visible);
+    }
+
+    #[test]
+    fn no_profile_container_static_dir_resolves_against_cwd() {
+        let cwd = Path::new("/app");
+        let home_root = Path::new("/home/appuser/.conflua");
+        let env_map = map_of(&[("CONFLUA_STATIC__DIRECTORY", "./static")]);
+        let cfg = ServerRuntimeConfig::from_env_and_dotenv(
+            None,
+            cwd,
+            home_root,
+            &env_map,
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(cfg.static_dir, PathBuf::from("/app/static"));
+        assert_eq!(cfg.data_root, home_root);
+        assert_eq!(cfg.images_root, home_root.join("data").join("rooms"));
+    }
+
+    #[test]
+    fn explicit_data_dir_without_images_dir_defaults_images_under_data_dir() {
+        let cwd = Path::new("/srv/app");
+        let home_root = Path::new("/home/app/.conflua");
+        let dotenv = map_of(&[("CONFLUA_DATA__DIRECTORY", "/var/lib/conflua-data")]);
+        let cfg =
+            ServerRuntimeConfig::from_env_and_dotenv(None, cwd, home_root, &map_of(&[]), &dotenv)
+                .unwrap();
+        assert_eq!(cfg.data_root, PathBuf::from("/var/lib/conflua-data"));
+        assert_eq!(
+            cfg.images_root,
+            PathBuf::from("/var/lib/conflua-data/rooms")
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_images_backend_and_boolean_settings() {
+        let cwd = Path::new("/workspace");
+        let home_root = Path::new("/home/dev/.conflua");
+
+        let bad_backend = map_of(&[("CONFLUA_IMAGES__BACKEND", "s3")]);
+        let err = ServerRuntimeConfig::from_env_and_dotenv(
+            Some("debug"),
+            cwd,
+            home_root,
+            &bad_backend,
+            &map_of(&[]),
+        )
+        .unwrap_err();
+        assert!(err.contains("CONFLUA_IMAGES__BACKEND"));
+
+        let bad_migrate = map_of(&[("CONFLUA_DATABASE__AUTO_MIGRATE", "maybe")]);
+        let err = ServerRuntimeConfig::from_env_and_dotenv(
+            Some("debug"),
+            cwd,
+            home_root,
+            &bad_migrate,
+            &map_of(&[]),
+        )
+        .unwrap_err();
+        assert!(err.contains("CONFLUA_DATABASE__AUTO_MIGRATE"));
+
+        let bad_visible = map_of(&[("CONFLUA_REMOTE_ACCESS__VISIBLE", "nope")]);
+        let err = ServerRuntimeConfig::from_env_and_dotenv(
+            Some("debug"),
+            cwd,
+            home_root,
+            &bad_visible,
+            &map_of(&[]),
+        )
+        .unwrap_err();
+        assert!(err.contains("CONFLUA_REMOTE_ACCESS__VISIBLE"));
     }
 }

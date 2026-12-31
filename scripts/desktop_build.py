@@ -29,10 +29,15 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from dotenv import dotenv_values
 
-from conflua import __version__
-from conflua.resources import (
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from project_meta import (  # noqa: E402
     CONFLUA_PLUGIN_DIR,
     CONFLUA_PLUGIN_MANIFESTS,
+    read_tauri_cargo_version,
+    read_workspace_version,
     validate_conflua_marketplace,
     validate_conflua_plugin_versions,
 )
@@ -80,9 +85,6 @@ MACOS_SIGNING_ENV_KEYS = frozenset(
     }
 )
 MACOS_SIGNING_MODE = Literal["p12", "keychain", "adhoc"]
-_TOML_SECTION_HEADER_RE = re.compile(r"^[ \t]*\[", re.MULTILINE)
-_TOML_PACKAGE_HEADER_RE = re.compile(r"^[ \t]*\[package\][ \t]*(?:#.*)?$", re.MULTILINE)
-_TOML_VERSION_RE = re.compile(r'^[ \t]*version[ \t]*=[ \t]*"([^"]+)"[ \t]*$', re.MULTILINE)
 _FIND_IDENTITY_LINE_RE = re.compile(
     r'^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"([^"]+)"(?:\s+\([^)]*\))?\s*$'
 )
@@ -137,20 +139,6 @@ PLUGIN_MANIFESTS = CONFLUA_PLUGIN_MANIFESTS
 StepRunner = Callable[[str, Sequence[str], Path, dict[str, str]], None]
 
 
-def _read_cargo_package_version(cargo_toml: Path) -> str:
-    content = cargo_toml.read_text(encoding="utf-8")
-    headers = list(_TOML_PACKAGE_HEADER_RE.finditer(content))
-    if len(headers) != 1:
-        raise ValueError(f"Expected one [package] section in {cargo_toml}")
-    body_start = headers[0].end()
-    next_header = _TOML_SECTION_HEADER_RE.search(content, body_start)
-    body_end = next_header.start() if next_header is not None else len(content)
-    matches = list(_TOML_VERSION_RE.finditer(content[body_start:body_end]))
-    if len(matches) != 1:
-        raise ValueError(f"Expected one [package] version in {cargo_toml}")
-    return matches[0].group(1)
-
-
 def validate_tauri_versions(repo_root: Path, version: str) -> None:
     tauri_conf = repo_root / TAURI_CONFIG_FILE
     if not tauri_conf.is_file():
@@ -164,10 +152,7 @@ def validate_tauri_versions(repo_root: Path, version: str) -> None:
             f"Tauri config version {conf_version!r} does not match project version {version!r}"
         )
 
-    cargo_toml = repo_root / TAURI_CARGO_MANIFEST
-    if not cargo_toml.is_file():
-        raise FileNotFoundError(f"Tauri Cargo manifest not found: {cargo_toml}")
-    cargo_version = _read_cargo_package_version(cargo_toml)
+    cargo_version = read_tauri_cargo_version(repo_root)
     if cargo_version != version:
         raise ValueError(
             f"Tauri Cargo.toml version {cargo_version!r} does not match project version {version!r}"
@@ -175,9 +160,7 @@ def validate_tauri_versions(repo_root: Path, version: str) -> None:
 
 
 def project_version() -> str:
-    version = __version__
-    if not version:
-        raise ValueError("Runtime version in src/conflua/__init__.py must be non-empty")
+    version = read_workspace_version(ROOT)
     validate_plugin_versions(ROOT / PLUGIN_PATH, version)
     validate_tauri_versions(ROOT, version)
     tag = os.environ.get("CI_COMMIT_TAG")
@@ -1423,7 +1406,7 @@ def build_tauri_package(
                 sidecar_dir=package_dir,
                 shell_binary=shell_source,
                 app_bundle=app_bundle,
-                version=version or __version__,
+                version=version or read_workspace_version(repo_root),
                 icon_generator=icon_generator,
             )
             if sign_macos:

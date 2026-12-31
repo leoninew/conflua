@@ -166,6 +166,7 @@ pub struct AppConfig {
     pub image_max_bytes: usize,
     pub static_dir: PathBuf,
     pub user_root: PathBuf,
+    pub images_root: Option<PathBuf>,
     pub remote_access_visible: bool,
 }
 
@@ -178,8 +179,15 @@ impl AppConfig {
             image_max_bytes: 10 * 1024 * 1024,
             static_dir,
             user_root,
+            images_root: None,
             remote_access_visible: false,
         }
+    }
+
+    pub fn effective_images_root(&self) -> PathBuf {
+        self.images_root
+            .clone()
+            .unwrap_or_else(|| self.user_root.join("data").join("rooms"))
     }
 }
 
@@ -211,7 +219,7 @@ impl AppState {
         let prefs_path = config.user_root.join("preferences.json");
         let ui_order_path = config.user_root.join("ui-order.json");
         let read_cursors_path = config.user_root.join("read-cursors.json");
-        let images_root = config.user_root.join("data").join("rooms");
+        let images_root = config.effective_images_root();
         let images = LocalImageStore::new(images_root, None, config.image_max_bytes)?;
         Ok(Self {
             config: Arc::new(config),
@@ -369,5 +377,18 @@ mod tests {
         assert!(tracker.should_persist_member_seen_at("r1:c1:m1", t0));
         assert!(!tracker.should_persist_member_seen_at("r1:c1:m1", t0 + Duration::from_secs(29)));
         assert!(tracker.should_persist_member_seen_at("r1:c1:m1", t0 + Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn app_config_effective_images_root_defaults_and_honors_override() {
+        let mut cfg = AppConfig::new(PathBuf::from("/data/root"), PathBuf::from("/static"));
+        assert_eq!(cfg.images_root, None);
+        assert_eq!(
+            cfg.effective_images_root(),
+            PathBuf::from("/data/root/data/rooms")
+        );
+
+        cfg.images_root = Some(PathBuf::from("/custom/rooms"));
+        assert_eq!(cfg.effective_images_root(), PathBuf::from("/custom/rooms"));
     }
 }

@@ -2182,6 +2182,40 @@ pub fn start_live_runtimes_with_schema(
     preferences: Arc<PreferencesStore>,
     pg_schema: Option<String>,
 ) -> (Arc<LiveRuntimeAdapter>, RuntimeBackgroundHandle) {
+    start_live_runtimes_with_schema_and_images_root(
+        conflua_url,
+        user_root,
+        storage,
+        preferences,
+        pg_schema,
+        None,
+        None,
+    )
+}
+
+/// Resolve the SQLite dispatch lock path from the actual configured SQLite database file path,
+/// falling back to `<user_root>/data/conflua.db` for in-memory or default desktop databases.
+pub fn resolve_sqlite_dispatch_lock_path(
+    user_root: &std::path::Path,
+    sqlite_db_path: Option<&std::path::Path>,
+) -> PathBuf {
+    sqlite_db_path
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| user_root.join("data").join("conflua.db"))
+}
+
+/// Same as [`start_live_runtimes_with_schema`], allowing explicit `images_root` and
+/// `sqlite_db_path` overrides so attachment reads and SQLite dispatch locking align with the
+/// active server configuration.
+pub fn start_live_runtimes_with_schema_and_images_root(
+    conflua_url: impl Into<String>,
+    user_root: PathBuf,
+    storage: Storage,
+    preferences: Arc<PreferencesStore>,
+    pg_schema: Option<String>,
+    images_root: Option<PathBuf>,
+    sqlite_db_path: Option<PathBuf>,
+) -> (Arc<LiveRuntimeAdapter>, RuntimeBackgroundHandle) {
     let prefs_fn = Arc::new(move || preferences.load().unwrap_or_default());
     let cfg = RuntimeManagerConfig::new(conflua_url, user_root.clone());
     let manager = Arc::new(RuntimeManager::new(cfg, prefs_fn));
@@ -2198,9 +2232,10 @@ pub fn start_live_runtimes_with_schema(
     let (dispatch_lock, lock_verify_interval): (Arc<dyn DispatchLock>, Duration) =
         match storage.pool() {
             DbPool::Sqlite(_) => (
-                Arc::new(FileDispatchLock::new(
-                    user_root.join("data").join("conflua.db"),
-                )),
+                Arc::new(FileDispatchLock::new(resolve_sqlite_dispatch_lock_path(
+                    &user_root,
+                    sqlite_db_path.as_deref(),
+                ))),
                 Duration::from_secs(30),
             ),
             DbPool::Postgres(_) => {
@@ -2238,9 +2273,10 @@ pub fn start_live_runtimes_with_schema(
     });
     manager.set_activity_callback(Arc::clone(&request_presence));
 
+    let effective_images_root = images_root.unwrap_or_else(|| user_root.join("data").join("rooms"));
     let coord = Arc::new(
         StorageDeliveryCoordinator::new(storage, Arc::clone(&manager))
-            .with_images_root(user_root.join("data").join("rooms"))
+            .with_images_root(effective_images_root)
             .with_external_sessions(external_sessions),
     );
     coord.set_request_presence(request_presence);
@@ -3822,5 +3858,19 @@ for raw in sys.stdin:
         assert!(adapter.external_sessions().is_recently_active(sid));
 
         handle.shutdown().await;
+    }
+
+    #[test]
+    fn resolve_sqlite_dispatch_lock_path_prefers_actual_db_path() {
+        let user_root = std::path::Path::new("/tmp/dev-data");
+        let custom_db = std::path::Path::new("/tmp/dev-data/conflua.db");
+        assert_eq!(
+            resolve_sqlite_dispatch_lock_path(user_root, Some(custom_db)),
+            custom_db.to_path_buf()
+        );
+        assert_eq!(
+            resolve_sqlite_dispatch_lock_path(user_root, None),
+            user_root.join("data").join("conflua.db")
+        );
     }
 }

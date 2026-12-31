@@ -26,9 +26,9 @@ make version apply=1 ver=0.106.0
 
 版本从执行时 `HEAD` 可达的全部提交计算，按从旧到新的顺序处理：主版本固定为 `0`，提交标题以 `feat` 开头时次版本加一、修订号归零，其他提交使修订号加一。计算不依赖已有 tag，也不计入未提交修改；默认只输出结果。
 
-`src/conflua/__init__.py` 中的 `__version__` 是 Python 侧唯一版本真源，`pyproject.toml` 通过 Hatchling 动态读取该值，`uv.lock` 也不再固化项目版本号。应用命令原子更新 `src/conflua/__init__.py`、`agent.json`、三份插件清单（`plugins/conflua/.antigravity-plugin/plugin.json`、`plugins/conflua/.codex-plugin/plugin.json`、`plugins/conflua/.claude-plugin/plugin.json`）、`mobile/android/app/build.gradle` 中的默认 `androidVersionName` 与 `androidVersionCode`（按 `max(1, major*1_000_000 + minor*1_000 + patch)` 计算，要求 `minor < 1000`、`patch < 1000` 且不超过 int32 上限，同时保留 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE` 环境变量覆盖），以及 Tauri/Rust 桌面清单（`desktop/tauri.conf.json`、`desktop/Cargo.toml` 的 `[package]` 段与 `desktop/Cargo.lock` 的 `conflua-desktop` 包段）；任一文件写入失败时自动回滚全部变更；脚本不提交或创建 tag，也不更新已安装环境。
+根目录 `Cargo.toml` 的 `[workspace.package].version` 是全仓唯一版本真源，`desktop/Cargo.toml` 通过 `version.workspace = true` 继承该版本。应用命令原子更新根 `Cargo.toml`、`agent.json`、三份插件清单（`plugins/conflua/.antigravity-plugin/plugin.json`、`plugins/conflua/.codex-plugin/plugin.json`、`plugins/conflua/.claude-plugin/plugin.json`）、`mobile/android/app/build.gradle` 中的默认 `androidVersionName` 与 `androidVersionCode`（按 `max(1, major*1_000_000 + minor*1_000 + patch)` 计算，要求 `minor < 1000`、`patch < 1000` 且不超过 int32 上限，同时保留 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE` 环境变量覆盖）、`desktop/tauri.conf.json` 与 `Cargo.lock` 中各工作区包段（若 `desktop/Cargo.toml` 仍显式写死版本号也会同步更新；过渡期内若 `src/conflua/__init__.py` 仍存在则作为可选从属文件同步更新，删除后自动跳过）；任一文件写入失败时自动回滚全部变更；脚本不提交或创建 tag，也不更新已安装环境。
 
-“关于”通过 `/api/app` 读取当前服务代码的 `__version__`，CLI `--version` 也直接读取同一真源。源码运行、wheel 安装和桌面版使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`scripts/desktop_build.py --check-version` 与打包流程会校验运行版本、三份插件清单、`desktop/tauri.conf.json`、`desktop/Cargo.toml` 以及发布 tag 一致，ZIP 文件名沿用该版本。
+“关于”通过 `/api/app` 读取当前服务版本的真源，CLI `--version` 也直接读取同一真源。源码运行和桌面版使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`scripts/desktop_build.py --check-version` 与打包流程会校验根 `Cargo.toml`、三份插件清单、`desktop/tauri.conf.json`、`desktop/Cargo.toml` 以及发布 tag 一致，ZIP 文件名沿用该版本。
 
 ## GitHub Release 与持续构建
 
@@ -59,7 +59,7 @@ gh release edit vX.Y.Z --notes-file release-notes.md --draft=false
 - `develop` 分支 `push` 与 PR：完成全部平台版本一致性校验、`make check`、`make test`、`make desktop-build` 与 `make desktop-smoke`；**GitHub CI 全量不回退**——`build-windows-tauri` 强制要求 `TAURI_SIGNING_PRIVATE_KEY`（并设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1`）构建并校验签名 NSIS 与 `latest.json`，`build-macos-tauri` 强制要求 `MACOS_SIGNING_CERT_P12_BASE64` 与 `MACOS_SIGNING_CERT_PASSWORD`（并设 `CONFLUA_MACOS_REQUIRE_SIGNED=1`）执行固定 `.p12` 签名，避免配置缺失拖到发版阶段才暴露（不创建 GitHub Release；同一分支并发推送自动取消旧运行）。
 - `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全量签名构建与冒烟后，`build-windows-tauri` 上传 5 项 NSIS 更新资产与 2 项 Windows 便携 ZIP（`conflua-<ver>-windows-x64.zip` + `.sha256`），`build-macos-tauri` 上传 4 项 macOS ZIP（`conflua-<ver>-macos-{amd64,arm64}.zip` + `.sha256`）资产。`release` job 汇总校验并上传全部 11 项桌面资产至对应 GitHub Release（首次创建为 **Draft**，已存在则通过 `--clobber` 覆盖同名资产，不自动公开）。
 
-tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。
+tag 必须等于根 `Cargo.toml` 的 `[workspace.package].version` 前加 `v`。
 
 ### macOS 固定代码签名（自签 `.p12` / 规范 `ad-hoc`）
 

@@ -55,7 +55,7 @@ Requires Python 3.12+ (uv), Node.js (see `.node-version`, pnpm pinned per worksp
 ```bash
 make deps               # Install locked backend, Web, and help-site dependencies
 make web                # Start Vite dev server (http://localhost:9080)
-make webapi             # Start FastAPI server (http://127.0.0.1:9081, SQLite default)
+make webapi             # Start Rust conflua-server (http://127.0.0.1:9081, SQLite default)
 make desktop            # Build Web assets and launch desktop app from source (Tauri 2)
 make doc                # Preview the bilingual help site (http://127.0.0.1:9083/conflua/)
 make check              # Run Python, Web, and Rust type, lint, and format checks

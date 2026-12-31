@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
+import sys
 from collections.abc import Sequence
 from importlib import import_module
 from pathlib import Path
@@ -15,17 +17,18 @@ def _load_uninstall(monkeypatch: pytest.MonkeyPatch) -> Any:
     return import_module("uninstall")
 
 
-def _write_fake_repo(tmp_path: Path) -> Path:
+def _write_fake_repo(tmp_path: Path, *, include_pyproject: bool = False) -> Path:
     repo = tmp_path / "repo"
     (repo / "plugins" / "conflua" / "skills" / "conflua").mkdir(parents=True)
     (repo / "plugins" / "conflua" / "skills" / "conflua" / "SKILL.md").write_text(
         "---\nname: conflua\ndescription: Test skill\n---\nBody\n",
         encoding="utf-8",
     )
-    (repo / "pyproject.toml").write_text(
-        '[project]\nname = "conflua"\nversion = "0.1.0"\n',
-        encoding="utf-8",
-    )
+    if include_pyproject:
+        (repo / "pyproject.toml").write_text(
+            '[project]\nname = "conflua"\nversion = "0.1.0"\n',
+            encoding="utf-8",
+        )
     (repo / "agent.json").write_text(
         json.dumps(
             {
@@ -158,15 +161,19 @@ def _make_fake_uv(
     *,
     installed: bool = True,
     uninstall_returncode: int = 0,
+    bin_dir: Path | None = None,
 ) -> tuple[Any, list[list[str]]]:
     calls: list[list[str]] = []
     tool_env = tool_dir / "conflua"
+    resolved_bin = bin_dir or (tool_dir.parent / "local-bin")
     if installed:
         tool_env.mkdir(parents=True, exist_ok=True)
         (tool_env / "uv-receipt.toml").write_text("", encoding="utf-8")
 
     def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         calls.append(list(command))
+        if command == ["uv", "tool", "dir", "--bin"]:
+            return subprocess.CompletedProcess(command, 0, stdout=f"{resolved_bin}\n", stderr="")
         if command == ["uv", "tool", "dir"]:
             return subprocess.CompletedProcess(command, 0, stdout=f"{tool_dir}\n", stderr="")
         if command == ["uv", "tool", "uninstall", "conflua"]:
@@ -178,6 +185,26 @@ def _make_fake_uv(
         raise AssertionError(f"unexpected subprocess command: {command}")
 
     return fake_run, calls
+
+
+def _write_rust_install(install_dir: Path, payload: bytes = b"rust-cli") -> tuple[Path, Path]:
+    install_dir.mkdir(parents=True, exist_ok=True)
+    bin_name = "conflua.exe" if sys.platform == "win32" else "conflua"
+    bin_path = install_dir / bin_name
+    bin_path.write_bytes(payload)
+    receipt_path = install_dir / ".conflua-cli-receipt.json"
+    receipt_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "kind": "conflua-rust-cli",
+                "version": "0.251.0",
+                "binary_sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    return bin_path, receipt_path
 
 
 def test_uninstall_removes_plugins_marketplaces_and_cli_idempotently(
@@ -205,10 +232,12 @@ def test_uninstall_removes_plugins_marketplaces_and_cli_idempotently(
         agy_plugins=[{"name": "conflua"}],
     )
     fake_uv, uv_calls = _make_fake_uv(tmp_path / "uv-tools", installed=True)
+    isolated_env = {"HOME": str(tmp_path / "home"), "USERPROFILE": str(tmp_path / "home")}
 
     rc = uninstall.main(
         [],
         repo_root=repo,
+        env=isolated_env,
         find_command=lambda name: f"/usr/bin/{name}",
         runner=runner,
         run_subprocess=fake_uv,
@@ -230,13 +259,14 @@ def test_uninstall_removes_plugins_marketplaces_and_cli_idempotently(
     rc_second = uninstall.main(
         [],
         repo_root=repo,
+        env=isolated_env,
         find_command=lambda name: f"/usr/bin/{name}",
         runner=runner,
         run_subprocess=fake_uv,
     )
     assert rc_second == 0
     assert runner.changes == []
-    assert uv_calls == [["uv", "tool", "dir"]]
+    assert uv_calls == [["uv", "tool", "dir", "--bin"], ["uv", "tool", "dir"]]
 
 
 def test_uninstall_dry_run_makes_no_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,6 +291,7 @@ def test_uninstall_dry_run_makes_no_writes(tmp_path: Path, monkeypatch: pytest.M
     rc = uninstall.main(
         ["--dry-run"],
         repo_root=repo,
+        env={"HOME": str(tmp_path / "home"), "USERPROFILE": str(tmp_path / "home")},
         find_command=lambda name: f"/usr/bin/{name}",
         runner=runner,
         run_subprocess=fake_uv,
@@ -268,7 +299,7 @@ def test_uninstall_dry_run_makes_no_writes(tmp_path: Path, monkeypatch: pytest.M
 
     assert rc == 0
     assert runner.changes == []
-    assert uv_calls == [["uv", "tool", "dir"]]
+    assert uv_calls == [["uv", "tool", "dir", "--bin"], ["uv", "tool", "dir"]]
     assert (tmp_path / "uv-tools" / "conflua" / "uv-receipt.toml").is_file()
 
 
@@ -435,3 +466,123 @@ def test_uninstall_skips_agent_cli_that_cannot_run(
     }
     assert len([client for client, _args in runner.inspected if client == broken]) == 1
     assert ["uv", "tool", "uninstall", "conflua"] in uv_calls
+
+
+def test_uninstall_removes_verified_rust_cli_and_skips_mismatched_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uninstall = _load_uninstall(monkeypatch)
+    repo = _write_fake_repo(tmp_path, include_pyproject=False)
+    assert not (repo / "pyproject.toml").exists()
+    isolated_env = {"HOME": str(tmp_path / "home"), "USERPROFILE": str(tmp_path / "home")}
+    bin_dir = tmp_path / "local-bin"
+    bin_path, receipt_path = _write_rust_install(bin_dir, b"rust-cli-ok")
+    fake_uv, _ = _make_fake_uv(tmp_path / "uv-tools", installed=False, bin_dir=bin_dir)
+
+    assert (
+        uninstall.main(
+            ["--dry-run"],
+            repo_root=repo,
+            env=isolated_env,
+            find_command=lambda _name: None,
+            run_subprocess=fake_uv,
+        )
+        == 0
+    )
+    assert bin_path.is_file()
+    assert receipt_path.is_file()
+
+    assert (
+        uninstall.main(
+            [],
+            repo_root=repo,
+            env=isolated_env,
+            find_command=lambda _name: None,
+            run_subprocess=fake_uv,
+        )
+        == 0
+    )
+    assert not bin_path.exists()
+    assert not receipt_path.exists()
+
+    # Do not delete a binary whose SHA-256 no longer matches the install receipt.
+    custom_dir = tmp_path / "custom-bin"
+    custom_bin, custom_receipt = _write_rust_install(custom_dir, b"rust-cli-original")
+    custom_bin.write_bytes(b"unrelated-user-binary")
+    assert (
+        uninstall.main(
+            ["--install-dir", str(custom_dir)],
+            repo_root=repo,
+            env=isolated_env,
+            find_command=lambda _name: None,
+            run_subprocess=fake_uv,
+        )
+        == 0
+    )
+    assert custom_bin.read_bytes() == b"unrelated-user-binary"
+    assert custom_receipt.is_file()
+
+
+def test_uninstall_cleans_stale_receipt_when_uv_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uninstall = _load_uninstall(monkeypatch)
+    repo = _write_fake_repo(tmp_path, include_pyproject=False)
+    isolated_env = {"HOME": str(tmp_path / "home"), "USERPROFILE": str(tmp_path / "home")}
+    custom_dir = tmp_path / "custom-bin"
+    bin_path, receipt_path = _write_rust_install(custom_dir, b"rust-cli")
+    bin_path.unlink()
+
+    def missing_uv(*_args: Any, **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("uv not found")
+
+    assert (
+        uninstall.main(
+            ["--install-dir", str(custom_dir)],
+            repo_root=repo,
+            env=isolated_env,
+            find_command=lambda _name: None,
+            run_subprocess=missing_uv,
+        )
+        == 0
+    )
+    assert not receipt_path.exists()
+
+
+def test_uninstall_forwards_isolated_env_to_uv_subprocesses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uninstall = _load_uninstall(monkeypatch)
+    repo = _write_fake_repo(tmp_path, include_pyproject=False)
+    tool_dir = tmp_path / "uv-tools"
+    (tool_dir / "conflua").mkdir(parents=True)
+    (tool_dir / "conflua" / "uv-receipt.toml").write_text("[tool]\n", encoding="utf-8")
+    isolated_env = {
+        "HOME": str(tmp_path / "home"),
+        "USERPROFILE": str(tmp_path / "home"),
+        "UV_TOOL_DIR": str(tool_dir),
+    }
+    seen_envs: list[dict[str, str] | None] = []
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen_envs.append(kwargs.get("env"))
+        if args == ["uv", "tool", "dir"]:
+            return subprocess.CompletedProcess(args, 0, stdout=f"{tool_dir}\n", stderr="")
+        if args == ["uv", "tool", "dir", "--bin"]:
+            return subprocess.CompletedProcess(args, 0, stdout=f"{tmp_path / 'bin'}\n", stderr="")
+        if args == ["uv", "tool", "uninstall", "conflua"]:
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected args: {args}")
+
+    assert (
+        uninstall.main(
+            [],
+            repo_root=repo,
+            env=isolated_env,
+            find_command=lambda _name: None,
+            run_subprocess=fake_run,
+        )
+        == 0
+    )
+    assert len(seen_envs) == 3
+    assert all(env == isolated_env for env in seen_envs)

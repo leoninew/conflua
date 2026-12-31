@@ -26,7 +26,7 @@ RUFF_FORMAT_ARGS := $(if $(filter 1,$(fix)),.,--check .)
 CARGO_FMT_ARGS := $(if $(filter 1,$(fix)),,--check)
 WEB_LINT_SCRIPT := $(if $(filter 1,$(fix)),lint:fix,lint)
 WEB_FORMAT_SCRIPT := $(if $(filter 1,$(fix)),format:write,format)
-MAINTAINED_SCRIPTS := scripts/android_run.py scripts/desktop_build.py scripts/desktop_restart.py scripts/install_cli.py scripts/uninstall.py scripts/version_calc.py
+MAINTAINED_SCRIPTS := scripts/android_run.py scripts/desktop_build.py scripts/desktop_restart.py scripts/install_cli.py scripts/project_meta.py scripts/uninstall.py scripts/version_calc.py
 
 GATE_BIN_EXT := $(if $(filter Windows_NT,$(OS)),.exe,)
 GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mingw32-gcc 2>/dev/null),x86_64-w64-mingw32-gcc,),)
@@ -44,12 +44,12 @@ help:
 	@printf "  make test                  Run backend, Web, and Rust unit tests\n"
 	@printf "\nLocal Dev:\n"
 	@printf "  make web [profile=debug]     Start the Vite development server on port 9080\n"
-	@printf "  make webapi [profile=debug]  Start the FastAPI development server on port 9081\n"
+	@printf "  make webapi [profile=debug]  Start the Rust conflua-server development server on port 9081\n"
 	@printf "  make desktop [profile=debug sidecar=rust|python] Build frontend and launch Tauri desktop shell\n"
-	@printf "  make migrate [profile=debug] Upgrade the configured database schema\n"
+	@printf "  make migrate [profile=debug] Upgrade the configured database schema via Rust conflua-cli\n"
 	@printf "  make doc                     Serve the bilingual help site at http://127.0.0.1:9083/conflua/\n"
 	@printf "\nLocal CLI:\n"
-	@printf "  make install [force=1]     Install editable Conflua CLI via uv\n"
+	@printf "  make install [force=1]     Build and install the Rust conflua CLI binary\n"
 	@printf "  make uninstall             Uninstall CLI and remove Conflua plugin and marketplace registrations\n"
 	@printf "\nDesktop:\n"
 	@printf "  make desktop-build [sidecar=rust|python restart=1 fast=1 skip_web=1 detach=1 delay=N target=PATH] Build desktop package; restart=1 updates and relaunches (macOS installs to Applications)\n"
@@ -103,7 +103,7 @@ web:
 	cd web && $(PNPM) exec vite --mode "$(profile)"
 
 webapi:
-	$(UV_RUN) python -m conflua.server
+	cargo run --locked -p conflua-server
 
 desktop:
 	cd web && $(PNPM) build
@@ -115,7 +115,7 @@ else
 endif
 
 migrate:
-	$(UV_RUN) python -m conflua.migrate
+	cargo run --locked -p conflua-cli -- migrate
 
 doc:
 	cd help && $(PNPM) run dev --host 127.0.0.1 --port 9083 --strictPort

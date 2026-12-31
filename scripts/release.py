@@ -47,10 +47,14 @@ from typing import Any
 
 import click
 
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from project_meta import read_workspace_version  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 VERSION_CALC_SCRIPT = REPO_ROOT / "scripts" / "version_calc.py"
-PACKAGE_INIT_FILE = REPO_ROOT / "src" / "conflua" / "__init__.py"
-PACKAGE_VERSION_RE = re.compile(r'^\s*__version__\s*=\s*"([^"]+)"', re.MULTILINE)
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 SEMVER_TAG_RE = re.compile(r"^v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
 VERSION_LINE_RE = re.compile(r"^version:\s*(\S+)\s*$", re.MULTILINE)
@@ -202,12 +206,7 @@ def resolve_repo_slug(
 
 
 def read_package_version(repo_root: Path = REPO_ROOT) -> str:
-    init_file = repo_root / "src" / "conflua" / "__init__.py"
-    text = init_file.read_text(encoding="utf-8")
-    match = PACKAGE_VERSION_RE.search(text)
-    if not match:
-        raise RuntimeError(f"Cannot locate __version__ in {init_file}")
-    return match.group(1)
+    return read_workspace_version(repo_root)
 
 
 def expected_release_asset_names(version: str) -> tuple[str, ...]:
@@ -1248,7 +1247,7 @@ def github_draft_command(
 @click.option(
     "--tag",
     default=None,
-    help="Release tag vX.Y.Z to publish (default: current __version__ in src/conflua/__init__.py).",
+    help="Release tag vX.Y.Z to publish (default: [workspace.package].version in Cargo.toml).",
 )
 @click.option("--title", default=None, help="Optional release title override.")
 @click.option("--notes", default=None, help="Optional inline release notes.")
