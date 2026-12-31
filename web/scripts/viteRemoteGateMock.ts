@@ -12,7 +12,10 @@ type ErrorFixture = {
 };
 
 const protocol = JSON.parse(
-  readFileSync(new URL("../../gate/protocol/v1/fixtures/errors.json", import.meta.url), "utf8"),
+  readFileSync(
+    new URL("../../crates/conflua-protocol/fixtures/v1/errors.json", import.meta.url),
+    "utf8",
+  ),
 ) as {
   contentType: string;
   requestIdHeader: string;
@@ -22,7 +25,10 @@ const protocol = JSON.parse(
   errors: ErrorFixture[];
 };
 const { cookiePolicy } = JSON.parse(
-  readFileSync(new URL("../../gate/protocol/v1/fixtures/pairing.json", import.meta.url), "utf8"),
+  readFileSync(
+    new URL("../../crates/conflua-protocol/fixtures/v1/pairing.json", import.meta.url),
+    "utf8",
+  ),
 ) as {
   cookiePolicy: {
     grantPrefix: string;

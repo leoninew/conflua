@@ -1,12 +1,12 @@
-# Self-Hosting Go Gate
+# Self-Hosting Gate
 
-Conflua comes with the default public relay `https://conflua.preflite.cn` out of the box. If you want all remote traffic to pass only through your own server, deploy the Go Gate binary included in the repository (`gate/`).
+Conflua comes with the default public relay `https://conflua.preflite.cn` out of the box. If you want all remote traffic to pass only through your own server, deploy the Rust Gate binary included in the repository (`crates/conflua-gate/`).
 
 Gate only forwards connections—it never stores your repositories, chat history, task databases, or device private keys.
 
 ## 1. Build Web Assets & Gate Binary
 
-Requires **Node.js + pnpm** and **Go 1.24+**:
+Requires **Node.js + pnpm** and **Rust 1.90+**:
 
 ```bash
 cd web && corepack pnpm install --frozen-lockfile && corepack pnpm build

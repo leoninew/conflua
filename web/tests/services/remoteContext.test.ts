@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import errorsFixture from "../../../gate/protocol/v1/fixtures/errors.json";
+import errorsFixture from "../../../crates/conflua-protocol/fixtures/v1/errors.json";
 import { appCacheKey, channelCacheKey, clientCacheKey } from "@/services/cacheKeys";
 import {
   appendRemoteInstanceQuery,

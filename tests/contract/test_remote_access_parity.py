@@ -30,7 +30,6 @@ from contract.support import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GATE_DIR = REPO_ROOT / "gate"
 _SIX_DIGIT_RE = re.compile(r"^[0-9]{6}$")
 
 
@@ -110,32 +109,39 @@ def _run_server(root: Path, *, extra_env: dict[str, str] | None = None) -> Itera
 
 
 @pytest.fixture(scope="module")
-def gate_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
+def gate_binary() -> Path:
     override = os.environ.get("CONFLUA_GATE_BIN", "").strip()
     if override:
         override_path = Path(override).expanduser().resolve()
         if not override_path.is_file():
             raise AssertionError(f"CONFLUA_GATE_BIN points to missing executable: {override_path}")
         return override_path
-    if shutil.which("go") is None:
-        pytest.skip("Go toolchain is required for real gate end-to-end parity test")
-    out_dir = tmp_path_factory.mktemp("conflua-gate-bin")
+
     binary_name = "conflua-gate.exe" if os.name == "nt" else "conflua-gate"
-    binary_path = out_dir / binary_name
+    for profile in ("release", "debug"):
+        candidate = REPO_ROOT / "target" / profile / binary_name
+        if candidate.is_file():
+            return candidate
+
+    if shutil.which("cargo") is None:
+        pytest.skip("Rust cargo toolchain is required for real gate end-to-end parity test")
+
     result = subprocess.run(
-        ["go", "build", "-o", str(binary_path), "./cmd/gate"],
-        cwd=GATE_DIR,
+        ["cargo", "build", "-p", "conflua-gate", "--locked"],
+        cwd=REPO_ROOT,
         capture_output=True,
         text=True,
-        timeout=120.0,
+        timeout=300.0,
         check=False,
     )
     if result.returncode != 0:
         raise AssertionError(
-            f"Failed to build Go gate (rc={result.returncode}): {result.stderr or result.stdout}"
+            f"Failed to build Rust conflua-gate (rc={result.returncode}): "
+            f"{result.stderr or result.stdout}"
         )
-    assert binary_path.is_file()
-    return binary_path
+    built_path = REPO_ROOT / "target" / "debug" / binary_name
+    assert built_path.is_file(), f"Expected built binary at {built_path}"
+    return built_path
 
 
 @contextlib.contextmanager
@@ -176,7 +182,7 @@ def _run_gate(binary: Path, work_dir: Path) -> Iterator[str]:
             except (urllib.error.URLError, OSError, TimeoutError):
                 return False
 
-        _wait_until(_gate_ready, timeout=15.0, desc=f"Go gate on {origin}")
+        _wait_until(_gate_ready, timeout=15.0, desc=f"conflua-gate on {origin}")
         yield origin
     finally:
         terminate_process(process)
@@ -229,7 +235,7 @@ def test_remote_access_state_etag_and_local_config(tmp_path: Path) -> None:
         assert (srv["user_root"] / "remote_access.db").is_file()
 
 
-def test_real_go_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: Path) -> None:
+def test_real_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: Path) -> None:
     gate_dir = tmp_path / "gate"
     gate_dir.mkdir(parents=True, exist_ok=True)
     with _run_gate(gate_binary, gate_dir) as gate_url, _run_server(tmp_path / "srv") as srv:
@@ -251,7 +257,7 @@ def test_real_go_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: 
             st, _h, b = _http_call(f"{base_url}/local/remote-access/state")
             return st == 200 and json.loads(b).get("connectionStatus") == "connected"
 
-        _wait_until(_is_connected, timeout=15.0, desc="tunnel connected to real Go gate")
+        _wait_until(_is_connected, timeout=15.0, desc="tunnel connected to real conflua-gate")
 
         _jar, browser = _new_cookie_opener()
         gate_headers = {
@@ -263,7 +269,7 @@ def test_real_go_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: 
         assert st == 200, b
         assert json.loads(b)["state"] == "unpaired"
 
-        # Create 6-digit pairing request via real Go gate.
+        # Create 6-digit pairing request via real conflua-gate.
         st, _h, b = _http_call(
             f"{gate_url}/gate/pairing",
             method="POST",
@@ -291,7 +297,7 @@ def test_real_go_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: 
         pending_item = _wait_until(_find_pending, timeout=10.0, desc="pending pairing on server")
         assert pending_item["confirmCode"] == confirm_code
 
-        # Approve locally and claim grant cookie through real Go gate.
+        # Approve locally and claim grant cookie through real conflua-gate.
         st, _h, b = _http_call(
             f"{base_url}/local/remote-access/pairings/{request_id}/approve",
             method="POST",
@@ -310,13 +316,13 @@ def test_real_go_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: 
             return None
 
         _claim_status, claim_body = _wait_until(
-            _claim_approved, timeout=10.0, desc="claim pairing through Go gate"
+            _claim_approved, timeout=10.0, desc="claim pairing through conflua-gate"
         )
         claimed = json.loads(claim_body)
         assert claimed["status"] == "claimed"
         grant_id = str(claimed["grantId"])
 
-        # Access state now reports authorized, and /api/app proxies through real Go gate.
+        # Access state now reports authorized, and /api/app proxies through real conflua-gate.
         st, _h, b = _http_call(f"{gate_url}/gate/access", headers=gate_headers, opener=browser)
         assert st == 200, b
         assert json.loads(b)["state"] == "authorized"
@@ -377,7 +383,7 @@ def test_python_seeded_identity_and_db_continue_working_through_gate(
     )
 
     with _run_gate(gate_binary, gate_dir) as gate_url:
-        # Enable remote access pointing at the live Go gate via preferences.json before startup.
+        # Enable remote access pointing at the live conflua-gate via preferences.json.
         prefs_path = user_root / "preferences.json"
         prefs_path.write_text(
             json.dumps(
@@ -422,7 +428,7 @@ def test_python_seeded_identity_and_db_continue_working_through_gate(
                 for g in state.get("grants", [])
             )
 
-            # Verify pre-seeded grant token authorizes immediately through Go gate.
+            # Verify pre-seeded grant token authorizes immediately through conflua-gate.
             gate_headers = {
                 "X-Conflua-Device": server_device_id,
                 "Origin": gate_url,

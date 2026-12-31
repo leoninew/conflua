@@ -1,12 +1,12 @@
-# 自建 Go Gate 网关
+# 自建 Gate 网关
 
-Conflua 默认自带公共网关 `https://conflua.preflite.cn`，开箱就能远程连回电脑。如果你想让远程流量只经过自己的服务器，可以自己部署仓库里的 Go Gate（源码在 `gate/`）。
+Conflua 默认自带公共网关 `https://conflua.preflite.cn`，开箱就能远程连回电脑。如果你想让远程流量只经过自己的服务器，可以自己部署仓库里的 Rust Gate（源码在 `crates/conflua-gate/`）。
 
 网关只负责中继转发，不保存你的项目代码、聊天记录、任务数据库或设备私钥。
 
 ## 1. 构建前端资源与网关二进制
 
-环境需要 **Node.js + pnpm** 和 **Go 1.24+**：
+环境需要 **Node.js + pnpm** 和 **Rust 1.90+**：
 
 ```bash
 cd web && corepack pnpm install --frozen-lockfile && corepack pnpm build

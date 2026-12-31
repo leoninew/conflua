@@ -50,7 +50,7 @@ Conflua 采用「本地主机托管 + 多端按需接入」架构：
 
 ## 本地开发
 
-需要 Python 3.12+（uv）、Node.js（见 `.node-version`，pnpm 由各目录固定）、Rust 1.90+（含 `rustfmt` / `clippy`，用于 `desktop/` Tauri 2 外壳及 `make check` / `make test`）以及 GNU Make / Bash。构建公网网关另需 Go 1.24+，构建 Android 另需 JDK 21 与 Android SDK 37（见 [`mobile/README.md`](mobile/README.md)）。
+需要 Python 3.12+（uv）、Node.js（见 `.node-version`，pnpm 由各目录固定）、Rust 1.90+（含 `rustfmt` / `clippy`，用于后端、CLI、公网网关、`desktop/` Tauri 2 外壳及 `make check` / `make test`）以及 GNU Make / Bash。构建 Android 另需 JDK 21 与 Android SDK 37（见 [`mobile/README.md`](mobile/README.md)）。
 
 ```bash
 make deps               # 安装后端、Web 与帮助站依赖
@@ -66,7 +66,7 @@ make test               # 运行后端、Web 与 Rust 单元测试
 
 ```bash
 make desktop-build      # 构建单进程桌面应用与极薄 conflua-cli（Windows / macOS）
-make gate-build         # 构建 Go Gate 网关
+make gate-build         # 构建 Rust Gate 网关
 make android-build      # 构建 Android APK
 ```
 

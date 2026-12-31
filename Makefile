@@ -28,7 +28,6 @@ WEB_FORMAT_SCRIPT := $(if $(filter 1,$(fix)),format:write,format)
 MAINTAINED_SCRIPTS := scripts/android_run.py scripts/desktop_build.py scripts/desktop_restart.py scripts/install_cli.py scripts/project_meta.py scripts/uninstall.py scripts/version_calc.py
 
 GATE_BIN_EXT := $(if $(filter Windows_NT,$(OS)),.exe,)
-GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mingw32-gcc 2>/dev/null),x86_64-w64-mingw32-gcc,),)
 
 .PHONY: help deps check test web webapi migrate doc desktop install uninstall \
 	desktop-build desktop-bundle desktop-smoke \
@@ -55,8 +54,8 @@ help:
 	@printf "  make desktop-bundle [unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
 	@printf "  make desktop-smoke         Validate an existing desktop package and run single-process desktop + CLI + MCP smoke checks\n"
 	@printf "\nGate & Portal:\n"
-	@printf "  make gate-test             Run Go race tests and go vet for the public Gate proxy\n"
-	@printf "  make gate-build            Build the standalone Gate binary into build/\n"
+	@printf "  make gate-test             Run Rust unit, integration, and protocol tests for the public Gate proxy\n"
+	@printf "  make gate-build            Build the standalone Rust Gate binary into build/\n"
 	@printf "  make portal-build          Build the bilingual static Gate portal into portal/dist/\n"
 	@printf "\nAndroid:\n"
 	@printf "  make android-deps          Install locked Capacitor Android dependencies\n"
@@ -151,12 +150,12 @@ desktop-smoke:
 # ---------------------------------------------------------------------------
 
 gate-test:
-	cd gate && $(if $(GATE_CC),CC=$(GATE_CC) CGO_ENABLED=1,) go test -race ./...
-	cd gate && go vet ./...
+	cargo test -p conflua-protocol -p conflua-gate --locked
 
 gate-build:
 	mkdir -p build
-	cd gate && go build -o ../build/gate$(GATE_BIN_EXT) ./cmd/gate
+	cargo build --release -p conflua-gate --locked
+	cp target/release/conflua-gate$(GATE_BIN_EXT) build/gate$(GATE_BIN_EXT)
 
 portal-build:
 	node portal/scripts/build.mjs

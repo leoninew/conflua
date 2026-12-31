@@ -16,7 +16,7 @@ Each PC keeps its own repositories, tools, and agent sessions locally. You organ
 
 ### Three Clear Boundaries
 
-- **Your code and history stay on each host PC**: Repositories, agent processes, and databases run locally. The public relay (Go Gate) only forwards connections and keeps browser sessions isolated—it never stores your code, chat history, or device private keys.
+- **Your code and history stay on each host PC**: Repositories, agent processes, and databases run locally. The public relay (Gate) only forwards connections and keeps browser sessions isolated—it never stores your code, chat history, or device private keys.
 - **Four runtimes under one roof**: Codex connects through its shared daemon; Antigravity, Grok Build, and Claude Code run as local managed sessions. Agents read context, publish updates, and manage tasks via Conflua MCP or CLI.
 - **SQLite by default, PostgreSQL when needed**: Desktop builds work out of the box with SQLite and automatic upgrades; set `CONFLUA_DATABASE__URL` in `~/.conflua/.env` if you want PostgreSQL.
 

@@ -11,7 +11,7 @@ COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.npmrc ./
 RUN --mount=type=cache,id=pnpm10-store,target=/pnpm/store,sharing=locked \
     corepack pnpm install --store-dir=/pnpm/store --frozen-lockfile
 
-COPY gate/protocol/v1/fixtures /src/gate/protocol/v1/fixtures
+COPY crates/conflua-protocol/fixtures/v1 /src/crates/conflua-protocol/fixtures/v1
 COPY web/ ./
 RUN corepack pnpm build
 
@@ -36,26 +36,40 @@ COPY help/content/illustrations/ ./help/content/illustrations/
 COPY web/public/conflua.png ./web/public/conflua.png
 RUN node portal/scripts/build.mjs
 
-FROM docker.m.daocloud.io/library/golang:1.25-alpine AS go-build
-WORKDIR /src/gate
-ENV GOPROXY=https://goproxy.cn,direct
+FROM docker.m.daocloud.io/library/rust:1.90-slim-bookworm AS rust-build
+WORKDIR /src
+ENV CARGO_HTTP_MULTIPLEXING=false \
+    RUSTUP_DIST_SERVER=https://rsproxy.cn \
+    RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup
 
-COPY gate/go.mod gate/go.sum ./
-RUN --mount=type=cache,id=go-mod-cache,target=/go/pkg/mod \
-    go mod download
+RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true \
+    && apt-get update \
+    && apt-get install --no-install-recommends -y pkg-config \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /usr/local/cargo \
+    && printf '[source.crates-io]\nreplace-with = "rsproxy-sparse"\n[source.rsproxy-sparse]\nregistry = "sparse+https://rsproxy.cn/index/"\n[net]\ngit-fetch-with-cli = true\n' > /usr/local/cargo/config.toml
 
-COPY gate/ ./
-RUN --mount=type=cache,id=go-mod-cache,target=/go/pkg/mod \
-    --mount=type=cache,id=go-build-cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/gate ./cmd/gate
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY desktop/Cargo.toml desktop/Cargo.toml
 
-FROM docker.m.daocloud.io/library/alpine:3.21 AS runtime
-RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.tuna.tsinghua.edu.cn/g' /etc/apk/repositories \
-  && apk add --no-cache ca-certificates tzdata \
-  && adduser -D -u 10001 -h /var/lib/conflua-gate gate
+# Provide a stub binary for desktop workspace member resolution without compiling GUI deps.
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
+    mkdir -p desktop/src \
+    && printf 'fn main() {}\n' > desktop/src/main.rs \
+    && cargo build --release -p conflua-gate --locked
+
+FROM docker.m.daocloud.io/library/debian:bookworm-slim AS runtime
+RUN sed -i 's|deb.debian.org|mirrors.tuna.tsinghua.edu.cn|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || true \
+    && apt-get update \
+    && apt-get install --no-install-recommends -y ca-certificates tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --home-dir /var/lib/conflua-gate --uid 10001 --shell /usr/sbin/nologin gate \
+    && install -d -o gate -g gate /var/lib/conflua-gate
 
 WORKDIR /var/lib/conflua-gate
-COPY --from=go-build /out/gate /usr/local/bin/gate
+COPY --from=rust-build /src/target/release/conflua-gate /usr/local/bin/gate
 COPY --from=web-build --chown=gate:gate /src/web/dist /srv/conflua/web/dist
 COPY --from=portal-build --chown=gate:gate /src/portal/dist /srv/conflua/portal
 COPY --from=docs-build --chown=gate:gate /src/help/.vitepress/dist /srv/conflua/docs

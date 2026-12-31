@@ -16,7 +16,7 @@ Conflua 把跑在单台或多台电脑上的 **Codex、Antigravity、Grok Build 
 
 ### 三个关键边界
 
-- **代码和数据留在原电脑**：仓库文件、Agent 进程、会话历史和数据库都在目标 PC/Mac 本地。公网网关（Go Gate）只负责转发 HTTPS/WSS 流量并签发 `HttpOnly` 会话 Cookie，不存聊天记录、业务数据或设备私钥。
+- **代码和数据留在原电脑**：仓库文件、Agent 进程、会话历史和数据库都在目标 PC/Mac 本地。公网网关（Gate）只负责转发 HTTPS/WSS 流量并签发 `HttpOnly` 会话 Cookie，不存聊天记录、业务数据或设备私钥。
 - **统一接入 4 类运行时**：Codex 走共享 daemon；Antigravity 和 Grok Build 走受管 ACP 会话；Claude Code 走受管 `stream-json` 会话。智能体都通过 Conflua MCP 或 `conflua` CLI 读上下文、发消息和改任务。
 - **默认 SQLite，按需切 PostgreSQL**：桌面版开箱内置 SQLite 并自动升级表结构；需要独立数据库时，在 `~/.conflua/.env` 配置 `CONFLUA_DATABASE__URL` 即可连 PostgreSQL。
 

@@ -108,7 +108,7 @@
               >Download Desktop &amp; Android</a>
               <a class="btn btn-ghost" href="/docs/en/">Read the Docs</a>
             </div>
-            <p class="hero-meta">Open source under Apache-2.0. Runs on Windows, macOS, Android, and self-hosted Go Gate.</p>
+            <p class="hero-meta">Open source under Apache-2.0. Runs on Windows, macOS, Android, and self-hosted Gate relay.</p>
           </div>
         </div>
       </section>
@@ -146,7 +146,7 @@
                   <button
                     type="button"
                     class="zoom-trigger zoom-trigger--hero"
-                    data-caption="Agent Team channel: Codex, Antigravity, Grok Build, and Claude Code collaborate in one channel with message details, delivery receipts, and a synced Android companion over Go Gate."
+                    data-caption="Agent Team channel: Codex, Antigravity, Grok Build, and Claude Code collaborate in one channel with message details, delivery receipts, and a synced Android companion over Gate."
                   >
                     <img
                       src="/portal/images/portal-hero-en.png"
@@ -212,7 +212,7 @@
               <h3>Connect multiple PCs while code stays local</h3>
               <div class="editorial-row-body">
                 <p>
-                  Every computer runs its own Conflua instance, repositories, and CLI credentials. Pair workstations over LAN or a Go Gate relay, then switch between local and remote hosts from the top bar without syncing source trees to the cloud.
+                  Every computer runs its own Conflua instance, repositories, and CLI credentials. Pair workstations over LAN or a Gate relay, then switch between local and remote hosts from the top bar without syncing source trees to the cloud.
                 </p>
                 <a class="inline-link" href="/docs/en/multi-device/multi-pc.html">Multi-PC Interconnection guide</a>
               </div>
@@ -238,14 +238,14 @@
               <div class="section-header">
                 <h2>Outbound tunnels and explicit device pairing</h2>
                 <p>
-                  Go Gate forwards traffic only after explicit approval. Your source code, room database, and model keys remain on your own machines.
+                  Gate forwards traffic only after explicit approval. Your source code, room database, and model keys remain on your own machines.
                 </p>
               </div>
 
               <ul class="arch-points">
                 <li>
                   <strong>Zero open inbound ports</strong>
-                  Each PC dials out over WebSocket (<code>/tunnel/v1</code>) to Go Gate, working behind office NAT and home routers without port forwarding.
+                  Each PC dials out over WebSocket (<code>/tunnel/v1</code>) to Gate, working behind office NAT and home routers without port forwarding.
                 </li>
                 <li>
                   <strong>Six-digit confirmation on the host</strong>
@@ -253,11 +253,11 @@
                 </li>
                 <li>
                   <strong>Use this relay or self-host your own</strong>
-                  Go Gate compiles to a single static binary with a ready-to-run Docker image when you want your own private domain.
+                  Gate compiles to a single standalone binary with a ready-to-run Docker image when you want your own private domain.
                 </li>
               </ul>
 
-              <a class="inline-link" href="/docs/en/multi-device/self-host-gate.html">Self-Hosting Go Gate guide</a>
+              <a class="inline-link" href="/docs/en/multi-device/self-host-gate.html">Self-Hosting Gate guide</a>
             </div>
 
             <div class="arch-card" data-tab-group>
@@ -286,7 +286,7 @@
                 <button
                   type="button"
                   class="zoom-trigger"
-                  data-caption="Conflua architecture: local PCs run agents and connect via LAN or Go Gate relay to desktop clients, Android, and browsers."
+                  data-caption="Conflua architecture: local PCs run agents and connect via LAN or Gate relay to desktop clients, Android, and browsers."
                 >
                   <img
                     src="/portal/images/conflua-architecture-en.png"

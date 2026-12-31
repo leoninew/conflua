@@ -34,17 +34,6 @@ fn crate_fixtures_dir() -> PathBuf {
         .join("v1")
 }
 
-fn go_fixtures_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("workspace root")
-        .join("gate")
-        .join("protocol")
-        .join("v1")
-        .join("fixtures")
-}
-
 fn read_fixture<T: DeserializeOwned>(name: &str) -> T {
     let path = crate_fixtures_dir().join(name);
     let raw = std::fs::read(&path)
@@ -64,25 +53,6 @@ fn assert_typed_sample_roundtrip<T: Serialize + DeserializeOwned>(
         "typed roundtrip mismatch for {:?}",
         frame.frame_type
     );
-}
-
-#[test]
-fn golden_fixtures_match_go_gate_fixtures_byte_for_byte() {
-    for name in ["errors.json", "frames.json", "pairing.json"] {
-        let rust_path = crate_fixtures_dir().join(name);
-        let go_path = go_fixtures_dir().join(name);
-        let rust_bytes = std::fs::read(&rust_path)
-            .unwrap_or_else(|err| panic!("read {}: {err}", rust_path.display()));
-        let go_bytes = std::fs::read(&go_path)
-            .unwrap_or_else(|err| panic!("read {}: {err}", go_path.display()));
-        assert_eq!(
-            rust_bytes,
-            go_bytes,
-            "golden fixture {name} drifted between {} and {}",
-            rust_path.display(),
-            go_path.display()
-        );
-    }
 }
 
 #[test]

@@ -50,7 +50,7 @@ See [Orchestrating with `/lead` & `/flow`](https://leoninew.github.io/conflua/en
 
 ## Local Development
 
-Requires Python 3.12+ (uv), Node.js (see `.node-version`, pnpm pinned per workspace), Rust 1.90+ (with `rustfmt` and `clippy`, for the `desktop/` Tauri 2 shell and `make check` / `make test`), and GNU Make / Bash. Optional: Go 1.24+ for `gate/`, JDK 21 + Android SDK 37 for `mobile/` (see [`mobile/README.md`](mobile/README.md)).
+Requires Python 3.12+ (uv), Node.js (see `.node-version`, pnpm pinned per workspace), Rust 1.90+ (with `rustfmt` and `clippy`, for the backend, CLI, public Gate proxy, `desktop/` Tauri 2 shell, and `make check` / `make test`), and GNU Make / Bash. Optional: JDK 21 + Android SDK 37 for `mobile/` (see [`mobile/README.md`](mobile/README.md)).
 
 ```bash
 make deps               # Install locked backend, Web, and help-site dependencies
@@ -66,7 +66,7 @@ make test               # Run backend, Web, and Rust unit tests
 
 ```bash
 make desktop-build      # Build single-process desktop app & thin conflua-cli (Windows / macOS)
-make gate-build         # Build the Go Gate proxy binary
+make gate-build         # Build the Rust Gate proxy binary
 make android-build      # Build the Android APK
 ```
 
