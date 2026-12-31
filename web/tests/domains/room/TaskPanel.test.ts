@@ -1,12 +1,26 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, ref, type SetupContext } from "vue";
+import {
+  computed,
+  createRenderer,
+  createSSRApp,
+  h,
+  nextTick,
+  ref,
+  ssrContextKey,
+  type Component,
+  type SetupContext,
+  type VNode,
+} from "vue";
 import { renderToString } from "vue/server-renderer";
 
+import { useRoomPanel } from "@/domains/room/useRoomPanel";
+import { useRoomTasks } from "@/domains/room/useRoomTasks";
 import { createAppI18n } from "@/i18n";
 import type { Member } from "@/services/roomApi";
 import * as taskApi from "@/services/taskApi";
 import { useChannelTasks } from "@/stores/tasks";
+import { useToastsStore } from "@/stores/toasts";
 import { taskFixture } from "../../fixtures/task";
 
 vi.mock("reka-ui", async (importOriginal) => {
@@ -208,6 +222,110 @@ describe("TaskPanel responsive layout and columns", () => {
       state.dispose();
       fetchSpy.mockRestore();
       vi.useRealTimers();
+    }
+  });
+
+  it("resets statusFilter and collapsedOverrides when channelId changes without remounting", async () => {
+    type MockNode = { tag: string; parent: MockNode | null; children: MockNode[] };
+    const makeNode = (tag: string): MockNode => ({ tag, parent: null, children: [] });
+    const renderer = createRenderer<MockNode, MockNode>({
+      createElement: (tag) => makeNode(tag),
+      createText: () => makeNode("#text"),
+      createComment: () => makeNode("#comment"),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      insert: (child, parent) => {
+        child.parent = parent;
+        parent.children.push(child);
+      },
+      remove: (child) => {
+        if (child.parent) {
+          const idx = child.parent.children.indexOf(child);
+          if (idx >= 0) {
+            child.parent.children.splice(idx, 1);
+          }
+          child.parent = null;
+        }
+      },
+      parentNode: (node) => node.parent,
+      nextSibling: () => null,
+      patchProp: () => undefined,
+    });
+
+    const channelId = ref("ch-1");
+    const tasksRef = ref([
+      taskFixture(1, { id: "t-1", channelId: "ch-1", status: "done" }),
+      taskFixture(2, { id: "t-2", channelId: "ch-1", parentTaskId: "t-1", status: "todo" }),
+    ]);
+    let setupState: Record<string, unknown> | undefined;
+    const TaskPanelSetupOnly = {
+      ...TaskPanel,
+      ssrRender: undefined,
+      render() {
+        return h("div");
+      },
+    } as unknown as Component;
+
+    const app = renderer.createApp({
+      render: () =>
+        h(TaskPanelSetupOnly, {
+          channelId: channelId.value,
+          tasks: tasksRef.value,
+          members: [member],
+          loading: false,
+          saving: false,
+          onVnodeMounted: (vnode: VNode) => {
+            setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
+              ?.setupState;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    app.mount(makeNode("root"));
+
+    setupState!.statusFilter = "blocked";
+    setupState!.collapsedOverrides = new Map<string, boolean>([["t-1", true]]);
+    await nextTick();
+    expect(setupState!.statusFilter).toBe("blocked");
+    expect((setupState!.collapsedOverrides as Map<string, boolean>).get("t-1")).toBe(true);
+
+    channelId.value = "ch-2";
+    tasksRef.value = [taskFixture(1, { id: "t-3", channelId: "ch-2", status: "todo" })];
+    await nextTick();
+    expect(setupState!.statusFilter).toBe("all");
+    expect((setupState!.collapsedOverrides as Map<string, boolean>).size).toBe(0);
+
+    app.unmount();
+  });
+
+  it("expands the desktop details panel via openDetails when selecting a task in useRoomTasks", () => {
+    const fetchSpy = vi.spyOn(taskApi, "fetchTasks").mockResolvedValue([]);
+    const roomPanel = useRoomPanel(
+      () => [],
+      () => "ch-1",
+    );
+    const openDrawerSpy = vi.spyOn(roomPanel, "openDrawer");
+    const openDetails = vi.fn();
+
+    const tasks = useRoomTasks({
+      taskChannelId: computed(() => "ch-1"),
+      active: ref(true),
+      isArchivedChannel: computed(() => false),
+      activeMainTab: ref("chat"),
+      roomPanel,
+      toasts: useToastsStore(),
+      openDetails,
+    });
+
+    try {
+      tasks.selectTask("task-42");
+      expect(roomPanel.target.value).toEqual({ kind: "task", id: "task-42" });
+      expect(openDetails).toHaveBeenCalledTimes(1);
+      expect(openDrawerSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
     }
   });
 });

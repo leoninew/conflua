@@ -147,11 +147,7 @@
             v-bind="channelBarProps"
             v-on="bindChannelBarEvents(closeNavigation)"
           />
-          <MemberPanel
-            :key="composerScope"
-            v-bind="memberPanelProps"
-            v-on="bindMemberPanelEvents(closeNavigation)"
-          />
+          <MemberPanel v-bind="memberPanelProps" v-on="bindMemberPanelEvents(closeNavigation)" />
         </aside>
       </div>
     </template>
@@ -238,7 +234,6 @@
           class="conversation-tab-content mobile-tab-scroll"
         >
           <MemberPanel
-            :key="`mobile:${composerScope}`"
             v-bind="memberPanelProps"
             :tap-opens-menu="mobile"
             v-on="bindMemberPanelEvents()"
@@ -398,7 +393,6 @@
           </footer>
           <RoomComposer
             v-else
-            :key="`${currentRoomId ?? ''}:${currentChannelId ?? ''}`"
             ref="composer"
             v-model:draft="drafts[composerScope]"
             :channel-id="currentChannelId ?? ''"
@@ -447,7 +441,7 @@
           </div>
           <TaskPanel
             v-if="taskChannelId"
-            :key="taskChannelId"
+            :channel-id="taskChannelId"
             :readonly="isArchivedChannel"
             :tasks="tasks.tasks.value"
             :selected-task-id="tasks.selectedTask.value?.id"
@@ -1052,15 +1046,6 @@
     }
   });
 
-  const tasks = useRoomTasks({
-    taskChannelId,
-    active,
-    isArchivedChannel,
-    activeMainTab,
-    roomPanel,
-    toasts,
-  });
-
   const sending = ref(false);
   const replyTo = ref<RoomMessage>();
   const sessionNameMaxLength = ref(DEFAULT_SESSION_NAME_MAX_LENGTH);
@@ -1072,6 +1057,16 @@
       roomPanel.openDrawer();
     }
   }
+
+  const tasks = useRoomTasks({
+    taskChannelId,
+    active,
+    isArchivedChannel,
+    activeMainTab,
+    roomPanel,
+    toasts,
+    openDetails: openDetailsPanel,
+  });
   const conversationHeader = ref<InstanceType<typeof RoomConversationHeader>>();
   const dialogsHost = ref<InstanceType<typeof RoomDialogsHost>>();
   const composer = ref<InstanceType<typeof RoomComposer>>();

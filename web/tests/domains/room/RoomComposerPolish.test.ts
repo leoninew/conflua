@@ -13,9 +13,14 @@ import { createMemoryHistory, createRouter } from "vue-router";
 import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
+import {
+  createImageUploads,
+  MAX_CONCURRENT_IMAGE_UPLOADS,
+} from "@/domains/room/messageImageUploads";
 import type { FailedSendState } from "@/domains/room/messageSendState";
 import { channelCacheKey } from "@/services/cacheKeys";
-import type { Room, RoomMessage } from "@/services/roomApi";
+import * as roomApi from "@/services/roomApi";
+import type { Room, RoomMessage, UploadedImage } from "@/services/roomApi";
 import { createMessageDraftStorage, resetDraftPresenceForTest } from "@/stores/messageDrafts";
 import { useRoomsStore } from "@/stores/rooms";
 
@@ -590,5 +595,78 @@ describe("RoomComposer polish & room draft badges", () => {
     expect(activeDraftHtml).not.toContain("project-overview-draft-badge");
 
     await nextTick();
+  });
+
+  it("caps concurrent multi-image uploads to MAX_CONCURRENT_IMAGE_UPLOADS and drains queued files", async () => {
+    const resolvers: Array<(image: UploadedImage) => void> = [];
+    const uploadSpy = vi.spyOn(roomApi, "uploadRoomImage").mockImplementation(
+      () =>
+        new Promise<UploadedImage>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+
+    const activeChannel = ref("01JABCDEFGHJK");
+    const changedSpy = vi.fn();
+    const errorSpy = vi.fn();
+    const uploads = createImageUploads({
+      roomId: () => "room-1",
+      channelId: () => activeChannel.value,
+      editor: () => undefined,
+      disabled: () => false,
+      composing: () => false,
+      label: (name) => name,
+      removeLabel: () => "cancel",
+      changed: changedSpy,
+      error: errorSpy,
+    });
+
+    const fakeView = {
+      composing: false,
+      state: {
+        tr: {
+          deleteSelection() {
+            return this;
+          },
+          setMeta() {
+            return this;
+          },
+          selection: { from: 1 },
+          doc: { content: { size: 2 } },
+        },
+      },
+      dispatch: vi.fn(),
+    } as unknown as Parameters<typeof uploads.add>[0];
+
+    const files = Array.from({ length: 5 }, (_, index) => {
+      const file = new File(["img"], `pic-${index}.png`, { type: "image/png" });
+      return file;
+    });
+
+    uploads.add(fakeView, files);
+    expect(MAX_CONCURRENT_IMAGE_UPLOADS).toBe(2);
+    expect(uploadSpy).toHaveBeenCalledTimes(MAX_CONCURRENT_IMAGE_UPLOADS);
+    expect(uploadSpy).toHaveBeenNthCalledWith(
+      1,
+      "room-1",
+      files[0],
+      expect.any(AbortSignal),
+      "01JABCDEFGHJK",
+    );
+
+    // Completing the first in-flight upload immediately dispatches the 3rd queued file
+    resolvers[0]!({
+      id: "img-00000000000000000000000000000000",
+      url: "/api/channel/01JABCDEFGHJK/image/img-00000000000000000000000000000000",
+      markdown:
+        "![pic-0.png](/api/channel/01JABCDEFGHJK/image/img-00000000000000000000000000000000)",
+      mediaType: "image/png",
+      size: 3,
+    });
+    await vi.waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(3));
+
+    uploads.destroy();
+    expect(errorSpy).not.toHaveBeenCalled();
+    uploadSpy.mockRestore();
   });
 });

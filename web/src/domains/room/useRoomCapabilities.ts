@@ -231,16 +231,35 @@ export function useRoomCapabilities(
     active = false;
     skillVersion++;
     controllers.forEach((controller) => controller.abort());
-    skillCache.clear();
+    const now = Date.now();
+    for (const [key, entry] of skillCache.entries()) {
+      if (entry.resolved === undefined || entry.expires <= now) {
+        skillCache.delete(key);
+      }
+    }
     skillsLoading.value = false;
   }
   function resume(): void {
     active = true;
-    if (requested) {
-      void loadSkills(false);
+    if (!requested) {
+      return;
     }
+    const current = room();
+    const currentChannel = channelId();
+    if (current && currentChannel) {
+      const existing = validCacheEntry(current, currentChannel, normalizedTargetRuntimes());
+      if (existing?.resolved !== undefined) {
+        skills.value = existing.resolved;
+        skillsLoading.value = false;
+        return;
+      }
+    }
+    void loadSkills(false);
   }
-  onScopeDispose(pause);
+  onScopeDispose(() => {
+    pause();
+    skillCache.clear();
+  });
 
   const catalog = computed<ComposerCatalog>(() => ({
     skills: skills.value.skills,

@@ -76,25 +76,25 @@
         </thead>
         <tbody role="rowgroup">
           <tr
-            v-for="{ task, depth, hiddenParentId, hasChildren } in rows"
-            :key="task.id"
+            v-for="row in rows"
+            :key="row.task.id"
             class="task-row"
             role="row"
-            :class="{ 'is-active': task.id === selectedTaskId }"
-            @click="emit('select', task.id)"
+            :class="{ 'is-active': row.task.id === selectedTaskId }"
+            @click="emit('select', row.task.id)"
           >
             <td class="task-title-cell" role="cell">
               <div
                 class="task-name-cell"
-                :style="{ paddingInlineStart: `min(${Math.min(depth, 5) * 20}px, 30%)` }"
+                :style="{ paddingInlineStart: `min(${Math.min(row.depth, 5) * 20}px, 30%)` }"
               >
                 <button
-                  v-if="hasChildren"
+                  v-if="row.hasChildren"
                   type="button"
                   class="icon-button task-chevron"
                   :aria-label="t('tasks.toggleChildren')"
-                  :aria-expanded="!collapsedIds.has(task.id)"
-                  @click.stop="toggleChildren(task.id)"
+                  :aria-expanded="!collapsedIds.has(row.task.id)"
+                  @click.stop="toggleChildren(row.task.id)"
                 >
                   <AppIcon name="chevron" />
                 </button>
@@ -106,53 +106,47 @@
                 <button
                   type="button"
                   class="task-row-label"
-                  :data-task-id="task.id"
-                  :aria-current="task.id === selectedTaskId ? 'true' : undefined"
-                  :title="task.title"
-                  @click.stop="emit('select', task.id)"
+                  :data-task-id="row.task.id"
+                  :aria-current="row.task.id === selectedTaskId ? 'true' : undefined"
+                  :title="row.task.title"
+                  @click.stop="emit('select', row.task.id)"
                 >
-                  <span class="task-seq">T{{ task.seq }}</span>
-                  <span class="task-title">{{ task.title }}</span>
+                  <span class="task-seq">T{{ row.task.seq }}</span>
+                  <span class="task-title">{{ row.task.title }}</span>
                 </button>
-                <span v-if="hiddenParentId" class="task-tag" :title="parentLabel(hiddenParentId)">
-                  {{ parentLabel(hiddenParentId) }}
+                <span v-if="row.parentTagLabel" class="task-tag" :title="row.parentTagLabel">
+                  {{ row.parentTagLabel }}
                 </span>
               </div>
             </td>
             <td class="task-owner-cell" role="cell">
-              <span
-                class="task-owner"
-                :title="task.assigneeMemberId ? memberName(task.assigneeMemberId) : undefined"
-                >{{
-                  task.assigneeMemberId ? memberName(task.assigneeMemberId) : t("tasks.unassigned")
-                }}</span
-              >
+              <span class="task-owner" :title="row.assigneeTitle">{{ row.assigneeLabel }}</span>
             </td>
             <td role="cell">
               <span
                 v-if="readonly"
                 class="status-badge task-status-badge"
-                :data-tone="taskStatusTone(task.status)"
-                >{{ t(`tasks.states.${task.status}`) }}</span
+                :data-tone="row.statusTone"
+                >{{ row.statusLabel }}</span
               >
               <DropdownMenuRoot v-else>
                 <DropdownMenuTrigger as-child :disabled="saving">
                   <button
                     type="button"
                     class="status-badge task-status-badge"
-                    :data-tone="taskStatusTone(task.status)"
-                    :aria-label="`${t('tasks.changeStatus', { seq: task.seq })} · ${t(`tasks.states.${task.status}`)}`"
-                    :title="t('tasks.changeStatus', { seq: task.seq })"
+                    :data-tone="row.statusTone"
+                    :aria-label="`${t('tasks.changeStatus', { seq: row.task.seq })} · ${row.statusLabel}`"
+                    :title="t('tasks.changeStatus', { seq: row.task.seq })"
                     @click.stop
                   >
-                    {{ t(`tasks.states.${task.status}`) }}
+                    {{ row.statusLabel }}
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuPortal>
                   <DropdownMenuContent class="app-select-content task-status-menu" :side-offset="4">
                     <DropdownMenuRadioGroup
-                      :model-value="task.status"
-                      @update:model-value="(status) => changeStatus(task, status)"
+                      :model-value="row.task.status"
+                      @update:model-value="(status) => changeStatus(row.task, status)"
                     >
                       <DropdownMenuRadioItem
                         v-for="status in taskStatuses"
@@ -168,32 +162,32 @@
               </DropdownMenuRoot>
             </td>
             <td
-              v-if="!mobile || hasTaskElapsed(task)"
+              v-if="!mobile || row.hasElapsed"
               class="task-meta task-elapsed"
-              :class="{ 'task-cell-empty': !hasTaskElapsed(task) }"
+              :class="{ 'task-cell-empty': !row.hasElapsed }"
               role="cell"
             >
-              {{ taskElapsed(task) }}
+              {{ row.elapsed }}
             </td>
             <td
-              v-if="!mobile || task.dependsOnTaskIds.length > 0"
+              v-if="!mobile || row.dependencies.length > 0"
               class="task-dependencies-cell"
-              :class="{ 'task-cell-empty': task.dependsOnTaskIds.length === 0 }"
+              :class="{ 'task-cell-empty': row.dependencies.length === 0 }"
               role="cell"
             >
-              <div v-if="task.dependsOnTaskIds.length" class="task-dependencies">
+              <div v-if="row.dependencies.length" class="task-dependencies">
                 <button
-                  v-for="id in task.dependsOnTaskIds"
-                  :key="id"
+                  v-for="dep in row.dependencies"
+                  :key="dep.id"
                   type="button"
                   class="task-tag"
-                  :class="byId.get(id)?.status === 'done' ? 'task-done' : 'task-warning'"
-                  :title="dependencyTitle(id)"
-                  :aria-label="dependencyTitle(id)"
-                  :disabled="!byId.has(id)"
-                  @click.stop="selectDependency(id)"
+                  :class="dep.statusClass"
+                  :title="dep.title"
+                  :aria-label="dep.title"
+                  :disabled="dep.disabled"
+                  @click.stop="selectDependency(dep.id)"
                 >
-                  T{{ byId.get(id)?.seq ?? id }}
+                  {{ dep.label }}
                 </button>
               </div>
               <span v-else class="task-meta">—</span>
@@ -206,8 +200,8 @@
                       type="button"
                       class="icon-button task-menu-button"
                       :disabled="saving"
-                      :aria-label="t('tasks.manage', { seq: task.seq })"
-                      :title="t('tasks.manage', { seq: task.seq })"
+                      :aria-label="t('tasks.manage', { seq: row.task.seq })"
+                      :title="t('tasks.manage', { seq: row.task.seq })"
                       @click.stop
                     >
                       <AppIcon name="more" />
@@ -216,7 +210,7 @@
                   <DropdownMenuPortal>
                     <DropdownMenuContent
                       class="room-switcher-menu"
-                      :aria-label="t('tasks.manage', { seq: task.seq })"
+                      :aria-label="t('tasks.manage', { seq: row.task.seq })"
                       side="bottom"
                       align="end"
                       :side-offset="4"
@@ -225,21 +219,21 @@
                       <DropdownMenuItem
                         class="room-menu-action"
                         :disabled="saving"
-                        @select="emit('addSubtask', task.id)"
+                        @select="emit('addSubtask', row.task.id)"
                       >
                         <AppIcon name="plus" />{{ t("tasks.newSubtask") }}
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         class="room-menu-action"
                         :disabled="saving"
-                        @select="emit('edit', task)"
+                        @select="emit('edit', row.task)"
                       >
                         <AppIcon name="edit" />{{ t("common.edit") }}
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         class="room-menu-action room-menu-danger"
                         :disabled="saving"
-                        @select="emit('delete', task)"
+                        @select="emit('delete', row.task)"
                       >
                         <AppIcon name="trash" />{{ t("common.delete") }}
                       </DropdownMenuItem>
@@ -306,6 +300,7 @@
   import { usePanelPreferencesStore } from "@/stores/panelPreferences";
 
   const props = defineProps<{
+    channelId?: string;
     readonly?: boolean;
     tasks: Task[];
     selectedTaskId?: string;
@@ -368,6 +363,17 @@
   watch(locale, () => {
     void nextTick(syncFilterScrollFade);
   });
+  watch(
+    () => props.channelId,
+    (nextChannelId, prevChannelId) => {
+      if (nextChannelId === prevChannelId) {
+        return;
+      }
+      statusFilter.value = "all";
+      collapsedOverrides.value = new Map();
+      void nextTick(syncFilterScrollFade);
+    },
+  );
   onBeforeUnmount(() => {
     mobileQuery?.removeEventListener("change", syncViewport);
     filterResizeObserver?.disconnect();
@@ -384,17 +390,51 @@
       label: t(`tasks.states.${value}`),
     })),
   ]);
-  const rows = computed(() =>
-    taskRows(
+  const rows = computed(() => {
+    const taskMap = byId.value;
+    const names = memberNames.value;
+    const currentLocale = locale.value;
+    return taskRows(
       props.tasks,
       (task) => statusFilter.value === "all" || task.status === statusFilter.value,
       collapsedIds.value,
-    ),
-  );
-
-  function memberName(id: string): string {
-    return memberNames.value.get(id) ?? id;
-  }
+    ).map((row) => {
+      const { task, hiddenParentId } = row;
+      const assigneeTitle = task.assigneeMemberId
+        ? (names.get(task.assigneeMemberId) ?? task.assigneeMemberId)
+        : undefined;
+      const elapsed = formatTaskElapsed(task, currentLocale);
+      const dependencies = task.dependsOnTaskIds.map((id) => {
+        const dep = taskMap.get(id);
+        return {
+          id,
+          label: `T${dep?.seq ?? id}`,
+          title: dep
+            ? t("tasks.dependencyDetail", {
+                seq: dep.seq,
+                title: dep.title,
+                status: t(`tasks.states.${dep.status}`),
+              })
+            : t("tasks.dependsOn", { seq: id }),
+          statusClass: dep?.status === "done" ? "task-done" : "task-warning",
+          disabled: !dep,
+        };
+      });
+      return {
+        ...row,
+        assigneeTitle,
+        assigneeLabel: assigneeTitle ?? t("tasks.unassigned"),
+        statusTone: taskStatusTone(task.status),
+        statusLabel: t(`tasks.states.${task.status}`),
+        elapsed,
+        hasElapsed: elapsed !== "—",
+        parentTagLabel: hiddenParentId
+          ? t("tasks.belongsTo", { seq: taskMap.get(hiddenParentId)?.seq ?? hiddenParentId })
+          : undefined,
+        dependencies,
+      };
+    });
+  });
 
   function toggleChildren(id: string): void {
     collapsedOverrides.value.set(id, !collapsedIds.value.has(id));
@@ -449,30 +489,6 @@
     if (next && next !== task.status) {
       emit("updateStatus", task.id, next);
     }
-  }
-
-  function parentLabel(id: string): string {
-    return t("tasks.belongsTo", { seq: byId.value.get(id)?.seq ?? id });
-  }
-
-  function taskElapsed(task: Task): string {
-    return formatTaskElapsed(task, locale.value);
-  }
-
-  function hasTaskElapsed(task: Task): boolean {
-    return taskElapsed(task) !== "—";
-  }
-
-  function dependencyTitle(id: string): string {
-    const task = byId.value.get(id);
-    if (!task) {
-      return t("tasks.dependsOn", { seq: id });
-    }
-    return t("tasks.dependencyDetail", {
-      seq: task.seq,
-      title: task.title,
-      status: t(`tasks.states.${task.status}`),
-    });
   }
 </script>
 

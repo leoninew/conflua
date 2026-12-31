@@ -77,6 +77,7 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
 
   const memberPanelProps = computed(() => ({
     readonly: options.isArchivedChannel.value,
+    roomId: options.currentRoomId.value,
     members: options.activeAgents.value,
     groups: options.orderedGroups.value,
     treeOrder: options.treeOrder.value,

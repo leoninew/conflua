@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -7,6 +10,7 @@ import {
   nextTick,
   ref,
   ssrContextKey,
+  withMemo,
   type Component,
   type SetupContext,
   type VNode,
@@ -922,5 +926,240 @@ describe("MessageTimeline reading & interactive enhancements", () => {
     });
     expect(changedHighlight).not.toBe(first);
     expect(changedHighlight.html).toContain('<mark class="search-highlight">Hello</mark>');
+  });
+
+  it("isolates single-row collapse/selection updates without recomputing baseRows markdown", async () => {
+    const longContent = Array.from({ length: 24 }, (_, i) => `Row line ${i + 1}`).join("\n");
+    const messagesRef = ref<RoomMessage[]>([
+      makeMessage("msg-a", 1, "m-agent", longContent),
+      makeMessage("msg-b", 2, "m-user", "Short sibling"),
+    ]);
+    const selectedId = ref<string | undefined>(undefined);
+    const stableSessions: never[] = [];
+
+    const renderer = createInteractiveRenderer();
+    const container: MockNode = {
+      tag: "root",
+      parent: null,
+      children: [],
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+    };
+    const mounted = mountMessageTimeline(renderer, container, () => ({
+      channelKey: "room-1:ch-memo",
+      messages: messagesRef.value,
+      selectedMessageId: selectedId.value,
+      members,
+      sessions: stableSessions,
+      loading: false,
+      unavailable: false,
+      hasMore: false,
+      hasNewer: false,
+      loadingOlder: false,
+    }));
+
+    const initialBaseRows = mounted.setupState.baseRows;
+    // Toggling collapse or selection does not recompute baseRows (markdown/recipients/dates stay cached)
+    (mounted.setupState.toggleMessageCollapsed as (id: string) => void)("msg-a");
+    selectedId.value = "msg-b";
+    await nextTick();
+
+    expect(mounted.setupState.baseRows).toBe(initialBaseRows);
+    const updatedRows = mounted.setupState.rows as Array<{
+      message: RoomMessage;
+      isCollapsed: boolean;
+      isSelected: boolean;
+    }>;
+    expect(updatedRows[0]!.isCollapsed).toBe(true);
+    expect(updatedRows[0]!.isSelected).toBe(false);
+    expect(updatedRows[1]!.isCollapsed).toBe(false);
+    expect(updatedRows[1]!.isSelected).toBe(true);
+
+    mounted.app.unmount();
+  });
+
+  it("re-renders memoized plain message rows when locale switches between zh-CN and en", async () => {
+    // 1. Assert the real MessageTimeline.vue v-memo directive includes locale and reactive row status deps.
+    const timelineSource = readFileSync(
+      resolve(process.cwd(), "src/domains/room/MessageTimeline.vue"),
+      "utf-8",
+    );
+    const memoMatch = timelineSource.match(/<MessageRow[\s\S]*?v-memo="\[([\s\S]*?)\]"/);
+    expect(memoMatch).not.toBeNull();
+    const memoDeps = memoMatch![1]!;
+    expect(memoDeps).toContain("locale");
+    expect(memoDeps).toContain("row.isOptimistic");
+    expect(memoDeps).toContain("row.authorName");
+    expect(memoDeps).toContain("row.status?.stage");
+    expect(memoDeps).toContain("row.status?.tone");
+    expect(memoDeps).toContain("speechSupported");
+
+    // 2. Verify withMemo invalidation and real MessageTimeline/MessageRow localized rendering on zh-CN <-> en switch.
+    const firstMsg = makeMessage("msg-1", 1, "m-user", "First message of day");
+    const plainQueuedMsg: RoomMessage = {
+      ...makeMessage("msg-2", 2, "m-user", "Plain sibling without date divider or code"),
+      deliveries: [
+        {
+          id: "del-1",
+          targetMemberId: "m-agent",
+          targetSessionId: "sess-m-agent",
+          clientMessageId: "cm-del-1",
+          status: "queued",
+          submissionMethod: "queue",
+          steeredTurnId: null,
+          updatedAt: "2026-12-16T08:00:00Z",
+          deletedAt: null,
+          queuedAt: null,
+          receivedAt: null,
+          receivedItemId: null,
+          receivedTurnId: null,
+          activationAttemptedAt: null,
+          note: null,
+          queuedSubmissionId: null,
+          receipt: null,
+          error: null,
+        },
+      ],
+    };
+
+    const i18n = createAppI18n("zh-CN");
+    const renderer = createInteractiveRenderer();
+    const container: MockNode = {
+      tag: "root",
+      parent: null,
+      children: [],
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 0,
+    };
+
+    let renderCount = 0;
+    let lastRenderedLabels = "";
+    const memoCache: unknown[] = [];
+    const TimelineMemoProbe = {
+      ...MessageTimeline,
+      ssrRender: undefined,
+      render(
+        _ctx: unknown,
+        _cache: unknown,
+        $props: { readonly?: boolean; busy?: boolean },
+        $setup: {
+          rows: Array<{
+            message: RoomMessage;
+            isOptimistic: boolean;
+            authorName: string;
+            status?: { stage: string; tone: string };
+            showDateDivider: boolean;
+            showMinuteDivider: boolean;
+            dateLabel: string;
+            minuteLabel: string;
+            isSelected: boolean;
+            isSpeaking: boolean;
+            isMenuOpen: boolean;
+            isCollapsed: boolean;
+            showCollapseToggle: boolean;
+            isJumpTarget: boolean;
+            renderedContent: string;
+            referenceLabel: string;
+          }>;
+          locale: string;
+          speechSupported: boolean;
+          t: (key: string) => string;
+        },
+      ) {
+        const row = $setup.rows[1]!;
+        return withMemo(
+          [
+            row.message,
+            row.isOptimistic,
+            row.authorName,
+            row.status?.stage,
+            row.status?.tone,
+            row.showDateDivider,
+            row.showMinuteDivider,
+            row.dateLabel,
+            row.minuteLabel,
+            row.isSelected,
+            row.isSpeaking,
+            row.isMenuOpen,
+            row.isCollapsed,
+            row.showCollapseToggle,
+            row.isJumpTarget,
+            row.renderedContent,
+            row.referenceLabel,
+            $setup.locale,
+            $setup.speechSupported,
+            $props.readonly,
+            $props.busy,
+          ],
+          () => {
+            renderCount += 1;
+            lastRenderedLabels = `${$setup.t("timeline.copy")}|${$setup.t("delivery.receiving")}`;
+            return h("div", lastRenderedLabels);
+          },
+          memoCache,
+          0,
+        );
+      },
+    } as unknown as Component;
+
+    const app = renderer.createApp({
+      render: () =>
+        h(TimelineMemoProbe, {
+          channelKey: "room-1:ch-locale",
+          messages: [firstMsg, plainQueuedMsg],
+          members,
+          sessions: [],
+          loading: false,
+          unavailable: false,
+          hasMore: false,
+          hasNewer: false,
+          loadingOlder: false,
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(createPinia());
+    app.use(i18n);
+    app.mount(container);
+    await nextTick();
+
+    expect(renderCount).toBe(1);
+    expect(lastRenderedLabels).toBe("复制正文|接收中");
+
+    i18n.global.locale.value = "en";
+    await nextTick();
+
+    expect(renderCount).toBe(2);
+    expect(lastRenderedLabels).toBe("Copy message|Receiving");
+
+    // Also confirm real SSR output of msg-2 reflects English labels cleanly.
+    const enHtml = await renderToString(
+      (() => {
+        const ssrApp = createSSRApp({
+          render: () =>
+            h(MessageTimeline, {
+              channelKey: "room-1:ch-locale",
+              messages: [firstMsg, plainQueuedMsg],
+              members,
+              sessions: [],
+              loading: false,
+              unavailable: false,
+              hasMore: false,
+              hasNewer: false,
+              loadingOlder: false,
+            }),
+        });
+        ssrApp.use(createPinia());
+        ssrApp.use(createAppI18n("en"));
+        return ssrApp;
+      })(),
+    );
+    const msg2Article = extractArticle(enHtml, "msg-2");
+    expect(msg2Article).toContain("Copy message");
+    expect(msg2Article).toContain("Receiving");
+    expect(msg2Article).not.toContain("接收中");
+
+    app.unmount();
   });
 });

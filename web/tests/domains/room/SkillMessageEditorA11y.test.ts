@@ -273,4 +273,27 @@ describe("Mobile header, composer send, task create, and popup layout contracts"
     expect(composerSrc).toMatch(/<\/div>\s*<ComposerAutocompletePopup[\s\S]*?<\/div>\s*<\/form>/);
     expect(popupSrc).toContain("bottom: calc(100% + 10px);");
   });
+
+  it("removes deep watchers from SkillMessageEditor and removes panel remount keys from RoomPage/RoomComposer", () => {
+    const editorSrc = readFileSync(
+      resolve(process.cwd(), "src/domains/room/SkillMessageEditor.vue"),
+      "utf-8",
+    );
+    const composerSrc = readFileSync(
+      resolve(process.cwd(), "src/domains/room/RoomComposer.vue"),
+      "utf-8",
+    );
+    const roomPageSrc = readFileSync(
+      resolve(process.cwd(), "src/domains/room/RoomPage.vue"),
+      "utf-8",
+    );
+
+    expect(editorSrc).not.toContain("deep: true");
+    expect(editorSrc).toContain('!nodeSource(tr.doc).includes("[")');
+    expect(composerSrc).not.toMatch(/<SkillMessageEditor[^>]*:key=/);
+    expect(composerSrc).toContain("sessionsById");
+    expect(roomPageSrc).not.toMatch(/<RoomComposer[\s\S]{0,120}:key=/);
+    expect(roomPageSrc).not.toMatch(/<MemberPanel[\s\S]{0,120}:key=/);
+    expect(roomPageSrc).not.toMatch(/<TaskPanel[\s\S]{0,120}:key=/);
+  });
 });

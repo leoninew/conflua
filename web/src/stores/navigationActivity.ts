@@ -26,9 +26,57 @@ import { useRoomsStore } from "@/stores/rooms";
 const fastPollMs = 5000;
 const maxPollMs = 30000;
 const readCursorDebounceMs = 250;
+const BROADCAST_CHANNEL_NAME = "conflua-nav-activity";
+const LEADER_PROBE_MS = 50;
+const LEADER_HEARTBEAT_MS = 2500;
+const LEADER_LEASE_TIMEOUT_MS = 6000;
+
+let broadcastTabCounter = 0;
 
 interface WakeOptions {
   minIntervalMs?: number;
+}
+
+type SeenBroadcastEntry = {
+  roomId: string;
+  channelId: string;
+  seenSeq: number;
+};
+
+type ActivityBroadcastMessage =
+  | { type: "hello"; scope: string; senderId: string }
+  | { type: "claim"; scope: string; senderId: string; sentAt: number }
+  | { type: "heartbeat"; scope: string; senderId: string; sentAt: number }
+  | {
+      type: "heads";
+      scope: string;
+      senderId: string;
+      heads: ChannelMessageHead[];
+      hasActiveAgents: boolean;
+      sentAt: number;
+    }
+  | { type: "seen"; scope: string; senderId: string; updates: SeenBroadcastEntry[] }
+  | { type: "wake"; scope: string; senderId: string; minIntervalMs?: number }
+  | { type: "resign"; scope: string; senderId: string };
+
+function nextBroadcastTabId(): string {
+  broadcastTabCounter += 1;
+  const suffix =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : Math.random().toString(36).slice(2, 10);
+  return `${String(broadcastTabCounter).padStart(6, "0")}-${suffix}`;
+}
+
+function broadcastScopeKey(): string {
+  const target = captureRemoteTarget();
+  const peer = target.peerId?.trim() || "";
+  const device = target.serverDeviceId?.trim() || "";
+  const origin =
+    typeof window !== "undefined" && typeof window.location?.origin === "string"
+      ? window.location.origin
+      : "";
+  return `${origin}|peer:${peer}|device:${device}`;
 }
 
 function sameIds(entries: { id: string }[], expected: ReadonlySet<string>): boolean {
@@ -57,6 +105,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
   let flushingCursors = false;
   let flushImmediatePending = false;
   let wakeCallback: ((options?: WakeOptions) => void) | undefined;
+  let broadcastSeenCallback: ((updates: SeenBroadcastEntry[]) => void) | undefined;
   let stopActiveSubscription: (() => void) | undefined;
 
   function isInitialized(): boolean {
@@ -256,6 +305,24 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     return rooms;
   });
 
+  function applyRemoteSeenUpdates(updates: readonly SeenBroadcastEntry[]): void {
+    for (const item of updates) {
+      if (!Number.isFinite(item.seenSeq) || item.seenSeq <= 0) {
+        continue;
+      }
+      if (syncMode === "legacy") {
+        advanceLocal(item.roomId, item.channelId, item.seenSeq);
+      } else {
+        advanceMemory(item.roomId, item.channelId, item.seenSeq);
+      }
+      const key = cursorKey(item.roomId, item.channelId);
+      const pending = pendingCursors.get(key);
+      if (pending && item.seenSeq >= pending.seenSeq) {
+        pendingCursors.delete(key);
+      }
+    }
+  }
+
   function presented(roomId: string, channelId: string, seq: number) {
     if (!visible.value || !Number.isFinite(seq) || seq <= 0) {
       return;
@@ -265,20 +332,25 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       if (advanceMemory(roomId, channelId, seq)) {
         enqueueCursor(roomId, channelId, seq);
         scheduleCursorFlush();
+        broadcastSeenCallback?.([{ roomId, channelId, seenSeq: seq }]);
       }
       return;
     }
     if (syncMode === "legacy") {
-      advanceLocal(roomId, channelId, seq);
+      if (advanceLocal(roomId, channelId, seq)) {
+        broadcastSeenCallback?.([{ roomId, channelId, seenSeq: seq }]);
+      }
       return;
     }
     if (advanceMemory(roomId, channelId, seq)) {
       enqueueCursor(roomId, channelId, seq);
+      broadcastSeenCallback?.([{ roomId, channelId, seenSeq: seq }]);
     }
   }
 
   function markHeadsRead(targetHeads: ChannelMessageHead[]): void {
     let enqueued = false;
+    const broadcastUpdates: SeenBroadcastEntry[] = [];
     for (const row of targetHeads) {
       const currentSeen = seen.value[cursorKey(row.roomId, row.channelId)] ?? 0;
       if (row.latestSeq <= currentSeen) {
@@ -288,9 +360,22 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
         advanceMemory(row.roomId, row.channelId, row.latestSeq);
         enqueueCursor(row.roomId, row.channelId, row.latestSeq);
         enqueued = true;
+        broadcastUpdates.push({
+          roomId: row.roomId,
+          channelId: row.channelId,
+          seenSeq: row.latestSeq,
+        });
       } else {
         advanceLocal(row.roomId, row.channelId, row.latestSeq);
+        broadcastUpdates.push({
+          roomId: row.roomId,
+          channelId: row.channelId,
+          seenSeq: row.latestSeq,
+        });
       }
+    }
+    if (broadcastUpdates.length > 0) {
+      broadcastSeenCallback?.(broadcastUpdates);
     }
     if (syncMode === "server" && enqueued) {
       clearFlushTimer();
@@ -334,7 +419,17 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     const rooms = useRoomsStore();
     const channels = useChannelsStore();
     const subscriptionGeneration = activeGeneration.value;
+    const channelScope = broadcastScopeKey();
+    const tabId = nextBroadcastTabId();
+    const BroadcastCtor =
+      typeof window !== "undefined" && typeof window.BroadcastChannel === "function"
+        ? window.BroadcastChannel
+        : undefined;
+    const broadcast = BroadcastCtor ? new BroadcastCtor(BROADCAST_CHANNEL_NAME) : undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let probeTimer: ReturnType<typeof setTimeout> | undefined;
+    let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+    let leaseTimer: ReturnType<typeof setTimeout> | undefined;
     let request: AbortController | undefined;
     let shouldPoll = false;
     let inFlight = false;
@@ -342,6 +437,147 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     let wakePending = false;
     let terminated = false;
     let lastSuccessAt: number | undefined;
+    let isLeader = !broadcast;
+    let leaderId: string | undefined = isLeader ? tabId : undefined;
+    let lastLeaderSeenAt = 0;
+
+    function postBroadcast(message: ActivityBroadcastMessage): void {
+      if (!broadcast || terminated) {
+        return;
+      }
+      try {
+        broadcast.postMessage(message);
+      } catch {
+        // Ignore closed-channel races during teardown.
+      }
+    }
+
+    function clearElectionTimers(): void {
+      if (probeTimer !== undefined) {
+        clearTimeout(probeTimer);
+        probeTimer = undefined;
+      }
+      if (heartbeatTimer !== undefined) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = undefined;
+      }
+      if (leaseTimer !== undefined) {
+        clearTimeout(leaseTimer);
+        leaseTimer = undefined;
+      }
+    }
+
+    function scheduleLeaseCheck(): void {
+      if (!broadcast || terminated || isLeader || !visible.value) {
+        return;
+      }
+      if (leaseTimer !== undefined) {
+        clearTimeout(leaseTimer);
+      }
+      const elapsed = lastLeaderSeenAt > 0 ? Date.now() - lastLeaderSeenAt : 0;
+      const delay = Math.max(100, LEADER_LEASE_TIMEOUT_MS - elapsed);
+      leaseTimer = setTimeout(() => {
+        leaseTimer = undefined;
+        if (terminated || isLeader || !visible.value) {
+          return;
+        }
+        if (Date.now() - lastLeaderSeenAt >= LEADER_LEASE_TIMEOUT_MS) {
+          becomeLeader(true);
+        } else {
+          scheduleLeaseCheck();
+        }
+      }, delay);
+    }
+
+    function stepDownToFollower(nextLeaderId: string): void {
+      isLeader = false;
+      leaderId = nextLeaderId;
+      lastLeaderSeenAt = Date.now();
+      clearElectionTimers();
+      clearTimeout(timer);
+      timer = undefined;
+      request?.abort();
+      request = undefined;
+      inFlight = false;
+      wakePending = false;
+      scheduleLeaseCheck();
+    }
+
+    function becomeLeader(triggerRefresh = true): void {
+      if (terminated || !visible.value) {
+        return;
+      }
+      clearElectionTimers();
+      isLeader = true;
+      leaderId = tabId;
+      lastLeaderSeenAt = Date.now();
+      if (broadcast) {
+        postBroadcast({ type: "claim", scope: channelScope, senderId: tabId, sentAt: Date.now() });
+        heartbeatTimer = setInterval(() => {
+          if (terminated || !isLeader || !visible.value) {
+            clearElectionTimers();
+            return;
+          }
+          postBroadcast({
+            type: "heartbeat",
+            scope: channelScope,
+            senderId: tabId,
+            sentAt: Date.now(),
+          });
+        }, LEADER_HEARTBEAT_MS);
+      }
+      if (triggerRefresh) {
+        void refresh(true);
+      }
+    }
+
+    function resignLeadership(): void {
+      const wasLeader = isLeader;
+      isLeader = false;
+      if (leaderId === tabId) {
+        leaderId = undefined;
+      }
+      clearElectionTimers();
+      if (wasLeader && broadcast) {
+        postBroadcast({ type: "resign", scope: channelScope, senderId: tabId });
+      }
+    }
+
+    function startElection(): void {
+      if (!broadcast) {
+        isLeader = true;
+        void refresh(true);
+        return;
+      }
+      clearElectionTimers();
+      if (
+        leaderId &&
+        leaderId !== tabId &&
+        Date.now() - lastLeaderSeenAt < LEADER_LEASE_TIMEOUT_MS
+      ) {
+        isLeader = false;
+        scheduleLeaseCheck();
+        return;
+      }
+      isLeader = false;
+      postBroadcast({ type: "hello", scope: channelScope, senderId: tabId });
+      probeTimer = setTimeout(() => {
+        probeTimer = undefined;
+        if (terminated || !visible.value || isLeader) {
+          return;
+        }
+        if (
+          leaderId &&
+          leaderId !== tabId &&
+          Date.now() - lastLeaderSeenAt < LEADER_LEASE_TIMEOUT_MS
+        ) {
+          scheduleLeaseCheck();
+          return;
+        }
+        becomeLeader(true);
+      }, LEADER_PROBE_MS);
+    }
+
     function reconcileDirectory(rows: ChannelMessageHead[]) {
       const byRoom = new Map<string, Set<string>>();
       for (const { roomId, channelId } of rows) {
@@ -364,6 +600,7 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       return Promise.allSettled(loads);
     }
     function stop() {
+      resignLeadership();
       clearTimeout(timer);
       timer = undefined;
       request?.abort();
@@ -379,13 +616,14 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       pendingCursors.clear();
       flushImmediatePending = false;
       stop();
+      broadcast?.close();
     }
     const unsubscribeRevoked = onRemoteRevoked(() => {
       terminate();
     });
     stopActiveSubscription = stop;
     async function refresh(reset = false) {
-      if (terminated || subscriptionGeneration !== activeGeneration.value) {
+      if (terminated || subscriptionGeneration !== activeGeneration.value || !isLeader) {
         return;
       }
       clearTimeout(timer);
@@ -402,7 +640,8 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
         if (
           !terminated &&
           subscriptionGeneration === activeGeneration.value &&
-          !controller.signal.aborted
+          !controller.signal.aborted &&
+          isLeader
         ) {
           lastSuccessAt = Date.now();
           const stable =
@@ -426,6 +665,14 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
           shouldPoll = summary.hasActiveAgents;
           apply(summary.heads);
           void reconcileDirectory(summary.heads);
+          postBroadcast({
+            type: "heads",
+            scope: channelScope,
+            senderId: tabId,
+            heads: summary.heads.map((row) => ({ ...row })),
+            hasActiveAgents: summary.hasActiveAgents,
+            sentAt: Date.now(),
+          });
         }
       } catch (caught) {
         if (
@@ -446,7 +693,8 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
           !terminated &&
           subscriptionGeneration === activeGeneration.value &&
           !controller.signal.aborted &&
-          visible.value
+          visible.value &&
+          isLeader
         ) {
           if (wakePending) {
             wakePending = false;
@@ -457,6 +705,106 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
         }
       }
     }
+
+    if (broadcast) {
+      broadcast.onmessage = (event: MessageEvent<ActivityBroadcastMessage>) => {
+        if (terminated || subscriptionGeneration !== activeGeneration.value) {
+          return;
+        }
+        const message = event.data;
+        if (
+          !message ||
+          typeof message !== "object" ||
+          message.scope !== channelScope ||
+          message.senderId === tabId
+        ) {
+          return;
+        }
+        switch (message.type) {
+          case "hello": {
+            if (isLeader && visible.value) {
+              const now = Date.now();
+              postBroadcast({
+                type: "heartbeat",
+                scope: channelScope,
+                senderId: tabId,
+                sentAt: now,
+              });
+              if (heads.value.length > 0 || lastSuccessAt !== undefined) {
+                postBroadcast({
+                  type: "heads",
+                  scope: channelScope,
+                  senderId: tabId,
+                  heads: heads.value.map((row) => ({ ...row })),
+                  hasActiveAgents: shouldPoll,
+                  sentAt: now,
+                });
+              }
+            }
+            return;
+          }
+          case "claim": {
+            if (isLeader) {
+              if (message.senderId < tabId) {
+                stepDownToFollower(message.senderId);
+              } else if (visible.value) {
+                postBroadcast({
+                  type: "heartbeat",
+                  scope: channelScope,
+                  senderId: tabId,
+                  sentAt: Date.now(),
+                });
+              }
+              return;
+            }
+            stepDownToFollower(message.senderId);
+            return;
+          }
+          case "heartbeat": {
+            if (isLeader && message.senderId > tabId) {
+              return;
+            }
+            stepDownToFollower(message.senderId);
+            return;
+          }
+          case "heads": {
+            if (isLeader && message.senderId > tabId) {
+              return;
+            }
+            stepDownToFollower(message.senderId);
+            lastSuccessAt = Date.now();
+            shouldPoll = message.hasActiveAgents;
+            apply(message.heads);
+            void reconcileDirectory(message.heads);
+            return;
+          }
+          case "seen": {
+            applyRemoteSeenUpdates(message.updates);
+            return;
+          }
+          case "wake": {
+            if (isLeader && visible.value) {
+              wakeCallback?.(
+                message.minIntervalMs !== undefined
+                  ? { minIntervalMs: message.minIntervalMs }
+                  : undefined,
+              );
+            }
+            return;
+          }
+          case "resign": {
+            if (leaderId === message.senderId) {
+              leaderId = undefined;
+              lastLeaderSeenAt = 0;
+              if (visible.value && !isLeader) {
+                becomeLeader(true);
+              }
+            }
+          }
+        }
+      };
+    }
+
     function visibilityChanged() {
       if (terminated) {
         return;
@@ -464,11 +812,39 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
       stop();
       visible.value = document.visibilityState === "visible";
       if (visible.value) {
-        void refresh(true);
+        startElection();
       }
     }
+    broadcastSeenCallback = (updates) => {
+      if (!broadcast || terminated || subscriptionGeneration !== activeGeneration.value) {
+        return;
+      }
+      postBroadcast({
+        type: "seen",
+        scope: channelScope,
+        senderId: tabId,
+        updates,
+      });
+    };
     wakeCallback = ({ minIntervalMs } = {}) => {
       if (terminated || subscriptionGeneration !== activeGeneration.value || !visible.value) {
+        return;
+      }
+      if (!isLeader && broadcast) {
+        if (
+          leaderId &&
+          leaderId !== tabId &&
+          Date.now() - lastLeaderSeenAt < LEADER_LEASE_TIMEOUT_MS
+        ) {
+          postBroadcast({
+            type: "wake",
+            scope: channelScope,
+            senderId: tabId,
+            ...(minIntervalMs !== undefined ? { minIntervalMs } : {}),
+          });
+          return;
+        }
+        becomeLeader(true);
         return;
       }
       if (inFlight) {
@@ -491,11 +867,13 @@ export const useNavigationActivity = defineStore("navigationActivity", () => {
     return () => {
       terminated = true;
       wakeCallback = undefined;
+      broadcastSeenCallback = undefined;
       if (stopActiveSubscription === stop) {
         stopActiveSubscription = undefined;
       }
       unsubscribeRevoked();
       stop();
+      broadcast?.close();
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }

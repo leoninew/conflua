@@ -31,269 +31,92 @@
             {{ t("timeline.older") }}
           </AppButton>
         </div>
-        <template
-          v-for="(
-            {
-              key,
-              message,
-              isOptimistic,
-              status,
-              renderedContent,
-              remainingCapabilities,
-              isCollapsed,
-              showCollapseToggle,
-            },
-            index
-          ) in rows"
-          :key="key"
-        >
-          <div v-if="startsNewDay(index)" class="timeline-date">
-            <span>{{ formatDate(message.createdAt) }}</span>
-          </div>
-          <div v-if="startsNewMinute(index)" class="timeline-time">
-            <time :datetime="message.createdAt">{{ formatMinute(message.createdAt) }}</time>
-          </div>
-          <article
-            class="message"
-            :data-message-id="message.id"
-            :class="{
-              'is-selected': !isOptimistic && message.id === selectedMessageId,
-              'is-speaking': !isOptimistic && speech.speakingMessageId.value === message.id,
-              'is-menu-open': !isOptimistic && openMessageMenuId === message.id,
-              'is-collapsed': isCollapsed,
-              'is-user': findMember(message.senderId)?.kind === 'human',
-              'is-jump-target': !isOptimistic && message.id === jumpTargetMessageId,
-              'is-optimistic': isOptimistic,
-            }"
-            :tabindex="isOptimistic ? undefined : 0"
-            :aria-label="t('timeline.authorMessage', { name: memberName(message.senderId) })"
-            @click="!isOptimistic && $emit('select', message.id)"
-            @keydown.enter.self.prevent="!isOptimistic && $emit('select', message.id)"
-            @keydown.space.self.prevent="!isOptimistic && $emit('select', message.id)"
-          >
-            <div class="message-body">
-              <div class="message-main">
-                <div class="message-heading">
-                  <div class="message-heading-main">
-                    <MemberActionMenuButton
-                      :member="identityMember(message.senderId)"
-                      :action-member="findMember(message.senderId)"
-                      :session-name="sessionName(message.senderId)"
-                      :runtime="sessionRuntime(message.senderId)"
-                      appearance="author"
-                      :readonly="readonly"
-                      :busy="busy"
-                      :interrupting-member-ids="interruptingMemberIds"
-                      :resuming-member-ids="resumingMemberIds"
-                      :closing-session-member-ids="closingSessionMemberIds"
-                      @message-member="$emit('messageMember', $event)"
-                      @filter-member-messages="$emit('filterMemberMessages', $event)"
-                      @view-member-details="$emit('viewMemberDetails', $event)"
-                      @open-terminal="$emit('openTerminal', $event)"
-                      @interrupt-member="$emit('interruptMember', $event)"
-                      @resume-member="$emit('resumeMember', $event)"
-                      @toggle-hosting-mode="$emit('toggleHostingMode', $event)"
-                      @edit-member="$emit('editMember', $event)"
-                      @close-member-session="$emit('closeMemberSession', $event)"
-                      @delete-member="$emit('deleteMember', $event)"
-                    />
-                    <div
-                      v-if="recipientIds(message).length"
-                      class="message-mentions"
-                      :aria-label="t('timeline.mentions')"
-                    >
-                      <AppIcon name="arrow" class="message-route-arrow" />
-                      <MemberActionMenuButton
-                        v-for="memberId in recipientIds(message)"
-                        :key="memberId"
-                        class="mention-chip"
-                        :member="identityMember(memberId)"
-                        :action-member="findMember(memberId)"
-                        :session-name="sessionName(memberId)"
-                        :runtime="sessionRuntime(memberId)"
-                        appearance="text"
-                        :readonly="readonly"
-                        :busy="busy"
-                        :interrupting-member-ids="interruptingMemberIds"
-                        :resuming-member-ids="resumingMemberIds"
-                        :closing-session-member-ids="closingSessionMemberIds"
-                        @message-member="$emit('messageMember', $event)"
-                        @filter-member-messages="$emit('filterMemberMessages', $event)"
-                        @view-member-details="$emit('viewMemberDetails', $event)"
-                        @open-terminal="$emit('openTerminal', $event)"
-                        @interrupt-member="$emit('interruptMember', $event)"
-                        @resume-member="$emit('resumeMember', $event)"
-                        @toggle-hosting-mode="$emit('toggleHostingMode', $event)"
-                        @edit-member="$emit('editMember', $event)"
-                        @close-member-session="$emit('closeMemberSession', $event)"
-                        @delete-member="$emit('deleteMember', $event)"
-                      />
-                    </div>
-                  </div>
-                  <div class="message-heading-meta">
-                    <div
-                      v-if="isOptimistic"
-                      class="message-delivery-summary message-sending-indicator"
-                      role="status"
-                      :aria-label="t('delivery.sending')"
-                    >
-                      <AppIcon name="loader" class="message-sending-spinner" aria-hidden="true" />
-                      <span class="message-delivery-status" data-tone="muted">
-                        {{ t("delivery.sending") }}
-                      </span>
-                    </div>
-                    <div
-                      v-else-if="status"
-                      class="message-delivery-summary"
-                      :aria-label="t('timeline.delivery')"
-                    >
-                      <span class="message-delivery-status" :data-tone="status.tone">
-                        {{ t(`delivery.${status.stage}`) }}
-                      </span>
-                    </div>
-                    <div v-if="!isOptimistic" class="message-actions">
-                      <button
-                        type="button"
-                        class="message-copy icon-button"
-                        :aria-label="t('timeline.copyMessage', { seq: message.seq })"
-                        :title="t('timeline.copy')"
-                        @click.stop="copyMessage(message)"
-                      >
-                        <AppIcon name="copy" />
-                      </button>
-                      <button
-                        v-if="!readonly"
-                        type="button"
-                        class="message-reply icon-button"
-                        :aria-label="t('timeline.replyMessage', { seq: message.seq })"
-                        :title="t('timeline.reply')"
-                        @click.stop="$emit('reply', message)"
-                      >
-                        <AppIcon name="reply" />
-                      </button>
-                      <button
-                        v-if="speech.isSupported()"
-                        type="button"
-                        class="message-speak icon-button"
-                        :class="{ 'is-active': speech.speakingMessageId.value === message.id }"
-                        :aria-label="
-                          t(
-                            speech.speakingMessageId.value === message.id
-                              ? 'timeline.stopSpeakMessage'
-                              : 'timeline.speakMessage',
-                            { seq: message.seq },
-                          )
-                        "
-                        :aria-pressed="speech.speakingMessageId.value === message.id"
-                        :title="
-                          t(
-                            speech.speakingMessageId.value === message.id
-                              ? 'timeline.stopSpeak'
-                              : 'timeline.speak',
-                          )
-                        "
-                        @click.stop="toggleSpeakMessage(message)"
-                      >
-                        <AppIcon
-                          :name="speech.speakingMessageId.value === message.id ? 'stop' : 'volume'"
-                        />
-                      </button>
-                      <DropdownMenuRoot
-                        :modal="false"
-                        :open="openMessageMenuId === message.id"
-                        @update:open="setMessageMenuOpen(message.id, $event)"
-                      >
-                        <DropdownMenuTrigger as-child>
-                          <button
-                            type="button"
-                            class="message-more icon-button"
-                            :aria-label="t('details.manageMessage', { seq: message.seq })"
-                            :title="t('details.manageMessage', { seq: message.seq })"
-                            @click.stop
-                          >
-                            <AppIcon name="more" />
-                          </button>
-                        </DropdownMenuTrigger>
-                        <DropdownMenuPortal>
-                          <DropdownMenuContent
-                            class="room-switcher-menu"
-                            :aria-label="t('details.manageMessage', { seq: message.seq })"
-                            side="bottom"
-                            align="end"
-                            :side-offset="4"
-                            :collision-padding="12"
-                            @close-auto-focus="handleMessageMenuCloseAutoFocus"
-                          >
-                            <DropdownMenuItem
-                              class="room-menu-action"
-                              @select="handleViewMessageDetails(message)"
-                            >
-                              <AppIcon name="info" />{{ t("timeline.view") }}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              class="room-menu-action"
-                              @select="$emit('copyLink', message)"
-                            >
-                              <AppIcon name="link" />{{ t("timeline.copyLink") }}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              class="room-menu-action"
-                              :disabled="busy"
-                              @select="$emit('exportMessage', message)"
-                            >
-                              <AppIcon name="download" />{{ t("channel.exportMarkdown") }}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              v-if="!readonly"
-                              class="room-menu-action room-menu-danger"
-                              :disabled="busy"
-                              @select="$emit('deleteMessage', message)"
-                            >
-                              <AppIcon name="trash" />{{ t("common.delete") }}
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenuPortal>
-                      </DropdownMenuRoot>
-                    </div>
-                  </div>
-                </div>
-                <button
-                  v-if="message.replyToMessageId"
-                  type="button"
-                  class="message-reference"
-                  @click.stop="$emit('reference', message.replyToMessageId)"
-                >
-                  <AppIcon name="reply" />
-                  <span>{{
-                    t("timeline.reference", { reference: referenceLabel(message.replyToMessageId) })
-                  }}</span>
-                </button>
-                <CapabilityTags
-                  :capabilities="remainingCapabilities"
-                  :skill-descriptions="skillDescriptions"
-                />
-                <div class="message-content-shell" :class="{ 'is-collapsed': isCollapsed }">
-                  <div
-                    class="message-content"
-                    @click="onMessageContentClick"
-                    @keydown.enter="onMessageContentKeydown"
-                    @keydown.space="onMessageContentKeydown"
-                    v-html="renderedContent"
-                  ></div>
-                  <button
-                    v-if="showCollapseToggle"
-                    type="button"
-                    class="message-collapse-toggle"
-                    :aria-expanded="!isCollapsed"
-                    @click.stop="toggleMessageCollapsed(message.id)"
-                  >
-                    {{ isCollapsed ? t("timeline.expandMessage") : t("timeline.collapseMessage") }}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </article>
-        </template>
+        <MessageRow
+          v-for="row in rows"
+          :key="row.key"
+          v-memo="[
+            row.message,
+            row.isOptimistic,
+            row.authorName,
+            row.status?.stage,
+            row.status?.tone,
+            row.showDateDivider,
+            row.showMinuteDivider,
+            row.dateLabel,
+            row.minuteLabel,
+            row.isSelected,
+            row.isSpeaking,
+            row.isMenuOpen,
+            row.isCollapsed,
+            row.showCollapseToggle,
+            row.isJumpTarget,
+            row.renderedContent,
+            row.referenceLabel,
+            locale,
+            speechSupported,
+            readonly,
+            busy,
+            membersById,
+            sessionsById,
+            skillDescriptions,
+            interruptingMemberIds,
+            resumingMemberIds,
+            closingSessionMemberIds,
+          ]"
+          :message="row.message"
+          :is-optimistic="row.isOptimistic"
+          :show-date-divider="row.showDateDivider"
+          :date-label="row.dateLabel"
+          :show-minute-divider="row.showMinuteDivider"
+          :minute-label="row.minuteLabel"
+          :is-selected="row.isSelected"
+          :is-speaking="row.isSpeaking"
+          :is-menu-open="row.isMenuOpen"
+          :is-collapsed="row.isCollapsed"
+          :show-collapse-toggle="row.showCollapseToggle"
+          :is-jump-target="row.isJumpTarget"
+          :is-user="row.isUser"
+          :author-name="row.authorName"
+          :author-member="row.authorMember"
+          :author-action-member="row.authorActionMember"
+          :author-session-name="row.authorSessionName"
+          :author-runtime="row.authorRuntime"
+          :recipients="row.recipients"
+          :status="row.status"
+          :rendered-content="row.renderedContent"
+          :remaining-capabilities="row.remainingCapabilities"
+          :skill-descriptions="skillDescriptions"
+          :reference-label="row.referenceLabel"
+          :readonly="Boolean(readonly)"
+          :busy="busy"
+          :speech-supported="speechSupported"
+          :interrupting-member-ids="interruptingMemberIds"
+          :resuming-member-ids="resumingMemberIds"
+          :closing-session-member-ids="closingSessionMemberIds"
+          @select="$emit('select', $event)"
+          @copy="copyMessage"
+          @reply="$emit('reply', $event)"
+          @toggle-speak="toggleSpeakMessage"
+          @menu-open-change="setMessageMenuOpen"
+          @view-message-details="$emit('viewMessageDetails', $event)"
+          @copy-link="$emit('copyLink', $event)"
+          @export-message="$emit('exportMessage', $event)"
+          @delete-message="$emit('deleteMessage', $event)"
+          @reference="$emit('reference', $event)"
+          @toggle-collapse="toggleMessageCollapsed"
+          @content-click="onMessageContentClick"
+          @content-keydown="onMessageContentKeydown"
+          @message-member="$emit('messageMember', $event)"
+          @filter-member-messages="$emit('filterMemberMessages', $event)"
+          @view-member-details="$emit('viewMemberDetails', $event)"
+          @open-terminal="$emit('openTerminal', $event)"
+          @interrupt-member="$emit('interruptMember', $event)"
+          @resume-member="$emit('resumeMember', $event)"
+          @toggle-hosting-mode="$emit('toggleHostingMode', $event)"
+          @edit-member="$emit('editMember', $event)"
+          @close-member-session="$emit('closeMemberSession', $event)"
+          @delete-member="$emit('deleteMember', $event)"
+        />
         <div v-if="hasNewer" class="timeline-page-actions">
           <AppButton
             variant="plain"
@@ -336,14 +159,6 @@
 
 <script setup lang="ts">
   import { copyText } from "@/utils/clipboard";
-  import {
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuPortal,
-    DropdownMenuRoot,
-    DropdownMenuTrigger,
-  } from "reka-ui";
-  import CapabilityTags from "@/domains/room/CapabilityTags.vue";
   import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { constrainMessageClickSelection } from "@/domains/room/messageTextSelection";
   import { isMessageCollapsible } from "@/domains/room/messageCollapse";
@@ -357,8 +172,8 @@
     collectMessageLightboxImages,
     type LightboxImage,
   } from "@/components/imageLightboxState";
+  import MessageRow from "@/domains/room/MessageRow.vue";
   import MessageTimelineSkeleton from "@/domains/room/MessageTimelineSkeleton.vue";
-  import MemberActionMenuButton from "@/domains/room/MemberActionMenuButton.vue";
   import { deliveryStage } from "@/domains/room/deliveryStage";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { orderResourceIds } from "@/domains/room/orderResourceIds";
@@ -448,29 +263,14 @@
   const lightboxIndex = ref(0);
   const collapsedIds = ref<Set<string>>(new Set());
   const openMessageMenuId = ref<string | null>(null);
-  let skipMessageMenuCloseAutoFocus = false;
   const unreadCount = ref(0);
 
   function setMessageMenuOpen(messageId: string, open: boolean): void {
     if (open) {
-      skipMessageMenuCloseAutoFocus = false;
       openMessageMenuId.value = messageId;
     } else if (openMessageMenuId.value === messageId) {
       openMessageMenuId.value = null;
     }
-  }
-
-  function handleMessageMenuCloseAutoFocus(event: Event): void {
-    if (!skipMessageMenuCloseAutoFocus) {
-      return;
-    }
-    skipMessageMenuCloseAutoFocus = false;
-    event.preventDefault();
-  }
-
-  function handleViewMessageDetails(message: RoomMessage): void {
-    skipMessageMenuCloseAutoFocus = true;
-    emit("viewMessageDetails", message);
   }
   const sticky = useTimelineStickyBottom(
     () => timeline.value,
@@ -598,7 +398,9 @@
   function toggleSpeakMessage(message: RoomMessage): void {
     speech.toggleMessageSpeech(message.id, message.content, locale.value);
   }
-  const rows = computed(() => {
+  const speechSupported = computed(() => speech.isSupported());
+  const baseRows = computed(() => {
+    void locale.value;
     const confirmedPublicationCounts = new Map<string, number>();
     for (const message of props.messages) {
       if (!isOptimisticMessage(message) && message.publicationId) {
@@ -608,7 +410,7 @@
         );
       }
     }
-    return props.messages.map((message) => {
+    return props.messages.map((message, index) => {
       const isOptimistic = isOptimisticMessage(message);
       const pubId = message.publicationId;
       const key =
@@ -627,19 +429,58 @@
       const collapsibleByContent = isMessageCollapsible(message.content, {
         highlightKeyword: props.highlightKeyword,
       });
-      const isJumpTarget = !isOptimistic && message.id === props.jumpTargetMessageId;
-      const isCollapsed =
-        collapsibleByContent && collapsedIds.value.has(message.id) && !isJumpTarget;
-      const showCollapseToggle = collapsibleByContent;
+      const showDateDivider = startsNewDay(index);
+      const showMinuteDivider = startsNewMinute(index);
+      const authorActionMember = findMember(message.senderId);
+      const recipients = recipientIds(message).map((memberId) => ({
+        id: memberId,
+        member: identityMember(memberId),
+        actionMember: findMember(memberId),
+        sessionName: sessionName(memberId),
+        runtime: sessionRuntime(memberId),
+      }));
       return {
         key,
         message,
         isOptimistic,
+        showDateDivider,
+        dateLabel: showDateDivider ? formatDate(message.createdAt) : "",
+        showMinuteDivider,
+        minuteLabel: showMinuteDivider ? formatMinute(message.createdAt) : "",
+        isUser: authorActionMember?.kind === "human",
+        authorName: memberName(message.senderId),
+        authorMember: identityMember(message.senderId),
+        authorActionMember,
+        authorSessionName: sessionName(message.senderId),
+        authorRuntime: sessionRuntime(message.senderId),
+        recipients,
         status: isOptimistic ? undefined : deliverySummary(message),
         renderedContent: rendered.html,
         remainingCapabilities: rendered.remainingCapabilities,
+        collapsibleByContent,
+        referenceLabel: message.replyToMessageId ? referenceLabel(message.replyToMessageId) : "",
+      };
+    });
+  });
+
+  const rows = computed(() => {
+    const selectedId = props.selectedMessageId;
+    const speakingId = speech.speakingMessageId.value;
+    const openMenuId = openMessageMenuId.value;
+    const jumpTargetId = props.jumpTargetMessageId;
+    const collapsed = collapsedIds.value;
+    return baseRows.value.map((base) => {
+      const id = base.message.id;
+      const isJumpTarget = !base.isOptimistic && id === jumpTargetId;
+      const isCollapsed = base.collapsibleByContent && collapsed.has(id) && !isJumpTarget;
+      return {
+        ...base,
+        isSelected: !base.isOptimistic && id === selectedId,
+        isSpeaking: !base.isOptimistic && speakingId === id,
+        isMenuOpen: !base.isOptimistic && openMenuId === id,
+        isJumpTarget,
         isCollapsed,
-        showCollapseToggle,
+        showCollapseToggle: base.collapsibleByContent,
       };
     });
   });

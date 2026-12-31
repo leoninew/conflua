@@ -24,6 +24,7 @@ export type RoomTasksOptions = {
   activeMainTab: Ref<RoomMainTab>;
   roomPanel: ReturnType<typeof useRoomPanel>;
   toasts: ReturnType<typeof useToastsStore>;
+  openDetails?: () => void;
 };
 
 export function useRoomTasks(options: RoomTasksOptions) {
@@ -75,7 +76,11 @@ export function useRoomTasks(options: RoomTasksOptions) {
 
   function selectTask(taskId: string): void {
     options.roomPanel.selectTask(taskId);
-    options.roomPanel.openDrawer();
+    if (options.openDetails) {
+      options.openDetails();
+    } else {
+      options.roomPanel.openDrawer();
+    }
   }
 
   function openTaskDialog(dialog: TaskDialog): void {

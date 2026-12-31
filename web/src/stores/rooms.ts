@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { ref } from "vue";
+import { markRaw, ref } from "vue";
 
 import { ApiClientError } from "@/services/api";
 import { useChannelsStore } from "@/stores/channels";
@@ -88,12 +88,38 @@ function mergeConfirmedMessage(existing: RoomMessage, incoming: RoomMessage): Ro
   };
 }
 
+function markStaticDeliveryPayloads(delivery: Delivery): Delivery {
+  if (delivery.receipt && typeof delivery.receipt === "object") {
+    markRaw(delivery.receipt);
+  }
+  if (delivery.status === "received" || delivery.status === "rejected") {
+    return markRaw(delivery);
+  }
+  return delivery;
+}
+
+function lightweightMessage(message: RoomMessage): RoomMessage {
+  if (message.capabilities?.length) {
+    markRaw(message.capabilities);
+  }
+  if (message.groupMentions?.length) {
+    markRaw(message.groupMentions);
+  }
+  if (message.deliveries.length) {
+    for (let i = 0; i < message.deliveries.length; i += 1) {
+      markStaticDeliveryPayloads(message.deliveries[i]!);
+    }
+  }
+  return message;
+}
+
 function orderedMessages(messages: RoomMessage[]): RoomMessage[] {
   const confirmedById = new Map<string, RoomMessage>();
   const confirmedPublicationIds = new Set<string>();
   const optimisticEntries: RoomMessage[] = [];
 
-  for (const message of messages) {
+  for (const rawMessage of messages) {
+    const message = lightweightMessage(rawMessage);
     if (isOptimisticMessage(message)) {
       optimisticEntries.push(message);
       continue;
@@ -314,6 +340,9 @@ export const useRoomsStore = defineStore("rooms", () => {
 
   function sync(snapshot: RoomSnapshot, channelId: string): void {
     const scope = snapshotScope(snapshot.room.id, channelId);
+    for (let i = 0; i < snapshot.messages.length; i += 1) {
+      lightweightMessage(snapshot.messages[i]!);
+    }
     snapshots.value[scope] = snapshot;
     metadataVersions[scope] = snapshot.eventId;
     activityVersions[scope] = snapshot.eventId;

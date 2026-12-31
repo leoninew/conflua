@@ -4,8 +4,11 @@ import {
   createRenderer,
   createSSRApp,
   h,
+  nextTick,
+  ref,
   ssrContextKey,
   type Component,
+  type Ref,
   type SetupContext,
   type VNode,
 } from "vue";
@@ -152,6 +155,8 @@ type FakeNode = {
 function mountMemberPanelSetup(options: {
   readonly?: boolean;
   tapOpensMenu?: boolean;
+  roomId?: Ref<string>;
+  channelId?: Ref<string>;
   onSelect?: ReturnType<typeof vi.fn>;
   onViewMemberDetails?: ReturnType<typeof vi.fn>;
 }) {
@@ -211,7 +216,8 @@ function mountMemberPanelSetup(options: {
         readonly: options.readonly ?? false,
         tapOpensMenu: options.tapOpensMenu ?? false,
         snapshot,
-        channelId: "channel-1",
+        roomId: options.roomId?.value ?? "room-1",
+        channelId: options.channelId?.value ?? "channel-1",
         busy: false,
         interruptingMemberIds: [],
         resumingMemberIds: [],
@@ -566,5 +572,43 @@ describe("MemberPanel folder batch session close menu", () => {
 
     const html = await renderToString(app);
     expect(html).toContain("sidebar-member-list");
+  });
+
+  it("resets open menus, drag state, and root folder collapse when switching channels or rooms without remounting", async () => {
+    const roomId = ref("room-1");
+    const channelId = ref("ch-1");
+    const mounted = mountMemberPanelSetup({
+      roomId,
+      channelId,
+    });
+    const { setupState } = mounted;
+
+    expect(setupState.expandedKeys).toContain("root");
+
+    // Collapse root, open a member menu, and start a drag in ch-1
+    setupState.expandedKeys = [];
+    setupState.openMenuKey = "member:frontend-worker";
+    setupState.draggingKey = "member:frontend-worker";
+    await nextTick();
+    expect(setupState.expandedKeys).toEqual([]);
+    expect(setupState.openMenuKey).toBe("member:frontend-worker");
+    expect(setupState.draggingKey).toBe("member:frontend-worker");
+
+    // Switch channel -> root re-expands and menu/drag state clears
+    channelId.value = "ch-2";
+    await nextTick();
+    expect(setupState.expandedKeys).toContain("root");
+    expect(setupState.openMenuKey).toBeNull();
+    expect(setupState.draggingKey).toBeUndefined();
+
+    // Collapse root again and switch room -> also resets cleanly
+    setupState.expandedKeys = [];
+    setupState.openMenuKey = "root";
+    roomId.value = "room-2";
+    await nextTick();
+    expect(setupState.expandedKeys).toContain("root");
+    expect(setupState.openMenuKey).toBeNull();
+
+    mounted.unmount();
   });
 });

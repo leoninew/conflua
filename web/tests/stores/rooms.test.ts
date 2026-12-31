@@ -1,5 +1,6 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isReactive } from "vue";
 
 import { ApiClientError } from "@/services/api";
 import { clearRoom, deleteRoom, fetchRooms, updateRoom } from "@/services/roomApi";
@@ -795,5 +796,35 @@ describe("room state", () => {
     expect(store.snapshots[store.snapshotKey(roomId, "ch-1")]).toBeDefined();
     expect(store.snapshots[store.snapshotKey(roomId, "ch-2")]).toBeUndefined();
     expect(store.snapshots[store.snapshotKey(roomId, "ch-11")]).toBeDefined();
+  });
+
+  it("marks static delivery receipts, terminal deliveries, and capability arrays non-reactive while keeping snapshot mutations reactive", () => {
+    const store = useRoomsStore();
+    const initial = roomFixture();
+    const receipt = { rawPayload: { nested: { token: "abc" } } };
+    initial.messages[0]!.capabilities = [{ type: "skill", id: "s1", name: "check" }];
+    initial.messages[0]!.deliveries = [
+      {
+        ...initial.messages[0]!.deliveries[0]!,
+        status: "received",
+        receipt,
+      },
+      {
+        ...initial.messages[0]!.deliveries[0]!,
+        id: "del-pending",
+        status: "pending",
+        receipt: { pendingMeta: true },
+      },
+    ];
+
+    store.sync(initial, "channel-default");
+    const scope = store.snapshotKey(initial.room.id, "channel-default");
+    const storedMsg = store.snapshots[scope]!.messages[0]!;
+
+    expect(isReactive(storedMsg.capabilities)).toBe(false);
+    expect(isReactive(storedMsg.deliveries[0])).toBe(false);
+    expect(isReactive(storedMsg.deliveries[0]!.receipt)).toBe(false);
+    expect(isReactive(storedMsg.deliveries[1]!.receipt)).toBe(false);
+    expect(isReactive(store.snapshots[scope]!.messages)).toBe(true);
   });
 });

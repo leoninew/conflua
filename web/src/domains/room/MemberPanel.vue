@@ -272,19 +272,7 @@
               </template>
               <template v-else>
                 <span class="member-identity">
-                  <AppIcon
-                    :name="
-                      memberMarkerIcon(
-                        item.value.member,
-                        memberSessionRuntime(
-                          item.value.member,
-                          snapshot?.members ?? [],
-                          snapshot?.sessions ?? [],
-                        ),
-                      )
-                    "
-                    class="member-marker"
-                  />
+                  <AppIcon :name="memberView(item.value.member).markerIcon" class="member-marker" />
                   <TooltipRoot
                     v-slot="{ open }"
                     :disabled="Boolean(draggingKey || openMenuKey)"
@@ -293,7 +281,7 @@
                   >
                     <TooltipTrigger as-child>
                       <span class="member-name">
-                        {{ displayMemberName(item.value.member, item.value.member.id) }}
+                        {{ memberView(item.value.member).displayName }}
                       </span>
                     </TooltipTrigger>
                     <MemberTreeTooltip
@@ -302,15 +290,9 @@
                       :channel-id="readonly ? undefined : channelId"
                       :readonly="readonly"
                       :member="item.value.member"
-                      :runtime="
-                        memberSessionRuntime(item.value.member, snapshot.members, snapshot.sessions)
-                      "
-                      :session-name="
-                        memberSessionName(item.value.member, snapshot.members, snapshot.sessions)
-                      "
-                      :snapshot-model="
-                        memberSessionModel(item.value.member, snapshot.members, snapshot.sessions)
-                      "
+                      :runtime="memberView(item.value.member).runtime"
+                      :session-name="memberView(item.value.member).sessionName"
+                      :snapshot-model="memberView(item.value.member).snapshotModel"
                       :name-max-length="nameMaxLength"
                     />
                   </TooltipRoot>
@@ -321,15 +303,15 @@
                 >
                   <span
                     class="sidebar-item-meta sidebar-member-status"
-                    :data-presence="memberStatus(item.value.member).presence"
-                    :aria-busy="memberStatus(item.value.member).pending || undefined"
-                    :title="memberStatusTitle(item.value.member)"
+                    :data-presence="memberView(item.value.member).status.presence"
+                    :aria-busy="memberView(item.value.member).status.pending || undefined"
+                    :title="memberView(item.value.member).statusTitle"
                   >
                     <AppSpinner
-                      v-if="memberStatus(item.value.member).pending"
+                      v-if="memberView(item.value.member).status.pending"
                       class="sidebar-member-status-spinner"
                     />
-                    {{ t(memberStatus(item.value.member).labelKey) }}
+                    {{ memberView(item.value.member).statusLabel }}
                   </span>
                   <DropdownMenuRoot
                     :modal="false"
@@ -342,12 +324,12 @@
                         class="sidebar-member-action-button sidebar-member-more-button"
                         :aria-label="
                           t('sidebar.manageMember', {
-                            name: displayMemberName(item.value.member, item.value.member.id),
+                            name: memberView(item.value.member).displayName,
                           })
                         "
                         :title="
                           t('sidebar.manageMember', {
-                            name: displayMemberName(item.value.member, item.value.member.id),
+                            name: memberView(item.value.member).displayName,
                           })
                         "
                         @click.stop
@@ -360,7 +342,7 @@
                         class="room-switcher-menu"
                         :aria-label="
                           t('sidebar.manageMember', {
-                            name: displayMemberName(item.value.member, item.value.member.id),
+                            name: memberView(item.value.member).displayName,
                           })
                         "
                         side="bottom"
@@ -382,7 +364,7 @@
                           <AppIcon name="chat" />{{ t("sidebar.sendMessage") }}
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          v-for="action in memberPrimaryRowActions(item.value.member)"
+                          v-for="action in memberView(item.value.member).primaryActions"
                           :key="action.key"
                           class="room-menu-action"
                           :class="{ 'room-menu-danger': action.tone === 'destructive' }"
@@ -400,7 +382,7 @@
                           <AppIcon name="search" />{{ t("sidebar.filterMessages") }}
                         </DropdownMenuItem>
                         <DropdownMenuItem
-                          v-for="action in memberSecondaryRowActions(item.value.member)"
+                          v-for="action in memberView(item.value.member).secondaryActions"
                           :key="action.key"
                           class="room-menu-action"
                           :class="{ 'room-menu-danger': action.tone === 'destructive' }"
@@ -447,12 +429,7 @@
   import MemberTreeTooltip from "@/domains/room/MemberTreeTooltip.vue";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
-  import {
-    memberMarkerIcon,
-    memberSessionModel,
-    memberSessionName,
-    memberSessionRuntime,
-  } from "@/domains/room/memberSessionName";
+  import { memberMarkerIcon, type MemberMarkerIcon } from "@/domains/room/memberSessionName";
   import {
     buildMemberRowActions,
     resolveMemberStatusView,
@@ -478,7 +455,8 @@
   } from "@/domains/room/memberTree";
   import { isResumableMember } from "@/domains/room/useMemberResume";
   import { isClosableSessionMember } from "@/domains/room/useMemberSessionClose";
-  import type { Member, MemberGroup, RoomSnapshot } from "@/services/roomApi";
+  import type { AgentRuntime, Member, MemberGroup, RoomSnapshot } from "@/services/roomApi";
+  import { isAgentRuntime } from "@/services/runtimeRegistry";
 
   const { t } = useI18n();
   const displayMemberName = useMemberDisplayName();
@@ -486,6 +464,7 @@
     readonly?: boolean;
     tapOpensMenu?: boolean;
     snapshot?: RoomSnapshot;
+    roomId?: string;
     channelId?: string;
     members?: Member[];
     groups?: MemberGroup[];
@@ -543,6 +522,15 @@
 
   const knownFolderKeys = new Set<string>();
   const expandedKeys = ref<string[]>([]);
+
+  function resetFolderExpansion(): void {
+    const folderKeys = collectPanelFolderKeys(panelTree.value);
+    knownFolderKeys.clear();
+    for (const key of folderKeys) {
+      knownFolderKeys.add(key);
+    }
+    expandedKeys.value = [...folderKeys];
+  }
 
   watch(
     () => collectPanelFolderKeys(panelTree.value),
@@ -792,12 +780,65 @@
     }));
   }
 
-  function memberPrimaryRowActions(member: Member): MemberRowAction[] {
-    return memberRowActions(member).filter((action) => action.key === "terminal");
+  type ComputedMemberRowView = {
+    displayName: string;
+    runtime: AgentRuntime | undefined;
+    sessionName: string | undefined;
+    snapshotModel: string | undefined;
+    markerIcon: MemberMarkerIcon;
+    status: MemberStatusView;
+    statusLabel: string;
+    statusTitle: string | undefined;
+    primaryActions: MemberRowAction[];
+    secondaryActions: MemberRowAction[];
+  };
+
+  const sessionsById = computed(
+    () => new Map((props.snapshot?.sessions ?? []).map((session) => [session.id, session])),
+  );
+
+  function buildMemberRowView(member: Member): ComputedMemberRowView {
+    const session = member.sessionId ? sessionsById.value.get(member.sessionId) : undefined;
+    const runtime: AgentRuntime | undefined = isAgentRuntime(session?.runtime)
+      ? session.runtime
+      : isAgentRuntime(member.activitySource)
+        ? member.activitySource
+        : undefined;
+    const status = memberStatus(member);
+    const actions = !props.readonly && member.kind === "agent" ? memberRowActions(member) : [];
+    const primaryActions: MemberRowAction[] = [];
+    const secondaryActions: MemberRowAction[] = [];
+    for (const action of actions) {
+      if (action.key === "terminal") {
+        primaryActions.push(action);
+      } else {
+        secondaryActions.push(action);
+      }
+    }
+    return {
+      displayName: displayMemberName(member, member.id),
+      runtime,
+      sessionName: session?.name,
+      snapshotModel: session?.model?.trim() || undefined,
+      markerIcon: memberMarkerIcon(member, runtime),
+      status,
+      statusLabel: t(status.labelKey),
+      statusTitle: memberStatusTitle(member),
+      primaryActions,
+      secondaryActions,
+    };
   }
 
-  function memberSecondaryRowActions(member: Member): MemberRowAction[] {
-    return memberRowActions(member).filter((action) => action.key !== "terminal");
+  const memberViewById = computed(() => {
+    const map = new Map<string, ComputedMemberRowView>();
+    for (const member of activeMembers.value) {
+      map.set(member.id, buildMemberRowView(member));
+    }
+    return map;
+  });
+
+  function memberView(member: Member): ComputedMemberRowView {
+    return memberViewById.value.get(member.id) ?? buildMemberRowView(member);
   }
 
   function addToFolder(node: Extract<PanelTreeNode, { kind: "root" | "group" }>): void {
@@ -869,6 +910,20 @@
     draggingKey.value = undefined;
     dropTarget.value = undefined;
   }
+
+  watch(
+    () => [props.roomId, props.channelId] as const,
+    ([nextRoomId, nextChannelId], [prevRoomId, prevChannelId]) => {
+      if (nextRoomId === prevRoomId && nextChannelId === prevChannelId) {
+        return;
+      }
+      openMenuKey.value = null;
+      closedOnPointerDownKey = null;
+      skipMenuCloseAutoFocus = false;
+      clearDragState();
+      resetFolderExpansion();
+    },
+  );
 
   function handleDragStart(event: DragEvent, node: PanelTreeNode): void {
     if (props.readonly || props.busy || !canDragPanelNode(node)) {

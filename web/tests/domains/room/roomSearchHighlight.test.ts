@@ -1,11 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { createPinia, setActivePinia } from "pinia";
+import { describe, expect, it, vi } from "vitest";
+import { createRenderer, h, nextTick, ref, ssrContextKey, type Component, type VNode } from "vue";
 
+import { createAppI18n } from "@/i18n";
 import { renderMessage } from "@/domains/room/messageMarkdown";
+import * as searchHighlight from "@/domains/room/roomSearchHighlight";
 import {
   buildSearchSnippet,
   normalizeSearchPreviewText,
   splitHighlightSegments,
 } from "@/domains/room/roomSearchHighlight";
+import RoomSearchPanel from "@/domains/room/RoomSearchPanel.vue";
+import type { RoomMessage } from "@/services/roomApi";
 
 describe("roomSearchHighlight", () => {
   it("splits text into case-insensitive highlight segments and escapes regex metacharacters", () => {
@@ -92,5 +98,93 @@ describe("roomSearchHighlight", () => {
     expect(rendered.html).toContain(
       '&lt;script&gt;<mark class="search-highlight">beta</mark>&lt;/script&gt;',
     );
+  });
+
+  it("caches RoomSearchPanel snippet computations across load-more batches and invalidates on keyword change", async () => {
+    const spy = vi.spyOn(searchHighlight, "buildSearchSnippet");
+    const makeMsg = (id: string, seq: number, content: string): RoomMessage => ({
+      id,
+      publicationId: `pub-${id}`,
+      seq,
+      senderId: "m-1",
+      senderName: "Alice",
+      content,
+      mentionedMemberIds: [],
+      recipientIds: [],
+      replyToMessageId: null,
+      createdAt: "2026-12-31T00:00:00Z",
+      deliveries: [],
+    });
+
+    const results = ref<RoomMessage[]>([
+      makeMsg("m-1", 1, "first needle match"),
+      makeMsg("m-2", 2, "second needle match"),
+    ]);
+    const keyword = ref("needle");
+    let setupState: Record<string, unknown> | undefined;
+
+    const renderer = createRenderer<Record<string, unknown>, Record<string, unknown>>({
+      patchProp: () => undefined,
+      insert: () => undefined,
+      remove: () => undefined,
+      createElement: () => ({}),
+      createText: () => ({}),
+      createComment: () => ({}),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      parentNode: () => null,
+      nextSibling: () => null,
+    });
+
+    const PanelForMount = {
+      ...RoomSearchPanel,
+      ssrRender: undefined,
+      render() {
+        return h("div");
+      },
+    } as unknown as Component;
+
+    const app = renderer.createApp({
+      render: () =>
+        h(PanelForMount, {
+          open: true,
+          keyword: keyword.value,
+          results: results.value,
+          members: [],
+          loading: false,
+          loadingMore: false,
+          error: null,
+          hasMore: true,
+          onVnodeMounted: (vnode: VNode) => {
+            setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
+              ?.setupState;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    app.use(pinia);
+    app.use(createAppI18n("zh-CN"));
+    app.mount({});
+
+    const initialRows = setupState!.rows as Array<{ message: RoomMessage }>;
+    expect(initialRows).toHaveLength(2);
+    expect(spy).toHaveBeenCalledTimes(2);
+
+    // Load more appends m-3: m-1 and m-2 hit snippet cache, only m-3 computes!
+    results.value = [...results.value, makeMsg("m-3", 3, "third needle match")];
+    await nextTick();
+    expect((setupState!.rows as Array<{ message: RoomMessage }>).length).toBe(3);
+    expect(spy).toHaveBeenCalledTimes(3);
+
+    // Changing keyword clears cache and recomputes all 3
+    keyword.value = "match";
+    await nextTick();
+    expect((setupState!.rows as Array<{ message: RoomMessage }>).length).toBe(3);
+    expect(spy).toHaveBeenCalledTimes(6);
+
+    app.unmount();
+    spy.mockRestore();
   });
 });

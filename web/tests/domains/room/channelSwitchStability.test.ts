@@ -46,6 +46,8 @@ import { useRoomsStore } from "@/stores/rooms";
 
 const fetchRoomsMock = vi.hoisted(() => vi.fn());
 const fetchRoomMock = vi.hoisted(() => vi.fn());
+const fetchRoomEventsMock = vi.hoisted(() => vi.fn());
+const fetchRoomMessageUpdatesMock = vi.hoisted(() => vi.fn());
 const fetchChannelsMock = vi.hoisted(() => vi.fn());
 const fetchArchivedChannelsMock = vi.hoisted(() => vi.fn());
 const fetchChannelMock = vi.hoisted(() => vi.fn());
@@ -97,6 +99,8 @@ vi.mock("@/services/roomApi", async (importOriginal) => ({
   ...(await importOriginal<typeof roomApi>()),
   fetchRooms: (...args: unknown[]) => fetchRoomsMock(...args),
   fetchRoom: (...args: unknown[]) => fetchRoomMock(...args),
+  fetchRoomEvents: (...args: unknown[]) => fetchRoomEventsMock(...args),
+  fetchRoomMessageUpdates: (...args: unknown[]) => fetchRoomMessageUpdatesMock(...args),
   fetchRoomMessage: vi.fn(),
   fetchRoomMessages: vi.fn().mockResolvedValue({
     messages: [],
@@ -516,9 +520,18 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     vi.useRealTimers();
     fetchRoomsMock.mockReset();
     fetchRoomMock.mockReset();
+    fetchRoomEventsMock.mockReset();
+    fetchRoomMessageUpdatesMock.mockReset();
     fetchChannelsMock.mockReset();
     fetchArchivedChannelsMock.mockReset();
     fetchChannelMock.mockReset();
+    fetchRoomEventsMock.mockResolvedValue({
+      events: [],
+      nextEventId: 1,
+      hasMore: false,
+      resyncRequired: false,
+    });
+    fetchRoomMessageUpdatesMock.mockResolvedValue([]);
     fetchArchivedChannelsMock.mockResolvedValue({ channels: [], total: 0 });
     setDesktopSidebarMounted(false);
   });
@@ -698,9 +711,11 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     await dataSync.retry();
     expect(scrollToEndMock).not.toHaveBeenCalled();
 
-    // 2. Switch back to cached ch-1 -> keeps cached snapshot (stale-while-revalidate), zero skeleton, requests latest without beforeSeq.
-    const ch1RefreshDeferred = createDeferred<RoomSnapshot>();
-    fetchRoomMock.mockReturnValueOnce(ch1RefreshDeferred.promise);
+    // 2. Switch back to cached ch-1 -> keeps cached snapshot (SWR), zero skeleton, catches up incrementally via fetchRoomEvents without full fetchRoom.
+    const ch1EventsDeferred = createDeferred<roomApi.RoomEventPage>();
+    fetchRoomEventsMock.mockReturnValueOnce(ch1EventsDeferred.promise);
+    fetchRoomMessageUpdatesMock.mockResolvedValueOnce([makeMessage(2, "ch1 latest")]);
+    fetchRoomMock.mockClear();
     scrollToEndMock.mockClear();
 
     const openCh1Promise = dataSync.openChannel("room-1", "ch-1", true);
@@ -708,32 +723,45 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     expect(snapshot.value).toBe(cachedCh1Snapshot);
     expect(dataSync.loading.value).toBe(true);
     expect(dataSync.messagesCurrent.value).toBe(true);
-    // Cached frame immediately anchors to the latest bottom before background refresh resolves.
+    // Cached frame immediately anchors to the latest bottom before incremental catch-up resolves.
     await nextTick();
     expect(scrollToEndMock).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(200);
     expect(skeletonVisible.value).toBe(false);
-    expect(fetchRoomMock).toHaveBeenLastCalledWith(
+    expect(fetchRoomMock).not.toHaveBeenCalled();
+    expect(fetchRoomEventsMock).toHaveBeenLastCalledWith(
       "room-1",
-      expect.objectContaining({ beforeSeq: undefined, aroundSeq: undefined }),
+      1,
       expect.any(AbortSignal),
       "ch-1",
     );
 
-    const ch1Fresh = makeSnapshot(
-      "room-1",
-      [makeMessage(1, "ch1 old"), makeMessage(2, "ch1 latest")],
-      3,
-    );
-    ch1RefreshDeferred.resolve(ch1Fresh);
+    ch1EventsDeferred.resolve({
+      events: [{ eventId: 3, kind: "message", entityId: "msg-2", messageId: "msg-2" }],
+      nextEventId: 3,
+      hasMore: false,
+      resyncRequired: false,
+    });
     await openCh1Promise;
     expect(dataSync.loading.value).toBe(false);
     expect(snapshot.value?.messages.map((m) => m.seq)).toEqual([1, 2]);
+    expect(snapshot.value?.eventId).toBe(3);
     expect(scrollToEndMock).toHaveBeenCalledTimes(2);
 
-    // Cached SWR still anchors to the cached bottom even if background refresh fails.
+    // Cached SWR falls back to full fetchRoom when incremental catch-up reports resyncRequired.
+    fetchRoomEventsMock.mockResolvedValueOnce({
+      events: [],
+      nextEventId: 2,
+      hasMore: false,
+      resyncRequired: true,
+    });
+    fetchRoomMock.mockResolvedValueOnce(ch2Recovered);
+    await dataSync.openChannel("room-1", "ch-2", true);
+    expect(fetchRoomMock).toHaveBeenCalledTimes(1);
+
+    // Cached SWR still anchors to the cached bottom even if background catch-up fails.
     scrollToEndMock.mockClear();
-    fetchRoomMock.mockRejectedValueOnce(new ApiClientError("offline", "network_error"));
+    fetchRoomEventsMock.mockRejectedValueOnce(new ApiClientError("offline", "network_error"));
     await dataSync.openChannel("room-1", "ch-2", true);
     expect(scrollToEndMock).toHaveBeenCalledTimes(1);
     expect(dataSync.loadError.value).not.toBeNull();
@@ -754,6 +782,140 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     expect(dataSync.messagesCurrent.value).toBe(true);
     expect(dataSync.jumpTargetMessageId.value).toBe("msg-1");
 
+    app.unmount();
+  });
+
+  it("switches to a cached room via SWR without clearing currentChannelId or flashing skeleton", async () => {
+    stubWindow();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+
+    const roomsStore = useRoomsStore(pinia);
+    roomsStore.rooms = [makeRoom("room-1"), makeRoom("room-2")];
+    const ch1 = makeChannel({ id: "ch-1", roomId: "room-1", isDefault: true });
+    const ch2 = makeChannel({ id: "ch-2", roomId: "room-2", isDefault: true });
+    const channelsStore = useChannelsStore(pinia);
+    channelsStore.byRoom[roomCacheKey("room-1", "channels")] = [ch1];
+    channelsStore.loadedRooms[roomCacheKey("room-1", "channels")] = true;
+    channelsStore.byRoom[roomCacheKey("room-2", "channels")] = [ch2];
+    channelsStore.loadedRooms[roomCacheKey("room-2", "channels")] = true;
+    roomsStore.sync(makeSnapshot("room-1", [makeMessage(1, "r1")], 1), "ch-1");
+    roomsStore.sync(makeSnapshot("room-2", [makeMessage(1, "r2")], 4), "ch-2");
+
+    const bgRefreshDeferred = createDeferred<Channel[]>();
+    const loadSpy = vi.spyOn(channelsStore, "load").mockReturnValue(bgRefreshDeferred.promise);
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/", name: "room", component: { render: () => h("div") } },
+        { path: "/room/:roomId", name: "room-entry", component: { render: () => h("div") } },
+        { path: "/channel/:channelId", name: "channel", component: { render: () => h("div") } },
+      ],
+    });
+    await router.push("/channel/ch-1");
+    await router.isReady();
+
+    const active = ref(true);
+    const mobile = ref(false);
+    const currentRoomId = ref<string | undefined>("room-1");
+    const currentChannelId = ref<string | undefined>("ch-1");
+    const channelIdSnapshots: Array<string | undefined> = [];
+    const stopChannelWatch = watch(currentChannelId, (value) => channelIdSnapshots.push(value), {
+      flush: "sync",
+    });
+
+    const snapshot = computed(() =>
+      currentRoomId.value && currentChannelId.value
+        ? roomsStore.snapshots[roomsStore.snapshotKey(currentRoomId.value, currentChannelId.value)]
+        : undefined,
+    );
+    const visibleMessages = computed(() => snapshot.value?.messages ?? []);
+    const requestScope = computed(() =>
+      currentRoomId.value && currentChannelId.value
+        ? `${currentRoomId.value}:${currentChannelId.value}`
+        : undefined,
+    );
+    const roomPanel = useRoomPanel(
+      () => visibleMessages.value,
+      () => currentChannelId.value,
+    );
+    const mainTabStorage = createRoomMainTabStorage();
+    let dataSync!: ReturnType<typeof useRoomDataSync>;
+
+    const Harness = {
+      setup() {
+        dataSync = useRoomDataSync({
+          getProps: () => ({ roomId: currentRoomId.value, channelId: currentChannelId.value }),
+          active,
+          mobile,
+          currentRoomId,
+          currentChannelId,
+          snapshot,
+          isArchivedChannel: computed(() => false),
+          activeMembers: computed(() => []),
+          visibleMessages,
+          requestScope,
+          drafts: ref({}),
+          replyTo: ref(undefined),
+          sending: ref(false),
+          isClearing: () => false,
+          filters: () => ({}),
+          resetSearch: () => undefined,
+          cancelReply: () => undefined,
+          openDraft: () => undefined,
+          withoutMainTabPersist: (fn) => fn(),
+          loadMainTab: (roomId) => mainTabStorage.load(roomId),
+          roomPanel,
+          messageQueue: {
+            reset: () => undefined,
+            cancel: () => undefined,
+          } as unknown as ReturnType<typeof useMessageQueue>,
+          queueCursor: {
+            reset: () => undefined,
+            resume: (eventId: number) => eventId,
+          } as unknown as ReturnType<ReturnType<typeof useMessageQueue>["followEvents"]>,
+          timeline: ref(undefined),
+          markTasksStale: () => undefined,
+          selectMessage: () => undefined,
+          onBeforeOpenRoom: () => undefined,
+          onBeforeOpenChannel: () => undefined,
+          onPauseReads: () => undefined,
+          onActivatedResume: () => undefined,
+          onResetRouteEmpty: () => undefined,
+        });
+        return () => h("div");
+      },
+    };
+
+    const renderer = createMockRenderer();
+    const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
+    const app = renderer.createApp(Harness);
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(router);
+    app.use(createAppI18n("zh-CN"));
+    app.mount(container);
+
+    fetchRoomEventsMock.mockResolvedValueOnce({
+      events: [],
+      nextEventId: 4,
+      hasMore: false,
+      resyncRequired: false,
+    });
+
+    await dataSync.openRoom("room-2");
+    // Never transitioned through undefined; switched straight to ch-2 while channels refresh in background.
+    expect(channelIdSnapshots).not.toContain(undefined);
+    expect(currentRoomId.value).toBe("room-2");
+    expect(currentChannelId.value).toBe("ch-2");
+    expect(loadSpy).toHaveBeenCalledWith("room-2", true, { background: true });
+    expect(fetchRoomMock).not.toHaveBeenCalled();
+    expect(fetchRoomEventsMock).toHaveBeenCalledWith("room-2", 4, expect.any(AbortSignal), "ch-2");
+
+    bgRefreshDeferred.resolve([ch2]);
+    await flushAsync();
+    stopChannelWatch();
     app.unmount();
   });
 

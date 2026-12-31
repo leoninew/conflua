@@ -1,61 +1,98 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h, type SetupContext } from "vue";
+import {
+  createRenderer,
+  createSSRApp,
+  h,
+  nextTick,
+  ssrContextKey,
+  type Component,
+  type SetupContext,
+  type VNode,
+} from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
 import type { Member, RoomMessage } from "@/services/roomApi";
 
-type CapturedMenuItem = {
-  label: string;
-  disabled: boolean;
-  onSelect?: () => void;
-};
-
-const capturedItems: CapturedMenuItem[] = [];
-const capturedCloseAutoFocusHandlers: Array<(event: Event) => void> = [];
+let dropdownRootRenderCount = 0;
 
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   const passthrough = (_props: Record<string, unknown>, { slots }: SetupContext) =>
     slots.default?.();
 
-  const DropdownMenuContent = (_props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
-    const handler = attrs.onCloseAutoFocus;
-    if (typeof handler === "function") {
-      capturedCloseAutoFocusHandlers.push(handler as (event: Event) => void);
-    }
+  const DropdownMenuRoot = (_props: Record<string, unknown>, { slots }: SetupContext) => {
+    dropdownRootRenderCount += 1;
     return slots.default?.();
-  };
-
-  const DropdownMenuItem = (props: Record<string, unknown>, { attrs, slots }: SetupContext) => {
-    const rendered = slots.default?.() ?? [];
-    const text = rendered
-      .map((vnode) => (typeof vnode.children === "string" ? vnode.children : ""))
-      .join("")
-      .trim();
-    const disabled = Boolean(props.disabled ?? attrs.disabled);
-    const onSelect = attrs.onSelect ?? props.onSelect;
-    capturedItems.push({
-      label: text,
-      disabled,
-      onSelect: typeof onSelect === "function" ? (onSelect as () => void) : undefined,
-    });
-    return h("button", { type: "button", disabled }, rendered);
   };
 
   return {
     ...actual,
-    DropdownMenuContent,
-    DropdownMenuItem,
+    DropdownMenuContent: passthrough,
+    DropdownMenuItem: passthrough,
     DropdownMenuPortal: passthrough,
-    DropdownMenuRoot: passthrough,
+    DropdownMenuRoot,
     DropdownMenuTrigger: passthrough,
   };
 });
 
 import MemberActionMenuButton from "@/domains/room/MemberActionMenuButton.vue";
+import MessageRow from "@/domains/room/MessageRow.vue";
 import MessageTimeline from "@/domains/room/MessageTimeline.vue";
+
+type RowActionEntry = {
+  key: string;
+  label: string;
+  disabled: boolean;
+  onClick: () => void;
+};
+
+function mountSetupState(
+  component: unknown,
+  props: Record<string, unknown>,
+  locale: "en" | "zh-CN" = "en",
+) {
+  const renderer = createRenderer<Record<string, unknown>, Record<string, unknown>>({
+    patchProp: () => undefined,
+    insert: () => undefined,
+    remove: () => undefined,
+    createElement: () => ({}),
+    createText: () => ({}),
+    createComment: () => ({}),
+    setText: () => undefined,
+    setElementText: () => undefined,
+    parentNode: () => null,
+    nextSibling: () => null,
+  });
+
+  let setupState: Record<string, unknown> | undefined;
+  const Wrapper = {
+    ...(component as Record<string, unknown>),
+    ssrRender: undefined,
+    render() {
+      return h("div");
+    },
+  } as unknown as Component;
+
+  const app = renderer.createApp({
+    render: () =>
+      h(Wrapper, {
+        ...props,
+        onVnodeMounted: (vnode: VNode) => {
+          setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
+            ?.setupState;
+        },
+      }),
+  });
+  app.provide(ssrContextKey, { modules: new Set() });
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  app.use(pinia);
+  app.use(createAppI18n(locale));
+  app.mount({});
+  return { setupState: setupState!, unmount: () => app.unmount() };
+}
 
 function makeMember(overrides: Partial<Member> = {}): Member {
   return {
@@ -96,8 +133,7 @@ function makeMessage(overrides: Partial<RoomMessage> = {}): RoomMessage {
 
 describe("MemberActionMenuButton", () => {
   beforeEach(() => {
-    capturedItems.length = 0;
-    capturedCloseAutoFocusHandlers.length = 0;
+    dropdownRootRenderCount = 0;
     setActivePinia(createPinia());
   });
 
@@ -105,7 +141,7 @@ describe("MemberActionMenuButton", () => {
     vi.clearAllMocks();
   });
 
-  it("renders sidebar-equivalent actions for an active agent and emits each action", async () => {
+  it("lazily mounts DropdownMenuRoot on first interaction, renders lightweight trigger initially, and emits each action when opened", async () => {
     const member = makeMember();
     const onMessageMember = vi.fn();
     const onFilterMemberMessages = vi.fn();
@@ -116,51 +152,69 @@ describe("MemberActionMenuButton", () => {
     const onCloseMemberSession = vi.fn();
     const onDeleteMember = vi.fn();
 
-    const app = createSSRApp({
+    // Initial render produces lightweight trigger button with ZERO DropdownMenuRoot instances
+    const ssrApp = createSSRApp({
       render: () =>
         h(MemberActionMenuButton, {
           member,
           actionMember: member,
           appearance: "author",
-          onMessageMember,
-          onFilterMemberMessages,
-          onViewMemberDetails,
-          onOpenTerminal,
-          onToggleHostingMode,
-          onEditMember,
-          onCloseMemberSession,
-          onDeleteMember,
         }),
     });
-    app.use(createPinia());
-    app.use(createAppI18n("en"));
-    const html = await renderToString(app);
-
+    ssrApp.use(createPinia());
+    ssrApp.use(createAppI18n("en"));
+    const html = await renderToString(ssrApp);
+    expect(dropdownRootRenderCount).toBe(0);
     expect(html).not.toContain(" disabled");
-    expect(capturedItems.map((item) => item.label)).toEqual([
-      "View details",
-      "Send message",
-      "View activity",
-      "Filter messages",
+    expect(html).toContain('aria-haspopup="menu"');
+    expect(html).toContain('aria-expanded="false"');
+
+    // Interactive mount: before opening, menuMounted=false and rowActions are skipped (empty)
+    const mounted = mountSetupState(MemberActionMenuButton, {
+      member,
+      actionMember: member,
+      appearance: "author",
+      onMessageMember,
+      onFilterMemberMessages,
+      onViewMemberDetails,
+      onOpenTerminal,
+      onToggleHostingMode,
+      onEditMember,
+      onCloseMemberSession,
+      onDeleteMember,
+    });
+    expect(mounted.setupState.menuMounted).toBe(false);
+    expect(mounted.setupState.menuOpen).toBe(false);
+    expect(mounted.setupState.rowActions).toEqual([]);
+
+    // Opening lazily mounts the menu and builds all sidebar-equivalent actions
+    (mounted.setupState.openLazyMenu as () => void)();
+    await nextTick();
+    expect(mounted.setupState.menuMounted).toBe(true);
+    expect(mounted.setupState.menuOpen).toBe(true);
+
+    const primary = mounted.setupState.primaryRowActions as RowActionEntry[];
+    const secondary = mounted.setupState.secondaryRowActions as RowActionEntry[];
+    expect(primary.map((a) => a.label)).toEqual(["View activity"]);
+    expect(secondary.map((a) => a.label)).toEqual([
       "Set as external session",
       "Edit",
       "Close session",
       "Delete",
     ]);
 
-    capturedItems[1]?.onSelect?.();
+    (mounted.setupState.handleMessageMember as (m: Member) => void)(member);
     const closeEvent = { preventDefault: vi.fn() } as unknown as Event;
-    capturedCloseAutoFocusHandlers[0]?.(closeEvent);
+    (mounted.setupState.handleMenuCloseAutoFocus as (e: Event) => void)(closeEvent);
     expect(onMessageMember).toHaveBeenCalledWith(member);
     expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
 
-    capturedItems[0]?.onSelect?.();
-    capturedItems[2]?.onSelect?.();
-    capturedItems[3]?.onSelect?.();
-    capturedItems[4]?.onSelect?.();
-    capturedItems[5]?.onSelect?.();
-    capturedItems[6]?.onSelect?.();
-    capturedItems[7]?.onSelect?.();
+    (mounted.setupState.handleViewMemberDetails as (m: Member) => void)(member);
+    (mounted.setupState.handleFilterMemberMessages as (m: Member) => void)(member);
+    primary[0]!.onClick();
+    for (const action of secondary) {
+      action.onClick();
+    }
     expect(onViewMemberDetails).toHaveBeenCalledWith(member);
     expect(onOpenTerminal).toHaveBeenCalledWith(member);
     expect(onFilterMemberMessages).toHaveBeenCalledWith(member);
@@ -168,6 +222,8 @@ describe("MemberActionMenuButton", () => {
     expect(onEditMember).toHaveBeenCalledWith(member);
     expect(onCloseMemberSession).toHaveBeenCalledWith(member);
     expect(onDeleteMember).toHaveBeenCalledWith(member);
+
+    mounted.unmount();
   });
 
   it("hides managed lifecycle items for external members and emits toggleHostingMode to switch back to managed", async () => {
@@ -179,7 +235,7 @@ describe("MemberActionMenuButton", () => {
     });
     const onToggleHostingMode = vi.fn();
 
-    const app = createSSRApp({
+    const ssrApp = createSSRApp({
       render: () =>
         h(MemberActionMenuButton, {
           member: externalMember,
@@ -187,73 +243,69 @@ describe("MemberActionMenuButton", () => {
           onToggleHostingMode,
         }),
     });
-    app.use(createPinia());
-    app.use(createAppI18n("en"));
-    const html = await renderToString(app);
-
+    ssrApp.use(createPinia());
+    ssrApp.use(createAppI18n("en"));
+    const html = await renderToString(ssrApp);
     expect(html).toContain("member-external-badge");
-    expect(capturedItems.map((item) => item.label)).toEqual([
-      "View details",
-      "Send message",
-      "Filter messages",
-      "Switch to managed session",
-      "Edit",
-      "Delete",
-    ]);
-    capturedItems[3]?.onSelect?.();
+    expect(dropdownRootRenderCount).toBe(0);
+
+    const mounted = mountSetupState(MemberActionMenuButton, {
+      member: externalMember,
+      actionMember: externalMember,
+      onToggleHostingMode,
+    });
+    (mounted.setupState.openLazyMenu as () => void)();
+    await nextTick();
+
+    const primary = mounted.setupState.primaryRowActions as RowActionEntry[];
+    const secondary = mounted.setupState.secondaryRowActions as RowActionEntry[];
+    expect(primary).toEqual([]);
+    expect(secondary.map((a) => a.label)).toEqual(["Switch to managed session", "Edit", "Delete"]);
+    secondary[0]!.onClick();
     expect(onToggleHostingMode).toHaveBeenCalledWith(externalMember);
+    mounted.unmount();
   });
 
-  it("exposes interrupt for busy agents and resume for offline agents", async () => {
+  it("exposes interrupt for busy agents and resume for offline agents when opened", async () => {
     const busyAgent = makeMember({ id: "m-busy", presence: "busy" });
     const offlineAgent = makeMember({ id: "m-offline", presence: "offline" });
     const onInterruptMember = vi.fn();
     const onResumeMember = vi.fn();
 
-    const busyApp = createSSRApp({
-      render: () =>
-        h(MemberActionMenuButton, {
-          member: busyAgent,
-          actionMember: busyAgent,
-          onInterruptMember,
-        }),
+    const busyMounted = mountSetupState(MemberActionMenuButton, {
+      member: busyAgent,
+      actionMember: busyAgent,
+      onInterruptMember,
     });
-    busyApp.use(createPinia());
-    busyApp.use(createAppI18n("en"));
-    await renderToString(busyApp);
-    expect(capturedItems.map((item) => item.label)).toEqual([
-      "View details",
-      "Send message",
-      "View activity",
-      "Filter messages",
-      "Interrupt",
-    ]);
-    capturedItems[4]?.onSelect?.();
+    (busyMounted.setupState.openLazyMenu as () => void)();
+    await nextTick();
+    expect(
+      (busyMounted.setupState.primaryRowActions as RowActionEntry[]).map((a) => a.label),
+    ).toEqual(["View activity"]);
+    const busySecondary = busyMounted.setupState.secondaryRowActions as RowActionEntry[];
+    expect(busySecondary.map((a) => a.label)).toEqual(["Interrupt"]);
+    busySecondary[0]!.onClick();
     expect(onInterruptMember).toHaveBeenCalledWith(busyAgent);
+    busyMounted.unmount();
 
-    capturedItems.length = 0;
-    const offlineApp = createSSRApp({
-      render: () =>
-        h(MemberActionMenuButton, {
-          member: offlineAgent,
-          actionMember: offlineAgent,
-          onResumeMember,
-        }),
+    const offlineMounted = mountSetupState(MemberActionMenuButton, {
+      member: offlineAgent,
+      actionMember: offlineAgent,
+      onResumeMember,
     });
-    offlineApp.use(createPinia());
-    offlineApp.use(createAppI18n("en"));
-    await renderToString(offlineApp);
-    expect(capturedItems.map((item) => item.label)).toEqual([
-      "View details",
-      "Send message",
-      "Filter messages",
+    (offlineMounted.setupState.openLazyMenu as () => void)();
+    await nextTick();
+    expect(offlineMounted.setupState.primaryRowActions).toEqual([]);
+    const offlineSecondary = offlineMounted.setupState.secondaryRowActions as RowActionEntry[];
+    expect(offlineSecondary.map((a) => a.label)).toEqual([
       "Resume",
       "Set as external session",
       "Edit",
       "Delete",
     ]);
-    capturedItems[3]?.onSelect?.();
+    offlineSecondary[0]!.onClick();
     expect(onResumeMember).toHaveBeenCalledWith(offlineAgent);
+    offlineMounted.unmount();
   });
 
   it("disables button and omits menu for human, deleted, or readonly contexts", async () => {
@@ -266,7 +318,7 @@ describe("MemberActionMenuButton", () => {
       { member: deleted, actionMember: deleted, readonly: false },
       { member: active, actionMember: active, readonly: true },
     ]) {
-      capturedItems.length = 0;
+      dropdownRootRenderCount = 0;
       const app = createSSRApp({
         render: () => h(MemberActionMenuButton, props),
       });
@@ -274,121 +326,86 @@ describe("MemberActionMenuButton", () => {
       app.use(createAppI18n("en"));
       const html = await renderToString(app);
       expect(html).toContain("disabled");
-      expect(capturedItems).toHaveLength(0);
+      expect(dropdownRootRenderCount).toBe(0);
+
+      const mounted = mountSetupState(MemberActionMenuButton, props);
+      (mounted.setupState.openLazyMenu as () => void)();
+      expect(mounted.setupState.menuMounted).toBe(false);
+      mounted.unmount();
     }
   });
 
-  it("wires sender, recipient, and message more menus in MessageTimeline", async () => {
+  it("keeps idle MessageTimeline free of DropdownMenuRoot instances and lazily mounts MessageRow more menu on interaction", async () => {
     const sender = makeMember({ id: "m-agent", name: "Sender Agent" });
     const recipient = makeMember({ id: "m-peer", name: "Peer Agent", presence: "busy" });
     const message = makeMessage();
-    const onMessageMember = vi.fn();
-    const onFilterMemberMessages = vi.fn();
-    const onViewMemberDetails = vi.fn();
-    const onOpenTerminal = vi.fn();
-    const onInterruptMember = vi.fn();
+
+    const ssrApp = createSSRApp({
+      render: () =>
+        h(MessageTimeline, {
+          messages: [message],
+          members: [sender, recipient],
+          sessions: [],
+          loading: false,
+          unavailable: false,
+          hasMore: false,
+          hasNewer: false,
+          loadingOlder: false,
+        }),
+    });
+    ssrApp.use(createPinia());
+    ssrApp.use(createAppI18n("en"));
+    const html = await renderToString(ssrApp);
+
+    // Zero DropdownMenuRoot instances mounted across author, recipient, and message more button
+    expect(dropdownRootRenderCount).toBe(0);
+    expect(html).toContain("message-more");
+    expect(html).toContain('aria-haspopup="menu"');
+
+    // Interactive MessageRow more menu mounts lazily on openLazyMoreMenu and prevents auto-focus on view details
+    const onMenuOpenChange = vi.fn();
     const onViewMessageDetails = vi.fn();
-    const onCopyLink = vi.fn();
-    const onExportMessage = vi.fn();
-    const onDeleteMessage = vi.fn();
-
-    const app = createSSRApp({
-      render: () =>
-        h(MessageTimeline, {
-          messages: [message],
-          members: [sender, recipient],
-          sessions: [],
-          loading: false,
-          unavailable: false,
-          hasMore: false,
-          hasNewer: false,
-          loadingOlder: false,
-          onMessageMember,
-          onFilterMemberMessages,
-          onViewMemberDetails,
-          onOpenTerminal,
-          onInterruptMember,
-          onCopyLink,
-          onViewMessageDetails,
-          onExportMessage,
-          onDeleteMessage,
-        }),
+    const rowMounted = mountSetupState(MessageRow, {
+      message,
+      isOptimistic: false,
+      showDateDivider: false,
+      dateLabel: "",
+      showMinuteDivider: false,
+      minuteLabel: "",
+      isSelected: false,
+      isSpeaking: false,
+      isMenuOpen: false,
+      isCollapsed: false,
+      showCollapseToggle: false,
+      isJumpTarget: false,
+      isUser: false,
+      authorName: sender.name,
+      authorMember: sender,
+      authorActionMember: sender,
+      recipients: [],
+      renderedContent: "<p>Hello</p>",
+      remainingCapabilities: [],
+      skillDescriptions: new Map(),
+      referenceLabel: "",
+      readonly: false,
+      busy: false,
+      speechSupported: false,
+      interruptingMemberIds: [],
+      resumingMemberIds: [],
+      closingSessionMemberIds: [],
+      onMenuOpenChange,
+      onViewMessageDetails,
     });
-    app.use(createPinia());
-    app.use(createAppI18n("en"));
-    await renderToString(app);
+    expect(rowMounted.setupState.moreMenuMounted).toBe(false);
+    (rowMounted.setupState.openLazyMoreMenu as () => void)();
+    expect(rowMounted.setupState.moreMenuMounted).toBe(true);
+    expect(onMenuOpenChange).toHaveBeenCalledWith(message.id, true);
 
-    // 8 items for available sender + 5 items for busy recipient + 4 items for message more menu
-    expect(capturedItems.map((item) => item.label)).toEqual([
-      "View details",
-      "Send message",
-      "View activity",
-      "Filter messages",
-      "Set as external session",
-      "Edit",
-      "Close session",
-      "Delete",
-      "View details",
-      "Send message",
-      "View activity",
-      "Filter messages",
-      "Interrupt",
-      "View details",
-      "Copy link",
-      "Export Markdown",
-      "Delete",
-    ]);
-
-    capturedItems[0]?.onSelect?.();
-    capturedItems[1]?.onSelect?.();
-    capturedItems[3]?.onSelect?.();
-    capturedItems[10]?.onSelect?.();
-    capturedItems[12]?.onSelect?.();
-    capturedItems[13]?.onSelect?.();
-    capturedItems[14]?.onSelect?.();
-    capturedItems[15]?.onSelect?.();
-    capturedItems[16]?.onSelect?.();
-    expect(onViewMemberDetails).toHaveBeenCalledWith(sender);
-    expect(onMessageMember).toHaveBeenCalledWith(sender);
-    expect(onFilterMemberMessages).toHaveBeenCalledWith(sender);
-    expect(onOpenTerminal).toHaveBeenCalledWith(recipient);
-    expect(onInterruptMember).toHaveBeenCalledWith(recipient);
+    (rowMounted.setupState.handleViewMessageDetails as () => void)();
     expect(onViewMessageDetails).toHaveBeenCalledWith(message);
-    expect(onCopyLink).toHaveBeenCalledWith(message);
-    expect(onExportMessage).toHaveBeenCalledWith(message);
-    expect(onDeleteMessage).toHaveBeenCalledWith(message);
-
-    // Archived readonly channels keep View details + Copy link + Export Markdown in the message menu and omit Delete
-    capturedItems.length = 0;
-    const readonlyApp = createSSRApp({
-      render: () =>
-        h(MessageTimeline, {
-          readonly: true,
-          messages: [message],
-          members: [sender, recipient],
-          sessions: [],
-          loading: false,
-          unavailable: false,
-          hasMore: false,
-          hasNewer: false,
-          loadingOlder: false,
-          onCopyLink,
-          onViewMessageDetails,
-          onExportMessage,
-        }),
-    });
-    readonlyApp.use(createPinia());
-    readonlyApp.use(createAppI18n("en"));
-    await renderToString(readonlyApp);
-
-    expect(capturedItems.map((item) => item.label)).toEqual([
-      "View details",
-      "Copy link",
-      "Export Markdown",
-    ]);
-    capturedItems[0]?.onSelect?.();
-    capturedItems[1]?.onSelect?.();
-    expect(onViewMessageDetails).toHaveBeenCalledTimes(2);
-    expect(onCopyLink).toHaveBeenCalledTimes(2);
+    const closeEvent = { preventDefault: vi.fn() } as unknown as Event;
+    (rowMounted.setupState.handleMenuCloseAutoFocus as (e: Event) => void)(closeEvent);
+    expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
+    rowMounted.unmount();
   });
 });

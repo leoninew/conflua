@@ -11,20 +11,27 @@ import type { UploadedImage } from "@/services/roomApi";
 import { describeApiError } from "@/services/api";
 import type { MessageDescriptor } from "@/i18n";
 
+export const MAX_CONCURRENT_IMAGE_UPLOADS = 2;
+
 const uploadsKey = new PluginKey<DecorationSet>("messageImageUploads");
 type Upload = {
   id: object;
   batch: object;
+  roomId: string;
+  channelId: string;
   file: File;
   controller: AbortController;
+  started?: boolean;
+  inFlight?: boolean;
   result?: UploadedImage;
   failed?: boolean;
 };
 type UploadMeta = { add?: Decoration[]; remove?: object[]; clear?: boolean };
 
 export function createImageUploads(options: {
-  roomId: string;
-  channelId: string;
+  roomId: string | (() => string);
+  channelId: string | (() => string);
+  maxConcurrent?: number;
   editor: () => Editor | undefined;
   disabled: () => boolean;
   composing: () => boolean;
@@ -34,21 +41,73 @@ export function createImageUploads(options: {
   error: (error: MessageDescriptor) => void;
 }) {
   const tasks: Upload[] = [];
+  const maxConcurrent = Math.max(1, options.maxConcurrent ?? MAX_CONCURRENT_IMAGE_UPLOADS);
+  let activeUploads = 0;
   let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const resolveRoomId = () =>
+    typeof options.roomId === "function" ? options.roomId() : options.roomId;
+  const resolveChannelId = () =>
+    typeof options.channelId === "function" ? options.channelId() : options.channelId;
   const placeholders = (view: EditorView) => uploadsKey.getState(view.state) ?? DecorationSet.empty;
   function report(): void {
     options.changed(tasks.length > 0);
   }
+  function pumpUploads(): void {
+    if (disposed || options.disabled()) {
+      return;
+    }
+    while (activeUploads < maxConcurrent) {
+      const next = tasks.find((task) => !task.started && !task.result && !task.failed);
+      if (!next) {
+        return;
+      }
+      next.started = true;
+      next.inFlight = true;
+      activeUploads += 1;
+      void uploadRoomImage(next.roomId, next.file, next.controller.signal, next.channelId)
+        .then((result) => {
+          if (disposed || !tasks.includes(next)) {
+            return;
+          }
+          next.result = result;
+        })
+        .catch((error: unknown) => {
+          if (disposed || !tasks.includes(next)) {
+            return;
+          }
+          next.failed = true;
+          options.error(describeApiError(error, "composer.imageUploadFailed"));
+        })
+        .finally(() => {
+          if (next.inFlight) {
+            next.inFlight = false;
+            activeUploads = Math.max(0, activeUploads - 1);
+          }
+          flush();
+          pumpUploads();
+        });
+    }
+  }
   function cancel(ids: object[]): void {
+    let freedSlot = false;
     for (let index = tasks.length - 1; index >= 0; index--) {
-      if (!ids.includes(tasks[index].id)) {
+      const task = tasks[index];
+      if (!ids.includes(task.id)) {
         continue;
       }
-      tasks[index].controller.abort();
+      if (task.inFlight) {
+        task.inFlight = false;
+        activeUploads = Math.max(0, activeUploads - 1);
+        freedSlot = true;
+      }
+      task.controller.abort();
       tasks.splice(index, 1);
     }
     report();
+    if (freedSlot && !disposed) {
+      pumpUploads();
+    }
   }
   function remove(view: EditorView, id: object): void {
     cancel([id]);
@@ -93,7 +152,7 @@ export function createImageUploads(options: {
           remove(active.view, task.id);
           continue;
         }
-        const image = imageReferences(task.result!.markdown, options.roomId, options.channelId)[0];
+        const image = imageReferences(task.result!.markdown, task.roomId, task.channelId)[0];
         if (
           !image ||
           image.start !== 0 ||
@@ -160,9 +219,13 @@ export function createImageUploads(options: {
     }
     const pos = Math.max(1, Math.min(position ?? tr.selection.from, tr.doc.content.size - 1));
     const batch = {};
+    const currentRoomId = resolveRoomId();
+    const currentChannelId = resolveChannelId();
     const added = accepted.map((file): Upload => ({
       id: {},
       batch,
+      roomId: currentRoomId,
+      channelId: currentChannelId,
       file,
       controller: new AbortController(),
     }));
@@ -193,23 +256,7 @@ export function createImageUploads(options: {
     );
     view.dispatch(tr.setMeta(uploadsKey, { add: widgets } satisfies UploadMeta));
     report();
-    for (const task of added) {
-      void uploadRoomImage(options.roomId, task.file, task.controller.signal, options.channelId)
-        .then((result) => {
-          if (disposed || !tasks.includes(task)) {
-            return;
-          }
-          task.result = result;
-        })
-        .catch((error: unknown) => {
-          if (disposed || !tasks.includes(task)) {
-            return;
-          }
-          task.failed = true;
-          options.error(describeApiError(error, "composer.imageUploadFailed"));
-        })
-        .finally(flush);
-    }
+    pumpUploads();
   }
   const plugin = new Plugin<DecorationSet>({
     key: uploadsKey,

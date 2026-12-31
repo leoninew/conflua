@@ -88,8 +88,8 @@
               >
                 <MemberIdentity
                   :member="member"
-                  :session-name="memberSessionName(member, members, sessions)"
-                  :runtime="memberSessionRuntime(member, members, sessions)"
+                  :session-name="sessionNameFor(member)"
+                  :runtime="sessionRuntimeFor(member)"
                   appearance="text"
                 />
               </button>
@@ -118,7 +118,6 @@
           <div class="capability-input">
             <SkillMessageEditor
               id="message-content"
-              :key="roomId"
               ref="editor"
               :room-id="roomId"
               :channel-id="channelId"
@@ -160,7 +159,6 @@
             </div>
             <div class="composer-actions">
               <input
-                :key="channelId"
                 ref="imageInput"
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
@@ -271,14 +269,17 @@
     reduceComposerExpanded,
     resolveCollapsedComposerSummary,
   } from "@/domains/room/composerCollapse";
-  import { createComposerHistory, humanHistoryMessages } from "@/domains/room/composerHistory";
+  import {
+    createComposerHistory,
+    humanHistoryMessages,
+    type ComposerHistoryEntry,
+  } from "@/domains/room/composerHistory";
   import type { ComposerQuery } from "@/domains/room/composerQuery";
   import { createComposerRouting, toggleRecipientClick } from "@/domains/room/composerRecipients";
   import { evaluateComposerValidation } from "@/domains/room/composerValidation";
   import RoomModelPicker from "@/domains/room/RoomModelPicker.vue";
   import { modelTarget } from "@/domains/room/useSessionModels";
   import type { ComposerCatalog } from "@/domains/room/useRoomCapabilities";
-  import { memberSessionName, memberSessionRuntime } from "@/domains/room/memberSessionName";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
   import { inlineSkills, messageText, referencedCapabilities } from "@/domains/room/inlineSkills";
   import type { FailedSendState } from "@/domains/room/messageSendState";
@@ -289,6 +290,7 @@
   } from "@/services/capacitorShell";
   import { useBackHandler } from "@/services/mobileBack";
   import type {
+    AgentRuntime,
     CapabilityReference,
     MessageDraft,
     Member,
@@ -297,6 +299,7 @@
     Session,
     SkillReference,
   } from "@/services/roomApi";
+  import { isAgentRuntime } from "@/services/runtimeRegistry";
   import { useToastsStore } from "@/stores/toasts";
 
   const props = withDefaults(
@@ -367,6 +370,22 @@
   });
   const routing = computed(() => createComposerRouting(props.members, props.groups));
   const agentMembers = computed(() => routing.value.eligibleMembers);
+  const sessionsById = computed(
+    () => new Map(props.sessions.map((session) => [session.id, session])),
+  );
+
+  function sessionNameFor(member: Member): string | undefined {
+    return member.sessionId ? sessionsById.value.get(member.sessionId)?.name : undefined;
+  }
+
+  function sessionRuntimeFor(member: Member): AgentRuntime | undefined {
+    const session = member.sessionId ? sessionsById.value.get(member.sessionId) : undefined;
+    if (isAgentRuntime(session?.runtime)) {
+      return session.runtime;
+    }
+    return isAgentRuntime(member.activitySource) ? member.activitySource : undefined;
+  }
+
   const resolvedRouting = computed(() => routing.value.resolve(draft.value));
   const selectedRecipientIds = computed(() => new Set(resolvedRouting.value.recipientIds));
 
@@ -387,7 +406,22 @@
   let capabilityRoomId = props.roomId;
   const knownSkills = new Map<string, SkillReference>();
   const history = createComposerHistory();
-  const historyMessages = computed(() => humanHistoryMessages(props.messages, props.members));
+  let cachedHistoryMessagesSource: RoomMessage[] | undefined;
+  let cachedHistoryMembersSource: Member[] | undefined;
+  let cachedHistoryEntries: ComposerHistoryEntry[] = [];
+
+  function getHistoryMessages(): ComposerHistoryEntry[] {
+    if (
+      cachedHistoryMessagesSource !== props.messages ||
+      cachedHistoryMembersSource !== props.members
+    ) {
+      cachedHistoryMessagesSource = props.messages;
+      cachedHistoryMembersSource = props.members;
+      cachedHistoryEntries = humanHistoryMessages(props.messages, props.members);
+    }
+    return cachedHistoryEntries;
+  }
+
   const editor = ref<InstanceType<typeof SkillMessageEditor>>();
   const autocompletePopup = ref<InstanceType<typeof ComposerAutocompletePopup>>();
   const imageInput = ref<HTMLInputElement>();
@@ -405,6 +439,14 @@
     () => [props.roomId, props.channelId],
     () => {
       history.reset();
+      attempted.value = false;
+      query.value = undefined;
+      insertionTooLong.value = false;
+      knownSkills.clear();
+      capabilityRoomId = props.roomId;
+      cachedHistoryMessagesSource = undefined;
+      cachedHistoryMembersSource = undefined;
+      cachedHistoryEntries = [];
     },
   );
 
@@ -860,7 +902,7 @@
       const result = history.step(
         event.key === "ArrowUp" ? "up" : "down",
         content.value,
-        historyMessages.value,
+        getHistoryMessages(),
       );
       if (!result.handled) {
         return;

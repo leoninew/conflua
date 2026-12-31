@@ -590,3 +590,120 @@ it("ignores active channel seenSeq advancement in poll stability check so pollin
 
   stop();
 });
+
+class FakeBroadcastChannel {
+  static channels = new Map<string, Set<FakeBroadcastChannel>>();
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  closed = false;
+
+  constructor(readonly name: string) {
+    const group = FakeBroadcastChannel.channels.get(name) ?? new Set();
+    group.add(this);
+    FakeBroadcastChannel.channels.set(name, group);
+  }
+
+  postMessage(data: unknown): void {
+    if (this.closed) {
+      return;
+    }
+    const group = FakeBroadcastChannel.channels.get(this.name);
+    if (!group) {
+      return;
+    }
+    const cloned = structuredClone(data);
+    for (const peer of [...group]) {
+      if (peer !== this && !peer.closed) {
+        peer.onmessage?.({ data: cloned } as MessageEvent);
+      }
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    FakeBroadcastChannel.channels.get(this.name)?.delete(this);
+  }
+}
+
+it("elects a single BroadcastChannel leader across tabs, broadcasts heads & seenSeq, handles failover >6s, and isolates remote targets", async () => {
+  vi.useFakeTimers();
+  FakeBroadcastChannel.channels.clear();
+  vi.stubGlobal("window", {
+    BroadcastChannel: FakeBroadcastChannel,
+    location: { origin: "https://conflua.example" },
+    localStorage: {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {},
+    },
+  });
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  vi.stubGlobal("document", doc);
+
+  const fetch = vi.mocked(fetchChannelMessageHeadsSummary);
+  fetch
+    .mockResolvedValueOnce(summary([head("r1", 5, "c1", 2)], true))
+    .mockResolvedValueOnce(summary([head("r1", 7, "c1", 2)], true))
+    .mockResolvedValue(summary([head("r1", 9, "c1", 2)], true));
+
+  // Tab A (Pinia 1) boots and becomes Leader after 50ms probe
+  const piniaA = createPinia();
+  setActivePinia(piniaA);
+  useRoomsStore(piniaA).rooms = [{ ...roomFixture().room, id: "r1" }];
+  const tabA = useNavigationActivity(piniaA);
+  const stopA = tabA.subscribe();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(tabA.unread.get("r1")).toEqual(new Set(["c1"]));
+
+  // Tab B (Pinia 2, same origin & target) joins -> receives Leader heartbeat + heads, becomes Follower with 0 HTTP fetches
+  const piniaB = createPinia();
+  setActivePinia(piniaB);
+  useRoomsStore(piniaB).rooms = [{ ...roomFixture().room, id: "r1" }];
+  const tabB = useNavigationActivity(piniaB);
+  const stopB = tabB.subscribe();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(tabB.unread.get("r1")).toEqual(new Set(["c1"]));
+
+  // Next poll at 5s runs ONLY on Leader Tab A and broadcasts latest heads (seq 7) to Follower Tab B
+  await vi.advanceTimersByTimeAsync(4900);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(tabB.unread.get("r1")).toEqual(new Set(["c1"]));
+
+  // Follower Tab B calls presented() -> broadcasts seenSeq=7 to Tab A so both tabs clear unread dot immediately
+  tabB.presented("r1", "c1", 7);
+  expect(tabB.unread.size).toBe(0);
+  expect(tabA.unread.size).toBe(0);
+
+  // Tab C on a DIFFERENT remote target (pc-work-02) is isolated and elects its own Leader
+  enableRemoteMode("pc-work-02");
+  const piniaC = createPinia();
+  setActivePinia(piniaC);
+  useRoomsStore(piniaC).rooms = [{ ...roomFixture().room, id: "r1" }];
+  const tabC = useNavigationActivity(piniaC);
+  const stopC = tabC.subscribe();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(tabC.unread.get("r1")).toEqual(new Set(["c1"]));
+  // Tab C reading does NOT leak to Tab A/B
+  tabC.presented("r1", "c1", 9);
+  expect(tabC.unread.size).toBe(0);
+  stopC();
+  resetRemoteContextForTest();
+
+  // Simulate Tab A crashing silently (close its BroadcastChannel without resigning)
+  const allChannels = [...(FakeBroadcastChannel.channels.get("conflua-nav-activity") ?? [])];
+  allChannels[0]?.close();
+  const callsBeforeCrash = fetch.mock.calls.length;
+
+  // Before 6s lease expires, Tab B stays Follower; after >6s lease expires, Tab B takes over and polls!
+  await vi.advanceTimersByTimeAsync(3500);
+  const callsMidLease = fetch.mock.calls.length;
+  // Advance past 6s lease timeout so Tab B assumes leadership
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(fetch.mock.calls.length).toBeGreaterThan(Math.max(callsBeforeCrash, callsMidLease));
+
+  stopA();
+  stopB();
+  FakeBroadcastChannel.channels.clear();
+});

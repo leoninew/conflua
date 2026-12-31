@@ -133,22 +133,38 @@ describe("room skill loading", () => {
     expect(capabilities.catalog.value.skills).toEqual([]);
   });
 
-  it("only reloads on resume when capabilities were already requested", async () => {
-    const { capabilities } = setup();
-    await setImmediate();
-    capabilities.pause();
-    capabilities.resume();
-    await setImmediate();
-    expect(fetchRoomSkills).not.toHaveBeenCalled();
+  it("preserves valid-TTL cached skills across pause/resume and reloads after TTL expiry", async () => {
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      const { capabilities } = setup();
+      await setImmediate();
+      capabilities.pause();
+      capabilities.resume();
+      await setImmediate();
+      expect(fetchRoomSkills).not.toHaveBeenCalled();
 
-    capabilities.ensureLoaded();
-    await setImmediate();
-    expect(fetchRoomSkills).toHaveBeenCalledTimes(1);
+      capabilities.ensureLoaded();
+      await setImmediate();
+      expect(fetchRoomSkills).toHaveBeenCalledTimes(1);
+      expect(capabilities.catalog.value.skills).toHaveLength(3);
 
-    capabilities.pause();
-    capabilities.resume();
-    await setImmediate();
-    expect(fetchRoomSkills).toHaveBeenCalledTimes(2);
+      // Returning within 60s TTL reuses resolved cache without issuing a duplicate request.
+      nowSpy.mockReturnValue(1_030_000);
+      capabilities.pause();
+      capabilities.resume();
+      await setImmediate();
+      expect(fetchRoomSkills).toHaveBeenCalledTimes(1);
+      expect(capabilities.catalog.value.skills).toHaveLength(3);
+
+      // After TTL expires, resume reloads skills from the server.
+      nowSpy.mockReturnValue(1_061_000);
+      capabilities.pause();
+      capabilities.resume();
+      await setImmediate();
+      expect(fetchRoomSkills).toHaveBeenCalledTimes(2);
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it("keeps partial skill results distinct from failure and allows an explicit retry", async () => {
