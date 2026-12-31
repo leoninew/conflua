@@ -1174,7 +1174,7 @@ async fn list_session_candidates(
             .unwrap_or(serde_json::Value::Null);
         let item_cwd = item.get("cwd").cloned().unwrap_or(serde_json::Value::Null);
         if let Some(candidate_cwd) = item_cwd.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-            if !cwd.trim().is_empty() && !workspace_paths_match(candidate_cwd, &cwd) {
+            if !cwd.trim().is_empty() && !workspace_paths_match(candidate_cwd, &cwd).await {
                 continue;
             }
         }

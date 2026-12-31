@@ -31,6 +31,7 @@ use crate::state::AppState;
 
 // -------------------- Preferences --------------------
 
+#[cfg(any(not(windows), test))]
 fn language_from_locale_hint(raw: &str) -> Option<&'static str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -337,11 +338,23 @@ async fn get_preferences(
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let prefs = state
-        .preferences
-        .load()
-        .map_err(|e| AppError::new(e, rid))?;
-    Ok(Json(preferences_response(&prefs)).into_response())
+    let preferences = state.preferences.clone();
+    let payload = tokio::task::spawn_blocking(move || -> Result<Value, DomainError> {
+        let prefs = preferences.load()?;
+        Ok(preferences_response(&prefs))
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("preferences load task failed: {err}"),
+            ),
+            rid.clone(),
+        )
+    })?
+    .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(payload).into_response())
 }
 
 async fn update_preferences(
@@ -372,14 +385,26 @@ async fn update_preferences(
         .validate_and_normalize()
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let has_agents_patch = validated.agents.is_some();
-    let updated = state
-        .preferences
-        .update(validated)
-        .map_err(|e| AppError::new(e, rid))?;
+    let preferences = state.preferences.clone();
+    let payload = tokio::task::spawn_blocking(move || -> Result<Value, DomainError> {
+        let updated = preferences.update(validated)?;
+        Ok(preferences_response(&updated))
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("preferences update task failed: {err}"),
+            ),
+            rid.clone(),
+        )
+    })?
+    .map_err(|e| AppError::new(e, rid))?;
     if has_agents_patch {
         state.runtime_adapter.invalidate_agent_setup_cache();
     }
-    Ok(Json(preferences_response(&updated)).into_response())
+    Ok(Json(payload).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -435,7 +460,19 @@ async fn get_ui_order(
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let order = state.ui_order.load().map_err(|e| AppError::new(e, rid))?;
+    let ui_order = state.ui_order.clone();
+    let order = tokio::task::spawn_blocking(move || ui_order.load())
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal(
+                    "internal_error",
+                    format!("ui order load task failed: {err}"),
+                ),
+                rid.clone(),
+            )
+        })?
+        .map_err(|e| AppError::new(e, rid))?;
     Ok(Json(order).into_response())
 }
 
@@ -459,9 +496,18 @@ async fn update_ui_order(
     let validated = raw_patch
         .validate_and_normalize()
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let updated = state
-        .ui_order
-        .update(validated)
+    let ui_order = state.ui_order.clone();
+    let updated = tokio::task::spawn_blocking(move || ui_order.update(validated))
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal(
+                    "internal_error",
+                    format!("ui order update task failed: {err}"),
+                ),
+                rid.clone(),
+            )
+        })?
         .map_err(|e| AppError::new(e, rid))?;
     Ok(Json(updated).into_response())
 }

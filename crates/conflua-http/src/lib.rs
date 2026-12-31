@@ -34,7 +34,7 @@ fn static_path_has_extension(rel_path: &str) -> bool {
         .is_some_and(|ext| !ext.is_empty())
 }
 
-fn cache_control_for_static_path(static_dir: &Path, rel_path: &str) -> &'static str {
+async fn cache_control_for_static_path(static_dir: &Path, rel_path: &str) -> &'static str {
     let trimmed = rel_path.trim_matches('/');
     if trimmed.is_empty() {
         return REVALIDATE_CACHE_CONTROL;
@@ -53,7 +53,10 @@ fn cache_control_for_static_path(static_dir: &Path, rel_path: &str) -> &'static 
     let candidate = parts
         .iter()
         .fold(static_dir.to_path_buf(), |p, s| p.join(s));
-    if candidate.is_dir() {
+    if tokio::fs::metadata(&candidate)
+        .await
+        .is_ok_and(|meta| meta.is_dir())
+    {
         return REVALIDATE_CACHE_CONTROL;
     }
     if parts.len() >= 2 && parts[0] == "assets" {
@@ -125,7 +128,7 @@ async fn serve_spa_static(static_dir: PathBuf, rel_path: String, request: Reques
     }
 
     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
-        let cc = cache_control_for_static_path(&static_dir, &trimmed_rel);
+        let cc = cache_control_for_static_path(&static_dir, &trimmed_rel).await;
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static(cc));

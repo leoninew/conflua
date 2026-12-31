@@ -1409,7 +1409,10 @@ async fn unarchive_channel(
 
     if ch.status == ChannelStatus::Archived
         && ch.workspace_kind == WorkspaceKind::Worktree
-        && (ch.working_path.trim().is_empty() || !std::path::Path::new(&ch.working_path).is_dir())
+        && (ch.working_path.trim().is_empty()
+            || !tokio::fs::metadata(&ch.working_path)
+                .await
+                .is_ok_and(|m| m.is_dir()))
     {
         return Err(AppError::new(
             DomainError::conflict("channel_directory_missing", "频道工作目录不存在"),
@@ -1600,12 +1603,11 @@ async fn build_activity_fields(
     room_id: &str,
     channel_id: &str,
 ) -> Result<(serde_json::Value, i64), DomainError> {
-    let statuses = state
-        .storage
-        .delivery_status_counts(room_id, channel_id)
-        .await?;
-    let total = state.storage.count_messages(room_id, channel_id).await?;
-    let event_id = state.storage.latest_event_id(room_id, channel_id).await?;
+    let (statuses, total, event_id) = tokio::try_join!(
+        state.storage.delivery_status_counts(room_id, channel_id),
+        state.storage.count_messages(room_id, channel_id),
+        state.storage.latest_event_id(room_id, channel_id),
+    )?;
     let summary = json!({
         "totalMessages": total,
         "queuedCount": statuses.get("queued").copied().unwrap_or(0),
@@ -1622,13 +1624,15 @@ async fn build_metadata_object(
     state: &AppState,
     ch: &Channel,
 ) -> Result<serde_json::Map<String, serde_json::Value>, DomainError> {
-    let mut room = state.storage.get_room(&ch.room_id).await?;
+    let (mut room, (summary, event_id), mut groups, members, sessions, active_channels) = tokio::try_join!(
+        state.storage.get_room(&ch.room_id),
+        build_activity_fields(state, &ch.room_id, &ch.id),
+        state.storage.list_member_groups(&ch.room_id, &ch.id),
+        state.storage.list_members(&ch.room_id, &ch.id, true),
+        state.storage.list_channel_sessions(&ch.room_id, &ch.id),
+        state.storage.list_channels(&ch.room_id, Some("active")),
+    )?;
     state.attach_room_repository_key_async(&mut room).await;
-    let (summary, event_id) = build_activity_fields(state, &ch.room_id, &ch.id).await?;
-    let mut groups = state
-        .storage
-        .list_member_groups(&ch.room_id, &ch.id)
-        .await?;
     groups.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
     let group_nodes: Vec<serde_json::Value> = groups
         .into_iter()
@@ -1640,18 +1644,6 @@ async fn build_metadata_object(
             })
         })
         .collect();
-    let members = state
-        .storage
-        .list_members(&ch.room_id, &ch.id, true)
-        .await?;
-    let sessions = state
-        .storage
-        .list_channel_sessions(&ch.room_id, &ch.id)
-        .await?;
-    let active_channels = state
-        .storage
-        .list_channels(&ch.room_id, Some("active"))
-        .await?;
     let mut joined_by_session: std::collections::HashMap<String, Vec<serde_json::Value>> =
         std::collections::HashMap::new();
     for channel in &active_channels {
@@ -1779,7 +1771,7 @@ async fn channel_snapshot(
             .map_err(|e| AppError::new(e, rid))?
     };
 
-    project_messages_images(&state, &ch.room_id, &ch.id, &mut page.messages, image_mode);
+    project_messages_images(&state, &ch.room_id, &ch.id, &mut page.messages, image_mode).await;
 
     let next_before_seq = if page.has_more {
         page.messages.first().map(|m| m.seq)
@@ -2151,9 +2143,15 @@ async fn channel_message_heads(
         .list_channel_message_heads_summary()
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let attached = state
-        .read_cursors
-        .attach_seen_seqs(&rows)
+    let read_cursors = state.read_cursors.clone();
+    let attached = tokio::task::spawn_blocking(move || read_cursors.attach_seen_seqs(&rows))
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal("internal_error", format!("read cursors task failed: {err}")),
+                rid.clone(),
+            )
+        })?
         .map_err(|e| AppError::new(e, rid))?;
     let heads: Vec<serde_json::Value> = attached
         .into_iter()
@@ -2180,9 +2178,18 @@ async fn update_read_cursors(
     JsonBody(body): JsonBody<UpdateReadCursors>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
-    let updated = state
-        .read_cursors
-        .update(body)
+    let read_cursors = state.read_cursors.clone();
+    let updated = tokio::task::spawn_blocking(move || read_cursors.update(body))
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal(
+                    "internal_error",
+                    format!("read cursors update task failed: {err}"),
+                ),
+                rid.clone(),
+            )
+        })?
         .map_err(|e| AppError::new(e, rid))?;
     Ok(Json(updated).into_response())
 }
@@ -2248,7 +2255,7 @@ async fn channel_skills(
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let mut cwd = ch.working_path;
     if ch.workspace_kind == WorkspaceKind::Worktree {
-        if cwd.trim().is_empty() || !std::path::Path::new(&cwd).is_dir() {
+        if cwd.trim().is_empty() || !tokio::fs::metadata(&cwd).await.is_ok_and(|m| m.is_dir()) {
             return Err(AppError::new(
                 DomainError::conflict("channel_directory_missing", "频道工作目录不存在"),
                 rid,
@@ -4823,6 +4830,50 @@ mod tests {
 
         drop(ws);
         server.abort();
+        storage.pool().close().await;
+    }
+
+    #[tokio::test]
+    async fn concurrent_activity_and_metadata_aggregation_returns_consistent_summary() {
+        let (_dir, storage, state, app, room_id, ch1, _ch2, agent_id) =
+            setup_ws_two_channels().await;
+
+        // Publish two messages targeting the agent to generate messages, deliveries, and events.
+        for idx in 1..=2 {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/channel/{ch1}/message"))
+                        .header("content-type", "application/json")
+                        .body(Body::from(
+                            serde_json::to_vec(&json!({
+                                "content": format!("concurrent check {idx}"),
+                                "publicationId": format!("pub-concurrent-{idx}"),
+                                "mentionedMemberIds": [agent_id]
+                            }))
+                            .unwrap(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::CREATED);
+        }
+
+        let (summary, event_id) = build_activity_fields(&state, &room_id, &ch1).await.unwrap();
+        assert_eq!(summary["totalMessages"], 2);
+        assert_eq!(summary["queuedCount"], 2);
+        assert!(event_id > 0);
+
+        let ch = storage.get_channel(&ch1).await.unwrap();
+        let meta = build_metadata_object(&state, &ch).await.unwrap();
+        assert_eq!(meta.get("summary").unwrap(), &summary);
+        assert_eq!(meta.get("eventId").unwrap(), &json!(event_id));
+        assert_eq!(meta.get("room").unwrap()["id"], room_id);
+        assert_eq!(meta.get("members").unwrap().as_array().unwrap().len(), 2);
+
         storage.pool().close().await;
     }
 }

@@ -557,8 +557,67 @@ pub fn project_content_images(
     rewrite_managed_images(content, channel_id, &local_paths)
 }
 
-/// Apply `project_content_images` in place to a single `Message`.
-pub fn project_message_images(
+/// Rewrite managed Conflua image links across a slice of Markdown contents to local POSIX paths
+/// when `mode == ImagePathMode::Local`, leaving missing images untouched.
+///
+/// Fast zero-I/O short-circuit: returns immediately when `mode != Local` or when no content
+/// contains managed Conflua image references. Otherwise batches all unique image lookups into a
+/// single `tokio::task::spawn_blocking` call so Tokio async worker threads never block on disk.
+pub async fn project_contents_images(
+    state: &AppState,
+    room_id: &str,
+    channel_id: &str,
+    contents: &mut [&mut String],
+    mode: ImagePathMode,
+) {
+    if mode != ImagePathMode::Local || contents.is_empty() {
+        return;
+    }
+
+    let mut matched_indices = Vec::new();
+    let mut unique_ids = std::collections::BTreeSet::new();
+    for (idx, content) in contents.iter().enumerate() {
+        let refs = inline_images(content, channel_id);
+        if !refs.is_empty() {
+            matched_indices.push(idx);
+            for r in refs {
+                unique_ids.insert(r.id);
+            }
+        }
+    }
+    if unique_ids.is_empty() {
+        return;
+    }
+
+    let images = state.images.clone();
+    let room_id_owned = room_id.to_string();
+    let channel_id_owned = channel_id.to_string();
+    let local_paths = tokio::task::spawn_blocking(move || {
+        let mut map = BTreeMap::new();
+        let Ok(store) = images.for_channel(&channel_id_owned) else {
+            return map;
+        };
+        for image_id in unique_ids {
+            if let Ok(stored) = store.read(&room_id_owned, &image_id) {
+                map.insert(image_id, stored.path.replace('\\', "/"));
+            }
+        }
+        map
+    })
+    .await
+    .unwrap_or_default();
+
+    if local_paths.is_empty() {
+        return;
+    }
+    for idx in matched_indices {
+        let rewritten = rewrite_managed_images(contents[idx], channel_id, &local_paths);
+        *contents[idx] = rewritten;
+    }
+}
+
+/// Apply managed image local-path projection in place to a single `Message`.
+pub async fn project_message_images(
     state: &AppState,
     room_id: &str,
     channel_id: &str,
@@ -566,23 +625,28 @@ pub fn project_message_images(
     mode: ImagePathMode,
 ) {
     if mode == ImagePathMode::Local {
-        message.content =
-            project_content_images(state, room_id, channel_id, &message.content, mode);
+        project_contents_images(
+            state,
+            room_id,
+            channel_id,
+            &mut [&mut message.content],
+            mode,
+        )
+        .await;
     }
 }
 
-/// Apply `project_content_images` in place to a slice of `Message`s.
-pub fn project_messages_images(
+/// Apply managed image local-path projection in place to a slice of `Message`s.
+pub async fn project_messages_images(
     state: &AppState,
     room_id: &str,
     channel_id: &str,
     messages: &mut [Message],
     mode: ImagePathMode,
 ) {
-    if mode == ImagePathMode::Local {
-        for msg in messages {
-            msg.content = project_content_images(state, room_id, channel_id, &msg.content, mode);
-        }
+    if mode == ImagePathMode::Local && !messages.is_empty() {
+        let mut refs: Vec<&mut String> = messages.iter_mut().map(|m| &mut m.content).collect();
+        project_contents_images(state, room_id, channel_id, &mut refs, mode).await;
     }
 }
 
@@ -1174,5 +1238,106 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(mgr_member.last_external_seen_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn project_messages_images_short_circuits_and_batches_local_rewrites() {
+        use crate::state::AppConfig;
+        use chrono::Utc;
+        use conflua_domain::models::Message;
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("img-proj.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+
+        // Save one valid 1x1 PNG in a valid TSID channel
+        let room_id = conflua_domain::tsid::new_tsid();
+        let ch_id = conflua_domain::tsid::new_tsid();
+        let png_bytes: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let stored = state
+            .images
+            .for_channel(&ch_id)
+            .unwrap()
+            .save(&room_id, png_bytes)
+            .unwrap();
+        let expected_posix = stored.path.replace('\\', "/");
+
+        let make_msg = |id: &str, seq: i64, content: String| Message {
+            id: id.into(),
+            publication_id: None,
+            seq,
+            sender_id: "m1".into(),
+            sender_name: "User".into(),
+            content,
+            capabilities: Vec::new(),
+            mentioned_member_ids: Vec::new(),
+            mentioned_group_ids: Vec::new(),
+            group_mentions: Vec::new(),
+            recipient_ids: Vec::new(),
+            reply_to_message_id: None,
+            created_at: Utc::now(),
+            deliveries: Vec::new(),
+        };
+
+        let mut msgs = vec![
+            make_msg("m1", 1, "plain text without images".into()),
+            make_msg(
+                "m2",
+                2,
+                format!(
+                    "look ![a](/api/channel/{ch_id}/image/{}) and ![missing](/api/channel/{ch_id}/image/nope)",
+                    stored.id
+                ),
+            ),
+            make_msg(
+                "m3",
+                3,
+                format!("duplicate ![b](/api/channel/{ch_id}/image/{})", stored.id),
+            ),
+        ];
+
+        // Mode::Url leaves everything untouched
+        let original: Vec<String> = msgs.iter().map(|m| m.content.clone()).collect();
+        project_messages_images(&state, &room_id, &ch_id, &mut msgs, ImagePathMode::Url).await;
+        assert_eq!(
+            msgs.iter().map(|m| m.content.clone()).collect::<Vec<_>>(),
+            original
+        );
+
+        // Mode::Local rewrites existing managed images across the batch and preserves missing/plain
+        project_messages_images(&state, &room_id, &ch_id, &mut msgs, ImagePathMode::Local).await;
+        assert_eq!(msgs[0].content, "plain text without images");
+        assert!(msgs[1].content.contains(&expected_posix));
+        assert!(msgs[1]
+            .content
+            .contains(&format!("/api/channel/{ch_id}/image/nope")));
+        assert!(msgs[2].content.contains(&expected_posix));
+
+        // Batch with zero managed images short-circuits cleanly even on non-existent channel
+        let mut plain_only = vec![make_msg("m4", 4, "hello world".into())];
+        project_messages_images(
+            &state,
+            &room_id,
+            "nonexistent-ch",
+            &mut plain_only,
+            ImagePathMode::Local,
+        )
+        .await;
+        assert_eq!(plain_only[0].content, "hello world");
     }
 }

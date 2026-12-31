@@ -26,7 +26,10 @@ use crate::state::AppState;
 use sessions::remember_runtime_from_storage;
 
 /// Compare two workspace paths, tolerating OS symlink aliases (e.g. macOS `/tmp` vs `/private/tmp`).
-pub(super) fn workspace_paths_match(left: &str, right: &str) -> bool {
+///
+/// Fast pure-string check avoids blocking I/O when normalized paths already match; only falls back
+/// to `std::fs::canonicalize` inside `tokio::task::spawn_blocking` on mismatch.
+pub(super) async fn workspace_paths_match(left: &str, right: &str) -> bool {
     let left_trimmed = left.trim();
     let right_trimmed = right.trim();
     if left_trimmed.is_empty() || right_trimmed.is_empty() {
@@ -35,17 +38,23 @@ pub(super) fn workspace_paths_match(left: &str, right: &str) -> bool {
     if normalize_workspace_identity(left_trimmed) == normalize_workspace_identity(right_trimmed) {
         return true;
     }
-    match (
-        std::fs::canonicalize(left_trimmed),
-        std::fs::canonicalize(right_trimmed),
-    ) {
-        (Ok(a), Ok(b)) => {
-            a == b
-                || normalize_workspace_identity(&a.to_string_lossy())
-                    == normalize_workspace_identity(&b.to_string_lossy())
+    let left_owned = left_trimmed.to_string();
+    let right_owned = right_trimmed.to_string();
+    tokio::task::spawn_blocking(move || {
+        match (
+            std::fs::canonicalize(&left_owned),
+            std::fs::canonicalize(&right_owned),
+        ) {
+            (Ok(a), Ok(b)) => {
+                a == b
+                    || normalize_workspace_identity(&a.to_string_lossy())
+                        == normalize_workspace_identity(&b.to_string_lossy())
+            }
+            _ => false,
         }
-        _ => false,
-    }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1782,7 +1791,7 @@ async fn inspect_session_for_external_binding(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            if !workspace_paths_match(dir, channel_cwd) {
+            if !workspace_paths_match(dir, channel_cwd).await {
                 return Err(DomainError::conflict(
                     "session_directory_mismatch",
                     "会话工作目录与频道工作目录不一致或无法核验",
@@ -1936,15 +1945,16 @@ async fn inspect_session_for_binding(
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    match item_cwd {
-        Some(dir) if workspace_paths_match(dir, channel_cwd) => {}
-        _ => {
-            return Err(DomainError::conflict(
-                "session_directory_mismatch",
-                "会话工作目录与频道工作目录不一致或无法核验",
-            )
-            .with_extra("sessionId", json!(sid)));
-        }
+    let cwd_matches = match item_cwd {
+        Some(dir) => workspace_paths_match(dir, channel_cwd).await,
+        None => false,
+    };
+    if !cwd_matches {
+        return Err(DomainError::conflict(
+            "session_directory_mismatch",
+            "会话工作目录与频道工作目录不一致或无法核验",
+        )
+        .with_extra("sessionId", json!(sid)));
     }
 
     let item_rt = inspected
@@ -2482,7 +2492,7 @@ async fn bind_member(
     } else {
         latest_ch.working_path.clone()
     };
-    if !workspace_paths_match(&latest_cwd, &cwd) {
+    if !workspace_paths_match(&latest_cwd, &cwd).await {
         return Err(AppError::new(
             DomainError::conflict("session_directory_mismatch", "频道工作目录已变化"),
             rid,
@@ -2871,7 +2881,7 @@ async fn member_context(
         None
     };
 
-    project_messages_images(&state, &ch.room_id, &ch.id, &mut messages, image_mode);
+    project_messages_images(&state, &ch.room_id, &ch.id, &mut messages, image_mode).await;
 
     let next_before_seq = if more && !forward {
         messages.first().map(|m| m.seq)

@@ -1,6 +1,6 @@
 use std::io::Write;
 
-use axum::body::{to_bytes, Body};
+use axum::body::{to_bytes, Body, HttpBody};
 use axum::extract::Request;
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
@@ -150,14 +150,35 @@ pub async fn gzip_compression_middleware(request: Request, next: Next) -> Respon
         return response;
     }
 
-    if let Some(len) = response
-        .headers()
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<usize>().ok())
-    {
-        if !(MIN_GZIP_BYTES..=MAX_GZIP_BUFFER_BYTES).contains(&len) {
-            return response;
+    match response.headers().get(header::CONTENT_LENGTH) {
+        Some(raw_len) => {
+            let Some(len) = raw_len
+                .to_str()
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+            else {
+                return response;
+            };
+            if !(MIN_GZIP_BYTES..=MAX_GZIP_BUFFER_BYTES).contains(&len) {
+                return response;
+            }
+            if response.body().size_hint().lower() > MAX_GZIP_BUFFER_BYTES as u64 {
+                return response;
+            }
+        }
+        None => {
+            let hint = response.body().size_hint();
+            if hint.lower() > MAX_GZIP_BUFFER_BYTES as u64 {
+                return response;
+            }
+            match hint.upper() {
+                // Unknown-length streaming response without Content-Length: pass through
+                // untouched so we never buffer unbounded streams or risk dropping the body.
+                None => return response,
+                Some(upper) if upper > MAX_GZIP_BUFFER_BYTES as u64 => return response,
+                Some(upper) if upper < MIN_GZIP_BYTES as u64 => return response,
+                Some(_) => {}
+            }
         }
     }
 
@@ -419,5 +440,163 @@ mod tests {
             .await
             .unwrap();
         assert!(q0.headers().get(header::CONTENT_ENCODING).is_none());
+    }
+
+    #[tokio::test]
+    async fn streams_unknown_length_and_oversized_bodies_intact_without_truncation() {
+        use axum::body::Bytes;
+
+        let large_stream_chunk = Bytes::from(vec![b'x'; 2048]);
+        let oversized_len = MAX_GZIP_BUFFER_BYTES + 4096;
+
+        let app = Router::new()
+            .route(
+                "/stream-unknown",
+                get({
+                    let chunk = large_stream_chunk.clone();
+                    move || {
+                        let c1 = chunk.clone();
+                        let c2 = chunk.clone();
+                        async move {
+                            let stream = futures_util::stream::iter(vec![
+                                Ok::<Bytes, std::io::Error>(c1),
+                                Ok::<Bytes, std::io::Error>(c2),
+                            ]);
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, "application/json")
+                                .body(Body::from_stream(stream))
+                                .unwrap()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/stream-with-content-length",
+                get({
+                    let chunk = large_stream_chunk.clone();
+                    move || {
+                        let c1 = chunk.clone();
+                        let c2 = chunk.clone();
+                        async move {
+                            let total = c1.len() + c2.len();
+                            let stream = futures_util::stream::iter(vec![
+                                Ok::<Bytes, std::io::Error>(c1),
+                                Ok::<Bytes, std::io::Error>(c2),
+                            ]);
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(header::CONTENT_TYPE, "application/javascript")
+                                .header(header::CONTENT_LENGTH, total.to_string())
+                                .body(Body::from_stream(stream))
+                                .unwrap()
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/oversized-no-cl",
+                get(move || async move {
+                    let payload = vec![b'a'; oversized_len];
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(payload))
+                        .unwrap()
+                }),
+            )
+            .route(
+                "/oversized-stream",
+                get(move || async move {
+                    let chunk_size = 1024 * 1024;
+                    let chunk_count = (MAX_GZIP_BUFFER_BYTES / chunk_size) + 1;
+                    let stream = futures_util::stream::iter((0..chunk_count).map(move |_| {
+                        Ok::<Bytes, std::io::Error>(Bytes::from(vec![b'z'; chunk_size]))
+                    }));
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }),
+            )
+            .layer(middleware::from_fn(gzip_compression_middleware));
+
+        // 1. Unknown-length stream without Content-Length passes through uncompressed and intact
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/stream-unknown")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none());
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body.len(), large_stream_chunk.len() * 2);
+        assert!(body.iter().all(|&b| b == b'x'));
+
+        // 2. Bounded stream WITH Content-Length (e.g. ServeDir static assets) still compresses
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/stream-with-content-length")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("gzip")
+        );
+        let compressed = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let mut decoder = GzDecoder::new(&compressed[..]);
+        let mut decoded = Vec::new();
+        decoder.read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded.len(), large_stream_chunk.len() * 2);
+        assert!(decoded.iter().all(|&b| b == b'x'));
+
+        // 3. >16 MiB body without Content-Length passes through completely intact (never empty)
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/oversized-no-cl")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none());
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body.len(), oversized_len);
+
+        // 4. >16 MiB unknown-length stream passes through completely intact (never empty)
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/oversized-stream")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none());
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body.len(), MAX_GZIP_BUFFER_BYTES + 1024 * 1024);
     }
 }

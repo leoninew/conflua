@@ -40,8 +40,8 @@ fn new_uuid_v4_string() -> String {
 }
 
 use crate::error::{
-    get_req_id, project_message_images, project_messages_images, validate_caller_session, AppError,
-    AppResult, ImagePathMode, JsonBody, RequestId,
+    get_req_id, project_contents_images, project_message_images, project_messages_images,
+    validate_caller_session, AppError, AppResult, ImagePathMode, JsonBody, RequestId,
 };
 use crate::state::AppState;
 
@@ -434,7 +434,7 @@ async fn list_messages(
             .map_err(|e| AppError::new(e, rid))?
     };
 
-    project_messages_images(&state, &ch.room_id, &ch.id, &mut page.messages, image_mode);
+    project_messages_images(&state, &ch.room_id, &ch.id, &mut page.messages, image_mode).await;
 
     let next_before_seq = if page.has_more {
         page.messages.first().map(|m| m.seq)
@@ -626,7 +626,8 @@ async fn publish_internal(
                     &capabilities,
                 )
                 .map_err(|e| AppError::new(e, rid))?;
-                project_message_images(&state, &ch.room_id, &ch.id, &mut existing, image_mode);
+                project_message_images(&state, &ch.room_id, &ch.id, &mut existing, image_mode)
+                    .await;
                 return Ok((StatusCode::OK, Json(*existing)).into_response());
             }
         }
@@ -636,10 +637,10 @@ async fn publish_internal(
         if let Some(ref reply_id) = reply_to_message_id {
             let exists = state
                 .storage
-                .find_message(&ch.room_id, &ch.id, reply_id)
+                .message_exists_in_channel(&ch.room_id, &ch.id, reply_id)
                 .await
                 .map_err(|e| AppError::new(e, rid.clone()))?;
-            if exists.is_none() {
+            if !exists {
                 return Err(AppError::new(
                     DomainError::invalid_input("reply_message_not_found", "引用的消息不存在"),
                     rid,
@@ -781,7 +782,7 @@ async fn publish_internal(
         .map_err(|e| AppError::new(e, rid))?
     {
         PublishOutcome::Existing(mut existing) => {
-            project_message_images(&state, &ch.room_id, &ch.id, &mut existing, image_mode);
+            project_message_images(&state, &ch.room_id, &ch.id, &mut existing, image_mode).await;
             Ok((StatusCode::OK, Json(existing)).into_response())
         }
         PublishOutcome::Created(mut created) => {
@@ -792,7 +793,7 @@ async fn publish_internal(
             {
                 state.runtime_adapter.wake_dispatcher();
             }
-            project_message_images(&state, &ch.room_id, &ch.id, &mut created, image_mode);
+            project_message_images(&state, &ch.room_id, &ch.id, &mut created, image_mode).await;
             Ok((StatusCode::CREATED, Json(created)).into_response())
         }
     }
@@ -845,7 +846,7 @@ async fn get_message(
                 rid,
             )
         })?;
-    project_message_images(&state, &ch.room_id, &ch.id, &mut msg, image_mode);
+    project_message_images(&state, &ch.room_id, &ch.id, &mut msg, image_mode).await;
     Ok(Json(msg).into_response())
 }
 
@@ -875,7 +876,7 @@ async fn get_message_by_seq(
                 rid,
             )
         })?;
-    project_message_images(&state, &ch.room_id, &ch.id, &mut msg, image_mode);
+    project_message_images(&state, &ch.room_id, &ch.id, &mut msg, image_mode).await;
     Ok(Json(msg).into_response())
 }
 
@@ -958,7 +959,7 @@ async fn message_updates(
         )
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    project_messages_images(&state, &ch.room_id, &ch.id, &mut messages, image_mode);
+    project_messages_images(&state, &ch.room_id, &ch.id, &mut messages, image_mode).await;
     Ok(Json(messages).into_response())
 }
 
@@ -1018,7 +1019,7 @@ async fn get_publication_internal(
                 rid,
             )
         })?;
-    project_message_images(&state, &ch.room_id, &ch.id, &mut msg, image_mode);
+    project_message_images(&state, &ch.room_id, &ch.id, &mut msg, image_mode).await;
     Ok(Json(msg).into_response())
 }
 
@@ -1095,7 +1096,7 @@ async fn queue_list(
         )
         .await
         .map_err(|e| AppError::new(e, rid))?;
-    project_messages_images(&state, &ch.room_id, &ch.id, &mut page.messages, image_mode);
+    project_messages_images(&state, &ch.room_id, &ch.id, &mut page.messages, image_mode).await;
     Ok(Json(json!({
         "messages": page.messages,
         "totalMessages": page.total_messages,
@@ -1306,11 +1307,19 @@ async fn get_member_inbox(
         .await
         .map_err(|e| AppError::new(e, rid))?;
 
+    if image_mode == ImagePathMode::Local && !page.items.is_empty() {
+        let mut refs: Vec<&mut String> = page
+            .items
+            .iter_mut()
+            .map(|item| &mut item.message.content)
+            .collect();
+        project_contents_images(&state, &ch.room_id, &ch.id, &mut refs, image_mode).await;
+    }
+
     let items: Vec<Value> = page
         .items
-        .iter_mut()
+        .into_iter()
         .map(|item| {
-            project_message_images(&state, &ch.room_id, &ch.id, &mut item.message, image_mode);
             json!({
                 "deliveryId": item.delivery_id,
                 "status": item.status,
