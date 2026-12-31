@@ -20,7 +20,7 @@ _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 def _is_rust_target() -> bool:
-    return bool(os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip())
+    return True
 
 
 def _api_request(

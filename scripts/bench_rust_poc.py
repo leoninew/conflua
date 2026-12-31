@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark Python vs optional Rust PoC Conflua CLI in isolated temp environments."""
+"""Benchmark the Rust Conflua CLI in isolated temp environments."""
 
 from __future__ import annotations
 
@@ -49,16 +49,20 @@ class BackendBenchmark:
     desktop_idle_rss_mib: MetricSummary
 
 
-def _default_python_cmd() -> list[str]:
-    bin_dir = Path(sys.executable).resolve().parent
-    for name in ("conflua", "conflua.exe"):
-        candidate = bin_dir / name
+def _default_rust_bin() -> Path:
+    repo_root = Path(__file__).resolve().parents[1]
+    exe_name = "conflua-cli.exe" if sys.platform == "win32" else "conflua-cli"
+    for profile in ("release", "debug"):
+        candidate = repo_root / "target" / profile / exe_name
         if candidate.is_file():
-            return [str(candidate)]
-    resolved = shutil.which("conflua")
+            return candidate
+    resolved = shutil.which("conflua-cli") or shutil.which("conflua")
     if resolved is not None:
-        return [resolved]
-    raise RuntimeError("Could not locate conflua CLI executable; pass --python-cmd")
+        return Path(resolved)
+    raise RuntimeError(
+        "Could not locate Rust conflua-cli binary; build with `cargo build -p conflua-cli` "
+        "or pass --rust-bin"
+    )
 
 
 def _summarize(samples: list[float]) -> MetricSummary:
@@ -494,17 +498,17 @@ def render_markdown(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Benchmark Python vs Rust PoC Conflua CLI.")
-    parser.add_argument(
-        "--python-cmd",
-        default="",
-        help="Command for Python backend (default: current venv conflua).",
-    )
+    parser = argparse.ArgumentParser(description="Benchmark the Rust Conflua CLI.")
     parser.add_argument(
         "--rust-bin",
         type=Path,
         default=None,
-        help="Optional path to Rust PoC binary (e.g., target/release/conflua-cli).",
+        help="Path to Rust conflua-cli binary (defaults to target/{release,debug}/conflua-cli).",
+    )
+    parser.add_argument(
+        "--baseline-cmd",
+        default="",
+        help="Optional baseline command for side-by-side comparison.",
     )
     parser.add_argument("--warmup", type=int, default=1, help="Warmup iterations per metric.")
     parser.add_argument("--runs", type=int, default=5, help="Measured iterations per metric.")
@@ -537,30 +541,30 @@ def main(argv: list[str] | None = None) -> int:
     if args.warmup < 0 or args.runs <= 0:
         raise SystemExit("--warmup must be >= 0 and --runs must be > 0")
 
-    py_cmd = shlex.split(args.python_cmd) if args.python_cmd.strip() else _default_python_cmd()
-    results = [
-        benchmark_backend(
-            "Python",
-            py_cmd,
-            binary_path=None,
-            warmup=args.warmup,
-            runs=args.runs,
-        )
-    ]
+    rust_bin = args.rust_bin.resolve() if args.rust_bin is not None else _default_rust_bin()
+    if not rust_bin.is_file():
+        raise SystemExit(f"Rust binary not found: {rust_bin}")
 
-    if args.rust_bin is not None:
-        rust_bin = args.rust_bin.resolve()
-        if not rust_bin.is_file():
-            raise SystemExit(f"Rust binary not found: {rust_bin}")
+    results: list[BackendBenchmark] = []
+    if args.baseline_cmd.strip():
         results.append(
             benchmark_backend(
-                "Rust PoC",
-                [str(rust_bin)],
-                binary_path=rust_bin,
+                "Baseline",
+                shlex.split(args.baseline_cmd),
+                binary_path=None,
                 warmup=args.warmup,
                 runs=args.runs,
             )
         )
+    results.append(
+        benchmark_backend(
+            "Rust",
+            [str(rust_bin)],
+            binary_path=rust_bin,
+            warmup=args.warmup,
+            runs=args.runs,
+        )
+    )
 
     bundles = _resolve_bundle_artifacts(macos_app=args.macos_app, archive=args.archive)
     print(render_markdown(results, warmup=args.warmup, runs=args.runs, bundles=bundles))

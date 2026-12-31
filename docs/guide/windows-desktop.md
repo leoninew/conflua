@@ -24,10 +24,9 @@ Windows x64 发布 **Tauri 2** 正式版，同时提供**按用户安装 NSIS �
 
 ## 源码结构
 
-- `src/conflua/bootstrap/desktop/host/`：桌面宿主层（本地服务生命周期、单实例锁、窗口状态、系统菜单动作、本地化消息、启动参数、退出编排、托盘协议、应用更新、`/local/desktop/*` 路由与安全校验、SSE 事件总线与 `sidecar.py` 无窗口宿主入口），禁止导入 `webview`、`clr`、`System`、`AppKit` 或已退役的 `pywebview` 子包。其中 `host/update/` 维护 Windows 便携 ZIP 与 macOS `Conflua.app` 原地替换（均支持无后缀优先、`-tauri` 回退双匹配），并保留 Windows `portable-migration.json` 读取与消除接口（`read_portable_migration_marker`、`dismiss_portable_migration_marker`、`detect_current_install_dir`）。
+- `crates/conflua-desktop-host/` 与 `crates/conflua-cli/`：Rust 桌面宿主与 CLI sidecar（本地服务生命周期、单实例锁、窗口状态、系统菜单动作、本地化消息、退出编排、托盘协议、应用更新与 `/local/desktop/*` 路由）。
 - `desktop/`：Tauri 2 Rust 桌面外壳工程（`Cargo.toml` 声明 `rust-version = "1.90"`、`Cargo.lock`、`build.rs`、`tauri.conf.json`、`capabilities/main.json`、`src/`，详见 [desktop/README.md](../../desktop/README.md)）。
 - `web/src/services/shell/`：前端外壳适配层，统一平台判定（`shellKind()` 仅识别 `window.__confluaDesktopShell`）、桥接访问（`desktopBridge.ts` 返回 `tauriAdapter.ts`）、SSE 事件桥（`desktopEvents.ts`）与原生更新器封装（`tauriUpdater.ts`）；`web/dist` 为桌面、浏览器远程与 Android 三端共用的单一前端产物。
-- `packaging/tauri/`：保留的 Python sidecar PyInstaller 回退配置（`backend.spec`，仅在 `sidecar=python` / `CONFLUA_DESKTOP_SIDECAR=python` 应急回退时使用，保留 `webview` / `clr` / `pythonnet` 等防回归排除项）。
 
 ## Tauri 2 架构与 sidecar 握手协议
 
@@ -54,9 +53,8 @@ Windows x64 发布 **Tauri 2** 正式版，同时提供**按用户安装 NSIS �
 ```bash
 # 需 Rust 1.90+ MSVC 工具链
 make desktop
-make desktop-build                    # 默认构建 Rust sidecar 版 dist/conflua 目录，归档 dist/conflua-<ver>-windows-x64.zip 与 .sha256
+make desktop-build                    # 构建 Rust sidecar 版 dist/conflua 目录，归档 dist/conflua-<ver>-windows-x64.zip 与 .sha256
 make desktop-build restart=1          # 停止 dist/conflua 进程、重建并重启（不执行应用目录复制，支持 fast=1/skip_web=1/detach=1/delay=N）
-make desktop-build sidecar=python     # 应急回退至 PyInstaller Python sidecar（等价于 CONFLUA_DESKTOP_SIDECAR=python）
 make desktop-bundle                   # 读取 .env.release / 环境变量；已配私钥出签名 5 件套，本地无私钥自动回退未签名 NSIS（严格模式设 CONFLUA_WINDOWS_REQUIRE_SIGNED=1）
 make desktop-smoke
 ```

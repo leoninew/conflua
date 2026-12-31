@@ -176,7 +176,7 @@ def test_github_draft_no_dry_run_commits_and_tags_without_pushing(
         if cmd[:2] == ["git", "tag"] and cmd[2:3] == ["-l"]:
             return _ok_proc("v0.228.0\n")
         if cmd[:3] == ["git", "diff", "--cached"]:
-            return _ok_proc("src/conflua/__init__.py\nRELEASE.md\n")
+            return _ok_proc("Cargo.toml\nRELEASE.md\n")
         if len(cmd) >= 2 and str(cmd[1]).endswith("version_calc.py"):
             return _ok_proc("version: 0.229.0\nandroid_version_code: 229000\n")
         return _ok_proc()

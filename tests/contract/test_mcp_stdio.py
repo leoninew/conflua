@@ -7,9 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from contract.conftest import (
-    FULL_MCP_TOOL_COUNT,
     MCP_PROTOCOL_VERSION,
-    RUST_EXTRA_MCP_TOOL_ARGS,
     RUST_EXTRA_MCP_TOOLS,
     RUST_FULL_MCP_TOOL_COUNT,
     ContractTarget,
@@ -169,7 +167,6 @@ def _cli_json(
 
 def test_mcp_stdio_handshake_and_stdout_purity(
     contract_target: ContractTarget,
-    python_reference_target: ContractTarget,
     isolated_env: IsolatedEnv,
 ) -> None:
     tools = _fetch_tools_catalog(contract_target, env=isolated_env.env, cwd=isolated_env.root)
@@ -181,38 +178,31 @@ def test_mcp_stdio_handshake_and_stdout_purity(
         assert "member_catalog" in tool_map
         return
 
-    expected_count = RUST_FULL_MCP_TOOL_COUNT if contract_target.is_rust else FULL_MCP_TOOL_COUNT
-    assert len(tool_map) == expected_count
-    if contract_target.command == python_reference_target.command:
-        golden_tools = tools
-    else:
-        golden_tools = _fetch_tools_catalog(
-            python_reference_target, env=isolated_env.env, cwd=isolated_env.root
-        )
-    golden_map = {str(tool["name"]): tool for tool in golden_tools}
-    assert len(golden_map) == FULL_MCP_TOOL_COUNT
-    expected_names = (
-        set(golden_map.keys()) | set(RUST_EXTRA_MCP_TOOLS)
-        if contract_target.is_rust
-        else set(golden_map.keys())
+    catalog_path = (
+        Path(__file__).resolve().parents[2]
+        / "crates"
+        / "conflua-cli"
+        / "src"
+        / "mcp"
+        / "catalog.json"
     )
-    assert set(tool_map.keys()) == expected_names
+    golden_tools = json.loads(catalog_path.read_text(encoding="utf-8"))["tools"]
+    golden_map = {str(tool["name"]): tool for tool in golden_tools}
+    assert len(tool_map) == RUST_FULL_MCP_TOOL_COUNT
+    assert len(golden_map) == RUST_FULL_MCP_TOOL_COUNT
+    assert set(tool_map.keys()) == set(golden_map.keys())
+    assert RUST_EXTRA_MCP_TOOLS.issubset(tool_map.keys())
 
     for name in sorted(golden_map.keys()):
         actual = _normalize_tool_contract(tool_map[name])
         expected = _normalize_tool_contract(golden_map[name])
-        if contract_target.is_rust and name in RUST_EXTRA_MCP_TOOL_ARGS:
-            expected["properties"] = sorted(
-                set(expected["properties"]) | set(RUST_EXTRA_MCP_TOOL_ARGS[name])
-            )
         assert actual == expected, (
             f"MCP schema/annotations mismatch for {name}: actual={actual}, expected={expected}"
         )
 
-    if contract_target.is_rust:
-        for extra_name in sorted(RUST_EXTRA_MCP_TOOLS):
-            extra_contract = _normalize_tool_contract(tool_map[extra_name])
-            assert "channel_id" in extra_contract["required"]
+    for extra_name in sorted(RUST_EXTRA_MCP_TOOLS):
+        extra_contract = _normalize_tool_contract(tool_map[extra_name])
+        assert "channel_id" in extra_contract["required"]
 
 
 def test_mcp_tools_call_missing_session_and_local_tool(
@@ -264,7 +254,6 @@ def test_mcp_tools_call_missing_session_and_local_tool(
 
 def test_mcp_tools_call_end_to_end_loop(
     contract_target: ContractTarget,
-    python_reference_target: ContractTarget,
     isolated_env: IsolatedEnv,
     live_server: LiveServer,
 ) -> None:
@@ -275,7 +264,7 @@ def test_mcp_tools_call_end_to_end_loop(
     workspace.mkdir(parents=True, exist_ok=True)
     seed_env = live_server.cli_env()
     room = _cli_json(
-        python_reference_target,
+        contract_target,
         [
             "room",
             "create",
@@ -289,14 +278,14 @@ def test_mcp_tools_call_end_to_end_loop(
     )
     room_id = str(room["id"])
     channel = _cli_json(
-        python_reference_target,
+        contract_target,
         ["channel", "create", room_id, "--name", "mcp-ch"],
         env=seed_env,
         cwd=isolated_env.root,
     )
     channel_id = str(channel["id"])
     agent = _cli_json(
-        python_reference_target,
+        contract_target,
         ["member", "create", "--channel-id", channel_id, "--name", "mcp-bot"],
         env=seed_env,
         cwd=isolated_env.root,

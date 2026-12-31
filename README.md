@@ -65,12 +65,12 @@ make test               # 运行后端、Web 与 Rust 单元测试
 ### 打包与分发
 
 ```bash
-make desktop-build      # 构建桌面应用（Windows / macOS，默认 Rust sidecar；加 sidecar=python 应急回退 Python）
+make desktop-build      # 构建桌面应用（Windows / macOS，Rust conflua-cli sidecar）
 make gate-build         # 构建 Go Gate 网关
 make android-build      # 构建 Android APK
 ```
 
-桌面发布包与无头容器镜像（`Dockerfile` / `Dockerfile.cn`）默认使用 Rust 后端（`conflua-cli` sidecar / `conflua-server`），并保留 `_internal/resources/` 布局兼容存量桌面版原地升级；构建时可通过 `sidecar=python`（`CONFLUA_DESKTOP_SIDECAR=python`）应急回退至 Python sidecar。完整目标、签名发布与贡献规范见 `make help`、[`docs/guide/releases.md`](docs/guide/releases.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
+桌面发布包与无头容器镜像（`Dockerfile` / `Dockerfile.cn`）均使用 Rust 后端（`conflua-cli` sidecar / `conflua-server`），并保留 `_internal/resources/` 布局兼容存量桌面版原地升级。完整目标、签名发布与贡献规范见 `make help`、[`docs/guide/releases.md`](docs/guide/releases.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 文档与许可证
 

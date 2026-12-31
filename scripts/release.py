@@ -72,7 +72,6 @@ CHUNK_SIZE = 256 * 1024
 IN_APP_NOTES_LIMIT = 2000
 
 VERSION_BUMP_FILES: tuple[str, ...] = (
-    "src/conflua/__init__.py",
     "agent.json",
     "plugins/conflua/.antigravity-plugin/plugin.json",
     "plugins/conflua/.codex-plugin/plugin.json",

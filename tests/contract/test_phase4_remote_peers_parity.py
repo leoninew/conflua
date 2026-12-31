@@ -1,35 +1,32 @@
 from __future__ import annotations
 
-import asyncio
+import base64
 import contextlib
+import hashlib
 import json
-import os
-import shlex
 import socket
 import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import uvicorn
-import websockets
-from fastapi import FastAPI, Header, Request, WebSocket
-from fastapi.responses import JSONResponse
-from starlette.websockets import WebSocketDisconnect
-
-from conflua.application.remote_access.device_crypto import verify_device_auth_signature
 from contract.conftest import (
     _prepare_isolated_dirs,
-    default_python_cli_command,
+    default_server_command,
     read_json_line,
     terminate_process,
 )
+from contract.support import verify_device_auth_signature, ws_read_first_text_and_close
+
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
 def _find_free_port() -> int:
@@ -39,20 +36,7 @@ def _find_free_port() -> int:
 
 
 def _target_server_command() -> tuple[str, ...]:
-    raw = os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip()
-    if raw:
-        command = tuple(shlex.split(raw))
-        if not command:
-            raise RuntimeError("CONFLUA_CONTRACT_SERVER_CMD must not be empty")
-        return command
-    return (
-        *default_python_cli_command(),
-        "desktop-host",
-        "--shell",
-        "tauri",
-        "--parent-pid",
-        str(os.getpid()),
-    )
+    return default_server_command()
 
 
 def _http_call(
@@ -145,194 +129,227 @@ class _MockLanPeerState:
         return "revoked" if grant["revoked"] else "authorized"
 
 
-def _build_mock_lan_peer_app(state: _MockLanPeerState) -> FastAPI:
-    app = FastAPI()
+def _extract_cookie(header_value: str | None, name: str) -> str | None:
+    if not header_value:
+        return None
+    for part in header_value.split(";"):
+        key, sep, val = part.strip().partition("=")
+        if sep and key == name:
+            return val
+    return None
 
-    @app.get("/lan/access")
-    async def lan_access(authorization: str | None = Header(default=None)) -> JSONResponse:
-        token: str | None = None
-        if authorization and authorization.lower().startswith("bearer "):
-            token = authorization[7:].strip()
-        access_state = state._token_state(token)
-        return JSONResponse(
-            {
-                "state": access_state,
-                "serverDeviceId": state.server_device_id,
-                "label": state.label,
-            }
-        )
 
-    @app.post("/lan/pairing")
-    async def lan_create_pairing(
-        request: Request,
-        x_conflua_pairing_claim: str | None = Header(default=None),
-    ) -> JSONResponse:
-        body = await request.json()
-        req_id = f"pair_{uuid4().hex[:12]}"
-        expires_at = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
-        state.pairings[req_id] = {
-            "requestId": req_id,
-            "confirmCode": "123456",
-            "status": "pending",
-            "expiresAt": expires_at,
-            "serverDeviceId": state.server_device_id,
-            "claimSecret": x_conflua_pairing_claim or "",
-            "clientDeviceId": body.get("clientDeviceId"),
-            "clientPublicKey": body.get("clientPublicKey"),
-        }
-        return JSONResponse(
-            {
-                "requestId": req_id,
-                "confirmCode": "123456",
-                "status": "pending",
-                "expiresAt": expires_at,
-                "serverDeviceId": state.server_device_id,
-            },
-            status_code=200,
-        )
+def _make_mock_lan_peer_handler(state: _MockLanPeerState) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
 
-    @app.get("/lan/pairing/{request_id}")
-    async def lan_pairing_status(
-        request_id: str,
-        x_conflua_pairing_claim: str | None = Header(default=None),
-    ) -> JSONResponse:
-        rec = state.pairings.get(request_id)
-        if rec is None or (rec["claimSecret"] and rec["claimSecret"] != x_conflua_pairing_claim):
-            return JSONResponse({"code": "pairing_expired"}, status_code=410)
-        return JSONResponse(
-            {
-                "requestId": rec["requestId"],
-                "confirmCode": rec["confirmCode"],
-                "status": rec["status"],
-                "expiresAt": rec["expiresAt"],
-                "serverDeviceId": state.server_device_id,
-            }
-        )
-
-    @app.post("/lan/pairing/{request_id}/claim")
-    async def lan_claim_pairing(
-        request_id: str,
-        x_conflua_pairing_claim: str | None = Header(default=None),
-    ) -> JSONResponse:
-        rec = state.pairings.get(request_id)
-        if rec is None or rec["status"] != "approved":
-            return JSONResponse({"code": "pairing_not_approved"}, status_code=409)
-        if rec["claimSecret"] and rec["claimSecret"] != x_conflua_pairing_claim:
-            return JSONResponse({"code": "pairing_claim_mismatch"}, status_code=403)
-        grant_id = f"grt_{uuid4().hex[:12]}"
-        token = f"tok_{uuid4().hex}"
-        cid = rec.get("clientDeviceId")
-        pub = rec.get("clientPublicKey")
-        if cid and pub:
-            state.trusted_devices[cid] = {
-                "clientDeviceId": cid,
-                "publicKey": pub,
-                "revoked": False,
-            }
-        state.grants[token] = {
-            "grantId": grant_id,
-            "clientDeviceId": cid,
-            "revoked": False,
-        }
-        return JSONResponse(
-            {
-                "status": "claimed",
-                "serverDeviceId": state.server_device_id,
-                "grantId": grant_id,
-                "grantToken": token,
-            }
-        )
-
-    @app.post("/lan/auth/challenge")
-    async def lan_auth_challenge(request: Request) -> JSONResponse:
-        body = await request.json()
-        cid = str(body.get("clientDeviceId") or "")
-        dev = state.trusted_devices.get(cid)
-        if dev is None or dev["revoked"]:
-            return JSONResponse({"code": "device_not_trusted"}, status_code=401)
-        chl_id = f"chl_{uuid4().hex[:12]}"
-        nonce = uuid4().hex
-        expires_at = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
-        state.challenges[chl_id] = {
-            "challengeId": chl_id,
-            "nonce": nonce,
-            "clientDeviceId": cid,
-            "expiresAt": expires_at,
-        }
-        return JSONResponse(
-            {
-                "challengeId": chl_id,
-                "nonce": nonce,
-                "serverDeviceId": state.server_device_id,
-                "expiresAt": expires_at,
-            }
-        )
-
-    @app.post("/lan/auth/exchange")
-    async def lan_auth_exchange(request: Request) -> JSONResponse:
-        body = await request.json()
-        chl_id = str(body.get("challengeId") or "")
-        cid = str(body.get("clientDeviceId") or "")
-        sig = str(body.get("signature") or "")
-        chl = state.challenges.pop(chl_id, None)
-        dev = state.trusted_devices.get(cid)
-        if chl is None or dev is None or dev["revoked"] or chl["clientDeviceId"] != cid:
-            return JSONResponse({"code": "device_not_trusted"}, status_code=401)
-        valid = verify_device_auth_signature(
-            public_key=dev["publicKey"],
-            challenge_id=chl_id,
-            nonce=chl["nonce"],
-            server_device_id=state.server_device_id,
-            access_mode="lan",
-            client_device_id=cid,
-            signature=sig,
-        )
-        if not valid:
-            return JSONResponse({"code": "invalid_device_signature"}, status_code=401)
-        grant_id = f"grt_{uuid4().hex[:12]}"
-        token = f"tok_{uuid4().hex}"
-        state.grants[token] = {
-            "grantId": grant_id,
-            "clientDeviceId": cid,
-            "revoked": False,
-        }
-        return JSONResponse(
-            {
-                "status": "authorized",
-                "serverDeviceId": state.server_device_id,
-                "grantId": grant_id,
-                "grantToken": token,
-            }
-        )
-
-    @app.get("/api/room")
-    async def api_rooms(request: Request) -> JSONResponse:
-        token = request.cookies.get("conflua_lan_grant")
-        if state._token_state(token) != "authorized":
-            return JSONResponse(
-                {"code": "grant_revoked", "error": "Grant revoked"}, status_code=401
-            )
-        state.room_fetch_count += 1
-        return JSONResponse(state.rooms)
-
-    @app.websocket("/api/channel/{channel_id}/event/stream")
-    async def ws_event_stream(websocket: WebSocket, channel_id: str) -> None:
-        del channel_id
-        token = websocket.cookies.get("conflua_lan_grant")
-        if state._token_state(token) != "authorized":
-            await websocket.send_denial_response(
-                JSONResponse({"code": "grant_revoked", "error": "Grant revoked"}, status_code=401)
-            )
-            return
-        await websocket.accept()
-        try:
-            await websocket.send_json({"type": "ready"})
-            while True:
-                await websocket.receive_text()
-        except WebSocketDisconnect:
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
-    return app
+        def _send_json(self, payload: Any, status: int = 200) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length") or "0")
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            data = json.loads(raw.decode("utf-8"))
+            return data if isinstance(data, dict) else {}
+
+        def do_GET(self) -> None:  # noqa: N802
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/lan/access":
+                auth = self.headers.get("Authorization")
+                token = auth[7:].strip() if auth and auth.lower().startswith("bearer ") else None
+                self._send_json(
+                    {
+                        "state": state._token_state(token),
+                        "serverDeviceId": state.server_device_id,
+                        "label": state.label,
+                    }
+                )
+                return
+            if path.startswith("/lan/pairing/"):
+                request_id = path.removeprefix("/lan/pairing/")
+                claim = self.headers.get("X-Conflua-Pairing-Claim")
+                rec = state.pairings.get(request_id)
+                if rec is None or (rec["claimSecret"] and rec["claimSecret"] != claim):
+                    self._send_json({"code": "pairing_expired"}, status=410)
+                    return
+                self._send_json(
+                    {
+                        "requestId": rec["requestId"],
+                        "confirmCode": rec["confirmCode"],
+                        "status": rec["status"],
+                        "expiresAt": rec["expiresAt"],
+                        "serverDeviceId": state.server_device_id,
+                    }
+                )
+                return
+            if path == "/api/room":
+                token = _extract_cookie(self.headers.get("Cookie"), "conflua_lan_grant")
+                if state._token_state(token) != "authorized":
+                    self._send_json({"code": "grant_revoked", "error": "Grant revoked"}, status=401)
+                    return
+                state.room_fetch_count += 1
+                self._send_json(state.rooms)
+                return
+            if path.startswith("/api/channel/") and path.endswith("/event/stream"):
+                token = _extract_cookie(self.headers.get("Cookie"), "conflua_lan_grant")
+                if state._token_state(token) != "authorized":
+                    self._send_json({"code": "grant_revoked", "error": "Grant revoked"}, status=401)
+                    return
+                ws_key = self.headers.get("Sec-WebSocket-Key", "")
+                accept = base64.b64encode(
+                    hashlib.sha1(f"{ws_key}{_WS_GUID}".encode("ascii")).digest()
+                ).decode("ascii")
+                self.send_response(101, "Switching Protocols")
+                self.send_header("Upgrade", "websocket")
+                self.send_header("Connection", "Upgrade")
+                self.send_header("Sec-WebSocket-Accept", accept)
+                self.end_headers()
+                ready_bytes = json.dumps({"type": "ready"}).encode("utf-8")
+                self.wfile.write(bytes([0x81, len(ready_bytes)]) + ready_bytes)
+                self.wfile.flush()
+                with contextlib.suppress(OSError):
+                    self.connection.settimeout(5.0)
+                    self.connection.recv(1024)
+                return
+            self._send_json({"code": "not_found"}, status=404)
+
+        def do_POST(self) -> None:  # noqa: N802
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/lan/pairing":
+                body = self._read_json()
+                claim = self.headers.get("X-Conflua-Pairing-Claim") or ""
+                req_id = f"pair_{uuid4().hex[:12]}"
+                expires_at = (datetime.now(UTC) + timedelta(seconds=120)).isoformat()
+                state.pairings[req_id] = {
+                    "requestId": req_id,
+                    "confirmCode": "123456",
+                    "status": "pending",
+                    "expiresAt": expires_at,
+                    "serverDeviceId": state.server_device_id,
+                    "claimSecret": claim,
+                    "clientDeviceId": body.get("clientDeviceId"),
+                    "clientPublicKey": body.get("clientPublicKey"),
+                }
+                self._send_json(
+                    {
+                        "requestId": req_id,
+                        "confirmCode": "123456",
+                        "status": "pending",
+                        "expiresAt": expires_at,
+                        "serverDeviceId": state.server_device_id,
+                    },
+                    status=200,
+                )
+                return
+            if path.startswith("/lan/pairing/") and path.endswith("/claim"):
+                request_id = path.removeprefix("/lan/pairing/").removesuffix("/claim")
+                claim = self.headers.get("X-Conflua-Pairing-Claim")
+                rec = state.pairings.get(request_id)
+                if rec is None or rec["status"] != "approved":
+                    self._send_json({"code": "pairing_not_approved"}, status=409)
+                    return
+                if rec["claimSecret"] and rec["claimSecret"] != claim:
+                    self._send_json({"code": "pairing_claim_mismatch"}, status=403)
+                    return
+                grant_id = f"grt_{uuid4().hex[:12]}"
+                token = f"tok_{uuid4().hex}"
+                cid = rec.get("clientDeviceId")
+                pub = rec.get("clientPublicKey")
+                if cid and pub:
+                    state.trusted_devices[cid] = {
+                        "clientDeviceId": cid,
+                        "publicKey": pub,
+                        "revoked": False,
+                    }
+                state.grants[token] = {
+                    "grantId": grant_id,
+                    "clientDeviceId": cid,
+                    "revoked": False,
+                }
+                self._send_json(
+                    {
+                        "status": "claimed",
+                        "serverDeviceId": state.server_device_id,
+                        "grantId": grant_id,
+                        "grantToken": token,
+                    }
+                )
+                return
+            if path == "/lan/auth/challenge":
+                body = self._read_json()
+                cid = str(body.get("clientDeviceId") or "")
+                dev = state.trusted_devices.get(cid)
+                if dev is None or dev["revoked"]:
+                    self._send_json({"code": "device_not_trusted"}, status=401)
+                    return
+                chl_id = f"chl_{uuid4().hex[:12]}"
+                nonce = uuid4().hex
+                expires_at = (datetime.now(UTC) + timedelta(seconds=30)).isoformat()
+                state.challenges[chl_id] = {
+                    "challengeId": chl_id,
+                    "nonce": nonce,
+                    "clientDeviceId": cid,
+                    "expiresAt": expires_at,
+                }
+                self._send_json(
+                    {
+                        "challengeId": chl_id,
+                        "nonce": nonce,
+                        "serverDeviceId": state.server_device_id,
+                        "expiresAt": expires_at,
+                    }
+                )
+                return
+            if path == "/lan/auth/exchange":
+                body = self._read_json()
+                chl_id = str(body.get("challengeId") or "")
+                cid = str(body.get("clientDeviceId") or "")
+                sig = str(body.get("signature") or "")
+                chl = state.challenges.pop(chl_id, None)
+                dev = state.trusted_devices.get(cid)
+                if chl is None or dev is None or dev["revoked"] or chl["clientDeviceId"] != cid:
+                    self._send_json({"code": "device_not_trusted"}, status=401)
+                    return
+                valid = verify_device_auth_signature(
+                    public_key=dev["publicKey"],
+                    challenge_id=chl_id,
+                    nonce=chl["nonce"],
+                    server_device_id=state.server_device_id,
+                    access_mode="lan",
+                    client_device_id=cid,
+                    signature=sig,
+                )
+                if not valid:
+                    self._send_json({"code": "invalid_device_signature"}, status=401)
+                    return
+                grant_id = f"grt_{uuid4().hex[:12]}"
+                token = f"tok_{uuid4().hex}"
+                state.grants[token] = {
+                    "grantId": grant_id,
+                    "clientDeviceId": cid,
+                    "revoked": False,
+                }
+                self._send_json(
+                    {
+                        "status": "authorized",
+                        "serverDeviceId": state.server_device_id,
+                        "grantId": grant_id,
+                        "grantToken": token,
+                    }
+                )
+                return
+            self._send_json({"code": "not_found"}, status=404)
+
+    return Handler
 
 
 class _RunningMockPeer:
@@ -340,14 +357,13 @@ class _RunningMockPeer:
         self.state = state
         self.port = _find_free_port()
         self.url = f"http://127.0.0.1:{self.port}"
-        self._server: uvicorn.Server | None = None
+        self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        app = _build_mock_lan_peer_app(self.state)
-        config = uvicorn.Config(app, host="127.0.0.1", port=self.port, log_level="error")
-        self._server = uvicorn.Server(config)
-        self._thread = threading.Thread(target=self._server.run, daemon=True)
+        handler_cls = _make_mock_lan_peer_handler(self.state)
+        self._server = ThreadingHTTPServer(("127.0.0.1", self.port), handler_cls)
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
@@ -361,20 +377,17 @@ class _RunningMockPeer:
 
     def stop(self) -> None:
         if self._server is not None:
-            self._server.should_exit = True
+            self._server.shutdown()
+            self._server.server_close()
         if self._thread is not None:
             self._thread.join(timeout=5.0)
 
 
-async def _ws_connect_expect_close(ws_url: str) -> tuple[int, str]:
-    async with websockets.connect(ws_url, open_timeout=5.0) as ws:
-        try:
-            await asyncio.wait_for(ws.recv(), timeout=5.0)
-        except websockets.exceptions.ConnectionClosed as exc:
-            code = exc.rcvd.code if exc.rcvd is not None else 0
-            reason = exc.rcvd.reason if exc.rcvd is not None else ""
-            return int(code), str(reason)
+def _ws_connect_expect_close(ws_url: str) -> tuple[int, str]:
+    _first_text, close_code, close_reason = ws_read_first_text_and_close(ws_url, timeout=5.0)
+    if close_code is None:
         raise AssertionError("Expected proxy WebSocket to close immediately with 4401")
+    return close_code, close_reason
 
 
 def test_phase4_remote_peers_lifecycle_reconnect_cache_and_ws_4401_parity(tmp_path: Path) -> None:
@@ -539,7 +552,7 @@ def test_phase4_remote_peers_lifecycle_reconnect_cache_and_ws_4401_parity(tmp_pa
             peer_state.revoke_all_grants(untrust=True)
             ws_base = base_url.replace("http://", "ws://", 1)
             ws_url = f"{ws_base}/local/remote-proxy/{target2_id}/api/channel/ch1/event/stream"
-            close_code, close_reason = asyncio.run(_ws_connect_expect_close(ws_url))
+            close_code, close_reason = _ws_connect_expect_close(ws_url)
             assert close_code == 4401, (close_code, close_reason)
             assert close_reason == "peer_unauthorized", (close_code, close_reason)
 

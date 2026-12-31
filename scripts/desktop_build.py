@@ -43,7 +43,6 @@ from project_meta import (  # noqa: E402
 )
 
 ROOT = Path(__file__).resolve().parents[1]
-TAURI_PYINSTALLER_SPEC = Path("packaging") / "tauri" / "backend.spec"
 TAURI_CONFIG_FILE = Path("desktop") / "tauri.conf.json"
 TAURI_CARGO_MANIFEST = Path("desktop") / "Cargo.toml"
 TAURI_GITHUB_REPO = "leoninew/conflua"
@@ -64,8 +63,6 @@ WINDOWS_SIGNING_ENV_KEYS = frozenset(
     }
 )
 WINDOWS_SIGNING_MODE = Literal["signed", "unsigned"]
-DESKTOP_SIDECAR_KIND = Literal["rust", "python"]
-DESKTOP_SIDECAR_ENV = "CONFLUA_DESKTOP_SIDECAR"
 MACOS_BUNDLE_IDENTIFIER = "io.github.leoninew.conflua"
 MACOS_DEFAULT_ENTITLEMENTS = Path("packaging") / "macos" / "entitlements.plist"
 MACOS_SIGNING_P12_PATH_ENV = "CONFLUA_MACOS_SIGNING_P12_PATH"
@@ -128,7 +125,6 @@ FORBIDDEN_DEV_PACKAGES = frozenset(
         "packaging",
         "pkg_resources",
         "pygments",
-        "pyinstaller",
         "pytest",
         "setuptools",
     }
@@ -228,48 +224,6 @@ def resolve_cargo_executable(
     return cargo
 
 
-def pyinstaller_build_command(
-    uv_executable: str,
-    *,
-    distpath: Path | str = "dist",
-    workpath: Path | str = "build/pyinstaller",
-    spec_path: Path | str = TAURI_PYINSTALLER_SPEC,
-) -> list[str]:
-    return [
-        uv_executable,
-        "run",
-        "--locked",
-        "--no-sync",
-        "pyinstaller",
-        "--noconfirm",
-        "--clean",
-        "--distpath",
-        str(distpath),
-        "--workpath",
-        str(workpath),
-        Path(spec_path).as_posix(),
-    ]
-
-
-def resolve_desktop_sidecar(
-    explicit: str | None = None,
-    *,
-    env: Mapping[str, str] | None = None,
-) -> DESKTOP_SIDECAR_KIND:
-    """Resolve the active desktop backend sidecar mode (default ``rust``)."""
-    source = os.environ if env is None else env
-    raw = explicit if explicit is not None else source.get(DESKTOP_SIDECAR_ENV, "")
-    normalized = raw.strip().lower()
-    if not normalized or normalized == "rust":
-        return "rust"
-    if normalized == "python":
-        return "python"
-    raise ValueError(
-        f"Invalid desktop sidecar mode {raw!r} (expected 'rust' or 'python'; "
-        f"CLI --sidecar or {DESKTOP_SIDECAR_ENV})"
-    )
-
-
 def rust_sidecar_build_command(cargo_executable: str) -> list[str]:
     return [cargo_executable, "build", "--release", "-p", "conflua-cli", "--locked"]
 
@@ -281,7 +235,7 @@ def assemble_rust_sidecar(
     target_system: str,
     cli_binary: Path | None = None,
 ) -> Path:
-    """Stage ``conflua-cli(.exe)`` and flat ``_internal/resources`` without PyInstaller."""
+    """Stage ``conflua-cli(.exe)`` and flat ``_internal/resources`` for the Tauri desktop app."""
     is_windows = target_system == "windows"
     exe_name = "conflua-cli.exe" if is_windows else "conflua-cli"
     source_cli = cli_binary or (resolve_cargo_target_release_dir(repo_root) / exe_name)
@@ -1246,43 +1200,40 @@ _MACOS_ICONSET_SIZES: tuple[tuple[int, str], ...] = (
 
 
 def generate_macos_icns(source_png: Path, target_icns: Path) -> None:
-    """Generate a macOS ``.icns`` icon from a PNG via sips+iconutil, falling back to Pillow."""
+    """Generate a macOS ``.icns`` icon from a PNG via macOS ``sips`` and ``iconutil``."""
     if not source_png.is_file():
         raise FileNotFoundError(f"Source macOS icon PNG not found: {source_png}")
     target_icns.parent.mkdir(parents=True, exist_ok=True)
     sips = Path("/usr/bin/sips")
     iconutil = Path("/usr/bin/iconutil")
-    if sys.platform == "darwin" and sips.is_file() and iconutil.is_file():
-        with tempfile.TemporaryDirectory(prefix="conflua-iconset-") as tmp_dir:
-            iconset = Path(tmp_dir) / "conflua.iconset"
-            iconset.mkdir()
-            for size, filename in _MACOS_ICONSET_SIZES:
-                subprocess.run(
-                    [
-                        str(sips),
-                        "-z",
-                        str(size),
-                        str(size),
-                        str(source_png),
-                        "--out",
-                        str(iconset / filename),
-                    ],
-                    check=True,
-                    capture_output=True,
-                    text=True,
-                )
+    if sys.platform != "darwin" or not sips.is_file() or not iconutil.is_file():
+        raise RuntimeError(
+            "Generating macOS .icns requires macOS /usr/bin/sips and /usr/bin/iconutil"
+        )
+    with tempfile.TemporaryDirectory(prefix="conflua-iconset-") as tmp_dir:
+        iconset = Path(tmp_dir) / "conflua.iconset"
+        iconset.mkdir()
+        for size, filename in _MACOS_ICONSET_SIZES:
             subprocess.run(
-                [str(iconutil), "-c", "icns", str(iconset), "-o", str(target_icns)],
+                [
+                    str(sips),
+                    "-z",
+                    str(size),
+                    str(size),
+                    str(source_png),
+                    "--out",
+                    str(iconset / filename),
+                ],
                 check=True,
                 capture_output=True,
                 text=True,
             )
-            return
-
-    from PIL import Image
-
-    with Image.open(source_png) as image:
-        image.save(target_icns, format="ICNS")
+        subprocess.run(
+            [str(iconutil), "-c", "icns", str(iconset), "-o", str(target_icns)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
 
 
 def assemble_macos_tauri_app(
@@ -1348,11 +1299,9 @@ def build_tauri_package(
     repo_root: Path = ROOT,
     *,
     skip_web_build: bool = False,
-    sidecar: str | None = None,
     env: Mapping[str, str] | None = None,
     run_step: StepRunner = _default_run_step,
     distpath: Path | str = "dist",
-    workpath: Path | str = "build/pyinstaller",
     which: Callable[..., str | None] = shutil.which,
     copy_shell_binary: bool = True,
     system: str | None = None,
@@ -1362,10 +1311,9 @@ def build_tauri_package(
     sign_macos: bool = True,
     signing_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> Path:
-    """Build web frontend, backend sidecar (Rust default or Python fallback), and Tauri shell."""
+    """Build web frontend, Rust ``conflua-cli`` sidecar, and Tauri desktop shell."""
     target_system = system or ("macos" if sys.platform == "darwin" else "windows")
     process_env = dict(os.environ if env is None else env)
-    effective_sidecar = resolve_desktop_sidecar(sidecar, env=process_env)
     cargo = resolve_cargo_executable(process_env, which=which)
     if not skip_web_build:
         web_cmd = resolve_web_build_command(process_env, which=which)
@@ -1375,25 +1323,13 @@ def build_tauri_package(
     resolved_dist = dist_root if dist_root.is_absolute() else repo_root / dist_root
     package_dir = resolved_dist / "conflua"
 
-    if effective_sidecar == "rust":
-        cli_cmd = rust_sidecar_build_command(cargo)
-        run_step("Building Rust backend sidecar (conflua-cli)...", cli_cmd, repo_root, process_env)
-        if copy_shell_binary:
-            assemble_rust_sidecar(
-                repo_root,
-                sidecar_dir=package_dir,
-                target_system=target_system,
-            )
-    else:
-        uv = resolve_uv_executable(process_env, which=which)
-        pyi_cmd = pyinstaller_build_command(
-            uv,
-            distpath=distpath,
-            workpath=workpath,
-            spec_path=TAURI_PYINSTALLER_SPEC,
-        )
-        run_step(
-            "Packaging Tauri backend sidecar with PyInstaller...", pyi_cmd, repo_root, process_env
+    cli_cmd = rust_sidecar_build_command(cargo)
+    run_step("Building Rust backend sidecar (conflua-cli)...", cli_cmd, repo_root, process_env)
+    if copy_shell_binary:
+        assemble_rust_sidecar(
+            repo_root,
+            sidecar_dir=package_dir,
+            target_system=target_system,
         )
     cargo_cmd = cargo_build_command(cargo)
     run_step("Building Tauri desktop shell with Cargo...", cargo_cmd, repo_root, process_env)
@@ -1644,7 +1580,6 @@ def build_tauri_bundle(
     *,
     version: str,
     skip_web_build: bool = False,
-    sidecar: str | None = None,
     unsigned_bundle: bool = False,
     updater_pubkey: str | None = None,
     notes: str | None = None,
@@ -1653,7 +1588,6 @@ def build_tauri_bundle(
     env: Mapping[str, str] | None = None,
     run_step: StepRunner = _default_run_step,
     distpath: Path | str = "dist",
-    workpath: Path | str = "build/pyinstaller",
     which: Callable[..., str | None] = shutil.which,
 ) -> dict[str, Path]:
     """Build Windows Tauri NSIS installer, optional updater signature, latest.json, and SHA-256."""
@@ -1662,7 +1596,6 @@ def build_tauri_bundle(
         env=env,
         unsigned_bundle=unsigned_bundle,
     )
-    effective_sidecar = resolve_desktop_sidecar(sidecar, env=process_env)
     effective_unsigned = signing_config.mode == "unsigned"
     print(
         f"Windows NSIS bundle signing: {describe_windows_signing_config(signing_config)}",
@@ -1676,26 +1609,14 @@ def build_tauri_bundle(
 
     dist_root = Path(distpath)
     sidecar_dir = (dist_root if dist_root.is_absolute() else repo_root / dist_root) / "conflua"
-    if effective_sidecar == "rust":
-        cargo = resolve_cargo_executable(process_env, which=which)
-        cli_cmd = rust_sidecar_build_command(cargo)
-        run_step("Building Rust backend sidecar (conflua-cli)...", cli_cmd, repo_root, process_env)
-        assemble_rust_sidecar(
-            repo_root,
-            sidecar_dir=sidecar_dir,
-            target_system="windows",
-        )
-    else:
-        uv = resolve_uv_executable(process_env, which=which)
-        pyi_cmd = pyinstaller_build_command(
-            uv,
-            distpath=distpath,
-            workpath=workpath,
-            spec_path=TAURI_PYINSTALLER_SPEC,
-        )
-        run_step(
-            "Packaging Tauri backend sidecar with PyInstaller...", pyi_cmd, repo_root, process_env
-        )
+    cargo = resolve_cargo_executable(process_env, which=which)
+    cli_cmd = rust_sidecar_build_command(cargo)
+    run_step("Building Rust backend sidecar (conflua-cli)...", cli_cmd, repo_root, process_env)
+    assemble_rust_sidecar(
+        repo_root,
+        sidecar_dir=sidecar_dir,
+        target_system="windows",
+    )
     sidecar_exe = sidecar_dir / "conflua-cli.exe"
     if sidecar_exe.is_file():
         maybe_run_windows_code_sign(sidecar_exe, env=process_env, run_step=run_step)
@@ -1796,10 +1717,8 @@ def validate_package(
     architecture: str,
     version: str,
     *,
-    sidecar: str | None = None,
     signing_config: MacosSigningConfig | None = None,
 ) -> Path:
-    effective_sidecar = resolve_desktop_sidecar(sidecar)
     is_macos = system == "macos"
     runtime = (
         package / "Contents" / "Resources" / "backend" / "_internal"
@@ -1842,14 +1761,6 @@ def validate_package(
         f"resources/{PLUGIN_PATH.as_posix()}/.claude-plugin/mcp.json",
         f"resources/{PLUGIN_PATH.as_posix()}/.codex-plugin/mcp.json",
     ]
-    if effective_sidecar == "python":
-        required_files.extend(
-            [
-                "resources/alembic.ini",
-                "resources/migrations/sqlite/env.py",
-                "conflua/logging.yaml",
-            ]
-        )
     for relative in required_files:
         if not (runtime / relative).is_file():
             raise FileNotFoundError(f"Incomplete desktop package: {relative}")
@@ -1927,38 +1838,10 @@ def validate_package(
         icon_file = package / "Contents" / "Resources" / info["CFBundleIconFile"]
         if not icon_file.is_file():
             raise FileNotFoundError(f"Missing bundle icon: {icon_file}")
-        if effective_sidecar == "rust":
-            verify_macos_no_openssl_linkage(macos_cli)
+        verify_macos_no_openssl_linkage(macos_cli)
         verify_macos_code_signature(package, signing_config=signing_config)
 
     return executable
-
-
-def _forbidden_pyz_packages(
-    module_names: set[str], *, forbidden: frozenset[str] = FORBIDDEN_DEV_PACKAGES
-) -> list[str]:
-    return sorted({name.split(".", 1)[0] for name in module_names} & forbidden)
-
-
-def validate_pyz_hygiene(package: Path, system: str) -> None:
-    from PyInstaller.archive.readers import (  # type: ignore[import-untyped]
-        CArchiveReader,
-    )
-
-    binary_path = (
-        package / "Contents" / "Resources" / "backend" / "conflua-cli"
-        if system == "macos"
-        else package / "conflua-cli.exe"
-    )
-    embedded_pyz = CArchiveReader(str(binary_path)).open_embedded_archive("PYZ.pyz")
-    module_names = set(embedded_pyz.toc)
-    forbidden = FORBIDDEN_DEV_PACKAGES | FORBIDDEN_TAURI_PACKAGES
-
-    if "conflua" not in module_names:
-        raise ValueError("Packaged PYZ archive does not contain the conflua package")
-    leaked = _forbidden_pyz_packages({name.lower() for name in module_names}, forbidden=forbidden)
-    if leaked:
-        raise ValueError(f"Unexpected dev-only modules in packaged PYZ: {', '.join(leaked)}")
 
 
 def smoke_cli(executable: Path, cwd: Path) -> None:
@@ -2107,8 +1990,7 @@ def smoke_tauri_sidecar(cli_executable: Path, cwd: Path) -> None:
 
 
 async def smoke_mcp(executable: Path, cwd: Path) -> None:
-    from mcp import types
-
+    protocol_version = "2025-03-26"
     process = await asyncio.create_subprocess_exec(
         str(executable),
         "--base-url",
@@ -2126,11 +2008,11 @@ async def smoke_mcp(executable: Path, cwd: Path) -> None:
     async def read_stderr() -> str:
         return (await stderr_task).decode("utf-8", errors="replace").strip()
 
-    async def send(message: types.JSONRPCRequest | types.JSONRPCNotification) -> None:
-        stdin.write(message.model_dump_json(exclude_none=True).encode("utf-8") + b"\n")
+    async def send(message: dict[str, object]) -> None:
+        stdin.write(json.dumps(message, separators=(",", ":")).encode("utf-8") + b"\n")
         await stdin.drain()
 
-    async def receive(request_id: int) -> dict[str, object]:
+    async def receive(request_id: int) -> dict[str, Any]:
         line = await stdout.readline()
         if not line:
             returncode = await process.wait()
@@ -2142,30 +2024,44 @@ async def smoke_mcp(executable: Path, cwd: Path) -> None:
             if detail:
                 message = f"{message}:\n{detail}"
             raise RuntimeError(message)
-        response = types.JSONRPCResponse.model_validate_json(line)
-        if response.id != request_id:
-            raise ValueError(f"Unexpected MCP response ID: {response.id!r}")
-        return response.result
+        response = json.loads(line.decode("utf-8"))
+        if not isinstance(response, dict) or response.get("jsonrpc") != "2.0":
+            raise ValueError(f"Invalid MCP JSON-RPC response: {response!r}")
+        if response.get("id") != request_id:
+            raise ValueError(f"Unexpected MCP response ID: {response.get('id')!r}")
+        if "error" in response:
+            raise ValueError(f"MCP request {request_id} returned error: {response['error']!r}")
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise ValueError(f"MCP request {request_id} missing result object: {response!r}")
+        return result
 
     try:
         async with asyncio.timeout(30):
             await send(
-                types.JSONRPCRequest(
-                    jsonrpc="2.0",
-                    id=1,
-                    method="initialize",
-                    params={
-                        "protocolVersion": types.LATEST_PROTOCOL_VERSION,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": protocol_version,
                         "capabilities": {},
                         "clientInfo": {"name": "conflua-package-smoke", "version": "1"},
                     },
-                )
+                }
             )
-            types.InitializeResult.model_validate(await receive(1))
-            await send(types.JSONRPCNotification(jsonrpc="2.0", method="notifications/initialized"))
-            await send(types.JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"))
-            tools = types.ListToolsResult.model_validate(await receive(2)).tools
-            if "member_catalog" not in {tool.name for tool in tools}:
+            init_result = await receive(1)
+            if not isinstance(init_result.get("protocolVersion"), str) or not isinstance(
+                init_result.get("capabilities"), dict
+            ):
+                raise ValueError(f"Invalid MCP initialize result: {init_result!r}")
+            await send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            await send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+            list_result = await receive(2)
+            tools = list_result.get("tools")
+            if not isinstance(tools, list) or "member_catalog" not in {
+                tool.get("name") for tool in tools if isinstance(tool, dict)
+            }:
                 raise ValueError("Packaged MCP server did not return the Conflua tool catalog")
             stdin.close()
             if trailing := await stdout.read():
@@ -2222,8 +2118,6 @@ def write_sha256_file(archive: Path) -> Path:
 
 def _build_restart_argv(arguments: argparse.Namespace) -> list[str]:
     restart_argv: list[str] = []
-    if arguments.sidecar is not None:
-        restart_argv.extend(["--sidecar", arguments.sidecar])
     if arguments.detach:
         restart_argv.append("--detach")
     if arguments.delay is not None:
@@ -2263,7 +2157,7 @@ def main() -> None:
     parser.add_argument(
         "--build",
         action="store_true",
-        help="Build the frontend and run PyInstaller before validating/archiving",
+        help="Build the frontend, Rust conflua-cli sidecar, and Tauri shell before validating",
     )
     parser.add_argument(
         "--bundle",
@@ -2306,15 +2200,6 @@ def main() -> None:
         "--skip-web-build",
         action="store_true",
         help="Skip frontend build when used together with --build or --bundle",
-    )
-    parser.add_argument(
-        "--sidecar",
-        choices=("rust", "python"),
-        default=None,
-        help=(
-            "Backend sidecar implementation to build/validate "
-            f"(default: rust, or {DESKTOP_SIDECAR_ENV} env)"
-        ),
     )
     parser.add_argument(
         "--smoke",
@@ -2411,8 +2296,6 @@ def main() -> None:
             raise SystemExit(rc)
         return
 
-    effective_sidecar = resolve_desktop_sidecar(arguments.sidecar)
-
     version = project_version()
     if arguments.check_version:
         print(version)
@@ -2428,7 +2311,6 @@ def main() -> None:
                 repo_root=ROOT,
                 version=version,
                 skip_web_build=arguments.skip_web_build,
-                sidecar=effective_sidecar,
                 unsigned_bundle=arguments.unsigned_bundle,
                 updater_pubkey=arguments.updater_pubkey,
                 notes=arguments.notes,
@@ -2459,7 +2341,6 @@ def main() -> None:
             build_tauri_package(
                 repo_root=ROOT,
                 skip_web_build=arguments.skip_web_build,
-                sidecar=effective_sidecar,
                 system=system,
                 version=version,
                 macos_signing=macos_signing,
@@ -2478,11 +2359,8 @@ def main() -> None:
         system,
         architecture,
         version,
-        sidecar=effective_sidecar,
         signing_config=macos_signing,
     )
-    if effective_sidecar == "python":
-        validate_pyz_hygiene(package, system)
     smoke_cli(executable, package.parent)
     if arguments.smoke:
         cli_executable = (

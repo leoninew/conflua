@@ -65,12 +65,12 @@ make test               # Run backend, Web, and Rust unit tests
 ### Packaging & Distribution
 
 ```bash
-make desktop-build      # Build desktop app (Windows / macOS, Rust sidecar default; pass sidecar=python to fall back)
+make desktop-build      # Build desktop app (Windows / macOS, Rust conflua-cli sidecar)
 make gate-build         # Build the Go Gate proxy binary
 make android-build      # Build the Android APK
 ```
 
-Desktop bundles and headless container images (`Dockerfile` / `Dockerfile.cn`) default to the Rust backend (`conflua-cli` sidecar / `conflua-server`) while preserving the `_internal/resources/` layout for seamless in-place upgrades from legacy desktop builds; pass `sidecar=python` (`CONFLUA_DESKTOP_SIDECAR=python`) to fall back to the Python sidecar. Run `make help` or see [`docs/guide/releases.md`](docs/guide/releases.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for packaging, signing, and contribution details.
+Desktop bundles and headless container images (`Dockerfile` / `Dockerfile.cn`) use the Rust backend (`conflua-cli` sidecar / `conflua-server`) while preserving the `_internal/resources/` layout for seamless in-place upgrades from legacy desktop builds. Run `make help` or see [`docs/guide/releases.md`](docs/guide/releases.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for packaging, signing, and contribution details.
 
 ## Docs & License
 

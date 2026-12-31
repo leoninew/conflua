@@ -11,9 +11,7 @@ Rules (x is fixed at 0):
 the default ``androidVersionName`` / ``androidVersionCode`` values in
 ``mobile/android/app/build.gradle``, ``desktop/tauri.conf.json``,
 ``Cargo.lock``, and (when explicitly pinned) ``desktop/Cargo.toml`` (otherwise
-verifies ``version.workspace = true`` without rewriting it). While
-``src/conflua/__init__.py`` still exists, its ``__version__`` is synced as an
-optional companion file and skipped automatically once deleted.
+verifies ``version.workspace = true`` without rewriting it).
 The target defaults to this script's repository, independently of the current
 working directory.
 The About dialog and CLI ``--version`` use this runtime version in source and
@@ -38,7 +36,6 @@ from collections.abc import Iterator
 from pathlib import Path
 
 DEFAULT_TARGET = Path(__file__).resolve().parents[1]
-PACKAGE_VERSION_RE = re.compile(rb"^(\s*__version__\s*=\s*\")([^\"]+)(\")", re.MULTILINE)
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 AGENT_MANIFEST = "agent.json"
 PLUGIN_MANIFESTS = (
@@ -156,29 +153,6 @@ def calculate_version(repository: Path) -> str:
         raise RuntimeError("no commits found; cannot derive version")
 
     return f"{major}.{minor}.{patch}"
-
-
-def package_version_files(repository: Path) -> tuple[Path, ...]:
-    """Return optional legacy Python package version file when it still exists."""
-    path = repository / "src" / "conflua" / "__init__.py"
-    return (path,) if path.is_file() else ()
-
-
-def prepare_package_version_update(
-    path: Path, repository: Path, version: str
-) -> tuple[str, bytes, bytes]:
-    """Return the current package version, original body, and updated body."""
-    original = path.read_bytes()
-    matches = list(PACKAGE_VERSION_RE.finditer(original))
-    if len(matches) != 1:
-        relative_path = path.relative_to(repository)
-        raise RuntimeError(f"expected one static __version__ in {relative_path}")
-    match = matches[0]
-
-    previous = match.group(2).decode("utf-8")
-    value_start, value_end = match.span(2)
-    updated = original[:value_start] + version.encode("utf-8") + original[value_end:]
-    return previous, original, updated
 
 
 def prepare_agent_manifest_version_update(path: Path, version: str) -> tuple[str, bytes, bytes]:
@@ -408,11 +382,7 @@ def restore_version_files(version_files: dict[Path, bytes]) -> None:
 
 
 def apply_version(repository: Path, version: str) -> None:
-    """Update workspace Cargo, plugin, Android Gradle, desktop, and optional Python versions."""
-    package_updates = {
-        path: prepare_package_version_update(path, repository, version)
-        for path in package_version_files(repository)
-    }
+    """Update workspace Cargo, plugin, Android Gradle, and desktop versions atomically."""
     plugin_updates = {
         path: prepare_plugin_version_update(path, version)
         for path in (repository / relative for relative in PLUGIN_MANIFESTS)
@@ -443,7 +413,7 @@ def apply_version(repository: Path, version: str) -> None:
         cargo_lock_path: prepare_cargo_lock_version_update(cargo_lock_path, repository, version),
     }
 
-    version_updates = desktop_updates | agent_updates | plugin_updates | package_updates
+    version_updates = desktop_updates | agent_updates | plugin_updates
     all_writes: dict[Path, tuple[bytes, bytes]] = {
         path: (original, updated) for path, (_, original, updated) in version_updates.items()
     }
@@ -465,11 +435,10 @@ def apply_version(repository: Path, version: str) -> None:
                 f"unchanged {relative_path} -> version.workspace = true (inherits {version!r})"
             )
             continue
-        field = "__version__" if path in package_updates else "version"
         if previous_version == version:
-            write_output(f"unchanged {relative_path} -> {field} = {version!r}")
+            write_output(f"unchanged {relative_path} -> version = {version!r}")
         else:
-            write_output(f"updated {relative_path} -> {field} {previous_version!r} -> {version!r}")
+            write_output(f"updated {relative_path} -> version {previous_version!r} -> {version!r}")
 
     android_rel = android_path.relative_to(repository).as_posix()
     if previous_android_name == version and previous_android_code == target_android_code:

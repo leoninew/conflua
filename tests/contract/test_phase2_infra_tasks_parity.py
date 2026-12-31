@@ -3,8 +3,6 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
-import os
-import shlex
 import sqlite3
 import subprocess
 import threading
@@ -22,7 +20,7 @@ from contract.conftest import (
     DESKTOP_TOKEN_HEADER,
     LiveServer,
     _prepare_isolated_dirs,
-    default_python_cli_command,
+    default_server_command,
     http_request,
     read_json_line,
     terminate_process,
@@ -35,20 +33,7 @@ _INTERRUPTED_ERROR = "提交中断，发送结果未知；不会自动重发"
 
 
 def _server_command() -> tuple[str, ...]:
-    raw = os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip()
-    if raw:
-        command = tuple(shlex.split(raw))
-        if not command:
-            raise RuntimeError("CONFLUA_CONTRACT_SERVER_CMD must not be empty")
-        return command
-    return (
-        *default_python_cli_command(),
-        "desktop-host",
-        "--shell",
-        "tauri",
-        "--parent-pid",
-        str(os.getpid()),
-    )
+    return default_server_command()
 
 
 def _api_request(

@@ -36,8 +36,8 @@ def _read_workspace_version() -> str:
 
 
 EXPECTED_VERSION = _read_workspace_version()
-EXPECTED_SQLITE_REVISION = "sqlite_dispatch_leases_20261228"
-RUST_SQLITE_REVISION = "sqlite_perf_indexes_20261231"
+EXPECTED_SQLITE_REVISION = "sqlite_session_reasoning_effort_20261231"
+RUST_SQLITE_REVISION = EXPECTED_SQLITE_REVISION
 EXPECTED_SQLITE_TABLES = frozenset(
     {
         "alembic_version",
@@ -98,16 +98,38 @@ _AMBIENT_CONTEXT_ENV_KEYS = (
 )
 
 
-def default_python_cli_command() -> tuple[str, ...]:
-    bin_dir = Path(sys.executable).resolve().parent
-    for name in ("conflua", "conflua.exe"):
-        candidate = bin_dir / name
-        if candidate.is_file():
-            return (str(candidate),)
-    resolved = shutil.which("conflua")
+def default_rust_cli_command() -> tuple[str, ...]:
+    repo_root = Path(__file__).resolve().parents[2]
+    exe_names = ("conflua-cli.exe", "conflua-cli")
+    for profile in ("release", "debug"):
+        for name in exe_names:
+            candidate = repo_root / "target" / profile / name
+            if candidate.is_file():
+                return (str(candidate),)
+    resolved = shutil.which("conflua-cli") or shutil.which("conflua")
     if resolved is not None:
         return (resolved,)
-    raise RuntimeError("Could not locate conflua CLI executable; set CONFLUA_CONTRACT_CMD")
+    raise RuntimeError(
+        "Could not locate Rust conflua-cli executable; run `cargo build -p conflua-cli --locked` "
+        "or set CONFLUA_CONTRACT_CMD"
+    )
+
+
+def default_server_command() -> tuple[str, ...]:
+    raw = os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip()
+    if raw:
+        command = tuple(shlex.split(raw))
+        if not command:
+            raise RuntimeError("CONFLUA_CONTRACT_SERVER_CMD must not be empty")
+        return command
+    return (
+        *default_rust_cli_command(),
+        "desktop-host",
+        "--shell",
+        "tauri",
+        "--parent-pid",
+        str(os.getpid()),
+    )
 
 
 def write_python_cli_stub(path: Path, body: str) -> Path:
@@ -432,15 +454,10 @@ def _drain_stream_async(stream: Any) -> None:
 @pytest.fixture(scope="session")
 def contract_target() -> ContractTarget:
     raw = os.environ.get("CONFLUA_CONTRACT_CMD", "").strip()
-    command = tuple(shlex.split(raw)) if raw else default_python_cli_command()
+    command = tuple(shlex.split(raw)) if raw else default_rust_cli_command()
     if not command:
         raise RuntimeError("CONFLUA_CONTRACT_CMD must not be empty")
     return ContractTarget(command=command, is_poc=_parse_bool_env("CONFLUA_CONTRACT_POC"))
-
-
-@pytest.fixture(scope="session")
-def python_reference_target() -> ContractTarget:
-    return ContractTarget(command=default_python_cli_command(), is_poc=False)
 
 
 @pytest.fixture
@@ -516,8 +533,7 @@ def _start_server_fixture(
 
 @pytest.fixture(scope="session")
 def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer]:
-    python_cli = default_python_cli_command()
-    command = (*python_cli, "desktop-host", "--shell", "tauri", "--parent-pid", str(os.getpid()))
+    command = default_server_command()
     yield from _start_server_fixture(
         tmp_path_factory, prefix="conflua-live-server", command=command
     )
@@ -525,21 +541,7 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer
 
 @pytest.fixture(scope="session")
 def core_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[LiveServer]:
-    raw = os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip()
-    if raw:
-        command = tuple(shlex.split(raw))
-        if not command:
-            raise RuntimeError("CONFLUA_CONTRACT_SERVER_CMD must not be empty")
-    else:
-        python_cli = default_python_cli_command()
-        command = (
-            *python_cli,
-            "desktop-host",
-            "--shell",
-            "tauri",
-            "--parent-pid",
-            str(os.getpid()),
-        )
+    command = default_server_command()
     yield from _start_server_fixture(
         tmp_path_factory, prefix="conflua-core-server", command=command
     )

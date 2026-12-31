@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import http.cookiejar
 import json
 import os
 import re
-import shlex
 import shutil
 import socket
 import subprocess
@@ -14,21 +12,21 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from conflua.application.remote_access.device_crypto import public_key_fingerprint
-from conflua.application.remote_access.identity import hash_token
-from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
-from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 from contract.conftest import (
     _prepare_isolated_dirs,
-    default_python_cli_command,
+    default_server_command,
     read_json_line,
     terminate_process,
+)
+from contract.support import (
+    public_key_fingerprint,
+    seed_remote_access_grant,
+    seed_remote_access_identity,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -43,20 +41,7 @@ def _find_free_port() -> int:
 
 
 def _target_server_command() -> tuple[str, ...]:
-    raw = os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip()
-    if raw:
-        command = tuple(shlex.split(raw))
-        if not command:
-            raise RuntimeError("CONFLUA_CONTRACT_SERVER_CMD must not be empty")
-        return command
-    return (
-        *default_python_cli_command(),
-        "desktop-host",
-        "--shell",
-        "tauri",
-        "--parent-pid",
-        str(os.getpid()),
-    )
+    return default_server_command()
 
 
 def _http_call(
@@ -383,27 +368,18 @@ def test_python_seeded_identity_and_db_continue_working_through_gate(
     srv_root = tmp_path / "srv"
     _home, user_root, _static_dir, _env = _prepare_isolated_dirs(srv_root)
 
-    # Seed Python-format device.json and remote_access.db with a pre-existing active grant.
-    identity_store = DeviceIdentityStore(user_root / "device.json")
-    identity = identity_store.get_or_create(hostname="legacy-py")
-    expected_fp = public_key_fingerprint(identity.public_key)
+    # Seed v2 device.json and remote_access.db with a pre-existing active grant.
+    server_device_id, public_key = seed_remote_access_identity(user_root, hostname="legacy-py")
+    expected_fp = public_key_fingerprint(public_key)
     raw_grant_token = "legacy-python-grant-token-1234567890"
-    ra_store = SqliteRemoteAccessStore(
+    seed_remote_access_grant(
         user_root / "remote_access.db",
-        device_identity_store=identity_store,
+        grant_id="grant_py_seeded",
+        server_device_id=server_device_id,
+        device_label="Seeded Phone",
+        raw_token=raw_grant_token,
+        access_mode="gate",
     )
-    try:
-        ra_store.create_grant(
-            grant_id="grant_py_seeded",
-            server_device_id=identity.device_id,
-            device_label="Seeded Phone",
-            fingerprint=hashlib.sha256(b"seeded").hexdigest()[:16],
-            token_hash=hash_token(raw_grant_token),
-            created_at=datetime.now(UTC),
-            access_mode="gate",
-        )
-    finally:
-        ra_store.close()
 
     with _run_gate(gate_binary, gate_dir) as gate_url:
         # Enable remote access pointing at the live Go gate via preferences.json before startup.
@@ -445,24 +421,24 @@ def test_python_seeded_identity_and_db_continue_working_through_gate(
             st, _h, b = _http_call(f"{base_url}/local/remote-access/state")
             assert st == 200, b
             state = json.loads(b)
-            assert state["config"]["serverDeviceId"] == identity.device_id
+            assert state["config"]["serverDeviceId"] == server_device_id
             assert any(
                 g.get("grantId") == "grant_py_seeded" and g.get("status") == "active"
                 for g in state.get("grants", [])
             )
 
-            # Verify pre-seeded Python grant token authorizes immediately through Go gate.
+            # Verify pre-seeded grant token authorizes immediately through Go gate.
             gate_headers = {
-                "X-Conflua-Device": identity.device_id,
+                "X-Conflua-Device": server_device_id,
                 "Origin": gate_url,
-                "Cookie": f"conflua_grant_{identity.device_id}={raw_grant_token}",
+                "Cookie": f"conflua_grant_{server_device_id}={raw_grant_token}",
             }
             st, _h, b = _http_call(f"{gate_url}/gate/access", headers=gate_headers)
             assert st == 200, b
             assert json.loads(b)["state"] == "authorized"
 
             st, _h, b = _http_call(
-                f"{gate_url}/api/app?device={identity.device_id}",
+                f"{gate_url}/api/app?device={server_device_id}",
                 headers=gate_headers,
             )
             assert st == 200, b

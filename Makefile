@@ -13,7 +13,6 @@ detach ?=
 fast ?=
 restart ?=
 skip_web ?=
-sidecar ?= rust
 target ?=
 unsigned ?=
 delay ?=
@@ -39,22 +38,22 @@ GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mi
 
 help:
 	@printf "Setup & Quality:\n"
-	@printf "  make deps                  Install locked backend, Web, and help-site dependencies\n"
-	@printf "  make check [fix=1]         Run Python/script/Web/Rust type, lint, and format checks; fix=1 applies fixes\n"
-	@printf "  make test                  Run backend, Web, and Rust unit tests\n"
+	@printf "  make deps                  Install locked script/test, Web, and help-site dependencies\n"
+	@printf "  make check [fix=1]         Run script/packaging, Web, and Rust type, lint, and format checks; fix=1 applies fixes\n"
+	@printf "  make test                  Run packaging/agent, Web, and Rust unit tests\n"
 	@printf "\nLocal Dev:\n"
 	@printf "  make web [profile=debug]     Start the Vite development server on port 9080\n"
 	@printf "  make webapi [profile=debug]  Start the Rust conflua-server development server on port 9081\n"
-	@printf "  make desktop [profile=debug sidecar=rust|python] Build frontend and launch Tauri desktop shell\n"
+	@printf "  make desktop [profile=debug] Build frontend and launch Tauri desktop shell\n"
 	@printf "  make migrate [profile=debug] Upgrade the configured database schema via Rust conflua-cli\n"
 	@printf "  make doc                     Serve the bilingual help site at http://127.0.0.1:9083/conflua/\n"
 	@printf "\nLocal CLI:\n"
 	@printf "  make install [force=1]     Build and install the Rust conflua CLI binary\n"
 	@printf "  make uninstall             Uninstall CLI and remove Conflua plugin and marketplace registrations\n"
 	@printf "\nDesktop:\n"
-	@printf "  make desktop-build [sidecar=rust|python restart=1 fast=1 skip_web=1 detach=1 delay=N target=PATH] Build desktop package; restart=1 updates and relaunches (macOS installs to Applications)\n"
-	@printf "  make desktop-bundle [sidecar=rust|python unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
-	@printf "  make desktop-smoke [sidecar=rust|python] Validate an existing desktop package and run CLI + MCP + sidecar smoke checks\n"
+	@printf "  make desktop-build [restart=1 fast=1 skip_web=1 detach=1 delay=N target=PATH] Build desktop package; restart=1 updates and relaunches (macOS installs to Applications)\n"
+	@printf "  make desktop-bundle [unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
+	@printf "  make desktop-smoke         Validate an existing desktop package and run CLI + MCP + sidecar smoke checks\n"
 	@printf "\nGate & Portal:\n"
 	@printf "  make gate-test             Run Go race tests and go vet for the public Gate proxy\n"
 	@printf "  make gate-build            Build the standalone Gate binary into build/\n"
@@ -73,14 +72,12 @@ help:
 # ---------------------------------------------------------------------------
 
 deps:
-	$(UV) sync --all-groups --all-extras --locked
+	$(UV) sync --all-groups --locked
 	cd web && $(PNPM) install --frozen-lockfile
 	cd help && $(PNPM) install --frozen-lockfile
 
 check:
-	$(UV_RUN) mypy src tests
-	$(UV_RUN) mypy migrations
-	$(UV_RUN) mypy $(MAINTAINED_SCRIPTS)
+	$(UV_RUN) mypy $(MAINTAINED_SCRIPTS) tests/unit/packaging
 	$(UV_RUN) ruff check . $(RUFF_CHECK_ARGS)
 	$(UV_RUN) ruff format $(RUFF_FORMAT_ARGS)
 	cd web && $(PNPM) run typecheck
@@ -89,7 +86,7 @@ check:
 	cargo fmt --all $(CARGO_FMT_ARGS) && cargo clippy --workspace --all-targets -- -D warnings
 
 test:
-	$(UV_RUN) pytest tests/unit scripts/test_agent.py
+	$(UV_RUN) pytest tests/unit/packaging scripts/test_agent.py
 	cd web && $(PNPM) run test
 	cargo test --workspace --locked
 
@@ -107,12 +104,8 @@ webapi:
 
 desktop:
 	cd web && $(PNPM) build
-ifeq ($(sidecar),python)
-	CONFLUA_DESKTOP_HOST_CMD="$(UV) run --locked --no-sync conflua desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
-else
 	cargo build -p conflua-cli --locked
 	CONFLUA_DESKTOP_HOST_CMD="target/debug/conflua-cli desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
-endif
 
 migrate:
 	cargo run --locked -p conflua-cli -- migrate
@@ -139,21 +132,20 @@ uninstall:
 desktop-build:
 ifneq ($(filter 1 true yes,$(restart)),)
 	$(UV_RUN) python scripts/desktop_build.py --build --restart \
-		--sidecar $(sidecar) \
 		$(if $(filter 1 true yes,$(detach)),--detach,) \
 		$(if $(filter 1 true yes,$(fast)),--fast,) \
 		$(if $(filter 1 true yes,$(skip_web)),--skip-web-build,) \
 		$(if $(delay),--delay $(delay),) \
 		$(if $(target),--install-dir "$(target)",)
 else
-	$(UV_RUN) python scripts/desktop_build.py --build --sidecar $(sidecar)$(if $(filter 1 true yes,$(skip_web)), --skip-web-build,)
+	$(UV_RUN) python scripts/desktop_build.py --build$(if $(filter 1 true yes,$(skip_web)), --skip-web-build,)
 endif
 
 desktop-bundle:
-	$(UV_RUN) python scripts/desktop_build.py --bundle --sidecar $(sidecar) $(if $(filter 1 true yes,$(unsigned)),--unsigned-bundle,)
+	$(UV_RUN) python scripts/desktop_build.py --bundle $(if $(filter 1 true yes,$(unsigned)),--unsigned-bundle,)
 
 desktop-smoke:
-	$(UV_RUN) python scripts/desktop_build.py --smoke --sidecar $(sidecar)
+	$(UV_RUN) python scripts/desktop_build.py --smoke
 
 # ---------------------------------------------------------------------------
 # Gate & Portal
