@@ -90,6 +90,35 @@ fn is_valid_image_id(image_id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn strip_windows_verbatim_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            if rest
+                .as_bytes()
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case(br"UNC\"))
+            {
+                format!(r"\\{}", &rest[4..])
+            } else {
+                rest.to_string()
+            }
+        } else {
+            raw.into_owned()
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        raw.into_owned()
+    }
+}
+
+fn format_clean_path(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    strip_windows_verbatim_prefix(&resolved)
+}
+
 fn format_meta(format: ImageFormat) -> Option<(&'static str, &'static str)> {
     FORMAT_TABLE
         .iter()
@@ -227,7 +256,7 @@ impl LocalImageStore {
         })?;
         Ok(StoredImage {
             id: image_id,
-            path: path.to_string_lossy().into_owned(),
+            path: format_clean_path(&path),
             media_type: media_type.to_string(),
             size_bytes: content.len(),
         })
@@ -251,29 +280,7 @@ impl LocalImageStore {
                 let size_bytes = std::fs::metadata(&canonical)
                     .map(|m| m.len() as usize)
                     .unwrap_or(0);
-                let clean_path = {
-                    let raw = canonical.to_string_lossy();
-                    #[cfg(windows)]
-                    {
-                        if let Some(rest) = raw.strip_prefix(r"\\?\") {
-                            if rest
-                                .as_bytes()
-                                .get(..4)
-                                .is_some_and(|p| p.eq_ignore_ascii_case(br"UNC\"))
-                            {
-                                format!(r"\\{}", &rest[4..])
-                            } else {
-                                rest.to_string()
-                            }
-                        } else {
-                            raw.into_owned()
-                        }
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        raw.into_owned()
-                    }
-                };
+                let clean_path = strip_windows_verbatim_prefix(&canonical);
                 return Ok(StoredImage {
                     id: image_id.to_string(),
                     path: clean_path,
@@ -317,7 +324,21 @@ mod tests {
 
         let loaded = store.read(room_id, &saved.id).unwrap();
         assert_eq!(loaded.id, saved.id);
+        assert_eq!(loaded.path, saved.path);
         assert_eq!(loaded.media_type, "image/png");
+
+        // Non-canonical root (e.g. `..`, Windows 8.3 short paths, macOS `/var` symlink)
+        // must still produce identical clean paths from save() and read().
+        let sub = dir.path().join("nested");
+        std::fs::create_dir_all(&sub).unwrap();
+        let non_canonical_root = sub.join("..");
+        let non_canonical_store =
+            LocalImageStore::new(non_canonical_root, Some(chan_id.into()), 1024 * 1024).unwrap();
+        let saved_nc = non_canonical_store.save(room_id, &png).unwrap();
+        let loaded_nc = non_canonical_store.read(room_id, &saved_nc.id).unwrap();
+        assert_eq!(loaded_nc.path, saved_nc.path);
+        assert!(!saved_nc.path.contains(".."));
+        assert!(!saved_nc.path.starts_with(r"\\?\"));
 
         // Reject invalid payloads
         assert_eq!(store.save(room_id, b"").unwrap_err().code, "image_invalid");
