@@ -89,7 +89,7 @@
             @delete="openDeleteFromOverview(room)"
             @open-explorer="openExplorerFromOverview(room)"
             @open-terminal="openTerminalFromOverview(room)"
-            @move="(delta) => emit('move', room.id, delta)"
+            @move="(delta) => handleMoveRoom(room.id, delta)"
           />
         </VueDraggable>
         <ul v-else :id="listboxId" role="listbox" class="project-overview-list">
@@ -167,6 +167,8 @@
   import ProjectSortMenu from "@/domains/room/ProjectSortMenu.vue";
   import RoomOverviewItem from "@/domains/room/RoomOverviewItem.vue";
   import {
+    mergeVisibleRoomOrder,
+    moveVisibleRoomOrder,
     normalizeEffectiveCollapsedRoomIds,
     resolveMobilePickerRooms,
   } from "@/domains/room/roomTabCollapse";
@@ -249,13 +251,35 @@
     () =>
       searchQuery.value.trim().length === 0 &&
       !isCustomSort.value &&
-      displayedRooms.value.length > 1 &&
-      displayedRooms.value.length === props.rooms.length,
+      displayedRooms.value.length > 1,
   );
   const draggableRooms = computed({
-    get: () => props.rooms,
-    set: (next: Room[]) => emit("update:rooms", next),
+    get: () => displayedRooms.value,
+    set: (nextVisible: Room[]) => {
+      if (!canDragReorder.value) {
+        return;
+      }
+      const nextOrder =
+        nextVisible.length < props.rooms.length
+          ? mergeVisibleRoomOrder(props.rooms, nextVisible)
+          : nextVisible;
+      emit("update:rooms", nextOrder);
+    },
   });
+
+  function handleMoveRoom(roomId: string, delta: -1 | 1): void {
+    if (!canDragReorder.value) {
+      return;
+    }
+    if (displayedRooms.value.length < props.rooms.length) {
+      const next = moveVisibleRoomOrder(props.rooms, displayedRooms.value, roomId, delta);
+      if (next) {
+        emit("update:rooms", next);
+      }
+      return;
+    }
+    emit("move", roomId, delta);
+  }
 
   function optionId(roomId: string): string {
     return `${listboxId}-option-${roomId}`;
@@ -560,9 +584,11 @@
     showCollapsed,
     searchQuery,
     displayedRooms,
+    draggableRooms,
     canDragReorder,
     hasHiddenCollapsedActivity,
     sortAnnouncement,
+    handleMoveRoom,
     handleSelectSortMode,
     handleToggleUnreadFirst,
     handleToggleShowCollapsed,

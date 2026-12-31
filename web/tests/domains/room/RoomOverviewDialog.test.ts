@@ -946,10 +946,15 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     } as unknown as typeof RoomOverviewDialog;
 
     const dialogOpen = ref(true);
+    const roomsRef = ref<Room[]>([...rooms]);
     const collapsed = ref(new Set(["room-1"]));
     const onUpdateOpen = vi.fn((next: boolean) => {
       dialogOpen.value = next;
     });
+    const onUpdateRooms = vi.fn((next: Room[]) => {
+      roomsRef.value = next;
+    });
+    const onMove = vi.fn();
     const onCollapse = vi.fn();
     const onUncollapse = vi.fn();
     const onMarkRead = vi.fn();
@@ -958,12 +963,14 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
       setup: () => () =>
         h(DialogMount, {
           open: dialogOpen.value,
-          rooms,
+          rooms: roomsRef.value,
           activeRoomId: "room-2",
           hasActivity: (id: string) => id === "room-1",
           collapsedRoomIds: collapsed.value,
           canCollapseRoom: (id: string) => !collapsed.value.has(id),
           "onUpdate:open": onUpdateOpen,
+          "onUpdate:rooms": onUpdateRooms,
+          onMove,
           onCollapse,
           onUncollapse,
           onMarkRead,
@@ -979,14 +986,48 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
 
     const displayedIds = () => exposed!.displayedRooms.map((room) => room.id);
 
-    // Hidden collapsed room-1 -> drag disabled to protect hidden ordering
+    // Hidden collapsed room-1 still allows dragging visible rooms while anchoring room-1's slot
     expect(exposed!.showCollapsed).toBe(false);
     expect(displayedIds()).toEqual(["room-2", "room-3"]);
     expect(exposed!.hasHiddenCollapsedActivity).toBe(true);
-    expect(exposed!.canDragReorder).toBe(false);
+    expect(exposed!.canDragReorder).toBe(true);
     expect(exposed!.highlightedIndex).toBe(0);
 
-    // Show collapsed reveals all rooms and enables drag reorder in default order
+    // Drag reorder swaps visible [room-2, room-3] -> [room-3, room-2], keeping collapsed room-1 at slot 0
+    exposed!.draggableRooms = [rooms[2], rooms[1]];
+    await nextTick();
+    expect(onUpdateRooms).toHaveBeenLastCalledWith([rooms[0], rooms[2], rooms[1]]);
+    expect(displayedIds()).toEqual(["room-3", "room-2"]);
+    // Highlight follows room-2 to index 1
+    expect(exposed!.highlightedIndex).toBe(1);
+
+    // Reset order with collapsed room-2 sitting BETWEEN visible room-1 and room-3
+    roomsRef.value = [...rooms];
+    collapsed.value = new Set(["room-2"]);
+    await nextTick();
+    expect(displayedIds()).toEqual(["room-1", "room-3"]);
+    expect(exposed!.highlightedIndex).toBe(0);
+
+    // Out-of-bounds Alt+Up on first visible item does nothing
+    exposed!.handleMoveRoom("room-1", -1);
+    expect(onUpdateRooms).toHaveBeenCalledTimes(1);
+    expect(onMove).not.toHaveBeenCalled();
+
+    // Alt+Down on visible room-1 swaps directly with visible room-3 (skipping collapsed room-2 at slot 1)
+    exposed!.handleMoveRoom("room-1", 1);
+    await nextTick();
+    expect(onUpdateRooms).toHaveBeenLastCalledWith([rooms[2], rooms[1], rooms[0]]);
+    expect(onMove).not.toHaveBeenCalled();
+    expect(displayedIds()).toEqual(["room-3", "room-1"]);
+    // Highlight follows moved room-1 to index 1
+    expect(exposed!.highlightedIndex).toBe(1);
+
+    // Restore original fixture state for remaining assertions
+    roomsRef.value = [...rooms];
+    collapsed.value = new Set(["room-1"]);
+    await nextTick();
+
+    // Show collapsed reveals all rooms and enables drag reorder / direct move emit in default order
     exposed!.handleToggleShowCollapsed(true);
     await nextTick();
     expect(displayedIds()).toEqual(["room-1", "room-2", "room-3"]);
@@ -997,6 +1038,10 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     // Highlight follows active room-2 to index 1
     expect(exposed!.highlightedIndex).toBe(1);
 
+    // When all rooms are visible, Alt+Down delegates directly to emit('move')
+    exposed!.handleMoveRoom("room-2", 1);
+    expect(onMove).toHaveBeenCalledWith("room-2", 1);
+
     // Sort Z-A disables drag reorder and keeps highlight anchored on room-2
     exposed!.handleSelectSortMode("name-desc");
     await nextTick();
@@ -1004,6 +1049,11 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     expect(exposed!.canDragReorder).toBe(false);
     expect(exposed!.highlightedIndex).toBe(1);
     expect(exposed!.sortAnnouncement).toBe("已按名称倒序（Z → A）排列，共 3 个项目");
+
+    // Disabled move is a no-op under custom sort
+    const moveCallsBefore = onMove.mock.calls.length;
+    exposed!.handleMoveRoom("room-3", 1);
+    expect(onMove).toHaveBeenCalledTimes(moveCallsBefore);
 
     // Unread-first moves room-1 to top and keeps highlight anchored on room-2 (index 2)
     exposed!.handleToggleUnreadFirst(true);

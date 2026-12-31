@@ -24,12 +24,33 @@ const capturedEditorOptions = vi.hoisted(() => ({
           attributes?: (state: {
             doc: { firstChild?: { content: { size: number } } };
           }) => Record<string, string>;
+          handleDOMEvents?: {
+            dragover?: (view: { composing: boolean }, event: DragEvent) => boolean;
+            drop?: (
+              view: {
+                composing: boolean;
+                posAtCoords: (coords: { left: number; top: number }) => { pos: number } | null;
+              },
+              event: DragEvent,
+            ) => boolean;
+          };
         };
       }
     | undefined,
 }));
 
 const tiptapEditorRef = shallowRef<unknown>(undefined);
+const uploadAddMock = vi.hoisted(() => vi.fn());
+
+vi.mock("@/domains/room/messageImageUploads", () => ({
+  createImageUploads: () => ({
+    plugin: {},
+    add: uploadAddMock,
+    flush: vi.fn(),
+    cancelAll: vi.fn(),
+    destroy: vi.fn(),
+  }),
+}));
 
 vi.mock("@tiptap/vue-3", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -83,6 +104,7 @@ describe("SkillMessageEditor ARIA attributes", () => {
   beforeEach(() => {
     capturedEditorOptions.latest = undefined;
     tiptapEditorRef.value = undefined;
+    uploadAddMock.mockReset();
     setActivePinia(createPinia());
   });
 
@@ -175,6 +197,124 @@ describe("SkillMessageEditor ARIA attributes", () => {
     expect(openAttrs).not.toHaveProperty("aria-placeholder");
 
     appOpen.unmount();
+  });
+
+  it("guards file dragover and drop consistently with disabled and composing states", () => {
+    const renderer = createMockRenderer();
+    const container: MockNode = { tag: "root", children: [], parent: null };
+    const EditorForMount = {
+      ...SkillMessageEditor,
+      ssrRender: undefined,
+      render: () => h("div"),
+    } as unknown as Component;
+
+    const mountEditor = (disabled: boolean) =>
+      renderer.createApp({
+        render: () =>
+          h(EditorForMount, {
+            roomId: "room-1",
+            channelId: "ch-1",
+            modelValue: "",
+            availableMembers: [],
+            skills: [],
+            availableSkills: [],
+            id: "message-content",
+            label: "消息内容",
+            placeholder: "输入消息",
+            clearLabel: "清空",
+            removeLabel: "移除",
+            disabled,
+          }),
+      });
+
+    const imageFile = { name: "pic.png", type: "image/png", size: 128 } as File;
+    const makeDragEvent = (types: string[], files: File[] = []) => {
+      const dataTransfer = {
+        types,
+        files,
+        dropEffect: "copy",
+      };
+      return {
+        clientX: 10,
+        clientY: 20,
+        dataTransfer,
+        preventDefault: vi.fn(),
+      } as unknown as DragEvent & { preventDefault: ReturnType<typeof vi.fn> };
+    };
+
+    // Enabled editor: accepts Files dragover and handles image drop
+    const enabledApp = mountEditor(false);
+    enabledApp.provide(ssrContextKey, { modules: new Set() });
+    enabledApp.use(createPinia());
+    enabledApp.use(createAppI18n("zh-CN"));
+    enabledApp.mount(container);
+
+    const enabledDomEvents = capturedEditorOptions.latest?.editorProps?.handleDOMEvents;
+    expect(enabledDomEvents?.dragover).toBeTypeOf("function");
+    expect(enabledDomEvents?.drop).toBeTypeOf("function");
+
+    const textDragOver = makeDragEvent(["text/plain"]);
+    expect(enabledDomEvents!.dragover!({ composing: false }, textDragOver)).toBe(false);
+    expect(textDragOver.preventDefault).not.toHaveBeenCalled();
+
+    const fileDragOver = makeDragEvent(["Files"]);
+    expect(enabledDomEvents!.dragover!({ composing: false }, fileDragOver)).toBe(true);
+    expect(fileDragOver.preventDefault).toHaveBeenCalledOnce();
+    expect(fileDragOver.dataTransfer!.dropEffect).toBe("copy");
+
+    const enabledPosAtCoords = vi.fn(() => ({ pos: 3 }));
+    const enabledDrop = makeDragEvent(["Files"], [imageFile]);
+    const enabledView = { composing: false, posAtCoords: enabledPosAtCoords };
+    expect(enabledDomEvents!.drop!(enabledView, enabledDrop)).toBe(true);
+    expect(enabledDrop.preventDefault).toHaveBeenCalledOnce();
+    expect(enabledPosAtCoords).toHaveBeenCalledWith({ left: 10, top: 20 });
+    expect(uploadAddMock).toHaveBeenCalledWith(enabledView, [imageFile], 3);
+
+    // Composing view: prevents navigation and skips drop upload handling
+    uploadAddMock.mockReset();
+    const composingDragOver = makeDragEvent(["Files"]);
+    expect(enabledDomEvents!.dragover!({ composing: true }, composingDragOver)).toBe(true);
+    expect(composingDragOver.preventDefault).toHaveBeenCalledOnce();
+    expect(composingDragOver.dataTransfer!.dropEffect).toBe("none");
+
+    const composingPosAtCoords = vi.fn(() => ({ pos: 1 }));
+    const composingDrop = makeDragEvent(["Files"], [imageFile]);
+    expect(
+      enabledDomEvents!.drop!(
+        { composing: true, posAtCoords: composingPosAtCoords },
+        composingDrop,
+      ),
+    ).toBe(true);
+    expect(composingDrop.preventDefault).toHaveBeenCalledOnce();
+    expect(composingPosAtCoords).not.toHaveBeenCalled();
+    expect(uploadAddMock).not.toHaveBeenCalled();
+    enabledApp.unmount();
+
+    // Disabled editor: prevents navigation, shows dropEffect="none", and ignores image drop
+    const disabledApp = mountEditor(true);
+    disabledApp.provide(ssrContextKey, { modules: new Set() });
+    disabledApp.use(createPinia());
+    disabledApp.use(createAppI18n("zh-CN"));
+    disabledApp.mount(container);
+
+    const disabledDomEvents = capturedEditorOptions.latest?.editorProps?.handleDOMEvents;
+    const disabledDragOver = makeDragEvent(["Files"]);
+    expect(disabledDomEvents!.dragover!({ composing: false }, disabledDragOver)).toBe(true);
+    expect(disabledDragOver.preventDefault).toHaveBeenCalledOnce();
+    expect(disabledDragOver.dataTransfer!.dropEffect).toBe("none");
+
+    const disabledPosAtCoords = vi.fn(() => ({ pos: 1 }));
+    const disabledDrop = makeDragEvent(["Files"], [imageFile]);
+    expect(
+      disabledDomEvents!.drop!(
+        { composing: false, posAtCoords: disabledPosAtCoords },
+        disabledDrop,
+      ),
+    ).toBe(true);
+    expect(disabledDrop.preventDefault).toHaveBeenCalledOnce();
+    expect(disabledPosAtCoords).not.toHaveBeenCalled();
+    expect(uploadAddMock).not.toHaveBeenCalled();
+    disabledApp.unmount();
   });
 });
 

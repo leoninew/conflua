@@ -524,11 +524,14 @@
           uploads.add(view, files);
           return true;
         },
-        dragover: (_view, event) => {
+        dragover: (view, event) => {
           if (!event.dataTransfer?.types.includes("Files")) {
             return false;
           }
           event.preventDefault();
+          if (props.disabled || composing || view.composing) {
+            event.dataTransfer.dropEffect = "none";
+          }
           return true;
         },
         drop(view, event) {
@@ -539,6 +542,9 @@
             return false;
           }
           event.preventDefault();
+          if (props.disabled || composing || view.composing) {
+            return true;
+          }
           const position = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
           uploadError.value = undefined;
           uploads.add(view, files, position);
