@@ -42,7 +42,10 @@
           formatProjectPathSummary(displayPath)
         }}</span>
       </span>
-      <span v-if="collapsed" class="project-overview-collapsed-badge">
+      <span
+        v-if="collapsed"
+        class="status-badge status-badge-pill project-overview-collapsed-badge"
+      >
         {{ t("navigation.collapsed") }}
       </span>
       <span
@@ -193,18 +196,6 @@
 <style scoped>
   .project-overview-item.is-collapsed .project-overview-item-name {
     color: hsl(var(--muted-foreground));
-  }
-  .project-overview-collapsed-badge {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: hsl(var(--muted));
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 500;
   }
   .project-overview-draft-badge {
     display: inline-flex;

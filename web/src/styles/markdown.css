@@ -1,0 +1,168 @@
+/* Shared Markdown typography base & syntax highlighting tokens */
+:where(.markdown-surface) > :first-child {
+  margin-top: 0;
+}
+:where(.markdown-surface) > :not(:first-child) {
+  margin-top: 0.7em;
+}
+.markdown-surface p,
+.markdown-surface h1,
+.markdown-surface h2,
+.markdown-surface h3,
+.markdown-surface h4,
+.markdown-surface h5,
+.markdown-surface h6,
+.markdown-surface ul,
+.markdown-surface ol,
+.markdown-surface blockquote,
+.markdown-surface pre {
+  margin-bottom: 0;
+}
+.markdown-surface h1,
+.markdown-surface h2,
+.markdown-surface h3,
+.markdown-surface h4,
+.markdown-surface h5,
+.markdown-surface h6 {
+  color: hsl(var(--foreground));
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+  font-weight: 600;
+}
+.markdown-surface h1 {
+  font-size: var(--font-size-title);
+  line-height: var(--line-height-title);
+}
+.markdown-surface ul,
+.markdown-surface ol {
+  padding-left: 1.6em;
+  list-style-position: outside;
+}
+.markdown-surface ul {
+  list-style-type: disc;
+}
+.markdown-surface ul ul {
+  list-style-type: circle;
+}
+.markdown-surface ul ul ul {
+  list-style-type: square;
+}
+.markdown-surface ol {
+  list-style-type: decimal;
+}
+.markdown-surface li + li,
+.markdown-surface li > ul,
+.markdown-surface li > ol {
+  margin-top: 0.25em;
+}
+.markdown-surface blockquote {
+  margin-left: 0;
+  padding-left: 0.8em;
+  border-left: 2px solid hsl(var(--border));
+  color: hsl(var(--muted-foreground));
+}
+.markdown-surface pre {
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 8px 10px;
+  background: hsl(var(--muted));
+  font-size: var(--font-size-caption);
+  line-height: 1.5;
+}
+.markdown-surface :not(pre) > code {
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  background: hsl(var(--muted));
+  font-size: 0.92em;
+}
+.markdown-surface pre code {
+  padding: 0;
+  background: transparent;
+  font-size: inherit;
+}
+.markdown-surface hr {
+  border: 0;
+  border-top: 1px solid hsl(var(--border));
+}
+.markdown-surface a {
+  color: hsl(var(--primary));
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.markdown-surface a:focus-visible {
+  border-radius: 2px;
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: 2px;
+}
+.markdown-surface a code {
+  padding: 0;
+  background: transparent;
+}
+
+/* Shared syntax highlight tokens (codeHighlight.ts) */
+.code-tok-comment {
+  color: #6a737d;
+  font-style: italic;
+}
+.code-tok-string {
+  color: #0a6e31;
+}
+.code-tok-number {
+  color: #0550ae;
+}
+.code-tok-keyword {
+  color: #cf222e;
+}
+.code-tok-type {
+  color: #8250df;
+}
+.code-tok-property {
+  color: #953800;
+}
+.code-tok-flag {
+  color: #0969da;
+}
+.code-tok-diff-add {
+  color: #116329;
+  background: rgba(46, 160, 67, 0.14);
+}
+.code-tok-diff-del {
+  color: #82071e;
+  background: rgba(248, 81, 73, 0.14);
+}
+.code-tok-diff-hunk {
+  color: #0550ae;
+  font-weight: 500;
+}
+.dark .code-tok-comment {
+  color: #8b949e;
+}
+.dark .code-tok-string {
+  color: #7ee787;
+}
+.dark .code-tok-number {
+  color: #79c0ff;
+}
+.dark .code-tok-keyword {
+  color: #ff7b72;
+}
+.dark .code-tok-type {
+  color: #d2a8ff;
+}
+.dark .code-tok-property {
+  color: #ffa657;
+}
+.dark .code-tok-flag {
+  color: #79c0ff;
+}
+.dark .code-tok-diff-add {
+  color: #7ee787;
+  background: rgba(46, 160, 67, 0.2);
+}
+.dark .code-tok-diff-del {
+  color: #ffa198;
+  background: rgba(248, 81, 73, 0.2);
+}
+.dark .code-tok-diff-hunk {
+  color: #79c0ff;
+}

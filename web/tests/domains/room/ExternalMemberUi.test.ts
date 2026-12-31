@@ -162,11 +162,13 @@ describe("External member UI (T03)", () => {
     };
 
     const zhHtml = await renderIdentity(external, "zh-CN");
-    expect(zhHtml).toContain("member-external-badge");
+    expect(zhHtml).toContain("status-badge member-external-badge");
+    expect(zhHtml).toContain('data-tone="info"');
     expect(zhHtml).toContain("外部</span>");
 
     const enHtml = await renderIdentity(external, "en");
-    expect(enHtml).toContain("member-external-badge");
+    expect(enHtml).toContain("status-badge member-external-badge");
+    expect(enHtml).toContain('data-tone="info"');
     expect(enHtml).toContain("External</span>");
 
     expect(await renderIdentity(managed, "zh-CN")).not.toContain("member-external-badge");

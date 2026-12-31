@@ -9,7 +9,7 @@
       {{ t("workspace.markdown.empty") }}
     </div>
     <!-- eslint-disable-next-line vue/no-v-html -->
-    <article v-else class="ws-markdown-body" v-html="renderedHtml" />
+    <article v-else class="ws-markdown-body markdown-surface" v-html="renderedHtml" />
   </div>
 </template>
 
@@ -339,14 +339,6 @@
     padding-left: 24px;
   }
 
-  .ws-markdown-body :deep(ul) {
-    list-style: disc;
-  }
-
-  .ws-markdown-body :deep(ol) {
-    list-style: decimal;
-  }
-
   .ws-markdown-body :deep(li) {
     margin: 4px 0;
   }
@@ -365,7 +357,6 @@
   }
 
   .ws-markdown-body :deep(a) {
-    color: hsl(var(--primary));
     text-decoration: none;
   }
 
@@ -381,12 +372,13 @@
     border-radius: var(--radius-sm);
   }
 
-  .ws-markdown-body :deep(code) {
-    padding: 2px 5px;
-    border-radius: var(--radius-xs);
-    background: hsl(var(--muted));
+  .ws-markdown-body :deep(:not(pre) > code) {
     font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
     font-size: 0.9em;
+  }
+
+  .ws-markdown-body :deep(:not(pre):not(a) > code) {
+    padding: 2px 5px;
   }
 
   .ws-markdown-body :deep(table) {
@@ -412,8 +404,6 @@
 
   .ws-markdown-body :deep(hr) {
     margin: 22px 0;
-    border: 0;
-    border-top: 1px solid hsl(var(--border));
   }
 
   .ws-markdown-body :deep(.ws-md-code-block) {
@@ -465,94 +455,6 @@
   }
 
   .ws-markdown-body :deep(.ws-md-code-block pre code) {
-    padding: 0;
-    background: transparent;
     font-size: 13px;
-  }
-
-  .ws-markdown-body :deep(.code-tok-comment) {
-    color: #6a737d;
-    font-style: italic;
-  }
-
-  .ws-markdown-body :deep(.code-tok-string) {
-    color: #0a6e31;
-  }
-
-  .ws-markdown-body :deep(.code-tok-number) {
-    color: #0550ae;
-  }
-
-  .ws-markdown-body :deep(.code-tok-keyword) {
-    color: #2563eb;
-  }
-
-  .ws-markdown-body :deep(.code-tok-type) {
-    color: #7c3aed;
-  }
-
-  .ws-markdown-body :deep(.code-tok-property) {
-    color: #953800;
-  }
-
-  .ws-markdown-body :deep(.code-tok-flag) {
-    color: #0969da;
-  }
-
-  .ws-markdown-body :deep(.code-tok-diff-add) {
-    color: #116329;
-    background: rgba(46, 160, 67, 0.14);
-  }
-
-  .ws-markdown-body :deep(.code-tok-diff-del) {
-    color: #82071e;
-    background: rgba(248, 81, 73, 0.14);
-  }
-
-  .ws-markdown-body :deep(.code-tok-diff-hunk) {
-    color: #0550ae;
-    font-weight: 500;
-  }
-
-  :global(.dark) .ws-markdown-body :deep(.code-tok-comment) {
-    color: #8b949e;
-  }
-
-  :global(.dark) .ws-markdown-body :deep(.code-tok-string) {
-    color: #7ee787;
-  }
-
-  :global(.dark) .ws-markdown-body :deep(.code-tok-number) {
-    color: #79c0ff;
-  }
-
-  :global(.dark) .ws-markdown-body :deep(.code-tok-keyword) {
-    color: #ff7b72;
-  }
-
-  :global(.dark) .ws-markdown-body :deep(.code-tok-type) {
-    color: #d2a8ff;
-  }
-
-  :global(.dark) .ws-markdown-body :deep(.code-tok-property) {
-    color: #ffa657;
-  }
-
-  :global(.dark) .ws-markdown-body :deep(.code-tok-flag) {
-    color: #79c0ff;
-  }
-
-  :global(.dark) .ws-markdown-body :deep(.code-tok-diff-add) {
-    color: #7ee787;
-    background: rgba(46, 160, 67, 0.2);
-  }
-
-  :global(.dark) .ws-markdown-body :deep(.code-tok-diff-del) {
-    color: #ffa198;
-    background: rgba(248, 81, 73, 0.2);
-  }
-
-  :global(.dark) .ws-markdown-body :deep(.code-tok-diff-hunk) {
-    color: #79c0ff;
   }
 </style>

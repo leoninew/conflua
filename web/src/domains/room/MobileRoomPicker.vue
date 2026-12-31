@@ -78,7 +78,10 @@
               >{{ formatProjectPathSummary(projectDisplayPath(room)) }}</span
             >
           </span>
-          <span v-if="isRoomCollapsed(room.id)" class="mobile-project-collapsed-badge">
+          <span
+            v-if="isRoomCollapsed(room.id)"
+            class="status-badge status-badge-pill mobile-project-collapsed-badge"
+          >
             {{ t("navigation.collapsed") }}
           </span>
           <span class="mobile-project-status" aria-hidden="true">
@@ -560,18 +563,6 @@
   }
   .mobile-project-row.is-collapsed .mobile-project-name {
     color: hsl(var(--muted-foreground));
-  }
-  .mobile-project-collapsed-badge {
-    display: inline-flex;
-    align-items: center;
-    flex: none;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: hsl(var(--muted));
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 500;
   }
   .mobile-project-path {
     overflow: hidden;

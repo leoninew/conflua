@@ -38,7 +38,7 @@
             v-for="action in updateActions"
             :key="action.id"
             type="button"
-            class="about-update-link"
+            class="text-link text-link-caption about-update-link"
             @click="action.run"
           >
             {{ action.label }}
@@ -67,7 +67,7 @@
       @close="changelogOpen = false"
     >
       <!-- eslint-disable-next-line vue/no-v-html -->
-      <div class="about-changelog-body" v-html="changelogHtml" />
+      <div class="about-changelog-body markdown-surface" v-html="changelogHtml" />
     </AppDialog>
   </div>
 </template>
@@ -474,25 +474,7 @@
   .about-update-link {
     display: inline-flex;
     align-items: center;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: hsl(var(--primary));
-    font: inherit;
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
-    text-decoration: none;
     white-space: nowrap;
-    cursor: pointer;
-  }
-  .about-update-link:hover {
-    text-decoration: underline;
-  }
-  .about-update-link:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 2px;
-    border-radius: 3px;
   }
   .about-progress-track {
     width: 100%;
@@ -523,93 +505,8 @@
     color: hsl(var(--foreground) / 0.88);
     overflow-wrap: anywhere;
   }
-  .about-changelog-body :deep(> :first-child) {
-    margin-top: 0;
-  }
-  .about-changelog-body :deep(> :not(:first-child)) {
-    margin-top: 0.7em;
-  }
-  .about-changelog-body :deep(p),
-  .about-changelog-body :deep(h1),
-  .about-changelog-body :deep(h2),
-  .about-changelog-body :deep(h3),
-  .about-changelog-body :deep(h4),
-  .about-changelog-body :deep(h5),
-  .about-changelog-body :deep(h6),
-  .about-changelog-body :deep(ul),
-  .about-changelog-body :deep(ol),
-  .about-changelog-body :deep(blockquote),
   .about-changelog-body :deep(pre) {
-    margin-bottom: 0;
-  }
-  .about-changelog-body :deep(h1),
-  .about-changelog-body :deep(h2),
-  .about-changelog-body :deep(h3),
-  .about-changelog-body :deep(h4),
-  .about-changelog-body :deep(h5),
-  .about-changelog-body :deep(h6) {
-    color: hsl(var(--foreground));
-    font-size: var(--font-size-body);
-    line-height: var(--line-height-body);
-    font-weight: 600;
-  }
-  .about-changelog-body :deep(h1) {
-    font-size: var(--font-size-title);
-    line-height: var(--line-height-title);
-  }
-  .about-changelog-body :deep(ul),
-  .about-changelog-body :deep(ol) {
-    padding-left: 1.6em;
-    list-style-position: outside;
-  }
-  .about-changelog-body :deep(ul) {
-    list-style-type: disc;
-  }
-  .about-changelog-body :deep(ul ul) {
-    list-style-type: circle;
-  }
-  .about-changelog-body :deep(ol) {
-    list-style-type: decimal;
-  }
-  .about-changelog-body :deep(li + li),
-  .about-changelog-body :deep(li > ul),
-  .about-changelog-body :deep(li > ol) {
-    margin-top: 0.25em;
-  }
-  .about-changelog-body :deep(blockquote) {
-    margin-left: 0;
-    padding-left: 0.8em;
-    border-left: 2px solid hsl(var(--border));
-    color: hsl(var(--muted-foreground));
-  }
-  .about-changelog-body :deep(pre) {
-    max-width: 100%;
-    overflow-x: auto;
-    padding: 8px 10px;
     border-radius: var(--radius-sm);
-    background: hsl(var(--muted));
-    font-size: var(--font-size-caption);
-    line-height: 1.5;
-  }
-  .about-changelog-body :deep(:not(pre) > code) {
-    padding: 1px 4px;
-    border-radius: 3px;
-    background: hsl(var(--muted));
-    font-size: 0.92em;
-  }
-  .about-changelog-body :deep(pre code) {
-    padding: 0;
-    background: transparent;
-    font-size: inherit;
-  }
-  .about-changelog-body :deep(hr) {
-    border: 0;
-    border-top: 1px solid hsl(var(--border));
-  }
-  .about-changelog-body :deep(a) {
-    color: hsl(var(--primary));
-    text-decoration: underline;
-    text-underline-offset: 2px;
   }
 </style>
 

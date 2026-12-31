@@ -29,7 +29,7 @@
               </span>
               <span
                 v-if="item.label && item.label !== item.host"
-                class="local-address-adapter-tag"
+                class="status-badge local-address-adapter-tag"
                 :title="item.label"
               >
                 {{ item.label }}
@@ -125,7 +125,11 @@
               <span class="local-address-endpoint-url" :title="item.url">
                 {{ item.url }}
               </span>
-              <span v-if="item.label" class="local-address-adapter-tag" :title="item.label">
+              <span
+                v-if="item.label"
+                class="status-badge local-address-adapter-tag"
+                :title="item.label"
+              >
                 {{ item.label }}
               </span>
               <span
@@ -431,18 +435,11 @@
     color: hsl(var(--foreground));
   }
   .local-address-adapter-tag {
+    display: inline-block;
     flex: 0 1 auto;
     max-width: 96px;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
-    padding: 1px 6px;
-    border-radius: var(--radius-sm);
-    background: hsl(var(--muted) / 0.85);
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 400;
   }
   .local-address-endpoint-empty {
     flex: 1 1 auto;

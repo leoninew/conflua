@@ -224,7 +224,7 @@
         <div class="message-content-shell" :class="{ 'is-collapsed': isCollapsed }">
           <!-- eslint-disable vue/no-v-html -->
           <div
-            class="message-content"
+            class="message-content markdown-surface"
             @click="emit('contentClick', $event)"
             @keydown.enter="emit('contentKeydown', $event)"
             @keydown.space="emit('contentKeydown', $event)"

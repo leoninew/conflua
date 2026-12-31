@@ -181,62 +181,6 @@
   color: hsl(var(--muted-foreground));
 }
 
-.remote-text-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
-  margin-inline: -6px;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: hsl(var(--primary));
-  font: inherit;
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-caption);
-  font-weight: 400;
-  text-decoration: none;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.remote-text-link svg {
-  width: 14px;
-  height: 14px;
-  flex: none;
-}
-
-.remote-text-link:hover:not(:disabled) {
-  background: hsl(var(--primary) / 0.1);
-}
-
-.remote-text-link:focus-visible {
-  outline: 2px solid hsl(var(--primary));
-  outline-offset: 1px;
-}
-
-.remote-text-link:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.remote-text-link-muted {
-  color: hsl(var(--muted-foreground));
-}
-
-.remote-text-link-muted:hover:not(:disabled) {
-  background: hsl(var(--muted));
-  color: hsl(var(--foreground));
-}
-
-.remote-text-link-danger {
-  color: hsl(var(--destructive));
-}
-
-.remote-text-link-danger:hover:not(:disabled) {
-  background: hsl(var(--destructive) / 0.1);
-}
-
 .remote-channel-badge {
   display: inline-flex;
   align-items: center;
@@ -285,13 +229,5 @@
 
   .remote-channel-badge:hover {
     background: hsl(var(--muted));
-  }
-}
-
-@media (hover: none), (pointer: coarse) {
-  .remote-text-link {
-    min-height: 38px;
-    padding: 6px 8px;
-    margin-inline: -8px;
   }
 }

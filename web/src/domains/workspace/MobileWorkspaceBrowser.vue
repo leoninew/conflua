@@ -206,7 +206,11 @@
                 </span>
               </span>
               <span class="mwb-change-group-meta">
-                <span class="mwb-kind-badge" :data-kind="group.kind">
+                <span
+                  class="status-badge status-badge-sm mwb-kind-badge"
+                  :data-kind="group.kind"
+                  :data-tone="group.kind === 'worktree' ? 'info' : undefined"
+                >
                   {{
                     group.kind === "main"
                       ? t("workspace.sidebar.rootMainBadge")
@@ -327,7 +331,7 @@
                 </span>
                 <span
                   v-if="hasMultipleRoots && match.rootId !== effectiveRootId"
-                  class="mwb-root-pill"
+                  class="status-badge status-badge-sm mwb-root-pill"
                 >
                   {{
                     workspace.getRootBadgeLabel(match.rootId, t("workspace.sidebar.rootMainBadge"))
@@ -452,7 +456,11 @@
           <span class="mwb-sheet-item-copy">
             <span class="mwb-sheet-item-head">
               <span class="mwb-sheet-item-title">{{ root.label }}</span>
-              <span class="mwb-kind-badge" :data-kind="root.kind">
+              <span
+                class="status-badge status-badge-sm mwb-kind-badge"
+                :data-kind="root.kind"
+                :data-tone="root.kind === 'worktree' ? 'info' : undefined"
+              >
                 {{
                   root.kind === "main"
                     ? t("workspace.sidebar.rootMainBadge")
@@ -1255,7 +1263,7 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
-    padding-bottom: max(16px, env(safe-area-inset-bottom));
+    padding-bottom: 16px;
   }
 
   .mwb-pull-indicator {
@@ -1390,25 +1398,6 @@
   }
 
   .mwb-status-badge[data-tone="renamed"] {
-    color: hsl(var(--primary));
-  }
-
-  .mwb-root-pill,
-  .mwb-kind-badge {
-    flex-shrink: 0;
-    padding: 1px 6px;
-    border: 1px solid hsl(var(--border));
-    border-radius: var(--radius-xs);
-    background: hsl(var(--muted) / 0.7);
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: 1.4;
-    font-weight: 500;
-  }
-
-  .mwb-kind-badge[data-kind="worktree"] {
-    border-color: hsl(var(--primary) / 0.25);
-    background: hsl(var(--primary) / 0.08);
     color: hsl(var(--primary));
   }
 

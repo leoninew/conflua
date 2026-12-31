@@ -24,14 +24,18 @@
         <span v-else class="activity-turn-prompt">
           {{ promptPreview || t("terminal.activity.turnFallbackTitle") }}
         </span>
-        <span v-if="turn.hasImages" class="activity-chip">
+        <span v-if="turn.hasImages" class="status-badge activity-chip">
           {{ t("terminal.activity.turnImages") }}
         </span>
       </div>
 
       <div class="activity-turn-meta">
         <span v-if="durationLabel" class="activity-turn-duration">{{ durationLabel }}</span>
-        <span class="activity-turn-status" :data-status="turn.status">
+        <span
+          class="status-badge activity-turn-status"
+          :data-status="turn.status"
+          :data-tone="turnStatusTone"
+        >
           {{ t(`terminal.activity.turnStatus.${turn.status}`) }}
         </span>
       </div>
@@ -67,7 +71,7 @@
             <AppIcon name="alert-circle" />
           </span>
           <span class="activity-error-text">{{ item.message }}</span>
-          <span v-if="item.willRetry" class="activity-chip">
+          <span v-if="item.willRetry" class="status-badge activity-chip">
             {{ t("terminal.activity.errorRetrying") }}
           </span>
         </div>
@@ -115,6 +119,21 @@
   const promptExpanded = ref(false);
 
   const visibleItems = computed(() => filterTurnItems(props.turn, props.filterMode));
+
+  const turnStatusTone = computed(() => {
+    switch (props.turn.status) {
+      case "running":
+        return "info";
+      case "completed":
+        return "success";
+      case "failed":
+        return "danger";
+      case "cancelled":
+        return "warning";
+      default:
+        return undefined;
+    }
+  });
 
   const promptPreview = computed(() => {
     const raw = props.turn.prompt?.trim();

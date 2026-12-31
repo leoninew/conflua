@@ -477,7 +477,7 @@ describe("AgentSettingsCard & AgentLifecyclePanel (in-page tabs, no modal)", () 
     expect(html).toContain("（退出码 1）");
     expect(html).toContain("curl: (7) Failed to connect");
     expect(html).toContain("收起日志");
-    expect(html).toContain('class="agent-lifecycle-inline-link"');
+    expect(html).toContain("text-link text-link-inline agent-lifecycle-inline-link");
     expect(html).toContain("重试");
     expect(html).not.toContain('class="agent-lifecycle-actions"');
     expect(html).not.toContain("primary-button");

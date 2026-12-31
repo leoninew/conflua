@@ -36,7 +36,7 @@
 
           <span
             v-if="workspace.needsRootDisambiguation(tab)"
-            class="ws-tab-root-pill"
+            class="status-badge status-badge-sm ws-tab-root-pill"
             data-testid="ws-tab-root-pill"
           >
             {{ workspace.getRootBadgeLabel(tab.rootId, t("workspace.sidebar.rootMainBadge")) }}
@@ -748,17 +748,6 @@
     text-overflow: ellipsis;
   }
 
-  .ws-tab-root-pill {
-    flex-shrink: 0;
-    padding: 0 5px;
-    border-radius: var(--radius-xs);
-    background: hsl(var(--muted));
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: 1.5;
-    font-weight: 400;
-  }
-
   .ws-tab-close {
     display: grid;
     place-items: center;
@@ -801,25 +790,6 @@
     align-items: center;
     gap: 4px;
     flex-shrink: 0;
-  }
-
-  .ws-stat-pill {
-    padding: 1px 5px;
-    border-radius: var(--radius-xs);
-    font-size: var(--font-size-micro);
-    line-height: 1.4;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .ws-stat-pill.is-add {
-    background: hsl(var(--success) / 0.14);
-    color: hsl(var(--success));
-  }
-
-  .ws-stat-pill.is-del {
-    background: hsl(var(--destructive) / 0.12);
-    color: hsl(var(--destructive));
   }
 
   .ws-sub-bar-right {

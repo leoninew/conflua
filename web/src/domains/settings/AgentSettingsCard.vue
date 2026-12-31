@@ -155,7 +155,7 @@
             <button
               v-if="!setupItem.detectedDefaultPath"
               type="button"
-              class="agent-settings-inline-link"
+              class="text-link text-link-inline"
               :disabled="controlsDisabled"
               @click="selectTab('install')"
             >
@@ -200,7 +200,7 @@
           <span>{{ t("settings.agentSetup.missingConfigHint", { name: agentName }) }}</span>
           <button
             type="button"
-            class="agent-settings-inline-link"
+            class="text-link text-link-inline"
             :disabled="controlsDisabled"
             @click="selectTab('install')"
           >
@@ -330,7 +330,7 @@
 
           <p v-else-if="modelsError" class="field-error agent-models-error-text" role="alert">
             <span>{{ translateMessage(modelsError) }}</span>
-            <button type="button" class="agent-settings-inline-link" @click="loadAllModels(true)">
+            <button type="button" class="text-link text-link-inline" @click="loadAllModels(true)">
               {{ t("common.retry") }}
             </button>
           </p>
@@ -1176,34 +1176,6 @@
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
     font-weight: 400;
-  }
-
-  .agent-settings-inline-link {
-    display: inline;
-    margin-inline-start: 8px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: hsl(var(--primary));
-    font: inherit;
-    text-decoration: none;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .agent-settings-inline-link:hover:not(:disabled) {
-    text-decoration: underline;
-  }
-
-  .agent-settings-inline-link:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 2px;
-  }
-
-  .agent-settings-inline-link:disabled {
-    opacity: 0.55;
-    cursor: not-allowed;
   }
 
   .agent-detected-recovery {

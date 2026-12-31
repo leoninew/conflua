@@ -14,7 +14,9 @@
       <span :class="appearance === 'author' ? 'message-author' : 'member-name'">
         {{ displayMemberName(member, member.id) }}
       </span>
-      <span v-if="isExternal" class="member-external-badge">{{ t("member.externalBadge") }}</span>
+      <span v-if="isExternal" class="status-badge member-external-badge" data-tone="info">{{
+        t("member.externalBadge")
+      }}</span>
     </span>
   </AppTooltip>
 </template>
@@ -82,17 +84,9 @@
 
 <style scoped>
   .member-external-badge {
-    display: inline-flex;
     flex: none;
-    align-items: center;
     padding: 0 5px;
-    border: 1px solid hsl(var(--primary) / 0.28);
-    border-radius: var(--radius-xs);
-    background: hsl(var(--primary) / 0.08);
-    color: hsl(var(--primary));
-    font-size: var(--font-size-caption);
     line-height: 1.4;
     font-weight: 500;
-    white-space: nowrap;
   }
 </style>

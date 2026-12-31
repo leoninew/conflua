@@ -14,7 +14,12 @@
           >
             <AppIcon v-if="item.icon" :name="item.icon" />
             <span class="settings-index-link-label">{{ t(item.label) }}</span>
-            <span v-if="item.badge" class="settings-index-badge">{{ item.badge }}</span>
+            <span
+              v-if="item.badge"
+              class="status-badge status-badge-count settings-index-badge"
+              data-tone="warning"
+              >{{ item.badge }}</span
+            >
             <span v-else-if="item.hint" class="settings-index-hint">{{ t(item.hint) }}</span>
           </a>
         </li>
@@ -103,22 +108,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .settings-index-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    flex: none;
-    min-width: 20px;
-    height: 20px;
-    padding: 0 5px;
-    border-radius: 4px;
-    background: hsl(var(--warning) / 0.18);
-    color: hsl(var(--warning));
-    font-size: var(--font-size-micro);
-    line-height: var(--line-height-micro);
-    font-weight: 400;
-    font-variant-numeric: tabular-nums;
   }
   .settings-index-hint {
     flex: none;

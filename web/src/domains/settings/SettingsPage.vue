@@ -14,7 +14,8 @@
           <span>{{ t(group.label) }}</span>
           <span
             v-if="group.id === 'connection' && pendingCount > 0"
-            class="settings-mobile-tab-badge"
+            class="status-badge status-badge-count settings-mobile-tab-badge"
+            data-tone="warning"
             >{{ pendingCount }}</span
           >
         </button>
@@ -33,7 +34,12 @@
           @click="selectSection(activeGroup, item.id, $event.detail === 0)"
         >
           <span>{{ t(item.label) }}</span>
-          <span v-if="item.badge" class="settings-mobile-tab-badge">{{ item.badge }}</span>
+          <span
+            v-if="item.badge"
+            class="status-badge status-badge-count settings-mobile-tab-badge"
+            data-tone="warning"
+            >{{ item.badge }}</span
+          >
         </button>
       </div>
     </div>
@@ -660,20 +666,6 @@
       border-bottom-color: hsl(var(--primary));
       color: hsl(var(--primary));
       font-weight: 500;
-    }
-    .settings-mobile-tab-badge {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      min-width: 18px;
-      height: 18px;
-      padding: 0 4px;
-      border-radius: 4px;
-      background: hsl(var(--warning) / 0.18);
-      color: hsl(var(--warning));
-      font-size: var(--font-size-micro);
-      line-height: var(--line-height-micro);
-      font-weight: 400;
     }
     .settings-mobile-sections {
       display: flex;

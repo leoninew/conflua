@@ -24,7 +24,7 @@
         </h2>
         <span
           v-if="member?.kind === 'agent'"
-          class="detail-presence member-activity-presence"
+          class="status-badge detail-presence member-activity-presence"
           :data-presence="member.presence"
         >
           {{ t(`sidebar.${member.presence}`) }}

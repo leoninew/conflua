@@ -362,6 +362,22 @@ markdown.renderer.rules.text = (tokens, index, _options, environment) => {
     markdown.utils.escapeHtml,
   );
 };
+function isInsideLink(tokens: readonly { type: string }[], index: number): boolean {
+  let depth = 0;
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const token = tokens[i]!;
+    if (token.type === "link_close") {
+      depth += 1;
+    } else if (token.type === "link_open") {
+      if (depth === 0) {
+        return true;
+      }
+      depth -= 1;
+    }
+  }
+  return false;
+}
+
 markdown.renderer.rules.code_inline = (tokens, index, _options, environment, renderer) => {
   const token = tokens[index];
   const env = environment as MessageEnvironment | undefined;
@@ -370,7 +386,7 @@ markdown.renderer.rules.code_inline = (tokens, index, _options, environment, ren
     env?.highlightKeyword ?? "",
     markdown.utils.escapeHtml,
   );
-  if (env?.enableWorkspaceFileLinks) {
+  if (env?.enableWorkspaceFileLinks && !isInsideLink(tokens, index)) {
     const fileRef = parseWorkspaceFileReference(token.content);
     if (fileRef) {
       return `<code class="message-workspace-file-link" role="button" tabindex="0" ${buildWorkspaceAttrs(fileRef)}>${content}</code>`;

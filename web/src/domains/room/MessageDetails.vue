@@ -487,7 +487,7 @@
                 <dd>
                   <button
                     type="button"
-                    class="detail-action-link"
+                    class="text-link text-link-caption"
                     :aria-label="t('terminal.openMember', { name: member.name })"
                     :title="t('terminal.openMember', { name: member.name })"
                     @click="$emit('openActivity', member)"
@@ -519,7 +519,7 @@
               <AppTooltip v-else :text="t('channel.switch', { name: boundChannelLabel(bound) })">
                 <button
                   type="button"
-                  class="detail-action-link detail-channel-item-link"
+                  class="text-link text-link-caption detail-channel-item-link"
                   :disabled="busy"
                   :aria-label="t('channel.switch', { name: boundChannelLabel(bound) })"
                   @click="$emit('selectChannel', bound.id)"

@@ -5,7 +5,11 @@
   </div>
   <div v-else-if="node?.error" class="ws-branch-state is-error" :style="indentStyle">
     <span>{{ t("workspace.sidebar.treeError") }}</span>
-    <button type="button" class="ws-retry-link" @click="workspace.loadDir(rootId, path, true)">
+    <button
+      type="button"
+      class="text-link text-link-caption ws-retry-link"
+      @click="workspace.loadDir(rootId, path, true)"
+    >
       {{ t("workspace.sidebar.retry") }}
     </button>
   </div>
@@ -280,11 +284,6 @@
   }
 
   .ws-retry-link {
-    border: 0;
-    background: transparent;
-    color: hsl(var(--primary));
-    font-size: var(--font-size-caption);
-    padding: 0;
     text-decoration: underline;
   }
 

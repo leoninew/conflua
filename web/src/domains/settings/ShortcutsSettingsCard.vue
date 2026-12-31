@@ -146,7 +146,7 @@
                   </span>
                   <button
                     type="button"
-                    class="shortcuts-conflict-link"
+                    class="text-link text-link-inline"
                     data-action="replace-conflict"
                     @mousedown.prevent
                     @click="confirmConflict"
@@ -155,7 +155,7 @@
                   </button>
                   <button
                     type="button"
-                    class="shortcuts-conflict-link is-muted"
+                    class="text-link text-link-inline is-muted"
                     data-action="cancel-conflict"
                     @mousedown.prevent
                     @click="cancelConflict"
@@ -765,36 +765,5 @@
     color: hsl(var(--foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
-  }
-
-  .shortcuts-conflict-link {
-    display: inline;
-    margin-inline-start: 8px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: hsl(var(--primary));
-    font: inherit;
-    text-decoration: none;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .shortcuts-conflict-link:hover {
-    text-decoration: underline;
-  }
-
-  .shortcuts-conflict-link:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 2px;
-  }
-
-  .shortcuts-conflict-link.is-muted {
-    color: hsl(var(--muted-foreground));
-  }
-
-  .shortcuts-conflict-link.is-muted:hover {
-    color: hsl(var(--foreground));
   }
 </style>

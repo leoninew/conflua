@@ -27,7 +27,7 @@
         >
           {{ displayTitle }}
         </span>
-        <span v-if="confluaDisplay?.badgeText" class="activity-chip">
+        <span v-if="confluaDisplay?.badgeText" class="status-badge activity-chip">
           {{ confluaDisplay.badgeText }}
         </span>
         <span
@@ -37,7 +37,7 @@
         >
           {{ confluaDisplay.previewText }}
         </span>
-        <span v-else-if="fileCountChip" class="activity-chip">
+        <span v-else-if="fileCountChip" class="status-badge activity-chip">
           {{ fileCountChip }}
         </span>
       </span>
@@ -45,8 +45,8 @@
       <span class="activity-step-meta">
         <span
           v-if="item.exitCode !== undefined"
-          class="activity-chip"
-          :class="{ 'is-error': item.exitCode !== 0 }"
+          class="status-badge activity-chip"
+          :data-tone="item.exitCode !== 0 ? 'danger' : undefined"
         >
           {{ t("terminal.activity.stepExitCode", { code: item.exitCode }) }}
         </span>

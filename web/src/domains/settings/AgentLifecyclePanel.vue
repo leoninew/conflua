@@ -117,7 +117,7 @@
           <button
             v-if="showResultRetryLink"
             type="button"
-            class="agent-lifecycle-inline-link"
+            class="text-link text-link-inline agent-lifecycle-inline-link"
             @click="emit('dismissResult')"
           >
             {{ t("common.retry") }}
@@ -284,7 +284,7 @@
         <div v-if="item.status === 'missing'" class="agent-lifecycle-actions">
           <button
             type="button"
-            class="agent-lifecycle-text-action"
+            class="text-link is-muted agent-lifecycle-text-action"
             @click="emit('navigateTab', 'config')"
           >
             {{ t("settings.agentSetup.manualPathToggle") }}
@@ -397,7 +397,7 @@
         <div v-if="item.status === 'missing'" class="agent-lifecycle-actions">
           <button
             type="button"
-            class="agent-lifecycle-text-action"
+            class="text-link is-muted agent-lifecycle-text-action"
             @click="emit('navigateTab', 'config')"
           >
             {{ t("settings.agentSetup.manualPathToggle") }}
@@ -532,7 +532,7 @@
         <button
           v-if="item.status !== 'installed'"
           type="button"
-          class="agent-lifecycle-inline-link"
+          class="text-link text-link-inline agent-lifecycle-inline-link"
           @click="emit('navigateTab', 'install')"
         >
           {{ t("settings.agentSetup.goToInstallAction") }}
@@ -1065,24 +1065,13 @@
 
   .agent-lifecycle-text-action {
     padding: 2px 0;
-    border: 0;
-    background: transparent;
-    color: hsl(var(--muted-foreground));
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
-    font-weight: 400;
-    cursor: pointer;
     transition: color 120ms ease;
   }
 
-  .agent-lifecycle-text-action:hover {
-    color: hsl(var(--foreground));
-  }
-
-  .agent-lifecycle-text-action:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 2px;
-    border-radius: var(--radius-xs);
+  .agent-lifecycle-text-action:hover:not(:disabled) {
+    text-decoration: none;
   }
 
   .agent-lifecycle-caption {
@@ -1187,29 +1176,6 @@
     font-size: var(--font-size-body);
     line-height: var(--line-height-body);
     font-weight: 400;
-  }
-
-  .agent-lifecycle-inline-link {
-    display: inline;
-    margin-inline-start: 8px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: hsl(var(--primary));
-    font: inherit;
-    text-decoration: none;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .agent-lifecycle-inline-link:hover {
-    text-decoration: underline;
-  }
-
-  .agent-lifecycle-inline-link:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: 2px;
   }
 
   .agent-lifecycle-result-path {

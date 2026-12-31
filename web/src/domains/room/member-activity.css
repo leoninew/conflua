@@ -74,9 +74,6 @@
 }
 
 .member-activity-presence {
-  padding: 1px 7px;
-  border-radius: var(--radius-xs);
-  background: hsl(var(--muted));
   font-weight: 500;
 }
 
@@ -330,34 +327,8 @@
 }
 
 .activity-turn-status {
-  padding: 1px 7px;
-  border-radius: var(--radius-xs);
-  background: hsl(var(--muted));
-  color: hsl(var(--muted-foreground));
-  font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
   font-weight: 500;
-  white-space: nowrap;
-}
-
-.activity-turn-status[data-status="running"] {
-  background: hsl(var(--primary) / 0.12);
-  color: hsl(var(--primary));
-}
-
-.activity-turn-status[data-status="completed"] {
-  background: hsl(var(--success) / 0.14);
-  color: hsl(var(--success));
-}
-
-.activity-turn-status[data-status="failed"] {
-  background: hsl(var(--destructive) / 0.14);
-  color: hsl(var(--destructive));
-}
-
-.activity-turn-status[data-status="cancelled"] {
-  background: hsl(var(--warning) / 0.16);
-  color: hsl(var(--warning));
 }
 
 .activity-turn-items {
@@ -368,22 +339,10 @@
 }
 
 .activity-chip {
-  display: inline-flex;
-  align-items: center;
   padding: 0 6px;
-  border-radius: var(--radius-xs);
-  background: hsl(var(--muted));
-  color: hsl(var(--muted-foreground));
-  font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
   font-weight: 500;
-  white-space: nowrap;
   flex-shrink: 0;
-}
-
-.activity-chip.is-error {
-  background: hsl(var(--destructive) / 0.14);
-  color: hsl(var(--destructive));
 }
 
 .activity-row-trigger {
@@ -404,6 +363,11 @@
 
 .activity-row-trigger:hover:not(:disabled) {
   background: hsl(var(--muted) / 0.65);
+}
+
+.member-activity-drawer .activity-row-trigger:focus-visible {
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: -2px;
 }
 
 .activity-row-trigger.is-static {
@@ -449,7 +413,8 @@
 
 /* Reasoning row */
 .activity-reasoning-row {
-  border: 1px solid hsl(var(--border) / 0.65);
+  border: 1px solid transparent;
+  border-inline-start: 2px solid hsl(var(--border));
   border-radius: var(--radius-sm);
   background: hsl(var(--muted) / 0.35);
   overflow: hidden;
@@ -457,6 +422,7 @@
 
 .activity-reasoning-row.is-running {
   border-color: hsl(var(--primary) / 0.4);
+  border-inline-start-color: hsl(var(--primary));
 }
 
 .activity-reasoning-label {
@@ -473,7 +439,8 @@
 
 /* Step row */
 .activity-step-row {
-  border: 1px solid hsl(var(--border) / 0.8);
+  border: 1px solid transparent;
+  border-inline-start: 2px solid hsl(var(--border));
   border-radius: var(--radius-sm);
   background: hsl(var(--card) / 0.72);
   overflow: hidden;
@@ -481,10 +448,12 @@
 
 .activity-step-row.is-running {
   border-color: hsl(var(--primary) / 0.4);
+  border-inline-start-color: hsl(var(--primary));
 }
 
 .activity-step-row.is-failed {
   border-color: hsl(var(--destructive) / 0.5);
+  border-inline-start-color: hsl(var(--destructive));
   background: color-mix(in srgb, hsl(var(--destructive)) 4%, hsl(var(--card)));
 }
 
@@ -863,26 +832,8 @@
   font-style: italic;
 }
 
-.activity-markdown > :first-child {
-  margin-top: 0;
-}
-
 .activity-markdown > :not(:first-child) {
   margin-top: 0.65em;
-}
-
-.activity-markdown p,
-.activity-markdown h1,
-.activity-markdown h2,
-.activity-markdown h3,
-.activity-markdown h4,
-.activity-markdown h5,
-.activity-markdown h6,
-.activity-markdown ul,
-.activity-markdown ol,
-.activity-markdown blockquote,
-.activity-markdown pre {
-  margin-bottom: 0;
 }
 
 .activity-markdown h1,
@@ -891,10 +842,8 @@
 .activity-markdown h4,
 .activity-markdown h5,
 .activity-markdown h6 {
-  color: hsl(var(--foreground));
   font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
-  font-weight: 600;
 }
 
 .activity-markdown h1 {
@@ -905,58 +854,18 @@
 .activity-markdown ul,
 .activity-markdown ol {
   padding-left: 1.5em;
-  list-style-position: outside;
-}
-
-.activity-markdown ul {
-  list-style-type: disc;
-}
-
-.activity-markdown ol {
-  list-style-type: decimal;
-}
-
-.activity-markdown li + li {
-  margin-top: 0.25em;
-}
-
-.activity-markdown blockquote {
-  margin-left: 0;
-  padding-left: 0.8em;
-  border-left: 2px solid hsl(var(--border));
-  color: hsl(var(--muted-foreground));
 }
 
 .activity-markdown pre {
-  max-width: 100%;
-  overflow-x: auto;
-  padding: 8px 10px;
   border: 1px solid hsl(var(--border) / 0.75);
   border-radius: var(--radius-xs);
   background: hsl(var(--muted) / 0.7);
   font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
-  font-size: var(--font-size-caption);
   line-height: var(--line-height-caption);
 }
 
 .activity-markdown :not(pre) > code {
-  padding: 1px 4px;
-  border-radius: var(--radius-xs);
-  background: hsl(var(--muted));
   font-family: "Cascadia Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
-  font-size: 0.92em;
-}
-
-.activity-markdown pre code {
-  padding: 0;
-  background: transparent;
-  font-size: inherit;
-}
-
-.activity-markdown a {
-  color: hsl(var(--primary));
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 
 .activity-markdown table {

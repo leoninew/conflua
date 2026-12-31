@@ -19,7 +19,7 @@
       </button>
     </div>
     <!-- eslint-disable-next-line vue/no-v-html -->
-    <div class="activity-markdown" v-html="renderedHtml" />
+    <div class="activity-markdown markdown-surface" v-html="renderedHtml" />
   </article>
 </template>
 

@@ -3,6 +3,7 @@
 @import "./styles/controls.css";
 @import "./styles/overlays.css";
 @import "./styles/entity-card.css";
+@import "./styles/markdown.css";
 @config "../tailwind.config.js";
 
 @layer base {

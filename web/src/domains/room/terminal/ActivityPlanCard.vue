@@ -10,7 +10,7 @@
         <AppIcon name="list-checks" />
       </span>
       <span class="activity-plan-title">{{ t("terminal.activity.planTitle") }}</span>
-      <span class="activity-chip activity-plan-progress">
+      <span class="status-badge activity-chip activity-plan-progress">
         {{
           t("terminal.activity.planProgress", {
             completed: completedCount,

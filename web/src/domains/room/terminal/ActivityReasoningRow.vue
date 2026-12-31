@@ -24,7 +24,7 @@
     </button>
     <div v-if="expanded && renderedHtml" class="activity-reasoning-body">
       <!-- eslint-disable-next-line vue/no-v-html -->
-      <div class="activity-markdown is-reasoning" v-html="renderedHtml" />
+      <div class="activity-markdown markdown-surface is-reasoning" v-html="renderedHtml" />
     </div>
   </div>
 </template>

@@ -22,10 +22,15 @@
       <div class="ws-mv-title-group">
         <div class="ws-mv-title-row">
           <span class="ws-mv-title" :title="currentEntry.path">{{ entryName }}</span>
-          <span v-if="currentEntry.viewKind === 'diff'" class="ws-mv-mode-pill">Diff</span>
+          <span
+            v-if="currentEntry.viewKind === 'diff'"
+            class="status-badge status-badge-sm ws-mv-mode-pill"
+            data-tone="info"
+            >Diff</span
+          >
         </div>
         <div class="ws-mv-subtitle-row">
-          <span class="ws-mv-root-pill">{{ rootBadgeLabel }}</span>
+          <span class="status-badge status-badge-sm ws-mv-root-pill">{{ rootBadgeLabel }}</span>
           <span class="ws-mv-subtitle">{{ headerSubtitle }}</span>
         </div>
       </div>
@@ -1148,33 +1153,11 @@
     font-weight: 600;
   }
 
-  .ws-mv-mode-pill {
-    flex-shrink: 0;
-    padding: 1px 5px;
-    border-radius: var(--radius-xs);
-    background: hsl(var(--primary) / 0.12);
-    color: hsl(var(--primary));
-    font-size: var(--font-size-micro);
-    line-height: 1.3;
-    font-weight: 600;
-  }
-
   .ws-mv-subtitle-row {
     display: flex;
     align-items: center;
     gap: 6px;
     min-width: 0;
-  }
-
-  .ws-mv-root-pill {
-    flex-shrink: 0;
-    padding: 0 5px;
-    border-radius: var(--radius-xs);
-    background: hsl(var(--muted));
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: 1.4;
-    font-weight: 500;
   }
 
   .ws-mv-subtitle {
@@ -1272,25 +1255,6 @@
     align-items: center;
     gap: 4px;
     flex-shrink: 0;
-  }
-
-  .ws-stat-pill {
-    padding: 1px 5px;
-    border-radius: var(--radius-xs);
-    font-size: var(--font-size-micro);
-    line-height: 1.4;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .ws-stat-pill.is-add {
-    background: hsl(var(--success) / 0.14);
-    color: hsl(var(--success));
-  }
-
-  .ws-stat-pill.is-del {
-    background: hsl(var(--destructive) / 0.12);
-    color: hsl(var(--destructive));
   }
 
   .ws-mv-diff-nav {
@@ -1544,92 +1508,6 @@
     white-space: pre-wrap;
     overflow-wrap: anywhere;
     word-break: break-word;
-  }
-
-  .ws-mv-code-viewer :deep(.code-tok-comment) {
-    color: #6a737d;
-    font-style: italic;
-  }
-
-  .ws-mv-code-viewer :deep(.code-tok-string) {
-    color: #0a6e31;
-  }
-
-  .ws-mv-code-viewer :deep(.code-tok-number) {
-    color: #0550ae;
-  }
-
-  .ws-mv-code-viewer :deep(.code-tok-keyword) {
-    color: #2563eb;
-  }
-
-  .ws-mv-code-viewer :deep(.code-tok-type) {
-    color: #7c3aed;
-  }
-
-  .ws-mv-code-viewer :deep(.code-tok-property) {
-    color: #953800;
-  }
-
-  .ws-mv-code-viewer :deep(.code-tok-flag) {
-    color: #0969da;
-  }
-
-  .ws-mv-code-viewer :deep(.code-tok-diff-add) {
-    color: #116329;
-    background: rgba(46, 160, 67, 0.14);
-  }
-
-  .ws-mv-code-viewer :deep(.code-tok-diff-del) {
-    color: #82071e;
-    background: rgba(248, 81, 73, 0.14);
-  }
-
-  .ws-mv-code-viewer :deep(.code-tok-diff-hunk) {
-    color: #0550ae;
-    font-weight: 500;
-  }
-
-  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-comment) {
-    color: #8b949e;
-  }
-
-  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-string) {
-    color: #7ee787;
-  }
-
-  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-number) {
-    color: #79c0ff;
-  }
-
-  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-keyword) {
-    color: #ff7b72;
-  }
-
-  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-type) {
-    color: #d2a8ff;
-  }
-
-  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-property) {
-    color: #ffa657;
-  }
-
-  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-flag) {
-    color: #79c0ff;
-  }
-
-  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-diff-add) {
-    color: #7ee787;
-    background: rgba(46, 160, 67, 0.2);
-  }
-
-  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-diff-del) {
-    color: #ffa198;
-    background: rgba(248, 81, 73, 0.2);
-  }
-
-  :global(.dark) .ws-mv-code-viewer :deep(.code-tok-diff-hunk) {
-    color: #79c0ff;
   }
 
   .ws-mv-status-bar {

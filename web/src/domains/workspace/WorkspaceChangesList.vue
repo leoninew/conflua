@@ -41,7 +41,11 @@
             aria-hidden="true"
           />
           <span class="ws-group-label">{{ group.rootLabel }}</span>
-          <span class="ws-group-badge" :data-kind="group.kind">
+          <span
+            class="status-badge status-badge-sm ws-group-badge"
+            :data-kind="group.kind"
+            :data-tone="group.kind === 'worktree' ? 'info' : undefined"
+          >
             {{
               group.kind === "main"
                 ? t("workspace.sidebar.rootMainBadge")
@@ -291,24 +295,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .ws-group-badge {
-    flex-shrink: 0;
-    padding: 0 5px;
-    border: 1px solid hsl(var(--border));
-    border-radius: var(--radius-xs);
-    background: hsl(var(--muted) / 0.7);
-    color: hsl(var(--muted-foreground));
-    font-size: var(--font-size-micro);
-    line-height: 1.5;
-    font-weight: 500;
-  }
-
-  .ws-group-badge[data-kind="worktree"] {
-    border-color: hsl(var(--primary) / 0.25);
-    background: hsl(var(--primary) / 0.08);
-    color: hsl(var(--primary));
   }
 
   .ws-group-count {

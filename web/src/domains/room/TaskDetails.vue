@@ -69,7 +69,7 @@
         <button
           v-if="!readonly"
           type="button"
-          class="detail-action-link task-create-action"
+          class="text-link text-link-caption task-create-action"
           :disabled="saving"
           @click="emit('create')"
         >
@@ -106,7 +106,7 @@
               <dd>
                 <button
                   type="button"
-                  class="detail-action-link"
+                  class="text-link text-link-caption"
                   :title="t('tasks.jumpToMessage', { seq: task.sourceMessageSeq })"
                   :aria-label="t('tasks.jumpToMessage', { seq: task.sourceMessageSeq })"
                   @click="emit('openSourceMessage', task.sourceMessageSeq)"

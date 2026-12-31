@@ -46,7 +46,7 @@
     <div v-if="viewMode === 'list'" ref="taskList" class="task-list">
       <div v-if="loadError" role="alert" class="field-error">
         {{ translateMessage(loadError) }}
-        <button type="button" class="detail-action-link" @click="emit('refresh')">
+        <button type="button" class="text-link text-link-caption" @click="emit('refresh')">
           {{ t("common.retry") }}
         </button>
       </div>
@@ -114,7 +114,11 @@
                   <span class="task-seq">T{{ row.task.seq }}</span>
                   <span class="task-title">{{ row.task.title }}</span>
                 </button>
-                <span v-if="row.parentTagLabel" class="task-tag" :title="row.parentTagLabel">
+                <span
+                  v-if="row.parentTagLabel"
+                  class="status-badge task-tag"
+                  :title="row.parentTagLabel"
+                >
                   {{ row.parentTagLabel }}
                 </span>
               </div>
@@ -180,8 +184,8 @@
                   v-for="dep in row.dependencies"
                   :key="dep.id"
                   type="button"
-                  class="task-tag"
-                  :class="dep.statusClass"
+                  class="status-badge task-tag"
+                  :data-tone="dep.tone"
                   :title="dep.title"
                   :aria-label="dep.title"
                   :disabled="dep.disabled"
@@ -250,7 +254,7 @@
       <div v-if="loadError || writeError" class="task-dag-alerts">
         <div v-if="loadError" role="alert" class="field-error">
           {{ translateMessage(loadError) }}
-          <button type="button" class="detail-action-link" @click="emit('refresh')">
+          <button type="button" class="text-link text-link-caption" @click="emit('refresh')">
             {{ t("common.retry") }}
           </button>
         </div>
@@ -416,7 +420,7 @@
                 status: t(`tasks.states.${dep.status}`),
               })
             : t("tasks.dependsOn", { seq: id }),
-          statusClass: dep?.status === "done" ? "task-done" : "task-warning",
+          tone: dep?.status === "done" ? "success" : "warning",
           disabled: !dep,
         };
       });
@@ -697,12 +701,6 @@
     opacity: 0.6;
     cursor: default;
   }
-  .task-warning {
-    color: hsl(var(--warning));
-  }
-  .task-done {
-    color: hsl(var(--success));
-  }
   .task-status-menu {
     padding: 4px;
   }
@@ -743,15 +741,8 @@
     color: hsl(var(--muted-foreground));
   }
   .task-tag {
+    display: inline-block;
     padding: 1px 5px;
-    border-radius: 4px;
-    background: hsl(var(--muted));
-  }
-  .task-tag.task-warning {
-    background: hsl(var(--warning) / 0.09);
-  }
-  .task-tag.task-done {
-    background: hsl(var(--success) / 0.09);
   }
   button.task-tag:hover:not(:disabled) {
     text-decoration: underline;

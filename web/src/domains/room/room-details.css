@@ -184,21 +184,6 @@
   width: 16px;
   height: 16px;
 }
-.detail-action-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: hsl(var(--primary));
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-caption);
-  font-weight: 400;
-}
-.detail-action-link:hover:not(:disabled) {
-  text-decoration: underline;
-}
-.detail-action-link:disabled {
-  opacity: 0.45;
-}
 .message-details-content > .message-detail-section:not(:first-child) {
   margin-top: 24px;
   padding-top: 20px;
