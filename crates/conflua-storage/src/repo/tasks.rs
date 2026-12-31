@@ -717,6 +717,7 @@ impl Storage {
                 )
                 .await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(&task.channel_id);
                 Ok(task.clone())
             }
             DbPool::Postgres(p) => {
@@ -754,6 +755,7 @@ impl Storage {
                 )
                 .await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(&task.channel_id);
                 Ok(task.clone())
             }
         }
@@ -793,7 +795,8 @@ impl Storage {
                         .await?;
                     }
                 }
-                if task != original {
+                let changed = task != original;
+                if changed {
                     task.updated_at = now;
                     validate_task_graph(&existing, &task)?;
                     upsert_task_sqlite_conn(&mut tx, &task).await?;
@@ -801,6 +804,9 @@ impl Storage {
                         .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if changed {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(task)
             }
             DbPool::Postgres(p) => {
@@ -826,13 +832,17 @@ impl Storage {
                         .await?;
                     }
                 }
-                if task != original {
+                let changed = task != original;
+                if changed {
                     task.updated_at = now;
                     validate_task_graph(&existing, &task)?;
                     upsert_task_pg_conn(&mut tx, &task).await?;
                     append_task_event_pg_conn(&mut tx, room_id, channel_id, task_id, now).await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if changed {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(task)
             }
         }
@@ -857,6 +867,9 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if emit_event {
+                    self.notify_channel_event(&task.channel_id);
+                }
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
@@ -875,6 +888,9 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if emit_event {
+                    self.notify_channel_event(&task.channel_id);
+                }
             }
         }
         Ok(())
@@ -929,6 +945,9 @@ impl Storage {
                         .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if emit_event {
+                    self.notify_channel_event(channel_id);
+                }
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
@@ -959,6 +978,9 @@ impl Storage {
                     append_task_event_pg_conn(&mut tx, room_id, channel_id, task_id, at).await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if emit_event {
+                    self.notify_channel_event(channel_id);
+                }
             }
         }
         Ok(())
@@ -1037,6 +1059,9 @@ impl Storage {
                         .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if deleted > 0 {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(deleted)
             }
             DbPool::Postgres(p) => {
@@ -1074,6 +1099,9 @@ impl Storage {
                     append_task_event_pg_conn(&mut tx, room_id, channel_id, channel_id, at).await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if deleted > 0 {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(deleted)
             }
         }

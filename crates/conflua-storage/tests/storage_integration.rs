@@ -1971,3 +1971,215 @@ async fn external_session_inbox_pull_ack_and_push_dispatch_isolation() {
 
     storage.pool().close().await;
 }
+
+#[tokio::test]
+async fn channel_event_broadcast_notifies_post_commit_across_writes() {
+    use conflua_domain::models::{DeliveryMode, MemberGroup};
+    use std::time::Duration as StdDuration;
+
+    let (_dir, storage) = setup_storage().await;
+    assert!(storage.is_sqlite());
+
+    let (room_id, chan_id, human_id, agent_id, session_id) = setup_channel_fixture(&storage).await;
+    let storage_clone = storage.clone();
+    let mut rx = storage.subscribe_channel_events();
+
+    async fn recv_channel(rx: &mut tokio::sync::broadcast::Receiver<String>) -> String {
+        tokio::time::timeout(StdDuration::from_millis(200), rx.recv())
+            .await
+            .expect("expected post-commit channel notification")
+            .expect("broadcast receiver should not fail")
+    }
+
+    // 1. publish_message_atomic notifies post-commit and event is immediately readable.
+    let now = Utc::now();
+    let delivery_id = new_tsid();
+    let mut msg = Message {
+        id: new_tsid(),
+        publication_id: Some("pub-bcast-1".into()),
+        seq: 0,
+        sender_id: human_id.clone(),
+        sender_name: "用户".into(),
+        content: "hello broadcast".into(),
+        capabilities: vec![],
+        mentioned_member_ids: vec![agent_id.clone()],
+        mentioned_group_ids: vec![],
+        group_mentions: vec![],
+        recipient_ids: vec![agent_id.clone()],
+        reply_to_message_id: None,
+        created_at: now,
+        deliveries: vec![Delivery {
+            id: delivery_id.clone(),
+            target_member_id: agent_id.clone(),
+            target_session_id: session_id.clone(),
+            client_message_id: "cm-bcast-1".into(),
+            status: DeliveryStatus::Pending,
+            updated_at: now,
+            deleted_at: None,
+            queued_at: None,
+            received_at: None,
+            received_item_id: None,
+            received_turn_id: None,
+            activation_attempted_at: None,
+            note: None,
+            queued_submission_id: None,
+            receipt: None,
+            error: None,
+            submission_method: None,
+            steered_turn_id: None,
+            delivery_mode: DeliveryMode::Push,
+        }],
+    };
+    let created_msg = match storage_clone
+        .publish_message_atomic(&room_id, &chan_id, &mut msg)
+        .await
+        .unwrap()
+    {
+        PublishOutcome::Created(m) => m,
+        PublishOutcome::Existing(_) => panic!("expected newly created message"),
+    };
+    assert_eq!(recv_channel(&mut rx).await, chan_id);
+    let events_after_msg = storage
+        .list_room_events_after(&room_id, &chan_id, 0, 20)
+        .await
+        .unwrap();
+    assert_eq!(events_after_msg.len(), 2);
+    assert_eq!(events_after_msg[0].kind, "message");
+    assert_eq!(events_after_msg[1].kind, "delivery");
+    let mut cursor = events_after_msg.last().unwrap().event_id;
+
+    // Duplicate publication replay does NOT emit a new event or spurious notification.
+    let mut dup_msg = msg.clone();
+    dup_msg.id = new_tsid();
+    assert!(matches!(
+        storage_clone
+            .publish_message_atomic(&room_id, &chan_id, &mut dup_msg)
+            .await
+            .unwrap(),
+        PublishOutcome::Existing(_)
+    ));
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+
+    // 2. create_task_atomic & update_task_atomic notify post-commit.
+    let mut task = Task {
+        id: new_tsid(),
+        room_id: room_id.clone(),
+        channel_id: chan_id.clone(),
+        seq: 0,
+        parent_task_id: None,
+        depends_on_task_ids: vec![],
+        title: "Broadcast task".into(),
+        description: None,
+        status: TaskStatus::Todo,
+        assignee_member_id: Some(agent_id.clone()),
+        created_by_member_id: Some(human_id.clone()),
+        note: None,
+        source_message_seq: None,
+        created_at: now,
+        updated_at: now,
+        started_at: None,
+        finished_at: None,
+    };
+    let created_task = storage_clone.create_task_atomic(&mut task).await.unwrap();
+    assert_eq!(recv_channel(&mut rx).await, chan_id);
+    let events_after_task = storage
+        .list_room_events_after(&room_id, &chan_id, cursor, 20)
+        .await
+        .unwrap();
+    assert_eq!(events_after_task.len(), 1);
+    assert_eq!(events_after_task[0].kind, "task");
+    cursor = events_after_task[0].event_id;
+
+    // Failed/rolled-back write (nonexistent task) emits NO notification.
+    let noop_patch = conflua_storage::repo::tasks::TaskPatch::default();
+    assert!(storage_clone
+        .update_task_atomic(
+            &room_id,
+            &chan_id,
+            "missing-task-id",
+            &noop_patch,
+            Utc::now()
+        )
+        .await
+        .is_err());
+    assert!(matches!(
+        rx.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+
+    let in_progress_patch = conflua_storage::repo::tasks::TaskPatch {
+        status: Some(TaskStatus::InProgress),
+        ..Default::default()
+    };
+    storage_clone
+        .update_task_atomic(
+            &room_id,
+            &chan_id,
+            &created_task.id,
+            &in_progress_patch,
+            Utc::now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(recv_channel(&mut rx).await, chan_id);
+    let events_after_update = storage
+        .list_room_events_after(&room_id, &chan_id, cursor, 20)
+        .await
+        .unwrap();
+    assert_eq!(events_after_update.len(), 1);
+    cursor = events_after_update[0].event_id;
+
+    // 3. complete_delivery_atomic notifies post-commit.
+    let mut done_deliv = created_msg.deliveries[0].clone();
+    done_deliv.status = DeliveryStatus::Received;
+    done_deliv.received_at = Some(Utc::now());
+    done_deliv.updated_at = Utc::now();
+    storage_clone
+        .complete_delivery_atomic(&room_id, &chan_id, &created_msg.id, &done_deliv)
+        .await
+        .unwrap();
+    assert_eq!(recv_channel(&mut rx).await, chan_id);
+    let events_after_delivery = storage
+        .list_room_events_after(&room_id, &chan_id, cursor, 20)
+        .await
+        .unwrap();
+    assert_eq!(events_after_delivery.len(), 1);
+    assert_eq!(events_after_delivery[0].kind, "delivery");
+    cursor = events_after_delivery[0].event_id;
+
+    // 4. Member group insert/update & clear_channel_atomic notify post-commit.
+    let group = MemberGroup {
+        id: new_tsid(),
+        room_id: room_id.clone(),
+        channel_id: chan_id.clone(),
+        name: "Core".into(),
+        parent_group_id: None,
+        deleted_at: None,
+    };
+    storage_clone.insert_member_group(&group).await.unwrap();
+    assert_eq!(recv_channel(&mut rx).await, chan_id);
+    let events_after_group = storage
+        .list_room_events_after(&room_id, &chan_id, cursor, 20)
+        .await
+        .unwrap();
+    assert_eq!(events_after_group.len(), 1);
+    assert_eq!(events_after_group[0].kind, "room");
+    cursor = events_after_group[0].event_id;
+
+    storage_clone
+        .clear_channel_atomic(&room_id, &chan_id, Utc::now(), &[])
+        .await
+        .unwrap();
+    assert_eq!(recv_channel(&mut rx).await, chan_id);
+    let events_after_clear = storage
+        .list_room_events_after(&room_id, &chan_id, cursor, 20)
+        .await
+        .unwrap();
+    assert_eq!(events_after_clear.len(), 1);
+    assert_eq!(events_after_clear[0].kind, "clear");
+
+    storage.pool().close().await;
+}

@@ -1979,27 +1979,67 @@ async fn channel_event_stream(
         .into_response())
 }
 
+const EVENT_STREAM_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+
 async fn run_channel_event_stream(
+    socket: WebSocket,
+    state: AppState,
+    room_id: String,
+    channel_id: String,
+    after_event_id: i64,
+    limit: i64,
+) {
+    run_channel_event_stream_with_keepalive(
+        socket,
+        state,
+        room_id,
+        channel_id,
+        after_event_id,
+        limit,
+        EVENT_STREAM_KEEPALIVE_INTERVAL,
+    )
+    .await;
+}
+
+async fn run_channel_event_stream_with_keepalive(
     mut socket: WebSocket,
     state: AppState,
     room_id: String,
     channel_id: String,
     mut after_event_id: i64,
     limit: i64,
+    keepalive_interval: std::time::Duration,
 ) {
+    // Subscribe BEFORE the initial query so events committed during the first fetch are never lost.
+    let mut rx = state.storage.subscribe_channel_events();
+    let is_sqlite = state.storage.is_sqlite();
+    let mut need_query = true;
+
     loop {
-        let (payload, next_event_id, has_more, resync_required) = match fetch_channel_events_page(
-            &state,
-            &room_id,
-            &channel_id,
-            after_event_id,
-            limit,
-        )
-        .await
-        {
-            Ok(page) => page,
-            Err(err) => {
-                tracing::warn!(room = %room_id, channel = %channel_id, error = %err, "room event stream query failed");
+        let has_more = if need_query {
+            let (payload, next_event_id, has_more, resync_required) =
+                match fetch_channel_events_page(
+                    &state,
+                    &room_id,
+                    &channel_id,
+                    after_event_id,
+                    limit,
+                )
+                .await
+                {
+                    Ok(page) => page,
+                    Err(err) => {
+                        tracing::warn!(room = %room_id, channel = %channel_id, error = %err, "room event stream query failed");
+                        let _ = socket
+                            .send(WsMessage::Close(Some(CloseFrame {
+                                code: 1011,
+                                reason: "Internal error".into(),
+                            })))
+                            .await;
+                        return;
+                    }
+                };
+            let Ok(text) = serde_json::to_string(&payload) else {
                 let _ = socket
                     .send(WsMessage::Close(Some(CloseFrame {
                         code: 1011,
@@ -2007,41 +2047,95 @@ async fn run_channel_event_stream(
                     })))
                     .await;
                 return;
+            };
+            if socket.send(WsMessage::Text(text.into())).await.is_err() {
+                return;
             }
+            if resync_required {
+                let _ = socket
+                    .send(WsMessage::Close(Some(CloseFrame {
+                        code: 1000,
+                        reason: "".into(),
+                    })))
+                    .await;
+                return;
+            }
+            after_event_id = next_event_id;
+            has_more
+        } else {
+            // SQLite single-writer idle keepalive: lightweight empty frame with zero DB query.
+            let heartbeat = json!({
+                "events": [],
+                "nextEventId": after_event_id,
+                "hasMore": false,
+                "resyncRequired": false,
+            });
+            let Ok(text) = serde_json::to_string(&heartbeat) else {
+                return;
+            };
+            if socket.send(WsMessage::Text(text.into())).await.is_err() {
+                return;
+            }
+            false
         };
-        let Ok(text) = serde_json::to_string(&payload) else {
-            let _ = socket
-                .send(WsMessage::Close(Some(CloseFrame {
-                    code: 1011,
-                    reason: "Internal error".into(),
-                })))
-                .await;
-            return;
-        };
-        if socket.send(WsMessage::Text(text.into())).await.is_err() {
-            return;
+
+        if has_more {
+            need_query = true;
+            continue;
         }
-        if resync_required {
-            let _ = socket
-                .send(WsMessage::Close(Some(CloseFrame {
-                    code: 1000,
-                    reason: "".into(),
-                })))
-                .await;
-            return;
-        }
-        after_event_id = next_event_id;
-        if !has_more {
-            match tokio::time::timeout(std::time::Duration::from_secs(1), socket.recv()).await {
-                Ok(Some(Ok(WsMessage::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => return,
-                Ok(Some(Ok(WsMessage::Ping(bytes)))) => {
-                    if socket.send(WsMessage::Pong(bytes)).await.is_err() {
-                        return;
+
+        // Fixed keepalive deadline ensures unrelated channel notifications or pings never starve keepalive.
+        let deadline = tokio::time::Instant::now() + keepalive_interval;
+        let sleep = tokio::time::sleep_until(deadline);
+        tokio::pin!(sleep);
+        let mut rx_closed = false;
+        need_query = loop {
+            tokio::select! {
+                recv_res = rx.recv(), if !rx_closed => {
+                    match recv_res {
+                        Ok(notified_channel) if notified_channel == channel_id => {
+                            // Coalesce burst notifications already queued so we fetch once.
+                            for _ in 0..64 {
+                                match rx.try_recv() {
+                                    Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+                                    Err(
+                                        tokio::sync::broadcast::error::TryRecvError::Empty
+                                        | tokio::sync::broadcast::error::TryRecvError::Closed,
+                                    ) => break,
+                                }
+                            }
+                            break true;
+                        }
+                        Ok(_) => {
+                            // Unrelated channel event: ignore without resetting keepalive deadline.
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            break true;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            rx_closed = true;
+                        }
                     }
                 }
-                Ok(Some(Ok(_))) | Err(_) => {}
+                ws_msg = socket.recv() => {
+                    match ws_msg {
+                        Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => return,
+                        Some(Ok(WsMessage::Ping(bytes))) => {
+                            if socket.send(WsMessage::Pong(bytes)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Some(Ok(_)) => {}
+                    }
+                }
+                () = &mut sleep => {
+                    // 3s keepalive expired:
+                    // - SQLite: send empty heartbeat frame (zero DB query)
+                    // - PostgreSQL: run fallback DB query to pick up cross-process writes
+                    break !is_sqlite;
+                }
             }
-        }
+        };
     }
 }
 
@@ -4261,6 +4355,472 @@ mod tests {
             .unwrap();
         assert_eq!(bad_img_hdr.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
+        storage.pool().close().await;
+    }
+
+    async fn read_ws_frame(stream: &mut tokio::net::TcpStream) -> (u8, Vec<u8>) {
+        use tokio::io::AsyncReadExt as _;
+
+        let mut hdr = [0u8; 2];
+        stream.read_exact(&mut hdr).await.unwrap();
+        let opcode = hdr[0] & 0x0F;
+        let len_byte = hdr[1] & 0x7F;
+        let payload_len: usize = if len_byte < 126 {
+            len_byte as usize
+        } else if len_byte == 126 {
+            let mut ext = [0u8; 2];
+            stream.read_exact(&mut ext).await.unwrap();
+            u16::from_be_bytes(ext) as usize
+        } else {
+            let mut ext = [0u8; 8];
+            stream.read_exact(&mut ext).await.unwrap();
+            u64::from_be_bytes(ext) as usize
+        };
+        let mut payload = vec![0u8; payload_len];
+        if payload_len > 0 {
+            stream.read_exact(&mut payload).await.unwrap();
+        }
+        (opcode, payload)
+    }
+
+    async fn read_ws_json_timeout(
+        stream: &mut tokio::net::TcpStream,
+        timeout: std::time::Duration,
+    ) -> Value {
+        let (opcode, payload) = tokio::time::timeout(timeout, read_ws_frame(stream))
+            .await
+            .expect("timed out waiting for WebSocket frame");
+        assert_eq!(opcode, 1, "expected WebSocket text frame");
+        serde_json::from_slice(&payload).unwrap()
+    }
+
+    async fn connect_ws(addr: std::net::SocketAddr, path: &str) -> tokio::net::TcpStream {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut resp = Vec::new();
+        let mut byte = [0u8; 1];
+        while !resp.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).await.unwrap();
+            resp.push(byte[0]);
+        }
+        let header_str = String::from_utf8_lossy(&resp);
+        assert!(
+            header_str.starts_with("HTTP/1.1 101"),
+            "expected 101 Switching Protocols, got: {header_str}"
+        );
+        stream
+    }
+
+    async fn setup_ws_two_channels() -> (
+        tempfile::TempDir,
+        Storage,
+        AppState,
+        axum::Router,
+        String,
+        String,
+        String,
+        String,
+    ) {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("ws-event-stream.db");
+        let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let cfg = AppConfig::new(dir.path().to_path_buf(), dir.path().join("static"));
+        let state = AppState::new(cfg, storage.clone()).unwrap();
+        let app = build_app(state.clone());
+
+        let now = Utc::now();
+        let ws_path = dir.path().to_string_lossy().to_string();
+        let room_id = "r_ws_1".to_string();
+        let ch1 = "ch_ws_1".to_string();
+        let ch2 = "ch_ws_2".to_string();
+        let human_id = "m_ws_human".to_string();
+        let agent_id = "m_ws_agent".to_string();
+
+        storage
+            .insert_room(&Room {
+                id: room_id.clone(),
+                name: "WS Room".into(),
+                workspace_path: ws_path.clone(),
+                raw_workspace_path: ws_path.clone(),
+                description: String::new(),
+                created_at: Some(now),
+                archived_at: None,
+                repository_key: None,
+            })
+            .await
+            .unwrap();
+        storage
+            .upsert_session(
+                &room_id,
+                &Session {
+                    id: "sess-ws-agent".into(),
+                    name: "WS Agent".into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+        for (cid, name, is_default) in [(&ch1, "Main", true), (&ch2, "Other", false)] {
+            storage
+                .insert_channel(&Channel {
+                    id: cid.clone(),
+                    room_id: room_id.clone(),
+                    name: name.into(),
+                    description: String::new(),
+                    working_path: ws_path.clone(),
+                    is_default,
+                    status: ChannelStatus::Active,
+                    workspace_kind: WorkspaceKind::Existing,
+                    branch: None,
+                    base_branch: None,
+                    base_commit: None,
+                    created_at: Some(now),
+                    archived_at: None,
+                })
+                .await
+                .unwrap();
+            storage
+                .insert_member(
+                    &room_id,
+                    cid,
+                    &Member {
+                        id: human_id.clone(),
+                        kind: MemberKind::Human,
+                        session_id: None,
+                        group_id: None,
+                        name: "用户".into(),
+                        initials: "用".into(),
+                        presence: Presence::Available,
+                        activity: String::new(),
+                        activity_source: String::new(),
+                        observed_at: Some(now),
+                        deleted_at: None,
+                        hosting_mode: conflua_domain::models::HostingMode::Managed,
+                        last_external_seen_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+            storage
+                .insert_member(
+                    &room_id,
+                    cid,
+                    &Member {
+                        id: agent_id.clone(),
+                        kind: MemberKind::Agent,
+                        session_id: Some("sess-ws-agent".into()),
+                        group_id: None,
+                        name: "后端".into(),
+                        initials: "后".into(),
+                        presence: Presence::Available,
+                        activity: String::new(),
+                        activity_source: String::new(),
+                        observed_at: Some(now),
+                        deleted_at: None,
+                        hosting_mode: conflua_domain::models::HostingMode::External,
+                        last_external_seen_at: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        (dir, storage, state, app, room_id, ch1, ch2, agent_id)
+    }
+
+    #[tokio::test]
+    async fn event_stream_ws_wakes_immediately_on_message_and_task_writes() {
+        let (_dir, storage, _state, app, _room_id, ch1, _ch2, agent_id) =
+            setup_ws_two_channels().await;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_app = app.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, server_app).await.unwrap();
+        });
+
+        let mut ws = connect_ws(
+            addr,
+            &format!("/api/channel/{ch1}/event/stream?after_event_id=0"),
+        )
+        .await;
+
+        // Initial page is empty.
+        let initial = read_ws_json_timeout(&mut ws, std::time::Duration::from_secs(1)).await;
+        assert_eq!(initial["events"].as_array().unwrap().len(), 0);
+        assert_eq!(initial["hasMore"], false);
+
+        // 1. Publishing a message wakes WS in < 300ms (proving event-driven wakeup vs 1s polling).
+        let t_msg = tokio::time::Instant::now();
+        let msg_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/channel/{ch1}/message"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "content": "instant wakeup test",
+                            "publicationId": "pub-ws-wakeup-1",
+                            "mentionedMemberIds": [agent_id]
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(msg_resp.status(), StatusCode::CREATED);
+        let msg_frame = read_ws_json_timeout(&mut ws, std::time::Duration::from_millis(300)).await;
+        assert!(
+            t_msg.elapsed() < std::time::Duration::from_millis(300),
+            "message wakeup took {:?}",
+            t_msg.elapsed()
+        );
+        let msg_events = msg_frame["events"].as_array().unwrap();
+        assert!(msg_events.iter().any(|ev| ev["kind"] == "message"));
+
+        // 2. Creating a task wakes WS in < 300ms.
+        let t_task_create = tokio::time::Instant::now();
+        let task_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/channel/{ch1}/task"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "title": "Instant WS task"
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(task_resp.status(), StatusCode::CREATED);
+        let created_task = read_json(task_resp).await;
+        let task_id = created_task["id"].as_str().unwrap().to_string();
+
+        let task_create_frame =
+            read_ws_json_timeout(&mut ws, std::time::Duration::from_millis(300)).await;
+        assert!(
+            t_task_create.elapsed() < std::time::Duration::from_millis(300),
+            "task create wakeup took {:?}",
+            t_task_create.elapsed()
+        );
+        assert!(task_create_frame["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|ev| ev["kind"] == "task" && ev["entityId"] == task_id));
+
+        // 3. Updating the task wakes WS in < 300ms.
+        let t_task_patch = tokio::time::Instant::now();
+        let patch_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PATCH")
+                    .uri(format!("/api/channel/{ch1}/task/{task_id}"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "status": "in_progress",
+                            "note": "working"
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(patch_resp.status(), StatusCode::OK);
+        let task_patch_frame =
+            read_ws_json_timeout(&mut ws, std::time::Duration::from_millis(300)).await;
+        assert!(
+            t_task_patch.elapsed() < std::time::Duration::from_millis(300),
+            "task update wakeup took {:?}",
+            t_task_patch.elapsed()
+        );
+        assert!(task_patch_frame["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|ev| ev["kind"] == "task" && ev["entityId"] == task_id));
+
+        drop(ws);
+        server.abort();
+        storage.pool().close().await;
+    }
+
+    #[tokio::test]
+    async fn event_stream_ws_cross_channel_writes_do_not_push_or_starve_keepalive() {
+        let (_dir, storage, state, _app, room_id, ch1, ch2, _human_id) =
+            setup_ws_two_channels().await;
+
+        let keepalive = std::time::Duration::from_millis(250);
+        let ch1_route = ch1.clone();
+        let room_route = room_id.clone();
+        let router = Router::new()
+            .route(
+                "/test/event/stream",
+                get(move |State(st): State<AppState>, ws: WebSocketUpgrade| {
+                    let r = room_route.clone();
+                    let c = ch1_route.clone();
+                    async move {
+                        ws.on_upgrade(move |socket| {
+                            run_channel_event_stream_with_keepalive(
+                                socket, st, r, c, 0, 100, keepalive,
+                            )
+                        })
+                    }
+                }),
+            )
+            .with_state(state);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+
+        let mut ws = connect_ws(addr, "/test/event/stream").await;
+        let initial = read_ws_json_timeout(&mut ws, std::time::Duration::from_secs(1)).await;
+        assert_eq!(initial["events"].as_array().unwrap().len(), 0);
+        assert_eq!(initial["nextEventId"], 0);
+
+        // Emit rapid unrelated writes on ch2 every 40ms (> 6x per keepalive window).
+        // They must NOT trigger spurious frames on ch1 AND must NOT reset ch1's keepalive deadline.
+        let writer_storage = storage.clone();
+        let writer_room = room_id.clone();
+        let writer_ch2 = ch2.clone();
+        let writer = tokio::spawn(async move {
+            for idx in 0..10 {
+                writer_storage
+                    .append_room_event(
+                        &writer_room,
+                        &writer_ch2,
+                        "message",
+                        &format!("m-{idx}"),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            }
+        });
+
+        let t_hb1 = tokio::time::Instant::now();
+        let hb1 = read_ws_json_timeout(&mut ws, std::time::Duration::from_millis(600)).await;
+        let elapsed1 = t_hb1.elapsed();
+        assert!(
+            elapsed1 >= std::time::Duration::from_millis(180),
+            "cross-channel writes must not cause early spurious push on ch1 (got frame in {elapsed1:?})"
+        );
+        assert!(
+            elapsed1 < std::time::Duration::from_millis(480),
+            "cross-channel writes must not starve keepalive deadline (got frame in {elapsed1:?})"
+        );
+        assert_eq!(hb1["events"].as_array().unwrap().len(), 0);
+        assert_eq!(hb1["nextEventId"], 0);
+        assert_eq!(hb1["hasMore"], false);
+        assert_eq!(hb1["resyncRequired"], false);
+
+        // Second idle keepalive also arrives on schedule without disconnect.
+        let hb2 = read_ws_json_timeout(&mut ws, std::time::Duration::from_millis(600)).await;
+        assert_eq!(hb2["events"].as_array().unwrap().len(), 0);
+        assert_eq!(hb2["nextEventId"], 0);
+
+        writer.await.unwrap();
+        drop(ws);
+        server.abort();
+        storage.pool().close().await;
+    }
+
+    #[tokio::test]
+    async fn event_stream_ws_production_3s_keepalive_stays_alive_and_wakes_after_idle() {
+        let (_dir, storage, _state, app, _room_id, ch1, _ch2, agent_id) =
+            setup_ws_two_channels().await;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_app = app.clone();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, server_app).await.unwrap();
+        });
+
+        let mut ws = connect_ws(
+            addr,
+            &format!("/api/channel/{ch1}/event/stream?after_event_id=0"),
+        )
+        .await;
+        let initial = read_ws_json_timeout(&mut ws, std::time::Duration::from_secs(1)).await;
+        assert_eq!(initial["events"].as_array().unwrap().len(), 0);
+
+        // Production 3s keepalive arrives strictly below frontend 6s watchdog, with empty heartbeat payload.
+        let t_idle = tokio::time::Instant::now();
+        let hb = read_ws_json_timeout(&mut ws, std::time::Duration::from_secs(5)).await;
+        let idle_elapsed = t_idle.elapsed();
+        assert!(
+            idle_elapsed >= std::time::Duration::from_millis(2500)
+                && idle_elapsed < std::time::Duration::from_millis(4500),
+            "expected ~3s keepalive interval, got {idle_elapsed:?}"
+        );
+        assert_eq!(hb["events"].as_array().unwrap().len(), 0);
+        assert_eq!(hb["hasMore"], false);
+        assert_eq!(hb["resyncRequired"], false);
+
+        // After idle keepalive, connection remains live and wakes immediately (< 300ms) on new write.
+        let t_wake = tokio::time::Instant::now();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/channel/{ch1}/message"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(
+                        serde_json::to_vec(&json!({
+                            "content": "post-idle wakeup",
+                            "publicationId": "pub-ws-post-idle-1",
+                            "mentionedMemberIds": [agent_id]
+                        }))
+                        .unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        let wake_frame = read_ws_json_timeout(&mut ws, std::time::Duration::from_millis(300)).await;
+        assert!(
+            t_wake.elapsed() < std::time::Duration::from_millis(300),
+            "post-idle wakeup took {:?}",
+            t_wake.elapsed()
+        );
+        assert!(wake_frame["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|ev| ev["kind"] == "message"));
+
+        drop(ws);
+        server.abort();
         storage.pool().close().await;
     }
 }

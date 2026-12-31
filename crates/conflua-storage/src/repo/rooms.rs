@@ -605,6 +605,7 @@ impl Storage {
                 tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
+        self.notify_channel_event(&default_channel.id);
         Ok(())
     }
 
@@ -617,7 +618,7 @@ impl Storage {
     ) -> Result<(), DomainError> {
         let now = Utc::now();
         let target_id = workspace_identity.map(workspace_path_identity);
-        let affected = match &self.pool {
+        let (affected, notified_channel) = match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
                 if let Some(ref tid) = target_id {
@@ -671,6 +672,7 @@ impl Storage {
                     }
                 })?
                 .rows_affected();
+                let mut notified_channel = None;
                 if affected > 0 {
                     if let Some(default_ch_id) = sqlx::query_scalar::<_, String>(
                         "SELECT id FROM channels WHERE room_id = ? AND is_default = 1 AND is_deleted = 0 LIMIT 1",
@@ -691,10 +693,11 @@ impl Storage {
                         .execute(&mut *tx)
                         .await
                         .map_err(map_sqlx_error)?;
+                        notified_channel = Some(default_ch_id);
                     }
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
-                affected
+                (affected, notified_channel)
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
@@ -752,6 +755,7 @@ impl Storage {
                     }
                 })?
                 .rows_affected();
+                let mut notified_channel = None;
                 if affected > 0 {
                     if let Some(default_ch_id) = sqlx::query_scalar::<_, String>(
                         "SELECT id FROM channels WHERE room_id = $1 AND is_default AND NOT is_deleted LIMIT 1",
@@ -773,14 +777,18 @@ impl Storage {
                         .execute(&mut *tx)
                         .await
                         .map_err(map_sqlx_error)?;
+                        notified_channel = Some(default_ch_id);
                     }
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
-                affected
+                (affected, notified_channel)
             }
         };
         if affected == 0 {
             return Err(DomainError::not_found("room_not_found", "聊天室不存在"));
+        }
+        if let Some(ch_id) = notified_channel {
+            self.notify_channel_event(&ch_id);
         }
         Ok(())
     }
@@ -1474,6 +1482,7 @@ impl Storage {
                 tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
+        self.notify_channel_event(&group.channel_id);
         Ok(())
     }
 
@@ -1538,6 +1547,7 @@ impl Storage {
                 tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
+        self.notify_channel_event(&group.channel_id);
         Ok(())
     }
 
@@ -2120,6 +2130,7 @@ impl Storage {
         if session_ids.is_empty() {
             return Ok(());
         }
+        let mut notified_channels: BTreeSet<String> = BTreeSet::new();
         match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
@@ -2181,6 +2192,7 @@ impl Storage {
                             .execute(&mut *tx)
                             .await
                             .map_err(map_sqlx_error)?;
+                            notified_channels.insert(channel_id.to_string());
                         }
                     }
 
@@ -2217,19 +2229,20 @@ impl Storage {
                         .map_err(map_sqlx_error)?;
                         let mut targets: BTreeSet<String> = active_channels.into_iter().collect();
                         targets.insert(channel_id.to_string());
-                        for target_ch in targets {
+                        for target_ch in &targets {
                             sqlx::query(
                                 "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                                  VALUES (?, ?, 'session', ?, NULL, ?)",
                             )
                             .bind(room_id)
-                            .bind(&target_ch)
+                            .bind(target_ch)
                             .bind(sid)
                             .bind(&ts)
                             .execute(&mut *tx)
                             .await
                             .map_err(map_sqlx_error)?;
                         }
+                        notified_channels.extend(targets);
                     }
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
@@ -2294,6 +2307,7 @@ impl Storage {
                             .execute(&mut *tx)
                             .await
                             .map_err(map_sqlx_error)?;
+                            notified_channels.insert(channel_id.to_string());
                         }
                     }
 
@@ -2329,24 +2343,26 @@ impl Storage {
                         .map_err(map_sqlx_error)?;
                         let mut targets: BTreeSet<String> = active_channels.into_iter().collect();
                         targets.insert(channel_id.to_string());
-                        for target_ch in targets {
+                        for target_ch in &targets {
                             sqlx::query(
                                 "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                                  VALUES ($1, $2, 'session', $3, NULL, $4)",
                             )
                             .bind(room_id)
-                            .bind(&target_ch)
+                            .bind(target_ch)
                             .bind(sid)
                             .bind(observed_at)
                             .execute(&mut *tx)
                             .await
                             .map_err(map_sqlx_error)?;
                         }
+                        notified_channels.extend(targets);
                     }
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
             }
         }
+        self.notify_channel_events(notified_channels.iter().map(String::as_str));
         Ok(())
     }
 
@@ -2357,7 +2373,7 @@ impl Storage {
         channel_id: &str,
     ) -> Result<(), DomainError> {
         let now = Utc::now();
-        match &self.pool {
+        let targets = match &self.pool {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
                 let active_ids: Vec<String> = sqlx::query_scalar(
@@ -2370,13 +2386,13 @@ impl Storage {
                 let mut targets: BTreeSet<String> = active_ids.into_iter().collect();
                 targets.insert(channel_id.to_string());
                 let ts = format_ts(now);
-                for target_id in targets {
+                for target_id in &targets {
                     sqlx::query(
                         "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                          VALUES (?, ?, 'room', ?, NULL, ?)",
                     )
                     .bind(room_id)
-                    .bind(&target_id)
+                    .bind(target_id)
                     .bind(channel_id)
                     .bind(&ts)
                     .execute(&mut *tx)
@@ -2384,6 +2400,7 @@ impl Storage {
                     .map_err(map_sqlx_error)?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                targets
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
@@ -2397,13 +2414,13 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 let mut targets: BTreeSet<String> = active_ids.into_iter().collect();
                 targets.insert(channel_id.to_string());
-                for target_id in targets {
+                for target_id in &targets {
                     sqlx::query(
                         "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                          VALUES ($1, $2, 'room', $3, NULL, $4)",
                     )
                     .bind(room_id)
-                    .bind(&target_id)
+                    .bind(target_id)
                     .bind(channel_id)
                     .bind(now)
                     .execute(&mut *tx)
@@ -2411,8 +2428,10 @@ impl Storage {
                     .map_err(map_sqlx_error)?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                targets
             }
-        }
+        };
+        self.notify_channel_events(targets.iter().map(String::as_str));
         Ok(())
     }
 
@@ -2538,13 +2557,13 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 let mut targets: BTreeSet<String> = active_ids.into_iter().collect();
                 targets.insert(channel_id.to_string());
-                for target_id in targets {
+                for target_id in &targets {
                     sqlx::query(
                         "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                          VALUES (?, ?, 'room', ?, NULL, ?)",
                     )
                     .bind(room_id)
-                    .bind(&target_id)
+                    .bind(target_id)
                     .bind(channel_id)
                     .bind(&ts)
                     .execute(&mut *tx)
@@ -2553,6 +2572,7 @@ impl Storage {
                 }
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(targets.iter().map(String::as_str));
                 Ok(session_ids)
             }
             DbPool::Postgres(p) => {
@@ -2666,13 +2686,13 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
                 let mut targets: BTreeSet<String> = active_ids.into_iter().collect();
                 targets.insert(channel_id.to_string());
-                for target_id in targets {
+                for target_id in &targets {
                     sqlx::query(
                         "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                          VALUES ($1, $2, 'room', $3, NULL, $4)",
                     )
                     .bind(room_id)
-                    .bind(&target_id)
+                    .bind(target_id)
                     .bind(channel_id)
                     .bind(deleted_at)
                     .execute(&mut *tx)
@@ -2681,6 +2701,7 @@ impl Storage {
                 }
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(targets.iter().map(String::as_str));
                 Ok(session_ids)
             }
         }
@@ -2930,6 +2951,8 @@ impl Storage {
                 let ts = format_ts(cleared_at);
                 let mut removed_members: u64 = 0;
                 let mut retired_session_ids: BTreeSet<String> = BTreeSet::new();
+                let mut notified_channels: BTreeSet<String> = BTreeSet::new();
+                notified_channels.insert(channel_id.to_string());
                 for member_id in retire_member_ids {
                     let existing_sid: Option<Option<String>> = sqlx::query_scalar(
                         "SELECT session_id FROM members
@@ -3007,6 +3030,7 @@ impl Storage {
                         .execute(&mut *tx)
                         .await
                         .map_err(map_sqlx_error)?;
+                        notified_channels.insert(other_ch);
                     }
                 }
 
@@ -3069,6 +3093,7 @@ impl Storage {
                 let clear_event_id = event_res.last_insert_rowid();
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(notified_channels.iter().map(String::as_str));
                 Ok(ClearChannelResult {
                     removed_messages,
                     removed_deliveries,
@@ -3100,6 +3125,8 @@ impl Storage {
 
                 let mut removed_members: u64 = 0;
                 let mut retired_session_ids: BTreeSet<String> = BTreeSet::new();
+                let mut notified_channels: BTreeSet<String> = BTreeSet::new();
+                notified_channels.insert(channel_id.to_string());
                 for member_id in retire_member_ids {
                     let existing_sid: Option<Option<String>> = sqlx::query_scalar(
                         "SELECT session_id FROM members
@@ -3176,6 +3203,7 @@ impl Storage {
                         .execute(&mut *tx)
                         .await
                         .map_err(map_sqlx_error)?;
+                        notified_channels.insert(other_ch);
                     }
                 }
 
@@ -3235,6 +3263,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(notified_channels.iter().map(String::as_str));
                 Ok(ClearChannelResult {
                     removed_messages,
                     removed_deliveries,

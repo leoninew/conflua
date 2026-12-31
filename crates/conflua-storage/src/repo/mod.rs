@@ -13,6 +13,8 @@ pub use messages::{
 use chrono::{DateTime, Utc};
 use conflua_domain::domain_error::DomainError;
 use sqlx::{Postgres, Sqlite, Transaction};
+use std::collections::HashSet;
+use tokio::sync::broadcast;
 
 use crate::pool::DbPool;
 use locks::{
@@ -20,19 +22,54 @@ use locks::{
     lock_room_pg, lock_workspace_pg,
 };
 
+/// Default broadcast channel buffer capacity for per-channel `room_events` wakeup notifications.
+pub const CHANNEL_EVENT_BROADCAST_CAPACITY: usize = 1024;
+
 /// Dual-backend storage handle exposing all 16-table repositories and single-transaction UoW.
 #[derive(Debug, Clone)]
 pub struct Storage {
     pool: DbPool,
+    channel_events_tx: broadcast::Sender<String>,
 }
 
 impl Storage {
     pub fn new(pool: DbPool) -> Self {
-        Self { pool }
+        let (channel_events_tx, _) = broadcast::channel(CHANNEL_EVENT_BROADCAST_CAPACITY);
+        Self {
+            pool,
+            channel_events_tx,
+        }
     }
 
     pub fn pool(&self) -> &DbPool {
         &self.pool
+    }
+
+    /// Return `true` when backed by SQLite (single-process writer), `false` for PostgreSQL.
+    pub fn is_sqlite(&self) -> bool {
+        matches!(self.pool, DbPool::Sqlite(_))
+    }
+
+    /// Subscribe to post-commit channel event wakeups (payload is the affected `channel_id`).
+    pub fn subscribe_channel_events(&self) -> broadcast::Receiver<String> {
+        self.channel_events_tx.subscribe()
+    }
+
+    /// Broadcast a post-commit wakeup notification for `channel_id`.
+    /// Must only be called AFTER the database transaction inserting into `room_events` has committed.
+    pub fn notify_channel_event(&self, channel_id: &str) {
+        if !channel_id.is_empty() {
+            let _ = self.channel_events_tx.send(channel_id.to_string());
+        }
+    }
+
+    pub(crate) fn notify_channel_events<'a>(&self, channel_ids: impl IntoIterator<Item = &'a str>) {
+        let mut seen = HashSet::new();
+        for channel_id in channel_ids {
+            if !channel_id.is_empty() && seen.insert(channel_id) {
+                let _ = self.channel_events_tx.send(channel_id.to_string());
+            }
+        }
     }
 
     /// Begin a minimal atomic unit-of-work write transaction on the active database backend.

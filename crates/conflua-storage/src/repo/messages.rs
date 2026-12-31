@@ -1391,6 +1391,7 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(channel_id);
                 Ok(PublishOutcome::Created(message.clone()))
             }
             DbPool::Postgres(p) => {
@@ -1490,6 +1491,7 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(channel_id);
                 Ok(PublishOutcome::Created(message.clone()))
             }
         }
@@ -2705,6 +2707,7 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(changed.iter().map(|(_, cid, _, _)| cid.as_str()));
                 Ok(changed)
             }
             DbPool::Postgres(p) => {
@@ -2762,6 +2765,7 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(changed.iter().map(|(_, cid, _, _)| cid.as_str()));
                 Ok(changed)
             }
         }
@@ -2820,6 +2824,7 @@ impl Storage {
                 )
                 .await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(channel_id);
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
@@ -2862,6 +2867,7 @@ impl Storage {
                 )
                 .await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(channel_id);
             }
         }
         Ok(())
@@ -3523,6 +3529,7 @@ impl Storage {
                 )
                 .await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(channel_id);
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
@@ -3539,6 +3546,7 @@ impl Storage {
                 )
                 .await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(channel_id);
             }
         }
         Ok(())
@@ -3599,6 +3607,9 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if affected > 0 {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(affected > 0)
             }
             DbPool::Postgres(p) => {
@@ -3641,6 +3652,9 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if affected > 0 {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(affected > 0)
             }
         }
@@ -3791,6 +3805,7 @@ impl Storage {
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                let mut notified_channels = Vec::with_capacity(changed.len());
                 for row in &changed {
                     let rid: String = row.get("room_id");
                     let cid: String = row.get("channel_id");
@@ -3806,8 +3821,10 @@ impl Storage {
                         now,
                     )
                     .await?;
+                    notified_channels.push(cid);
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(notified_channels.iter().map(String::as_str));
                 Ok(!changed.is_empty())
             }
             DbPool::Postgres(p) => {
@@ -3859,6 +3876,7 @@ impl Storage {
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                let mut notified_channels = Vec::with_capacity(changed.len());
                 for row in &changed {
                     let rid: String = row.get("room_id");
                     let cid: String = row.get("channel_id");
@@ -3874,8 +3892,10 @@ impl Storage {
                         now,
                     )
                     .await?;
+                    notified_channels.push(cid);
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(notified_channels.iter().map(String::as_str));
                 Ok(!changed.is_empty())
             }
         }
@@ -3960,6 +3980,7 @@ impl Storage {
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                let mut notified_channels = Vec::with_capacity(changed.len());
                 for row in &changed {
                     let rid: String = row.get("room_id");
                     let cid: String = row.get("channel_id");
@@ -3975,8 +3996,10 @@ impl Storage {
                         now,
                     )
                     .await?;
+                    notified_channels.push(cid);
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(notified_channels.iter().map(String::as_str));
                 Ok(!changed.is_empty())
             }
             DbPool::Postgres(p) => {
@@ -4033,6 +4056,7 @@ impl Storage {
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                let mut notified_channels = Vec::with_capacity(changed.len());
                 for row in &changed {
                     let rid: String = row.get("room_id");
                     let cid: String = row.get("channel_id");
@@ -4048,8 +4072,10 @@ impl Storage {
                         now,
                     )
                     .await?;
+                    notified_channels.push(cid);
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(notified_channels.iter().map(String::as_str));
                 Ok(!changed.is_empty())
             }
         }
@@ -4360,6 +4386,9 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if !changed.is_empty() {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(!changed.is_empty())
             }
             DbPool::Postgres(p) => {
@@ -4470,6 +4499,9 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if !changed.is_empty() {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(!changed.is_empty())
             }
         }
@@ -4506,6 +4538,7 @@ impl Storage {
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                let mut notified_channels = Vec::with_capacity(changed.len());
                 for row in &changed {
                     let rid: String = row.get("room_id");
                     let cid: String = row.get("channel_id");
@@ -4521,8 +4554,10 @@ impl Storage {
                         now,
                     )
                     .await?;
+                    notified_channels.push(cid);
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(notified_channels.iter().map(String::as_str));
                 Ok(!changed.is_empty())
             }
             DbPool::Postgres(p) => {
@@ -4565,6 +4600,7 @@ impl Storage {
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
+                let mut notified_channels = Vec::with_capacity(changed.len());
                 for row in &changed {
                     let rid: String = row.get("room_id");
                     let cid: String = row.get("channel_id");
@@ -4580,8 +4616,10 @@ impl Storage {
                         now,
                     )
                     .await?;
+                    notified_channels.push(cid);
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(notified_channels.iter().map(String::as_str));
                 Ok(!changed.is_empty())
             }
         }
@@ -4939,6 +4977,9 @@ impl Storage {
                 };
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if !changed_rows.is_empty() {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(ClearedQueueDeliveries {
                     removed_messages: distinct_messages.len() as u64,
                     cleared_deliveries: changed_rows.len() as u64,
@@ -5071,6 +5112,9 @@ impl Storage {
                 };
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if !changed_rows.is_empty() {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(ClearedQueueDeliveries {
                     removed_messages: distinct_messages.len() as u64,
                     cleared_deliveries: changed_rows.len() as u64,
@@ -5129,6 +5173,9 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if !changed_ids.is_empty() {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(changed_ids.len() as u64)
             }
             DbPool::Postgres(p) => {
@@ -5172,6 +5219,9 @@ impl Storage {
                     .await?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if !changed_ids.is_empty() {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(changed_ids.len() as u64)
             }
         }
@@ -5196,6 +5246,7 @@ impl Storage {
                 )
                 .await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(channel_id);
                 Ok(id)
             }
             DbPool::Postgres(p) => {
@@ -5206,6 +5257,7 @@ impl Storage {
                 )
                 .await?;
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(channel_id);
                 Ok(id)
             }
         }
@@ -5681,6 +5733,9 @@ impl Storage {
                 };
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if !acked_ids.is_empty() {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(AckMemberInboxResult {
                     acked_count: acked_ids.len(),
                     delivery_ids: acked_ids,
@@ -5793,6 +5848,9 @@ impl Storage {
                 };
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if !acked_ids.is_empty() {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(AckMemberInboxResult {
                     acked_count: acked_ids.len(),
                     delivery_ids: acked_ids,

@@ -498,6 +498,8 @@ impl Storage {
                     .map_err(map_sqlx_error)?;
                 }
 
+                let mut notified_channels: Vec<String> =
+                    vec![source_channel_id.to_string(), target_channel_id.to_string()];
                 if let Some(ref sid) = migrated.session_id {
                     let other_rows = sqlx::query(
                         "SELECT DISTINCT m.channel_id, m.session_id
@@ -535,10 +537,12 @@ impl Storage {
                         .execute(&mut *tx)
                         .await
                         .map_err(map_sqlx_error)?;
+                        notified_channels.push(ch_id);
                     }
                 }
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(notified_channels.iter().map(String::as_str));
                 Ok(MigratedMemberResult {
                     migrated,
                     retired_member_id: member_id.to_string(),
@@ -701,6 +705,8 @@ impl Storage {
                     .map_err(map_sqlx_error)?;
                 }
 
+                let mut notified_channels: Vec<String> =
+                    vec![source_channel_id.to_string(), target_channel_id.to_string()];
                 if let Some(ref sid) = migrated.session_id {
                     let other_rows = sqlx::query(
                         "SELECT DISTINCT m.channel_id, m.session_id
@@ -738,10 +744,12 @@ impl Storage {
                         .execute(&mut *tx)
                         .await
                         .map_err(map_sqlx_error)?;
+                        notified_channels.push(ch_id);
                     }
                 }
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(notified_channels.iter().map(String::as_str));
                 Ok(MigratedMemberResult {
                     migrated,
                     retired_member_id: member_id.to_string(),
@@ -893,6 +901,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(channel_id);
                 Ok(DeletedGroupSubtree {
                     deleted_group_ids: group_order,
                     removed_members,
@@ -1026,6 +1035,7 @@ impl Storage {
                 .map_err(map_sqlx_error)?;
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_event(channel_id);
                 Ok(DeletedGroupSubtree {
                     deleted_group_ids: group_order,
                     removed_members,
@@ -1302,6 +1312,7 @@ impl Storage {
                     .await
                     .map_err(map_sqlx_error)?;
 
+                    let mut notified_channels = Vec::new();
                     for row in bound_rows {
                         let r_id: String = row.get("room_id");
                         let c_id: String = row.get("channel_id");
@@ -1317,8 +1328,12 @@ impl Storage {
                             .execute(&mut *tx)
                             .await
                             .map_err(map_sqlx_error)?;
+                            notified_channels.push(c_id);
                         }
                     }
+                    tx.commit().await.map_err(map_sqlx_error)?;
+                    self.notify_channel_events(notified_channels.iter().map(String::as_str));
+                    return Ok(updated_rooms);
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(updated_rooms)
@@ -1397,6 +1412,7 @@ impl Storage {
                     .await
                     .map_err(map_sqlx_error)?;
 
+                    let mut notified_channels = Vec::new();
                     for row in bound_rows {
                         let r_id: String = row.get("room_id");
                         let c_id: String = row.get("channel_id");
@@ -1412,8 +1428,12 @@ impl Storage {
                             .execute(&mut *tx)
                             .await
                             .map_err(map_sqlx_error)?;
+                            notified_channels.push(c_id);
                         }
                     }
+                    tx.commit().await.map_err(map_sqlx_error)?;
+                    self.notify_channel_events(notified_channels.iter().map(String::as_str));
+                    return Ok(updated_rooms);
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
                 Ok(updated_rooms)
@@ -1726,13 +1746,13 @@ impl Storage {
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
-                for cid in channels {
+                for cid in &channels {
                     sqlx::query(
                         "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                          VALUES (?, ?, 'session', ?, NULL, ?)",
                     )
                     .bind(room_id)
-                    .bind(&cid)
+                    .bind(cid)
                     .bind(session_id)
                     .bind(&ts)
                     .execute(&mut *tx)
@@ -1740,6 +1760,7 @@ impl Storage {
                     .map_err(map_sqlx_error)?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(channels.iter().map(String::as_str));
                 Ok(true)
             }
             DbPool::Postgres(p) => {
@@ -1792,13 +1813,13 @@ impl Storage {
                 .execute(&mut *tx)
                 .await
                 .map_err(map_sqlx_error)?;
-                for cid in channels {
+                for cid in &channels {
                     sqlx::query(
                         "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                          VALUES ($1, $2, 'session', $3, NULL, $4)",
                     )
                     .bind(room_id)
-                    .bind(&cid)
+                    .bind(cid)
                     .bind(session_id)
                     .bind(now)
                     .execute(&mut *tx)
@@ -1806,6 +1827,7 @@ impl Storage {
                     .map_err(map_sqlx_error)?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(channels.iter().map(String::as_str));
                 Ok(true)
             }
         }
@@ -1936,14 +1958,14 @@ impl Storage {
                 let mut sorted_channels: Vec<(String, String)> =
                     event_channels.into_iter().collect();
                 sorted_channels.sort();
-                for (r_id, c_id) in sorted_channels {
+                for (r_id, c_id) in &sorted_channels {
                     sqlx::query(
                         "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                          VALUES (?, ?, 'room', ?, NULL, ?)",
                     )
-                    .bind(&r_id)
-                    .bind(&c_id)
-                    .bind(&r_id)
+                    .bind(r_id)
+                    .bind(c_id)
+                    .bind(r_id)
                     .bind(&ts)
                     .execute(&mut *tx)
                     .await
@@ -1965,6 +1987,7 @@ impl Storage {
                 let refreshed = member_from_sqlite(&row);
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(sorted_channels.iter().map(|(_, c)| c.as_str()));
                 Ok(refreshed)
             }
             DbPool::Postgres(p) => {
@@ -2114,14 +2137,14 @@ impl Storage {
                 let mut sorted_channels: Vec<(String, String)> =
                     event_channels.into_iter().collect();
                 sorted_channels.sort();
-                for (r_id, c_id) in sorted_channels {
+                for (r_id, c_id) in &sorted_channels {
                     sqlx::query(
                         "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                          VALUES ($1, $2, 'room', $3, NULL, $4)",
                     )
-                    .bind(&r_id)
-                    .bind(&c_id)
-                    .bind(&r_id)
+                    .bind(r_id)
+                    .bind(c_id)
+                    .bind(r_id)
                     .bind(now)
                     .execute(&mut *tx)
                     .await
@@ -2143,6 +2166,7 @@ impl Storage {
                 let refreshed = member_from_pg(&row);
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(sorted_channels.iter().map(|(_, c)| c.as_str()));
                 Ok(refreshed)
             }
         }
@@ -2220,6 +2244,9 @@ impl Storage {
                 }
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if changed {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(member)
             }
             DbPool::Postgres(p) => {
@@ -2282,6 +2309,9 @@ impl Storage {
                 }
 
                 tx.commit().await.map_err(map_sqlx_error)?;
+                if changed {
+                    self.notify_channel_event(channel_id);
+                }
                 Ok(member)
             }
         }
@@ -2400,20 +2430,21 @@ impl Storage {
                 affected.sort();
                 affected.dedup();
 
-                for (cid, sid) in affected {
+                for (cid, sid) in &affected {
                     sqlx::query(
                         "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                          VALUES (?, ?, 'session', ?, NULL, ?)",
                     )
                     .bind(room_id)
-                    .bind(&cid)
-                    .bind(&sid)
+                    .bind(cid)
+                    .bind(sid)
                     .bind(&ts)
                     .execute(&mut *tx)
                     .await
                     .map_err(map_sqlx_error)?;
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(affected.iter().map(|(cid, _)| cid.as_str()));
             }
             DbPool::Postgres(p) => {
                 let mut tx = begin_pg_write(p).await?;
@@ -2460,14 +2491,14 @@ impl Storage {
                         .map(|(cid, _)| (room_id.to_string(), cid.clone()))
                         .collect();
                     lock_channels_pg(&mut tx, &lock_pairs).await?;
-                    for (cid, sid) in affected {
+                    for (cid, sid) in &affected {
                         sqlx::query(
                             "INSERT INTO room_events (room_id, channel_id, kind, entity_id, message_id, created_at)
                              VALUES ($1, $2, 'session', $3, NULL, $4)",
                         )
                         .bind(room_id)
-                        .bind(&cid)
-                        .bind(&sid)
+                        .bind(cid)
+                        .bind(sid)
                         .bind(now)
                         .execute(&mut *tx)
                         .await
@@ -2475,6 +2506,7 @@ impl Storage {
                     }
                 }
                 tx.commit().await.map_err(map_sqlx_error)?;
+                self.notify_channel_events(affected.iter().map(|(cid, _)| cid.as_str()));
             }
         }
         Ok(())
