@@ -1320,139 +1320,149 @@ def test_command_runner_reports_unrunnable_client_as_unavailable(
 # ===== 9. Claude SessionStart Hook 与多端插件打包隔离 =====
 
 
-def _load_claude_hook_module() -> Any:
-    repo_root = Path(__file__).resolve().parent.parent
-    hook_script = repo_root / "plugins" / "conflua" / "hooks" / "export_session_id.py"
-    spec = importlib.util.spec_from_file_location("conflua_claude_session_hook", hook_script)
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _write_hook_stub(path: Path, label: str, log_path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s|%s|%s\\n" "{label}" "$*" "$(cat)" >> "{log_path}"\n',
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
 
 
-def test_claude_session_start_hook_exports_valid_uuid_to_claude_env_file(
+def test_claude_session_start_hook_uses_rust_cli_without_python(
     tmp_path: Path,
 ) -> None:
     repo_root = Path(__file__).resolve().parent.parent
-    hook_script = repo_root / "plugins" / "conflua" / "hooks" / "export_session_id.py"
-    env_file = tmp_path / "env dir with spaces" / "claude.env"
-    env_file.parent.mkdir(parents=True, exist_ok=True)
-    env_file.write_bytes(b"export EXISTING_VAR='keep'\n")
+    assert not (repo_root / "plugins" / "conflua" / "hooks" / "export_session_id.py").exists()
+    assert not (repo_root / "plugins" / "conflua" / "hooks").exists()
 
-    sid = "A853EDAE-E83F-4509-8DCF-6C8F13B9CE53"
-    proc = subprocess.run(
-        [sys.executable, str(hook_script)],
-        input=json.dumps({"session_id": f"  {sid}  ", "hook_event_name": "SessionStart"}),
-        text=True,
-        capture_output=True,
-        env={**os.environ, "CLAUDE_ENV_FILE": str(env_file)},
-        check=False,
-    )
-    assert proc.returncode == 0
-    assert proc.stdout == ""
-    assert proc.stderr == ""
-    assert env_file.read_bytes() == (
-        b"export EXISTING_VAR='keep'\n"
-        b"export CONFLUA_SESSION_ID='a853edae-e83f-4509-8dcf-6c8f13b9ce53'\n"
-    )
-
-    # Also verify the real hooks.json shell wrapper command with spaces in plugin root
     hooks_json_path = repo_root / "plugins" / "conflua" / ".claude-plugin" / "hooks.json"
     hooks_cfg = json.loads(hooks_json_path.read_text(encoding="utf-8"))
     cmd_template = hooks_cfg["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-    assert "${CLAUDE_PLUGIN_ROOT}/hooks/export_session_id.py" in cmd_template
-    if os.name != "nt":
-        staged_root = tmp_path / "plugin root with spaces"
-        shutil.copytree(repo_root / "plugins" / "conflua", staged_root)
-        wrapper_env_file = tmp_path / "wrapper env.sh"
-        cmd = cmd_template.replace("${CLAUDE_PLUGIN_ROOT}", str(staged_root))
-        wrapper_proc = subprocess.run(
-            cmd,
-            shell=True,
-            input=json.dumps({"session_id": sid}),
-            text=True,
-            capture_output=True,
-            env={
-                **os.environ,
-                "CLAUDE_ENV_FILE": str(wrapper_env_file),
-                "CLAUDE_PLUGIN_ROOT": str(staged_root),
-            },
-            check=False,
-        )
-        assert wrapper_proc.returncode == 0
-        assert wrapper_proc.stdout == ""
-        assert wrapper_proc.stderr == ""
-        assert (
-            wrapper_env_file.read_bytes()
-            == b"export CONFLUA_SESSION_ID='a853edae-e83f-4509-8dcf-6c8f13b9ce53'\n"
-        )
+    assert "python" not in cmd_template.lower()
+    assert "export_session_id.py" not in cmd_template
+    assert "hook claude-session-start" in cmd_template
+    assert "${CLAUDE_PLUGIN_ROOT}/../../../../conflua-cli" in cmd_template
+    assert "${CLAUDE_PLUGIN_ROOT}/../../../../conflua-cli.exe" in cmd_template
 
-        # Without CLAUDE_ENV_FILE (e.g. non-Claude client), wrapper exits 0 silently
-        non_claude_env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
-        noop_proc = subprocess.run(
-            cmd_template,
-            shell=True,
-            input=json.dumps({"session_id": sid}),
-            text=True,
-            capture_output=True,
-            env=non_claude_env,
-            check=False,
-        )
-        assert noop_proc.returncode == 0
-        assert noop_proc.stdout == ""
-        assert noop_proc.stderr == ""
+    if os.name == "nt":
+        return
+
+    sid = "A853EDAE-E83F-4509-8DCF-6C8F13B9CE53"
+    payload = json.dumps({"session_id": sid})
+    backend_dir = tmp_path / "backend with spaces"
+    staged_root = backend_dir / "_internal" / "resources" / "plugins" / "conflua"
+    shutil.copytree(repo_root / "plugins" / "conflua", staged_root)
+    call_log = tmp_path / "calls.log"
+    path_bin = tmp_path / "path bin"
+    _write_hook_stub(backend_dir / "conflua-cli", "bundled", call_log)
+    _write_hook_stub(path_bin / "conflua", "path-conflua", call_log)
+
+    env_file = tmp_path / "env dir with spaces" / "claude.env"
+    cmd = cmd_template.replace("${CLAUDE_PLUGIN_ROOT}", str(staged_root))
+    base_env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE_")}
+    bundled_proc = subprocess.run(
+        cmd,
+        shell=True,
+        input=payload,
+        text=True,
+        capture_output=True,
+        env={
+            **base_env,
+            "PATH": f"{path_bin}{os.pathsep}/usr/bin{os.pathsep}/bin",
+            "CLAUDE_ENV_FILE": str(env_file),
+            "CLAUDE_PLUGIN_ROOT": str(staged_root),
+        },
+        check=False,
+    )
+    assert bundled_proc.returncode == 0
+    assert bundled_proc.stdout == ""
+    assert bundled_proc.stderr == ""
+    assert call_log.read_text(encoding="utf-8") == (
+        f"bundled|hook claude-session-start|{payload}\n"
+    )
+
+    # Without bundled binary, wrapper falls back to $PATH conflua
+    call_log.write_text("", encoding="utf-8")
+    (backend_dir / "conflua-cli").unlink()
+    fallback_proc = subprocess.run(
+        cmd,
+        shell=True,
+        input=payload,
+        text=True,
+        capture_output=True,
+        env={
+            **base_env,
+            "PATH": f"{path_bin}{os.pathsep}/usr/bin{os.pathsep}/bin",
+            "CLAUDE_ENV_FILE": str(env_file),
+            "CLAUDE_PLUGIN_ROOT": str(staged_root),
+        },
+        check=False,
+    )
+    assert fallback_proc.returncode == 0
+    assert fallback_proc.stdout == ""
+    assert fallback_proc.stderr == ""
+    assert call_log.read_text(encoding="utf-8") == (
+        f"path-conflua|hook claude-session-start|{payload}\n"
+    )
 
 
-@pytest.mark.parametrize(
-    "raw_stdin",
-    [
-        "",
-        "not-json",
-        "[]",
-        "{}",
-        json.dumps({"session_id": ""}),
-        json.dumps({"session_id": 12345}),
-        json.dumps({"session_id": "not-a-uuid"}),
-        json.dumps({"session_id": "$(whoami)"}),
-        json.dumps({"session_id": "a853edae-e83f-4509-8dcf-6c8f13b9ce53'; rm -rf /"}),
-    ],
-)
-def test_claude_session_start_hook_ignores_invalid_payloads_and_missing_env_file(
-    tmp_path: Path, raw_stdin: str
+def test_claude_session_start_hook_wrapper_exits_silently_when_env_or_binary_missing(
+    tmp_path: Path,
 ) -> None:
-    hook = _load_claude_hook_module()
-    assert hook.extract_session_id(raw_stdin) is None
+    if os.name == "nt":
+        return
 
-    env_file = tmp_path / "claude.env"
     repo_root = Path(__file__).resolve().parent.parent
-    hook_script = repo_root / "plugins" / "conflua" / "hooks" / "export_session_id.py"
-    proc = subprocess.run(
-        [sys.executable, str(hook_script)],
-        input=raw_stdin,
-        text=True,
-        capture_output=True,
-        env={**os.environ, "CLAUDE_ENV_FILE": str(env_file)},
-        check=False,
-    )
-    assert proc.returncode == 0
-    assert proc.stdout == ""
-    assert proc.stderr == ""
-    assert not env_file.exists()
+    hooks_json_path = repo_root / "plugins" / "conflua" / ".claude-plugin" / "hooks.json"
+    hooks_cfg = json.loads(hooks_json_path.read_text(encoding="utf-8"))
+    cmd_template = hooks_cfg["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    payload = json.dumps({"session_id": "a853edae-e83f-4509-8dcf-6c8f13b9ce53"})
 
-    # Missing CLAUDE_ENV_FILE exits 0 silently even with a valid UUID payload
-    clean_env = {k: v for k, v in os.environ.items() if k != "CLAUDE_ENV_FILE"}
-    proc_no_env = subprocess.run(
-        [sys.executable, str(hook_script)],
-        input=json.dumps({"session_id": "a853edae-e83f-4509-8dcf-6c8f13b9ce53"}),
+    # Missing CLAUDE_ENV_FILE exits 0 silently even when valid binary exists on PATH
+    call_log = tmp_path / "calls.log"
+    path_bin = tmp_path / "path bin"
+    _write_hook_stub(path_bin / "conflua", "path-conflua", call_log)
+    no_env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("CLAUDE_") and k != "PATH"
+    }
+    no_env["PATH"] = f"{path_bin}{os.pathsep}/usr/bin{os.pathsep}/bin"
+    noop_proc = subprocess.run(
+        cmd_template,
+        shell=True,
+        input=payload,
         text=True,
         capture_output=True,
-        env=clean_env,
+        env=no_env,
         check=False,
     )
-    assert proc_no_env.returncode == 0
-    assert proc_no_env.stdout == ""
-    assert proc_no_env.stderr == ""
+    assert noop_proc.returncode == 0
+    assert noop_proc.stdout == ""
+    assert noop_proc.stderr == ""
+    assert not call_log.exists()
+
+    # Empty PATH and unset CLAUDE_PLUGIN_ROOT exits 0 silently when CLI is unavailable
+    empty_bin = tmp_path / "empty bin"
+    empty_bin.mkdir()
+    missing_cli_proc = subprocess.run(
+        cmd_template,
+        shell=True,
+        input=payload,
+        text=True,
+        capture_output=True,
+        env={
+            **no_env,
+            "PATH": f"{empty_bin}{os.pathsep}/usr/bin{os.pathsep}/bin",
+            "CLAUDE_ENV_FILE": str(tmp_path / "claude.env"),
+        },
+        check=False,
+    )
+    assert missing_cli_proc.returncode == 0
+    assert missing_cli_proc.stdout == ""
+    assert missing_cli_proc.stderr == ""
 
 
 def test_claude_only_hooks_isolated_from_agy_codex_and_grok_packages(tmp_path: Path) -> None:

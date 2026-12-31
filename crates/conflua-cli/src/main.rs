@@ -16,7 +16,7 @@ use crate::client::{
     DEFAULT_BASE_URL,
 };
 use crate::commands::{
-    agy, channel, codex, delivery, emit_failure, emit_success, image, inbox, member, message,
+    agy, channel, codex, delivery, emit_failure, emit_success, hook, image, inbox, member, message,
     preferences, queue, room, session, task, worktree,
 };
 
@@ -75,6 +75,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Run internal runtime hooks (hidden from top-level help).
+    #[command(hide = true)]
+    Hook(hook::HookArgs),
+
     /// 启动 stdio MCP 服务，连接同一 Conflua HTTP 服务
     Mcp,
 
@@ -270,8 +274,12 @@ async fn main() {
     }
 
     // Defer global subscriber initialization for `desktop-host` so it can attach
-    // the rotating `~/.conflua/logs/conflua.log` writer before any tracing event.
-    if !matches!(cli.command, Some(Commands::DesktopHost { .. })) {
+    // the rotating `~/.conflua/logs/conflua.log` writer before any tracing event,
+    // and skip it for hidden `hook` commands to stay silent and fast.
+    if !matches!(
+        cli.command,
+        Some(Commands::DesktopHost { .. } | Commands::Hook(_))
+    ) {
         logging::init_stderr_logging();
     }
 
@@ -287,6 +295,7 @@ async fn main() {
             println!();
             0
         }
+        Some(Commands::Hook(args)) => hook::run(args),
         Some(Commands::Migrate) => migrate::run(output).await,
         Some(Commands::Mcp) => match build_client_with_default_session(
             client_session,

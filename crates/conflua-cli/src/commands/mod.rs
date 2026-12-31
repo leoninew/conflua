@@ -2,6 +2,7 @@ pub mod agy;
 pub mod channel;
 pub mod codex;
 pub mod delivery;
+pub mod hook;
 pub mod image;
 pub mod inbox;
 pub mod member;
