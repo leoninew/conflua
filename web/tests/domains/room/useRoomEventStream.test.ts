@@ -11,7 +11,7 @@ import {
   useAlertPreferences,
   type IncomingAlertPayload,
 } from "@/services/messageAlerts";
-import { fetchRoomActivity, fetchRoomMessageUpdates, fetchRoomMetadata } from "@/services/roomApi";
+import { fetchRoomMessageUpdates, fetchRoomMetadata } from "@/services/roomApi";
 import type { RoomEventPage, RoomMessage } from "@/services/roomApi";
 import { subscribeRoomEvents, type SyncState } from "@/services/roomEvents";
 import { resetSpeechPlaybackForTest, useSpeechPlayback } from "@/services/speechPlayback";
@@ -29,7 +29,6 @@ vi.mock("@/services/roomApi", () => ({
   deleteRoom: vi.fn(),
   fetchRooms: vi.fn(),
   updateRoom: vi.fn(),
-  fetchRoomActivity: vi.fn(),
   fetchRoomMessageUpdates: vi.fn(),
   fetchRoomMetadata: vi.fn(),
 }));
@@ -97,10 +96,6 @@ describe("useRoomEventStream message_deleted handling", () => {
     vi.mocked(subscribeRoomEvents).mockImplementation((_room, _after, handler) => {
       onPage = handler;
       return vi.fn();
-    });
-    vi.mocked(fetchRoomActivity).mockResolvedValue({
-      summary: { ...snapshot.summary, totalMessages: 1 },
-      eventId: 11,
     });
     vi.mocked(fetchRoomMessageUpdates).mockResolvedValue([]);
     vi.mocked(fetchRoomMetadata).mockResolvedValue(snapshot);
@@ -317,10 +312,6 @@ describe("useRoomEventStream sync banner & arrival alerts", () => {
       deliveries: [],
     };
 
-    vi.mocked(fetchRoomActivity).mockResolvedValue({
-      summary: { ...snapshot.summary, totalMessages: 4 },
-      eventId: 12,
-    });
     vi.mocked(fetchRoomMessageUpdates).mockResolvedValue([humanMessage, agentReply]);
     vi.mocked(fetchRoomMetadata).mockResolvedValue(snapshot);
 
@@ -383,5 +374,194 @@ describe("useRoomEventStream sync banner & arrival alerts", () => {
     notifications[0]!.onclick?.({} as Event);
     expect(onAlertNavigate).toHaveBeenCalledWith(channelId, 4);
     unsubscribe();
+  });
+
+  it("excludes optimistic IDs from retainedIds and merges incoming WS messages replacing optimistic placeholders", async () => {
+    const roomsStore = useRoomsStore();
+    const snapshot = roomFixture();
+    const roomId = snapshot.room.id;
+    const channelId = "channel-default";
+    roomsStore.sync(snapshot, channelId);
+
+    const optimisticMsg: RoomMessage = {
+      id: "optimistic:pub-ws-merge",
+      publicationId: "pub-ws-merge",
+      seq: 3,
+      senderId: "user",
+      senderName: "用户",
+      content: "Optimistic WS test",
+      mentionedMemberIds: ["frontend-worker"],
+      recipientIds: ["frontend-worker"],
+      replyToMessageId: null,
+      createdAt: "2026-12-17T08:01:00Z",
+      deliveries: [],
+    };
+    roomsStore.insertOptimisticMessage(roomId, channelId, optimisticMsg);
+
+    const roomPanel = useRoomPanel(
+      () => roomsStore.snapshots[roomsStore.snapshotKey(roomId, channelId)]?.messages ?? [],
+    );
+
+    let onPage!: (page: RoomEventPage) => Promise<void>;
+    vi.mocked(subscribeRoomEvents).mockImplementation((_room, _after, handler) => {
+      onPage = handler;
+      return vi.fn();
+    });
+
+    const confirmedFromWs: RoomMessage = {
+      ...optimisticMsg,
+      id: "msg-0003",
+      seq: 3,
+    };
+    vi.mocked(fetchRoomMessageUpdates).mockResolvedValue([confirmedFromWs]);
+
+    const stream = useRoomEventStream({
+      active: ref(true),
+      locale: ref("zh-CN"),
+      currentChannelId: ref(channelId),
+      isArchivedChannel: computed(() => false),
+      replyTo: ref(undefined),
+      cancelReply: vi.fn(),
+      filters: () => ({}),
+      roomPanel,
+      messageQueue: { reset: vi.fn() } as unknown as ReturnType<typeof useMessageQueue>,
+      queueCursor: {
+        reset: vi.fn(),
+        resume: (eventId: number) => eventId,
+        advance: vi.fn(),
+      },
+      timeline: ref(undefined),
+      getLoadVersion: () => 1,
+      getSignal: () => undefined,
+      markTasksStale: vi.fn(),
+      refreshRoomChannels: vi.fn().mockResolvedValue(undefined),
+      loadChannelMetadata: vi.fn().mockResolvedValue(snapshot),
+      clearUnavailableFilters: () => false,
+      loadRoom: vi.fn().mockResolvedValue(true),
+    });
+
+    stream.start(roomsStore.snapshotKey(roomId, channelId), roomId, 1);
+    await onPage({
+      events: [{ eventId: 11, kind: "message", entityId: "msg-0003", messageId: "msg-0003" }],
+      nextEventId: 11,
+      hasMore: false,
+      resyncRequired: false,
+    });
+
+    expect(fetchRoomMessageUpdates).toHaveBeenCalledOnce();
+    const requestedIds = vi.mocked(fetchRoomMessageUpdates).mock.calls[0]?.[1] ?? [];
+    expect(requestedIds).not.toContain("optimistic:pub-ws-merge");
+
+    const finalMessages = roomsStore.snapshots[roomsStore.snapshotKey(roomId, channelId)]!.messages;
+    expect(finalMessages.map((m) => m.id)).toEqual(["msg-0001", "msg-0002", "msg-0003"]);
+  });
+
+  it("coalesces burst WS pages arriving while an initial batch is in flight into a single follow-up update fetch", async () => {
+    const roomsStore = useRoomsStore();
+    const snapshot = roomFixture();
+    const roomId = snapshot.room.id;
+    const channelId = "channel-default";
+    roomsStore.sync(snapshot, channelId);
+
+    const roomPanel = useRoomPanel(
+      () => roomsStore.snapshots[roomsStore.snapshotKey(roomId, channelId)]?.messages ?? [],
+    );
+
+    let onPage!: (page: RoomEventPage) => Promise<void>;
+    vi.mocked(subscribeRoomEvents).mockImplementation((_room, _after, handler) => {
+      onPage = handler;
+      return vi.fn();
+    });
+
+    const msg3: RoomMessage = {
+      ...snapshot.messages[1]!,
+      id: "msg-0003",
+      publicationId: "pub-3",
+      seq: 3,
+      content: "First frame",
+    };
+    const msg4: RoomMessage = {
+      ...snapshot.messages[1]!,
+      id: "msg-0004",
+      publicationId: "pub-4",
+      seq: 4,
+      content: "Burst 1",
+    };
+    const msg5: RoomMessage = {
+      ...snapshot.messages[1]!,
+      id: "msg-0005",
+      publicationId: "pub-5",
+      seq: 5,
+      content: "Burst 2",
+    };
+
+    let resolveFirst!: (messages: RoomMessage[]) => void;
+    vi.mocked(fetchRoomMessageUpdates)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce([msg4, msg5]);
+
+    const stream = useRoomEventStream({
+      active: ref(true),
+      locale: ref("zh-CN"),
+      currentChannelId: ref(channelId),
+      isArchivedChannel: computed(() => false),
+      replyTo: ref(undefined),
+      cancelReply: vi.fn(),
+      filters: () => ({}),
+      roomPanel,
+      messageQueue: { reset: vi.fn() } as unknown as ReturnType<typeof useMessageQueue>,
+      queueCursor: {
+        reset: vi.fn(),
+        resume: (eventId: number) => eventId,
+        advance: vi.fn(),
+      },
+      timeline: ref(undefined),
+      getLoadVersion: () => 1,
+      getSignal: () => undefined,
+      markTasksStale: vi.fn(),
+      refreshRoomChannels: vi.fn().mockResolvedValue(undefined),
+      loadChannelMetadata: vi.fn().mockResolvedValue(snapshot),
+      clearUnavailableFilters: () => false,
+      loadRoom: vi.fn().mockResolvedValue(true),
+    });
+
+    stream.start(roomsStore.snapshotKey(roomId, channelId), roomId, 1);
+
+    const p1 = onPage({
+      events: [{ eventId: 11, kind: "message", entityId: "msg-0003", messageId: "msg-0003" }],
+      nextEventId: 11,
+      hasMore: false,
+      resyncRequired: false,
+    });
+    const p2 = onPage({
+      events: [{ eventId: 12, kind: "message", entityId: "msg-0004", messageId: "msg-0004" }],
+      nextEventId: 12,
+      hasMore: false,
+      resyncRequired: false,
+    });
+    const p3 = onPage({
+      events: [{ eventId: 13, kind: "message", entityId: "msg-0005", messageId: "msg-0005" }],
+      nextEventId: 13,
+      hasMore: false,
+      resyncRequired: false,
+    });
+
+    expect(fetchRoomMessageUpdates).toHaveBeenCalledTimes(1);
+    resolveFirst([msg3]);
+    await Promise.all([p1, p2, p3]);
+
+    expect(fetchRoomMessageUpdates).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(fetchRoomMessageUpdates).mock.calls[1]?.[1].messageIds).toEqual([
+      "msg-0004",
+      "msg-0005",
+    ]);
+    expect(
+      roomsStore.snapshots[roomsStore.snapshotKey(roomId, channelId)]!.messages.map((m) => m.id),
+    ).toEqual(["msg-0001", "msg-0002", "msg-0003", "msg-0004", "msg-0005"]);
   });
 });

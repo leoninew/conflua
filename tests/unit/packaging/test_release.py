@@ -548,7 +548,8 @@ def test_version_bump_files_and_expected_assets_include_desktop_and_android(
 ) -> None:
     assert "desktop/tauri.conf.json" in release_mod.VERSION_BUMP_FILES
     assert "desktop/Cargo.toml" in release_mod.VERSION_BUMP_FILES
-    assert "desktop/Cargo.lock" in release_mod.VERSION_BUMP_FILES
+    assert "Cargo.toml" in release_mod.VERSION_BUMP_FILES
+    assert "Cargo.lock" in release_mod.VERSION_BUMP_FILES
     assert release_mod.expected_release_asset_names("v0.240.0") == (
         "conflua-0.240.0-windows-x64-setup.exe",
         "conflua-0.240.0-windows-x64-setup.exe.sha256",

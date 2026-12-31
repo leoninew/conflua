@@ -17,73 +17,59 @@
     <span>{{ t("workspace.sidebar.treeEmpty") }}</span>
   </div>
   <template v-else-if="node">
-    <template v-for="entry in node.entries" :key="`${rootId}:${entry.path}`">
+    <template v-for="item in renderedEntries" :key="`${rootId}:${item.entry.path}`">
       <button
-        v-if="entry.kind === 'dir'"
+        v-if="item.entry.kind === 'dir'"
         type="button"
         class="ws-tree-entry is-dir"
-        :class="{ 'is-ignored': entry.ignored }"
+        :class="{ 'is-ignored': item.entry.ignored }"
         :style="indentStyle"
         role="treeitem"
-        :aria-expanded="isDirExpanded(entry.path)"
-        :title="entry.path"
-        @click="workspace.toggleDir(rootId, entry.path)"
+        :aria-expanded="item.isExpanded"
+        :title="item.entry.path"
+        @click="workspace.toggleDir(rootId, item.entry.path)"
       >
         <ChevronRight
           class="ws-chevron"
-          :class="{ 'is-open': isDirExpanded(entry.path) }"
+          :class="{ 'is-open': item.isExpanded }"
           :size="13"
           aria-hidden="true"
         />
-        <FolderOpen
-          v-if="isDirExpanded(entry.path)"
-          class="ws-entry-icon"
-          :size="14"
-          aria-hidden="true"
-        />
+        <FolderOpen v-if="item.isExpanded" class="ws-entry-icon" :size="14" aria-hidden="true" />
         <Folder v-else class="ws-entry-icon" :size="14" aria-hidden="true" />
-        <span class="ws-entry-name">{{ entry.name }}</span>
+        <span class="ws-entry-name">{{ item.entry.name }}</span>
       </button>
 
       <WorkspaceTreeBranch
-        v-if="entry.kind === 'dir' && isDirExpanded(entry.path)"
+        v-if="item.entry.kind === 'dir' && item.isExpanded"
         :workspace="workspace"
         :root-id="rootId"
-        :path="entry.path"
+        :path="item.entry.path"
         :depth="depth + 1"
         :active-file-key="activeFileKey"
         @open-file="emit('open-file', $event)"
       />
 
       <button
-        v-if="entry.kind === 'file'"
+        v-if="item.entry.kind === 'file'"
         type="button"
         class="ws-tree-entry is-file"
         :class="{
-          'is-selected': activeFileKey === `${rootId}\0${entry.path}`,
-          'is-ignored': entry.ignored,
+          'is-selected': item.isSelected,
+          'is-ignored': item.entry.ignored,
         }"
         :style="indentStyle"
         role="treeitem"
-        :aria-selected="activeFileKey === `${rootId}\0${entry.path}`"
-        :title="entry.path"
-        @click="emit('open-file', { rootId, path: entry.path })"
+        :aria-selected="item.isSelected"
+        :title="item.entry.path"
+        @click="emit('open-file', { rootId, path: item.entry.path })"
       >
         <span class="ws-chevron-spacer" aria-hidden="true" />
-        <FileCode2
-          v-if="isCodeFile(entry.name)"
-          class="ws-entry-icon"
-          :size="14"
-          aria-hidden="true"
-        />
+        <FileCode2 v-if="item.isCode" class="ws-entry-icon" :size="14" aria-hidden="true" />
         <FileText v-else class="ws-entry-icon" :size="14" aria-hidden="true" />
-        <span class="ws-entry-name">{{ entry.name }}</span>
-        <span
-          v-if="entryStatus(entry.path)"
-          class="ws-entry-status"
-          :data-tone="statusTone(entryStatus(entry.path)!)"
-        >
-          {{ entryStatus(entry.path) }}
+        <span class="ws-entry-name">{{ item.entry.name }}</span>
+        <span v-if="item.status" class="ws-entry-status" :data-tone="item.statusToneValue">
+          {{ item.status }}
         </span>
       </button>
     </template>
@@ -156,17 +142,34 @@
     paddingLeft: `${Math.min(props.depth, 8) * 14 + 6}px`,
   }));
 
-  function isDirExpanded(path: string): boolean {
-    return props.workspace.expandedDirKeys.has(makeDirKey(props.rootId, path));
-  }
-
-  function entryStatus(path: string): string | null {
-    return props.workspace.getFileStatus(props.rootId, path);
-  }
-
-  function isCodeFile(name: string): boolean {
-    return CODE_EXTENSIONS.has(fileExtension(name));
-  }
+  const renderedEntries = computed(() => {
+    const entries = node.value?.entries ?? [];
+    const rootId = props.rootId;
+    const activeKey = props.activeFileKey;
+    const hasRootChanges =
+      (props.workspace.changesByRootId.value.get(rootId)?.files.length ?? 0) > 0;
+    return entries.map((entry) => {
+      if (entry.kind === "dir") {
+        return {
+          entry,
+          isExpanded: props.workspace.expandedDirKeys.has(makeDirKey(rootId, entry.path)),
+          isSelected: false,
+          isCode: false,
+          status: null as string | null,
+          statusToneValue: "",
+        };
+      }
+      const status = hasRootChanges ? props.workspace.getFileStatus(rootId, entry.path) : null;
+      return {
+        entry,
+        isExpanded: false,
+        isSelected: activeKey === `${rootId}\0${entry.path}`,
+        isCode: CODE_EXTENSIONS.has(fileExtension(entry.name)),
+        status,
+        statusToneValue: status ? statusTone(status) : "",
+      };
+    });
+  });
 </script>
 
 <style scoped>

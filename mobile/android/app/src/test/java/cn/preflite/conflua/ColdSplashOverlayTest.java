@@ -20,6 +20,11 @@ public final class ColdSplashOverlayTest {
     }
 
     @Test
+    public void coldSplashDismissesImmediatelyWhenReady() {
+        assertEquals(0L, ColdSplashOverlay.MIN_COLD_SPLASH_MS);
+    }
+
+    @Test
     public void surfaceColorFollowsThemeWithoutAndroidStubs() {
         assertEquals(ColdSplashOverlay.DARK_SURFACE_COLOR, ColdSplashOverlay.surfaceColor(true));
         assertEquals(ColdSplashOverlay.LIGHT_SURFACE_COLOR, ColdSplashOverlay.surfaceColor(false));

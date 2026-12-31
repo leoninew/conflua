@@ -40,6 +40,7 @@ export type RoomSidebarBindingsOptions = {
   resumeMembers: (members: Member[]) => Promise<void> | void;
   openMemberTerminal: (member: Member) => void;
   viewMemberDetails: (member: Member) => void;
+  viewGroupDetails: (group: MemberGroup | null) => void;
   selectMember: (memberId: string) => Promise<void>;
   selectGroup: (group: MemberGroup | null) => Promise<void>;
   messageMember: (member: Member) => Promise<void>;
@@ -76,12 +77,17 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
 
   const memberPanelProps = computed(() => ({
     readonly: options.isArchivedChannel.value,
+    roomId: options.currentRoomId.value,
     members: options.activeAgents.value,
     groups: options.orderedGroups.value,
     treeOrder: options.treeOrder.value,
-    snapshot: options.snapshot.value!,
+    snapshot: options.snapshot.value,
     channelId: options.currentChannelId.value,
-    busy: options.sending.value || mutations.saving.value || mutations.clearing.value,
+    busy:
+      options.sending.value ||
+      mutations.saving.value ||
+      mutations.clearing.value ||
+      !options.snapshot.value,
     selectedMemberId: options.selectedMemberId.value,
     selectedGroupId: options.selectedGroupId.value,
     interruptingMemberIds: options.interruptingMemberIds.value,
@@ -135,6 +141,8 @@ export function useRoomSidebarBindings(options: RoomSidebarBindingsOptions) {
       resumeMembers: options.resumeMembers,
       openTerminal: closeAfter(options.openMemberTerminal),
       viewMemberDetails: options.viewMemberDetails,
+      viewGroupDetails: options.viewGroupDetails,
+      toggleHostingMode: mutations.toggleMemberHostingMode,
       editMember: mutations.editMember,
       deleteMember: (node: Member) => mutations.openDelete({ kind: "member", node }),
       editGroup: (group: MemberGroup) => mutations.openMemberGroup(group),

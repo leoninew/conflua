@@ -1,8 +1,14 @@
-"""Stop running packaged desktop processes, rebuild via desktop_build, and restart.
+"""Rebuild desktop packages via desktop_build, replace running app, and restart.
 
-Stops running packaged Conflua desktop/MCP processes under ``dist/conflua``
-(Windows) and ``dist/Conflua.app`` (macOS), delegates building and validation
-to ``scripts/desktop_build.py``, and launches the newly built desktop executable.
+On Windows, stops running Conflua desktop/MCP/WebView2 processes under
+``dist/conflua``, delegates building and validation to ``scripts/desktop_build.py``,
+and launches the newly built ``dist/conflua/conflua.exe``.
+
+On macOS, builds and validates ``dist/Conflua.app`` first (so a failed build
+never terminates the running app), stops running processes under the installed
+application bundle (default ``/Applications/Conflua.app``, falling back to
+``~/Applications/Conflua.app`` when ``/Applications`` is not writable),
+atomically replaces the bundle with ``ditto``, and launches the updated app.
 
 Use ``--detach`` when invoking from inside a Conflua-managed agent session so
 the rebuild survives stopping the packaged desktop/MCP processes and the
@@ -22,7 +28,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TextIO
+from typing import Any, TextIO
 
 import psutil
 from desktop_build import (
@@ -30,6 +36,7 @@ from desktop_build import (
     build_macos_signing_env,
     build_tauri_package,
     describe_macos_signing_config,
+    resolve_desktop_sidecar,
     resolve_macos_signing_config,
     resolve_uv_executable,
 )
@@ -72,6 +79,113 @@ def package_paths(
         package_dir = dist_root / "Conflua.app"
         return package_dir, package_dir / "Contents" / "MacOS" / "conflua"
     raise RuntimeError(f"Unsupported desktop rebuild platform: {system}")
+
+
+def _directory_is_writable(directory: Path) -> bool:
+    return directory.is_dir() and os.access(directory, os.W_OK | os.X_OK)
+
+
+def resolve_macos_install_app_path(
+    install_dir: Path | str | None = None,
+    *,
+    home_dir: Path | None = None,
+    applications_dir: Path = Path("/Applications"),
+    writable_check: Callable[[Path], bool] = _directory_is_writable,
+) -> Path:
+    """Resolve the destination macOS ``.app`` bundle path for local replacement."""
+    if install_dir is not None and str(install_dir).strip():
+        resolved = Path(str(install_dir).strip()).expanduser().resolve()
+        if resolved.name.lower().endswith(".app"):
+            return resolved
+        return resolved / "Conflua.app"
+
+    if writable_check(applications_dir):
+        return applications_dir / "Conflua.app"
+
+    home = Path.home() if home_dir is None else home_dir
+    return home / "Applications" / "Conflua.app"
+
+
+def _remove_bundle_path(path: Path, *, ignore_errors: bool = False) -> None:
+    if path.is_symlink() or path.is_file():
+        if ignore_errors:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+        else:
+            path.unlink(missing_ok=True)
+    elif path.exists():
+        shutil.rmtree(path, ignore_errors=ignore_errors)
+
+
+def install_macos_app_bundle(
+    source_app: Path,
+    target_app: Path,
+    logger: Logger,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[Any]] = subprocess.run,
+) -> Path:
+    """Atomically replace ``target_app`` with a verified ``ditto`` copy of ``source_app``."""
+    if not source_app.is_dir():
+        raise FileNotFoundError(f"Built macOS app bundle not found: {source_app}")
+    if not target_app.name.lower().endswith(".app"):
+        raise ValueError(f"macOS install target must be a .app bundle path: {target_app}")
+
+    resolved_source = source_app.resolve()
+    resolved_target = target_app.resolve()
+    if resolved_source == resolved_target:
+        logger.step(f"Target macOS app matches built bundle ({target_app}); skipping copy.")
+        return target_app
+    if resolved_source in resolved_target.parents or resolved_target in resolved_source.parents:
+        raise ValueError(
+            f"macOS install target ({target_app}) cannot overlap source bundle ({source_app})"
+        )
+
+    parent_dir = target_app.parent
+    parent_dir.mkdir(parents=True, exist_ok=True)
+    stamp = f"{int(time.time())}-{os.getpid()}"
+    staged_app = parent_dir / f".{target_app.name}.new-{stamp}"
+    backup_app = parent_dir / f".{target_app.name}.bak-{stamp}"
+
+    _remove_bundle_path(staged_app)
+    _remove_bundle_path(backup_app)
+
+    logger.step(f"Replacing {target_app} from {source_app} via ditto...")
+    try:
+        runner(["/usr/bin/ditto", str(source_app), str(staged_app)], check=True)
+        with suppress(OSError, subprocess.SubprocessError):
+            runner(
+                ["/usr/bin/xattr", "-dr", "com.apple.quarantine", str(staged_app)],
+                check=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        moved_existing = False
+        if target_app.exists() or target_app.is_symlink():
+            os.rename(target_app, backup_app)
+            moved_existing = True
+        try:
+            os.rename(staged_app, target_app)
+        except Exception:
+            if (
+                moved_existing
+                and (backup_app.exists() or backup_app.is_symlink())
+                and not (target_app.exists() or target_app.is_symlink())
+            ):
+                with suppress(OSError):
+                    os.rename(backup_app, target_app)
+            raise
+    except Exception:
+        _remove_bundle_path(staged_app, ignore_errors=True)
+        raise
+
+    _remove_bundle_path(backup_app, ignore_errors=True)
+
+    with suppress(OSError):
+        os.utime(target_app, None)
+
+    logger.step(f"Installed macOS app bundle: {target_app}")
+    return target_app
 
 
 def _read_windows_registry_paths() -> list[str]:
@@ -285,6 +399,8 @@ def stop_locking_processes(
     for item in others:
         logger.step(f"Stopping {item.name} (PID {item.pid})...")
         terminator(item.pid, force_first)
+    if others and not force_first:
+        sleep_fn(0.6)
 
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
@@ -357,6 +473,7 @@ def launch_desktop_app(
     logger: Logger,
     *,
     platform_name: str | None = None,
+    step_prefix: str = "Step 3/3",
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> int | None:
     system = sys.platform if platform_name is None else platform_name
@@ -364,7 +481,7 @@ def launch_desktop_app(
         raise FileNotFoundError(f"Build completed but executable not found at: {executable}")
 
     launch_env = build_desktop_launch_env()
-    logger.step(f"Step 3/3: Launching newly built Conflua ({executable})...")
+    logger.step(f"{step_prefix}: Launching newly built Conflua ({executable})...")
     if system == "darwin":
         subprocess.run(["/usr/bin/open", "-a", str(package_dir)], check=True, env=launch_env)
         logger.step(f"Conflua launch command completed: {package_dir}")
@@ -404,6 +521,10 @@ def _build_worker_args(args: argparse.Namespace, log_path: Path) -> list[str]:
         command.append("--skip-web-build")
     if args.no_restart:
         command.append("--no-restart")
+    if args.sidecar is not None:
+        command.extend(["--sidecar", args.sidecar])
+    if getattr(args, "install_dir", None) is not None:
+        command.extend(["--install-dir", str(args.install_dir)])
     return command
 
 
@@ -491,12 +612,24 @@ def rebuild_and_restart(
 ) -> int:
     system = sys.platform if platform_name is None else platform_name
     package_dir, executable = package_paths(repo_root, platform_name=system)
+    install_dir_arg = getattr(args, "install_dir", None)
+    install_app = (
+        resolve_macos_install_app_path(install_dir_arg) if system == "darwin" else package_dir
+    )
+    launch_executable = (
+        install_app / "Contents" / "MacOS" / "conflua" if system == "darwin" else executable
+    )
     log_path = Path(args.log_file).resolve() if args.log_file else None
     delay = 0 if args.delay is None else args.delay
 
     with Logger(log_path) as logger:
         logger.step(f"Repo root: {repo_root}")
-        logger.step(f"Target executable: {executable}")
+        logger.step(f"Built package: {package_dir}")
+        if system == "darwin":
+            logger.step(f"macOS install target: {install_app}")
+        elif install_dir_arg is not None:
+            logger.step("Note: --install-dir is macOS-only and ignored on Windows.")
+        logger.step(f"Target executable: {launch_executable}")
         if log_path is not None:
             logger.step(f"Log file: {log_path}")
 
@@ -509,13 +642,8 @@ def rebuild_and_restart(
         uv = resolve_uv_executable(env)
 
         if delay > 0:
-            logger.step(f"Waiting {delay} second(s) before stopping Conflua...")
+            logger.step(f"Waiting {delay} second(s) before starting rebuild/restart...")
             time.sleep(delay)
-
-        logger.step(f"Step 1/3: Closing running Conflua processes under {package_dir}...")
-        stop_locking_processes(package_dir, logger, timeout_seconds=15.0, platform_name=system)
-
-        logger.step("Step 2/3: Building Conflua desktop application...")
 
         def _run_logged_step(
             label: str,
@@ -525,16 +653,19 @@ def rebuild_and_restart(
         ) -> None:
             run_checked(label, command, cwd=cwd, env=step_env, logger=logger)
 
-        build_tauri_package(
-            repo_root=repo_root,
-            skip_web_build=args.skip_web_build,
-            env=env,
-            run_step=_run_logged_step,
-            system="macos" if system == "darwin" else "windows",
-            macos_signing=macos_signing,
-        )
+        effective_sidecar = resolve_desktop_sidecar(args.sidecar, env=env)
+        logger.step(f"Backend sidecar mode: {effective_sidecar}")
 
-        finalize_cmd = [uv, "run", "--locked", "--no-sync", "python", "scripts/desktop_build.py"]
+        finalize_cmd = [
+            uv,
+            "run",
+            "--locked",
+            "--no-sync",
+            "python",
+            "scripts/desktop_build.py",
+            "--sidecar",
+            effective_sidecar,
+        ]
         if args.fast:
             finalize_cmd.append("--smoke")
             finalize_label = (
@@ -544,12 +675,72 @@ def rebuild_and_restart(
             finalize_label = (
                 "Validating package and archiving release ZIP (scripts/desktop_build.py)..."
             )
+
+        if system == "darwin":
+            same_bundle = package_dir.resolve() == install_app.resolve()
+            logger.step(f"Step 1/4: Building and validating {package_dir}...")
+            stop_locking_processes(package_dir, logger, timeout_seconds=15.0, platform_name=system)
+            build_tauri_package(
+                repo_root=repo_root,
+                skip_web_build=args.skip_web_build,
+                sidecar=effective_sidecar,
+                env=env,
+                run_step=_run_logged_step,
+                system="macos",
+                macos_signing=macos_signing,
+            )
+            run_checked(finalize_label, finalize_cmd, cwd=repo_root, env=env, logger=logger)
+
+            if same_bundle:
+                logger.step(
+                    f"Step 2/4: Running processes under {install_app} were already stopped."
+                )
+            else:
+                logger.step(f"Step 2/4: Closing running Conflua processes under {install_app}...")
+                stop_locking_processes(
+                    install_app, logger, timeout_seconds=15.0, platform_name=system
+                )
+
+            logger.step(f"Step 3/4: Installing {package_dir} into {install_app}...")
+            install_macos_app_bundle(package_dir, install_app, logger)
+
+            if args.no_restart:
+                logger.step("Step 4/4: Skipping desktop launch (--no-restart).")
+            else:
+                launch_desktop_app(
+                    install_app,
+                    launch_executable,
+                    logger,
+                    platform_name=system,
+                    step_prefix="Step 4/4",
+                )
+            return 0
+
+        logger.step(f"Step 1/3: Closing running Conflua processes under {package_dir}...")
+        stop_locking_processes(package_dir, logger, timeout_seconds=15.0, platform_name=system)
+
+        logger.step("Step 2/3: Building Conflua desktop application...")
+        build_tauri_package(
+            repo_root=repo_root,
+            skip_web_build=args.skip_web_build,
+            sidecar=effective_sidecar,
+            env=env,
+            run_step=_run_logged_step,
+            system="windows",
+            macos_signing=macos_signing,
+        )
         run_checked(finalize_label, finalize_cmd, cwd=repo_root, env=env, logger=logger)
 
         if args.no_restart:
             logger.step("Step 3/3: Skipping desktop launch (--no-restart).")
         else:
-            launch_desktop_app(package_dir, executable, logger, platform_name=system)
+            launch_desktop_app(
+                package_dir,
+                launch_executable,
+                logger,
+                platform_name=system,
+                step_prefix="Step 3/3",
+            )
 
     return 0
 
@@ -584,9 +775,24 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="Skip building `web/dist` and reuse existing frontend build output",
     )
     parser.add_argument(
+        "--sidecar",
+        choices=("rust", "python"),
+        default=None,
+        help="Backend sidecar implementation (default: rust, or CONFLUA_DESKTOP_SIDECAR)",
+    )
+    parser.add_argument(
+        "--install-dir",
+        type=Path,
+        default=None,
+        help=(
+            "macOS install directory or .app bundle path "
+            "(default: /Applications/Conflua.app, fallback ~/Applications/Conflua.app)"
+        ),
+    )
+    parser.add_argument(
         "--no-restart",
         action="store_true",
-        help="Rebuild and validate without launching the desktop app afterward",
+        help="Rebuild, validate (and install on macOS) without launching the desktop app afterward",
     )
     parser.add_argument(
         "--log-file",
@@ -594,7 +800,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_LOG_PATH,
         help=f"Transcript log path (default: {DEFAULT_LOG_PATH})",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.delay is not None and args.delay < 0:
+        parser.error("--delay must be >= 0")
+    return args
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { createSSRApp, h } from "vue";
+import { createRenderer, createSSRApp, h, nextTick, ref, ssrContextKey, type Component } from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import { ApiClientError } from "@/services/api";
 import WorkspaceDiffView from "@/domains/workspace/WorkspaceDiffView.vue";
 import WorkspaceEditorStage from "@/domains/workspace/WorkspaceEditorStage.vue";
 import WorkspaceMarkdownView from "@/domains/workspace/WorkspaceMarkdownView.vue";
+import WorkspaceMonacoEditor from "@/domains/workspace/WorkspaceMonacoEditor.vue";
 import WorkspaceMultiRootSidebar from "@/domains/workspace/WorkspaceMultiRootSidebar.vue";
 import {
   MONACO_THEME_DARK,
@@ -14,6 +15,8 @@ import {
   createReadOnlyDiffOptions,
   createReadOnlyEditorOptions,
   resolveMonacoThemeName,
+  setMonacoLoaderForTest,
+  type MonacoModule,
 } from "@/domains/workspace/monacoLoader";
 import { useWorkspaceMultiRoot } from "@/domains/workspace/useWorkspaceMultiRoot";
 import { WORKSPACE_I18N_KEYS } from "@/domains/workspace/workspaceI18n";
@@ -600,5 +603,295 @@ describe("workspace components and monaco config", () => {
     expect(html).toMatch(/disabled\b[^>]*data-testid="ws-open-external"/);
     expect(html).not.toContain("ws-status-sep");
     expect(html).toContain("Read-only mode");
+  });
+
+  it("caches up to 10 ITextModels + ViewStates with LRU eviction and zero leaks in WorkspaceMonacoEditor and WorkspaceDiffView", async () => {
+    type FakeModel = {
+      id: number;
+      value: string;
+      language: string;
+      disposed: boolean;
+      setValueCalls: number;
+      getValue: () => string;
+      setValue: (next: string) => void;
+      getLineCount: () => number;
+      dispose: () => void;
+    };
+
+    const createdModels: FakeModel[] = [];
+    let currentEditorModel: FakeModel | null = null;
+    const savedViewStates = new Map<number, { scrollTop: number }>();
+    const restoredViewStates: Array<{ scrollTop: number }> = [];
+    let nextScrollTop = 100;
+    const setModelLanguageMock = vi.fn((model: FakeModel, lang: string) => {
+      model.language = lang;
+    });
+
+    const makeModel = (value: string, language: string): FakeModel => {
+      const m: FakeModel = {
+        id: createdModels.length + 1,
+        value,
+        language,
+        disposed: false,
+        setValueCalls: 0,
+        getValue: () => m.value,
+        setValue: (next: string) => {
+          m.value = next;
+          m.setValueCalls += 1;
+        },
+        getLineCount: () => Math.max(1, m.value.split("\n").length),
+        dispose: () => {
+          m.disposed = true;
+        },
+      };
+      createdModels.push(m);
+      return m;
+    };
+
+    let diffOriginalModel: FakeModel | null = null;
+    let diffModifiedModel: FakeModel | null = null;
+    const diffRestoredStates: Array<{ pane: string; scrollTop: number }> = [];
+    const fakeOriginalPane = {
+      saveViewState: vi.fn(() =>
+        diffOriginalModel ? { scrollTop: diffOriginalModel.id * 10 } : null,
+      ),
+      restoreViewState: vi.fn((state: { scrollTop: number }) => {
+        diffRestoredStates.push({ pane: "orig", scrollTop: state.scrollTop });
+      }),
+    };
+    const fakeModifiedPane = {
+      saveViewState: vi.fn(() =>
+        diffModifiedModel ? { scrollTop: diffModifiedModel.id * 20 } : null,
+      ),
+      restoreViewState: vi.fn((state: { scrollTop: number }) => {
+        diffRestoredStates.push({ pane: "mod", scrollTop: state.scrollTop });
+      }),
+      revealLineInCenter: vi.fn(),
+      setPosition: vi.fn(),
+    };
+
+    const fakeMonaco = {
+      Range: class {
+        constructor(
+          public startLineNumber: number,
+          public startColumn: number,
+          public endLineNumber: number,
+          public endColumn: number,
+        ) {}
+      },
+      editor: {
+        defineTheme: vi.fn(),
+        setTheme: vi.fn(),
+        setModelLanguage: setModelLanguageMock,
+        createModel: vi.fn((value: string, language: string) => makeModel(value, language)),
+        create: vi.fn((_el: unknown, opts: { model?: FakeModel }) => {
+          currentEditorModel = opts.model ?? null;
+          return {
+            setModel: vi.fn((next: FakeModel | null) => {
+              currentEditorModel = next;
+            }),
+            saveViewState: vi.fn(() => {
+              if (!currentEditorModel) {
+                return null;
+              }
+              const st = { scrollTop: (nextScrollTop += 10) };
+              savedViewStates.set(currentEditorModel.id, st);
+              return st;
+            }),
+            restoreViewState: vi.fn((state: { scrollTop: number }) => {
+              restoredViewStates.push(state);
+            }),
+            setScrollTop: vi.fn(),
+            setScrollLeft: vi.fn(),
+            setPosition: vi.fn(),
+            revealLineInCenter: vi.fn(),
+            createDecorationsCollection: vi.fn(() => ({ set: vi.fn(), clear: vi.fn() })),
+            updateOptions: vi.fn(),
+            focus: vi.fn(),
+            dispose: vi.fn(),
+          };
+        }),
+        createDiffEditor: vi.fn(() => ({
+          setModel: vi.fn((pair: { original: FakeModel; modified: FakeModel } | null) => {
+            diffOriginalModel = pair?.original ?? null;
+            diffModifiedModel = pair?.modified ?? null;
+          }),
+          getOriginalEditor: () => fakeOriginalPane,
+          getModifiedEditor: () => fakeModifiedPane,
+          getLineChanges: () => [],
+          onDidUpdateDiff: () => ({ dispose: vi.fn() }),
+          updateOptions: vi.fn(),
+          dispose: vi.fn(),
+        })),
+      },
+    } as unknown as MonacoModule;
+
+    setMonacoLoaderForTest(async () => fakeMonaco);
+
+    type MockNode = {
+      tag: string;
+      props: Record<string, unknown>;
+      children: MockNode[];
+      parent: MockNode | null;
+    };
+    const makeNode = (tag: string): MockNode => ({ tag, props: {}, children: [], parent: null });
+    const renderer = createRenderer<MockNode, MockNode>({
+      createElement: (tag) => makeNode(tag),
+      createText: () => makeNode("#text"),
+      createComment: () => makeNode("#comment"),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      insert: (child, parent) => {
+        child.parent = parent;
+        parent.children.push(child);
+      },
+      remove: (child) => {
+        if (child.parent) {
+          const idx = child.parent.children.indexOf(child);
+          if (idx >= 0) {
+            child.parent.children.splice(idx, 1);
+          }
+          child.parent = null;
+        }
+      },
+      parentNode: (n) => n.parent,
+      nextSibling: () => null,
+      patchProp: (el, key, _prev, next) => {
+        el.props[key] = next;
+      },
+    });
+
+    const flush = async () => {
+      await Promise.resolve();
+      await nextTick();
+      await Promise.resolve();
+    };
+
+    try {
+      // 1. Test WorkspaceMonacoEditor LRU pool (max 10, ViewState restore, incremental setValue, unmount dispose)
+      const editorCacheKey = ref("main\0src/file-0.ts\0source");
+      const editorPath = ref("src/file-0.ts");
+      const editorContent = ref("const f = 0;");
+      const editorLang = ref("typescript");
+
+      const MonacoHost = {
+        ...WorkspaceMonacoEditor,
+        ssrRender: undefined,
+        render() {
+          return h("div", { ref: "containerRef" });
+        },
+      } as unknown as Component;
+      const editorApp = renderer.createApp({
+        render: () =>
+          h(MonacoHost, {
+            cacheKey: editorCacheKey.value,
+            path: editorPath.value,
+            content: editorContent.value,
+            language: editorLang.value,
+          }),
+      });
+      editorApp.provide(ssrContextKey, { modules: new Set() });
+      editorApp.mount(makeNode("root"));
+      await flush();
+
+      expect(createdModels).toHaveLength(1);
+      const firstModel = createdModels[0]!;
+
+      // Switch to same relative path in a different worktree root (different cacheKey): allocates isolated model & ViewState
+      editorCacheKey.value = "wt-1\0src/file-0.ts\0source";
+      editorPath.value = "src/file-0.ts";
+      editorContent.value = "const f = 1; // worktree";
+      await flush();
+      expect(createdModels).toHaveLength(2);
+      const worktreeModel = createdModels[1]!;
+
+      // Switch back to main file-0 with updated content: reuses model #1, calls setValue, restores main's ViewState
+      editorCacheKey.value = "main\0src/file-0.ts\0source";
+      editorPath.value = "src/file-0.ts";
+      editorContent.value = "const f = 0; // edited";
+      await flush();
+      expect(createdModels).toHaveLength(2);
+      expect(firstModel.setValueCalls).toBe(1);
+      expect(firstModel.value).toBe("const f = 0; // edited");
+      expect(worktreeModel.value).toBe("const f = 1; // worktree");
+      expect(restoredViewStates).toEqual([savedViewStates.get(firstModel.id)]);
+
+      // Open 9 more unique files (total 11 distinct cacheKeys) -> worktree model (LRU) gets evicted & disposed
+      for (let i = 2; i <= 10; i += 1) {
+        editorCacheKey.value = `main\0src/file-${i}.ts\0source`;
+        editorPath.value = `src/file-${i}.ts`;
+        editorContent.value = `const f = ${i};`;
+        await flush();
+      }
+      expect(createdModels).toHaveLength(11);
+      expect(createdModels[1]!.disposed).toBe(true); // wt-1 was LRU (main file-0 was touched more recently)
+      expect(firstModel.disposed).toBe(false);
+
+      // Unmount disposes all remaining 10 cached models (zero leaks)
+      editorApp.unmount();
+      expect(createdModels.every((m) => m.disposed)).toBe(true);
+
+      // 2. Test WorkspaceDiffView LRU pool (max 10 pairs, ViewState restore, eviction, unmount dispose)
+      const diffStartCount = createdModels.length;
+      const diffPath = ref("src/d-0.ts");
+      const diffOrig = ref("a0");
+      const diffMod = ref("b0");
+
+      const DiffHost = {
+        ...WorkspaceDiffView,
+        ssrRender: undefined,
+        render() {
+          return h("div", { ref: "containerRef" });
+        },
+      } as unknown as Component;
+      const diffApp = renderer.createApp({
+        render: () =>
+          h(DiffHost, {
+            path: diffPath.value,
+            originalContent: diffOrig.value,
+            modifiedContent: diffMod.value,
+            language: "typescript",
+          }),
+      });
+      diffApp.provide(ssrContextKey, { modules: new Set() });
+      diffApp.mount(makeNode("root"));
+      await flush();
+
+      expect(createdModels.length - diffStartCount).toBe(2);
+      const d0Orig = createdModels[diffStartCount]!;
+      const d0Mod = createdModels[diffStartCount + 1]!;
+
+      diffPath.value = "src/d-1.ts";
+      diffOrig.value = "a1";
+      diffMod.value = "b1";
+      await flush();
+      expect(createdModels.length - diffStartCount).toBe(4);
+
+      // Switch back to d-0 with updated modified content: reuses pair, calls setValue, restores ViewStates
+      diffPath.value = "src/d-0.ts";
+      diffOrig.value = "a0";
+      diffMod.value = "b0-updated";
+      await flush();
+      expect(createdModels.length - diffStartCount).toBe(4);
+      expect(d0Orig.setValueCalls).toBe(0);
+      expect(d0Mod.setValueCalls).toBe(1);
+      expect(diffRestoredStates.length).toBe(2);
+
+      // Open 9 more diff files (total 11 pairs) -> d-1 pair gets evicted & disposed
+      for (let i = 2; i <= 10; i += 1) {
+        diffPath.value = `src/d-${i}.ts`;
+        diffOrig.value = `a${i}`;
+        diffMod.value = `b${i}`;
+        await flush();
+      }
+      expect(createdModels[diffStartCount + 2]!.disposed).toBe(true);
+      expect(createdModels[diffStartCount + 3]!.disposed).toBe(true);
+      expect(d0Orig.disposed).toBe(false);
+
+      diffApp.unmount();
+      expect(createdModels.slice(diffStartCount).every((m) => m.disposed)).toBe(true);
+    } finally {
+      setMonacoLoaderForTest(null);
+    }
   });
 });

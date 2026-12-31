@@ -597,7 +597,20 @@ describe("useProjectShuttle", () => {
     await flushPromises();
 
     expect(host.shuttle.mode.value).toBe("gate");
+    // On-demand Gate probing: workspace entry must NOT eagerly query sibling Gate devices.
+    expect(fetchRoomsForGateDeviceMock).not.toHaveBeenCalled();
+    expect(host.shuttle.visible.value).toBe(true);
+
+    // Opening the shuttle menu triggers sibling Gate /api/rooms probes on demand.
+    host.shuttle.refreshOnOpen();
+    await flushPromises();
     expect(fetchRoomsForGateDeviceMock).toHaveBeenCalledWith("pc-work-02", expect.any(AbortSignal));
+    const probeCallsAfterOpen = fetchRoomsForGateDeviceMock.mock.calls.length;
+
+    // Re-opening within TTL reuses cached sibling Gate rooms without re-probing.
+    host.shuttle.refreshOnOpen();
+    await flushPromises();
+    expect(fetchRoomsForGateDeviceMock).toHaveBeenCalledTimes(probeCallsAfterOpen);
     expect(host.shuttle.visible.value).toBe(true);
 
     const workEntry = host.shuttle.entries.value.find((e) => e.key === "device:pc-work-02")!;
@@ -633,5 +646,132 @@ describe("useProjectShuttle", () => {
     });
 
     host.unmount();
+  });
+
+  it("races multi-endpoint desktop peers in parallel and falls back to authorized Gate after short LAN grace", async () => {
+    vi.useFakeTimers();
+    try {
+      const peerLan = desktopPeer({
+        targetId: "peer-dual-lan",
+        label: "Dual PC",
+        mode: "lan",
+        baseUrl: "http://192.168.1.50:9082",
+        serverDeviceId: "dev-dual",
+        status: "authorized",
+      });
+      const peerGate = desktopPeer({
+        targetId: "peer-dual-gate",
+        label: "Dual PC",
+        mode: "gate",
+        baseUrl: "https://gate.example.com",
+        serverDeviceId: "dev-dual",
+        status: "authorized",
+      });
+      listPeerDirectoryMock.mockResolvedValue({
+        targets: [peerLan, peerGate],
+        localLabel: "HOME-PC",
+      });
+      fetchPeerProjectsIndexMock.mockResolvedValue({
+        localDevice: {
+          serverDeviceId: "dev-local",
+          label: "HOME-PC",
+          rooms: [
+            {
+              id: "r-local-1",
+              name: "Conflua",
+              workspacePath: "D:/work/conflua",
+              rawWorkspacePath: "D:\\work\\conflua",
+              repositoryKey: "github.com/preflite/conflua",
+            },
+          ],
+        },
+        peers: [
+          {
+            deviceKey: "device:dev-dual",
+            serverDeviceId: "dev-dual",
+            label: "Dual PC",
+            liveStatus: "online",
+            preferredTargetId: "peer-dual-lan",
+            targetIds: ["peer-dual-lan", "peer-dual-gate"],
+            rooms: [
+              {
+                id: "r-dual-1",
+                name: "Conflua",
+                workspacePath: "/Users/me/conflua",
+                rawWorkspacePath: "/Users/me/conflua",
+                repositoryKey: "github.com/preflite/conflua",
+              },
+            ],
+            syncedAt: "2026-12-17T01:00:00Z",
+          },
+        ],
+      });
+
+      const router = createTestRouter();
+      await router.push({ name: "room-entry", params: { roomId: "r-local-1" } });
+      await router.isReady();
+
+      const roomsStore = useRoomsStore();
+      roomsStore.rooms = [
+        {
+          id: "r-local-1",
+          name: "Conflua",
+          workspacePath: "D:/work/conflua",
+          rawWorkspacePath: "D:\\work\\conflua",
+          description: "",
+          repositoryKey: "github.com/preflite/conflua",
+        },
+      ];
+      roomsStore.recentRoomId = "r-local-1";
+
+      const switchTarget = vi.fn();
+      const host = mountShuttleHost({ router, withDesktopSwitcher: true, switchTarget });
+      await vi.runAllTimersAsync();
+
+      const dualEntry = host.shuttle.entries.value.find((e) => e.key === "device:dev-dual")!;
+      expect(dualEntry).toBeDefined();
+
+      // Case 1: LAN hangs, Gate responds authorized immediately -> adopts Gate after 400ms grace and aborts LAN
+      let lanSignal: AbortSignal | undefined;
+      checkPeerAccessMock.mockImplementation((targetId: string, signal?: AbortSignal) => {
+        if (targetId === "peer-dual-lan") {
+          lanSignal = signal;
+          return new Promise(() => undefined);
+        }
+        return Promise.resolve({ state: "authorized", target: peerGate });
+      });
+
+      const gateFallbackPromise = host.shuttle.shuttleTo(dualEntry, dualEntry.rooms[0]);
+      await vi.advanceTimersByTimeAsync(450);
+      expect(await gateFallbackPromise).toBe(true);
+      expect(lanSignal?.aborted).toBe(true);
+      expect(switchTarget).toHaveBeenLastCalledWith(peerGate, {
+        roomId: "r-dual-1",
+        repositoryKey: "github.com/preflite/conflua",
+      });
+
+      // Case 2: LAN responds authorized immediately while Gate hangs -> adopts LAN immediately and aborts Gate
+      let gateSignal: AbortSignal | undefined;
+      checkPeerAccessMock.mockImplementation((targetId: string, signal?: AbortSignal) => {
+        if (targetId === "peer-dual-gate") {
+          gateSignal = signal;
+          return new Promise(() => undefined);
+        }
+        return Promise.resolve({ state: "authorized", target: peerLan });
+      });
+
+      const lanFastPromise = host.shuttle.shuttleTo(dualEntry, dualEntry.rooms[0]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await lanFastPromise).toBe(true);
+      expect(gateSignal?.aborted).toBe(true);
+      expect(switchTarget).toHaveBeenLastCalledWith(peerLan, {
+        roomId: "r-dual-1",
+        repositoryKey: "github.com/preflite/conflua",
+      });
+
+      host.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

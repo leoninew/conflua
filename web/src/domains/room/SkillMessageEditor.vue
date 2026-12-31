@@ -20,8 +20,8 @@
   import Mention from "@tiptap/extension-mention";
   import { UndoRedo } from "@tiptap/extensions";
   import { exitSuggestion, SuggestionPluginKey } from "@tiptap/suggestion";
-  import { EditorState, Plugin, TextSelection } from "@tiptap/pm/state";
-  import { Slice } from "@tiptap/pm/model";
+  import { EditorState, Plugin, TextSelection, type Transaction } from "@tiptap/pm/state";
+  import { Slice, type Node as EditorNode } from "@tiptap/pm/model";
   import AppClearButton from "@/components/AppClearButton.vue";
   import { translateMessage } from "@/i18n";
   import type { MessageDescriptor } from "@/i18n";
@@ -98,7 +98,65 @@
   let compositionTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingFocus = false;
   let output = props.modelValue;
-  let outputIdentity = JSON.stringify([props.skills, props.memberMentions ?? []]);
+  let lastOutputSkills: SkillReference[] = [...props.skills];
+  let lastOutputMentions: MemberMentionRange[] = [...(props.memberMentions ?? [])];
+
+  function sameMemberMentions(
+    left: readonly MemberMentionRange[],
+    right: readonly MemberMentionRange[],
+  ): boolean {
+    if (left === right) {
+      return true;
+    }
+    if (left.length !== right.length) {
+      return false;
+    }
+    for (let index = 0; index < left.length; index += 1) {
+      const a = left[index]!;
+      const b = right[index]!;
+      if (a.id !== b.id || a.name !== b.name || a.start !== b.start || a.end !== b.end) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function sameSkills(left: readonly SkillReference[], right: readonly SkillReference[]): boolean {
+    if (left === right) {
+      return true;
+    }
+    if (left.length !== right.length) {
+      return false;
+    }
+    for (let index = 0; index < left.length; index += 1) {
+      const a = left[index]!;
+      const b = right[index]!;
+      if (a.id !== b.id || a.name !== b.name) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function hasInlineReferenceNode(doc: EditorNode): boolean {
+    let found = false;
+    doc.firstChild?.forEach((node) => {
+      if (node.type.name === "mention" || node.type.name === "imageReference") {
+        found = true;
+      }
+    });
+    return found;
+  }
+
+  function reconcileReferencesIfNeeded(tr: Transaction): Transaction | null {
+    // Both `[name](skill:id)` and `![alt](/api/channel/.../image/...)` require `[`.
+    if (!hasInlineReferenceNode(tr.doc) && !nodeSource(tr.doc).includes("[")) {
+      return null;
+    }
+    const next = reconcileReferences(tr, knownSkills(), props.roomId, props.channelId);
+    return next.docChanged ? next : null;
+  }
+
   function remember(skills: readonly SkillReference[]): void {
     for (const skill of skills) {
       identities.set(skill.id, { ...skill });
@@ -107,8 +165,8 @@
   remember(props.skills);
   const knownSkills = () => [...identities.values()];
   const uploads = createImageUploads({
-    roomId: props.roomId,
-    channelId: props.channelId,
+    roomId: () => props.roomId,
+    channelId: () => props.channelId,
     editor: () => editor.value,
     disabled: () => Boolean(props.disabled),
     composing: () => composing,
@@ -272,8 +330,7 @@
             if (composing || !transactions.some((tr) => tr.docChanged)) {
               return null;
             }
-            const tr = reconcileReferences(state.tr, knownSkills(), props.roomId, props.channelId);
-            return tr.docChanged ? tr : null;
+            return reconcileReferencesIfNeeded(state.tr);
           },
         }),
       ];
@@ -316,18 +373,25 @@
         id: props.id,
         role: props.pickerOpen ? "combobox" : "textbox",
         "aria-label": props.label,
-        "aria-multiline": "true",
         enterkeyhint: "send",
         "aria-disabled": String(Boolean(props.disabled)),
         "aria-invalid": String(Boolean(props.invalid)),
-        "aria-placeholder": props.placeholder,
         "data-placeholder": props.placeholder,
         "data-empty": String(state.doc.firstChild?.content.size === 0),
-        "aria-expanded": String(Boolean(props.pickerOpen)),
         "aria-autocomplete": "list",
         ...(props.describedBy ? { "aria-describedby": props.describedBy } : {}),
-        ...(props.pickerOpen ? { "aria-controls": "capability-options" } : {}),
-        ...(props.activeDescendant ? { "aria-activedescendant": props.activeDescendant } : {}),
+        ...(props.pickerOpen
+          ? {
+              "aria-expanded": "true",
+              "aria-controls": "capability-options",
+              ...(props.activeDescendant
+                ? { "aria-activedescendant": props.activeDescendant }
+                : {}),
+            }
+          : {
+              "aria-multiline": "true",
+              "aria-placeholder": props.placeholder,
+            }),
       }),
       handleKeyDown(view, event) {
         if (props.disabled) {
@@ -509,13 +573,8 @@
             if (props.disabled || active.view.composing) {
               return;
             }
-            const tr = reconcileReferences(
-              active.state.tr,
-              knownSkills(),
-              props.roomId,
-              props.channelId,
-            );
-            if (tr.docChanged) {
+            const tr = reconcileReferencesIfNeeded(active.state.tr);
+            if (tr) {
               active.view.dispatch(tr);
             }
             uploads.flush();
@@ -531,12 +590,16 @@
       const content = nodeSource(active.state.doc);
       const selected = documentSkills(active.state.doc);
       const memberMentions = documentMemberMentions(active.state.doc);
-      const identity = JSON.stringify([selected, memberMentions]);
-      if (content === output && identity === outputIdentity) {
+      if (
+        content === output &&
+        sameSkills(selected, lastOutputSkills) &&
+        sameMemberMentions(memberMentions, lastOutputMentions)
+      ) {
         return;
       }
       output = content;
-      outputIdentity = identity;
+      lastOutputSkills = selected;
+      lastOutputMentions = memberMentions;
       remember(selected);
       const addedMemberIds: string[] | undefined = transaction.getMeta(memberMentionMeta);
       emit("change", content, knownSkills(), memberMentions, addedMemberIds);
@@ -549,11 +612,18 @@
     active: Editor,
     value: string,
     memberMentions: MemberMentionRange[] = [],
+    forceReset = false,
   ): void {
+    if (!forceReset && value === output && sameMemberMentions(memberMentions, lastOutputMentions)) {
+      return;
+    }
     if (
+      !forceReset &&
       value === nodeSource(active.state.doc) &&
-      JSON.stringify(memberMentions) === JSON.stringify(documentMemberMentions(active.state.doc))
+      sameMemberMentions(memberMentions, documentMemberMentions(active.state.doc))
     ) {
+      output = value;
+      lastOutputMentions = [...memberMentions];
       return;
     }
     uploads.cancelAll();
@@ -568,7 +638,8 @@
     const doc = active.schema.nodeFromJSON(
       decodeMessage(value, knownSkills(), props.roomId, props.channelId, memberMentions),
     );
-    outputIdentity = JSON.stringify([documentSkills(doc), documentMemberMentions(doc)]);
+    lastOutputSkills = documentSkills(doc);
+    lastOutputMentions = documentMemberMentions(doc);
     active.view.updateState(
       EditorState.create({
         doc,
@@ -676,6 +747,21 @@
     focus();
   }
   watch(
+    () => [props.roomId, props.channelId] as const,
+    () => {
+      uploads.cancelAll();
+      uploadError.value = undefined;
+      identities.clear();
+      remember(props.skills);
+      dismissQuery();
+      const active = editor.value;
+      if (active) {
+        syncModelValue(active, props.modelValue, props.memberMentions, true);
+      }
+    },
+    { flush: "post" },
+  );
+  watch(
     [() => props.modelValue, () => props.memberMentions],
     ([value, memberMentions]) => {
       const active = editor.value;
@@ -686,9 +772,9 @@
     { flush: "post" },
   );
   watch(
-    () => props.skills,
-    (skills) => {
-      remember(skills);
+    () => props.skills.map((skill) => `${skill.id}:${skill.name}`).join("\0"),
+    () => {
+      remember(props.skills);
       const active = editor.value;
       if (
         active &&
@@ -696,28 +782,22 @@
         !composing &&
         props.modelValue === nodeSource(active.state.doc)
       ) {
-        const tr = reconcileReferences(
-          active.state.tr,
-          knownSkills(),
-          props.roomId,
-          props.channelId,
-        );
-        if (tr.docChanged) {
+        const tr = reconcileReferencesIfNeeded(active.state.tr);
+        if (tr) {
           active.view.dispatch(tr.setMeta("addToHistory", false));
         }
       }
     },
-    { deep: true },
   );
   watch(
     () => props.availableSkills,
     () => refreshSkillTooltips(),
-    { deep: true, flush: "post" },
+    { flush: "post" },
   );
   watch(
     () => props.skillDescriptions,
     () => refreshSkillTooltips(),
-    { deep: true, flush: "post" },
+    { flush: "post" },
   );
   watch(
     () => props.disabled,
@@ -727,13 +807,8 @@
         uploads.cancelAll();
         dismissQuery();
       } else if (editor.value && !composing) {
-        const tr = reconcileReferences(
-          editor.value.state.tr,
-          knownSkills(),
-          props.roomId,
-          props.channelId,
-        );
-        if (tr.docChanged) {
+        const tr = reconcileReferencesIfNeeded(editor.value.state.tr);
+        if (tr) {
           editor.value.view.dispatch(tr.setMeta("addToHistory", false));
         }
       }

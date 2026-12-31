@@ -1,0 +1,2472 @@
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::OnceLock;
+use std::time::UNIX_EPOCH;
+
+use axum::extract::multipart::MultipartRejection;
+use axum::extract::{DefaultBodyLimit, Extension, Multipart, Path, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use conflua_domain::domain_error::DomainError;
+use conflua_domain::preferences::{
+    AgentPreferences, PreferencesPatch, StoredAgentsPreferences, StoredPreferences,
+};
+use conflua_domain::ui_order::UpdateUiOrder;
+use conflua_workspace::{
+    build_workspace_roots, normalize_workspace_path, WorkspaceChannelRef, WorkspaceRoot,
+    DEFAULT_SEARCH_LIMIT, DEFAULT_TREE_LIMIT, MAX_SEARCH_LIMIT, MAX_TREE_LIMIT,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+use crate::error::{
+    deserialize_some, get_req_id, validate_caller_session, workspace_error_response, AppError,
+    AppResult, JsonBody, QueryParams, RequestId,
+};
+use crate::state::AppState;
+
+// -------------------- Preferences --------------------
+
+#[cfg(any(not(windows), test))]
+fn language_from_locale_hint(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let normalized = trimmed
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .replace('_', "-")
+        .to_ascii_lowercase();
+    if normalized.is_empty() || normalized == "c" || normalized == "posix" {
+        return None;
+    }
+    let primary = normalized.split('-').next().unwrap_or("");
+    if primary == "zh" {
+        Some("zh-CN")
+    } else {
+        Some("en")
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn first_apple_language(raw: &str) -> Option<&str> {
+    for line in raw.lines() {
+        let trimmed = line.trim().trim_end_matches(',');
+        if trimmed.is_empty() || trimmed == "(" || trimmed == ")" {
+            continue;
+        }
+        let value = trimmed.trim_matches('"').trim();
+        if !value.is_empty() {
+            return Some(value);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn detect_macos_system_language() -> Option<&'static str> {
+    let output = std::process::Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleLanguages"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    first_apple_language(&text).and_then(language_from_locale_hint)
+}
+
+#[cfg(windows)]
+fn detect_windows_system_language() -> &'static str {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    // SAFETY: GetUserDefaultUILanguage takes no arguments and returns a LANGID u16.
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    if (lang_id & 0x03FF) == 0x04 {
+        "zh-CN"
+    } else {
+        "en"
+    }
+}
+
+fn detect_system_language() -> &'static str {
+    static DETECTED: OnceLock<&'static str> = OnceLock::new();
+    DETECTED.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            return detect_windows_system_language();
+        }
+        #[cfg(not(windows))]
+        {
+            for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+                if let Ok(val) = std::env::var(var) {
+                    if let Some(lang) = language_from_locale_hint(&val) {
+                        return lang;
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if let Some(lang) = detect_macos_system_language() {
+                return lang;
+            }
+            "en"
+        }
+    })
+}
+
+fn resolve_language_with_system(language: &str, system_language: &'static str) -> &'static str {
+    match language.trim() {
+        "zh-CN" => "zh-CN",
+        "en" => "en",
+        _ => system_language,
+    }
+}
+
+fn resolved_agent_response(
+    agent: Option<&AgentPreferences>,
+    default_path: &str,
+    default_permission: &str,
+) -> Value {
+    let path = agent
+        .and_then(|a| a.path.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_path);
+    let permission = agent
+        .and_then(|a| a.permission.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_permission);
+    let models = agent.and_then(|a| a.models.clone()).unwrap_or_default();
+    let https_proxy = agent.and_then(|a| a.https_proxy.as_deref()).unwrap_or("");
+    json!({
+        "path": path,
+        "permission": permission,
+        "models": models,
+        "HTTPS_PROXY": https_proxy,
+    })
+}
+
+fn preferences_response_with_system(
+    prefs: &StoredPreferences,
+    system_language: &'static str,
+) -> Value {
+    let language = match prefs.language.trim() {
+        "zh-CN" => "zh-CN",
+        "en" => "en",
+        _ => "system",
+    };
+    let resolved_language = resolve_language_with_system(language, system_language);
+    let theme = match prefs.theme.trim() {
+        "light" => "light",
+        "dark" => "dark",
+        _ => "system",
+    };
+    let user_name = prefs.user_name.as_deref().unwrap_or("");
+    let external_editor = prefs
+        .external_editor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("auto");
+    let external_editor_command = prefs.external_editor_command.as_deref().unwrap_or("");
+    let agents = prefs.agents.as_ref();
+    let mut map = serde_json::Map::new();
+    map.insert("language".into(), json!(language));
+    map.insert("resolvedLanguage".into(), json!(resolved_language));
+    map.insert("theme".into(), json!(theme));
+    map.insert("userName".into(), json!(user_name));
+    map.insert("externalEditor".into(), json!(external_editor));
+    map.insert(
+        "externalEditorCommand".into(),
+        json!(external_editor_command),
+    );
+    map.insert(
+        "agents".into(),
+        json!({
+            "codex": resolved_agent_response(
+                agents.and_then(|a| a.codex.as_ref()),
+                "codex",
+                "full-access",
+            ),
+            "antigravity": resolved_agent_response(
+                agents.and_then(|a| a.antigravity.as_ref()),
+                "agy",
+                "full-access",
+            ),
+            "grok": resolved_agent_response(
+                agents.and_then(|a| a.grok.as_ref()),
+                "grok",
+                "full-access",
+            ),
+            "claude": resolved_agent_response(
+                agents.and_then(|a| a.claude.as_ref()),
+                "claude",
+                "full-access",
+            ),
+        }),
+    );
+    Value::Object(map)
+}
+
+fn preferences_response(prefs: &StoredPreferences) -> Value {
+    preferences_response_with_system(prefs, detect_system_language())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateAgentSectionBody {
+    #[serde(default, deserialize_with = "deserialize_some")]
+    path: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    permission: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    models: Option<Option<Vec<String>>>,
+    #[serde(default, rename = "HTTPS_PROXY", deserialize_with = "deserialize_some")]
+    https_proxy: Option<Option<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateAgentsBody {
+    #[serde(default, deserialize_with = "deserialize_some")]
+    codex: Option<Option<UpdateAgentSectionBody>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    antigravity: Option<Option<UpdateAgentSectionBody>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    grok: Option<Option<UpdateAgentSectionBody>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    claude: Option<Option<UpdateAgentSectionBody>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdatePreferencesBody {
+    #[serde(default, deserialize_with = "deserialize_some")]
+    language: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    theme: Option<Option<String>>,
+    #[serde(default, alias = "user_name", deserialize_with = "deserialize_some")]
+    user_name: Option<Option<String>>,
+    #[serde(
+        default,
+        alias = "external_editor",
+        deserialize_with = "deserialize_some"
+    )]
+    external_editor: Option<Option<String>>,
+    #[serde(
+        default,
+        alias = "external_editor_command",
+        deserialize_with = "deserialize_some"
+    )]
+    external_editor_command: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    agents: Option<Option<UpdateAgentsBody>>,
+}
+
+fn reject_explicit_null<T>(
+    field: Option<Option<T>>,
+    message: &'static str,
+) -> Result<Option<T>, DomainError> {
+    match field {
+        None => Ok(None),
+        Some(None) => Err(DomainError::invalid_input("validation_error", message)),
+        Some(Some(val)) => Ok(Some(val)),
+    }
+}
+
+fn convert_agent_section_body(
+    section: UpdateAgentSectionBody,
+    runtime: &str,
+) -> Result<AgentPreferences, DomainError> {
+    let msg = "Agent preference values cannot be null";
+    let path = reject_explicit_null(section.path, msg)?;
+    let permission = reject_explicit_null(section.permission, msg)?;
+    let models = reject_explicit_null(section.models, msg)?;
+    let https_proxy = reject_explicit_null(section.https_proxy, msg)?;
+    if path.is_none() && permission.is_none() && models.is_none() && https_proxy.is_none() {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            format!("At least one {runtime} preference is required"),
+        ));
+    }
+    Ok(AgentPreferences {
+        path,
+        permission,
+        models,
+        https_proxy,
+        extra: Default::default(),
+    })
+}
+
+fn convert_agents_body(body: UpdateAgentsBody) -> Result<StoredAgentsPreferences, DomainError> {
+    let msg = "Agent preference sections cannot be null";
+    let codex = reject_explicit_null(body.codex, msg)?
+        .map(|s| convert_agent_section_body(s, "codex"))
+        .transpose()?;
+    let antigravity = reject_explicit_null(body.antigravity, msg)?
+        .map(|s| convert_agent_section_body(s, "antigravity"))
+        .transpose()?;
+    let grok = reject_explicit_null(body.grok, msg)?
+        .map(|s| convert_agent_section_body(s, "grok"))
+        .transpose()?;
+    let claude = reject_explicit_null(body.claude, msg)?
+        .map(|s| convert_agent_section_body(s, "claude"))
+        .transpose()?;
+    Ok(StoredAgentsPreferences {
+        codex,
+        antigravity,
+        grok,
+        claude,
+        extra: Default::default(),
+    })
+}
+
+async fn get_preferences(
+    State(state): State<AppState>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let preferences = state.preferences.clone();
+    let payload = tokio::task::spawn_blocking(move || -> Result<Value, DomainError> {
+        let prefs = preferences.load()?;
+        Ok(preferences_response(&prefs))
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("preferences load task failed: {err}"),
+            ),
+            rid.clone(),
+        )
+    })?
+    .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(payload).into_response())
+}
+
+async fn update_preferences(
+    State(state): State<AppState>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<UpdatePreferencesBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let null_msg = "Preference values cannot be null";
+    let raw_patch = PreferencesPatch {
+        language: reject_explicit_null(body.language, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        theme: reject_explicit_null(body.theme, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        user_name: reject_explicit_null(body.user_name, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        external_editor: reject_explicit_null(body.external_editor, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        external_editor_command: reject_explicit_null(body.external_editor_command, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        agents: reject_explicit_null(body.agents, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?
+            .map(convert_agents_body)
+            .transpose()
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+    };
+    let validated = raw_patch
+        .validate_and_normalize()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let has_agents_patch = validated.agents.is_some();
+    let preferences = state.preferences.clone();
+    let payload = tokio::task::spawn_blocking(move || -> Result<Value, DomainError> {
+        let updated = preferences.update(validated)?;
+        Ok(preferences_response(&updated))
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("preferences update task failed: {err}"),
+            ),
+            rid.clone(),
+        )
+    })?
+    .map_err(|e| AppError::new(e, rid))?;
+    if has_agents_patch {
+        state.runtime_adapter.invalidate_agent_setup_cache();
+    }
+    Ok(Json(payload).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyCodexProxyBody {
+    confirmed: bool,
+}
+
+async fn apply_codex_proxy(
+    State(state): State<AppState>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<ApplyCodexProxyBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    if !body.confirmed {
+        return Err(AppError::new(
+            DomainError::invalid_input(
+                "validation_error",
+                "confirmed must be true to apply codex proxy",
+            ),
+            rid,
+        ));
+    }
+    state
+        .runtime_adapter
+        .apply_codex_proxy()
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+// -------------------- UI Order --------------------
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct UpdateUiOrderBody {
+    #[serde(default, deserialize_with = "deserialize_some")]
+    rooms: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        alias = "collapsed_rooms",
+        deserialize_with = "deserialize_some"
+    )]
+    collapsed_rooms: Option<Option<Vec<String>>>,
+    #[serde(default, deserialize_with = "deserialize_some")]
+    channels: Option<Option<BTreeMap<String, Option<Vec<String>>>>>,
+    #[serde(default, alias = "member_trees", deserialize_with = "deserialize_some")]
+    member_trees: Option<Option<BTreeMap<String, Option<Vec<String>>>>>,
+}
+
+async fn get_ui_order(
+    State(state): State<AppState>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ui_order = state.ui_order.clone();
+    let order = tokio::task::spawn_blocking(move || ui_order.load())
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal(
+                    "internal_error",
+                    format!("ui order load task failed: {err}"),
+                ),
+                rid.clone(),
+            )
+        })?
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(order).into_response())
+}
+
+async fn update_ui_order(
+    State(state): State<AppState>,
+    ext: Option<Extension<RequestId>>,
+    JsonBody(body): JsonBody<UpdateUiOrderBody>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let null_msg = "UI order sections cannot be null";
+    let raw_patch = UpdateUiOrder {
+        rooms: reject_explicit_null(body.rooms, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        collapsed_rooms: reject_explicit_null(body.collapsed_rooms, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        channels: reject_explicit_null(body.channels, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+        member_trees: reject_explicit_null(body.member_trees, null_msg)
+            .map_err(|e| AppError::new(e, rid.clone()))?,
+    };
+    let validated = raw_patch
+        .validate_and_normalize()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let ui_order = state.ui_order.clone();
+    let updated = tokio::task::spawn_blocking(move || ui_order.update(validated))
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal(
+                    "internal_error",
+                    format!("ui order update task failed: {err}"),
+                ),
+                rid.clone(),
+            )
+        })?
+        .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(updated).into_response())
+}
+
+// -------------------- Images & Conditional Binary File Serving --------------------
+
+const IMAGE_UPLOAD_BODY_LIMIT_BYTES: usize = 16 * 1024 * 1024;
+
+fn etag_matches_if_none_match(header_val: &str, etag: &str) -> bool {
+    let target = etag.trim();
+    header_val.split(',').any(|raw| {
+        let candidate = raw.trim();
+        candidate == "*"
+            || candidate == target
+            || candidate
+                .strip_prefix("W/")
+                .or_else(|| candidate.strip_prefix("w/"))
+                .is_some_and(|stripped| stripped.trim() == target)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_static_binary_file(
+    path: PathBuf,
+    media_type: String,
+    cache_control: &'static str,
+    csp: Option<&'static str>,
+    not_found_code: &'static str,
+    not_found_msg: &'static str,
+    rid: String,
+    request: Request,
+) -> Response {
+    let meta_path = path.clone();
+    let meta_res = tokio::task::spawn_blocking(move || std::fs::metadata(&meta_path)).await;
+    let Ok(Ok(meta)) = meta_res else {
+        return AppError::new(DomainError::not_found(not_found_code, not_found_msg), rid)
+            .into_response();
+    };
+    if !meta.is_file() {
+        return AppError::new(DomainError::not_found(not_found_code, not_found_msg), rid)
+            .into_response();
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let etag = format!("\"{:x}-{:x}\"", meta.len(), mtime_ns);
+
+    if let Some(inm) = request
+        .headers()
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
+        if etag_matches_if_none_match(inm, &etag) {
+            let mut resp = StatusCode::NOT_MODIFIED.into_response();
+            let headers = resp.headers_mut();
+            if let Ok(v) = HeaderValue::from_str(&etag) {
+                headers.insert(header::ETAG, v);
+            }
+            headers.insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static(cache_control),
+            );
+            if let Some(policy) = csp {
+                headers.insert(
+                    header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static(policy),
+                );
+            }
+            return resp;
+        }
+    }
+
+    let mut resp = match ServeFile::new(&path).oneshot(request).await {
+        Ok(r) => r.into_response(),
+        Err(infallible) => match infallible {},
+    };
+    if resp.status() == StatusCode::NOT_FOUND {
+        return AppError::new(DomainError::not_found(not_found_code, not_found_msg), rid)
+            .into_response();
+    }
+    if resp.status().is_success() || resp.status() == StatusCode::NOT_MODIFIED {
+        let is_not_modified = resp.status() == StatusCode::NOT_MODIFIED;
+        let headers = resp.headers_mut();
+        if !is_not_modified {
+            if let Ok(ct) = HeaderValue::from_str(&media_type) {
+                headers.insert(header::CONTENT_TYPE, ct);
+            }
+        }
+        if let Ok(v) = HeaderValue::from_str(&etag) {
+            headers.insert(header::ETAG, v);
+        }
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(cache_control),
+        );
+        if let Some(policy) = csp {
+            headers.insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(policy),
+            );
+        }
+    }
+    resp
+}
+
+async fn upload_image(
+    State(state): State<AppState>,
+    Path(channel_id): Path<String>,
+    headers: HeaderMap,
+    ext: Option<Extension<RequestId>>,
+    multipart_res: Result<Multipart, MultipartRejection>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    ch.require_active()
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+
+    let mut multipart = multipart_res.map_err(|_| {
+        AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid.clone(),
+        )
+    })?;
+
+    let max_read = state.config.image_max_bytes.saturating_add(1);
+    let mut content: Option<Vec<u8>> = None;
+    while let Some(mut field) = multipart.next_field().await.map_err(|err| {
+        if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            AppError::new(
+                DomainError::invalid_input("image_too_large", "Image exceeds the size limit"),
+                rid.clone(),
+            )
+        } else {
+            AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid.clone(),
+            )
+        }
+    })? {
+        if field.name() == Some("file") {
+            let mut buf = Vec::new();
+            while let Some(chunk) = field.chunk().await.map_err(|err| {
+                if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                    AppError::new(
+                        DomainError::invalid_input(
+                            "image_too_large",
+                            "Image exceeds the size limit",
+                        ),
+                        rid.clone(),
+                    )
+                } else {
+                    AppError::new(
+                        DomainError::invalid_input("image_invalid", "Unable to read image upload"),
+                        rid.clone(),
+                    )
+                }
+            })? {
+                let remaining = max_read.saturating_sub(buf.len());
+                if remaining == 0 {
+                    break;
+                }
+                let take = chunk.len().min(remaining);
+                buf.extend_from_slice(&chunk[..take]);
+                if buf.len() >= max_read {
+                    break;
+                }
+            }
+            content = Some(buf);
+            break;
+        }
+    }
+    let Some(bytes) = content else {
+        return Err(AppError::new(
+            DomainError::invalid_input("validation_error", "Validation error"),
+            rid,
+        ));
+    };
+
+    let ch_store = state
+        .images
+        .for_channel(&ch.id)
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let room_id = ch.room_id.clone();
+    let stored = tokio::task::spawn_blocking(move || ch_store.save(&room_id, &bytes))
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal("internal_error", format!("image save task failed: {err}")),
+                rid.clone(),
+            )
+        })?
+        .map_err(|e| AppError::new(e, rid))?;
+    let url = format!("/api/channel/{}/image/{}", ch.id, stored.id);
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": stored.id,
+            "imageId": stored.id,
+            "url": url,
+            "markdown": format!("![image]({url})"),
+            "mediaType": stored.media_type,
+            "size": stored.size_bytes,
+        })),
+    )
+        .into_response())
+}
+
+async fn read_image(
+    State(state): State<AppState>,
+    Path((channel_id, image_id)): Path<(String, String)>,
+    ext: Option<Extension<RequestId>>,
+    request: Request,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let ch = state
+        .storage
+        .get_channel(&channel_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    validate_caller_session(&state, request.headers(), &ch.room_id, &ch.id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let ch_store = state
+        .images
+        .for_channel(&ch.id)
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let room_id = ch.room_id.clone();
+    let img_id = image_id.clone();
+    let stored = tokio::task::spawn_blocking(move || ch_store.read(&room_id, &img_id))
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal("internal_error", format!("image read task failed: {err}")),
+                rid.clone(),
+            )
+        })?
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    Ok(serve_static_binary_file(
+        PathBuf::from(stored.path),
+        stored.media_type,
+        "private, max-age=31536000, immutable",
+        None,
+        "image_not_found",
+        "Image not found",
+        rid,
+        request,
+    )
+    .await)
+}
+
+// -------------------- Host Directory Browser --------------------
+
+const DIR_DEFAULT_LIMIT: usize = 200;
+const DIR_MAX_LIMIT: usize = 500;
+const DIR_MAX_PATH_LEN: usize = 1000;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectoryRootDto {
+    name: String,
+    path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectoryEntryDto {
+    name: String,
+    path: String,
+    hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectoryListingDto {
+    current_path: String,
+    raw_current_path: String,
+    parent_path: Option<String>,
+    home_path: String,
+    roots: Vec<DirectoryRootDto>,
+    entries: Vec<DirectoryEntryDto>,
+    truncated: bool,
+    fallback_from: Option<String>,
+}
+
+fn resolve_host_home_dir() -> PathBuf {
+    #[cfg(windows)]
+    let raw = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let raw = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+
+    let fallback = raw.map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    match normalize_workspace_path(&fallback.to_string_lossy()) {
+        Ok(norm) => PathBuf::from(norm),
+        Err(_) => fallback,
+    }
+}
+
+fn normalize_host_path(path: &FsPath) -> String {
+    let text = path.to_string_lossy();
+    normalize_workspace_path(&text).unwrap_or_else(|_| text.replace('\\', "/"))
+}
+
+fn format_raw_host_path(normalized: &str) -> String {
+    #[cfg(windows)]
+    {
+        normalized.replace('/', "\\")
+    }
+    #[cfg(not(windows))]
+    {
+        normalized.to_string()
+    }
+}
+
+fn is_invalid_path_io_error(err: &std::io::Error) -> bool {
+    if let Some(code) = err.raw_os_error() {
+        #[cfg(unix)]
+        if code == 22 || code == 63 || code == 36 {
+            // EINVAL (22), ENAMETOOLONG (63 macOS / 36 Linux)
+            return true;
+        }
+        #[cfg(windows)]
+        if code == 123 || code == 161 {
+            return true;
+        }
+    }
+    false
+}
+
+fn fallback_to_existing_parent(
+    candidate: &FsPath,
+    home_dir: &FsPath,
+) -> Result<PathBuf, DomainError> {
+    for parent in candidate.ancestors().skip(1) {
+        match std::fs::metadata(parent) {
+            Ok(meta) => {
+                if meta.is_dir() {
+                    return Ok(parent.to_path_buf());
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(DomainError::forbidden(
+                    "directory_permission_denied",
+                    "Directory permission denied",
+                ));
+            }
+            Err(_) => continue,
+        }
+    }
+    Ok(home_dir.to_path_buf())
+}
+
+fn resolve_directory_target(
+    path: Option<&str>,
+    home_dir: &FsPath,
+) -> Result<(PathBuf, Option<String>), DomainError> {
+    let Some(raw_input) = path else {
+        return Ok((home_dir.to_path_buf(), None));
+    };
+    if raw_input.contains('\0') {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            "Validation error",
+        ));
+    }
+
+    let mut raw = raw_input.trim().to_string();
+    if raw.len() >= 2
+        && ((raw.starts_with('"') && raw.ends_with('"'))
+            || (raw.starts_with('\'') && raw.ends_with('\'')))
+    {
+        raw = raw[1..raw.len() - 1].trim().to_string();
+    }
+    if raw.is_empty() || raw == "~" {
+        return Ok((home_dir.to_path_buf(), None));
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        raw = home_dir.join(rest).to_string_lossy().into_owned();
+    }
+    if raw.starts_with("\\\\") || raw.starts_with("//") {
+        return Err(DomainError::invalid_input(
+            "directory_path_unsupported",
+            "Windows UNC paths are not supported",
+        ));
+    }
+
+    let normalized_input = match normalize_workspace_path(&raw) {
+        Ok(norm) => norm,
+        Err(_) => return Ok((home_dir.to_path_buf(), Some(raw))),
+    };
+    let fallback_display = format_raw_host_path(&normalized_input);
+    let candidate = PathBuf::from(&normalized_input);
+    if !candidate.is_absolute() {
+        return Ok((home_dir.to_path_buf(), Some(fallback_display)));
+    }
+
+    match std::fs::metadata(&candidate) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                let fb = fallback_to_existing_parent(&candidate, home_dir)?;
+                return Ok((fb, Some(fallback_display)));
+            }
+            Ok((candidate, None))
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => Err(
+            DomainError::forbidden("directory_permission_denied", "Directory permission denied"),
+        ),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) || is_invalid_path_io_error(&err) =>
+        {
+            let fb = fallback_to_existing_parent(&candidate, home_dir)?;
+            Ok((fb, Some(fallback_display)))
+        }
+        Err(_) => Err(DomainError::invalid_input(
+            "directory_unreadable",
+            "Directory cannot be read",
+        )),
+    }
+}
+
+fn is_hidden_dir_entry(name: &str, entry: &std::fs::DirEntry) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+        const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+        if let Ok(meta) = entry.metadata() {
+            let attrs = meta.file_attributes();
+            if (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0 {
+                return true;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = entry;
+    false
+}
+
+fn list_host_roots() -> Vec<DirectoryRootDto> {
+    #[cfg(windows)]
+    {
+        let mut roots = Vec::new();
+        for letter in b'A'..=b'Z' {
+            let drive_path = format!("{}:/", letter as char);
+            if FsPath::new(&drive_path).exists() {
+                roots.push(DirectoryRootDto {
+                    name: format!("{}:", letter as char),
+                    path: drive_path,
+                });
+            }
+        }
+        roots
+    }
+    #[cfg(not(windows))]
+    {
+        vec![DirectoryRootDto {
+            name: "/".to_string(),
+            path: "/".to_string(),
+        }]
+    }
+}
+
+fn browse_directories_sync(
+    path: Option<String>,
+    include_hidden: bool,
+    limit: usize,
+) -> Result<DirectoryListingDto, DomainError> {
+    if !(1..=DIR_MAX_LIMIT).contains(&limit) {
+        return Err(DomainError::invalid_input(
+            "validation_error",
+            "Validation error",
+        ));
+    }
+    if let Some(ref p) = path {
+        if p.chars().count() > DIR_MAX_PATH_LEN || p.contains('\0') {
+            return Err(DomainError::invalid_input(
+                "validation_error",
+                "Validation error",
+            ));
+        }
+    }
+
+    let home_dir = resolve_host_home_dir();
+    let (target, fallback_from) = resolve_directory_target(path.as_deref(), &home_dir)?;
+    let current_path = normalize_host_path(&target);
+    let read_dir = std::fs::read_dir(&target).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::PermissionDenied {
+            DomainError::forbidden("directory_permission_denied", "Directory permission denied")
+        } else {
+            DomainError::invalid_input("directory_unreadable", "Directory cannot be read")
+        }
+    })?;
+
+    let mut entries = Vec::new();
+    for item in read_dir {
+        let Ok(entry) = item else {
+            continue;
+        };
+        // Follow symlinks to match Python os.DirEntry.is_dir(follow_symlinks=True).
+        let is_dir = std::fs::metadata(entry.path())
+            .map(|m| m.is_dir())
+            .unwrap_or(false);
+        if !is_dir {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let hidden = is_hidden_dir_entry(&name, &entry);
+        if !include_hidden && hidden {
+            continue;
+        }
+        let entry_path = if current_path.ends_with('/') {
+            format!("{current_path}{name}")
+        } else {
+            format!("{current_path}/{name}")
+        };
+        entries.push(DirectoryEntryDto {
+            name,
+            path: entry_path,
+            hidden,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let truncated = entries.len() > limit;
+    entries.truncate(limit);
+
+    let parent_path = target
+        .parent()
+        .filter(|p| *p != target.as_path())
+        .map(normalize_host_path);
+
+    Ok(DirectoryListingDto {
+        raw_current_path: format_raw_host_path(&current_path),
+        current_path,
+        parent_path,
+        home_path: normalize_host_path(&home_dir),
+        roots: list_host_roots(),
+        entries,
+        truncated,
+        fallback_from,
+    })
+}
+
+fn parse_bool_query(raw: &str) -> Result<bool, DomainError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" | "t" | "y" => Ok(true),
+        "false" | "0" | "no" | "off" | "f" | "n" => Ok(false),
+        _ => Err(DomainError::invalid_input(
+            "validation_error",
+            "Validation error",
+        )),
+    }
+}
+
+async fn list_directories(
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let path = raw.get("path").cloned();
+    let include_hidden = match raw.get("include_hidden") {
+        Some(v) => parse_bool_query(v).map_err(|e| AppError::new(e, rid.clone()))?,
+        None => false,
+    };
+    let limit = match raw.get("limit") {
+        Some(v) => v.trim().parse::<usize>().map_err(|_| {
+            AppError::new(
+                DomainError::invalid_input("validation_error", "Validation error"),
+                rid.clone(),
+            )
+        })?,
+        None => DIR_DEFAULT_LIMIT,
+    };
+    let listing =
+        tokio::task::spawn_blocking(move || browse_directories_sync(path, include_hidden, limit))
+            .await
+            .map_err(|err| {
+                AppError::new(
+                    DomainError::internal("internal_error", format!("browse task failed: {err}")),
+                    rid.clone(),
+                )
+            })?
+            .map_err(|e| AppError::new(e, rid))?;
+    Ok(Json(listing).into_response())
+}
+
+// -------------------- Workspace Files --------------------
+
+const WS_MAX_ROOT_ID_LEN: usize = 128;
+const WS_MAX_PATH_LEN: usize = 2000;
+const WS_MAX_QUERY_LEN: usize = 500;
+
+fn ws_validation_err(rid: &str) -> AppError {
+    AppError::new(
+        DomainError::invalid_input("validation_error", "Validation error"),
+        rid.to_string(),
+    )
+}
+
+fn parse_ws_str_param(
+    raw: &HashMap<String, String>,
+    key: &str,
+    default: &str,
+    max_len: usize,
+    rid: &str,
+) -> Result<String, AppError> {
+    let value = raw.get(key).cloned().unwrap_or_else(|| default.to_string());
+    if value.chars().count() > max_len || value.contains('\0') {
+        return Err(ws_validation_err(rid));
+    }
+    Ok(value)
+}
+
+fn parse_ws_opt_str_param(
+    raw: &HashMap<String, String>,
+    key: &str,
+    max_len: usize,
+    rid: &str,
+) -> Result<Option<String>, AppError> {
+    let Some(value) = raw.get(key).cloned() else {
+        return Ok(None);
+    };
+    if value.chars().count() > max_len || value.contains('\0') {
+        return Err(ws_validation_err(rid));
+    }
+    Ok(Some(value))
+}
+
+fn parse_ws_limit_param(
+    raw: &HashMap<String, String>,
+    default: usize,
+    max: usize,
+    rid: &str,
+) -> Result<usize, AppError> {
+    let Some(text) = raw.get("limit") else {
+        return Ok(default);
+    };
+    let parsed = text
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| ws_validation_err(rid))?;
+    if !(1..=max).contains(&parsed) {
+        return Err(ws_validation_err(rid));
+    }
+    Ok(parsed)
+}
+
+async fn load_roots(
+    state: &AppState,
+    room_id: &str,
+    rid: &str,
+) -> Result<Vec<WorkspaceRoot>, AppError> {
+    let room = state
+        .storage
+        .get_room(room_id)
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    let channels = state
+        .storage
+        .list_channels(&room.id, Some("active"))
+        .await
+        .map_err(|e| AppError::new(e, rid))?;
+    let ch_refs: Vec<WorkspaceChannelRef> = channels
+        .into_iter()
+        .map(|c| WorkspaceChannelRef {
+            id: c.id,
+            name: c.name,
+            status: c.status.as_str().to_string(),
+            working_path: if c.working_path.is_empty() {
+                room.workspace_path.clone()
+            } else {
+                c.working_path
+            },
+            branch: c.branch,
+        })
+        .collect();
+    let workspace = state.workspace.clone();
+    let workspace_path = room.workspace_path.clone();
+    tokio::task::spawn_blocking(move || {
+        let discovered = workspace.discover_git_worktrees(&workspace_path);
+        build_workspace_roots(&workspace_path, &ch_refs, &discovered)
+    })
+    .await
+    .map_err(|err| {
+        AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace roots task failed: {err}"),
+            ),
+            rid,
+        )
+    })
+}
+
+async fn workspace_roots(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    ext: Option<Extension<RequestId>>,
+) -> AppResult {
+    let rid = get_req_id(ext.as_ref());
+    let roots = load_roots(&state, &room_id, &rid).await?;
+    let workspace = state.workspace.clone();
+    let room_id_owned = room_id.clone();
+    let resp = tokio::task::spawn_blocking(move || workspace.list_roots(&room_id_owned, &roots))
+        .await
+        .map_err(|err| {
+            AppError::new(
+                DomainError::internal(
+                    "internal_error",
+                    format!("workspace roots probe failed: {err}"),
+                ),
+                rid,
+            )
+        })?;
+    Ok(Json(resp).into_response())
+}
+
+async fn workspace_tree(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let path = match parse_ws_str_param(&raw, "path", "", WS_MAX_PATH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let include_hidden = match raw.get("include_hidden") {
+        Some(v) => match parse_bool_query(v) {
+            Ok(b) => b,
+            Err(e) => return AppError::new(e, rid).into_response(),
+        },
+        None => true,
+    };
+    let limit = match parse_ws_limit_param(&raw, DEFAULT_TREE_LIMIT, MAX_TREE_LIMIT, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.tree(&roots, &root_id, &path, include_hidden, Some(limit))
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace tree task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_search(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let q = match parse_ws_str_param(&raw, "q", "", WS_MAX_QUERY_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let root_id = match parse_ws_opt_str_param(&raw, "root_id", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let limit = match parse_ws_limit_param(&raw, DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.search(&roots, &q, root_id.as_deref(), Some(limit))
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace search task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_file(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let path = match parse_ws_str_param(&raw, "path", "", WS_MAX_PATH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.read_file(&roots, &root_id, &path)).await {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace file task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_raw(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+    request: Request,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let path = match parse_ws_str_param(&raw, "path", "", WS_MAX_PATH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.read_raw_image(&roots, &root_id, &path))
+        .await
+    {
+        Ok(Ok(img)) => {
+            let csp = (img.media_type == "image/svg+xml").then_some("sandbox");
+            serve_static_binary_file(
+                img.path,
+                img.media_type,
+                "private, no-cache",
+                csp,
+                "workspace_file_not_found",
+                "File not found",
+                rid,
+                request,
+            )
+            .await
+        }
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace raw task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_changes(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match parse_ws_opt_str_param(&raw, "root_id", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    let room_id_owned = room_id.clone();
+    match tokio::task::spawn_blocking(move || {
+        workspace.git_changes(&room_id_owned, &roots, root_id.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git changes task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+async fn workspace_git_diff(
+    State(state): State<AppState>,
+    Path(room_id): Path<String>,
+    QueryParams(raw): QueryParams<HashMap<String, String>>,
+    ext: Option<Extension<RequestId>>,
+) -> Response {
+    let rid = get_req_id(ext.as_ref());
+    let root_id = match parse_ws_str_param(&raw, "root_id", "main", WS_MAX_ROOT_ID_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+    let path = match parse_ws_str_param(&raw, "path", "", WS_MAX_PATH_LEN, &rid) {
+        Ok(v) => v,
+        Err(e) => return e.into_response(),
+    };
+
+    let roots = match load_roots(&state, &room_id, &rid).await {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let workspace = state.workspace.clone();
+    match tokio::task::spawn_blocking(move || workspace.git_diff(&roots, &root_id, &path)).await {
+        Ok(Ok(resp)) => Json(resp).into_response(),
+        Ok(Err(err)) => workspace_error_response(err, &rid),
+        Err(err) => AppError::new(
+            DomainError::internal(
+                "internal_error",
+                format!("workspace git diff task failed: {err}"),
+            ),
+            rid,
+        )
+        .into_response(),
+    }
+}
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/preferences",
+            get(get_preferences).patch(update_preferences),
+        )
+        .route("/preferences/codex-proxy/apply", post(apply_codex_proxy))
+        .route("/preferences/apply-codex-proxy", post(apply_codex_proxy))
+        .route("/ui-order", get(get_ui_order).patch(update_ui_order))
+        .route(
+            "/channel/{channel_id}/image",
+            post(upload_image).layer(DefaultBodyLimit::max(IMAGE_UPLOAD_BODY_LIMIT_BYTES)),
+        )
+        .route("/channel/{channel_id}/image/{image_id}", get(read_image))
+        .route("/filesystem/directories", get(list_directories))
+        .route("/room/{room_id}/workspace/roots", get(workspace_roots))
+        .route("/room/{room_id}/workspace/tree", get(workspace_tree))
+        .route("/room/{room_id}/workspace/search", get(workspace_search))
+        .route("/room/{room_id}/workspace/file", get(workspace_file))
+        .route("/room/{room_id}/workspace/raw", get(workspace_raw))
+        .route(
+            "/room/{room_id}/workspace/git/changes",
+            get(workspace_git_changes),
+        )
+        .route(
+            "/room/{room_id}/workspace/git/diff",
+            get(workspace_git_diff),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_response_includes_resolved_language_and_defaults() {
+        let prefs = StoredPreferences::default();
+        let resp = preferences_response_with_system(&prefs, "zh-CN");
+        assert_eq!(resp["language"], "system");
+        assert_eq!(resp["resolvedLanguage"], "zh-CN");
+        assert_eq!(resp["theme"], "system");
+        assert_eq!(resp["userName"], "");
+        assert_eq!(resp["externalEditor"], "auto");
+        assert_eq!(resp["externalEditorCommand"], "");
+        assert_eq!(resp["agents"]["codex"]["path"], "codex");
+        assert_eq!(resp["agents"]["codex"]["permission"], "full-access");
+        assert_eq!(resp["agents"]["codex"]["models"], json!([]));
+        assert_eq!(resp["agents"]["codex"]["HTTPS_PROXY"], "");
+        assert_eq!(resp["agents"]["antigravity"]["path"], "agy");
+        assert_eq!(resp["agents"]["grok"]["path"], "grok");
+        assert_eq!(resp["agents"]["claude"]["path"], "claude");
+    }
+
+    #[test]
+    fn preferences_response_respects_explicit_language_and_agent_overrides() {
+        let mut prefs = StoredPreferences {
+            language: "en".into(),
+            theme: "light".into(),
+            ..Default::default()
+        };
+        prefs.agents = Some(StoredAgentsPreferences {
+            antigravity: Some(AgentPreferences {
+                https_proxy: Some("http://127.0.0.1:7890".into()),
+                models: Some(vec!["gemini-4-neon".into()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let resp = preferences_response_with_system(&prefs, "zh-CN");
+        assert_eq!(resp["language"], "en");
+        assert_eq!(resp["resolvedLanguage"], "en");
+        assert_eq!(resp["agents"]["antigravity"]["path"], "agy");
+        assert_eq!(resp["agents"]["antigravity"]["permission"], "full-access");
+        assert_eq!(
+            resp["agents"]["antigravity"]["HTTPS_PROXY"],
+            "http://127.0.0.1:7890"
+        );
+        assert_eq!(
+            resp["agents"]["antigravity"]["models"],
+            json!(["gemini-4-neon"])
+        );
+    }
+
+    #[test]
+    fn locale_hint_parses_zh_and_en() {
+        assert_eq!(language_from_locale_hint("zh_CN.UTF-8"), Some("zh-CN"));
+        assert_eq!(language_from_locale_hint("zh-Hans-CN"), Some("zh-CN"));
+        assert_eq!(language_from_locale_hint("en_US.UTF-8"), Some("en"));
+        assert_eq!(language_from_locale_hint("C.UTF-8"), None);
+        assert_eq!(language_from_locale_hint("POSIX"), None);
+        assert_eq!(
+            first_apple_language("(\n    \"zh-Hans-CN\",\n    \"en-CN\"\n)"),
+            Some("zh-Hans-CN")
+        );
+    }
+
+    #[tokio::test]
+    async fn patch_preferences_enforces_strict_422_validation() {
+        use axum::body::Body;
+        use axum::http::{header, Request};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+        use tower::ServiceExt;
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("prefs.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let send_patch = |payload: Value| {
+            let app = app.clone();
+            async move {
+                let req = Request::builder()
+                    .method("PATCH")
+                    .uri("/api/preferences")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                let status = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap();
+                (status, body)
+            }
+        };
+
+        for bad in [
+            json!({}),
+            json!({"language": null}),
+            json!({"language": "fr"}),
+            json!({"theme": "neon"}),
+            json!({"externalEditor": "emacs"}),
+            json!({"userName": "a\x01b"}),
+            json!({"unknownField": true}),
+            json!({"agents": {}}),
+            json!({"agents": {"codex": {}}}),
+            json!({"agents": {"codex": {"path": null}}}),
+            json!({"agents": {"codex": {"permission": "plan"}}}),
+            json!({"agents": {"codex": {"HTTPS_PROXY": "ftp://127.0.0.1:21"}}}),
+            json!({"agents": {"codex": {"HTTPS_PROXY": "http://user:pass@127.0.0.1:7890"}}}),
+            json!({"agents": {"codex": {"HTTPS_PROXY": "http://127.0.0.1:7890/api"}}}),
+        ] {
+            let (status, body) = send_patch(bad.clone()).await;
+            assert_eq!(
+                status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "must reject {bad}"
+            );
+            assert_eq!(body["code"], "validation_error");
+        }
+
+        let (status, ok_body) = send_patch(json!({
+            "theme": "dark",
+            "agents": {
+                "codex": {
+                    "HTTPS_PROXY": "http://127.0.0.1:7890"
+                }
+            }
+        }))
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(ok_body["theme"], "dark");
+        assert_eq!(
+            ok_body["agents"]["codex"]["HTTPS_PROXY"],
+            "http://127.0.0.1:7890"
+        );
+    }
+
+    #[tokio::test]
+    async fn filesystem_directories_browser_supports_sorting_hidden_fallback_and_errors() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+        use tower::ServiceExt;
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("fs.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let browse_root = dir.path().join("browse");
+        std::fs::create_dir_all(browse_root.join("Beta")).unwrap();
+        std::fs::create_dir_all(browse_root.join("alpha")).unwrap();
+        std::fs::create_dir_all(browse_root.join(".hidden_dir")).unwrap();
+        std::fs::write(browse_root.join("plain.txt"), "hi").unwrap();
+
+        let encoded = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", &browse_root.to_string_lossy())
+            .finish();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/filesystem/directories?{encoded}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let names: Vec<&str> = body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["alpha", "Beta"]);
+        assert_eq!(body["truncated"], false);
+        assert!(body["fallbackFrom"].is_null());
+
+        // include_hidden=true & limit=2 -> includes .hidden_dir and truncates
+        let resp_hidden = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/filesystem/directories?{encoded}&include_hidden=true&limit=2"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp_hidden.status(), StatusCode::OK);
+        let hidden_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp_hidden.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(hidden_body["truncated"], true);
+        assert_eq!(hidden_body["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(hidden_body["entries"][0]["name"], ".hidden_dir");
+        assert_eq!(hidden_body["entries"][0]["hidden"], true);
+
+        // Missing child path falls back to nearest existing parent with fallbackFrom set
+        let missing = browse_root.join("missing/nested");
+        let missing_q = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", &missing.to_string_lossy())
+            .finish();
+        let fb_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/filesystem/directories?{missing_q}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(fb_resp.status(), StatusCode::OK);
+        let fb_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(fb_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            fb_body["currentPath"],
+            normalize_workspace_path(&browse_root.to_string_lossy()).unwrap()
+        );
+        assert_eq!(
+            fb_body["fallbackFrom"],
+            format_raw_host_path(&normalize_workspace_path(&missing.to_string_lossy()).unwrap())
+        );
+
+        // UNC path rejected with 422 directory_path_unsupported
+        let unc_q = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("path", "\\\\server\\share")
+            .finish();
+        let unc_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/filesystem/directories?{unc_q}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unc_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let unc_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(unc_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unc_body["code"], "directory_path_unsupported");
+
+        // limit out of range -> 422 validation_error
+        let bad_limit = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/filesystem/directories?limit=501")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_limit.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bad_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(bad_limit.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bad_body["code"], "validation_error");
+    }
+
+    #[tokio::test]
+    async fn apply_codex_proxy_requires_confirmed_true_body() {
+        use axum::body::Body;
+        use axum::http::{header, Request};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+        use tower::ServiceExt;
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("proxy_apply.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let send = |uri: &str, body: Option<Value>| {
+            let app = app.clone();
+            let uri = uri.to_string();
+            async move {
+                let mut builder = Request::builder().method("POST").uri(&uri);
+                let req = if let Some(b) = body {
+                    builder = builder.header(header::CONTENT_TYPE, "application/json");
+                    builder.body(Body::from(b.to_string())).unwrap()
+                } else {
+                    builder.body(Body::empty()).unwrap()
+                };
+                let resp = app.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let val: Value = serde_json::from_slice(&bytes).unwrap_or(json!({}));
+                (st, val)
+            }
+        };
+
+        for uri in [
+            "/api/preferences/codex-proxy/apply",
+            "/api/preferences/apply-codex-proxy",
+        ] {
+            for bad in [
+                None,
+                Some(json!({})),
+                Some(json!({ "confirmed": false })),
+                Some(json!({ "confirmed": null })),
+                Some(json!({ "confirmed": true, "extra": 1 })),
+            ] {
+                let (st, val) = send(uri, bad.clone()).await;
+                assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{uri} {bad:?}");
+                assert_eq!(val["code"], "validation_error", "{uri} {bad:?}");
+            }
+
+            let (st, val) = send(uri, Some(json!({ "confirmed": true }))).await;
+            assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+            assert_eq!(val["code"], "codex_daemon_unavailable", "{uri}");
+            assert_eq!(val["error"], "Service Unavailable", "{uri}");
+        }
+    }
+
+    #[tokio::test]
+    async fn patch_ui_order_enforces_strict_validation_and_aliases() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("ui_order.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let send = |payload: Value| {
+            let app = app.clone();
+            async move {
+                let req = Request::builder()
+                    .method("PATCH")
+                    .uri("/api/ui-order")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                let st = resp.status();
+                let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                let val: Value = serde_json::from_slice(&bytes).unwrap();
+                (st, val)
+            }
+        };
+
+        for bad in [
+            json!({}),
+            json!({"rooms": null}),
+            json!({"collapsedRooms": null}),
+            json!({"channels": null}),
+            json!({"memberTrees": null}),
+            json!({"unknown": []}),
+            json!({"rooms": ["  "]}),
+            json!({"rooms": ["bad\nid"]}),
+            json!({"rooms": ["x".repeat(257)]}),
+            json!({"channels": {"  ": ["c1"]}}),
+            json!({"channels": {"bad\nkey": ["c1"]}}),
+        ] {
+            let (st, val) = send(bad.clone()).await;
+            assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "must reject {bad}");
+            assert_eq!(val["code"], "validation_error", "must reject {bad}");
+        }
+
+        // Accepts snake_case aliases, trims and deduplicates items.
+        let (st, ok_body) = send(json!({
+            "rooms": [" r1 ", "r1", "r2"],
+            "collapsed_rooms": ["r2", "r2"],
+            "member_trees": {"ch1": ["m1", " m1 ", "m2"]}
+        }))
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(ok_body["rooms"], json!(["r1", "r2"]));
+        assert_eq!(ok_body["collapsedRooms"], json!(["r2"]));
+        assert_eq!(ok_body["memberTrees"]["ch1"], json!(["m1", "m2"]));
+    }
+
+    #[tokio::test]
+    async fn image_upload_read_limits_contract_caller_and_etag() {
+        use axum::body::Body;
+        use axum::http::{Method, Request};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        let db = dir.path().join("img.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let mut cfg =
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static"));
+        // 3 MiB limit to verify uploads above Axum's 2 MiB default succeed and > 3 MiB returns image_too_large.
+        cfg.image_max_bytes = 3 * 1024 * 1024;
+        let state = AppState::new(cfg, storage).unwrap();
+        let app = crate::build_app(state);
+
+        // Create room + channel
+        let room_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/room")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"name": "img-room", "workspacePath": ws.to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(room_resp.status(), StatusCode::CREATED);
+        let room: Value = serde_json::from_slice(
+            &axum::body::to_bytes(room_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let room_id = room["id"].as_str().unwrap();
+
+        let ch_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/room/{room_id}/channel"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"name": "img-ch", "useWorktree": false}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ch_resp.status(), StatusCode::CREATED);
+        let ch: Value = serde_json::from_slice(
+            &axum::body::to_bytes(ch_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let ch_id = ch["id"].as_str().unwrap();
+
+        let make_multipart = |field_name: &str, data: &[u8]| -> (String, Vec<u8>) {
+            let boundary = "----ConfluaTestBoundary";
+            let mut body = Vec::new();
+            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            body.extend_from_slice(
+                format!("Content-Disposition: form-data; name=\"{field_name}\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n")
+                    .as_bytes(),
+            );
+            body.extend_from_slice(data);
+            body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+            (format!("multipart/form-data; boundary={boundary}"), body)
+        };
+
+        // 1. Non-multipart Content-Type -> 422 validation_error JSON (not bare 400 plain text).
+        let bad_ct = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/channel/{ch_id}/image"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_ct.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let bad_ct_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(bad_ct.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bad_ct_json["code"], "validation_error");
+
+        // 2. Missing `file` field -> 422 validation_error JSON.
+        let (ct_missing, body_missing) = make_multipart("other", b"abc");
+        let missing_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/channel/{ch_id}/image"))
+                    .header(header::CONTENT_TYPE, ct_missing)
+                    .body(Body::from(body_missing))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let missing_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(missing_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(missing_json["code"], "validation_error");
+
+        // 3. Unknown X-Conflua-Session-Id -> 404 session_not_joined.
+        let png_1x1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0xF8, 0xCF, 0xC0, 0x50, 0x0F, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xA9,
+            0x8C, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let (ct_unjoined, body_unjoined) = make_multipart("file", png_1x1);
+        let unjoined = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/channel/{ch_id}/image"))
+                    .header(header::CONTENT_TYPE, ct_unjoined)
+                    .header(
+                        "x-conflua-session-id",
+                        "00000000-0000-0000-0000-000000000001",
+                    )
+                    .body(Body::from(body_unjoined))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unjoined.status(), StatusCode::NOT_FOUND);
+        let unjoined_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(unjoined.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(unjoined_json["code"], "session_not_joined");
+
+        // 4. Upload > 2 MiB (~2.32 MiB) genuine 900x900 RGB PNG (stored zlib blocks, zero extra deps)
+        // -> 201 with exact `size` and `![image](...)`.
+        let make_chunk = |chunk_type: &[u8; 4], payload: &[u8]| -> Vec<u8> {
+            let mut out = Vec::with_capacity(12 + payload.len());
+            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            out.extend_from_slice(chunk_type);
+            out.extend_from_slice(payload);
+            let mut crc: u32 = 0xFFFF_FFFF;
+            for &byte in chunk_type.iter().chain(payload.iter()) {
+                crc ^= byte as u32;
+                for _ in 0..8 {
+                    crc = if (crc & 1) != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            out.extend_from_slice(&(!crc).to_be_bytes());
+            out
+        };
+        let (w, h): (u32, u32) = (900, 900);
+        let row_len = 1 + (w as usize) * 3;
+        let raw_scanlines = vec![0u8; row_len * (h as usize)];
+        // RFC 1950 zlib stream with RFC 1951 uncompressed stored blocks.
+        let mut zlib_stream = vec![0x78u8, 0x01];
+        let mut offset = 0usize;
+        while offset < raw_scanlines.len() {
+            let end = (offset + 65535).min(raw_scanlines.len());
+            let block = &raw_scanlines[offset..end];
+            let is_final = u8::from(end == raw_scanlines.len());
+            let len = block.len() as u16;
+            zlib_stream.push(is_final);
+            zlib_stream.extend_from_slice(&len.to_le_bytes());
+            zlib_stream.extend_from_slice(&(!len).to_le_bytes());
+            zlib_stream.extend_from_slice(block);
+            offset = end;
+        }
+        // Adler-32 of all-zero bytes: s1 = 1, s2 = (1 * len) % 65521.
+        let s1: u32 = 1;
+        let s2: u32 = (raw_scanlines.len() as u32) % 65521;
+        zlib_stream.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&w.to_be_bytes());
+        ihdr.extend_from_slice(&h.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+
+        let mut big_png = Vec::new();
+        big_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        big_png.extend_from_slice(&make_chunk(b"IHDR", &ihdr));
+        big_png.extend_from_slice(&make_chunk(b"IDAT", &zlib_stream));
+        big_png.extend_from_slice(&make_chunk(b"IEND", &[]));
+        assert!(big_png.len() > 2 * 1024 * 1024);
+
+        let (ct_big, body_big) = make_multipart("file", &big_png);
+        let ok_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/channel/{ch_id}/image"))
+                    .header(header::CONTENT_TYPE, ct_big)
+                    .body(Body::from(body_big))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ok_status = ok_resp.status();
+        let ok_bytes = axum::body::to_bytes(ok_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            ok_status,
+            StatusCode::CREATED,
+            "expected 201 for >2MiB PNG, got {ok_status}: {}",
+            String::from_utf8_lossy(&ok_bytes)
+        );
+        let uploaded: Value = serde_json::from_slice(&ok_bytes).unwrap();
+        let img_id = uploaded["id"].as_str().unwrap();
+        let expected_url = format!("/api/channel/{ch_id}/image/{img_id}");
+        assert_eq!(uploaded["imageId"], img_id);
+        assert_eq!(uploaded["url"], expected_url);
+        assert_eq!(uploaded["markdown"], format!("![image]({expected_url})"));
+        assert_eq!(uploaded["mediaType"], "image/png");
+        assert_eq!(uploaded["size"], big_png.len());
+        assert!(uploaded.get("sizeBytes").is_none());
+
+        // 5. > image_max_bytes (3.2 MiB) -> 422 image_too_large.
+        let oversized = vec![0x89u8; 3_200_000];
+        let (ct_over, body_over) = make_multipart("file", &oversized);
+        let over_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri(format!("/api/channel/{ch_id}/image"))
+                    .header(header::CONTENT_TYPE, ct_over)
+                    .body(Body::from(body_over))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(over_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let over_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(over_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(over_json["code"], "image_too_large");
+
+        // 6. GET image returns ETag + Last-Modified + nosniff + immutable, and If-None-Match returns 304!
+        let get_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&expected_url)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        let etag = get_resp
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("ETag header must be present")
+            .to_string();
+        assert!(get_resp.headers().get(header::LAST_MODIFIED).is_some());
+        assert_eq!(
+            get_resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("image/png")
+        );
+
+        let not_mod = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&expected_url)
+                    .header(header::IF_NONE_MATCH, &etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(not_mod.status(), StatusCode::NOT_MODIFIED);
+
+        // 7. GET image with unjoined X-Conflua-Session-Id -> 404 session_not_joined.
+        let get_unjoined = app
+            .oneshot(
+                Request::builder()
+                    .uri(&expected_url)
+                    .header(
+                        "x-conflua-session-id",
+                        "00000000-0000-0000-0000-000000000001",
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_unjoined.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn workspace_query_validation_and_raw_etag_match_python_contract() {
+        use axum::body::Body;
+        use axum::http::{Method, Request};
+        use conflua_storage::{migrate_sqlite, open_sqlite_pool, DbPool, Storage};
+        use tempfile::tempdir;
+
+        let dir = tempdir().unwrap();
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(
+            ws.join("logo.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        )
+        .unwrap();
+        std::fs::write(ws.join(".secret"), "s").unwrap();
+
+        let db = dir.path().join("ws.db");
+        let pool = open_sqlite_pool(Some(&db), 5000, 4).await.unwrap();
+        migrate_sqlite(&pool).await.unwrap();
+        let storage = Storage::new(DbPool::Sqlite(pool));
+        let state = AppState::new(
+            crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+            storage,
+        )
+        .unwrap();
+        let app = crate::build_app(state);
+
+        let room_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/room")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({"name": "ws-room", "workspacePath": ws.to_string_lossy()})
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let room: Value = serde_json::from_slice(
+            &axum::body::to_bytes(room_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let room_id = room["id"].as_str().unwrap();
+
+        let long_root = "r".repeat(129);
+        let long_path = "p".repeat(2001);
+        let long_q = "q".repeat(501);
+
+        // All invalid query params return 422 validation_error JSON (never bare 400 plain text).
+        for bad_uri in [
+            format!("/api/room/{room_id}/workspace/tree?limit=0"),
+            format!("/api/room/{room_id}/workspace/tree?limit=2001"),
+            format!("/api/room/{room_id}/workspace/tree?limit=abc"),
+            format!("/api/room/{room_id}/workspace/tree?include_hidden=maybe"),
+            format!("/api/room/{room_id}/workspace/tree?root_id={long_root}"),
+            format!("/api/room/{room_id}/workspace/tree?path={long_path}"),
+            format!("/api/room/{room_id}/workspace/search?limit=0"),
+            format!("/api/room/{room_id}/workspace/search?limit=501"),
+            format!("/api/room/{room_id}/workspace/search?q={long_q}"),
+            format!("/api/room/{room_id}/workspace/search?root_id={long_root}"),
+            format!("/api/room/{room_id}/workspace/file?root_id={long_root}&path=a"),
+            format!("/api/room/{room_id}/workspace/file?path={long_path}"),
+            format!("/api/room/{room_id}/workspace/raw?path={long_path}"),
+            format!("/api/room/{room_id}/workspace/git/changes?root_id={long_root}"),
+            format!("/api/room/{room_id}/workspace/git/diff?root_id={long_root}&path=a"),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(&bad_uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "expected 422 for {bad_uri}"
+            );
+            let payload: Value = serde_json::from_slice(
+                &axum::body::to_bytes(resp.into_body(), usize::MAX)
+                    .await
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(payload["code"], "validation_error", "uri={bad_uri}");
+        }
+
+        // include_hidden=0 / 1 numeric boolean accepted like FastAPI.
+        let tree_no_hidden = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/room/{room_id}/workspace/tree?include_hidden=0"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(tree_no_hidden.status(), StatusCode::OK);
+        let tree_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(tree_no_hidden.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(tree_body["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["name"] != ".secret"));
+
+        // workspace/raw returns ETag, Last-Modified, SVG CSP sandbox, and 304 on If-None-Match.
+        let raw_uri = format!("/api/room/{room_id}/workspace/raw?path=logo.svg");
+        let raw_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(&raw_uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw_resp.status(), StatusCode::OK);
+        assert_eq!(
+            raw_resp
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("sandbox")
+        );
+        let raw_etag = raw_resp
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("raw ETag")
+            .to_string();
+        assert!(raw_resp.headers().get(header::LAST_MODIFIED).is_some());
+
+        let raw_304 = app
+            .oneshot(
+                Request::builder()
+                    .uri(&raw_uri)
+                    .header(header::IF_NONE_MATCH, &raw_etag)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw_304.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            raw_304
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("sandbox")
+        );
+    }
+}

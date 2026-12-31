@@ -7,6 +7,8 @@ import {
   LIGHT_TERMINAL_THEME,
   MAX_TERMINAL_PENDING_BYTES,
   TERMINAL_RESIZE_DEBOUNCE_MS,
+  applyActivityEvents,
+  createEmptyActivityStreamState,
   createReadonlyTerminalViewport,
   useMemberTerminalDrawer,
   type FitAddonLike,
@@ -19,6 +21,11 @@ import {
   type ResizeObserverLike,
   type ThemeDocumentRoot,
 } from "@/services/memberTerminal";
+import {
+  MAX_ACTIVITY_TURNS,
+  MAX_STEP_OUTPUT_CHARS,
+  MAX_STEP_PROGRESS_LINES,
+} from "@/services/terminal/activityStreamModel";
 import type { AgentRuntime, Member } from "@/services/roomApi";
 import type { ResolvedTheme } from "@/theme";
 
@@ -293,6 +300,38 @@ describe("readonly terminal viewport", () => {
       [10, 11],
       [20],
     ]);
+  });
+
+  it("coalesces multiple queued ansi chunks into a single batch terminal write", () => {
+    let terminal!: FakeTerminal;
+    const viewport = createReadonlyTerminalViewport({
+      createTerminal: (options) => {
+        terminal = new FakeTerminal(options);
+        terminal.autoFlush = false;
+        return terminal;
+      },
+      createFitAddon: () => new FakeFitAddon(),
+      createResizeObserver: () => undefined,
+      fontsReady: null,
+    });
+    viewport.open(fakeHostElement());
+    terminal.writes.length = 0;
+
+    viewport.write(new Uint8Array([1, 2]));
+    viewport.write(new Uint8Array([3, 4]));
+    viewport.write(new Uint8Array([5, 6, 7]));
+    expect(terminal.writes).toHaveLength(1);
+    expect(viewport.pendingBytes()).toBe(7);
+
+    // Flushing first write coalesces both remaining queued chunks into one write
+    terminal.flushNext();
+    expect(terminal.writes).toHaveLength(2);
+    expect(Array.from(terminal.writes[1].data as Uint8Array)).toEqual([3, 4, 5, 6, 7]);
+    expect(viewport.pendingBytes()).toBe(5);
+
+    terminal.flushNext();
+    expect(viewport.pendingBytes()).toBe(0);
+    expect(terminal.writes[2].data).toBe(HIDE_CURSOR_SEQUENCE);
   });
 });
 
@@ -687,5 +726,123 @@ describe("MemberTerminalDrawer controller", () => {
 
     harness.scope.stop();
     expect(harness.themeObservers[1].disconnected).toBe(true);
+  });
+
+  it("batches high-frequency delta events, computes rawLogText lazily, and trims excessive activity buffers", async () => {
+    vi.useFakeTimers();
+    const harness = setupHarness();
+    harness.open.value = true;
+    await nextTick();
+
+    harness.connections[0].callbacks.onReady?.({
+      protocol: "events",
+      runtime: "codex",
+      sessionId: "session-frontend",
+      hasHistory: false,
+    });
+
+    // High-frequency streaming deltas are queued rather than cloning state on every token
+    harness.connections[0].callbacks.onEvent?.({
+      seq: 1,
+      ts: "2026-12-15T12:30:01.000Z",
+      type: "assistant_delta",
+      turnId: "turn-1",
+      itemId: "msg-1",
+      delta: "Hel",
+    });
+    harness.connections[0].callbacks.onEvent?.({
+      seq: 2,
+      ts: "2026-12-15T12:30:01.010Z",
+      type: "assistant_delta",
+      turnId: "turn-1",
+      itemId: "msg-1",
+      delta: "lo",
+    });
+    expect(harness.controller.turns.value).toHaveLength(0);
+
+    // Flush batched deltas once frame/timer fires
+    vi.advanceTimersByTime(50);
+    expect(harness.controller.turns.value).toHaveLength(1);
+    expect(harness.controller.turns.value[0].items[0]).toMatchObject({
+      kind: "assistant",
+      text: "Hello",
+    });
+
+    // Raw log stays empty while in activity mode and populates lazily when switching to raw
+    expect(harness.controller.rawLogText.value).toBe("");
+    harness.controller.setViewMode("raw");
+    expect(harness.controller.rawLogText.value).toContain("Hello");
+
+    // Non-delta event flushes queued deltas immediately in seq order
+    harness.connections[0].callbacks.onEvent?.({
+      seq: 3,
+      ts: "2026-12-15T12:30:01.020Z",
+      type: "assistant_delta",
+      turnId: "turn-1",
+      itemId: "msg-1",
+      delta: " world",
+    });
+    harness.connections[0].callbacks.onEvent?.({
+      seq: 4,
+      ts: "2026-12-15T12:30:01.030Z",
+      type: "assistant_completed",
+      turnId: "turn-1",
+      itemId: "msg-1",
+    });
+    expect(harness.controller.turns.value[0].items[0]).toMatchObject({
+      kind: "assistant",
+      status: "completed",
+      text: "Hello world",
+    });
+
+    harness.scope.stop();
+
+    // Buffer limits trim turns, step output, and progress lines cleanly
+    let state = createEmptyActivityStreamState();
+    for (let i = 1; i <= MAX_ACTIVITY_TURNS + 5; i += 1) {
+      state = applyActivityEvents(state, [
+        {
+          seq: i,
+          ts: "2026-12-15T12:30:00.000Z",
+          type: "turn_started",
+          turnId: `turn-${i}`,
+        },
+      ]);
+    }
+    expect(state.turns).toHaveLength(MAX_ACTIVITY_TURNS);
+    expect(state.turns[0].turnId).toBe("turn-6");
+
+    let stepState = applyActivityEvents(createEmptyActivityStreamState(), [
+      {
+        seq: 1,
+        ts: "2026-12-15T12:30:00.000Z",
+        type: "step_output_delta",
+        turnId: "t-buf",
+        itemId: "s-1",
+        stream: "output",
+        delta: "x".repeat(MAX_STEP_OUTPUT_CHARS + 64),
+      },
+    ]);
+    for (let line = 1; line <= MAX_STEP_PROGRESS_LINES + 10; line += 1) {
+      stepState = applyActivityEvents(stepState, [
+        {
+          seq: line + 1,
+          ts: "2026-12-15T12:30:00.000Z",
+          type: "step_output_delta",
+          turnId: "t-buf",
+          itemId: "s-1",
+          stream: "progress",
+          delta: `line-${line}`,
+        },
+      ]);
+    }
+    const step = stepState.turns[0].items[0];
+    expect(step.kind).toBe("step");
+    if (step.kind === "step") {
+      expect(step.output.length).toBe(MAX_STEP_OUTPUT_CHARS);
+      expect(step.progressLines).toHaveLength(MAX_STEP_PROGRESS_LINES);
+      expect(step.progressLines[0]).toBe("line-11");
+      expect(step.truncated).toBe(true);
+    }
   });
 });

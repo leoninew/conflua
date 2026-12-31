@@ -1,5 +1,5 @@
 <template>
-  <div class="app-menu-actions">
+  <div ref="menuActionsRef" class="app-menu-actions">
     <button
       v-if="menuVisibility.directClientSettings"
       type="button"
@@ -27,7 +27,7 @@
         <DropdownMenuTrigger as-child>
           <button
             type="button"
-            class="icon-button app-menu-trigger"
+            class="icon-button app-menu-trigger app-menu-dropdown-trigger"
             :aria-label="menuTriggerLabel"
             :title="menuTriggerLabel"
             @keydown="handleTriggerKeydown"
@@ -152,7 +152,7 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from "vue";
   import { useI18n } from "vue-i18n";
   import { useRoute, useRouter } from "vue-router";
 
@@ -234,9 +234,12 @@
   const menuOpen = ref(false);
   const aboutOpen = ref(false);
   const aboutInfoRef = ref<InstanceType<typeof AboutInfoContent> | null>(null);
+  const menuActionsRef = useTemplateRef<HTMLDivElement>("menuActionsRef");
   let closeTimer: ReturnType<typeof setTimeout> | undefined;
   let openedByPointer = false;
   let openedByHover = false;
+  let hoverArmed = false;
+  let listeningForPointerMove = false;
   let ignoreNextToggleClose = false;
   let suppressCloseAutoFocus = false;
   const themeIcons = { system: "monitor", light: "sun", dark: "moon" } as const;
@@ -256,11 +259,62 @@
 
   let unsubscribeDesktopShellReady: (() => void) | undefined;
 
+  function stopPointerMoveListener(): void {
+    if (!listeningForPointerMove || typeof window === "undefined") {
+      return;
+    }
+    window.removeEventListener("pointermove", handleWindowPointerMove);
+    listeningForPointerMove = false;
+  }
+
+  function armHover(): void {
+    hoverArmed = true;
+    stopPointerMoveListener();
+  }
+
+  function handleWindowPointerMove(event: PointerEvent): void {
+    if (event.pointerType === "touch") {
+      return;
+    }
+    const triggerEl = menuActionsRef.value?.querySelector?.(".app-menu-dropdown-trigger");
+    const isDomNode =
+      event.target !== null &&
+      (typeof Node !== "undefined"
+        ? event.target instanceof Node
+        : typeof event.target === "object");
+    if (
+      isDomNode &&
+      typeof triggerEl?.contains === "function" &&
+      triggerEl.contains(event.target as Node)
+    ) {
+      return;
+    }
+    armHover();
+  }
+
+  function disarmHover(): void {
+    hoverArmed = false;
+    if (typeof window === "undefined" || listeningForPointerMove) {
+      return;
+    }
+    window.addEventListener("pointermove", handleWindowPointerMove, { passive: true });
+    listeningForPointerMove = true;
+  }
+
   onMounted(() => {
     unsubscribeDesktopShellReady = onDesktopShellReady(syncDesktopShell);
     syncDesktopShell();
+    disarmHover();
     void loadAppVersion();
   });
+
+  watch(
+    () => route.fullPath,
+    () => {
+      closeMenu();
+      disarmHover();
+    },
+  );
 
   async function cycleTheme(): Promise<void> {
     if (await preferences.saveTheme(nextTheme.value)) {
@@ -312,7 +366,7 @@
   }
 
   function handleTriggerPointerEnter(event: PointerEvent): void {
-    if (event.pointerType === "touch") {
+    if (event.pointerType === "touch" || !hoverArmed) {
       return;
     }
     cancelClose();
@@ -328,6 +382,7 @@
     if (event.pointerType === "touch") {
       return;
     }
+    armHover();
     ignoreNextToggleClose = false;
     cancelClose();
     closeTimer = setTimeout(() => {
@@ -354,6 +409,7 @@
 
   onBeforeUnmount(() => {
     cancelClose();
+    stopPointerMoveListener();
     unsubscribeDesktopShellReady?.();
     unsubscribeDesktopShellReady = undefined;
   });
@@ -391,6 +447,16 @@
     suppressCloseAutoFocus = true;
     shortcutsHelp?.open();
   }
+
+  defineExpose({
+    menuOpen,
+    closeMenu,
+    handleMenuOpenChange,
+    handleTriggerKeydown,
+    handleTriggerPointerDown,
+    handleTriggerPointerEnter,
+    handlePointerLeave,
+  });
 </script>
 
 <style scoped>

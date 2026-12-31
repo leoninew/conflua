@@ -111,15 +111,13 @@ final class EndpointStatusMonitor {
                     );
                 }
                 boolean reachable = result != null && result.reachable;
-                if (reachable) {
-                    profiles.syncEndpointState(
-                        endpoint.mode, endpoint.origin, result.serverDeviceId, result.label, null
-                    );
-                }
+                boolean profileChanged = reachable && profiles.syncEndpointStateIfChanged(
+                    endpoint.mode, endpoint.origin, result.serverDeviceId, result.label, null
+                );
                 String status = reachable ? "online" : "offline";
                 host.runOnUiThread(() -> {
                     if (host.isUiAlive() && generation == statusProbeGeneration.get()) {
-                        if (reachable) {
+                        if (profileChanged) {
                             host.refreshOfflineProfiles();
                         }
                         recordAndNotifyStatus(endpoint.id, status);

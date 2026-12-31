@@ -1,6 +1,6 @@
 <template>
-  <RoomLoadingSkeleton v-if="!snapshot && dataSync.loading.value" :visible="true" />
-  <div v-else-if="!snapshot" class="room-initial-state">
+  <RoomLoadingSkeleton v-if="!hasRoomContext && dataSync.loading.value" :visible="true" />
+  <div v-else-if="!hasRoomContext" class="room-initial-state">
     <template v-if="dataSync.loadError.value">
       <AppIcon name="chat" />
       <h1>{{ t("room.unavailable") }}</h1>
@@ -147,11 +147,7 @@
             v-bind="channelBarProps"
             v-on="bindChannelBarEvents(closeNavigation)"
           />
-          <MemberPanel
-            :key="composerScope"
-            v-bind="memberPanelProps"
-            v-on="bindMemberPanelEvents(closeNavigation)"
-          />
+          <MemberPanel v-bind="memberPanelProps" v-on="bindMemberPanelEvents(closeNavigation)" />
         </aside>
       </div>
     </template>
@@ -238,7 +234,6 @@
           class="conversation-tab-content mobile-tab-scroll"
         >
           <MemberPanel
-            :key="`mobile:${composerScope}`"
             v-bind="memberPanelProps"
             :tap-opens-menu="mobile"
             v-on="bindMemberPanelEvents()"
@@ -293,7 +288,7 @@
           </div>
           <div v-else-if="dataSync.loadError.value" class="room-alert" role="alert">
             <span>{{ translateMessage(dataSync.loadError.value) }}</span>
-            <button type="button" @click="dataSync.loadRoom()">{{ t("common.retry") }}</button>
+            <button type="button" @click="dataSync.retry()">{{ t("common.retry") }}</button>
           </div>
           <RoomConnectionBanner
             :offline="!network.isOnline.value"
@@ -307,8 +302,12 @@
             :channel-key="timelineChannelKey"
             :readonly="isArchivedChannel"
             :messages="timelineMessages"
-            :has-more="search.timelineFilterActive.value ? search.hasMore.value : snapshot.hasMore"
-            :has-newer="search.timelineFilterActive.value ? false : snapshot.hasNewer"
+            :has-more="
+              search.timelineFilterActive.value
+                ? search.hasMore.value
+                : (snapshot?.hasMore ?? false)
+            "
+            :has-newer="search.timelineFilterActive.value ? false : (snapshot?.hasNewer ?? false)"
             :loading-older="
               search.timelineFilterActive.value
                 ? search.loadingMore.value
@@ -321,7 +320,7 @@
                 : dataSync.loadError.value !== null && !dataSync.messagesCurrent.value
             "
             :members="orderedMembers"
-            :sessions="snapshot.sessions"
+            :sessions="snapshot?.sessions ?? []"
             :skill-descriptions="skillDescriptions"
             :selected-message-id="detailMessage?.id"
             :jump-target-message-id="dataSync.jumpTargetMessageId.value"
@@ -366,6 +365,7 @@
             @open-terminal="openMemberTerminal"
             @interrupt-member="interruptMember"
             @resume-member="resumeMember"
+            @toggle-hosting-mode="mutations.toggleMemberHostingMode"
             @edit-member="mutations.editMember"
             @close-member-session="closeMemberSession"
             @delete-member="mutations.openDelete({ kind: 'member', node: $event })"
@@ -393,19 +393,18 @@
           </footer>
           <RoomComposer
             v-else
-            :key="`${snapshot.room.id}:${currentChannelId}`"
             ref="composer"
             v-model:draft="drafts[composerScope]"
-            :channel-id="currentChannelId!"
-            :room-id="snapshot.room.id"
+            :channel-id="currentChannelId ?? ''"
+            :room-id="snapshot?.room.id ?? currentRoomId ?? ''"
             :members="orderedMembers"
             :groups="orderedGroups"
             :messages="dataSync.messagesCurrent.value ? visibleMessages : []"
-            :sessions="snapshot.sessions"
+            :sessions="snapshot?.sessions ?? []"
             :reply-to="replyTo"
             :send-failure="interactions.sendFailure.value"
             :sending="sending || mutations.clearing.value"
-            :ready="true"
+            :ready="Boolean(snapshot)"
             :collapsible="mobile"
             :catalog="capabilities.catalog.value"
             :skill-descriptions="skillDescriptions"
@@ -442,7 +441,7 @@
           </div>
           <TaskPanel
             v-if="taskChannelId"
-            :key="taskChannelId"
+            :channel-id="taskChannelId"
             :readonly="isArchivedChannel"
             :tasks="tasks.tasks.value"
             :selected-task-id="tasks.selectedTask.value?.id"
@@ -472,10 +471,11 @@
       </TabsRoot>
     </section>
 
-    <template #details="{ collapse }">
+    <template #details="{ collapse, drawer }">
       <TaskDetails
         v-if="showingTaskDetails"
         :readonly="isArchivedChannel"
+        :drawer="drawer"
         :task="tasks.selectedTask.value"
         :tasks="tasks.tasks.value"
         :members="orderedMembers"
@@ -484,6 +484,7 @@
         :name-max-length="sessionNameMaxLength"
         @collapse="collapse"
         @open-source-message="openSourceMessage"
+        @select-task="tasks.selectTask"
         @add-subtask="tasks.addSubtask"
         @edit="tasks.editTask"
         @delete="tasks.confirmTaskDelete"
@@ -492,9 +493,10 @@
       <MessageDetails
         v-else
         :readonly="isArchivedChannel"
+        :drawer="drawer"
         :details-tab="detailsTab"
-        :room-id="snapshot.room.id"
-        :channel-id="currentChannelId!"
+        :room-id="snapshot?.room.id ?? currentRoomId ?? ''"
+        :channel-id="currentChannelId ?? ''"
         :message="detailMessage"
         :channel="detailChannel"
         :member="detailMember"
@@ -504,7 +506,7 @@
         :members="orderedMembers"
         :groups="orderedGroups"
         :tree-order="treeOrder"
-        :sessions="snapshot.sessions"
+        :sessions="snapshot?.sessions ?? []"
         :interrupting-member-ids="interruptingMemberIds"
         :resuming-member-ids="resumingMemberIds"
         :closing-session-member-ids="closingSessionMemberIds"
@@ -514,7 +516,8 @@
           sending ||
           mutations.saving.value ||
           mutations.clearing.value ||
-          messageDelete.deleting.value
+          messageDelete.deleting.value ||
+          !snapshot
         "
         @select-details-tab="roomPanel.selectDetailsTab"
         @collapse="collapse"
@@ -524,6 +527,7 @@
         @clear-channel="mutations.openClear"
         @unarchive-channel="mutations.openRestore"
         @delete-channel="mutations.openDelete({ kind: 'channel', node: $event })"
+        @toggle-hosting-mode="mutations.toggleMemberHostingMode"
         @edit-member="mutations.editMember"
         @open-terminal="openMemberTerminal"
         @message-member="messageMember"
@@ -678,6 +682,7 @@
     normalizeSessionNameMaxLength,
   } from "@/services/appInfoApi";
   import { markWorkspaceFrameMounted } from "@/services/appFrameReadiness";
+  import { roomCacheKey } from "@/services/cacheKeys";
   import {
     consumeAndroidPendingShare,
     sharedImageToFile,
@@ -698,7 +703,7 @@
   } from "@/services/desktopShellUx";
   import { useNetworkStatus } from "@/services/networkStatus";
   import { activePeer } from "@/services/remoteContext";
-  import { fetchRoomSessions, type Member, type RoomMessage } from "@/services/roomApi";
+  import { type Member, type MemberGroup, type RoomMessage } from "@/services/roomApi";
   import { useChannelsStore } from "@/stores/channels";
   import { usePreferencesStore } from "@/stores/preferences";
   import { useRoomsStore } from "@/stores/rooms";
@@ -747,6 +752,20 @@
   const currentRoom = computed(
     () => snapshot.value?.room ?? roomsStore.rooms.find((room) => room.id === currentRoomId.value),
   );
+  const currentRoomChannelsLoaded = computed(() =>
+    Boolean(
+      currentRoomId.value &&
+      channelsStore.loadedRooms[roomCacheKey(currentRoomId.value, "channels")],
+    ),
+  );
+  const hasRoomContext = computed(() =>
+    Boolean(
+      snapshot.value ||
+      (currentRoomId.value &&
+        currentChannelId.value &&
+        (currentRoom.value || currentRoomChannelsLoaded.value)),
+    ),
+  );
   const messageWorkspaceImageContext = computed<WorkspaceImageContext | undefined>(() => {
     const roomId = currentRoomId.value;
     if (!roomId) {
@@ -781,6 +800,7 @@
     }
   }
   const sidebarView = ref<RoomSidebarView>("channels");
+  const desktopWorkspaceActivatedRoomId = ref("");
   const mobileWorkspaceActivatedRoomId = ref("");
   const mobileViewerOpen = ref(false);
   const mobileViewerEntry = ref<MobileViewerEntry | null>(null);
@@ -797,13 +817,17 @@
   const workspaceStore = useWorkspaceMultiRoot({
     roomId: () => {
       const roomId = currentRoomId.value ?? "";
-      if (!mobile.value) {
-        return roomId;
+      if (!roomId) {
+        return "";
       }
-      return roomId && mobileWorkspaceActivatedRoomId.value === roomId ? roomId : "";
+      if (mobile.value) {
+        return mobileWorkspaceActivatedRoomId.value === roomId ? roomId : "";
+      }
+      return desktopWorkspaceActivatedRoomId.value === roomId ? roomId : "";
     },
     activeChannelId: () => currentChannelId.value,
     autoLoad: true,
+    autoLoadChanges: false,
   });
   const externalIdeButtonLabel = computed(() => {
     const editor = preferencesStore.externalEditor;
@@ -901,6 +925,7 @@
     (nextRoomId, prevRoomId) => {
       if (nextRoomId !== prevRoomId) {
         cancelPendingWorkspaceLinkJump();
+        desktopWorkspaceActivatedRoomId.value = "";
         mobileWorkspaceActivatedRoomId.value = "";
         closeMobileViewer();
         const nextSidebarView = nextRoomId
@@ -923,6 +948,16 @@
       sidebarViewStorage.save(currentRoomId.value, view);
     },
     { flush: "sync" },
+  );
+
+  watch(
+    [mobile, sidebarView, currentRoomId],
+    ([isMobile, view, roomId]) => {
+      if (!isMobile && view === "files" && roomId) {
+        desktopWorkspaceActivatedRoomId.value = roomId;
+      }
+    },
+    { immediate: true, flush: "sync" },
   );
 
   watch(
@@ -960,6 +995,15 @@
       : undefined;
   });
   const detailsVisible = ref(false);
+  watch(
+    activeMainTab,
+    (tab, prevTab) => {
+      if (tab === "tasks" && prevTab !== "tasks" && detailTarget.value?.kind === "message") {
+        roomPanel.closeDetails();
+      }
+    },
+    { flush: "sync" },
+  );
   const showingTaskDetails = computed(
     () =>
       activeMainTab.value === "tasks" &&
@@ -1002,15 +1046,6 @@
     }
   });
 
-  const tasks = useRoomTasks({
-    taskChannelId,
-    active,
-    isArchivedChannel,
-    activeMainTab,
-    roomPanel,
-    toasts,
-  });
-
   const sending = ref(false);
   const replyTo = ref<RoomMessage>();
   const sessionNameMaxLength = ref(DEFAULT_SESSION_NAME_MAX_LENGTH);
@@ -1022,6 +1057,16 @@
       roomPanel.openDrawer();
     }
   }
+
+  const tasks = useRoomTasks({
+    taskChannelId,
+    active,
+    isArchivedChannel,
+    activeMainTab,
+    roomPanel,
+    toasts,
+    openDetails: openDetailsPanel,
+  });
   const conversationHeader = ref<InstanceType<typeof RoomConversationHeader>>();
   const dialogsHost = ref<InstanceType<typeof RoomDialogsHost>>();
   const composer = ref<InstanceType<typeof RoomComposer>>();
@@ -1227,14 +1272,13 @@
 
   const skeletonVisible = useDelayedSkeleton(
     () => active.value && dataSync.loading.value && !dataSync.messagesCurrent.value,
-    () => (snapshot.value ? dataSync.currentQueryKey.value : "initial"),
+    () => dataSync.currentQueryKey.value || "initial",
   );
 
   const { interruptingMemberIds, interruptMember } = useMemberInterrupt(
     () => (active.value ? currentRoomId.value : undefined),
     () => currentChannelId.value,
     async (roomId, channelId) => {
-      await fetchRoomSessions(roomId, undefined, channelId);
       const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, true);
       roomsStore.syncMetadata(metadata, channelId);
     },
@@ -1247,7 +1291,7 @@
         dataSync.applyResourceChange(resumed.metadata, channelId);
         return;
       }
-      const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, true);
+      const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, false);
       roomsStore.syncMetadata(metadata, channelId);
     },
   );
@@ -1260,7 +1304,7 @@
           dataSync.applyResourceChange(closed.metadata, channelId);
           return;
         }
-        const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, true);
+        const metadata = await dataSync.loadChannelMetadata(roomId, channelId, undefined, false);
         roomsStore.syncMetadata(metadata, channelId);
       },
     );
@@ -1337,6 +1381,11 @@
     openDetailsPanel();
   }
 
+  function viewGroupDetails(group: MemberGroup | null): void {
+    void selectGroup(group);
+    openDetailsPanel();
+  }
+
   async function handleTimelineLoadOlder(): Promise<void> {
     if (!search.timelineFilterActive.value) {
       await dataSync.loadOlder();
@@ -1401,6 +1450,7 @@
       resumeMembers,
       openMemberTerminal,
       viewMemberDetails,
+      viewGroupDetails,
       selectMember,
       selectGroup,
       messageMember,
@@ -1417,7 +1467,7 @@
     return true;
   }
 
-  const workbenchShortcutsEnabled = () => active.value && !mobile.value && Boolean(snapshot.value);
+  const workbenchShortcutsEnabled = () => active.value && !mobile.value && hasRoomContext.value;
 
   useKeyboardShortcut(
     "focus-composer",
@@ -1478,6 +1528,14 @@
     }
     const candidate = `channel:${channelId}`;
     if (workspaceStore.rootById.value.has(candidate)) {
+      return candidate;
+    }
+    const channel = currentChannel.value;
+    if (
+      channel?.status === "active" &&
+      channel.workspaceKind === "worktree" &&
+      channel.id === channelId
+    ) {
       return candidate;
     }
     return "main";
@@ -1571,7 +1629,19 @@
           });
           return;
         }
+        const needsDesktopActivation = desktopWorkspaceActivatedRoomId.value !== roomId;
+        desktopWorkspaceActivatedRoomId.value = roomId;
         sidebarView.value = "files";
+        if (needsDesktopActivation) {
+          await nextTick();
+          if (
+            seq !== workspaceLinkJumpSeq ||
+            currentRoomId.value !== roomId ||
+            controller.signal.aborted
+          ) {
+            return;
+          }
+        }
         workspaceStore.openFile(result.rootId, result.path, {
           line: payload.line,
           column: payload.column,
@@ -1599,7 +1669,19 @@
           return;
         }
         workbench.value?.expandNavigation();
+        const needsDesktopActivation = desktopWorkspaceActivatedRoomId.value !== roomId;
+        desktopWorkspaceActivatedRoomId.value = roomId;
         sidebarView.value = "files";
+        if (needsDesktopActivation) {
+          await nextTick();
+          if (
+            seq !== workspaceLinkJumpSeq ||
+            currentRoomId.value !== roomId ||
+            controller.signal.aborted
+          ) {
+            return;
+          }
+        }
         workspaceStore.applySearchResults(result.query, result.matches, false);
         void nextTick(() => {
           void workspaceSidebarRef.value?.focusSearch();
@@ -2010,7 +2092,7 @@
   .archived-banner-inner {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: center;
     gap: 8px;
     min-height: 40px;
     padding: 8px 12px;

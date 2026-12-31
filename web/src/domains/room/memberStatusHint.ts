@@ -1,9 +1,39 @@
-import type { Member } from "@/services/roomApi";
+import type { Member, MemberHostingMode } from "@/services/roomApi";
 
-export type MemberStatusHintTarget = Pick<Member, "kind" | "presence" | "activity" | "sessionId">;
+export type MemberStatusHintTarget = Pick<Member, "kind" | "presence" | "activity" | "sessionId"> &
+  Partial<Pick<Member, "hostingMode" | "lastExternalSeenAt">>;
+
+export function resolveMemberHostingMode(
+  member: Partial<Pick<Member, "hostingMode">> | null | undefined,
+): MemberHostingMode {
+  return member?.hostingMode === "external" ? "external" : "managed";
+}
+
+export function isExternalMember(
+  member: Partial<Pick<Member, "hostingMode">> | null | undefined,
+): boolean {
+  return resolveMemberHostingMode(member) === "external";
+}
+
+export function isUnboundAgentMember(
+  member: Pick<Member, "kind" | "presence" | "sessionId"> & Partial<Pick<Member, "hostingMode">>,
+): boolean {
+  return (
+    member.kind === "agent" &&
+    !isExternalMember(member) &&
+    !member.sessionId &&
+    member.presence === "unknown"
+  );
+}
 
 export function resolveMemberStatusHintKey(member: MemberStatusHintTarget): string | undefined {
-  if (member.kind !== "agent" || member.presence !== "unknown") {
+  if (member.kind !== "agent") {
+    return undefined;
+  }
+  if (isExternalMember(member)) {
+    return "member.statusHint.external";
+  }
+  if (member.presence !== "unknown") {
     return undefined;
   }
   const activity = member.activity.trim();
@@ -32,7 +62,13 @@ export function resolveMemberStatusHint(
   member: MemberStatusHintTarget,
   t: (key: string) => string,
 ): string | undefined {
-  if (member.kind !== "agent" || member.presence !== "unknown") {
+  if (member.kind !== "agent") {
+    return undefined;
+  }
+  if (isExternalMember(member)) {
+    return t("member.statusHint.external");
+  }
+  if (member.presence !== "unknown") {
     return undefined;
   }
   const key = resolveMemberStatusHintKey(member);

@@ -256,6 +256,8 @@ export default {
     joinedChannels: "Joined channels",
     currentChannel: "Current",
     noJoinedChannels: "No active channels",
+    hostingMode: "Hosting mode",
+    lastExternalSeenAt: "Last active",
     empty: "No details",
   },
   timeline: {
@@ -386,6 +388,10 @@ export default {
     noSessions: "No available sessions",
     unavailableSessions: "Unavailable sessions",
     loadMoreSessions: "Load more",
+    externalSessionLabel:
+      "Attach as unmanaged external session (do not take over terminal process)",
+    externalSessionHint:
+      "Mentions are delivered to the inbox only. Conflua will not spawn, resume, or close the external terminal process.",
     workspacePath: "Workspace path",
     clearPath: "Clear workspace path",
     browsePath: "Browse",
@@ -453,6 +459,7 @@ export default {
     name: "Channel name",
     description: "Channel description",
     clearName: "Clear channel name",
+    clearDescription: "Clear channel description",
     worktreeOption: "Create Git worktree",
     worktreeBaseBranch: "Base branch",
     worktreeBaseBranchPlaceholder: "e.g. develop or origin/main (uses current HEAD if blank)",
@@ -562,6 +569,13 @@ export default {
     clearSessionName: "Clear session name",
     sessionNameReadonly: "This agent does not support renaming sessions",
     noSessionName: "Session name unavailable",
+    hostingMode: "Hosting mode",
+    hostingModeManaged: "Managed",
+    hostingModeExternal: "External",
+    hostingModeManagedHint: "Conflua pushes messages and manages the session process lifecycle.",
+    hostingModeExternalHint:
+      "Runs in an external terminal; mentions stay in inbox without Conflua taking over the process.",
+    hostingModeBusyHint: "Interrupt this busy member before switching to external session mode.",
     closeSession: "Also close the linked session",
     deleteAndClose: "Delete and close session",
     sessionBindings: "Cannot close: the session is still bound to other members.",
@@ -627,9 +641,15 @@ export default {
     closingSessions: "Closing sessions...",
     closeSessionMember: "Close session for {name}",
     closingSessionMember: "Closing session for {name}",
+    switchToExternal: "Set as external session",
+    switchToManaged: "Switch to managed session",
+    switchToExternalMember: "Set {name} as external session",
+    switchToManagedMember: "Switch {name} to managed session",
     available: "Idle",
     busy: "Busy",
     offline: "Offline",
+    external: "External",
+    unbound: "Unbound",
     unknown: "Unknown",
     openNavigation: "Expand channels and members",
     openLeft: "Expand left panel",
@@ -683,6 +703,8 @@ export default {
     channelDeleted: "Channel deleted.",
     memberAdded: "Member added.",
     memberSaved: "Member saved.",
+    memberSetExternal: "Switched to external session.",
+    memberSetManaged: "Switched to managed session.",
     memberMigrated: "Migrated to {channel}.",
     memberMigratedSessionRenameFailed:
       "Migrated to {channel}, but the session name could not be updated.",
@@ -773,7 +795,11 @@ export default {
     memberResume: "Could not resume the member's session. Refresh and check its status.",
     memberCloseSession: "Could not close the member's session. Refresh and check its status.",
     member_close_session_unsupported: "This member does not support closing its session.",
-    member_busy: "This member is busy. Interrupt the active turn before closing its session.",
+    member_busy: "This member is busy. Interrupt the active turn before performing this action.",
+    external_session_active:
+      "This session is currently active in an external terminal and cannot be resumed as managed. Set it to external mode or close the external terminal first.",
+    external_member_operation_unsupported:
+      "Unmanaged external sessions do not support resuming, closing, or interrupting the process. Switch to managed mode first if you want Conflua to control it.",
     memberResumeUnknown: "The resume result is unconfirmed. Refresh and check the session first.",
     memberResumeBindingChanged:
       "The original session may have resumed, but the member's binding changed. Refresh and check which session is bound.",
@@ -813,7 +839,7 @@ export default {
     queueLoad: "Could not load the queue. Try again.",
     queueMore: "Could not load more queue entries.",
     queueRemove: "Could not remove the queue entry.",
-    skills: "Could not load the skill catalog.",
+    skills: "Could not load the skill catalog. Refresh to try again.",
     room_not_found: "Room not found.",
     channelLoad: "Could not load channels. Try again.",
     channelCreate: "Channel creation is unconfirmed.",
@@ -1014,6 +1040,7 @@ export default {
     success: "Completed",
     error: "Error",
     info: "Notice",
+    notificationPrefix: "{tone}: ",
     notifications: "Notifications",
     closeNotification: "Close notification",
   },
@@ -1029,7 +1056,18 @@ export default {
     you: "User",
     session: "{name}",
     sessionUnavailable: "Session name unavailable",
+    externalBadge: "External",
+    externalSessionTooltip: "External session · {name}",
+    externalSessionNoName: "External session",
+    externalLastSeen: "Last active: {time}",
+    externalLastSeenNever: "Not seen yet",
+    hostingMode: {
+      managed: "Conflua managed",
+      external: "External session",
+    },
     statusHint: {
+      external:
+        "Running in an external terminal. Mentions go to its inbox; Conflua will not take over or restart the process.",
       codexSessionMissing:
         "This Codex session no longer exists (sessions with no activity are not persisted and cannot be resumed after restart). Unbind or create a new session.",
       sessionError:
@@ -1662,13 +1700,13 @@ export default {
     title: "Message alerts",
     navLabel: "Alerts",
     description:
-      "Configure desktop notifications and chime sound when the app is in the background or viewing another channel.",
-    desktopNotification: "Desktop notifications",
+      "Configure system notifications and chime sound when the app is in the background or viewing another channel.",
+    desktopNotification: "System notifications",
     desktopNotificationHint:
       "Send a system notification when Conflua is unfocused or on another channel.",
     permissionDeniedHint:
       "Notification permission is blocked. Enable it in your browser site settings and try again.",
-    permissionUnsupportedHint: "Desktop notifications are not supported in this environment.",
+    permissionUnsupportedHint: "System notifications are not supported in this environment.",
     sound: "Arrival chime",
     soundHint: "Play a gentle chime when matching agent replies arrive.",
     testSound: "Preview",

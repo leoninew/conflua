@@ -171,12 +171,13 @@ final class DeviceProjectIndexStore {
         }
     }
 
-    void retainDevices(Set<String> validDeviceIds) {
+    boolean retainDevices(Set<String> validDeviceIds) {
         if (validDeviceIds == null) {
+            boolean hadEntries = !projectsByDevice.isEmpty();
             projectsByDevice.clear();
-            return;
+            return hadEntries;
         }
-        projectsByDevice.keySet().retainAll(validDeviceIds);
+        return projectsByDevice.keySet().retainAll(validDeviceIds);
     }
 
     void writeTo(Map<String, String> values) {

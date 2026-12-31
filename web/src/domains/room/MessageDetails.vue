@@ -40,11 +40,11 @@
       </div>
       <h2 v-else class="room-panel-title">{{ detailLabel }}</h2>
       <div class="detail-panel-actions">
-        <AppTooltip :text="t('sidebar.collapseRight')" :shortcut="collapseShortcutKeys">
+        <AppTooltip :text="closeButtonLabel" :shortcut="collapseShortcutKeys">
           <button
             type="button"
             class="icon-button detail-panel-close"
-            :aria-label="t('sidebar.collapseRight')"
+            :aria-label="closeButtonLabel"
             :aria-keyshortcuts="collapseAriaKeyshortcuts"
             @click="$emit('collapse')"
           >
@@ -63,9 +63,12 @@
     >
       <slot v-if="effectiveDetailsTab === 'queue'" name="queue" />
       <template v-else-if="channel">
-        <section class="message-detail-section detail-object-summary">
-          <div class="detail-section-header">
-            <h3>{{ detailLabel }}</h3>
+        <section
+          class="message-detail-section detail-object-summary"
+          :class="{ 'is-heading-deduped': readonly }"
+        >
+          <div v-if="!readonly || !channel.isDefault" class="detail-section-header">
+            <h3 v-if="!readonly">{{ detailLabel }}</h3>
             <DropdownMenuRoot v-if="!readonly || !channel.isDefault" :modal="false">
               <DropdownMenuTrigger as-child>
                 <button
@@ -310,9 +313,12 @@
         </section>
       </template>
       <template v-else-if="member">
-        <section class="message-detail-section detail-object-summary">
-          <div class="detail-section-header">
-            <h3>{{ detailLabel }}</h3>
+        <section
+          class="message-detail-section detail-object-summary"
+          :class="{ 'is-heading-deduped': readonly }"
+        >
+          <div v-if="!readonly || !member.deletedAt" class="detail-section-header">
+            <h3 v-if="!readonly">{{ detailLabel }}</h3>
             <DropdownMenuRoot
               v-if="!member.deletedAt"
               :modal="false"
@@ -410,10 +416,25 @@
                   <AppSpinner v-if="memberStatusView.pending" class="detail-presence-spinner" />
                   {{ t(memberStatusView.labelKey) }}
                 </span>
-                <p v-if="memberStatusHint" class="detail-presence-hint">
+                <p
+                  v-if="memberStatusHint"
+                  class="detail-presence-hint"
+                  :class="{ 'is-external': isExternalMember(member) }"
+                >
                   {{ memberStatusHint }}
                 </p>
               </dd>
+              <template v-if="isExternalMember(member)">
+                <dt>{{ t("details.hostingMode") }}</dt>
+                <dd>{{ t("member.hostingMode.external") }}</dd>
+                <dt>{{ t("details.lastExternalSeenAt") }}</dt>
+                <dd :class="{ 'detail-meta-muted': !member.lastExternalSeenAt }">
+                  <time v-if="member.lastExternalSeenAt" :datetime="member.lastExternalSeenAt">
+                    {{ formatDateTime(member.lastExternalSeenAt) }}
+                  </time>
+                  <span v-else>{{ t("member.externalLastSeenNever") }}</span>
+                </dd>
+              </template>
             </template>
           </dl>
         </section>
@@ -459,7 +480,9 @@
                   <AppIcon name="copy" />
                 </button>
               </dd>
-              <template v-if="!readonly && canOpenMemberTerminal(member)">
+              <template
+                v-if="!readonly && !isExternalMember(member) && canOpenMemberTerminal(member)"
+              >
                 <dt>{{ t("terminal.label") }}</dt>
                 <dd>
                   <button
@@ -510,8 +533,11 @@
         </section>
       </template>
       <template v-else-if="group || rootGroup">
-        <section class="message-detail-section detail-object-summary">
-          <div class="detail-section-header">
+        <section
+          class="message-detail-section detail-object-summary"
+          :class="{ 'is-heading-deduped': readonly }"
+        >
+          <div v-if="!readonly" class="detail-section-header">
             <h3>{{ detailLabel }}</h3>
             <DropdownMenuRoot
               v-if="!readonly"
@@ -737,7 +763,7 @@
     resolveMemberStatusView,
     type MemberRowActionKey,
   } from "@/domains/room/memberSidebarAction";
-  import { resolveMemberStatusHint } from "@/domains/room/memberStatusHint";
+  import { isExternalMember, resolveMemberStatusHint } from "@/domains/room/memberStatusHint";
   import {
     buildPanelTree,
     collectFolderMembers,
@@ -777,6 +803,7 @@
   const props = withDefaults(
     defineProps<{
       readonly?: boolean;
+      drawer?: boolean;
       detailsTab?: "details" | "queue";
       roomId: string;
       channelId: string;
@@ -798,6 +825,7 @@
       busy?: boolean;
     }>(),
     {
+      drawer: false,
       detailsTab: "details",
       message: undefined,
       channel: undefined,
@@ -823,6 +851,9 @@
       ? window.matchMedia("(max-width: 720px)")
       : undefined;
   const mobile = ref(mobileQuery?.matches ?? false);
+  const closeButtonLabel = computed(() =>
+    props.drawer || mobile.value ? t("common.close") : t("sidebar.collapseRight"),
+  );
   const desktopShortcutsEnabled = computed(() => !mobile.value && !isAndroidShell());
   const collapseShortcutKeys = computed(() =>
     desktopShortcutsEnabled.value ? formatShortcutKeys("toggle-right-panel") : [],
@@ -951,6 +982,7 @@
     archiveChannel: [channel: Channel];
     clearChannel: [channel: Channel];
     unarchiveChannel: [channel: Channel];
+    toggleHostingMode: [member: Member];
     editMember: [member: Member];
     openTerminal: [member: Member];
     messageMember: [member: Member];
@@ -1064,6 +1096,9 @@
         return;
       case "interrupt":
         emit("interruptMember", target);
+        return;
+      case "toggleHostingMode":
+        emit("toggleHostingMode", target);
         return;
       case "edit":
         emit("editMember", target);

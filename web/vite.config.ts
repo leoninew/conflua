@@ -4,6 +4,8 @@ import tailwindcss from "@tailwindcss/vite";
 import vue from "@vitejs/plugin-vue";
 import { defineConfig, loadEnv } from "vite";
 
+import { DEFAULT_API_PROXY_TARGET, resolveViteApiProxyTarget } from "./scripts/viteApiProxyTarget";
+
 const workspaceRoot = fileURLToPath(new URL("..", import.meta.url));
 
 export default defineConfig(async ({ command, mode, isPreview }) => {
@@ -25,6 +27,9 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
     "info";
 
   const buildTime = new Date().toISOString();
+  const apiProxyTarget = dev
+    ? resolveViteApiProxyTarget({ configuredTarget: env.VITE_API_PROXY_TARGET })
+    : DEFAULT_API_PROXY_TARGET;
 
   return {
     base: command === "build" ? "/static/" : "/",
@@ -40,11 +45,11 @@ export default defineConfig(async ({ command, mode, isPreview }) => {
       strictPort: true,
       proxy: {
         "/api": {
-          target: env.VITE_API_PROXY_TARGET || "http://127.0.0.1:9081",
+          target: apiProxyTarget,
           ws: true,
         },
         "/local": {
-          target: env.VITE_API_PROXY_TARGET || "http://127.0.0.1:9081",
+          target: apiProxyTarget,
           ws: true,
         },
       },

@@ -44,6 +44,19 @@ def test_static_files_cache_control_headers_and_spa_fallback(tmp_path: Path) -> 
         service_worker = client.get("/static/sw.js")
         assert service_worker.status_code == 200
         assert service_worker.headers["cache-control"] == "no-cache"
+        assert "javascript" in service_worker.headers["content-type"]
+
+        root_service_worker = client.get("/sw.js")
+        assert root_service_worker.status_code == 200
+        assert root_service_worker.text == "self.skipWaiting();"
+        assert root_service_worker.headers["cache-control"] == "no-cache"
+        assert "javascript" in root_service_worker.headers["content-type"]
+
+        root_service_worker_head = client.head("/sw.js")
+        assert root_service_worker_head.status_code == 200
+        assert root_service_worker_head.content == b""
+        assert root_service_worker_head.headers["cache-control"] == "no-cache"
+        assert "javascript" in root_service_worker_head.headers["content-type"]
 
         manifest = client.get("/static/manifest.webmanifest")
         assert manifest.status_code == 200
@@ -68,6 +81,8 @@ def test_static_files_cache_control_headers_and_spa_fallback(tmp_path: Path) -> 
 def test_static_files_preserve_cache_control_on_304_and_refresh_on_rebuild(tmp_path: Path) -> None:
     index_file = tmp_path / "index.html"
     index_file.write_text("<html>v1</html>", encoding="utf-8")
+    sw_file = tmp_path / "sw.js"
+    sw_file.write_text("self.skipWaiting();", encoding="utf-8")
     (tmp_path / "assets").mkdir()
     asset_file = tmp_path / "assets" / "index-abc123.js"
     asset_file.write_text("console.log('v1');", encoding="utf-8")
@@ -80,6 +95,13 @@ def test_static_files_preserve_cache_control_on_304_and_refresh_on_rebuild(tmp_p
         not_modified_html = client.get("/static/", headers={"If-None-Match": html_etag})
         assert not_modified_html.status_code == 304
         assert not_modified_html.headers["cache-control"] == "no-cache"
+
+        first_sw = client.get("/sw.js")
+        assert first_sw.status_code == 200
+        sw_etag = first_sw.headers["etag"]
+        not_modified_sw = client.get("/sw.js", headers={"If-None-Match": sw_etag})
+        assert not_modified_sw.status_code == 304
+        assert not_modified_sw.headers["cache-control"] == "no-cache"
 
         not_modified_spa = client.get(
             "/static/channel/0SHVXA79C009Y",
@@ -103,3 +125,11 @@ def test_static_files_preserve_cache_control_on_304_and_refresh_on_rebuild(tmp_p
         assert rebuilt_html.text == "<html>v2-new-bundle</html>"
         assert rebuilt_html.headers["cache-control"] == "no-cache"
         assert rebuilt_html.headers["etag"] != html_etag
+
+
+def test_root_service_worker_returns_404_when_missing(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("<html>v1</html>", encoding="utf-8")
+
+    with TestClient(_build_static_app(tmp_path)) as client:
+        assert client.get("/sw.js").status_code == 404
+        assert client.head("/sw.js").status_code == 404

@@ -612,12 +612,25 @@ function scanBlockComment(code: string, start: number): number {
   return close < 0 ? code.length : close + 2;
 }
 
+const MAX_HIGHLIGHT_CODE_LENGTH = 40 * 1024;
+const NUMBER_RE =
+  /(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?[nLuUfF]*)/y;
+const SHELL_VAR_RE = /\$(?:\{[A-Za-z0-9_:]+\}|[A-Za-z_][A-Za-z0-9_:]*)/y;
+const SHELL_FLAG_RE = /--?[A-Za-z0-9][A-Za-z0-9_-]*/y;
+const MARKUP_TAG_RE = /<\/?([A-Za-z][A-Za-z0-9:.-]*)/y;
+const MARKUP_ATTR_RE = /([A-Za-z_:][A-Za-z0-9_.:-]*)(?=\s*=)/y;
+const CSS_AT_RE = /@[A-Za-z-]+/y;
+const CSS_HEX_RE = /#[0-9a-fA-F]{3,8}\b/y;
+const CSS_NUM_RE = /\d+(?:\.\d+)?(?:px|rem|em|vh|vw|dvh|dvw|%|ms|s|deg|fr)?/y;
+const CSS_PROP_RE = /([a-z-]+)(?=\s*:)/y;
+
+function matchSticky(regex: RegExp, input: string, index: number): RegExpExecArray | null {
+  regex.lastIndex = index;
+  return regex.exec(input);
+}
+
 function scanNumber(code: string, start: number): number {
-  const slice = code.slice(start);
-  const matched =
-    /^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?[nLuUfF]*)/.exec(
-      slice,
-    );
+  const matched = matchSticky(NUMBER_RE, code, start);
   return matched ? start + matched[0].length : start + 1;
 }
 
@@ -848,7 +861,7 @@ function highlightShell(code: string, options: CodeHighlightOptions): string {
       continue;
     }
     if (ch === "$") {
-      const varMatch = /^\$(?:\{[A-Za-z0-9_:]+\}|[A-Za-z_][A-Za-z0-9_:]*)/.exec(code.slice(index));
+      const varMatch = matchSticky(SHELL_VAR_RE, code, index);
       if (varMatch) {
         flushPlain(index);
         out.push(renderToken(varMatch[0], "property", options));
@@ -858,7 +871,7 @@ function highlightShell(code: string, options: CodeHighlightOptions): string {
       }
     }
     if (ch === "-" && (index === 0 || /\s/.test(code[index - 1]))) {
-      const flagMatch = /^--?[A-Za-z0-9][A-Za-z0-9_-]*/.exec(code.slice(index));
+      const flagMatch = matchSticky(SHELL_FLAG_RE, code, index);
       if (flagMatch) {
         flushPlain(index);
         out.push(renderToken(flagMatch[0], "flag", options));
@@ -916,7 +929,7 @@ function highlightMarkup(code: string, options: CodeHighlightOptions): string {
       continue;
     }
     if (code[index] === "<") {
-      const tagMatch = /^<\/?([A-Za-z][A-Za-z0-9:.-]*)/.exec(code.slice(index));
+      const tagMatch = matchSticky(MARKUP_TAG_RE, code, index);
       if (tagMatch) {
         flushPlain(index);
         const prefixLen = code[index + 1] === "/" ? 2 : 1;
@@ -931,7 +944,7 @@ function highlightMarkup(code: string, options: CodeHighlightOptions): string {
             index = strEnd;
             continue;
           }
-          const attrMatch = /^([A-Za-z_:][A-Za-z0-9_.:-]*)(?=\s*=)/.exec(code.slice(index));
+          const attrMatch = matchSticky(MARKUP_ATTR_RE, code, index);
           if (attrMatch && (index === 0 || /\s/.test(code[index - 1]))) {
             out.push(renderToken(attrMatch[1], "property", options));
             index += attrMatch[1].length;
@@ -984,7 +997,7 @@ function highlightCss(code: string, options: CodeHighlightOptions): string {
       continue;
     }
     if (ch === "@") {
-      const atMatch = /^@[A-Za-z-]+/.exec(code.slice(index));
+      const atMatch = matchSticky(CSS_AT_RE, code, index);
       if (atMatch) {
         flushPlain(index);
         out.push(renderToken(atMatch[0], "keyword", options));
@@ -994,7 +1007,7 @@ function highlightCss(code: string, options: CodeHighlightOptions): string {
       }
     }
     if (ch === "#") {
-      const hexMatch = /^#[0-9a-fA-F]{3,8}\b/.exec(code.slice(index));
+      const hexMatch = matchSticky(CSS_HEX_RE, code, index);
       if (hexMatch) {
         flushPlain(index);
         out.push(renderToken(hexMatch[0], "number", options));
@@ -1004,9 +1017,7 @@ function highlightCss(code: string, options: CodeHighlightOptions): string {
       }
     }
     if (ch >= "0" && ch <= "9" && (index === 0 || !isIdentPart(code[index - 1]))) {
-      const numMatch = /^\d+(?:\.\d+)?(?:px|rem|em|vh|vw|dvh|dvw|%|ms|s|deg|fr)?/.exec(
-        code.slice(index),
-      );
+      const numMatch = matchSticky(CSS_NUM_RE, code, index);
       if (numMatch) {
         flushPlain(index);
         out.push(renderToken(numMatch[0], "number", options));
@@ -1016,7 +1027,7 @@ function highlightCss(code: string, options: CodeHighlightOptions): string {
       }
     }
     if ((ch >= "a" && ch <= "z") || ch === "-") {
-      const propMatch = /^([a-z-]+)(?=\s*:)/.exec(code.slice(index));
+      const propMatch = matchSticky(CSS_PROP_RE, code, index);
       if (propMatch && (index === 0 || /[\s{;]/.test(code[index - 1]))) {
         flushPlain(index);
         out.push(renderToken(propMatch[1], "property", options));
@@ -1239,7 +1250,7 @@ export function highlightCodeHtml(
   options: CodeHighlightOptions,
 ): string {
   const normalized = normalizeCodeLanguage(lang);
-  if (!normalized) {
+  if (!normalized || code.length > MAX_HIGHLIGHT_CODE_LENGTH) {
     return highlightEscapedText(code, options.highlightKeyword ?? "", options.escapeHtml);
   }
   switch (normalized) {

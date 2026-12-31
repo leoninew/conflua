@@ -17,6 +17,7 @@ public class ServerProfilesTest {
 
     private static final class MemoryStore implements ServerProfiles.Store {
         final Map<String, String> data = new HashMap<>();
+        int saveCount = 0;
 
         @Override
         public String getString(String key, String fallback) {
@@ -25,6 +26,7 @@ public class ServerProfilesTest {
 
         @Override
         public void save(Map<String, String> values, String... removals) {
+            saveCount++;
             data.putAll(values);
             for (String removal : removals) {
                 data.remove(removal);
@@ -441,5 +443,29 @@ public class ServerProfilesTest {
         );
         assertEquals(2, profiles.deviceCount());
         assertFalse(otherDevice.device.id.equals(updated.id));
+    }
+
+    @Test
+    public void skipsRedundantPersistOnCleanReloadAndUnchangedSyncEndpointState() {
+        MemoryStore store = new MemoryStore();
+        ServerProfiles initial = new ServerProfiles(store);
+        DeviceRecords.DeviceSelection lan = initial.addOrMergeDeviceEndpoint(
+            "lan", "http://192.168.1.30:9082", "pc-clean", "Clean PC", true, true
+        );
+        initial.syncEndpointState("lan", lan.endpoint.origin, "pc-clean", "Clean PC", "authorized");
+
+        int savesBeforeReload = store.saveCount;
+        ServerProfiles reloaded = new ServerProfiles(store);
+        assertEquals(savesBeforeReload, store.saveCount);
+
+        assertFalse(reloaded.syncEndpointStateIfChanged(
+            "lan", lan.endpoint.origin, "pc-clean", "Clean PC", null
+        ));
+        assertEquals(savesBeforeReload, store.saveCount);
+
+        assertTrue(reloaded.syncEndpointStateIfChanged(
+            "lan", lan.endpoint.origin, "pc-clean", "Clean PC", "revoked"
+        ));
+        assertEquals(savesBeforeReload + 1, store.saveCount);
     }
 }

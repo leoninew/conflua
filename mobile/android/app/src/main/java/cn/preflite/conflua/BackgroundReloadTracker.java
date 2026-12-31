@@ -78,6 +78,15 @@ final class BackgroundReloadTracker {
         cancelFallbackTimer();
     }
 
+    void markSoftRefreshStarted() {
+        if (!active || appReadyReceived || waitingVisualCommit) {
+            return;
+        }
+        pageStarted = true;
+        pageFinished = true;
+        cancelFallbackTimer();
+    }
+
     void onPageFinished(Runnable onFallbackReady) {
         if (!active || appReadyReceived || waitingVisualCommit) {
             return;

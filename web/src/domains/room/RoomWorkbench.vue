@@ -103,7 +103,7 @@
         @resize="recordDetailsSize"
       >
         <div v-if="!isCollapsed" class="room-context-panel">
-          <slot name="details" :collapse="collapseDetails" />
+          <slot name="details" :collapse="collapseDetails" :drawer="false" />
         </div>
       </SplitterPanel>
     </SplitterGroup>
@@ -119,7 +119,7 @@
           @close-auto-focus="restoreDetailsFocus"
         >
           <DialogTitle class="sr-only">{{ t("sidebar.details") }}</DialogTitle>
-          <slot name="details" :collapse="collapseDetails" />
+          <slot name="details" :collapse="collapseDetails" :drawer="true" />
         </DialogContent>
       </DialogPortal>
     </DialogRoot>
@@ -155,10 +155,17 @@
   const { t } = useI18n();
   const remote = useRemoteContext();
   const { available: desktopPeerAvailable } = useDesktopPeerSwitcher();
-  const props = defineProps<{
-    detailsOpen: boolean;
-    filesMode?: boolean;
-  }>();
+  const props = withDefaults(
+    defineProps<{
+      detailsOpen: boolean;
+      filesMode?: boolean;
+      trackDesktopSidebar?: boolean;
+    }>(),
+    {
+      filesMode: false,
+      trackDesktopSidebar: true,
+    },
+  );
   const emit = defineEmits<{
     openDetails: [];
     collapseDetails: [];
@@ -373,9 +380,11 @@
 
   const workbenchActive = ref(true);
   watch(
-    [workbenchActive, mobile],
-    ([isActive, isMobile]) => {
-      setDesktopSidebarMounted(isActive && !isMobile);
+    [workbenchActive, mobile, () => props.trackDesktopSidebar],
+    ([isActive, isMobile, trackSidebar]) => {
+      if (trackSidebar) {
+        setDesktopSidebarMounted(isActive && !isMobile);
+      }
     },
     { immediate: true },
   );
@@ -395,7 +404,9 @@
   });
   onBeforeUnmount(() => {
     workbenchActive.value = false;
-    setDesktopSidebarMounted(false);
+    if (props.trackDesktopSidebar) {
+      setDesktopSidebarMounted(false);
+    }
     mobileQuery.removeEventListener("change", syncViewport);
     compactQuery.removeEventListener("change", syncViewport);
   });

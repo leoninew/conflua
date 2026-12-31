@@ -5,6 +5,8 @@ import { DEVICE_HEADER, isValidServerDeviceId } from "@/services/remoteContext";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 
 export type AgentRuntime = "codex" | "antigravity" | "grok" | "claude";
+export type MemberHostingMode = "managed" | "external";
+export type DeliveryMode = "push" | "pull";
 
 export type Member = {
   id: string;
@@ -18,6 +20,8 @@ export type Member = {
   activitySource: string;
   observedAt: string | null;
   deletedAt: string | null;
+  hostingMode?: MemberHostingMode;
+  lastExternalSeenAt?: string | null;
 };
 
 export type MemberInterruptResult = {
@@ -97,6 +101,7 @@ export type Delivery = {
   targetSessionId: string;
   clientMessageId: string;
   status: "pending" | "submitting" | "queued" | "received" | "rejected" | "unknown";
+  deliveryMode?: DeliveryMode;
   deletedAt?: string | null;
   updatedAt: string;
   queuedAt: string | null;
@@ -328,13 +333,19 @@ export type UpdateMember = {
   groupId?: string | null;
   sessionName?: string;
   targetChannelId?: string;
+  hostingMode?: MemberHostingMode;
+};
+export type BindMember = {
+  sessionId: string;
+  runtime?: AgentRuntime;
+  hostingMode?: MemberHostingMode;
 };
 export type NewMember = {
   name: string;
   groupId?: string | null;
   session:
     | { kind: "new"; model: string; runtime?: AgentRuntime; reasoningEffort?: string }
-    | { kind: "existing"; id: string; runtime?: AgentRuntime };
+    | { kind: "existing"; id: string; runtime?: AgentRuntime; hostingMode?: MemberHostingMode };
 };
 export type SessionChannel = {
   id: string;
@@ -820,6 +831,20 @@ export async function closeRoomMemberSession(
   if (data?.id !== memberId || !data.metadata) {
     throw new ApiClientError("Invalid member close-session receipt.", "contract_mismatch");
   }
+  return data;
+}
+
+export async function bindRoomMember(
+  roomId: string,
+  memberId: string,
+  request: BindMember,
+  channelId: string,
+): Promise<ChangedMember> {
+  const { data } = await apiClient.post<ChangedMember>(
+    roomResourcePath(roomId, channelId, `/member/${encodeURIComponent(memberId)}/bind`),
+    request,
+    { timeout: HTTP_TIMEOUT_MS.runtime },
+  );
   return data;
 }
 

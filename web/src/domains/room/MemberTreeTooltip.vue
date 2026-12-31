@@ -26,7 +26,7 @@
   import { useI18n } from "vue-i18n";
 
   import { truncateMemberName } from "@/domains/room/memberDisplayName";
-  import { resolveMemberStatusHint } from "@/domains/room/memberStatusHint";
+  import { isExternalMember, resolveMemberStatusHint } from "@/domains/room/memberStatusHint";
   import {
     describeMemberModel,
     isModelEligibleMember,
@@ -34,6 +34,7 @@
   } from "@/domains/room/useSessionModels";
   import type { AgentRuntime, Member } from "@/services/roomApi";
   import { isAgentRuntime, RUNTIME_REGISTRY } from "@/services/runtimeRegistry";
+  import { formatCompactDateTime } from "@/utils/time";
 
   const props = defineProps<{
     roomId: string;
@@ -85,10 +86,22 @@
     }
     return effort.state === "loading" ? t("common.loading") : t("models.unknown");
   });
+  const external = computed(() => isExternalMember(props.member));
+  const lastExternalSeenText = computed(() =>
+    props.member.lastExternalSeenAt
+      ? formatCompactDateTime(props.member.lastExternalSeenAt)
+      : t("member.externalLastSeenNever"),
+  );
   const statusHint = computed(() =>
     props.readonly ? undefined : resolveMemberStatusHint(props.member, t),
   );
   const fields = computed(() => [
+    ...(external.value
+      ? [
+          { label: t("details.hostingMode"), value: t("member.hostingMode.external") },
+          { label: t("details.lastExternalSeenAt"), value: lastExternalSeenText.value },
+        ]
+      : []),
     { label: t("setup.agentRuntime"), value: runtimeText.value },
     {
       label: t("details.codex"),

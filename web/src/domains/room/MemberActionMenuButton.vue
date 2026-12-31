@@ -1,6 +1,6 @@
 <template>
   <DropdownMenuRoot
-    v-if="interactiveMember"
+    v-if="interactiveMember && menuMounted"
     :modal="false"
     :open="menuOpen"
     @update:open="handleOpenChange"
@@ -84,6 +84,32 @@
     </DropdownMenuPortal>
   </DropdownMenuRoot>
   <button
+    v-else-if="interactiveMember"
+    type="button"
+    class="message-heading-action"
+    aria-haspopup="menu"
+    aria-expanded="false"
+    :aria-label="
+      t('sidebar.manageMember', {
+        name: displayMemberName(interactiveMember, interactiveMember.id),
+      })
+    "
+    v-bind="$attrs"
+    @click.stop="openLazyMenu"
+    @keydown.enter.stop.prevent="openLazyMenu"
+    @keydown.space.stop.prevent="openLazyMenu"
+    @keydown.arrow-down.stop.prevent="openLazyMenu"
+  >
+    <MemberIdentity
+      :member="interactiveMember"
+      :session-name="sessionName"
+      :runtime="runtime"
+      :appearance="appearance"
+      :show-session-tooltip="true"
+      tabindex="-1"
+    />
+  </button>
+  <button
     v-else
     type="button"
     class="message-heading-action"
@@ -126,7 +152,8 @@
 
   const props = withDefaults(
     defineProps<{
-      member: Pick<Member, "id" | "name"> & Partial<Pick<Member, "kind" | "deletedAt">>;
+      member: Pick<Member, "id" | "name"> &
+        Partial<Pick<Member, "kind" | "deletedAt" | "hostingMode" | "lastExternalSeenAt">>;
       actionMember?: Member;
       sessionName?: string;
       runtime?: AgentRuntime;
@@ -157,6 +184,7 @@
     openTerminal: [member: Member];
     interruptMember: [member: Member];
     resumeMember: [member: Member];
+    toggleHostingMode: [member: Member];
     editMember: [member: Member];
     closeMemberSession: [member: Member];
     deleteMember: [member: Member];
@@ -164,6 +192,7 @@
 
   const { t } = useI18n();
   const displayMemberName = useMemberDisplayName();
+  const menuMounted = ref(false);
   const menuOpen = ref(false);
   let skipMenuCloseAutoFocus = false;
 
@@ -178,8 +207,18 @@
   watch(interactiveMember, (member) => {
     if (!member) {
       menuOpen.value = false;
+      menuMounted.value = false;
     }
   });
+
+  function openLazyMenu(): void {
+    if (!interactiveMember.value) {
+      return;
+    }
+    skipMenuCloseAutoFocus = false;
+    menuMounted.value = true;
+    menuOpen.value = true;
+  }
 
   function handleOpenChange(open: boolean): void {
     if (open) {
@@ -219,6 +258,9 @@
       case "interrupt":
         emit("interruptMember", member);
         return;
+      case "toggleHostingMode":
+        emit("toggleHostingMode", member);
+        return;
       case "edit":
         emit("editMember", member);
         return;
@@ -235,7 +277,7 @@
 
   const rowActions = computed(() => {
     const target = interactiveMember.value;
-    if (!target) {
+    if (!target || !menuMounted.value) {
       return [];
     }
     return buildMemberRowActions(target, {
@@ -259,4 +301,6 @@
   const secondaryRowActions = computed(() =>
     rowActions.value.filter((action) => action.key !== "terminal"),
   );
+
+  defineExpose({ openLazyMenu, menuMounted, menuOpen });
 </script>

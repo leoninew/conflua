@@ -144,9 +144,11 @@
             :session-selection-unavailable="sessionSelectionUnavailable"
             :session-error="errors.session"
             :unavailable-open="unavailableOpen"
+            :external-session="externalSession"
             @update:session-query="sessionQuery = $event"
             @update:session-id="sessionId = $event"
             @update:unavailable-open="unavailableOpen = $event"
+            @update:external-session="externalSession = $event"
           />
         </TabsRoot>
         <p v-if="error" class="field-error" role="alert">
@@ -275,6 +277,7 @@
     sessionId,
     sessionQuery,
     unavailableOpen,
+    externalSession,
     availableSessions,
     showSessionFilter,
     activeSessionQuery,
@@ -410,7 +413,12 @@
             runtime: runtime.value,
             ...(reasoningEffort.value ? { reasoningEffort: reasoningEffort.value } : {}),
           }
-        : { kind: "existing" as const, id: sessionId.value, runtime: runtime.value };
+        : {
+            kind: "existing" as const,
+            id: sessionId.value,
+            runtime: runtime.value,
+            ...(externalSession.value ? { hostingMode: "external" as const } : {}),
+          };
       emit("createMember", { name: name.value.trim(), session, groupId: groupId.value });
     }
   }

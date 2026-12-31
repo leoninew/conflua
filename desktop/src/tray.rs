@@ -2,6 +2,8 @@ use crate::backend::BackendClient;
 #[cfg(target_os = "macos")]
 use crate::messages::MacosMenuLabels;
 use crate::messages::{format_tray_tooltip, Locale, NativeMessages, NativeMessagesOverride};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem};
 #[cfg(target_os = "macos")]
@@ -118,6 +120,16 @@ impl TrayState {
         NativeMessages::for_locale(self.locale, self.overrides.as_ref())
     }
 
+    pub fn update_icons(&mut self, normal_png: Vec<u8>, unread_png: Vec<u8>) {
+        if !normal_png.is_empty() {
+            self.normal_png = normal_png;
+        }
+        if !unread_png.is_empty() {
+            self.unread_png = unread_png;
+        }
+        self.apply_icon_and_tooltip();
+    }
+
     pub fn set_unread(&mut self, has_unread: bool, count: u64) {
         self.has_unread = has_unread;
         self.unread_count = if has_unread { count } else { 0 };
@@ -165,25 +177,17 @@ impl TrayState {
 
 pub fn build_tray(
     app: &AppHandle,
-    backend: &BackendClient,
     locale: Locale,
     overrides: Option<NativeMessagesOverride>,
     on_open: impl Fn(&AppHandle) + Send + Sync + 'static,
     on_quit: impl Fn(&AppHandle) + Send + Sync + 'static,
 ) -> TrayState {
-    let normal_png = backend
-        .fetch_tray_icon(false)
-        .ok()
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| FALLBACK_ICON_PNG.to_vec());
-    let unread_png = backend
-        .fetch_tray_icon(true)
-        .ok()
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| normal_png.clone());
+    // Use the bundled fallback icon synchronously so main-window creation never blocks on
+    // localhost HTTP icon fetches; themed/unread icons are fetched asynchronously afterwards.
+    let normal_png = FALLBACK_ICON_PNG.to_vec();
+    let unread_png = FALLBACK_ICON_PNG.to_vec();
 
-    let effective_overrides =
-        overrides.or_else(|| backend.fetch_shell_state().ok().and_then(|s| s.messages));
+    let effective_overrides = overrides;
     let msgs = NativeMessages::for_locale(locale, effective_overrides.as_ref());
     let icon = match Image::from_bytes(&normal_png) {
         Ok(img) => img,
@@ -268,6 +272,33 @@ pub fn build_tray(
             TrayState::unavailable(locale, effective_overrides)
         }
     }
+}
+
+/// Fetch themed normal and unread tray icons from the local sidecar in a background thread and
+/// hot-update the tray icon on the main UI thread without delaying window creation.
+pub fn spawn_tray_icon_refresh(
+    app: AppHandle,
+    backend: BackendClient,
+    tray_state: Arc<Mutex<TrayState>>,
+) {
+    let _ = thread::Builder::new()
+        .name("conflua-tray-icon-sync".to_string())
+        .spawn(move || {
+            let normal_png = backend
+                .fetch_tray_icon(false)
+                .ok()
+                .filter(|b| !b.is_empty());
+            let unread_png = backend.fetch_tray_icon(true).ok().filter(|b| !b.is_empty());
+            let (Some(normal), unread) = (normal_png, unread_png) else {
+                return;
+            };
+            let unread = unread.unwrap_or_else(|| normal.clone());
+            let tray_ref = Arc::clone(&tray_state);
+            let _ = app.run_on_main_thread(move || {
+                let mut guard = tray_ref.lock().unwrap_or_else(|p| p.into_inner());
+                guard.update_icons(normal, unread);
+            });
+        });
 }
 
 #[cfg(test)]

@@ -122,7 +122,8 @@ describe("roomEvents remote mode & revocation", () => {
     expect(FakeWebSocket.instances).toHaveLength(1);
     expect(revoked).not.toHaveBeenCalled();
 
-    await vi.advanceTimersByTimeAsync(1000);
+    // Exponential backoff step 2 (<= 2000ms)
+    await vi.advanceTimersByTimeAsync(2000);
     expect(fetch.mock.calls.map(([, cursor]) => cursor)).toEqual([4, 4, 6]);
     expect(apply.mock.calls).toEqual([[firstPage], [backfill], [lastPage]]);
     expect(FakeWebSocket.instances[1].url.toString()).toBe(
@@ -239,7 +240,7 @@ describe("roomEvents remote mode & revocation", () => {
     stop();
   });
 
-  it("replaces an apparently OPEN socket after >=3000ms background dwell and ignores stale socket callbacks", async () => {
+  it("replaces an apparently OPEN socket after >=15000ms background dwell and ignores stale socket callbacks", async () => {
     const page = { events: [], nextEventId: 6, hasMore: false, resyncRequired: false };
     vi.mocked(fetchRoomEvents).mockResolvedValue(page);
     const status = vi.fn();
@@ -250,20 +251,20 @@ describe("roomEvents remote mode & revocation", () => {
     first.onopen?.();
     expect(status).toHaveBeenLastCalledWith("connected");
 
-    // Short background hide (< 3000ms) keeps healthy open socket
+    // Short background hide (< 15000ms, e.g. 5000ms) keeps healthy open socket
     fakeDocument.visibilityState = "hidden";
     fakeDocument.dispatchEvent(new Event("visibilitychange"));
-    await vi.advanceTimersByTimeAsync(1500);
+    await vi.advanceTimersByTimeAsync(5000);
     fakeDocument.visibilityState = "visible";
     fakeDocument.dispatchEvent(new Event("visibilitychange"));
     await vi.advanceTimersByTimeAsync(0);
     expect(FakeWebSocket.instances).toHaveLength(1);
     expect(first.closed).toBe(false);
 
-    // Long background hide (>= 3000ms) replaces the stale socket immediately
+    // Long background hide (>= 15000ms) replaces the stale socket immediately
     fakeDocument.visibilityState = "hidden";
     fakeDocument.dispatchEvent(new Event("visibilitychange"));
-    await vi.advanceTimersByTimeAsync(3000);
+    await vi.advanceTimersByTimeAsync(15000);
     fakeDocument.visibilityState = "visible";
     fakeDocument.dispatchEvent(new Event("visibilitychange"));
     await vi.advanceTimersByTimeAsync(0);
@@ -284,7 +285,7 @@ describe("roomEvents remote mode & revocation", () => {
     stop();
   });
 
-  it("probes half-open foreground sockets after >6000ms silence and cleans up listeners on stop()", async () => {
+  it("probes half-open foreground sockets after >15000ms silence and cleans up listeners on stop()", async () => {
     const emptyPage = { events: [], nextEventId: 5, hasMore: false, resyncRequired: false };
     vi.mocked(fetchRoomEvents).mockResolvedValue(emptyPage);
     const stop = subscribeRoomEvents("room-1", 5, async () => {}, undefined, "ch-1");
@@ -293,14 +294,14 @@ describe("roomEvents remote mode & revocation", () => {
     const first = FakeWebSocket.instances[0];
     first.onopen?.();
 
-    // Heartbeat message at 4s keeps the connection alive past 6s
-    await vi.advanceTimersByTimeAsync(4000);
+    // Heartbeat message at 10s keeps the connection alive past 15s
+    await vi.advanceTimersByTimeAsync(10000);
     first.onmessage?.(new MessageEvent("message", { data: JSON.stringify(emptyPage) }));
-    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(10000);
     expect(FakeWebSocket.instances).toHaveLength(1);
 
-    // Silence exceeding >6000ms triggers watchdog replacement on next 3s check
-    await vi.advanceTimersByTimeAsync(5000);
+    // Silence exceeding >15000ms triggers watchdog replacement on next 3s check
+    await vi.advanceTimersByTimeAsync(9000);
     expect(first.closed).toBe(true);
     expect(fetchRoomEvents).toHaveBeenCalledTimes(1);
     expect(FakeWebSocket.instances).toHaveLength(2);
@@ -309,11 +310,11 @@ describe("roomEvents remote mode & revocation", () => {
     stop();
     fakeDocument.visibilityState = "hidden";
     fakeDocument.dispatchEvent(new Event("visibilitychange"));
-    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(20000);
     fakeDocument.visibilityState = "visible";
     fakeDocument.dispatchEvent(new Event("visibilitychange"));
     fakeWindow.dispatchEvent(new Event("online"));
-    await vi.advanceTimersByTimeAsync(10000);
+    await vi.advanceTimersByTimeAsync(20000);
     expect(FakeWebSocket.instances).toHaveLength(2);
     expect(fetchRoomEvents).toHaveBeenCalledTimes(1);
   });
@@ -348,5 +349,114 @@ describe("roomEvents remote mode & revocation", () => {
     expect(fetchRoomEvents).toHaveBeenCalledTimes(2);
 
     stop();
+  });
+
+  it("applies exponential backoff with jitter capped at 30s, pauses while offline, slows while hidden, and coalesces burst WS frames", async () => {
+    vi.spyOn(Math, "random").mockReturnValue(1); // deterministic upper bound of jitter [0.8, 1.0]
+    vi.mocked(fetchRoomEvents).mockRejectedValue(new Error("offline"));
+
+    const stop = subscribeRoomEvents("room-1", 5, async () => {}, undefined, "ch-1");
+    await vi.advanceTimersByTimeAsync(0);
+    FakeWebSocket.instances[0].onclose?.({ code: 1006 } as CloseEvent);
+
+    // Step 1: 1s, Step 2: 2s, Step 3: 4s, Step 4: 8s, Step 5: 16s, Step 6: 30s cap
+    for (const [stepIndex, delay] of [1000, 2000, 4000, 8000, 16000, 30000].entries()) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(fetchRoomEvents).toHaveBeenCalledTimes(stepIndex);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchRoomEvents).toHaveBeenCalledTimes(stepIndex + 1);
+    }
+
+    // Offline pauses reconnect timers until online fires
+    const fakeNavigator = { onLine: false };
+    vi.stubGlobal("navigator", fakeNavigator);
+    fakeWindow.dispatchEvent(new Event("offline"));
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(fetchRoomEvents).toHaveBeenCalledTimes(6);
+
+    // Coming back online reconnects at 0ms and resets backoff
+    const emptyPage = { events: [], nextEventId: 5, hasMore: false, resyncRequired: false };
+    vi.mocked(fetchRoomEvents).mockResolvedValue(emptyPage);
+    fakeNavigator.onLine = true;
+    fakeWindow.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchRoomEvents).toHaveBeenCalledTimes(7);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    FakeWebSocket.instances[1].onopen?.();
+
+    // Hidden tab enforces >= 15000ms reconnect delay
+    fakeDocument.visibilityState = "hidden";
+    FakeWebSocket.instances[1].onclose?.({ code: 1006 } as CloseEvent);
+    await vi.advanceTimersByTimeAsync(14999);
+    expect(fetchRoomEvents).toHaveBeenCalledTimes(7);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchRoomEvents).toHaveBeenCalledTimes(8);
+    stop();
+
+    // Burst WS frames arriving while first apply() is in flight are merged into a single follow-up apply()
+    fakeDocument.visibilityState = "visible";
+    let releaseFirst!: () => void;
+    const receivedPages: Array<{ nextEventId: number; eventIds: number[] }> = [];
+    const apply = vi.fn(
+      async (page: { nextEventId: number; events: Array<{ eventId: number }> }) => {
+        receivedPages.push({
+          nextEventId: page.nextEventId,
+          eventIds: page.events.map((e) => e.eventId),
+        });
+        if (receivedPages.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+      },
+    );
+    const stopBurst = subscribeRoomEvents("room-1", 10, apply, undefined, "ch-1");
+    await vi.advanceTimersByTimeAsync(0);
+    const burstSocket = FakeWebSocket.instances.at(-1)!;
+    burstSocket.onopen?.();
+
+    burstSocket.onmessage?.(
+      new MessageEvent("message", {
+        data: JSON.stringify({
+          events: [{ eventId: 11, kind: "message", entityId: "m1", messageId: "m1" }],
+          nextEventId: 11,
+          hasMore: false,
+          resyncRequired: false,
+        }),
+      }),
+    );
+    await Promise.resolve();
+    expect(apply).toHaveBeenCalledTimes(1);
+
+    burstSocket.onmessage?.(
+      new MessageEvent("message", {
+        data: JSON.stringify({
+          events: [{ eventId: 12, kind: "delivery", entityId: "d1", messageId: "m1" }],
+          nextEventId: 12,
+          hasMore: false,
+          resyncRequired: false,
+        }),
+      }),
+    );
+    burstSocket.onmessage?.(
+      new MessageEvent("message", {
+        data: JSON.stringify({
+          events: [{ eventId: 13, kind: "message", entityId: "m2", messageId: "m2" }],
+          nextEventId: 13,
+          hasMore: false,
+          resyncRequired: false,
+        }),
+      }),
+    );
+
+    releaseFirst();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(receivedPages).toEqual([
+      { nextEventId: 11, eventIds: [11] },
+      { nextEventId: 13, eventIds: [12, 13] },
+    ]);
+    stopBurst();
   });
 });

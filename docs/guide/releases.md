@@ -4,11 +4,12 @@
 
 - [ ] 核对本版本是否改变安装、应用菜单或 Agent 首次回复流程；如有变化，同步更新使用指南、截图及适用版本，并核对 README 与菜单的帮助入口。
 
-在目标平台运行 `make desktop-build`（Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 Python，均需 Rust 1.90+ 工具链）：
+在目标平台运行 `make desktop-build`（Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 原生环境，均需 Rust 1.90+ 工具链；默认构建 Rust 后端 sidecar `conflua-cli`，如需应急回退至 PyInstaller Python sidecar 可传 `sidecar=python` 或设 `CONFLUA_DESKTOP_SIDECAR=python`）：
 
-- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe`、`conflua-cli.exe`、`_internal/`），通过结构、PYZ 洁净与 CLI 冒烟校验后归档为便携包 `dist/conflua-<version>-windows-x64.zip` 及 `.sha256`；`make desktop-bundle` 自动合并 `.env.release`（终端环境变量优先），配置了 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时产出按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`，本地未配置私钥且未设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 时自动回退为未签名 NSIS（跳过 `.sig` 与 `latest.json`）。
-- **macOS `amd64` / `arm64`**：`make desktop-build` 组装并签名 `dist/Conflua.app`，通过架构、签名与冒烟校验后归档为 `dist/conflua-<version>-macos-amd64.zip` 或 `dist/conflua-<version>-macos-arm64.zip` 及对应 `.sha256`。
-- 包内布局、冒烟检查（`make desktop-smoke`）、本地重建重启（`make desktop-restart`）与运行要求见 [Windows 指南](windows-desktop.md) 和 [macOS 指南](macos-desktop.md)。
+- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe`、`conflua-cli.exe`、`_internal/resources/`），通过结构与 CLI 冒烟校验（回退 `sidecar=python` 时额外执行 PYZ 洁净校验）后归档为便携包 `dist/conflua-<version>-windows-x64.zip` 及 `.sha256`；`make desktop-bundle` 自动合并 `.env.release`（终端环境变量优先），配置了 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时产出按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`，本地未配置私钥且未设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 时自动回退为未签名 NSIS（跳过 `.sig` 与 `latest.json`）。
+- **macOS `amd64` / `arm64`**：`make desktop-build` 组装并签名 `dist/Conflua.app`（`Contents/Resources/backend/{conflua-cli,_internal/resources}`），保留 `_internal/resources/` 布局以兼容存量 Python 桌面版原地升级校验，通过架构、签名与冒烟校验后归档为 `dist/conflua-<version>-macos-amd64.zip` 或 `dist/conflua-<version>-macos-arm64.zip` 及对应 `.sha256`。
+- 无头容器镜像（`Dockerfile` / `Dockerfile.cn`）同样默认采用多阶段 Rust `conflua-server` 构建，保持端口 `80`、静态目录 `./static` 与 `appuser (10001)` 契约不变。
+- 包内布局、冒烟检查（`make desktop-smoke`）、本地重建重启/替换应用（`make desktop-build restart=1`）与运行要求见 [Windows 指南](windows-desktop.md) 和 [macOS 指南](macos-desktop.md)。
 
 macOS 制品为包含 Tauri 2 外壳与 `Contents/Resources/backend/conflua-cli` 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。构建脚本支持通过 `.env.release` 或 GitHub Secrets 注入固定 `.p12` 代码签名证书（含临时钥匙串与 Designated Requirement 强校验）：GitHub CI 全量强制要求 `.p12` 不回退，仅本地未配置证书且未开严格模式时回退规范 `ad-hoc` 签名（见 [macOS 签名与发布指南](./macos-signing-release.md)）；当前尚未接入 Apple Developer ID 公证与 DMG 安装器。
 

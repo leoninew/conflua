@@ -267,4 +267,43 @@ describe("useWorkspaceMultiRoot", () => {
     expect(store.searchLoading.value).toBe(false);
     expect(store.searchError.value).toBeNull();
   });
+
+  it("defers git changes loading when autoLoadChanges is false and loads new channel worktree on switch", async () => {
+    const roomId = ref("");
+    const activeChannelId = ref<string | null>("ch-main");
+    const store = useWorkspaceMultiRoot({
+      roomId,
+      activeChannelId,
+      autoLoad: true,
+      autoLoadChanges: false,
+    });
+
+    await Promise.resolve();
+    expect(mockedRoots).not.toHaveBeenCalled();
+    expect(mockedChanges).not.toHaveBeenCalled();
+
+    // Activate room in files mode: loads roots + main tree, but does NOT fetch git changes yet.
+    roomId.value = "room-1";
+    await vi.waitFor(() => expect(store.roots.value).toHaveLength(2));
+    expect(mockedRoots).toHaveBeenCalledTimes(1);
+    expect(mockedTree).toHaveBeenCalledTimes(1);
+    expect(mockedTree).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ rootId: "main", path: "" }),
+    );
+    expect(mockedChanges).not.toHaveBeenCalled();
+
+    // Switching channel while activated expands and loads the worktree root directory on demand.
+    activeChannelId.value = "ch-wb";
+    await vi.waitFor(() => expect(mockedTree).toHaveBeenCalledTimes(2));
+    expect(store.expandedRootIds.has("channel:ch-wb")).toBe(true);
+    expect(mockedTree).toHaveBeenLastCalledWith(
+      "room-1",
+      expect.objectContaining({ rootId: "channel:ch-wb", path: "" }),
+    );
+
+    // Switching sidebar to changes mode lazily loads git changes once.
+    store.setSidebarMode("changes");
+    await vi.waitFor(() => expect(mockedChanges).toHaveBeenCalledTimes(1));
+  });
 });

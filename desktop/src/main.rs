@@ -614,7 +614,6 @@ fn main() {
             let quit_state = state.clone();
             let tray_state = tray::build_tray(
                 &handle,
-                &state.backend,
                 state.ready.locale(),
                 state.ready.messages.clone(),
                 activate_main_window,
@@ -745,6 +744,14 @@ fn main() {
             }
 
             let window = builder.build()?;
+
+            // Asynchronously fetch themed/unread tray icons after main window construction so
+            // cold-start WebView loading begins without waiting for synchronous HTTP icon calls.
+            tray::spawn_tray_icon_refresh(
+                handle.clone(),
+                state.backend.clone(),
+                Arc::clone(&state.tray),
+            );
 
             let evt_handle = handle.clone();
             let evt_state = state.clone();

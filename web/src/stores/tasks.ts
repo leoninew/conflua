@@ -7,7 +7,11 @@ import type { Task } from "@/services/taskApi";
 
 export interface UseChannelTasksOptions {
   enabled?: () => boolean;
+  staleDebounceMs?: number;
 }
+
+const MAX_CACHED_CHANNELS = 20;
+const DEFAULT_STALE_DEBOUNCE_MS = 80;
 
 export function useChannelTasks(
   channel: string | (() => string | undefined),
@@ -18,7 +22,10 @@ export function useChannelTasks(
   const saving = ref(false);
   const loadError = ref<MessageDescriptor>();
   const writeError = ref<MessageDescriptor>();
+  const channelCache = new Map<string, Task[]>();
+  const staleDebounceMs = options.staleDebounceMs ?? DEFAULT_STALE_DEBOUNCE_MS;
   let controller: AbortController | undefined;
+  let staleTimer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let channelVersion = 0;
   let loaded = false;
@@ -26,10 +33,29 @@ export function useChannelTasks(
   const channelId = typeof channel === "function" ? channel : () => channel;
   const isEnabled = options.enabled ?? (() => true);
 
-  async function refresh(): Promise<void> {
+  function clearStaleTimer(): void {
+    if (staleTimer !== undefined) {
+      clearTimeout(staleTimer);
+      staleTimer = undefined;
+    }
+  }
+
+  function rememberChannelTasks(id: string, list: Task[]): void {
+    channelCache.delete(id);
+    channelCache.set(id, list);
+    if (channelCache.size > MAX_CACHED_CHANNELS) {
+      const oldest = channelCache.keys().next().value;
+      if (oldest !== undefined) {
+        channelCache.delete(oldest);
+      }
+    }
+  }
+
+  async function refresh(refreshOptions: { background?: boolean } = {}): Promise<void> {
     if (disposed) {
       return;
     }
+    clearStaleTimer();
     controller?.abort();
     const id = channelId();
     if (!id) {
@@ -37,12 +63,16 @@ export function useChannelTasks(
     }
     controller = new AbortController();
     const { signal } = controller;
-    loading.value = true;
+    const isBackground = Boolean(refreshOptions.background);
+    if (!isBackground) {
+      loading.value = true;
+    }
     loadError.value = undefined;
     try {
       const result = await fetchTasks(id, {}, signal);
       if (!signal.aborted) {
         tasks.value = result;
+        rememberChannelTasks(id, result);
         loaded = true;
         stale = false;
       }
@@ -63,7 +93,17 @@ export function useChannelTasks(
     }
     if (isEnabled()) {
       stale = false;
-      void refresh();
+      if (staleDebounceMs <= 0) {
+        void refresh({ background: loaded });
+        return;
+      }
+      clearStaleTimer();
+      staleTimer = setTimeout(() => {
+        staleTimer = undefined;
+        if (!disposed && isEnabled() && channelId()) {
+          void refresh({ background: loaded });
+        }
+      }, staleDebounceMs);
     } else {
       stale = true;
     }
@@ -103,16 +143,28 @@ export function useChannelTasks(
           channel,
           () => {
             channelVersion++;
+            clearStaleTimer();
             controller?.abort();
-            tasks.value = [];
+            const nextId = channelId();
+            const cached = nextId ? channelCache.get(nextId) : undefined;
             loading.value = false;
             saving.value = false;
             loadError.value = undefined;
             writeError.value = undefined;
-            loaded = false;
-            stale = false;
-            if (isEnabled() && channelId()) {
-              void refresh();
+            if (cached !== undefined) {
+              tasks.value = cached;
+              loaded = true;
+              stale = true;
+              if (isEnabled() && nextId) {
+                void refresh({ background: true });
+              }
+            } else {
+              tasks.value = [];
+              loaded = false;
+              stale = false;
+              if (isEnabled() && nextId) {
+                void refresh();
+              }
             }
           },
           { immediate: true, flush: "sync" },
@@ -124,7 +176,7 @@ export function useChannelTasks(
         isEnabled,
         (active) => {
           if (active && !disposed && channelId() && (!loaded || stale)) {
-            void refresh();
+            void refresh({ background: loaded });
           }
         },
         { flush: "sync" },
@@ -133,6 +185,7 @@ export function useChannelTasks(
 
   function dispose(): void {
     disposed = true;
+    clearStaleTimer();
     stopChannel?.();
     stopEnabled?.();
     controller?.abort();

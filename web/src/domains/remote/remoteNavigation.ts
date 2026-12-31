@@ -189,29 +189,97 @@ export function classifyGateAccessError(caught: unknown): GateAccessErrorClassif
   return { state: "offline", errorCode };
 }
 
+const ACCESS_MODE_GATE_GRACE_FOR_LAN_MS = 400;
+
 async function detectAccessMode(): Promise<void> {
   const remote = useRemoteContext();
+  const lanController = new AbortController();
   const gateController = new AbortController();
-  const gateProbe = probeGateAccess(remote.serverDeviceId.value, gateController.signal);
-  const lan = await checkLanAccess().catch(() => undefined);
+
+  type LanResult = Awaited<ReturnType<typeof checkLanAccess>> | undefined;
+  type GateResult = Awaited<ReturnType<typeof probeGateAccess>>;
+
+  const winner = await new Promise<
+    { kind: "lan"; lan: NonNullable<LanResult> } | { kind: "gate"; result: GateResult }
+  >((resolve) => {
+    let settled = false;
+    let lanDone = false;
+    let gateResult: GateResult | undefined;
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearGrace = () => {
+      if (graceTimer !== null) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+    };
+
+    const resolveLan = (lan: NonNullable<LanResult>) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearGrace();
+      gateController.abort();
+      resolve({ kind: "lan", lan });
+    };
+
+    const resolveGate = (result: GateResult) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearGrace();
+      lanController.abort();
+      resolve({ kind: "gate", result });
+    };
+
+    void probeGateAccess(remote.serverDeviceId.value, gateController.signal).then((result) => {
+      gateResult = result;
+      if (settled) {
+        return;
+      }
+      if (lanDone) {
+        resolveGate(result);
+        return;
+      }
+      if (result.available && graceTimer === null) {
+        graceTimer = setTimeout(() => {
+          resolveGate(result);
+        }, ACCESS_MODE_GATE_GRACE_FOR_LAN_MS);
+      }
+    });
+
+    void checkLanAccess(lanController.signal)
+      .catch(() => undefined)
+      .then((lan) => {
+        lanDone = true;
+        if (settled) {
+          return;
+        }
+        if (lan) {
+          resolveLan(lan);
+          return;
+        }
+        if (gateResult !== undefined) {
+          resolveGate(gateResult);
+        }
+      });
+  });
+
   if (isDesktopShell() || isRemoteMode()) {
-    gateController.abort();
     return;
   }
-  if (lan) {
-    gateController.abort();
-    enableLanMode(lan.serverDeviceId, lan.label);
+  if (winner.kind === "lan") {
+    enableLanMode(winner.lan.serverDeviceId, winner.lan.label);
     applyAccessState(
-      lan.state,
-      { serverDeviceId: lan.serverDeviceId },
-      { mode: "lan", label: lan.label },
+      winner.lan.state,
+      { serverDeviceId: winner.lan.serverDeviceId },
+      { mode: "lan", label: winner.lan.label },
     );
     return;
   }
-  const result = await gateProbe;
-  if (isDesktopShell() || isRemoteMode()) {
-    return;
-  }
+  const { result } = winner;
   remote.setGateAvailable(result.available);
   if (!result.available || !result.access) {
     return;

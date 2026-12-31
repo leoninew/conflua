@@ -11,7 +11,6 @@ import {
 } from "vue";
 
 import {
-  buildTaskDagLayout,
   clampDagScale,
   computeFitTransform,
   computePinchTransform,
@@ -23,6 +22,7 @@ import {
   type TaskDagPositions,
   type TaskDagTransform,
 } from "@/domains/room/taskDag";
+import { buildTaskDagBaseLayout, resolveTaskDagLayout } from "@/domains/room/taskDagLayout";
 import type { Task } from "@/services/taskApi";
 
 export type TaskDagViewportOptions = {
@@ -60,7 +60,7 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
   let dragMoved = false;
   let suppressClickId: string | null = null;
   let suppressPinchClick = false;
-  let suppressPinchClickTimer: number | undefined;
+  let suppressPinchClickTimer: ReturnType<typeof setTimeout> | undefined;
   const touchPointers = new Map<number, TaskDagPosition>();
   let pinchState: {
     startTransform: TaskDagTransform;
@@ -68,12 +68,17 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
     startDistance: number;
   } | null = null;
   let resizeObserver: ResizeObserver | undefined;
+  let dragRafId: number | undefined;
+  let pendingDragPosition: { id: string; x: number; y: number } | null = null;
 
   const storageScope = computed(() => {
     const first = options.tasks.value[0];
     return first ? { roomId: first.roomId, channelId: first.channelId } : null;
   });
-  const dagLayout = computed(() => buildTaskDagLayout(options.tasks.value, customPositions.value));
+  const baseDagLayout = computed(() => buildTaskDagBaseLayout(options.tasks.value));
+  const dagLayout = computed(() =>
+    resolveTaskDagLayout(baseDagLayout.value, customPositions.value),
+  );
   const hasRenderableDag = computed(
     () => dagLayout.value.groups.length > 0 || dagLayout.value.nodes.length > 0,
   );
@@ -124,9 +129,9 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
   function markSuppressPinchClick(): void {
     suppressPinchClick = true;
     if (suppressPinchClickTimer !== undefined) {
-      window.clearTimeout(suppressPinchClickTimer);
+      globalThis.clearTimeout(suppressPinchClickTimer);
     }
-    suppressPinchClickTimer = window.setTimeout(() => {
+    suppressPinchClickTimer = globalThis.setTimeout(() => {
       suppressPinchClick = false;
       suppressPinchClickTimer = undefined;
     }, 300);
@@ -172,6 +177,29 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
     target.setPointerCapture(event.pointerId);
   }
 
+  function cancelPendingDragFrame(): void {
+    if (dragRafId !== undefined && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(dragRafId);
+    }
+    dragRafId = undefined;
+  }
+
+  function flushPendingDragPosition(): void {
+    cancelPendingDragFrame();
+    const pending = pendingDragPosition;
+    if (!pending) {
+      return;
+    }
+    pendingDragPosition = null;
+    customPositions.value = {
+      ...customPositions.value,
+      [pending.id]: {
+        x: pending.x,
+        y: pending.y,
+      },
+    };
+  }
+
   function onNodePointerMove(event: PointerEvent): void {
     if (dragPointerId !== event.pointerId || !dragCandidateId) {
       return;
@@ -187,16 +215,26 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
       draggingNodeId.value = dragCandidateId;
     }
     const scale = transform.value.scale || 1;
-    customPositions.value = {
-      ...customPositions.value,
-      [dragCandidateId]: {
-        x: Math.round((dragStartNodeX + dx / scale) * 10) / 10,
-        y: Math.round((dragStartNodeY + dy / scale) * 10) / 10,
-      },
+    pendingDragPosition = {
+      id: dragCandidateId,
+      x: Math.round((dragStartNodeX + dx / scale) * 10) / 10,
+      y: Math.round((dragStartNodeY + dy / scale) * 10) / 10,
     };
+    if (typeof requestAnimationFrame === "function") {
+      if (dragRafId === undefined) {
+        dragRafId = requestAnimationFrame(() => {
+          dragRafId = undefined;
+          flushPendingDragPosition();
+        });
+      }
+    } else {
+      flushPendingDragPosition();
+    }
   }
 
   function clearDragState(): void {
+    cancelPendingDragFrame();
+    pendingDragPosition = null;
     dragPointerId = null;
     dragCandidateId = null;
     dragStartPositionsSnapshot = null;
@@ -370,9 +408,10 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
       target.releasePointerCapture(event.pointerId);
     }
     if (dragMoved && dragCandidateId) {
+      flushPendingDragPosition();
       const draggedId = dragCandidateId;
       suppressClickId = draggedId;
-      window.setTimeout(() => {
+      globalThis.setTimeout(() => {
         if (suppressClickId === draggedId) {
           suppressClickId = null;
         }
@@ -538,7 +577,7 @@ export function useTaskDagViewport(options: TaskDagViewportOptions) {
       clearDragState();
       clearTouchState();
       if (suppressPinchClickTimer !== undefined) {
-        window.clearTimeout(suppressPinchClickTimer);
+        globalThis.clearTimeout(suppressPinchClickTimer);
       }
       resizeObserver?.disconnect();
     });

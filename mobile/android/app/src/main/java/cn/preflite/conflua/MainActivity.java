@@ -84,6 +84,8 @@ public class MainActivity extends BridgeActivity {
         }
     );
 
+    private static final long SOFT_REFRESH_TIMEOUT_MS = 3_000L;
+
     private ServerProfiles profiles;
     private DeviceIdentityStore deviceIdentityStore;
     private DeviceConnectionController connectionController;
@@ -97,6 +99,8 @@ public class MainActivity extends BridgeActivity {
     private volatile String pendingTargetEntryPath;
     private long lastRootBackAt = -1;
     private boolean backInProgress;
+    private long pendingSoftRefreshGeneration = -1L;
+    private Runnable pendingSoftRefreshTimeoutTask;
     private AndroidSpeechBridge speechBridge;
     private AppUpdateManager updateManager;
     private volatile boolean appInForeground;
@@ -739,7 +743,7 @@ public class MainActivity extends BridgeActivity {
         }
         String deviceId = profiles.activeDeviceId();
         String endpointId = profiles.activeEndpointId();
-        backgroundReload.begin(deviceId, endpointId);
+        long reloadGen = backgroundReload.begin(deviceId, endpointId);
         if (localHubCoordinator != null) {
             localHubCoordinator.setDeviceRefreshing(deviceId, endpointId);
         }
@@ -751,10 +755,89 @@ public class MainActivity extends BridgeActivity {
         pageLoadFailed = false;
         sessionLoaded = false;
         if (!networkReady) {
+            cancelSoftRefreshTimeout();
             startServer();
             return;
         }
-        webView.clearCache(true);
+        String target = webView.getUrl();
+        if (target == null || target.isEmpty() || "about:blank".equals(target)) {
+            cancelSoftRefreshTimeout();
+            performHardReloadActiveDevicePage(reloadGen);
+            return;
+        }
+        trySoftRefreshActiveDevicePage(webView, reloadGen);
+    }
+
+    private void trySoftRefreshActiveDevicePage(WebView webView, long reloadGen) {
+        cancelSoftRefreshTimeout();
+        pendingSoftRefreshGeneration = reloadGen;
+        Runnable timeoutTask = () -> {
+            if (pendingSoftRefreshGeneration != reloadGen) {
+                return;
+            }
+            pendingSoftRefreshTimeoutTask = null;
+            pendingSoftRefreshGeneration = -1L;
+            performHardReloadActiveDevicePage(reloadGen);
+        };
+        pendingSoftRefreshTimeoutTask = timeoutTask;
+        mainHandler.postDelayed(timeoutTask, SOFT_REFRESH_TIMEOUT_MS);
+
+        String script =
+            "(function(){"
+                + "if (typeof window.__confluaSoftRefresh !== 'function') return 'missing';"
+                + "var done = function(res){"
+                + "  try {"
+                + "    var b = window.__confluaAndroidShell;"
+                + "    if (b && typeof b.onSoftRefreshResult === 'function') {"
+                + "      b.onSoftRefreshResult(" + reloadGen + ", String(res || 'reload'));"
+                + "    }"
+                + "  } catch (_e) {}"
+                + "};"
+                + "try {"
+                + "  Promise.resolve(window.__confluaSoftRefresh()).then(done, function(){ done('reload'); });"
+                + "  return 'pending';"
+                + "} catch (_e) { return 'reload'; }"
+                + "})()";
+        webView.evaluateJavascript(script, result -> {
+            if (isFinishing() || isDestroyed() || pendingSoftRefreshGeneration != reloadGen) {
+                return;
+            }
+            if (!"\"pending\"".equals(result)) {
+                cancelSoftRefreshTimeout();
+                performHardReloadActiveDevicePage(reloadGen);
+            }
+        });
+    }
+
+    private void handleSoftRefreshResult(long generation, String outcome) {
+        runOnUiThread(() -> {
+            if (isFinishing()
+                || isDestroyed()
+                || pendingSoftRefreshGeneration != generation
+                || !backgroundReload.isActive()
+                || backgroundReload.generation() != generation) {
+                return;
+            }
+            cancelSoftRefreshTimeout();
+            if ("soft".equals(outcome)) {
+                backgroundReload.markSoftRefreshStarted();
+                scheduleBackgroundReloadDismiss();
+            } else {
+                performHardReloadActiveDevicePage(generation);
+            }
+        });
+    }
+
+    private void performHardReloadActiveDevicePage(long expectedGen) {
+        if (isFinishing()
+            || isDestroyed()
+            || bridge == null
+            || bridge.getWebView() == null
+            || !backgroundReload.isActive()
+            || backgroundReload.generation() != expectedGen) {
+            return;
+        }
+        WebView webView = bridge.getWebView();
         String target = webView.getUrl();
         if (target == null || target.isEmpty() || "about:blank".equals(target)) {
             target = profiles.activeEntryUrl();
@@ -764,6 +847,14 @@ public class MainActivity extends BridgeActivity {
         }
         loadTimeout.start(target);
         webView.reload();
+    }
+
+    private void cancelSoftRefreshTimeout() {
+        pendingSoftRefreshGeneration = -1L;
+        if (pendingSoftRefreshTimeoutTask != null) {
+            mainHandler.removeCallbacks(pendingSoftRefreshTimeoutTask);
+            pendingSoftRefreshTimeoutTask = null;
+        }
     }
 
     private void scheduleBackgroundReloadDismiss() {
@@ -806,6 +897,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void cancelBackgroundReload() {
+        cancelSoftRefreshTimeout();
         boolean wasActive = backgroundReload.cancel();
         if (!wasActive) {
             return;
@@ -924,7 +1016,6 @@ public class MainActivity extends BridgeActivity {
     public void onPause() {
         appInForeground = false;
         super.onPause();
-        flushCookies();
     }
 
     @Override
@@ -949,6 +1040,7 @@ public class MainActivity extends BridgeActivity {
         if (connectionController != null) {
             connectionController.shutdown();
         }
+        cancelSoftRefreshTimeout();
         backgroundReload.cancel();
         loadTimeout.cancel();
         if (speechBridge != null) {
@@ -1496,6 +1588,11 @@ public class MainActivity extends BridgeActivity {
                 }
                 coldSplash.markReady();
             });
+        }
+
+        @Override
+        public void onSoftRefreshResult(long generation, String outcome) {
+            handleSoftRefreshResult(generation, outcome);
         }
 
         @Override

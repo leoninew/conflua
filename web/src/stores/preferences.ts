@@ -36,12 +36,7 @@ import type {
   PreferencesUpdate,
   ThemePreference,
 } from "@/services/preferencesApi";
-import {
-  activePeerId,
-  isClientRoutePath,
-  isDesktopShell,
-  isLocalTarget,
-} from "@/services/remoteContext";
+import { activePeerId, isDesktopShell, isLocalTarget } from "@/services/remoteContext";
 import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
 import { syncDesktopShellLanguage } from "@/services/shell/desktopBridge";
 import { browserStorage, readJSON, writeJSON } from "@/services/storage";
@@ -53,11 +48,28 @@ type CachedAppearance = {
   resolvedLanguage?: unknown;
 };
 
+function normalizeRoutePathname(pathname: string): string {
+  const baseUrl = import.meta.env.BASE_URL || "/";
+  const normalizedBase = baseUrl.endsWith("/") ? baseUrl.slice(0, -1) : baseUrl;
+  let relative = pathname;
+  if (normalizedBase && normalizedBase !== "/" && pathname.startsWith(normalizedBase)) {
+    const rest = pathname.slice(normalizedBase.length);
+    relative = rest.startsWith("/") ? rest : `/${rest}`;
+  } else if (pathname === "/static" || pathname.startsWith("/static/")) {
+    const rest = pathname.slice("/static".length);
+    relative = rest.startsWith("/") ? rest : `/${rest}`;
+  }
+  return relative.replace(/\/+$/, "") || "/";
+}
+
 function isClientOnlyRouteLocation(): boolean {
   if (typeof window === "undefined") {
     return false;
   }
-  return isClientRoutePath(window.location?.pathname ?? "");
+  const relative = normalizeRoutePathname(window.location?.pathname ?? "");
+  return (
+    relative === "/remote" || relative.startsWith("/remote/") || relative === "/client-settings"
+  );
 }
 
 function isDesktopPeerControl(): boolean {

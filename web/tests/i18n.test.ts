@@ -1,9 +1,31 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
 import { describe, expect, it } from "vitest";
 
 import en from "@/i18n/en";
 import zhCN from "@/i18n/zh-CN";
 import { i18n, translateMessage } from "@/i18n";
 import { formatDate, formatMinute, sameLocalDay } from "@/utils/time";
+
+const WEB_SRC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
+
+function listSourceFiles(dir: string): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "i18n") {
+        continue;
+      }
+      files.push(...listSourceFiles(fullPath));
+    } else if (/\.(vue|ts|tsx)$/.test(entry.name)) {
+      files.push(fullPath);
+    }
+  }
+  return files;
+}
 
 function entries(value: Record<string, unknown>, prefix = ""): Record<string, string[]> {
   return Object.fromEntries(
@@ -31,6 +53,25 @@ describe("translations", () => {
   });
   it("has matching keys and interpolation parameters", () => {
     expect(entries(zhCN)).toEqual(entries(en));
+  });
+
+  it("resolves every direct t() key referenced in web/src", () => {
+    const validKeys = new Set(Object.keys(entries(zhCN)));
+    const directKeyPattern =
+      /(?:^|[^a-zA-Z0-9_.$])(?:i18n\.global\.t|\$t|t)\(\s*["']([a-zA-Z0-9_.-]+)["']/gm;
+    const missing: string[] = [];
+
+    for (const file of listSourceFiles(WEB_SRC_DIR)) {
+      const content = readFileSync(file, "utf8");
+      for (const match of content.matchAll(directKeyPattern)) {
+        const key = match[1]!;
+        if (!validKeys.has(key)) {
+          missing.push(`${relative(WEB_SRC_DIR, file)}: ${key}`);
+        }
+      }
+    }
+
+    expect(missing).toEqual([]);
   });
 
   it("renders existing descriptors and dates in the current language", () => {
@@ -89,6 +130,12 @@ describe("translations", () => {
     expect(i18n.global.t("tasks.panel")).toBe("流程");
     expect(i18n.global.t("shortcuts.actions.switchTabTasks")).toBe("切换到流程");
     expect(i18n.global.t("tasks.create")).toBe("添加任务");
+    expect(i18n.global.t("channel.clearDescription")).toBe("清空频道描述");
+    expect(i18n.global.t("channel.navigation")).toBe("聊天频道");
+    expect(i18n.global.t("sidebar.unbound")).toBe("未绑定");
+    expect(
+      i18n.global.t("common.notificationPrefix", { tone: i18n.global.t("common.success") }),
+    ).toBe("已完成：");
     i18n.global.locale.value = "en";
     expect(i18n.global.t("validation.worktreeBaseBranch")).toContain("@{");
     expect(i18n.global.t("settings.autoReadHint")).not.toContain("speaker action");
@@ -96,5 +143,15 @@ describe("translations", () => {
     expect(i18n.global.t("tasks.panel")).toBe("Flow");
     expect(i18n.global.t("shortcuts.actions.switchTabTasks")).toBe("Switch to Flow");
     expect(i18n.global.t("tasks.create")).toBe("New task");
+    expect(i18n.global.t("channel.clearDescription")).toBe("Clear channel description");
+    expect(i18n.global.t("sidebar.unbound")).toBe("Unbound");
+    expect(
+      i18n.global.t("common.notificationPrefix", { tone: i18n.global.t("common.success") }),
+    ).toBe("Completed: ");
+    expect(i18n.global.t("alerts.desktopNotification")).toBe("System notifications");
+    expect(i18n.global.t("alerts.description")).not.toContain("desktop notifications");
+    expect(i18n.global.t("alerts.permissionUnsupportedHint")).not.toContain(
+      "Desktop notifications",
+    );
   });
 });

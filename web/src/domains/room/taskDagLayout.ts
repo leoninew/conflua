@@ -20,6 +20,7 @@ import {
   DAG_GROUP_PADDING_X,
   DAG_NODE_HEIGHT,
   DAG_NODE_WIDTH,
+  EDGE_CLEARANCE,
   EDGE_SEP,
   GROUP_GAP_Y,
   GROUP_MIN_WIDTH,
@@ -126,13 +127,7 @@ function layoutDagreBlock(
 
   for (const edge of blockEdges) {
     const label = graph.edge(edge.from, edge.to);
-    const routed = routeOrthogonalEdge(
-      rawBoxes.get(edge.from)!,
-      rawBoxes.get(edge.to)!,
-      boxList,
-      label?.points ?? [],
-    );
-    for (const point of routed) {
+    for (const point of label?.points ?? []) {
       minRawX = Math.min(minRawX, point.x);
       minRawY = Math.min(minRawY, point.y);
       maxRawY = Math.max(maxRawY, point.y);
@@ -223,20 +218,51 @@ function computeGroupBox(
   };
 }
 
-export function buildTaskDagLayout(
-  tasks: readonly Task[],
-  overrides?: Readonly<TaskDagPositions>,
-): TaskDagLayout {
+export type TaskDagBaseLayout = {
+  byId: ReadonlyMap<string, Task>;
+  rawEdges: readonly RawEdge[];
+  connectedIds: ReadonlySet<string>;
+  groupSpecs: readonly GroupSpec[];
+  standaloneConnectedTasks: readonly Task[];
+  standaloneIsolatedTasks: readonly Task[];
+  orderedNodeTasks: readonly Task[];
+  basePositions: ReadonlyMap<string, TaskDagPosition>;
+  shiftedDagrePoints: ReadonlyMap<string, Point[]>;
+  baseIsolatedSectionY: number | null;
+  baseBoxes: ReadonlyMap<string, Box>;
+  baseEdges: ReadonlyMap<string, TaskDagEdge>;
+};
+
+const EMPTY_TASK_DAG_LAYOUT: TaskDagLayout = {
+  groups: [],
+  nodes: [],
+  edges: [],
+  width: 0,
+  height: 0,
+  bounds: { minX: 0, minY: 0, width: 0, height: 0 },
+  hasDependencies: false,
+  isolatedSectionY: null,
+};
+
+function boxOverlapsHorizontalSpan(box: Box, minX: number, maxX: number, margin: number): boolean {
+  return box.x + box.width > minX - margin && box.x < maxX + margin;
+}
+
+export function buildTaskDagBaseLayout(tasks: readonly Task[]): TaskDagBaseLayout {
   if (!tasks.length) {
     return {
-      groups: [],
-      nodes: [],
-      edges: [],
-      width: 0,
-      height: 0,
-      bounds: { minX: 0, minY: 0, width: 0, height: 0 },
-      hasDependencies: false,
-      isolatedSectionY: null,
+      byId: new Map(),
+      rawEdges: [],
+      connectedIds: new Set(),
+      groupSpecs: [],
+      standaloneConnectedTasks: [],
+      standaloneIsolatedTasks: [],
+      orderedNodeTasks: [],
+      basePositions: new Map(),
+      shiftedDagrePoints: new Map(),
+      baseIsolatedSectionY: null,
+      baseBoxes: new Map(),
+      baseEdges: new Map(),
     };
   }
 
@@ -370,24 +396,85 @@ export function buildTaskDagLayout(
     hasContentAboveIsolated = true;
   }
 
-  let isolatedSectionY: number | null = null;
+  let baseIsolatedSectionY: number | null = null;
   if (standaloneIsolatedTasks.length) {
     const startY = hasContentAboveIsolated ? contentMaxY + ISOLATED_SECTION_GAP : CANVAS_PADDING;
     if (hasContentAboveIsolated) {
-      isolatedSectionY = round(contentMaxY + ISOLATED_SECTION_GAP / 2);
+      baseIsolatedSectionY = round(contentMaxY + ISOLATED_SECTION_GAP / 2);
     }
     layoutParallelGrid(standaloneIsolatedTasks, CANVAS_PADDING, startY, basePositions);
     orderedNodeTasks.push(...standaloneIsolatedTasks);
   }
 
-  const finalBoxes = new Map<string, Box>();
-  const nodes: TaskDagNode[] = [];
+  const baseBoxes = new Map<string, Box>();
   for (const task of orderedNodeTasks) {
     const base = basePositions.get(task.id)!;
+    baseBoxes.set(task.id, {
+      id: task.id,
+      x: base.x,
+      y: base.y,
+      width: DAG_NODE_WIDTH,
+      height: DAG_NODE_HEIGHT,
+    });
+  }
+
+  const baseBoxList = [...baseBoxes.values()];
+  const baseEdges = new Map<string, TaskDagEdge>();
+  for (const edge of rawEdges) {
+    const id = `${edge.from}->${edge.to}`;
+    const points = routeOrthogonalEdge(
+      baseBoxes.get(edge.from)!,
+      baseBoxes.get(edge.to)!,
+      baseBoxList,
+      shiftedDagrePoints.get(id) ?? [],
+    );
+    baseEdges.set(id, {
+      id,
+      from: edge.from,
+      to: edge.to,
+      satisfied: edge.satisfied,
+      active: edge.active,
+      points,
+      path: buildEdgePath(points),
+    });
+  }
+
+  return {
+    byId,
+    rawEdges,
+    connectedIds,
+    groupSpecs,
+    standaloneConnectedTasks,
+    standaloneIsolatedTasks,
+    orderedNodeTasks,
+    basePositions,
+    shiftedDagrePoints,
+    baseIsolatedSectionY,
+    baseBoxes,
+    baseEdges,
+  };
+}
+
+export function resolveTaskDagLayout(
+  base: TaskDagBaseLayout,
+  overrides?: Readonly<TaskDagPositions>,
+): TaskDagLayout {
+  if (!base.orderedNodeTasks.length) {
+    return EMPTY_TASK_DAG_LAYOUT;
+  }
+
+  const finalBoxes = new Map<string, Box>();
+  const nodes: TaskDagNode[] = [];
+  const movedBoxes: Box[] = [];
+  const overriddenIds = new Set<string>();
+
+  for (const task of base.orderedNodeTasks) {
+    const basePos = base.basePositions.get(task.id)!;
     const override = overrides?.[task.id];
-    const x = isValidPosition(override) ? round(override.x) : base.x;
-    const y = isValidPosition(override) ? round(override.y) : base.y;
-    const isolated = !connectedIds.has(task.id);
+    const hasOverride = isValidPosition(override);
+    const x = hasOverride ? round(override.x) : basePos.x;
+    const y = hasOverride ? round(override.y) : basePos.y;
+    const isolated = !base.connectedIds.has(task.id);
     const node: TaskDagNode = {
       id: task.id,
       task,
@@ -396,19 +483,24 @@ export function buildTaskDagLayout(
       width: DAG_NODE_WIDTH,
       height: DAG_NODE_HEIGHT,
       isolated,
-      pendingDependencies: isolated ? false : hasPendingDependencies(task, byId),
+      pendingDependencies: isolated ? false : hasPendingDependencies(task, base.byId),
     };
     nodes.push(node);
-    finalBoxes.set(task.id, {
+    const finalBox: Box = {
       id: task.id,
       x,
       y,
       width: DAG_NODE_WIDTH,
       height: DAG_NODE_HEIGHT,
-    });
+    };
+    finalBoxes.set(task.id, finalBox);
+    if (hasOverride && (x !== basePos.x || y !== basePos.y)) {
+      overriddenIds.add(task.id);
+      movedBoxes.push(base.baseBoxes.get(task.id)!, finalBox);
+    }
   }
 
-  const groups: TaskDagGroup[] = groupSpecs.map((spec) =>
+  const groups: TaskDagGroup[] = base.groupSpecs.map((spec) =>
     computeGroupBox(
       spec.rootTask,
       spec.innerTasks.map((task) => task.id),
@@ -416,14 +508,15 @@ export function buildTaskDagLayout(
     ),
   );
 
+  let isolatedSectionY = base.baseIsolatedSectionY;
   if (isolatedSectionY !== null) {
     const dividerClear =
       groups.every((group) => group.y + group.height < isolatedSectionY! - 8) &&
-      standaloneConnectedTasks.every((task) => {
+      base.standaloneConnectedTasks.every((task) => {
         const box = finalBoxes.get(task.id)!;
         return box.y + box.height < isolatedSectionY! - 8;
       }) &&
-      standaloneIsolatedTasks.every((task) => {
+      base.standaloneIsolatedTasks.every((task) => {
         const box = finalBoxes.get(task.id)!;
         return box.y > isolatedSectionY! + 8;
       });
@@ -432,17 +525,44 @@ export function buildTaskDagLayout(
     }
   }
 
-  const finalBoxList = [...finalBoxes.values()];
   const edges: TaskDagEdge[] = [];
-  for (const edge of rawEdges) {
+  const hasAnyMovedNode = overriddenIds.size > 0;
+  const finalBoxList = hasAnyMovedNode ? [...finalBoxes.values()] : [];
+  const corridorMargin = EDGE_CLEARANCE + 8;
+
+  for (const edge of base.rawEdges) {
     const id = `${edge.from}->${edge.to}`;
+    const cachedBaseEdge = base.baseEdges.get(id);
+    if (!hasAnyMovedNode && cachedBaseEdge) {
+      edges.push(cachedBaseEdge);
+      continue;
+    }
+    const fromBox = finalBoxes.get(edge.from)!;
+    const toBox = finalBoxes.get(edge.to)!;
+    const endpointOverridden = overriddenIds.has(edge.from) || overriddenIds.has(edge.to);
+    const startX = fromBox.x + fromBox.width;
+    const endX = toBox.x;
+    const isWrapAround = endX <= startX + 2;
+    const isStraightHorizontal = Math.abs(fromBox.y - toBox.y) < 1;
+    const xMargin = isStraightHorizontal ? -2 : corridorMargin;
+    const needsReroute =
+      !cachedBaseEdge ||
+      endpointOverridden ||
+      isWrapAround ||
+      movedBoxes.some((box) => boxOverlapsHorizontalSpan(box, startX, endX, xMargin));
+
+    if (!needsReroute) {
+      edges.push(cachedBaseEdge);
+      continue;
+    }
+
     const hasEndpointOverride =
       isValidPosition(overrides?.[edge.from]) || isValidPosition(overrides?.[edge.to]);
     const points = routeOrthogonalEdge(
-      finalBoxes.get(edge.from)!,
-      finalBoxes.get(edge.to)!,
+      fromBox,
+      toBox,
       finalBoxList,
-      hasEndpointOverride ? [] : (shiftedDagrePoints.get(id) ?? []),
+      hasEndpointOverride ? [] : (base.shiftedDagrePoints.get(id) ?? []),
     );
     edges.push({
       id,
@@ -498,4 +618,11 @@ export function buildTaskDagLayout(
     hasDependencies: edges.length > 0,
     isolatedSectionY,
   };
+}
+
+export function buildTaskDagLayout(
+  tasks: readonly Task[],
+  overrides?: Readonly<TaskDagPositions>,
+): TaskDagLayout {
+  return resolveTaskDagLayout(buildTaskDagBaseLayout(tasks), overrides);
 }

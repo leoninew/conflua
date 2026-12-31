@@ -77,6 +77,7 @@ CLIENT_PLUGIN_ROOT_FILES: dict[str, tuple[Path, ...]] = {
     "claude": (
         Path(".claude-plugin") / "plugin.json",
         Path(".claude-plugin") / "mcp.json",
+        Path(".claude-plugin") / "hooks.json",
         Path("hooks.json"),
     ),
     "codex": (
@@ -830,6 +831,8 @@ def render_derived_files(manifest: AgentManifest) -> tuple[dict[Path, bytes], li
             claude_manifest["keywords"] = list(plugin.keywords)
         if claude_mcps:
             claude_manifest["mcpServers"] = "./.claude-plugin/mcp.json"
+        if (pkg / ".claude-plugin" / "hooks.json").is_file():
+            claude_manifest["hooks"] = "./.claude-plugin/hooks.json"
         expected[pkg / ".claude-plugin" / "plugin.json"] = format_json(claude_manifest)
 
         codex_manifest: dict[str, Any] = {
@@ -1246,7 +1249,13 @@ def _collect_client_plugin_files(
         if src.is_file():
             collected[rel_path.as_posix()] = src
 
+    has_claude_only_hooks = (
+        (package / ".claude-plugin" / "hooks.json").is_file()
+        and not (package / "hooks.json").is_file()
+    )
     for dirname in CLIENT_PLUGIN_ROOT_DIRS:
+        if dirname == "hooks" and client != "claude" and has_claude_only_hooks:
+            continue
         root_dir = package / dirname
         if not root_dir.is_dir():
             continue

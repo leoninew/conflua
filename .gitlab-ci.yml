@@ -14,6 +14,8 @@ package_windows:
     - python --version
     - node --version
     - uv --version
+    - rustc --version
+    - cargo --version
     - make --version
     - bash --noprofile --norc -e -o pipefail -c 'make deps'
     - uv run --locked --no-sync python scripts/desktop_build.py --check-version

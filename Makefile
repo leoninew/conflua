@@ -11,7 +11,10 @@ serial ?=
 force ?=
 detach ?=
 fast ?=
+restart ?=
 skip_web ?=
+sidecar ?= rust
+target ?=
 unsigned ?=
 delay ?=
 apply ?=
@@ -29,7 +32,7 @@ GATE_BIN_EXT := $(if $(filter Windows_NT,$(OS)),.exe,)
 GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mingw32-gcc 2>/dev/null),x86_64-w64-mingw32-gcc,),)
 
 .PHONY: help deps check test web webapi migrate doc desktop install uninstall \
-	desktop-build desktop-bundle desktop-smoke desktop-restart \
+	desktop-build desktop-bundle desktop-smoke \
 	gate-test gate-build portal-build \
 	android-deps android-sync android-test android-build android-install \
 	version
@@ -42,17 +45,16 @@ help:
 	@printf "\nLocal Dev:\n"
 	@printf "  make web [profile=debug]     Start the Vite development server on port 9080\n"
 	@printf "  make webapi [profile=debug]  Start the FastAPI development server on port 9081\n"
-	@printf "  make desktop [profile=debug] Build frontend and launch the Tauri desktop shell with source sidecar\n"
+	@printf "  make desktop [profile=debug sidecar=rust|python] Build frontend and launch Tauri desktop shell\n"
 	@printf "  make migrate [profile=debug] Upgrade the configured database schema\n"
 	@printf "  make doc                     Serve the bilingual help site at http://127.0.0.1:9083/conflua/\n"
 	@printf "\nLocal CLI:\n"
 	@printf "  make install [force=1]     Install editable Conflua CLI via uv\n"
 	@printf "  make uninstall             Uninstall CLI and remove Conflua plugin and marketplace registrations\n"
 	@printf "\nDesktop:\n"
-	@printf "  make desktop-build         Build and validate desktop package and release ZIP + SHA-256 (Windows dist/conflua; macOS dist/Conflua.app)\n"
-	@printf "  make desktop-bundle [unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
-	@printf "  make desktop-smoke         Validate an existing desktop package and run CLI + MCP + sidecar smoke checks\n"
-	@printf "  make desktop-restart [detach=1 fast=1 skip_web=1 delay=N] Stop dist processes, rebuild, and relaunch\n"
+	@printf "  make desktop-build [sidecar=rust|python restart=1 fast=1 skip_web=1 detach=1 delay=N target=PATH] Build desktop package; restart=1 updates and relaunches (macOS installs to Applications)\n"
+	@printf "  make desktop-bundle [sidecar=rust|python unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
+	@printf "  make desktop-smoke [sidecar=rust|python] Validate an existing desktop package and run CLI + MCP + sidecar smoke checks\n"
 	@printf "\nGate & Portal:\n"
 	@printf "  make gate-test             Run Go race tests and go vet for the public Gate proxy\n"
 	@printf "  make gate-build            Build the standalone Gate binary into build/\n"
@@ -84,12 +86,12 @@ check:
 	cd web && $(PNPM) run typecheck
 	cd web && $(PNPM) run $(WEB_LINT_SCRIPT)
 	cd web && $(PNPM) run $(WEB_FORMAT_SCRIPT)
-	cd desktop && cargo fmt $(CARGO_FMT_ARGS) && cargo clippy --all-targets -- -D warnings
+	cargo fmt --all $(CARGO_FMT_ARGS) && cargo clippy --workspace --all-targets -- -D warnings
 
 test:
 	$(UV_RUN) pytest tests/unit scripts/test_agent.py
 	cd web && $(PNPM) run test
-	cd desktop && cargo test --locked
+	cargo test --workspace --locked
 
 # ---------------------------------------------------------------------------
 # Local Dev
@@ -105,7 +107,12 @@ webapi:
 
 desktop:
 	cd web && $(PNPM) build
+ifeq ($(sidecar),python)
 	CONFLUA_DESKTOP_HOST_CMD="$(UV) run --locked --no-sync conflua desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
+else
+	cargo build -p conflua-cli --locked
+	CONFLUA_DESKTOP_HOST_CMD="target/debug/conflua-cli desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
+endif
 
 migrate:
 	$(UV_RUN) python -m conflua.migrate
@@ -130,20 +137,23 @@ uninstall:
 # ---------------------------------------------------------------------------
 
 desktop-build:
-	$(UV_RUN) python scripts/desktop_build.py --build
-
-desktop-bundle:
-	$(UV_RUN) python scripts/desktop_build.py --bundle $(if $(filter 1 true yes,$(unsigned)),--unsigned-bundle,)
-
-desktop-smoke:
-	$(UV_RUN) python scripts/desktop_build.py --smoke
-
-desktop-restart:
-	$(UV_RUN) python scripts/desktop_restart.py \
+ifneq ($(filter 1 true yes,$(restart)),)
+	$(UV_RUN) python scripts/desktop_build.py --build --restart \
+		--sidecar $(sidecar) \
 		$(if $(filter 1 true yes,$(detach)),--detach,) \
 		$(if $(filter 1 true yes,$(fast)),--fast,) \
 		$(if $(filter 1 true yes,$(skip_web)),--skip-web-build,) \
-		$(if $(delay),--delay $(delay),)
+		$(if $(delay),--delay $(delay),) \
+		$(if $(target),--install-dir "$(target)",)
+else
+	$(UV_RUN) python scripts/desktop_build.py --build --sidecar $(sidecar)$(if $(filter 1 true yes,$(skip_web)), --skip-web-build,)
+endif
+
+desktop-bundle:
+	$(UV_RUN) python scripts/desktop_build.py --bundle --sidecar $(sidecar) $(if $(filter 1 true yes,$(unsigned)),--unsigned-bundle,)
+
+desktop-smoke:
+	$(UV_RUN) python scripts/desktop_build.py --smoke --sidecar $(sidecar)
 
 # ---------------------------------------------------------------------------
 # Gate & Portal

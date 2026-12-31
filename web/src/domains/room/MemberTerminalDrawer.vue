@@ -254,10 +254,8 @@
 </template>
 
 <script setup lang="ts">
-  import "@xterm/xterm/css/xterm.css";
-
-  import { FitAddon } from "@xterm/addon-fit";
-  import { Terminal } from "@xterm/xterm";
+  import type { FitAddon } from "@xterm/addon-fit";
+  import type { Terminal } from "@xterm/xterm";
   import { DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from "reka-ui";
   import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
@@ -277,6 +275,25 @@
   import type { AgentRuntime, Member } from "@/services/roomApi";
 
   import "./member-terminal.css";
+
+  let xtermModulesPromise: Promise<{
+    Terminal: typeof Terminal;
+    FitAddon: typeof FitAddon;
+  }> | null = null;
+
+  function loadXtermModules() {
+    if (!xtermModulesPromise) {
+      xtermModulesPromise = Promise.all([
+        import("@xterm/xterm"),
+        import("@xterm/addon-fit"),
+        import("@xterm/xterm/css/xterm.css"),
+      ]).then(([xtermMod, fitMod]) => ({
+        Terminal: xtermMod.Terminal,
+        FitAddon: fitMod.FitAddon,
+      }));
+    }
+    return xtermModulesPromise;
+  }
 
   const SCROLL_BOTTOM_THRESHOLD_PX = 24;
 
@@ -348,12 +365,14 @@
       hostElement: terminalHost,
     },
     {
-      createViewport: (initialTheme) =>
-        createReadonlyTerminalViewport({
+      createViewport: async (initialTheme) => {
+        const { Terminal, FitAddon } = await loadXtermModules();
+        return createReadonlyTerminalViewport({
           createTerminal: (options) => new Terminal(options),
           createFitAddon: () => new FitAddon(),
           initialTheme,
-        }),
+        });
+      },
     },
   );
 

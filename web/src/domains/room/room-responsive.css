@@ -1,19 +1,32 @@
 @container conversation (max-width: 600px) {
   .conversation-heading {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 8px;
     padding: 10px 12px;
   }
+  .conversation-heading.is-search-expanded {
+    flex-wrap: wrap;
+  }
   .conversation-tabs {
     order: 1;
+    flex: 1 1 0;
+    flex-wrap: nowrap;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .conversation-tabs::-webkit-scrollbar {
+    display: none;
   }
   .conversation-title-actions {
     order: 2;
+    flex: 0 0 auto;
   }
   .conversation-title,
   .conversation-actions {
     order: 3;
-    flex-basis: 100%;
+    flex: 1 0 100%;
     max-width: none;
   }
   .conversation-search {
@@ -112,7 +125,7 @@
   .message-actions {
     opacity: 0.78;
     visibility: visible;
-    gap: 2px;
+    gap: 4px;
   }
   .message.is-selected .message-actions,
   .message.is-speaking .message-actions,
@@ -125,10 +138,10 @@
     min-height: 36px;
   }
   .room-workbench .message-actions .icon-button {
-    width: 28px;
-    height: 28px;
-    min-width: 28px;
-    min-height: 28px;
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
   }
   .sidebar-tree-item {
     min-height: 40px;
@@ -166,10 +179,13 @@
     min-height: 0;
   }
   .conversation-heading {
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     min-height: 49px;
-    padding: 6px 12px;
-    gap: 6px;
+    padding: 6px 8px;
+    gap: 4px;
+  }
+  .conversation-heading.is-search-expanded {
+    flex-wrap: wrap;
   }
   .conversation-title {
     flex: 1 1 100%;
@@ -178,16 +194,24 @@
   .conversation-tabs {
     order: 1;
     flex-wrap: nowrap;
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-width: 0;
     min-height: 36px;
-    gap: 12px;
+    gap: 8px;
+    padding-right: 2px;
     overflow-x: auto;
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }
   .conversation-tabs::-webkit-scrollbar {
     display: none;
+  }
+  .conversation-tab {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 6px 2px;
+    font-size: 13px;
   }
   .mobile-tab-scroll[data-state="active"] {
     overflow-y: auto;
@@ -199,13 +223,26 @@
   }
   .conversation-title-actions {
     order: 2;
+    flex: 0 0 auto;
+    gap: 2px;
     min-height: 36px;
   }
-  .task-create-toggle {
-    display: none;
+  .conversation-title-actions .icon-button {
+    min-width: 36px;
+    min-height: 36px;
   }
-  .composer-send-trigger {
-    display: none;
+  .composer-send-button {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .message-actions {
+    gap: 4px;
+  }
+  .room-workbench .message-actions .icon-button {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
   }
   .model-picker-trigger {
     min-height: 32px;
@@ -213,7 +250,7 @@
   .conversation-search-actions {
     order: 3;
     display: flex;
-    flex-basis: 100%;
+    flex: 1 0 100%;
     max-width: none;
   }
   .room-search-panel {

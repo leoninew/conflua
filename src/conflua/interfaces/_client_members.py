@@ -204,7 +204,7 @@ class _MembersSessionsMixin:
             if (
                 not isinstance(result.data, dict)
                 or result.data.get("sessionId") != session_id
-                or result.data.get("status") != "closed"
+                or result.data.get("status") not in {"closed", "not_found"}
             ):
                 raise ConfluaClientError(
                     4,

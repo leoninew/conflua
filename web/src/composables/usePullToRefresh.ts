@@ -28,6 +28,9 @@ export function usePullToRefresh(options: UsePullToRefreshOptions) {
   const damping = options.damping ?? 0.45;
 
   const pullDistance = ref(0);
+  const indicatorStyle = computed(() => ({
+    transform: `translate3d(0, ${pullDistance.value}px, 0)`,
+  }));
   const phase = computed<PullToRefreshPhase>(() => {
     if (options.refreshing()) {
       return "refreshing";
@@ -70,12 +73,7 @@ export function usePullToRefresh(options: UsePullToRefreshOptions) {
     if (!tracking || lockedOut) {
       return;
     }
-    if (
-      !options.enabled() ||
-      options.refreshing() ||
-      hasOpenModal() ||
-      event.touches.length !== 1
-    ) {
+    if (!options.enabled() || options.refreshing() || event.touches.length !== 1) {
       reset();
       return;
     }
@@ -103,7 +101,7 @@ export function usePullToRefresh(options: UsePullToRefreshOptions) {
       }
     }
 
-    if (dy <= 0 || !options.canPull()) {
+    if (dy <= 0) {
       pullDistance.value = 0;
       return;
     }
@@ -134,6 +132,7 @@ export function usePullToRefresh(options: UsePullToRefreshOptions) {
 
   return {
     pullDistance,
+    indicatorStyle,
     phase,
     onTouchStart,
     onTouchMove,

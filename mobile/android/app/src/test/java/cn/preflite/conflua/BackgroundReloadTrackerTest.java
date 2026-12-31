@@ -212,6 +212,26 @@ public final class BackgroundReloadTrackerTest {
         assertNull(tracker.endpointId());
     }
 
+    @Test
+    public void softRefreshAllowsImmediateVisualCommitWithoutPageLifecycleCallbacks() {
+        FakeScheduler scheduler = new FakeScheduler();
+        BackgroundReloadTracker tracker = new BackgroundReloadTracker(scheduler);
+        AtomicInteger fallbackCount = new AtomicInteger();
+
+        long gen = tracker.begin("dev-soft", "ep-soft");
+        assertEquals(-1L, tracker.consumeAppReadyForVisualCommit(ignored -> fallbackCount.incrementAndGet()));
+
+        tracker.markSoftRefreshStarted();
+        long commitGen = tracker.consumeAppReadyForVisualCommit(
+            ignored -> fallbackCount.incrementAndGet()
+        );
+        assertEquals(gen, commitGen);
+        assertTrue(tracker.isWaitingVisualCommit());
+        assertTrue(tracker.completeVisualCommit(commitGen));
+        assertFalse(tracker.isActive());
+        assertEquals(0, fallbackCount.get());
+    }
+
     @Test(expected = IllegalArgumentException.class)
     public void rejectsNullScheduler() {
         new BackgroundReloadTracker(null);

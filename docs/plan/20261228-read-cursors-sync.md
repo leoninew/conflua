@@ -114,6 +114,7 @@ Accepted
 | T01 | T1（`0SNXXEEK40FR6`） | `docs/task/20261228-read-cursors-sync/T01-backend-read-cursors.md` | 无 | Python 后端 `read-cursors.json` 持久化、`GET /api/channel/message-heads` 合并 `seenSeq`、`PATCH /api/channel/read-cursors` 与后端单测（`A01`、`A02`） |
 | T02 | T2（`0SNXXEHS00DS5`） | `docs/task/20261228-read-cursors-sync/T02-frontend-read-cursors-and-ui.md` | 无 | Web 前端 `channelApi`、`navigationActivity` 双模式同步与降级、一键标为已读 UI、i18n 与前端单测（`A03`、`A04`、`A05`） |
 | T03 | T3（`0SNXXKYKR0CKA`） | `docs/verification/20261228-read-cursors-sync.md` | T01、T02 | 主责审查真实 diff、执行 `make check` / `make test`、`develop` 精准提交（`A01`–`A06`） |
+| T03-rust | T5（`0SNY0WHER0C6F`，父任务 T4 `0SNXXQGDM0FRV`） | `docs/task/20261228-read-cursors-sync/T03-rust-read-cursors-and-heads-fix.md` | T03 | `conflua/pure-rust` Rust 后端 `read-cursors.json` + `PATCH /api/channel/read-cursors` + 修复 Rust `list_channel_message_heads` 3 处回归与 Rust 单测/集成测试 |
 
 - 集成顺序与责任：T01 仅写 `src/conflua/**` 与 `tests/**`（及自身任务文档），T02 仅写 `web/**`（及自身任务文档），零文件重叠，完全并行。两者回报后由主责（`产品`）统筹审查 diff、补跑全量门禁、视需要拉起验收复核并完成提交，随后推进 `conflua/pure-rust` 阶段。
 
@@ -123,4 +124,6 @@ Accepted
   - 后端：`uv run --locked --no-sync mypy src tests && uv run --locked --no-sync ruff check . && uv run --locked --no-sync ruff format --check . && uv run --locked --no-sync pytest tests/unit`
   - 前端：`cd web && corepack pnpm run typecheck && corepack pnpm run lint && corepack pnpm run format && corepack pnpm run test`
   - 集成全量：`make check && make test` 与 `git diff --check`
-- 实施与验收结果：T01（后端）与 T02（前端）均已交付并经主责审查通过（主责顺手补强了 `navigationActivity.ts` 启动前 `presented()` 竞态三态缓冲与对应单测），全量 `make check` / `make test` / `git diff --check` 全绿；详见 `docs/verification/20261228-read-cursors-sync.md`。
+- 实施与验收结果：
+  - `develop` 阶段：T01（后端）与 T02（前端）交付并通过主责审查（含 `navigationActivity.ts` 启动前 `presented()` 三态缓冲微调），全量 `make check` / `make test` 通过并已提交（`6e6b53a6`）。
+  - `conflua/pure-rust` 阶段：已同步 `develop` 改动并完成 T03-rust（Rust `read-cursors.json` 持久化、HTTP 路由与 `list_channel_message_heads` 3 处回归修复），全工作区 `make check` / `make test` / `git diff --check` 全部通过；详见 `docs/verification/20261228-read-cursors-sync.md`。

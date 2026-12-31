@@ -1,6 +1,8 @@
-import { ref, watch } from "vue";
+import { onScopeDispose, ref, watch } from "vue";
 import { queueChangedSince } from "@/domains/room/roomEventUpdates";
 import type { MessageDescriptor } from "@/i18n";
+
+const QUEUE_EVENT_REFRESH_THROTTLE_MS = 250;
 
 import { describeApiError } from "@/services/api";
 import { deleteQueueMessage, fetchMessageQueue } from "@/services/roomApi";
@@ -49,31 +51,93 @@ export function useMessageQueue(
     let eventCursor: number | undefined;
     let loaded = false;
     let dirty = false;
+    let throttleTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastEventRefreshAt = -Infinity;
+    let pendingFromEvent = false;
+
+    function clearThrottle(): void {
+      if (throttleTimer !== undefined) {
+        clearTimeout(throttleTimer);
+        throttleTimer = undefined;
+      }
+    }
+
+    function runEventRefresh(recordThrottleTimestamp: boolean): void {
+      clearThrottle();
+      if (eventCursor === undefined || !roomId() || !channelId()) {
+        return;
+      }
+      if (!enabled()) {
+        dirty = true;
+        return;
+      }
+      loaded = true;
+      dirty = false;
+      if (recordThrottleTimestamp) {
+        lastEventRefreshAt = Date.now();
+      }
+      void refresh();
+    }
+
+    function triggerRefresh(throttled: boolean): void {
+      if (eventCursor === undefined || !roomId() || !channelId()) {
+        return;
+      }
+      if (!enabled()) {
+        dirty = true;
+        clearThrottle();
+        return;
+      }
+      if (!throttled) {
+        runEventRefresh(false);
+        return;
+      }
+      const elapsed = Date.now() - lastEventRefreshAt;
+      if (elapsed >= QUEUE_EVENT_REFRESH_THROTTLE_MS && throttleTimer === undefined) {
+        runEventRefresh(true);
+        return;
+      }
+      dirty = true;
+      if (throttleTimer === undefined) {
+        const remaining = Math.max(0, QUEUE_EVENT_REFRESH_THROTTLE_MS - elapsed);
+        throttleTimer = setTimeout(() => {
+          throttleTimer = undefined;
+          runEventRefresh(true);
+        }, remaining);
+      }
+    }
+
+    onScopeDispose(() => {
+      clearThrottle();
+    });
+
     watch([() => scope().memberId, revision], ([member], [previousMember]) => {
+      const fromEvent = pendingFromEvent;
+      pendingFromEvent = false;
       if (member !== previousMember) {
+        clearThrottle();
+        lastEventRefreshAt = -Infinity;
         reset();
         loaded = false;
         dirty = true;
+        triggerRefresh(false);
+        return;
       }
-      if (eventCursor !== undefined && roomId() && channelId()) {
-        if (enabled()) {
-          loaded = true;
-          dirty = false;
-          void refresh();
-        } else {
-          dirty = true;
-        }
-      }
+      triggerRefresh(fromEvent);
     });
     watch(enabled, (active) => {
-      if (active && eventCursor !== undefined && (!loaded || dirty) && roomId() && channelId()) {
-        loaded = true;
-        dirty = false;
-        void refresh();
+      if (!active) {
+        clearThrottle();
+        return;
+      }
+      if (eventCursor !== undefined && (!loaded || dirty) && roomId() && channelId()) {
+        runEventRefresh(false);
       }
     });
     return {
       reset() {
+        clearThrottle();
+        lastEventRefreshAt = -Infinity;
         eventCursor = undefined;
         loaded = false;
         dirty = false;
@@ -82,6 +146,7 @@ export function useMessageQueue(
         if (eventCursor === undefined) {
           eventCursor = snapshotEventId;
           dirty = true;
+          pendingFromEvent = false;
           revision.value++;
         }
         return Math.min(eventCursor, snapshotEventId);
@@ -92,6 +157,7 @@ export function useMessageQueue(
         }
         if (queueChangedSince(page.events, eventCursor)) {
           dirty = true;
+          pendingFromEvent = true;
           revision.value++;
         }
         eventCursor = Math.max(eventCursor, page.nextEventId);

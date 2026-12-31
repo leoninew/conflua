@@ -10,17 +10,45 @@ export function useVisualViewport(): void {
   }
 
   const { style } = document.documentElement;
-  const updateViewport = () => {
-    style.setProperty(heightProperty, `${Math.round(viewport.height)}px`);
-    style.setProperty(offsetTopProperty, `${Math.max(0, Math.round(viewport.offsetTop ?? 0))}px`);
+  let lastHeight: number | null = null;
+  let lastOffsetTop: number | null = null;
+  let rafId: number | null = null;
+
+  const applyViewport = () => {
+    rafId = null;
+    const nextHeight = Math.round(viewport.height);
+    const nextOffsetTop = Math.max(0, Math.round(viewport.offsetTop ?? 0));
+    if (nextHeight !== lastHeight) {
+      lastHeight = nextHeight;
+      style.setProperty(heightProperty, `${nextHeight}px`);
+    }
+    if (nextOffsetTop !== lastOffsetTop) {
+      lastOffsetTop = nextOffsetTop;
+      style.setProperty(offsetTopProperty, `${nextOffsetTop}px`);
+    }
   };
 
-  updateViewport();
-  viewport.addEventListener("resize", updateViewport);
-  viewport.addEventListener("scroll", updateViewport);
+  const scheduleViewportUpdate = () => {
+    if (typeof requestAnimationFrame !== "function") {
+      applyViewport();
+      return;
+    }
+    if (rafId !== null) {
+      return;
+    }
+    rafId = requestAnimationFrame(applyViewport);
+  };
+
+  applyViewport();
+  viewport.addEventListener("resize", scheduleViewportUpdate);
+  viewport.addEventListener("scroll", scheduleViewportUpdate);
   onScopeDispose(() => {
-    viewport.removeEventListener("resize", updateViewport);
-    viewport.removeEventListener("scroll", updateViewport);
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    viewport.removeEventListener("resize", scheduleViewportUpdate);
+    viewport.removeEventListener("scroll", scheduleViewportUpdate);
     style.removeProperty(heightProperty);
     style.removeProperty(offsetTopProperty);
   });

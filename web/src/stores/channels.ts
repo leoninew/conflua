@@ -351,7 +351,15 @@ export const useChannelsStore = defineStore("channels", () => {
     return page.channels;
   }
 
-  async function load(roomId: string, force = false): Promise<Channel[]> {
+  function isLoaded(roomId: string): boolean {
+    return Boolean(loadedRooms.value[roomCacheKey(roomId, "channels")]);
+  }
+
+  async function load(
+    roomId: string,
+    force = false,
+    loadOptions?: { background?: boolean },
+  ): Promise<Channel[]> {
     const key = roomCacheKey(roomId, "channels");
     const selectionKey = roomCacheKey(roomId, "selected-channel");
     if (!force && loadedRooms.value[key]) {
@@ -365,7 +373,9 @@ export const useChannelsStore = defineStore("channels", () => {
     controllers.get(key)?.abort();
     const controller = new AbortController();
     controllers.set(key, controller);
-    loading.value[key] = true;
+    if (!loadOptions?.background || !loadedRooms.value[key]) {
+      loading.value[key] = true;
+    }
     errors.value[key] = null;
     const request = fetchChannels(roomId, { status: "active", signal: controller.signal })
       .then((active) => {
@@ -744,6 +754,7 @@ export const useChannelsStore = defineStore("channels", () => {
     preferredChannel,
     cachedActiveChannelId,
     entryChannelId,
+    isLoaded,
     load,
     loadArchived,
     refreshArchived,

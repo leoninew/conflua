@@ -1,6 +1,6 @@
 import { effectScope } from "vue";
 import type { EffectScope } from "vue";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { draftSnapshot, useRoomDraft } from "@/domains/room/useRoomDraft";
 import { formatSkillReference, referencedCapabilities } from "@/domains/room/inlineSkills";
@@ -22,15 +22,28 @@ describe("room draft editing", () => {
     return scope.run(() => useRoomDraft(storage))!;
   }
 
-  beforeEach(() => saved.clear());
-  afterEach(() => scopes.splice(0).forEach((scope) => scope.stop()));
+  beforeEach(() => {
+    vi.useFakeTimers();
+    saved.clear();
+  });
+  afterEach(() => {
+    scopes.splice(0).forEach((scope) => scope.stop());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
-  it("saves model updates synchronously and restores them in a new editor", () => {
+  it("debounces model persistence by 300ms and restores drafts in a new editor", () => {
     const first = editor();
     first.open("room");
     first.drafts.value.room.content = "  已提交中文\nnext line  ";
     first.drafts.value.room.capabilities = [{ type: "skill", id: "skill", name: "example" }];
     first.drafts.value.room.replyToMessageId = "quote";
+
+    // Not written synchronously on every keystroke before 300ms debounce
+    expect(storage.load("room")).toBeUndefined();
+    vi.advanceTimersByTime(299);
+    expect(storage.load("room")).toBeUndefined();
+    vi.advanceTimersByTime(1);
 
     expect(storage.load("room")?.content).toBe("  已提交中文\nnext line  ");
     const restored = editor();
@@ -38,7 +51,20 @@ describe("room draft editing", () => {
     expect(restored.drafts.value.room).toEqual(first.drafts.value.room);
   });
 
-  it("keeps each room's text, routing and quote while switching rooms", () => {
+  it("flushes pending draft immediately on pagehide without waiting for debounce", () => {
+    const fakeWindow = new EventTarget();
+    vi.stubGlobal("window", fakeWindow);
+
+    const editing = editor();
+    editing.open("room");
+    editing.drafts.value.room.content = "unsaved before tab close";
+    expect(storage.load("room")).toBeUndefined();
+
+    fakeWindow.dispatchEvent(new Event("pagehide"));
+    expect(storage.load("room")?.content).toBe("unsaved before tab close");
+  });
+
+  it("flushes and keeps each room's text, routing and quote while switching rooms", () => {
     const editing = editor();
     editing.open("first");
     editing.drafts.value.first = {
@@ -68,6 +94,7 @@ describe("room draft editing", () => {
       capabilities: referencedCapabilities(content, [skill]),
       replyToMessageId: "quote",
     };
+    vi.advanceTimersByTime(300);
 
     const restored = editor();
     restored.open("room");
@@ -86,9 +113,11 @@ describe("room draft editing", () => {
     editing.drafts.value.room.content = "old content";
     editing.drafts.value.room.replyToMessageId = "quote";
     editing.drafts.value.room.content = "";
+    vi.advanceTimersByTime(300);
 
     expect(storage.load("room")?.replyToMessageId).toBe("quote");
     editing.drafts.value.room.replyToMessageId = undefined;
+    vi.advanceTimersByTime(300);
     expect(storage.load("room")).toBeUndefined();
     editing.open("room");
     expect(editing.drafts.value.room.content).toBe("");
@@ -112,17 +141,19 @@ describe("room draft editing", () => {
     editing.open("room");
     expect(editing.drafts.value.room).toEqual(original);
     editing.drafts.value.room.content = "corrected text";
+    vi.advanceTimersByTime(300);
     const restored = editor();
     restored.open("room");
     expect(restored.drafts.value.room.content).toBe("corrected text");
     restored.drafts.value.room = { content: "", mentionedMemberIds: [] };
+    vi.advanceTimersByTime(300);
     const reopened = editor();
     reopened.open("room");
     expect(reopened.drafts.value.room.content).toBe("");
     expect(saved.get(key)).toBe(JSON.stringify(pending));
   });
 
-  it("clears sent content while retaining routing for the next message", () => {
+  it("flushes debounced edits inside finish() and clears sent content while retaining routing", () => {
     const editing = editor();
     editing.open("other");
     editing.drafts.value.other.content = "other draft";
@@ -134,6 +165,7 @@ describe("room draft editing", () => {
       replyToMessageId: "quote",
     };
     const sent = editing.drafts.value.sent;
+    // Even without waiting 300ms, finish() flushes and validates cleanly
     expect(editing.finish("sent", sent, draftSnapshot(sent))).toBe(true);
 
     expect(storage.load("sent")).toEqual({

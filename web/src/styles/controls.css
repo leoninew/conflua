@@ -64,7 +64,7 @@
   padding: 8px 13px;
   border: 1px solid transparent;
   border-radius: 6px;
-  background: hsl(var(--primary));
+  background: hsl(var(--primary-button, var(--primary)));
   color: hsl(var(--primary-foreground));
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
@@ -90,6 +90,11 @@
 }
 .primary-button:disabled {
   opacity: 0.6;
+}
+.dark .primary-button:disabled {
+  opacity: 1;
+  background: hsl(var(--primary-button, var(--primary)) / 0.48);
+  color: hsl(var(--primary-foreground) / 0.78);
 }
 @keyframes app-spin {
   to {
@@ -265,14 +270,14 @@
 }
 .app-input > .app-clear-button {
   position: absolute;
-  top: 8px;
-  right: 7px;
+  top: 7px;
+  right: 6px;
 }
 .app-clear-button {
   display: grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
   border: 0;
   border-radius: 4px;

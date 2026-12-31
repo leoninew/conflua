@@ -110,22 +110,44 @@
   const displayMemberName = useMemberDisplayName();
 
   const membersById = computed(() => new Map(props.members.map((member) => [member.id, member])));
+  const snippetCache = new Map<
+    string,
+    { content: string; segments: ReturnType<typeof buildSearchSnippet> }
+  >();
+  let cachedKeywordKey = "";
 
-  const rows = computed(() =>
-    props.results.map((message) => ({
-      message,
-      senderName: displayMemberName(
-        membersById.value.get(message.senderId),
-        message.senderName || message.senderId,
-      ),
-      segments: buildSearchSnippet(
-        message.content,
-        message.capabilities,
-        props.highlightTerms ?? props.keyword,
-        {
-          imagePlaceholder: t("room.searchImagePlaceholder"),
-        },
-      ),
-    })),
-  );
+  const keywordKey = computed(() => {
+    const terms = props.highlightTerms ?? [props.keyword];
+    return `${terms.join("\u001f")}\u001e${t("room.searchImagePlaceholder")}`;
+  });
+
+  const rows = computed(() => {
+    const nextKeywordKey = keywordKey.value;
+    if (nextKeywordKey !== cachedKeywordKey) {
+      snippetCache.clear();
+      cachedKeywordKey = nextKeywordKey;
+    }
+    const terms = props.highlightTerms ?? props.keyword;
+    const imagePlaceholder = t("room.searchImagePlaceholder");
+    return props.results.map((message) => {
+      const existing = snippetCache.get(message.id);
+      let segments: ReturnType<typeof buildSearchSnippet>;
+      if (existing && existing.content === message.content) {
+        segments = existing.segments;
+      } else {
+        segments = buildSearchSnippet(message.content, message.capabilities, terms, {
+          imagePlaceholder,
+        });
+        snippetCache.set(message.id, { content: message.content, segments });
+      }
+      return {
+        message,
+        senderName: displayMemberName(
+          membersById.value.get(message.senderId),
+          message.senderName || message.senderId,
+        ),
+        segments,
+      };
+    });
+  });
 </script>

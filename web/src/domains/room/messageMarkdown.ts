@@ -412,6 +412,81 @@ markdown.renderer.rules.skill_reference = (tokens, index) => {
   return `<span class="message-skill-chip" title="${title}">${skillIcon}<span>${name}</span></span>`;
 };
 
+const MAX_RENDER_CACHE_SIZE = 400;
+type RenderedMessage = { html: string; remainingCapabilities: CapabilityReference[] };
+const renderMessageCache = new Map<string, RenderedMessage>();
+
+export function clearRenderMessageCache(): void {
+  renderMessageCache.clear();
+}
+
+function buildRenderCacheKey(
+  content: string,
+  capabilities: readonly CapabilityReference[],
+  options: {
+    imageFailureText: string;
+    skillDescriptions: ReadonlyMap<string, string>;
+    highlightKeyword: readonly string[];
+    copyCodeLabel: string;
+    copyCodeAriaLabel: string;
+    enableWorkspaceFileLinks: boolean;
+    workspaceImageContext?: WorkspaceImageContext;
+  },
+): string {
+  let capabilitiesKey = "";
+  for (let i = 0; i < capabilities.length; i += 1) {
+    const cap = capabilities[i]!;
+    const desc = cap.type === "skill" ? (options.skillDescriptions.get(cap.id)?.trim() ?? "") : "";
+    capabilitiesKey += `${i > 0 ? "\u001f" : ""}${cap.type}:${cap.id}:${cap.name}:${desc}`;
+  }
+  const highlightKey = options.highlightKeyword.join("\u001f");
+  const imageCtxKey = options.workspaceImageContext
+    ? `${options.workspaceImageContext.roomId}\u001f${options.workspaceImageContext.rootId}`
+    : "";
+  const desktopFlag = isDesktopShell() ? "1" : "0";
+  const remoteApiBase =
+    Boolean(options.workspaceImageContext) ||
+    content.includes("/api/") ||
+    content.includes("http://") ||
+    content.includes("https://")
+      ? resolveRemoteApiUrl("/api/_")
+      : "";
+  return [
+    content,
+    capabilitiesKey,
+    highlightKey,
+    options.imageFailureText,
+    options.copyCodeLabel,
+    options.copyCodeAriaLabel,
+    options.enableWorkspaceFileLinks ? "1" : "0",
+    imageCtxKey,
+    desktopFlag,
+    remoteApiBase,
+  ].join("\u001e");
+}
+
+function readCachedRender(key: string): RenderedMessage | undefined {
+  const cached = renderMessageCache.get(key);
+  if (!cached) {
+    return undefined;
+  }
+  renderMessageCache.delete(key);
+  renderMessageCache.set(key, cached);
+  return cached;
+}
+
+function writeCachedRender(key: string, value: RenderedMessage): void {
+  if (renderMessageCache.has(key)) {
+    renderMessageCache.delete(key);
+  } else if (renderMessageCache.size >= MAX_RENDER_CACHE_SIZE) {
+    const oldestKey = renderMessageCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      renderMessageCache.delete(oldestKey);
+    }
+  }
+  renderMessageCache.set(key, value);
+}
+
 export function renderMessage(
   content: string,
   capabilities: readonly CapabilityReference[] = [],
@@ -424,29 +499,51 @@ export function renderMessage(
     enableWorkspaceFileLinks?: boolean;
     workspaceImageContext?: WorkspaceImageContext;
   } = {},
-): { html: string; remainingCapabilities: CapabilityReference[] } {
+): RenderedMessage {
+  const copyCodeLabel = options.copyCodeLabel ?? "Copy";
+  const copyCodeAriaLabel = options.copyCodeAriaLabel ?? copyCodeLabel;
+  const imageFailureText = options.imageFailureText ?? "Image could not be loaded";
+  const skillDescriptions = options.skillDescriptions ?? new Map<string, string>();
+  const highlightKeyword = normalizeHighlightTerms(options.highlightKeyword);
+  const enableWorkspaceFileLinks = Boolean(options.enableWorkspaceFileLinks);
+
+  const cacheKey = buildRenderCacheKey(content, capabilities, {
+    imageFailureText,
+    skillDescriptions,
+    highlightKeyword,
+    copyCodeLabel,
+    copyCodeAriaLabel,
+    enableWorkspaceFileLinks,
+    workspaceImageContext: options.workspaceImageContext,
+  });
+  const cached = readCachedRender(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
   const skills = new Map(
     capabilities
       .filter((reference): reference is SkillReference => reference.type === "skill")
       .map((reference) => [reference.id, reference]),
   );
-  const copyCodeLabel = options.copyCodeLabel ?? "Copy";
   const environment: MessageEnvironment = {
     skills,
-    skillDescriptions: options.skillDescriptions ?? new Map(),
+    skillDescriptions,
     renderedSkills: new Set(),
-    imageFailureText: options.imageFailureText ?? "Image could not be loaded",
-    highlightKeyword: normalizeHighlightTerms(options.highlightKeyword),
+    imageFailureText,
+    highlightKeyword,
     copyCodeLabel,
-    copyCodeAriaLabel: options.copyCodeAriaLabel ?? copyCodeLabel,
-    enableWorkspaceFileLinks: Boolean(options.enableWorkspaceFileLinks),
+    copyCodeAriaLabel,
+    enableWorkspaceFileLinks,
     workspaceImageContext: options.workspaceImageContext,
   };
   const html = markdown.render(content, environment);
-  return {
+  const result: RenderedMessage = {
     html,
     remainingCapabilities: capabilities.filter(
       (reference) => reference.type !== "skill" || !environment.renderedSkills.has(reference.id),
     ),
   };
+  writeCachedRender(cacheKey, result);
+  return result;
 }

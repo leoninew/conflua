@@ -227,7 +227,6 @@
   import {
     DAG_MAX_SCALE,
     DAG_MIN_SCALE,
-    taskDagLineage,
     type TaskDagEdge,
     type TaskDagGroup,
     type TaskDagNode,
@@ -319,12 +318,56 @@
       ),
   );
 
+  const reverseDeps = computed(() => {
+    const reverse = new Map<string, string[]>();
+    const index = byId.value;
+    for (const task of props.tasks) {
+      for (const depId of task.dependsOnTaskIds) {
+        if (depId === task.id || !index.has(depId)) {
+          continue;
+        }
+        const list = reverse.get(depId);
+        if (list) {
+          list.push(task.id);
+        } else {
+          reverse.set(depId, [task.id]);
+        }
+      }
+    }
+    return reverse;
+  });
+
   const activeFocus = computed(() => {
     const id = focusedNodeId.value;
-    if (!id || !byId.value.has(id)) {
+    const index = byId.value;
+    if (!id || !index.has(id)) {
       return null;
     }
-    const { ancestors, descendants } = taskDagLineage(props.tasks, id);
+    const ancestors = new Set<string>();
+    const pendingUp = [...(index.get(id)?.dependsOnTaskIds ?? [])];
+    while (pendingUp.length) {
+      const current = pendingUp.pop()!;
+      if (current === id || ancestors.has(current) || !index.has(current)) {
+        continue;
+      }
+      ancestors.add(current);
+      for (const depId of index.get(current)!.dependsOnTaskIds) {
+        pendingUp.push(depId);
+      }
+    }
+    const descendants = new Set<string>();
+    const reverse = reverseDeps.value;
+    const pendingDown = [...(reverse.get(id) ?? [])];
+    while (pendingDown.length) {
+      const current = pendingDown.pop()!;
+      if (current === id || descendants.has(current) || !index.has(current)) {
+        continue;
+      }
+      descendants.add(current);
+      for (const nextId of reverse.get(current) ?? []) {
+        pendingDown.push(nextId);
+      }
+    }
     const upSet = new Set<string>([id, ...ancestors]);
     const downSet = new Set<string>([id, ...descendants]);
     return { id, ancestors, descendants, upSet, downSet };

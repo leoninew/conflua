@@ -49,6 +49,7 @@ export type ReadonlyTerminalViewport = {
 
 export const HIDE_CURSOR_SEQUENCE = "\u001b[?25l";
 export const MAX_TERMINAL_PENDING_BYTES = 4 * 1024 * 1024;
+export const MAX_TERMINAL_WRITE_BATCH_BYTES = 256 * 1024;
 export const TERMINAL_RESIZE_DEBOUNCE_MS = 80;
 
 export function createReadonlyTerminalViewport<TAddon extends FitAddonLike = FitAddonLike>(
@@ -64,6 +65,7 @@ export function createReadonlyTerminalViewport<TAddon extends FitAddonLike = Fit
   terminal.loadAddon(fitAddon);
 
   const writeQueue: Uint8Array[] = [];
+  let queueHead = 0;
   let pending = 0;
   let writing = false;
   let pendingReset = false;
@@ -71,6 +73,64 @@ export function createReadonlyTerminalViewport<TAddon extends FitAddonLike = Fit
   let opened = false;
   let observer: ResizeObserverLike | undefined;
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function clearQueue(): void {
+    writeQueue.length = 0;
+    queueHead = 0;
+  }
+
+  function dequeueMergedBatch(): Uint8Array | undefined {
+    const remaining = writeQueue.length - queueHead;
+    if (remaining <= 0) {
+      return undefined;
+    }
+    const first = writeQueue[queueHead]!;
+    if (remaining === 1 || first.byteLength >= MAX_TERMINAL_WRITE_BATCH_BYTES) {
+      queueHead += 1;
+      if (queueHead >= writeQueue.length) {
+        clearQueue();
+      } else if (queueHead >= 64) {
+        writeQueue.splice(0, queueHead);
+        queueHead = 0;
+      }
+      return first;
+    }
+
+    let count = 1;
+    let totalBytes = first.byteLength;
+    while (queueHead + count < writeQueue.length) {
+      const candidate = writeQueue[queueHead + count]!;
+      if (totalBytes + candidate.byteLength > MAX_TERMINAL_WRITE_BATCH_BYTES) {
+        break;
+      }
+      totalBytes += candidate.byteLength;
+      count += 1;
+    }
+
+    if (count === 1) {
+      queueHead += 1;
+      if (queueHead >= writeQueue.length) {
+        clearQueue();
+      }
+      return first;
+    }
+
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (let i = 0; i < count; i += 1) {
+      const chunk = writeQueue[queueHead + i]!;
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    queueHead += count;
+    if (queueHead >= writeQueue.length) {
+      clearQueue();
+    } else if (queueHead >= 64) {
+      writeQueue.splice(0, queueHead);
+      queueHead = 0;
+    }
+    return merged;
+  }
 
   function hideCursor(): void {
     if (!disposed) {
@@ -91,7 +151,7 @@ export function createReadonlyTerminalViewport<TAddon extends FitAddonLike = Fit
     if (disposed || writing || pendingReset) {
       return;
     }
-    const next = writeQueue.shift();
+    const next = dequeueMergedBatch();
     if (!next) {
       return;
     }
@@ -104,7 +164,7 @@ export function createReadonlyTerminalViewport<TAddon extends FitAddonLike = Fit
       }
       if (pendingReset) {
         applyPendingReset();
-      } else if (writeQueue.length === 0) {
+      } else if (writeQueue.length - queueHead === 0) {
         hideCursor();
       }
       drainWrites();
@@ -202,7 +262,7 @@ export function createReadonlyTerminalViewport<TAddon extends FitAddonLike = Fit
       if (disposed) {
         return;
       }
-      writeQueue.length = 0;
+      clearQueue();
       pending = 0;
       pendingReset = true;
       applyPendingReset();
@@ -217,7 +277,7 @@ export function createReadonlyTerminalViewport<TAddon extends FitAddonLike = Fit
         return;
       }
       disposed = true;
-      writeQueue.length = 0;
+      clearQueue();
       pending = 0;
       pendingReset = false;
       if (resizeTimer !== undefined) {

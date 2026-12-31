@@ -1,10 +1,12 @@
 package cn.preflite.conflua;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.Base64;
@@ -118,5 +120,36 @@ public final class AndroidMediaHelperTest {
         AndroidMediaHelper.cleanupStaleFiles(dir, AndroidMediaHelper.STALE_CACHE_AGE_MS, now);
         assertFalse(stale.exists());
         assertTrue(fresh.exists());
+    }
+
+    @Test
+    public void streamsLargeMultiChunkBase64WithWhitespaceDirectlyToOutputStream() throws Exception {
+        byte[] payload = new byte[48 * 1024 + 17];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) ((i * 31 + 7) & 0xFF);
+        }
+        String rawB64 = Base64.getEncoder().encodeToString(payload);
+        StringBuilder formatted = new StringBuilder(rawB64.length() + 1024);
+        for (int i = 0; i < rawB64.length(); i += 76) {
+            formatted.append(rawB64, i, Math.min(rawB64.length(), i + 76)).append("\r\n");
+        }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        AndroidMediaHelper.StreamDecodeResult streamed = AndroidMediaHelper.decodeMediaToStream(
+            formatted.toString(), "image/png", "large_shot.png", out
+        );
+        assertTrue(streamed.isOk());
+        assertEquals(payload.length, streamed.bytesWritten);
+        assertEquals("image/png", streamed.mimeType);
+        assertEquals("large_shot.png", streamed.fileName);
+        assertArrayEquals(payload, out.toByteArray());
+
+        // Mid-stream non-ASCII / illegal characters fail cleanly without throwing.
+        ByteArrayOutputStream badOut = new ByteArrayOutputStream();
+        AndroidMediaHelper.StreamDecodeResult badNonAscii = AndroidMediaHelper.decodeMediaToStream(
+            "AAAA\u4E2DAAA", "image/png", "bad.png", badOut
+        );
+        assertFalse(badNonAscii.isOk());
+        assertEquals("invalid_media", badNonAscii.errorCode);
     }
 }

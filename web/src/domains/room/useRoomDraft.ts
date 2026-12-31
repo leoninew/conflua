@@ -1,8 +1,10 @@
-import { ref, watch } from "vue";
+import { onScopeDispose, ref, watch } from "vue";
 
 import type { ComposerDraft } from "@/domains/room/composerMemberMention";
 import type { MessageDraft } from "@/services/roomApi";
 import { createMessageDraftStorage } from "@/stores/messageDrafts";
+
+const DRAFT_PERSIST_DEBOUNCE_MS = 300;
 
 export function draftSnapshot(draft: ComposerDraft): string {
   return JSON.stringify([
@@ -15,9 +17,88 @@ export function draftSnapshot(draft: ComposerDraft): string {
   ]);
 }
 
+function hasPersistableDraftContent(draft: ComposerDraft): boolean {
+  return Boolean(
+    draft.content ||
+    draft.mentionedMemberIds.length ||
+    draft.mentionedGroupIds?.length ||
+    draft.capabilities?.length ||
+    draft.replyToMessageId,
+  );
+}
+
 export function useRoomDraft(storage = createMessageDraftStorage()) {
   const drafts = ref<Record<string, ComposerDraft>>({});
   const currentScope = ref<string>();
+  let persistTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingScope: string | undefined;
+
+  function persistScopeNow(scope: string): void {
+    const draft = drafts.value[scope];
+    if (!draft) {
+      return;
+    }
+    if (hasPersistableDraftContent(draft)) {
+      storage.save(scope, draft);
+    } else {
+      storage.remove(scope);
+    }
+  }
+
+  function clearPersistTimer(): void {
+    if (persistTimer !== undefined) {
+      clearTimeout(persistTimer);
+      persistTimer = undefined;
+    }
+  }
+
+  function flush(targetScope?: string): void {
+    const scopeToFlush = targetScope ?? pendingScope;
+    if (!scopeToFlush) {
+      clearPersistTimer();
+      return;
+    }
+    if (pendingScope === scopeToFlush) {
+      clearPersistTimer();
+      pendingScope = undefined;
+      persistScopeNow(scopeToFlush);
+    } else if (targetScope) {
+      persistScopeNow(targetScope);
+    }
+  }
+
+  function schedulePersist(scope: string): void {
+    if (pendingScope && pendingScope !== scope) {
+      flush(pendingScope);
+    }
+    pendingScope = scope;
+    clearPersistTimer();
+    persistTimer = setTimeout(() => {
+      persistTimer = undefined;
+      const scopeToPersist = pendingScope;
+      pendingScope = undefined;
+      if (scopeToPersist) {
+        persistScopeNow(scopeToPersist);
+      }
+    }, DRAFT_PERSIST_DEBOUNCE_MS);
+  }
+
+  function onPageHide(): void {
+    flush();
+  }
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("beforeunload", onPageHide);
+  }
+
+  onScopeDispose(() => {
+    flush();
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("beforeunload", onPageHide);
+    }
+  });
 
   watch(
     () => (currentScope.value ? drafts.value[currentScope.value] : undefined),
@@ -26,22 +107,13 @@ export function useRoomDraft(storage = createMessageDraftStorage()) {
       if (!scope || !draft) {
         return;
       }
-      if (
-        draft.content ||
-        draft.mentionedMemberIds.length ||
-        draft.mentionedGroupIds?.length ||
-        draft.capabilities?.length ||
-        draft.replyToMessageId
-      ) {
-        storage.save(scope, draft);
-      } else {
-        storage.remove(scope);
-      }
+      schedulePersist(scope);
     },
     { deep: true, flush: "sync" },
   );
 
   function open(scope: string): void {
+    flush();
     currentScope.value = undefined;
     const saved = drafts.value[scope] ?? storage.load(scope);
     drafts.value[scope] = saved
@@ -64,6 +136,9 @@ export function useRoomDraft(storage = createMessageDraftStorage()) {
   }
 
   function finish(scope: string, sent: MessageDraft, snapshot: string): boolean {
+    if (pendingScope === scope) {
+      flush(scope);
+    }
     const saved = storage.load(scope);
     const editing = drafts.value[scope];
     if (
@@ -79,6 +154,10 @@ export function useRoomDraft(storage = createMessageDraftStorage()) {
       ...(sent.mentionedGroupIds?.length ? { mentionedGroupIds: [...sent.mentionedGroupIds] } : {}),
     };
     drafts.value[scope] = draft;
+    if (pendingScope === scope) {
+      clearPersistTimer();
+      pendingScope = undefined;
+    }
     if (draft.mentionedMemberIds.length || draft.mentionedGroupIds?.length) {
       storage.save(scope, draft);
     } else {
@@ -88,9 +167,11 @@ export function useRoomDraft(storage = createMessageDraftStorage()) {
   }
 
   function reset(): void {
+    clearPersistTimer();
+    pendingScope = undefined;
     currentScope.value = undefined;
     drafts.value = {};
   }
 
-  return { drafts, open, finish, reset };
+  return { drafts, open, finish, flush, reset };
 }

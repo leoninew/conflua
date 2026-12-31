@@ -56,10 +56,26 @@ ANDROID_VERSION_CODE_RE = re.compile(
 )
 TAURI_CONFIG_FILE = "desktop/tauri.conf.json"
 TAURI_CARGO_TOML = "desktop/Cargo.toml"
-TAURI_CARGO_LOCK = "desktop/Cargo.lock"
+WORKSPACE_CARGO_TOML = "Cargo.toml"
+TAURI_CARGO_LOCK = "Cargo.lock"
 TAURI_PACKAGE_NAME = "conflua-desktop"
+WORKSPACE_PACKAGE_NAMES: tuple[str, ...] = (
+    TAURI_PACKAGE_NAME,
+    "conflua-domain",
+    "conflua-storage",
+    "conflua-workspace",
+    "conflua-desktop-host",
+    "conflua-remote",
+    "conflua-runtimes",
+    "conflua-http",
+    "conflua-server",
+    "conflua-cli",
+)
 TOML_SECTION_HEADER_RE = re.compile(rb"^[ \t]*\[", re.MULTILINE)
 TOML_PACKAGE_HEADER_RE = re.compile(rb"^[ \t]*\[package\][ \t]*(?:#.*)?\r?$", re.MULTILINE)
+TOML_WORKSPACE_PACKAGE_HEADER_RE = re.compile(
+    rb"^[ \t]*\[workspace\.package\][ \t]*(?:#.*)?\r?$", re.MULTILINE
+)
 CARGO_LOCK_PACKAGE_HEADER_RE = re.compile(rb"^[ \t]*\[\[package\]\][ \t]*\r?$", re.MULTILINE)
 TOML_VERSION_RE = re.compile(rb'^([ \t]*version[ \t]*=[ \t]*")([^"]+)("[ \t]*\r?)$', re.MULTILINE)
 COMMIT_FIELD_COUNT = 3
@@ -284,20 +300,26 @@ def prepare_tauri_config_version_update(
 
 
 def prepare_cargo_toml_version_update(
-    path: Path, repository: Path, version: str
+    path: Path,
+    repository: Path,
+    version: str,
+    *,
+    workspace_package: bool = False,
 ) -> tuple[str, bytes, bytes]:
     relative_path = path.relative_to(repository).as_posix()
     if not path.is_file():
         raise RuntimeError(f"target repository has no Cargo manifest: {relative_path}")
     original = path.read_bytes()
-    headers = list(TOML_PACKAGE_HEADER_RE.finditer(original))
+    header_re = TOML_WORKSPACE_PACKAGE_HEADER_RE if workspace_package else TOML_PACKAGE_HEADER_RE
+    section_label = "[workspace.package]" if workspace_package else "[package]"
+    headers = list(header_re.finditer(original))
     if len(headers) != 1:
-        raise RuntimeError(f"expected one [package] section in {relative_path}")
+        raise RuntimeError(f"expected one {section_label} section in {relative_path}")
     body_start, body_end = _section_span(original, headers[0])
     section = original[body_start:body_end]
     matches = list(TOML_VERSION_RE.finditer(section))
     if len(matches) != 1:
-        raise RuntimeError(f"expected one [package] version in {relative_path}")
+        raise RuntimeError(f"expected one {section_label} version in {relative_path}")
     match = matches[0]
     previous = match.group(2).decode("utf-8")
     if previous == version:
@@ -314,36 +336,59 @@ def prepare_cargo_lock_version_update(
     version: str,
     *,
     package_name: str = TAURI_PACKAGE_NAME,
+    extra_package_names: tuple[str, ...] = WORKSPACE_PACKAGE_NAMES[1:],
 ) -> tuple[str, bytes, bytes]:
     relative_path = path.relative_to(repository).as_posix()
     if not path.is_file():
         raise RuntimeError(f"target repository has no Cargo lockfile: {relative_path}")
     original = path.read_bytes()
-    name_re = re.compile(
-        rf'^[ \t]*name[ \t]*=[ \t]*"{re.escape(package_name)}"[ \t]*\r?$'.encode(),
-        re.MULTILINE,
-    )
-    target_spans: list[tuple[int, int]] = []
-    for header in CARGO_LOCK_PACKAGE_HEADER_RE.finditer(original):
-        body_start, body_end = _section_span(original, header)
-        if name_re.search(original[body_start:body_end]) is not None:
-            target_spans.append((body_start, body_end))
-    if len(target_spans) != 1:
-        raise RuntimeError(
-            f"expected one [[package]] entry for {package_name!r} in {relative_path}"
+
+    def _find_package_version_span(
+        content: bytes, target_name: str, *, required: bool
+    ) -> tuple[int, int, str] | None:
+        name_re = re.compile(
+            rf'^[ \t]*name[ \t]*=[ \t]*"{re.escape(target_name)}"[ \t]*\r?$'.encode(),
+            re.MULTILINE,
         )
-    body_start, body_end = target_spans[0]
-    section = original[body_start:body_end]
-    matches = list(TOML_VERSION_RE.finditer(section))
-    if len(matches) != 1:
-        raise RuntimeError(f"expected one version field for {package_name!r} in {relative_path}")
-    match = matches[0]
-    previous = match.group(2).decode("utf-8")
-    if previous == version:
+        target_spans: list[tuple[int, int]] = []
+        for header in CARGO_LOCK_PACKAGE_HEADER_RE.finditer(content):
+            body_start, body_end = _section_span(content, header)
+            if name_re.search(content[body_start:body_end]) is not None:
+                target_spans.append((body_start, body_end))
+        if not target_spans and not required:
+            return None
+        if len(target_spans) != 1:
+            raise RuntimeError(
+                f"expected one [[package]] entry for {target_name!r} in {relative_path}"
+            )
+        body_start, body_end = target_spans[0]
+        section = content[body_start:body_end]
+        matches = list(TOML_VERSION_RE.finditer(section))
+        if len(matches) != 1:
+            raise RuntimeError(f"expected one version field for {target_name!r} in {relative_path}")
+        match = matches[0]
+        return (
+            body_start + match.start(2),
+            body_start + match.end(2),
+            match.group(2).decode("utf-8"),
+        )
+
+    primary = _find_package_version_span(original, package_name, required=True)
+    assert primary is not None
+    previous = primary[2]
+    replacements: list[tuple[int, int]] = [(primary[0], primary[1])]
+    for extra in extra_package_names:
+        found = _find_package_version_span(original, extra, required=False)
+        if found is not None:
+            replacements.append((found[0], found[1]))
+
+    updated = original
+    version_bytes = version.encode("utf-8")
+    for start, end in sorted(replacements, reverse=True):
+        if updated[start:end] != version_bytes:
+            updated = updated[:start] + version_bytes + updated[end:]
+    if updated == original:
         return previous, original, original
-    start = body_start + match.start(2)
-    end = body_start + match.end(2)
-    updated = original[:start] + version.encode("utf-8") + original[end:]
     return previous, original, updated
 
 
@@ -376,6 +421,7 @@ def apply_version(repository: Path, version: str) -> None:
     )
     tauri_config_path = repository / TAURI_CONFIG_FILE
     cargo_toml_path = repository / TAURI_CARGO_TOML
+    workspace_cargo_toml_path = repository / WORKSPACE_CARGO_TOML
     cargo_lock_path = repository / TAURI_CARGO_LOCK
     desktop_updates = {
         tauri_config_path: prepare_tauri_config_version_update(
@@ -384,6 +430,10 @@ def apply_version(repository: Path, version: str) -> None:
         cargo_toml_path: prepare_cargo_toml_version_update(cargo_toml_path, repository, version),
         cargo_lock_path: prepare_cargo_lock_version_update(cargo_lock_path, repository, version),
     }
+    if workspace_cargo_toml_path.is_file():
+        desktop_updates[workspace_cargo_toml_path] = prepare_cargo_toml_version_update(
+            workspace_cargo_toml_path, repository, version, workspace_package=True
+        )
 
     version_updates = package_updates | agent_updates | plugin_updates | desktop_updates
     all_writes: dict[Path, tuple[bytes, bytes]] = {

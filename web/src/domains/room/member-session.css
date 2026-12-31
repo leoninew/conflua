@@ -33,6 +33,23 @@
   min-width: 0;
 }
 
+.setup-external-option {
+  display: grid;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid hsl(var(--border));
+  border-radius: 6px;
+  background: hsl(var(--muted) / 0.35);
+}
+
+.setup-external-checkbox {
+  justify-content: flex-start;
+  gap: 8px;
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-body);
+  color: hsl(var(--foreground));
+}
+
 .member-session-dialog .field-hint {
   margin: 0;
   color: hsl(var(--muted-foreground));

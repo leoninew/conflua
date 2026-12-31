@@ -194,11 +194,12 @@
                     align="end"
                     :side-offset="4"
                     :collision-padding="12"
+                    @close-auto-focus="handleMenuCloseAutoFocus"
                   >
                     <template v-if="item.value.kind === 'default'">
                       <DropdownMenuItem
                         class="room-menu-action"
-                        @select="$emit('viewDetails', item.value.channel)"
+                        @select="handleViewDetails(item.value.channel)"
                       >
                         <AppIcon name="info" />{{ t("timeline.view") }}
                       </DropdownMenuItem>
@@ -221,7 +222,7 @@
                     <template v-else-if="item.value.kind === 'custom'">
                       <DropdownMenuItem
                         class="room-menu-action"
-                        @select="$emit('viewDetails', item.value.channel)"
+                        @select="handleViewDetails(item.value.channel)"
                       >
                         <AppIcon name="info" />{{ t("timeline.view") }}
                       </DropdownMenuItem>
@@ -263,7 +264,7 @@
                     <template v-else-if="item.value.kind === 'archived'">
                       <DropdownMenuItem
                         class="room-menu-action"
-                        @select="$emit('viewDetails', item.value.channel)"
+                        @select="handleViewDetails(item.value.channel)"
                       >
                         <AppIcon name="info" />{{ t("timeline.view") }}
                       </DropdownMenuItem>
@@ -540,6 +541,7 @@
 
   const draggingKey = ref<string>();
   const openMenuKey = ref<string | null>(null);
+  let skipMenuCloseAutoFocus = false;
   const dropTarget = ref<{ key: string; placement: ChannelDropPlacement }>();
   const draggingNode = computed(() =>
     draggingKey.value ? findChannelTreeNode(channelTree.value, draggingKey.value) : undefined,
@@ -547,12 +549,26 @@
 
   function setRowMenuOpen(key: string, open: boolean): void {
     if (open) {
+      skipMenuCloseAutoFocus = false;
       openMenuKey.value = key;
       return;
     }
     if (openMenuKey.value === key) {
       openMenuKey.value = null;
     }
+  }
+
+  function handleMenuCloseAutoFocus(event: Event): void {
+    if (!skipMenuCloseAutoFocus) {
+      return;
+    }
+    skipMenuCloseAutoFocus = false;
+    event.preventDefault();
+  }
+
+  function handleViewDetails(channel: Channel): void {
+    skipMenuCloseAutoFocus = true;
+    emit("viewDetails", channel);
   }
 
   function isChannelTooltipDisabled(channel: Channel): boolean {

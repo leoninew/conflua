@@ -2,6 +2,8 @@ package cn.preflite.conflua;
 
 import android.app.Activity;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,6 +18,64 @@ final class LocalHubCoordinator {
     private static final long HUB_EXIT_DURATION_MS = 150L;
     private static final int HUB_ENTER_OFFSET_DP = 14;
     private static final int HUB_EXIT_OFFSET_DP = 10;
+    static final long IDLE_RECLAIM_DELAY_MS = 60_000L;
+
+    interface Scheduler {
+        void schedule(Runnable task, long delayMs);
+
+        void cancel(Runnable task);
+    }
+
+    static final class IdleReclaimer {
+        private final Scheduler scheduler;
+        private final long delayMs;
+        private long generation;
+        private Runnable pendingTask;
+
+        IdleReclaimer(Scheduler scheduler, long delayMs) {
+            if (scheduler == null) {
+                throw new IllegalArgumentException("scheduler is required");
+            }
+            if (delayMs <= 0L) {
+                throw new IllegalArgumentException("delayMs must be positive");
+            }
+            this.scheduler = scheduler;
+            this.delayMs = delayMs;
+        }
+
+        void schedule(Runnable onIdle) {
+            cancel();
+            if (onIdle == null) {
+                return;
+            }
+            long expectedGen = ++generation;
+            Runnable task = () -> {
+                if (generation != expectedGen) {
+                    return;
+                }
+                pendingTask = null;
+                onIdle.run();
+            };
+            pendingTask = task;
+            scheduler.schedule(task, delayMs);
+        }
+
+        void cancel() {
+            generation++;
+            if (pendingTask != null) {
+                scheduler.cancel(pendingTask);
+                pendingTask = null;
+            }
+        }
+
+        boolean isScheduled() {
+            return pendingTask != null;
+        }
+
+        long delayMs() {
+            return delayMs;
+        }
+    }
 
     interface Host {
         DeviceConnectionController connectionController();
@@ -69,6 +129,7 @@ final class LocalHubCoordinator {
     private final ServerProfiles profiles;
     private final ColdSplashOverlay coldSplash;
     private final Host host;
+    private final IdleReclaimer idleReclaimer;
     private final Map<String, String> endpointLiveStatuses = new LinkedHashMap<>();
     private LocalHubPage localHub;
     private boolean localHubVisible;
@@ -83,10 +144,37 @@ final class LocalHubCoordinator {
         ColdSplashOverlay coldSplash,
         Host host
     ) {
+        this(activity, profiles, coldSplash, host, createMainLooperScheduler(), IDLE_RECLAIM_DELAY_MS);
+    }
+
+    LocalHubCoordinator(
+        Activity activity,
+        ServerProfiles profiles,
+        ColdSplashOverlay coldSplash,
+        Host host,
+        Scheduler scheduler,
+        long idleReclaimDelayMs
+    ) {
         this.activity = activity;
         this.profiles = profiles;
         this.coldSplash = coldSplash;
         this.host = host;
+        this.idleReclaimer = new IdleReclaimer(scheduler, idleReclaimDelayMs);
+    }
+
+    private static Scheduler createMainLooperScheduler() {
+        Handler handler = new Handler(Looper.getMainLooper());
+        return new Scheduler() {
+            @Override
+            public void schedule(Runnable task, long delayMs) {
+                handler.postDelayed(task, delayMs);
+            }
+
+            @Override
+            public void cancel(Runnable task) {
+                handler.removeCallbacks(task);
+            }
+        };
     }
 
     private boolean isUiAlive() {
@@ -319,6 +407,7 @@ final class LocalHubCoordinator {
     }
 
     void show(String view, boolean canReturn, LocalHubPage.Notice notice) {
+        idleReclaimer.cancel();
         host.cancelLoadTimeout();
         if (!isUiAlive()) {
             return;
@@ -403,8 +492,10 @@ final class LocalHubCoordinator {
         failedUrl = null;
         host.setMainWebViewVisibility(View.VISIBLE);
         if (localHub == null) {
+            idleReclaimer.cancel();
             return;
         }
+        idleReclaimer.schedule(this::reclaimIdleHub);
         localHub.animate().cancel();
         if (!animate || !wasVisible) {
             localHub.setVisibility(View.GONE);
@@ -428,6 +519,7 @@ final class LocalHubCoordinator {
     }
 
     void destroy() {
+        idleReclaimer.cancel();
         localHubVisible = false;
         localHubTransitionGen++;
         DeviceConnectionController controller = host.connectionController();
@@ -437,6 +529,22 @@ final class LocalHubCoordinator {
         }
         failedUrl = null;
         if (localHub == null) {
+            return;
+        }
+        localHub.animate().cancel();
+        if (localHub.getParent() instanceof ViewGroup parent) {
+            parent.removeView(localHub);
+        }
+        localHub.destroy();
+        localHub = null;
+    }
+
+    private void reclaimIdleHub() {
+        if (!isUiAlive() || localHub == null || localHubVisible) {
+            return;
+        }
+        if (host.isBackgroundReloadActive()) {
+            idleReclaimer.schedule(this::reclaimIdleHub);
             return;
         }
         localHub.animate().cancel();

@@ -1,7 +1,15 @@
 <template>
   <section class="task-workspace" :aria-label="t('tasks.panel')">
     <div class="task-filter-bar">
-      <div class="task-filters">
+      <div
+        ref="taskFilters"
+        class="task-filters"
+        :class="{
+          'has-overflow-start': filtersOverflowStart,
+          'has-overflow-end': filtersOverflowEnd,
+        }"
+        @scroll="syncFilterScrollFade"
+      >
         <button
           v-for="option in filters"
           :key="option.value"
@@ -50,7 +58,11 @@
       <table v-if="rows.length" class="task-tree" role="table" :aria-label="t('tasks.panel')">
         <colgroup>
           <col class="task-title-col" />
-          <col :span="readonly ? 4 : 5" />
+          <col class="task-assignee-col" />
+          <col class="task-status-col" />
+          <col class="task-elapsed-col" />
+          <col class="task-dependencies-col" />
+          <col v-if="!readonly" class="task-actions-col" />
         </colgroup>
         <thead role="rowgroup">
           <tr role="row">
@@ -64,79 +76,77 @@
         </thead>
         <tbody role="rowgroup">
           <tr
-            v-for="{ task, depth, hiddenParentId, hasChildren } in rows"
-            :key="task.id"
+            v-for="row in rows"
+            :key="row.task.id"
             class="task-row"
             role="row"
-            :class="{ 'is-active': task.id === selectedTaskId }"
-            @click="emit('select', task.id)"
+            :class="{ 'is-active': row.task.id === selectedTaskId }"
+            @click="emit('select', row.task.id)"
           >
             <td class="task-title-cell" role="cell">
               <div
                 class="task-name-cell"
-                :style="{ paddingInlineStart: `min(${Math.min(depth, 5) * 20}px, 30%)` }"
+                :style="{ paddingInlineStart: `min(${Math.min(row.depth, 5) * 20}px, 30%)` }"
               >
                 <button
-                  v-if="hasChildren"
+                  v-if="row.hasChildren"
                   type="button"
                   class="icon-button task-chevron"
                   :aria-label="t('tasks.toggleChildren')"
-                  :aria-expanded="!collapsedIds.has(task.id)"
-                  @click.stop="toggleChildren(task.id)"
+                  :aria-expanded="!collapsedIds.has(row.task.id)"
+                  @click.stop="toggleChildren(row.task.id)"
                 >
                   <AppIcon name="chevron" />
                 </button>
-                <span v-else class="task-chevron" aria-hidden="true" />
+                <span
+                  v-else-if="!mobile"
+                  class="task-chevron task-chevron-spacer"
+                  aria-hidden="true"
+                />
                 <button
                   type="button"
                   class="task-row-label"
-                  :data-task-id="task.id"
-                  :aria-current="task.id === selectedTaskId ? 'true' : undefined"
-                  :title="task.title"
-                  @click.stop="emit('select', task.id)"
+                  :data-task-id="row.task.id"
+                  :aria-current="row.task.id === selectedTaskId ? 'true' : undefined"
+                  :title="row.task.title"
+                  @click.stop="emit('select', row.task.id)"
                 >
-                  <span class="task-seq">T{{ task.seq }}</span>
-                  <span class="task-title">{{ task.title }}</span>
+                  <span class="task-seq">T{{ row.task.seq }}</span>
+                  <span class="task-title">{{ row.task.title }}</span>
                 </button>
-                <span v-if="hiddenParentId" class="task-tag" :title="parentLabel(hiddenParentId)">
-                  {{ parentLabel(hiddenParentId) }}
+                <span v-if="row.parentTagLabel" class="task-tag" :title="row.parentTagLabel">
+                  {{ row.parentTagLabel }}
                 </span>
               </div>
             </td>
             <td class="task-owner-cell" role="cell">
-              <span
-                class="task-owner"
-                :title="task.assigneeMemberId ? memberName(task.assigneeMemberId) : undefined"
-                >{{
-                  task.assigneeMemberId ? memberName(task.assigneeMemberId) : t("tasks.unassigned")
-                }}</span
-              >
+              <span class="task-owner" :title="row.assigneeTitle">{{ row.assigneeLabel }}</span>
             </td>
             <td role="cell">
               <span
                 v-if="readonly"
                 class="status-badge task-status-badge"
-                :data-tone="taskStatusTone(task.status)"
-                >{{ t(`tasks.states.${task.status}`) }}</span
+                :data-tone="row.statusTone"
+                >{{ row.statusLabel }}</span
               >
               <DropdownMenuRoot v-else>
                 <DropdownMenuTrigger as-child :disabled="saving">
                   <button
                     type="button"
                     class="status-badge task-status-badge"
-                    :data-tone="taskStatusTone(task.status)"
-                    :aria-label="`${t('tasks.changeStatus', { seq: task.seq })} · ${t(`tasks.states.${task.status}`)}`"
-                    :title="t('tasks.changeStatus', { seq: task.seq })"
+                    :data-tone="row.statusTone"
+                    :aria-label="`${t('tasks.changeStatus', { seq: row.task.seq })} · ${row.statusLabel}`"
+                    :title="t('tasks.changeStatus', { seq: row.task.seq })"
                     @click.stop
                   >
-                    {{ t(`tasks.states.${task.status}`) }}
+                    {{ row.statusLabel }}
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuPortal>
                   <DropdownMenuContent class="app-select-content task-status-menu" :side-offset="4">
                     <DropdownMenuRadioGroup
-                      :model-value="task.status"
-                      @update:model-value="(status) => changeStatus(task, status)"
+                      :model-value="row.task.status"
+                      @update:model-value="(status) => changeStatus(row.task, status)"
                     >
                       <DropdownMenuRadioItem
                         v-for="status in taskStatuses"
@@ -151,23 +161,33 @@
                 </DropdownMenuPortal>
               </DropdownMenuRoot>
             </td>
-            <td class="task-meta task-elapsed" role="cell">
-              {{ formatTaskElapsed(task, locale) }}
+            <td
+              v-if="!mobile || row.hasElapsed"
+              class="task-meta task-elapsed"
+              :class="{ 'task-cell-empty': !row.hasElapsed }"
+              role="cell"
+            >
+              {{ row.elapsed }}
             </td>
-            <td class="task-dependencies-cell" role="cell">
-              <div v-if="task.dependsOnTaskIds.length" class="task-dependencies">
+            <td
+              v-if="!mobile || row.dependencies.length > 0"
+              class="task-dependencies-cell"
+              :class="{ 'task-cell-empty': row.dependencies.length === 0 }"
+              role="cell"
+            >
+              <div v-if="row.dependencies.length" class="task-dependencies">
                 <button
-                  v-for="id in task.dependsOnTaskIds"
-                  :key="id"
+                  v-for="dep in row.dependencies"
+                  :key="dep.id"
                   type="button"
                   class="task-tag"
-                  :class="byId.get(id)?.status === 'done' ? 'task-done' : 'task-warning'"
-                  :title="dependencyTitle(id)"
-                  :aria-label="dependencyTitle(id)"
-                  :disabled="!byId.has(id)"
-                  @click.stop="selectDependency(id)"
+                  :class="dep.statusClass"
+                  :title="dep.title"
+                  :aria-label="dep.title"
+                  :disabled="dep.disabled"
+                  @click.stop="selectDependency(dep.id)"
                 >
-                  T{{ byId.get(id)?.seq ?? id }}
+                  {{ dep.label }}
                 </button>
               </div>
               <span v-else class="task-meta">—</span>
@@ -180,8 +200,8 @@
                       type="button"
                       class="icon-button task-menu-button"
                       :disabled="saving"
-                      :aria-label="t('tasks.manage', { seq: task.seq })"
-                      :title="t('tasks.manage', { seq: task.seq })"
+                      :aria-label="t('tasks.manage', { seq: row.task.seq })"
+                      :title="t('tasks.manage', { seq: row.task.seq })"
                       @click.stop
                     >
                       <AppIcon name="more" />
@@ -190,7 +210,7 @@
                   <DropdownMenuPortal>
                     <DropdownMenuContent
                       class="room-switcher-menu"
-                      :aria-label="t('tasks.manage', { seq: task.seq })"
+                      :aria-label="t('tasks.manage', { seq: row.task.seq })"
                       side="bottom"
                       align="end"
                       :side-offset="4"
@@ -199,21 +219,21 @@
                       <DropdownMenuItem
                         class="room-menu-action"
                         :disabled="saving"
-                        @select="emit('addSubtask', task.id)"
+                        @select="emit('addSubtask', row.task.id)"
                       >
                         <AppIcon name="plus" />{{ t("tasks.newSubtask") }}
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         class="room-menu-action"
                         :disabled="saving"
-                        @select="emit('edit', task)"
+                        @select="emit('edit', row.task)"
                       >
                         <AppIcon name="edit" />{{ t("common.edit") }}
                       </DropdownMenuItem>
                       <DropdownMenuItem
                         class="room-menu-action room-menu-danger"
                         :disabled="saving"
-                        @select="emit('delete', task)"
+                        @select="emit('delete', row.task)"
                       >
                         <AppIcon name="trash" />{{ t("common.delete") }}
                       </DropdownMenuItem>
@@ -265,7 +285,7 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
-  import { computed, nextTick, onBeforeUnmount, ref } from "vue";
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
@@ -280,6 +300,7 @@
   import { usePanelPreferencesStore } from "@/stores/panelPreferences";
 
   const props = defineProps<{
+    channelId?: string;
     readonly?: boolean;
     tasks: Task[];
     selectedTaskId?: string;
@@ -302,6 +323,10 @@
   const panelPreferences = usePanelPreferencesStore();
   const viewMode = computed(() => panelPreferences.taskView);
   const statusFilter = ref<TaskStatus | "all">("all");
+  const taskFilters = ref<HTMLElement>();
+  const filtersOverflowStart = ref(false);
+  const filtersOverflowEnd = ref(false);
+  let filterResizeObserver: ResizeObserver | undefined;
   const taskList = ref<HTMLElement>();
   const mobileQuery =
     typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -312,14 +337,47 @@
   const collapsedIds = computed(() =>
     resolveCollapsedTaskIds(props.tasks, mobile.value, collapsedOverrides.value),
   );
+  function syncFilterScrollFade(): void {
+    const el = taskFilters.value;
+    if (!el) {
+      return;
+    }
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    filtersOverflowStart.value = maxScroll > 2 && el.scrollLeft > 2;
+    filtersOverflowEnd.value = maxScroll > 2 && el.scrollLeft < maxScroll - 2;
+  }
   function syncViewport(): void {
     if (mobileQuery) {
       mobile.value = mobileQuery.matches;
     }
+    void nextTick(syncFilterScrollFade);
   }
   mobileQuery?.addEventListener("change", syncViewport);
+  onMounted(() => {
+    syncFilterScrollFade();
+    if (typeof ResizeObserver !== "undefined" && taskFilters.value) {
+      filterResizeObserver = new ResizeObserver(syncFilterScrollFade);
+      filterResizeObserver.observe(taskFilters.value);
+    }
+  });
+  watch(locale, () => {
+    void nextTick(syncFilterScrollFade);
+  });
+  watch(
+    () => props.channelId,
+    (nextChannelId, prevChannelId) => {
+      if (nextChannelId === prevChannelId) {
+        return;
+      }
+      statusFilter.value = "all";
+      collapsedOverrides.value = new Map();
+      void nextTick(syncFilterScrollFade);
+    },
+  );
   onBeforeUnmount(() => {
     mobileQuery?.removeEventListener("change", syncViewport);
+    filterResizeObserver?.disconnect();
+    filterResizeObserver = undefined;
   });
   const byId = computed(() => new Map(props.tasks.map((task) => [task.id, task])));
   const memberNames = computed(
@@ -332,17 +390,51 @@
       label: t(`tasks.states.${value}`),
     })),
   ]);
-  const rows = computed(() =>
-    taskRows(
+  const rows = computed(() => {
+    const taskMap = byId.value;
+    const names = memberNames.value;
+    const currentLocale = locale.value;
+    return taskRows(
       props.tasks,
       (task) => statusFilter.value === "all" || task.status === statusFilter.value,
       collapsedIds.value,
-    ),
-  );
-
-  function memberName(id: string): string {
-    return memberNames.value.get(id) ?? id;
-  }
+    ).map((row) => {
+      const { task, hiddenParentId } = row;
+      const assigneeTitle = task.assigneeMemberId
+        ? (names.get(task.assigneeMemberId) ?? task.assigneeMemberId)
+        : undefined;
+      const elapsed = formatTaskElapsed(task, currentLocale);
+      const dependencies = task.dependsOnTaskIds.map((id) => {
+        const dep = taskMap.get(id);
+        return {
+          id,
+          label: `T${dep?.seq ?? id}`,
+          title: dep
+            ? t("tasks.dependencyDetail", {
+                seq: dep.seq,
+                title: dep.title,
+                status: t(`tasks.states.${dep.status}`),
+              })
+            : t("tasks.dependsOn", { seq: id }),
+          statusClass: dep?.status === "done" ? "task-done" : "task-warning",
+          disabled: !dep,
+        };
+      });
+      return {
+        ...row,
+        assigneeTitle,
+        assigneeLabel: assigneeTitle ?? t("tasks.unassigned"),
+        statusTone: taskStatusTone(task.status),
+        statusLabel: t(`tasks.states.${task.status}`),
+        elapsed,
+        hasElapsed: elapsed !== "—",
+        parentTagLabel: hiddenParentId
+          ? t("tasks.belongsTo", { seq: taskMap.get(hiddenParentId)?.seq ?? hiddenParentId })
+          : undefined,
+        dependencies,
+      };
+    });
+  });
 
   function toggleChildren(id: string): void {
     collapsedOverrides.value.set(id, !collapsedIds.value.has(id));
@@ -397,22 +489,6 @@
     if (next && next !== task.status) {
       emit("updateStatus", task.id, next);
     }
-  }
-
-  function parentLabel(id: string): string {
-    return t("tasks.belongsTo", { seq: byId.value.get(id)?.seq ?? id });
-  }
-
-  function dependencyTitle(id: string): string {
-    const task = byId.value.get(id);
-    if (!task) {
-      return t("tasks.dependsOn", { seq: id });
-    }
-    return t("tasks.dependencyDetail", {
-      seq: task.seq,
-      title: task.title,
-      status: t(`tasks.states.${task.status}`),
-    });
   }
 </script>
 
@@ -525,12 +601,27 @@
   }
   .task-tree {
     width: 100%;
-    min-width: 54rem;
+    min-width: 38rem;
     table-layout: fixed;
     border-collapse: collapse;
   }
   .task-title-col {
-    width: 50%;
+    width: auto;
+  }
+  .task-assignee-col {
+    width: 6.5rem;
+  }
+  .task-status-col {
+    width: 6.25rem;
+  }
+  .task-elapsed-col {
+    width: 5rem;
+  }
+  .task-dependencies-col {
+    width: 6.25rem;
+  }
+  .task-actions-col {
+    width: 4.25rem;
   }
   .task-tree th,
   .task-tree td {
@@ -542,15 +633,21 @@
     font-weight: 500;
     color: hsl(var(--muted-foreground));
     border-bottom: 1px solid hsl(var(--border));
+    white-space: nowrap;
+  }
+  .task-title-cell {
+    overflow: hidden;
   }
   .task-elapsed {
     color: hsl(var(--muted-foreground));
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   .task-name-cell {
     display: flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
   }
   .task-row {
     height: 42px;
@@ -696,7 +793,39 @@
       padding: 4px 8px;
     }
     .task-filters {
+      padding-inline-end: 20px;
+      scroll-padding-inline: 16px;
       scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+    .task-filters.has-overflow-end:not(.has-overflow-start) {
+      -webkit-mask-image: linear-gradient(
+        to right,
+        #000 0,
+        #000 calc(100% - 24px),
+        transparent 100%
+      );
+      mask-image: linear-gradient(to right, #000 0, #000 calc(100% - 24px), transparent 100%);
+    }
+    .task-filters.has-overflow-start.has-overflow-end {
+      -webkit-mask-image: linear-gradient(
+        to right,
+        transparent 0,
+        #000 16px,
+        #000 calc(100% - 24px),
+        transparent 100%
+      );
+      mask-image: linear-gradient(
+        to right,
+        transparent 0,
+        #000 16px,
+        #000 calc(100% - 24px),
+        transparent 100%
+      );
+    }
+    .task-filters.has-overflow-start:not(.has-overflow-end) {
+      -webkit-mask-image: linear-gradient(to right, transparent 0, #000 16px, #000 100%);
+      mask-image: linear-gradient(to right, transparent 0, #000 16px, #000 100%);
     }
     .task-filters::-webkit-scrollbar {
       display: none;
@@ -748,6 +877,10 @@
     }
     .task-title-cell {
       flex: 0 0 100%;
+    }
+    .task-chevron-spacer,
+    .task-cell-empty {
+      display: none;
     }
     .task-name-cell .task-tag,
     .task-tree .task-owner-cell {

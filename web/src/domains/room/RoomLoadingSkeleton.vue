@@ -3,6 +3,7 @@
   <div class="room-loading-state" role="region" :aria-label="t('room.title')" aria-busy="true">
     <RoomWorkbench
       :details-open="false"
+      :track-desktop-sidebar="false"
       :register-mobile-nav="false"
       :class="{ 'room-skeleton-pending': !visible }"
       aria-hidden="true"

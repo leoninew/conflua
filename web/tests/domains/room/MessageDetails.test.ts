@@ -701,7 +701,15 @@ describe("MessageDetails member activity terminology", () => {
       {
         target: agent,
         readonly: false,
-        expectedLabels: ["发消息", "查看活动", "过滤消息", "编辑", "关闭会话", "删除"],
+        expectedLabels: [
+          "发消息",
+          "查看活动",
+          "过滤消息",
+          "设为外部会话",
+          "编辑",
+          "关闭会话",
+          "删除",
+        ],
       },
       {
         target: human,
@@ -740,6 +748,59 @@ describe("MessageDetails member activity terminology", () => {
     }
   });
 
+  it("shows external hosting metadata, hides terminal entry, and exposes switch-to-managed in member details", async () => {
+    capturedItems.length = 0;
+    const externalAgent: Member = {
+      id: "m-ext",
+      sessionId: "s-ext",
+      kind: "agent",
+      groupId: null,
+      name: "外部主责",
+      initials: "外",
+      presence: "offline",
+      activity: "",
+      activitySource: "antigravity",
+      observedAt: null,
+      deletedAt: null,
+      hostingMode: "external",
+      lastExternalSeenAt: "2026-12-30T14:20:00Z",
+    };
+    const onToggleHostingMode = vi.fn();
+    const app = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          readonly: false,
+          roomId: "room-1",
+          channelId: "ch-1",
+          member: externalAgent,
+          members: [externalAgent],
+          sessions: [],
+          onToggleHostingMode,
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+    const html = await renderToString(app);
+
+    expect(html).toContain('data-presence="external"');
+    expect(html).toContain("外部会话");
+    expect(html).toContain("<dt>托管模式</dt>");
+    expect(html).toContain("<dt>最近活跃</dt>");
+    expect(html).toMatch(
+      /class="[^"]*is-external[^"]*detail-presence-hint|class="[^"]*detail-presence-hint[^"]*is-external/,
+    );
+    expect(html).not.toContain("<dt>活动</dt>");
+    expect(capturedItems.map((item) => item.label)).toEqual([
+      "发消息",
+      "过滤消息",
+      "转为托管会话",
+      "编辑",
+      "删除",
+    ]);
+    capturedItems[2]?.onSelect?.();
+    expect(onToggleHostingMode).toHaveBeenCalledWith(externalAgent);
+  });
+
   it("renders a single collapse close button across details, queue, and readonly headers", async () => {
     for (const props of [
       { detailsTab: "details" as const, readonly: false },
@@ -765,5 +826,86 @@ describe("MessageDetails member activity terminology", () => {
       expect(html).not.toContain("detail-clear-selection");
       expect(html).not.toContain("detail-drawer-close");
     }
+  });
+
+  it("omits duplicate channel details h3 heading in archived readonly mode while preserving action menu", async () => {
+    const archivedChannel = makeArchivedChannel();
+    const readonlyApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          readonly: true,
+          roomId: "room-1",
+          channelId: archivedChannel.id,
+          channel: archivedChannel,
+          members: [],
+          sessions: [],
+        }),
+    });
+    readonlyApp.use(createPinia());
+    readonlyApp.use(createAppI18n("zh-CN"));
+    const readonlyHtml = await renderToString(readonlyApp);
+
+    expect(readonlyHtml).toContain('<h2 class="room-panel-title">频道详情</h2>');
+    expect(readonlyHtml).not.toContain("<h3>频道详情</h3>");
+    expect(readonlyHtml).toContain("is-heading-deduped");
+    expect(readonlyHtml).toContain("detail-more-button");
+
+    const activeApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          readonly: false,
+          roomId: "room-1",
+          channelId: archivedChannel.id,
+          channel: archivedChannel,
+          members: [],
+          sessions: [],
+        }),
+    });
+    activeApp.use(createPinia());
+    activeApp.use(createAppI18n("zh-CN"));
+    const activeHtml = await renderToString(activeApp);
+    expect(activeHtml).toContain("<h3>频道详情</h3>");
+    expect(activeHtml).not.toContain("is-heading-deduped");
+  });
+
+  it("uses common.close aria-label when rendered in drawer or mobile viewport", async () => {
+    const drawerApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          drawer: true,
+          roomId: "room-1",
+          channelId: "ch-1",
+          members: [],
+          sessions: [],
+        }),
+    });
+    drawerApp.use(createPinia());
+    drawerApp.use(createAppI18n("zh-CN"));
+    const drawerHtml = await renderToString(drawerApp);
+    expect(drawerHtml).toContain('aria-label="关闭"');
+    expect(drawerHtml).not.toContain('aria-label="折叠右侧面板"');
+
+    vi.stubGlobal("window", {
+      matchMedia: (query: string) => ({
+        matches: query.includes("720px"),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+    const mobileApp = createSSRApp({
+      render: () =>
+        h(MessageDetails, {
+          roomId: "room-1",
+          channelId: "ch-1",
+          members: [],
+          sessions: [],
+        }),
+    });
+    mobileApp.use(createPinia());
+    mobileApp.use(createAppI18n("en"));
+    const mobileHtml = await renderToString(mobileApp);
+    expect(mobileHtml).toContain('aria-label="Close"');
+    vi.unstubAllGlobals();
   });
 });

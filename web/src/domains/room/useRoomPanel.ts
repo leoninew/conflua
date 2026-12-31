@@ -1,5 +1,6 @@
 import { computed, ref, watch } from "vue";
 
+import { findLastConfirmedMessage } from "@/domains/room/optimisticMessage";
 import { roomCacheKey } from "@/services/cacheKeys";
 import type { MemberGroup, MessageQueueScope, RoomMessage } from "@/services/roomApi";
 import type { JSONStorage } from "@/services/storage";
@@ -195,7 +196,7 @@ export function useRoomPanel(
   const message = computed(() => {
     const selected = target.value;
     if (!selected) {
-      return messages().at(-1);
+      return findLastConfirmedMessage(messages());
     }
     return selected.kind === "message" ? selected.message : undefined;
   });

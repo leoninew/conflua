@@ -89,6 +89,17 @@
     >
       {{ t(sessionSelectionUnavailable ? "validation.sessionUnavailable" : "validation.session") }}
     </p>
+    <div v-if="!sessionsLoading && !sessionsError" class="setup-external-option">
+      <AppCheckbox
+        :model-value="Boolean(externalSession)"
+        :disabled="saving"
+        class="setup-external-checkbox"
+        @update:model-value="$emit('update:externalSession', Boolean($event))"
+      >
+        <span>{{ t("setup.externalSessionLabel") }}</span>
+      </AppCheckbox>
+      <p class="field-hint">{{ t("setup.externalSessionHint") }}</p>
+    </div>
     <CollapsibleRoot
       v-if="!sessionsLoading && !sessionsError && filteredUnavailableSessions.length"
       :open="unavailableOpen"
@@ -145,6 +156,7 @@
   import { ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
+  import AppCheckbox from "@/components/AppCheckbox.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
   import AppLoading from "@/components/AppLoading.vue";
@@ -174,12 +186,14 @@
     sessionSelectionUnavailable: boolean;
     sessionError?: MessageDescriptor;
     unavailableOpen: boolean;
+    externalSession?: boolean;
   }>();
 
   defineEmits<{
     "update:sessionQuery": [value: string];
     "update:sessionId": [value: string];
     "update:unavailableOpen": [value: boolean];
+    "update:externalSession": [value: boolean];
   }>();
 
   const { t, te } = useI18n();

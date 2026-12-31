@@ -10,7 +10,12 @@ import {
   setBackgroundKeepAliveAction,
 } from "./actions.ts";
 import { detectSystemLocale, normalizeLanguage, normalizeTheme } from "./i18n.ts";
-import { renderDeviceList, renderNoticeBanner, renderSwitchErrorBanner } from "./renderDevices.ts";
+import {
+  renderDeviceList,
+  renderNoticeBanner,
+  renderSwitchErrorBanner,
+  updateEndpointCardStatus,
+} from "./renderDevices.ts";
 import {
   closeAddModal,
   closeChangelogModal,
@@ -143,8 +148,12 @@ function renderViewsVisibility(): void {
 
   if (changed) {
     const targetEl = inSettings ? settingsEl : connectionsEl;
-    void targetEl.offsetWidth;
-    targetEl.classList.add("view-entering");
+    const expectedView = state.view;
+    requestAnimationFrame(() => {
+      if (state.view === expectedView) {
+        targetEl.classList.add("view-entering");
+      }
+    });
     window.scrollTo(0, 0);
   }
 }
@@ -198,12 +207,13 @@ function registerWindowHooks(): void {
 
   window.updateDeviceState = function (devices, activeDeviceId, activeEndpointId) {
     applyDeviceStateUpdate(devices, activeDeviceId, activeEndpointId);
-    renderAll();
+    renderNoticeBanner();
+    renderDeviceList();
   };
 
   window.updateEndpointStatus = function (endpointId, status) {
     if (applyEndpointStatusUpdate(endpointId, status)) {
-      renderDeviceList();
+      updateEndpointCardStatus(endpointId);
     }
   };
 

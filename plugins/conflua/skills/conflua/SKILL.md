@@ -48,16 +48,16 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 ## 管理成员与智能体会话
 
 `member_add` 覆盖三种场景（`runtime` 可选 `codex`/`antigravity`/`grok`/`claude`，默认 `codex`）：
-- **添加会话**：先 `session_models(runtime=RUNTIME)` 查模型与 `supportedReasoningEfforts`，再 `member_add(channel_id=CH, name=NAME, session={"kind": "new", "model": MODEL, "runtime": RUNTIME, "reasoningEffort": EFFORT})`（在目标频道 `workingPath` 建会话并绑定）。
-- **已有会话**：仅限同 `workingPath` 会话；先 `member_sessions(channel_id=CH, runtime=RUNTIME)` 筛选，再 `member_add(channel_id=CH, name=NAME, session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME})`（不传模型或推理强度）。
-- **未绑定成员**：省略 `session`，后续用 `member_bind` 绑定。
+- **添加会话**：先 `session_models(runtime=RUNTIME)` 查模型与 `supportedReasoningEfforts`，再 `member_add(channel_id=CH, name=NAME, session={"kind": "new", "model": MODEL, "runtime": RUNTIME, "reasoningEffort": EFFORT})`（在目标频道 `workingPath` 建会话并绑定，默认 `hosting_mode="managed"`）。
+- **已有会话**：仅限同 `workingPath` 会话；先 `member_sessions(channel_id=CH, runtime=RUNTIME)` 筛选，再 `member_add(channel_id=CH, name=NAME, session={"kind": "existing", "id": SESSION_ID, "runtime": RUNTIME, "hostingMode": "managed"|"external"})`（不传模型或推理强度；外部终端/IDE 中正在交互的会话必须传 `"external"` 防止 Conflua 二次拉起子进程撞车）。
+- **未绑定成员**：省略 `session`，后续用 `member_bind(..., hosting_mode="managed"|"external")` 绑定。
 
 | 动作 | MCP | CLI（原子命令） |
 | --- | --- | --- |
 | 查模型 / 候选会话 | `session_models(runtime=..., include_all=False)` / `member_sessions(channel_id=CH, runtime=...)` | `conflua session models [--runtime ...] [--all]` / `conflua member sessions --channel-id CH [--runtime ...]` |
-| 添加成员 / 独立建会话 | `member_add(channel_id=CH, name=..., session=..., group_id=...)` / `session_create(cwd=..., model=..., runtime=...)` | `session create` + `member create` + `member bind` |
-| 绑定 / 解绑 / 查绑定 | `member_bind` / `member_unbind` / `session_get` / `session_bindings` | `conflua member bind/unbind` / `conflua session get/bindings S` |
-| 改资料 / 分组 / 迁移频道 / 会话名 | `member_update(channel_id=CH, member_id=M, name=..., group_id=..., clear_group=..., target_channel_id=..., session_name=...)` | `conflua member update M --channel-id CH [--name ...] [--group-id ...\|--ungroup] [--target-channel-id CH2]` / `conflua session rename S --name NAME` |
+| 添加成员 / 独立建会话 | `member_add(channel_id=CH, name=..., session=..., group_id=...)` / `session_create(cwd=..., model=..., runtime=...)` | `session create` + `member create` + `member bind [--hosting-mode managed\|external]` |
+| 绑定 / 解绑 / 查绑定 | `member_bind(..., hosting_mode=...)` / `member_unbind` / `session_get` / `session_bindings` | `conflua member bind/unbind` / `conflua session get/bindings S` |
+| 改资料 / 分组 / 托管模式 / 迁移频道 / 会话名 | `member_update(channel_id=CH, member_id=M, name=..., group_id=..., clear_group=..., hosting_mode=..., target_channel_id=..., session_name=...)` | `conflua member update M --channel-id CH [--name ...] [--group-id ...\|--ungroup] [--hosting-mode managed\|external] [--target-channel-id CH2]` / `conflua session rename S --name NAME` |
 | 中断 / 恢复 / 关会话 / 换模型 | `member_interrupt` / `member_resume` / `member_close_session` / `member_model` / `member_model_update` | `conflua member interrupt/resume/close-session/model/model-update M --channel-id CH ...` |
 | 移除成员 / 关闭孤儿会话 | `member_remove(channel_id=CH, member_id=M, close_session=True\|False)` / `session_close(session_id)` | `conflua member delete M --channel-id CH` / `conflua session close S` |
 | 本机工具（不连服务） | `codex_queue_list(session_id)` | `conflua migrate`、`conflua codex models/session/queue`、`conflua agy models/session`、`conflua worktree create <slug> [--repo PATH] [--base-branch REF]` |
@@ -91,6 +91,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 | 上下文与消息 | `member_catalog` / `member_context(message_id\|message_seq\|keyword\|before_seq\|after_seq, limit)` / `message_list` / `message_get` | `conflua member catalog/context` / `conflua message list/get/updates/delete` |
 | 发布 / 找回 / 传图 | `message_publish(..., capabilities=...)` / `message_publication_get` / `image_upload(file_path, channel_id)` | `conflua message publish [--mention/--group/--skill/--mcp-server]` / `image upload` |
 | 投递队列 | `queue_list` / `queue_clear(clear_codex=...)` / `queue_delete(message_id\|message_seq)` | `conflua queue list/clear [--clear-codex]/delete` |
+| 外部收件箱（`external`） | `inbox_pull(channel_id=CH, limit=50)` / `inbox_ack(channel_id=CH, delivery_ids=[...], up_to_seq=SEQ)` | `conflua inbox pull --channel-id CH [--limit N] -o json` / `conflua inbox wait --channel-id CH [--timeout 300] [--watch-tasks] [--task-id ID...] [--auto-ack] -o json` / `conflua inbox ack --channel-id CH [--delivery-id ID...] [--up-to-seq SEQ]` |
 | 频道任务 | `task_list` / `task_get` / `task_create` / `task_update` / `task_delete` | `conflua task list/get/create/update/delete/clear` |
 
 - **归档、恢复与 Worktree 删除清理**：`channel_archive` 只归档非默认频道，归档后只读但仍可读历史消息和任务；`channel_unarchive` 可传 `name` 避开重名（worktree 目录缺失时禁止恢复，且不自动复活旧会话）。删除 worktree 频道需一并清理目录/分支时，先调 `channel_worktree_removal_preview(channel_id)` 检查脏状态与分支合并状态；脏工作区一律拦截不提供强删，未合并分支仅在用户明确二次确认后传 `force_delete_branch=True`。
@@ -100,6 +101,24 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
   - `queue_clear(clear_codex=true)` 仅在用户明确授权时调用，不中断运行中轮次。
   - `member_context` 单条查询与其他筛选互斥，`before_seq` 与 `after_seq` 二选一，limit 1..200。
 - **任务规则**（界面「流程」页签）：状态为 `todo`/`in_progress`/`blocked`/`done`/`cancelled`；`T1` 对应 `task_seq=1`；`parent_task_id`（拆解）与 `depends_on_task_ids`（前置依赖，传 `[]` 清空）须各自无环；改状态不会自动发消息通知成员。
+
+## 外部非托管会话与收件箱（`hosting_mode="external"`）
+
+当你在**外部终端 / IDE** 运行交互式会话并以成员身份加入 Conflua 频道时，必须声明 `hosting_mode="external"`（通过 `member_add(kind="existing", ...)`、`member_bind` 或 `member_update`）：
+
+- **防双进程碰撞**：发给 `external` 成员的 `@` 消息会以 `delivery_mode="pull"` 落入收件箱并推送频道事件，Conflua **绝不自动 `spawn` 或 `session/resume`** 第二进程，删除/归档时也不会误杀外部终端；`member_resume` / `member_close_session` / `member_interrupt` 会返回 `409 external_member_operation_unsupported`。即使外部会话误标为 `managed`，近期携带 `X-Conflua-Session-Id` 活跃的会话也会触发运行时防呆拦截（`409 external_session_active`）。
+- **收件箱拉取与事件驱动等待**：
+  - `conflua inbox pull --channel-id CH [-o json]`（或 MCP `inbox_pull`）：读取未确认的 `@自己` 消息及快照 `eventId`。
+  - `conflua inbox wait --channel-id CH [--timeout 300] [--watch-tasks] [--task-id ID...] [--auto-ack] -o json`：采用**零漏消息两段式算法**（先查存量未确认收件箱，有则立刻返回；无则从快照 `eventId` 订阅频道事件流，命中有新消息或 `--watch-tasks` 关注的终态 `done`/`blocked` 时即退出并输出 JSON；超时返回 `{"reason":"timeout","items":[],"tasks":[]}` 且退出码为 `0`）。长阻塞等待只走 CLI 后台任务，不通过易超时的 MCP 调用。
+  - `conflua inbox ack --channel-id CH [--delivery-id ID...] [--up-to-seq SEQ]`（或 MCP `inbox_ack`）：幂等确认已处理投递（将 `queued` 推进为 `received`）。
+- **四端适用策略**：
+
+| 运行时 | 推荐模式 | 身份发现与唤醒方式 |
+| --- | --- | --- |
+| **Antigravity (`agy`)** | **首选 `external` + 后台 `inbox wait`** | 自动读取 `ANTIGRAVITY_CONVERSATION_ID` / MCP `_meta.conversationId`；用后台 `run_command` 挂起 `conflua inbox wait --channel-id CH --watch-tasks -o json`，触发即自动唤醒新一轮。 |
+| **Claude Code (`claude`)** | **首选 `external` + 后台 `inbox wait`** | 启用 Conflua 插件后，`SessionStart` Hook 自动将 `session_id` 写入 `$CLAUDE_ENV_FILE`（`CONFLUA_SESSION_ID`）；用 `Bash`（`run_in_background: true`）挂起 `conflua inbox wait --channel-id CH --watch-tasks -o json` 实现零轮询唤醒。 |
+| **Codex (`codex`)** | **共享 daemon 走 `managed`，独立实例用 `external`** | 同连共享 daemon 时走原生 `managed` 排队投递（不打断当前轮次）；独立实例或非共享模式声明 `external` 防碰撞，按需用 `inbox pull` / 短超时 `wait` 查收。 |
+| **Grok Build (`grok`)** | **`external` 防碰撞 + 手动/短轮询拉取（优先作 `managed` Worker）** | 外部终端声明 `external` 杜绝碰撞并显式传 `--session-id` 调 `inbox pull`；因缺少异步后台命令完成唤醒，外部主责体验较弱，优先以 `managed` Worker 形态运行。 |
 
 ## 进行协作
 

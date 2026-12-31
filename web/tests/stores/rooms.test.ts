@@ -1,5 +1,6 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { isReactive } from "vue";
 
 import { ApiClientError } from "@/services/api";
 import { clearRoom, deleteRoom, fetchRooms, updateRoom } from "@/services/roomApi";
@@ -11,7 +12,7 @@ import {
   selectInstance,
 } from "@/services/remoteContext";
 import { useChannelsStore } from "@/stores/channels";
-import { useRoomsStore } from "@/stores/rooms";
+import { MAX_CACHED_SNAPSHOTS, useRoomsStore } from "@/stores/rooms";
 import { useUiOrderStore } from "@/stores/uiOrder";
 
 import { roomFixture } from "../fixtures/room";
@@ -586,5 +587,244 @@ describe("room state", () => {
     await useUiOrderStore().ensureLoaded();
     expect(store.rooms.map((room) => room.id)).toEqual(["room-1", "room-2"]);
     expect(store.entryRoomId()).toBe("room-1");
+  });
+
+  it("skips replacing room entries when sync/syncMetadata receives identical room fields", () => {
+    const store = useRoomsStore();
+    const initial = roomFixture();
+    store.rooms = [{ ...initial.room }];
+    const storedRoom = store.rooms[0];
+    const spliceSpy = vi.spyOn(store.rooms, "splice");
+
+    store.sync({ ...initial, room: { ...initial.room } }, "channel-default");
+    expect(spliceSpy).not.toHaveBeenCalled();
+    expect(store.rooms[0]).toBe(storedRoom);
+
+    store.syncMetadata({ ...initial, eventId: 20, room: { ...initial.room } }, "channel-default");
+    expect(spliceSpy).not.toHaveBeenCalled();
+    expect(store.rooms[0]).toBe(storedRoom);
+
+    const renamedRoom = { ...initial.room, name: "Updated Project" };
+    store.syncMetadata({ ...initial, eventId: 21, room: renamedRoom }, "channel-default");
+    expect(spliceSpy).toHaveBeenCalledTimes(1);
+    expect(store.rooms[0]).toEqual(renamedRoom);
+    expect(store.rooms[0]?.name).toBe("Updated Project");
+  });
+
+  it("inserts, confirms, removes optimistic messages and deduplicates against WS events without downgrading deliveries", () => {
+    const store = useRoomsStore();
+    const initial = roomFixture();
+    const roomId = initial.room.id;
+    const channelId = "channel-default";
+    store.sync(initial, channelId);
+    const scope = store.snapshotKey(roomId, channelId);
+
+    const optimistic = {
+      ...initial.messages[0]!,
+      id: "optimistic:pub-new",
+      publicationId: "pub-new",
+      seq: 3,
+      content: "Optimistic hello",
+      deliveries: [],
+    };
+    store.insertOptimisticMessage(roomId, channelId, optimistic);
+    expect(store.snapshots[scope]!.messages.map((m) => m.id)).toEqual([
+      "msg-0001",
+      "msg-0002",
+      "optimistic:pub-new",
+    ]);
+
+    // Concurrent real message arriving via WS while optimistic is pending is accepted despite same provisional seq
+    const concurrent = {
+      ...initial.messages[1]!,
+      id: "msg-0003",
+      publicationId: "pub-other",
+      seq: 3,
+      content: "Agent reply",
+    };
+    store.applyMessages(roomId, [concurrent], {}, channelId);
+    expect(store.snapshots[scope]!.messages.map((m) => m.id)).toEqual([
+      "msg-0001",
+      "msg-0002",
+      "msg-0003",
+      "optimistic:pub-new",
+    ]);
+
+    // 201 confirms optimistic message in-place without duplicates
+    const confirmed = {
+      ...optimistic,
+      id: "msg-0004",
+      seq: 4,
+      deliveries: [
+        {
+          ...initial.messages[0]!.deliveries[0]!,
+          id: "del-4",
+          status: "pending" as const,
+          updatedAt: "2026-12-31T01:00:01Z",
+          receivedAt: null,
+        },
+      ],
+    };
+    store.confirmOptimisticMessage(roomId, channelId, optimistic.id, confirmed);
+    expect(store.snapshots[scope]!.messages.map((m) => m.id)).toEqual([
+      "msg-0001",
+      "msg-0002",
+      "msg-0003",
+      "msg-0004",
+    ]);
+
+    // Subsequent WS delivery update merges in-place without duplicates
+    const wsReceived = {
+      ...confirmed,
+      deliveries: [
+        {
+          ...confirmed.deliveries[0]!,
+          status: "received" as const,
+          updatedAt: "2026-12-31T01:00:03Z",
+          receivedAt: "2026-12-31T01:00:03Z",
+        },
+      ],
+    };
+    store.applyMessages(roomId, [wsReceived], {}, channelId);
+    expect(store.snapshots[scope]!.messages).toHaveLength(4);
+    expect(store.snapshots[scope]!.messages[3]!.deliveries[0]!.status).toBe("received");
+
+    // Case: WS arrives BEFORE 201 response -> optimistic removed by publicationId and late 201 never downgrades deliveries
+    const optimisticEarlyWs = {
+      ...optimistic,
+      id: "optimistic:pub-ws-first",
+      publicationId: "pub-ws-first",
+      seq: 5,
+      content: "WS beat 201",
+    };
+    store.insertOptimisticMessage(roomId, channelId, optimisticEarlyWs);
+    const wsBeat201 = {
+      ...optimisticEarlyWs,
+      id: "msg-0005",
+      seq: 5,
+      deliveries: [
+        {
+          ...confirmed.deliveries[0]!,
+          id: "del-5",
+          status: "received" as const,
+          updatedAt: "2026-12-31T01:00:05Z",
+          receivedAt: "2026-12-31T01:00:05Z",
+        },
+      ],
+    };
+    store.applyMessages(roomId, [wsBeat201], {}, channelId);
+    expect(store.snapshots[scope]!.messages.map((m) => m.id)).toEqual([
+      "msg-0001",
+      "msg-0002",
+      "msg-0003",
+      "msg-0004",
+      "msg-0005",
+    ]);
+
+    const late201 = {
+      ...wsBeat201,
+      deliveries: [
+        {
+          ...confirmed.deliveries[0]!,
+          id: "del-5",
+          status: "pending" as const,
+          updatedAt: "2026-12-31T01:00:04Z",
+          receivedAt: null,
+        },
+      ],
+    };
+    const mergedResult = store.confirmOptimisticMessage(
+      roomId,
+      channelId,
+      optimisticEarlyWs.id,
+      late201,
+    );
+    expect(mergedResult.deliveries[0]!.status).toBe("received");
+    expect(store.snapshots[scope]!.messages).toHaveLength(5);
+    expect(store.snapshots[scope]!.messages[4]!.deliveries[0]!.status).toBe("received");
+
+    // Historical page (hasNewer === true): late confirmation must not append a sequence gap
+    // or inflate summary.totalMessages
+    store.snapshots[scope]!.hasNewer = true;
+    const totalBeforeHistory = store.snapshots[scope]!.summary.totalMessages;
+    const gapMsg = {
+      ...confirmed,
+      id: "msg-0200",
+      publicationId: "pub-200",
+      seq: 200,
+    };
+    const gapReturned = store.confirmOptimisticMessage(roomId, channelId, undefined, gapMsg);
+    expect(gapReturned.id).toBe("msg-0200");
+    expect(store.snapshots[scope]!.messages.map((m) => m.id)).toEqual([
+      "msg-0001",
+      "msg-0002",
+      "msg-0003",
+      "msg-0004",
+      "msg-0005",
+    ]);
+    expect(store.snapshots[scope]!.summary.totalMessages).toBe(totalBeforeHistory);
+    store.snapshots[scope]!.hasNewer = false;
+
+    // Failed optimistic message removal leaves confirmed messages untouched
+    const optimisticFail = {
+      ...optimistic,
+      id: "optimistic:pub-fail",
+      publicationId: "pub-fail",
+      seq: 6,
+    };
+    store.insertOptimisticMessage(roomId, channelId, optimisticFail);
+    expect(store.snapshots[scope]!.messages).toHaveLength(6);
+    store.removeOptimisticMessage(roomId, channelId, optimisticFail.id);
+    expect(store.snapshots[scope]!.messages).toHaveLength(5);
+  });
+
+  it("enforces an LRU cap of 10 cached channel snapshots and evicts least-recently-used entries", () => {
+    const store = useRoomsStore();
+    const base = roomFixture();
+    const roomId = base.room.id;
+
+    for (let i = 1; i <= MAX_CACHED_SNAPSHOTS; i += 1) {
+      store.sync(roomFixture(), `ch-${i}`);
+    }
+    expect(Object.keys(store.snapshots)).toHaveLength(MAX_CACHED_SNAPSHOTS);
+
+    // Touch ch-1 so ch-2 becomes the least-recently-used snapshot
+    store.syncMetadata({ ...roomFixture(), eventId: 20 }, "ch-1");
+    store.sync(roomFixture(), "ch-11");
+
+    expect(Object.keys(store.snapshots)).toHaveLength(MAX_CACHED_SNAPSHOTS);
+    expect(store.snapshots[store.snapshotKey(roomId, "ch-1")]).toBeDefined();
+    expect(store.snapshots[store.snapshotKey(roomId, "ch-2")]).toBeUndefined();
+    expect(store.snapshots[store.snapshotKey(roomId, "ch-11")]).toBeDefined();
+  });
+
+  it("marks static delivery receipts, terminal deliveries, and capability arrays non-reactive while keeping snapshot mutations reactive", () => {
+    const store = useRoomsStore();
+    const initial = roomFixture();
+    const receipt = { rawPayload: { nested: { token: "abc" } } };
+    initial.messages[0]!.capabilities = [{ type: "skill", id: "s1", name: "check" }];
+    initial.messages[0]!.deliveries = [
+      {
+        ...initial.messages[0]!.deliveries[0]!,
+        status: "received",
+        receipt,
+      },
+      {
+        ...initial.messages[0]!.deliveries[0]!,
+        id: "del-pending",
+        status: "pending",
+        receipt: { pendingMeta: true },
+      },
+    ];
+
+    store.sync(initial, "channel-default");
+    const scope = store.snapshotKey(initial.room.id, "channel-default");
+    const storedMsg = store.snapshots[scope]!.messages[0]!;
+
+    expect(isReactive(storedMsg.capabilities)).toBe(false);
+    expect(isReactive(storedMsg.deliveries[0])).toBe(false);
+    expect(isReactive(storedMsg.deliveries[0]!.receipt)).toBe(false);
+    expect(isReactive(storedMsg.deliveries[1]!.receipt)).toBe(false);
+    expect(isReactive(store.snapshots[scope]!.messages)).toBe(true);
   });
 });

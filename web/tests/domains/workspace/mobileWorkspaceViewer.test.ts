@@ -465,19 +465,27 @@ describe("MobileWorkspaceViewer", () => {
 
     mounted.unmount();
 
-    // Verify SSR HTML for chat direct-entry banner and fullscreen overlay
-    fetchWorkspaceFileMock.mockResolvedValueOnce(makeFileResponse());
+    // Verify SSR HTML for chat direct-entry banner, lightweight syntax-highlighted source view, and fullscreen overlay
     const html = await renderViewerHtml({
       rootId: "main",
       path: "src/app.ts",
       viewKind: "source",
-      line: 42,
+      line: 3,
       source: "chat",
+      initialFileData: makeFileResponse({
+        content: "/* line 1\nline 2 */\nexport const hello = 'world';\n",
+      }),
     });
     expect(html).toContain('data-testid="ws-mobile-viewer"');
     expect(html).toContain('data-testid="ws-mobile-viewer-chat-banner"');
-    expect(html).toContain("来自聊天室 · 已定位至第 42 行");
+    expect(html).toContain("来自聊天室 · 已定位至第 3 行");
     expect(html).toContain("TypeScript");
+    expect(html).toContain('data-testid="ws-mobile-viewer-source"');
+    expect(html).toContain('<span class="code-tok-comment">/* line 1</span>');
+    expect(html).toContain('<span class="code-tok-comment">line 2 */</span>');
+    expect(html).toContain('class="code-tok-keyword"');
+    expect(html).toMatch(/class="[^"]*\bis-target-line\b[^"]*" data-line-number="3"/);
+    expect(html).not.toContain('data-stub="monaco"');
     expect(html).not.toContain('data-testid="ws-open-external"');
   });
 

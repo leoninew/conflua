@@ -166,6 +166,12 @@ describe("member session close", () => {
 
     expect(state.batchClosingSessions.value).toBe(false);
     expect(state.closingSessionMemberIds.value).toEqual([]);
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    expect(state.refresh).toHaveBeenCalledWith(
+      "room",
+      "channel",
+      expect.objectContaining({ id: "m4" }),
+    );
     expect(state.toasts.items).toHaveLength(1);
     expect(state.toasts.items[0]).toMatchObject({
       tone: "success",
@@ -200,6 +206,8 @@ describe("member session close", () => {
     await state.closeMemberSessions([first, second]);
 
     expect(closeRoomMemberSession).toHaveBeenCalledTimes(2);
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+    expect(state.refresh).toHaveBeenCalledWith("room", "channel", undefined);
     expect(state.toasts.items).toHaveLength(1);
     expect(state.toasts.items[0]).toMatchObject({
       tone: "error",

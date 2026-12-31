@@ -12,6 +12,7 @@ function createBindingsHarness() {
   const member = snapshot.members[0]!;
   const group: MemberGroup = { id: "group-1", name: "研发组", parentGroupId: null };
   const viewChannelDetails = vi.fn();
+  const viewGroupDetails = vi.fn();
   const messageMember = vi.fn(async () => {});
   const filterMemberMessages = vi.fn(async () => {});
   const messageGroup = vi.fn(async () => {});
@@ -76,6 +77,7 @@ function createBindingsHarness() {
     resumeMembers,
     openMemberTerminal: vi.fn(),
     viewMemberDetails: vi.fn(),
+    viewGroupDetails,
     selectMember: vi.fn(async () => {}),
     selectGroup: vi.fn(async () => {}),
     messageMember,
@@ -88,6 +90,7 @@ function createBindingsHarness() {
     member,
     group,
     viewChannelDetails,
+    viewGroupDetails,
     messageMember,
     filterMemberMessages,
     messageGroup,
@@ -104,6 +107,7 @@ describe("useRoomSidebarBindings", () => {
       member,
       group,
       viewChannelDetails,
+      viewGroupDetails,
       messageMember,
       filterMemberMessages,
       messageGroup,
@@ -137,6 +141,7 @@ describe("useRoomSidebarBindings", () => {
 
     closeNavigation.mockClear();
     const desktopEvents = bindings.bindMemberPanelEvents(closeNavigation);
+    desktopEvents.viewGroupDetails(group);
     desktopEvents.messageMember(member);
     desktopEvents.filterMemberMessages(member);
     desktopEvents.messageGroup(group);
@@ -144,6 +149,7 @@ describe("useRoomSidebarBindings", () => {
     desktopEvents.closeMemberSessions([member]);
     desktopEvents.resumeMembers([member]);
 
+    expect(viewGroupDetails).toHaveBeenCalledWith(group);
     expect(messageMember).toHaveBeenCalledWith(member);
     expect(filterMemberMessages).toHaveBeenCalledWith(member);
     expect(messageGroup).toHaveBeenCalledWith(group);
@@ -153,6 +159,7 @@ describe("useRoomSidebarBindings", () => {
     expect(closeNavigation).toHaveBeenCalledTimes(3);
 
     const mobileEvents = bindings.bindMemberPanelEvents();
+    mobileEvents.viewGroupDetails(null);
     mobileEvents.messageMember(member);
     mobileEvents.filterMemberMessages(member);
     mobileEvents.messageGroup(group);
@@ -160,11 +167,84 @@ describe("useRoomSidebarBindings", () => {
     mobileEvents.closeMemberSessions([member]);
     mobileEvents.resumeMembers([member]);
 
+    expect(viewGroupDetails).toHaveBeenNthCalledWith(2, null);
     expect(messageMember).toHaveBeenCalledTimes(2);
     expect(filterMemberMessages).toHaveBeenCalledTimes(2);
     expect(messageGroup).toHaveBeenCalledTimes(2);
     expect(closeMemberSession).toHaveBeenCalledTimes(2);
     expect(closeMemberSessions).toHaveBeenCalledTimes(2);
     expect(resumeMembers).toHaveBeenCalledTimes(2);
+  });
+
+  it("handles undefined snapshot safely while switching to an uncached channel", () => {
+    const mutations = {
+      saving: ref(false),
+      clearing: ref(false),
+      archiving: ref(false),
+      editChannel: vi.fn(),
+      openArchive: vi.fn(),
+      openClear: vi.fn(),
+      openRestore: vi.fn(),
+      openDelete: vi.fn(),
+      openChannelCreate: vi.fn(),
+      moveMemberToGroup: vi.fn(),
+      moveGroupToParent: vi.fn(),
+      editMember: vi.fn(),
+      openMemberGroup: vi.fn(),
+      openMemberSetup: vi.fn(),
+    } as unknown as ReturnType<typeof useRoomResourceMutations>;
+    const rawTreeOrder = ref<string[]>([]);
+    const treeOrder = computed({
+      get: () => rawTreeOrder.value,
+      set: (value: string[]) => {
+        rawTreeOrder.value = value;
+      },
+    });
+
+    const bindings = useRoomSidebarBindings({
+      currentRoomId: ref("room-1"),
+      currentChannelId: ref("channel-2"),
+      defaultChannel: computed(() => undefined),
+      archivedChannels: computed(() => []),
+      archivedTotal: computed(() => 0),
+      isArchivedChannel: computed(() => false),
+      activeAgents: computed(() => []),
+      orderedGroups: computed(() => []),
+      treeOrder,
+      snapshot: computed(() => undefined),
+      sending: ref(false),
+      selectedMemberId: ref<string>(),
+      selectedGroupId: ref<string | null | undefined>(),
+      selectedDirectoryId: computed(() => undefined),
+      interruptingMemberIds: computed(() => []),
+      resumingMemberIds: computed(() => []),
+      closingSessionMemberIds: computed(() => []),
+      batchResuming: computed(() => false),
+      batchClosingSessions: computed(() => false),
+      sessionNameMaxLength: ref(24),
+      mutations,
+      moveChannel: vi.fn(),
+      selectChannelDesktop: vi.fn(async () => {}),
+      selectChannelFromMobile: vi.fn(async () => {}),
+      viewChannelDetails: vi.fn(),
+      interruptMember: vi.fn(),
+      resumeMember: vi.fn(),
+      closeMemberSession: vi.fn(),
+      closeMemberSessions: vi.fn(),
+      resumeMembers: vi.fn(),
+      openMemberTerminal: vi.fn(),
+      viewMemberDetails: vi.fn(),
+      viewGroupDetails: vi.fn(),
+      selectMember: vi.fn(async () => {}),
+      selectGroup: vi.fn(async () => {}),
+      messageMember: vi.fn(async () => {}),
+      filterMemberMessages: vi.fn(async () => {}),
+      messageGroup: vi.fn(async () => {}),
+    });
+
+    expect(bindings.memberPanelProps.value.snapshot).toBeUndefined();
+    expect(bindings.memberPanelProps.value.busy).toBe(true);
+    expect(bindings.memberPanelProps.value.members).toEqual([]);
+    expect(bindings.memberPanelProps.value.groups).toEqual([]);
   });
 });

@@ -46,7 +46,17 @@ description: 在 Conflua 频道中担任任务主责统筹角色时使用：以�
 - **主责分配任务**：多步骤、多成员协作时，由主责用 `task_create` 建立频道任务，设置父子关系与前置依赖，并显式指定 `assignee_member_id`。单人小改动可按需省略。
 - **按分配推进状态**：执行者在自己名下的任务更新 `in_progress` 或 `blocked`，交付后定向汇报。主责核验实际改动与验证结果后标记 `done`。未分配或他人名下的任务由主责安排。
 - **粗粒度划分**：并行派活时尽量按模块/文件划清边界、先敲定共用契约（接口、错误码、数据结构），减少撞车；不必为了追求完美隔离把能并行的活硬串成一条长链。
-- **高效派发**：一条消息讲清目标、负责范围、关键约束和必跑检查，约定“有阻塞才中途说，做完直接交结果”，免去无意义的“收到/确认”往返；同时提醒对方进度与交付须调 `message_publish` 发回频道，别只在本地 CLI/TUI 里输出。
+- **高效派发**：一条消息讲清目标、负责范围、关键约束和必跑检查，约定“有阻塞才中途说，做完直接交结果”，免去无意义的“收到/确认”往返；同时提醒对方进度与交付须调 `message_publish` 发回频道并正常 `@` 主责（别只在本地 CLI/TUI 里输出，也不要把内部过程回报全借道刷给 `@用户`）。
+- **外部终端主责协作（`hosting_mode="external"` + 后台 `inbox wait`）**：当主责会话运行在外部交互终端 / IDE（而非 Conflua 托管进程）时，不要再用“让 Worker 改 `@用户` + 定时器轮询”的权宜做法，统一按以下标准流程推进：
+  1. 以 `hosting_mode="external"` 加入或切换频道成员（`member_add(kind="existing", ..., hostingMode="external")` 或 `member_update(..., hosting_mode="external")`），杜绝 Worker `@主责` 时触发第二进程撞车。
+  2. 派发托管 Worker 并约定**完工或遇阻时直接 `@主责`**（仅在需要人类拍板、授权或最终交付时 `@用户`）。
+  3. 派发完毕后，在支持后台任务唤醒的宿主中挂起一条后台监听命令，零轮询等待回报或任务终态：
+     `conflua inbox wait --channel-id <CH> --watch-tasks -o json`
+     - **Antigravity**：用后台 `run_command` 挂起（退出时自动唤醒新一轮），`ANTIGRAVITY_CONVERSATION_ID` 自动识别身份；
+     - **Claude Code**：用 `Bash`（`run_in_background: true`）挂起，启用 Conflua 插件后 `SessionStart` Hook 会自动导出 `CONFLUA_SESSION_ID`；
+     - **Codex**：若与 Conflua 共用共享 daemon 则直接用 `managed` 队列投递；独立实例声明 `external` 防碰撞并按需 `inbox pull`；
+     - **Grok Build**：外部终端声明 `external` 防碰撞并配合 `--session-id` 手动 `inbox pull`；外部主责自动化能力较弱，优先让 Grok 担任 `managed` Worker。
+  4. 被唤醒后读取返回条目并调用 `conflua inbox ack`（或启用 `--auto-ack`），完成审 diff / 纠偏 / 下一波派发后按需再次挂起 `inbox wait`，直至全部任务收口。
 - **及时同步与纠偏**：用户中途改口径时立刻同步受影响成员；方向已作废时直接 `member_interrupt` 止损，重发新指令。出现小范围文件重叠或合并毛刺时，主责直接顺手合并修平。
 
 ### 4. 看真 Diff，能顺手修的直接修

@@ -460,7 +460,14 @@ def test_isolated_package_smokes_windows_tauri_cli_mcp_and_sidecar(
     monkeypatch.setattr(
         binary.sys,
         "argv",
-        ["desktop_build.py", "--smoke", "--package", str(package.relative_to(tmp_path))],
+        [
+            "desktop_build.py",
+            "--smoke",
+            "--sidecar",
+            "python",
+            "--package",
+            str(package.relative_to(tmp_path)),
+        ],
     )
     monkeypatch.setattr(binary, "package_target", lambda: ("windows", "x64"))
     monkeypatch.setattr(binary, "project_version", lambda: "0.48.2")
@@ -707,6 +714,7 @@ def test_build_tauri_package_runs_web_pyinstaller_cargo_and_copies_shell(
     package_dir = binary.build_tauri_package(
         repo_root=tmp_path,
         system="windows",
+        sidecar="python",
         env={"PATH": "/tools"},
         run_step=fake_run_step,
         which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm", "cargo"} else None,
@@ -1053,6 +1061,7 @@ def test_build_tauri_bundle_signing_fallback_strict_and_signed_artifacts(
     signed_outputs = binary.build_tauri_bundle(
         repo_root=tmp_path,
         version="0.236.0",
+        sidecar="python",
         notes="Release notes 0.236.0",
         pub_date="2026-12-23T09:15:00Z",
         env={"PATH": "/tools"},
@@ -1126,6 +1135,7 @@ def test_build_tauri_bundle_signing_fallback_strict_and_signed_artifacts(
         repo_root=unsigned_root,
         version="0.236.0",
         skip_web_build=True,
+        sidecar="python",
         env={"PATH": "/tools"},
         run_step=fake_unsigned_step,
         which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm"} else None,
@@ -1214,6 +1224,7 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
     monkeypatch.setattr(binary, "sign_macos_app_bundle", fake_sign)
     app_bundle = binary.build_tauri_package(
         repo_root=tmp_path,
+        sidecar="python",
         env={"PATH": "/tools"},
         run_step=fake_run_step,
         which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm", "cargo"} else None,
@@ -1254,7 +1265,7 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
     monkeypatch.setattr(binary.subprocess, "check_output", fake_check_output)
     verify_sig = Mock()
     monkeypatch.setattr(binary, "verify_macos_code_signature", verify_sig)
-    executable = binary.validate_package(app_bundle, "macos", "arm64", version)
+    executable = binary.validate_package(app_bundle, "macos", "arm64", version, sidecar="python")
     assert executable == shell_exe
     assert verify_sig.call_count == 1
     assert lipo_calls == [
@@ -1268,14 +1279,14 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
 
     monkeypatch.setattr(binary.subprocess, "check_output", mismatched_cli_lipo)
     with pytest.raises(ValueError, match="Expected arm64, got x86_64.*conflua-cli"):
-        binary.validate_package(app_bundle, "macos", "arm64", version)
+        binary.validate_package(app_bundle, "macos", "arm64", version, sidecar="python")
 
     # Reject leaked macOS PyObjC artifact in _internal
     monkeypatch.setattr(binary.subprocess, "check_output", lambda _cmd, text=True: "arm64\n")
     leaked_objc = app_bundle / "Contents" / "Resources" / "backend" / "_internal" / "objc"
     leaked_objc.mkdir()
     with pytest.raises(ValueError, match="Unexpected dev-only artifacts.*objc"):
-        binary.validate_package(app_bundle, "macos", "arm64", version)
+        binary.validate_package(app_bundle, "macos", "arm64", version, sidecar="python")
     shutil.rmtree(leaked_objc)
 
     # PYZ hygiene inspects Contents/Resources/backend/conflua-cli and blocks objc/webview
@@ -1312,7 +1323,7 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
     smoke_sidecar_mock = Mock()
     monkeypatch.setattr(binary, "smoke_mcp", smoke_mcp_mock)
     monkeypatch.setattr(binary, "smoke_tauri_sidecar", smoke_sidecar_mock)
-    monkeypatch.setattr(binary.sys, "argv", ["desktop_build.py", "--smoke"])
+    monkeypatch.setattr(binary.sys, "argv", ["desktop_build.py", "--smoke", "--sidecar", "python"])
 
     binary.main()
 
@@ -1322,6 +1333,94 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
     ]
     smoke_mcp_mock.assert_awaited_once_with(cli_exe, app_bundle.parent)
     smoke_sidecar_mock.assert_called_once_with(cli_exe, app_bundle.parent)
+
+
+def test_default_rust_sidecar_builds_flat_internal_resources_and_checks_openssl(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    version = "0.239.2"
+    assert binary.resolve_desktop_sidecar(None, env={}) == "rust"
+    assert binary.resolve_desktop_sidecar(None, env={"CONFLUA_DESKTOP_SIDECAR": "python"}) == (
+        "python"
+    )
+    with pytest.raises(ValueError, match="Invalid desktop sidecar mode"):
+        binary.resolve_desktop_sidecar("node")
+
+    # Seed minimal repo resources expected by assemble_rust_sidecar and validate_package.
+    repo_root = tmp_path / "repo"
+    (repo_root / "assets").mkdir(parents=True)
+    (repo_root / "assets" / "conflua-macos.png").write_bytes(b"png")
+    (repo_root / "config").mkdir(parents=True)
+    (repo_root / "config" / "conflua.yaml").write_text("server: {}\n", encoding="utf-8")
+    (repo_root / "web" / "dist").mkdir(parents=True)
+    (repo_root / "web" / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+    (repo_root / "web" / "dist" / "conflua.png").write_bytes(b"png")
+    source_root = Path(__file__).resolve().parents[3]
+    shutil.copytree(source_root / "plugins" / "conflua", repo_root / "plugins" / "conflua")
+    shutil.copytree(source_root / ".claude-plugin", repo_root / ".claude-plugin")
+    shutil.copytree(source_root / ".agents", repo_root / ".agents")
+    create_plugin_manifests(repo_root / "plugins" / "conflua", version)
+    # Match real icon for icns generation.
+    shutil.copy2(
+        source_root / "assets" / "conflua-macos.png", repo_root / "assets" / "conflua-macos.png"
+    )
+
+    events: list[list[str]] = []
+
+    def fake_run_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
+        events.append(list(command))
+        if "-p" in command and "conflua-cli" in command:
+            cli_out = repo_root / "target" / "release" / "conflua-cli"
+            cli_out.parent.mkdir(parents=True, exist_ok=True)
+            cli_out.write_bytes(b"rust-cli")
+            cli_out.chmod(0o755)
+        elif "--manifest-path" in command:
+            shell_out = repo_root / "target" / "release" / "conflua"
+            shell_out.parent.mkdir(parents=True, exist_ok=True)
+            shell_out.write_bytes(b"rust-shell")
+            shell_out.chmod(0o755)
+
+    monkeypatch.setattr(
+        binary,
+        "sign_macos_app_bundle",
+        lambda app, **_kw: _kw["signing_config"],
+    )
+    app_bundle = binary.build_tauri_package(
+        repo_root=repo_root,
+        skip_web_build=True,
+        env={"PATH": "/tools"},
+        run_step=fake_run_step,
+        which=lambda name, path=None: f"/tools/{name}" if name == "cargo" else None,
+        system="macos",
+        version=version,
+        macos_signing=binary.MacosSigningConfig(mode="adhoc"),
+    )
+    assert events == [
+        ["/tools/cargo", "build", "--release", "-p", "conflua-cli", "--locked"],
+        [
+            "/tools/cargo",
+            "build",
+            "--release",
+            "--features",
+            "custom-protocol",
+            "--manifest-path",
+            "desktop/Cargo.toml",
+            "--locked",
+        ],
+    ]
+    backend_internal = app_bundle / "Contents" / "Resources" / "backend" / "_internal"
+    assert (backend_internal / "resources" / "web" / "dist" / "index.html").is_file()
+    assert not (backend_internal / "conflua" / "logging.yaml").exists()
+
+    # verify_macos_no_openssl_linkage rejects dynamic libssl/libcrypto
+    bad_otool = subprocess.CompletedProcess(
+        args=[], returncode=0, stdout="\t/usr/lib/libssl.3.dylib\n", stderr=""
+    )
+    with pytest.raises(ValueError, match="Unexpected dynamic OpenSSL linkage"):
+        binary.verify_macos_no_openssl_linkage(
+            app_bundle / "Contents" / "Resources" / "backend" / "conflua-cli",
+            runner=lambda *_a, **_kw: bad_otool,
+        )
 
 
 def _ok_completed(stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess[str]:
@@ -1726,3 +1825,77 @@ def test_verify_macos_code_signature_enforces_strict_and_certificate_dr(
 
         with pytest.raises(ValueError, match=match):
             binary.verify_macos_code_signature(app, signing_config=signed_cfg, runner=bad_runner)
+
+
+def test_main_restart_delegates_to_desktop_restart_and_validates_flags(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    captured: list[list[str]] = []
+
+    def fake_run_restart(argv: list[str]) -> int:
+        captured.append(list(argv))
+        return 0
+
+    monkeypatch.setattr(binary, "_run_desktop_restart", fake_run_restart)
+    install_dir = tmp_path / "Applications"
+    log_file = tmp_path / "restart.log"
+    monkeypatch.setattr(
+        binary.sys,
+        "argv",
+        [
+            "desktop_build.py",
+            "--build",
+            "--restart",
+            "--sidecar",
+            "python",
+            "--fast",
+            "--skip-web-build",
+            "--detach",
+            "--delay",
+            "5",
+            "--install-dir",
+            str(install_dir),
+            "--no-restart",
+            "--log-file",
+            str(log_file),
+        ],
+    )
+
+    binary.main()
+
+    assert captured == [
+        [
+            "--sidecar",
+            "python",
+            "--detach",
+            "--delay",
+            "5",
+            "--fast",
+            "--skip-web-build",
+            "--install-dir",
+            str(install_dir),
+            "--no-restart",
+            "--log-file",
+            str(log_file),
+        ]
+    ]
+
+    monkeypatch.setattr(binary, "_run_desktop_restart", lambda _argv: 7)
+    monkeypatch.setattr(binary.sys, "argv", ["desktop_build.py", "--build", "--restart"])
+    with pytest.raises(SystemExit) as exc_info:
+        binary.main()
+    assert exc_info.value.code == 7
+
+    for invalid_argv in (
+        ["desktop_build.py", "--build", "--fast"],
+        ["desktop_build.py", "--build", "--install-dir", str(install_dir)],
+        ["desktop_build.py", "--restart", "--bundle"],
+        ["desktop_build.py", "--restart", "--smoke"],
+        ["desktop_build.py", "--restart", "--check-version"],
+        ["desktop_build.py", "--restart", "--package", str(tmp_path)],
+        ["desktop_build.py", "--restart", "--delay", "-1"],
+    ):
+        monkeypatch.setattr(binary.sys, "argv", invalid_argv)
+        with pytest.raises(SystemExit) as exc_info:
+            binary.main()
+        assert exc_info.value.code == 2

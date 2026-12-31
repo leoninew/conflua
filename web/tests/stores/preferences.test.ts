@@ -915,10 +915,103 @@ describe("preferences", () => {
     }
   });
 
-  it("treats client routes (/connections, /client-settings, /remote/pair) as client-local on wide viewports before remote detection", async () => {
+  it.each(["/client-settings", "/remote/pair"])(
+    "treats client-only route (%s) as client-local on wide viewports before remote detection",
+    async (pathname) => {
+      const entries = new Map<string, string>([
+        ["conflua:app:appearance", JSON.stringify({ theme: "dark", resolvedLanguage: "zh-CN" })],
+        ["conflua:client:theme", JSON.stringify("light")],
+        ["conflua:client:language", JSON.stringify("en")],
+      ]);
+      vi.stubGlobal("window", {
+        localStorage: {
+          getItem: (key: string) => entries.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            entries.set(key, value);
+          },
+          removeItem: (key: string) => {
+            entries.delete(key);
+          },
+        },
+        matchMedia: () => ({ matches: false }),
+        location: { pathname, search: "" },
+        navigator: { language: "zh-CN", languages: ["zh-CN"] },
+      });
+      try {
+        const store = usePreferencesStore();
+        expect(store.theme).toBe("light");
+        expect(store.language).toBe("en");
+        expect(store.resolvedLanguage).toBe("en");
+        expect(await store.saveTheme("dark")).toBe(true);
+        expect(updatePreferences).not.toHaveBeenCalled();
+        expect(JSON.parse(entries.get("conflua:client:theme") ?? "null")).toBe("dark");
+      } finally {
+        resetRemoteContextForTest();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it.each(["/connections", "/static/connections"])(
+    "inherits local instance appearance and language on desktop local Web (%s)",
+    async (pathname) => {
+      const entries = new Map<string, string>([
+        ["conflua:app:appearance", JSON.stringify({ theme: "light", resolvedLanguage: "zh-CN" })],
+      ]);
+      vi.stubGlobal("window", {
+        localStorage: {
+          getItem: (key: string) => entries.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            entries.set(key, value);
+          },
+          removeItem: (key: string) => {
+            entries.delete(key);
+          },
+        },
+        matchMedia: () => ({ matches: false }),
+        location: { pathname, search: "" },
+        navigator: { language: "en-US", languages: ["en-US", "en"] },
+      });
+      try {
+        const store = usePreferencesStore();
+        expect(store.theme).toBe("light");
+        expect(store.resolvedLanguage).toBe("zh-CN");
+
+        vi.mocked(fetchPreferences).mockResolvedValue({
+          language: "zh-CN",
+          resolvedLanguage: "zh-CN",
+          theme: "light",
+          userName: "Local Desktop",
+        });
+        expect(await store.load()).toBe(true);
+        expect(store.theme).toBe("light");
+        expect(store.language).toBe("zh-CN");
+        expect(store.resolvedLanguage).toBe("zh-CN");
+
+        vi.mocked(updatePreferences).mockResolvedValue({
+          language: "zh-CN",
+          resolvedLanguage: "zh-CN",
+          theme: "dark",
+          userName: "Local Desktop",
+        });
+        expect(await store.saveTheme("dark")).toBe(true);
+        expect(updatePreferences).toHaveBeenCalledWith({ theme: "dark" });
+        expect(store.theme).toBe("dark");
+        expect(JSON.parse(entries.get("conflua:app:appearance") ?? "{}")).toEqual({
+          theme: "dark",
+          resolvedLanguage: "zh-CN",
+        });
+      } finally {
+        resetRemoteContextForTest();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("keeps /connections client-local on mobile and remote Gate/LAN targets", async () => {
     const entries = new Map<string, string>([
-      ["conflua:app:appearance", JSON.stringify({ theme: "dark", resolvedLanguage: "zh-CN" })],
-      ["conflua:client:theme", JSON.stringify("light")],
+      ["conflua:app:appearance", JSON.stringify({ theme: "light", resolvedLanguage: "zh-CN" })],
+      ["conflua:client:theme", JSON.stringify("dark")],
       ["conflua:client:language", JSON.stringify("en")],
     ]);
     vi.stubGlobal("window", {
@@ -931,18 +1024,50 @@ describe("preferences", () => {
           entries.delete(key);
         },
       },
-      matchMedia: () => ({ matches: false }),
+      matchMedia: (query: string) => ({ matches: query.includes("720px") }),
       location: { pathname: "/connections", search: "" },
       navigator: { language: "zh-CN", languages: ["zh-CN"] },
     });
     try {
-      const store = usePreferencesStore();
-      expect(store.theme).toBe("light");
-      expect(store.language).toBe("en");
-      expect(store.resolvedLanguage).toBe("en");
-      expect(await store.saveTheme("dark")).toBe(true);
+      // Mobile on /connections stays client-local
+      const mobileStore = usePreferencesStore();
+      expect(mobileStore.theme).toBe("dark");
+      expect(mobileStore.language).toBe("en");
+      expect(mobileStore.resolvedLanguage).toBe("en");
+      expect(await mobileStore.saveTheme("light")).toBe(true);
       expect(updatePreferences).not.toHaveBeenCalled();
-      expect(JSON.parse(entries.get("conflua:client:theme") ?? "null")).toBe("dark");
+
+      // Remote Gate on wide desktop /connections stays client-local
+      setActivePinia(createPinia());
+      vi.stubGlobal("window", {
+        localStorage: {
+          getItem: (key: string) => entries.get(key) ?? null,
+          setItem: (key: string, value: string) => {
+            entries.set(key, value);
+          },
+          removeItem: (key: string) => {
+            entries.delete(key);
+          },
+        },
+        matchMedia: () => ({ matches: false }),
+        location: { pathname: "/connections", search: "" },
+        navigator: { language: "zh-CN", languages: ["zh-CN"] },
+      });
+      enableRemoteMode("pc-home-01");
+      const remoteStore = usePreferencesStore();
+      expect(remoteStore.theme).toBe("light");
+      expect(remoteStore.language).toBe("en");
+      expect(remoteStore.resolvedLanguage).toBe("en");
+      vi.mocked(fetchPreferences).mockResolvedValue({
+        language: "zh-CN",
+        resolvedLanguage: "zh-CN",
+        theme: "dark",
+      });
+      expect(await remoteStore.load()).toBe(true);
+      expect(remoteStore.theme).toBe("light");
+      expect(remoteStore.resolvedLanguage).toBe("en");
+      expect(await remoteStore.save("zh-CN")).toBe(true);
+      expect(updatePreferences).not.toHaveBeenCalled();
     } finally {
       resetRemoteContextForTest();
       vi.unstubAllGlobals();

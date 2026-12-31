@@ -14,7 +14,12 @@ export type ComposerCatalog = {
   issues: MessageDescriptor[];
 };
 
-type Cached<Result> = { expires: number; context: string; promise: Promise<Result> };
+type Cached<Result> = {
+  expires: number;
+  context: string;
+  promise: Promise<Result>;
+  resolved?: Result;
+};
 
 function cached<Result>(
   cache: Map<string, Cached<Result>>,
@@ -27,13 +32,20 @@ function cached<Result>(
   if (!force && existing && existing.context === context && existing.expires > Date.now()) {
     return existing.promise;
   }
-  const entry = { expires: Date.now() + 60_000, context, promise: load() };
+  const entry: Cached<Result> = { expires: Date.now() + 60_000, context, promise: load() };
   cache.set(key, entry);
-  void entry.promise.catch(() => {
-    if (cache.get(key) === entry) {
-      cache.delete(key);
-    }
-  });
+  void entry.promise.then(
+    (value) => {
+      if (cache.get(key) === entry) {
+        entry.resolved = value;
+      }
+    },
+    () => {
+      if (cache.get(key) === entry) {
+        cache.delete(key);
+      }
+    },
+  );
   return entry.promise;
 }
 
@@ -130,21 +142,25 @@ export function useRoomCapabilities(
     if (!sameChannelContext) {
       requested = false;
     }
-    skills.value = { skills: [], errors: [] };
     skillError.value = undefined;
-    skillsLoading.value = false;
     if (!active) {
+      skills.value = { skills: [], errors: [] };
+      skillsLoading.value = false;
       return;
     }
     const current = room();
     const currentChannel = channelId();
     if (!current || !currentChannel) {
       requested = false;
+      skills.value = { skills: [], errors: [] };
+      skillsLoading.value = false;
       return;
     }
     const runtimes = normalizedTargetRuntimes();
     const existing = validCacheEntry(current, currentChannel, runtimes);
     if (!existing) {
+      skills.value = { skills: [], errors: [] };
+      skillsLoading.value = false;
       if (shouldReload) {
         requested = true;
         void loadSkills(false);
@@ -154,6 +170,12 @@ export function useRoomCapabilities(
       return;
     }
     requested = true;
+    if (existing.resolved !== undefined) {
+      skills.value = existing.resolved;
+      skillsLoading.value = false;
+      return;
+    }
+    skills.value = { skills: [], errors: [] };
     skillsLoading.value = true;
     void existing.promise
       .then((result) => {
@@ -175,15 +197,10 @@ export function useRoomCapabilities(
 
   watch(
     () =>
-      JSON.stringify([
-        room()?.id,
-        room()?.workspacePath,
-        channelId(),
-        normalizedTargetRuntimes().join(","),
-      ]),
+      `${room()?.id ?? ""}\0${room()?.workspacePath ?? ""}\0${channelId() ?? ""}\0${normalizedTargetRuntimes().join(",")}`,
     () => {
       const current = room();
-      const nextChannelContext = JSON.stringify([current?.id, current?.workspacePath, channelId()]);
+      const nextChannelContext = `${current?.id ?? ""}\0${current?.workspacePath ?? ""}\0${channelId() ?? ""}`;
       const sameChannelContext =
         lastChannelContext !== undefined && nextChannelContext === lastChannelContext;
       lastChannelContext = nextChannelContext;
@@ -214,16 +231,35 @@ export function useRoomCapabilities(
     active = false;
     skillVersion++;
     controllers.forEach((controller) => controller.abort());
-    skillCache.clear();
+    const now = Date.now();
+    for (const [key, entry] of skillCache.entries()) {
+      if (entry.resolved === undefined || entry.expires <= now) {
+        skillCache.delete(key);
+      }
+    }
     skillsLoading.value = false;
   }
   function resume(): void {
     active = true;
-    if (requested) {
-      void loadSkills(false);
+    if (!requested) {
+      return;
     }
+    const current = room();
+    const currentChannel = channelId();
+    if (current && currentChannel) {
+      const existing = validCacheEntry(current, currentChannel, normalizedTargetRuntimes());
+      if (existing?.resolved !== undefined) {
+        skills.value = existing.resolved;
+        skillsLoading.value = false;
+        return;
+      }
+    }
+    void loadSkills(false);
   }
-  onScopeDispose(pause);
+  onScopeDispose(() => {
+    pause();
+    skillCache.clear();
+  });
 
   const catalog = computed<ComposerCatalog>(() => ({
     skills: skills.value.skills,

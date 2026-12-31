@@ -50,10 +50,11 @@ desktop/
 ```bash
 # 开发、构建、打包、冒烟与重启（仓库根目录）
 make desktop                        # 构建前端并启动 Tauri 2 外壳 + 源码 sidecar
-make desktop-build                  # Windows: dist/conflua/ + windows-x64.zip + .sha256；macOS: dist/Conflua.app + macos-{arm64,amd64}.zip + .sha256
+make desktop-build                  # 默认构建 Rust sidecar 版：Windows dist/conflua/ + windows-x64.zip；macOS dist/Conflua.app + macos-{arm64,amd64}.zip
+make desktop-build restart=1        # 构建后关闭运行中的 Conflua 并重启（macOS 自动原子替换至 /Applications/Conflua.app，支持 fast=1/skip_web=1/detach=1/target=PATH；Windows 就地重建 dist/conflua 并重启）
+make desktop-build sidecar=python   # 应急回退 PyInstaller Python sidecar（等价于 CONFLUA_DESKTOP_SIDECAR=python）
 make desktop-bundle                 # Windows NSIS 安装包（读取 .env.release / env：有私钥签 5 件套，本地无私钥自动回退未签名 NSIS）
 make desktop-smoke                  # 校验产物并执行 CLI + stdio MCP + sidecar 冒烟
-make desktop-restart                # 停止 dist 进程、重建并重启
 
 # Rust 质量检查与单元测试（无需 tauri-cli）
 cd desktop
@@ -76,11 +77,12 @@ CONFLUA_DESKTOP_HOST_CMD="python desktop/scripts/mock_sidecar.py --mode ready" \
 
 - `CONFLUA_DESKTOP_HOST_CMD`：开发 / 联调模式覆盖 sidecar 启动命令（Windows 默认同目录 `conflua-cli.exe`；macOS `.app` 优先 `Conflua.app/Contents/Resources/backend/conflua-cli`，非 `.app` 扁平目录回退同目录 `conflua-cli`；均附加 `desktop-host --shell tauri --parent-pid <pid> --updater-mode <tauri|bridge>`）。
 - `CONFLUA_DESKTOP_STARTUP_TIMEOUT_SECONDS`：等待 sidecar `ready` 事件超时秒数（默认 `15.0`）。
+- `CONFLUA_DESKTOP_SIDECAR`：构建/重启脚本的后端 sidecar 选择（`rust` 默认，打包 `conflua-cli` + `_internal/resources/`；设为 `python` 或传 `make desktop-build sidecar=python` 应急回退至 PyInstaller）。
 - `CONFLUA_TAURI_UPDATER_MODE`：覆盖 `updaterMode`（`tauri` / `bridge`，用于开发和测试；默认在存在非空 `plugins.updater.pubkey` 且存在 NSIS `uninstall.exe` 时为 `tauri`，否则为 `bridge`；当前 `tauri.conf.json` 已启用生产 minisign `pubkey` 与 `latest.json` 更新端点）。
 
 ## macOS 布局与平台行为
 
-- **sidecar 目录**：macOS `.app` 将后端 onedir（`conflua-cli` + `_internal/`）放入 `Conflua.app/Contents/Resources/backend/`，由 `sidecar::resolve_packaged_sidecar_path` 优先解析 `current_exe/../../Resources/backend/conflua-cli`，非 `.app` 目录回退同目录 `conflua-cli`。
+- **sidecar 目录**：macOS `.app` 将后端（默认 Rust `conflua-cli` + `_internal/resources/`，回退 `sidecar=python` 时为 PyInstaller onedir）放入 `Conflua.app/Contents/Resources/backend/`，由 `sidecar::resolve_packaged_sidecar_path` 优先解析 `current_exe/../../Resources/backend/conflua-cli`，非 `.app` 目录回退同目录 `conflua-cli`。
 - **Dock 唤起**：`main.rs` 监听 `#[cfg(target_os = "macos")] RunEvent::Reopen`，点击 Dock 图标时还原并置前主窗口。
 - **菜单栏托盘与原生菜单**：后端 `host/tray.py` 渲染彩色 `conflua.png` 与橙色未读红点，因此 `tray.rs` 显式设置 `icon_as_template(false)` 避免 AppKit 抹平颜色；`main.rs` / `tray.rs` 同步挂载并本地化 macOS 应用菜单栏（`MacosAppMenu`）。
 - **原生对话框兜底**：`native_dialog.rs` 在 macOS 上通过参数化调用 `/usr/bin/osascript`（`display alert`）展示错误与退出确认框，避免命令注入。

@@ -14,6 +14,7 @@ import { renderToString } from "vue/server-renderer";
 
 import { createAppI18n } from "@/i18n";
 import { appCacheKey, roomCacheKey } from "@/services/cacheKeys";
+import { notifyAndroidAppReady } from "@/services/capacitorShell";
 import {
   resetMessageAlertsForTest,
   subscribeUnreadSummary,
@@ -544,5 +545,187 @@ describe("App dynamic document.title, offline banner, and unread summary bus", (
     expect(activity.visible).toBe(true);
 
     app.unmount();
+  });
+
+  it("skips duplicate navigationActivity.wake when switching channels inside the same room", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const rooms = useRoomsStore(pinia);
+    const channels = useChannelsStore(pinia);
+    const activity = useNavigationActivity(pinia);
+    const wakeSpy = vi.spyOn(activity, "wake");
+
+    rooms.rooms = [
+      {
+        id: "room-1",
+        name: "Alpha",
+        workspacePath: "/tmp/alpha",
+        rawWorkspacePath: "/tmp/alpha",
+        description: "",
+        repositoryKey: null,
+      },
+      {
+        id: "room-2",
+        name: "Beta",
+        workspacePath: "/tmp/beta",
+        rawWorkspacePath: "/tmp/beta",
+        description: "",
+        repositoryKey: null,
+      },
+    ];
+    channels.byRoom[roomCacheKey("room-1", "channels")] = [
+      {
+        id: "ch-1",
+        roomId: "room-1",
+        name: "general",
+        description: "",
+        workingPath: "/tmp/alpha",
+        isDefault: true,
+        status: "active",
+        workspaceKind: "existing",
+        createdAt: null,
+      },
+      {
+        id: "ch-2",
+        roomId: "room-1",
+        name: "design",
+        description: "",
+        workingPath: "/tmp/alpha",
+        isDefault: false,
+        status: "active",
+        workspaceKind: "existing",
+        createdAt: null,
+      },
+    ];
+    channels.byRoom[roomCacheKey("room-2", "channels")] = [
+      {
+        id: "ch-3",
+        roomId: "room-2",
+        name: "ops",
+        description: "",
+        workingPath: "/tmp/beta",
+        isDefault: true,
+        status: "active",
+        workspaceKind: "existing",
+        createdAt: null,
+      },
+    ];
+
+    const router = await createTestRouter("/channel/ch-1");
+    const AppForMount = {
+      ...App,
+      ssrRender: undefined,
+      render: () => null,
+    } as unknown as typeof App;
+
+    const app = createMockRenderer().createApp({ render: () => h(AppForMount) });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(router);
+    app.use(createAppI18n("zh-CN"));
+    app.mount({ tag: "root", props: {}, parent: null, children: [] });
+
+    await nextTick();
+    wakeSpy.mockClear();
+
+    // Switching to another channel in the SAME room must not wake navigationActivity
+    await router.push("/channel/ch-2");
+    await nextTick();
+    expect(wakeSpy).not.toHaveBeenCalled();
+
+    // Switching to a channel in a DIFFERENT room still wakes navigationActivity
+    await router.push("/channel/ch-3");
+    await nextTick();
+    expect(wakeSpy).toHaveBeenCalledTimes(1);
+    expect(wakeSpy).toHaveBeenCalledWith({ minIntervalMs: 2000 });
+
+    app.unmount();
+  });
+
+  it("exposes window.__confluaSoftRefresh for same-version in-place reset and falls back to reload when assets change", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const activity = useNavigationActivity(pinia);
+    const notifyAppReadySpy = vi.mocked(notifyAndroidAppReady);
+
+    const currentHtml =
+      '<!doctype html><html><head><link rel="stylesheet" href="/assets/index-aaa.css"></head><body><script type="module" src="/assets/index-aaa.js"></script></body></html>';
+    const nextHtml =
+      '<!doctype html><html><head><link rel="stylesheet" href="/assets/index-bbb.css"></head><body><script type="module" src="/assets/index-bbb.js"></script></body></html>';
+
+    let remoteHtml = currentHtml;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: true,
+        headers: { get: () => "text/html; charset=utf-8" },
+        text: async () => remoteHtml,
+      })),
+    );
+    const fakeDoc = {
+      get title() {
+        return documentTitle;
+      },
+      set title(value: string) {
+        documentTitle = value;
+      },
+      visibilityState: "visible",
+      location: { href: "http://127.0.0.1:9082/" },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      querySelector: () => null,
+      querySelectorAll: (selector: string) => {
+        if (selector.includes("script")) {
+          return [{ getAttribute: () => "/assets/index-aaa.js" }];
+        }
+        return [{ getAttribute: () => "/assets/index-aaa.css" }];
+      },
+    };
+    vi.stubGlobal("document", fakeDoc);
+    (window as unknown as Record<string, unknown>).location = {
+      origin: "http://127.0.0.1:9082",
+      href: "http://127.0.0.1:9082/",
+    };
+
+    const router = await createTestRouter("/room/room-1");
+    const AppForMount = {
+      ...App,
+      ssrRender: undefined,
+      render: () => null,
+    } as unknown as typeof App;
+
+    const app = createMockRenderer().createApp({ render: () => h(AppForMount) });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(router);
+    app.use(createAppI18n("zh-CN"));
+    app.mount({ tag: "root", props: {}, parent: null, children: [] });
+
+    try {
+      const softRefresh = (
+        window as Window & { __confluaSoftRefresh?: () => Promise<"soft" | "reload"> }
+      ).__confluaSoftRefresh;
+      expect(typeof softRefresh).toBe("function");
+
+      // 1. Unchanged entry assets -> resets stores in-place, notifies Android ready, returns "soft"
+      const genBefore = activity.generation;
+      notifyAppReadySpy.mockClear();
+      expect(await softRefresh!()).toBe("soft");
+      expect(activity.generation).toBe(genBefore + 1);
+      expect(notifyAppReadySpy).toHaveBeenCalledTimes(1);
+
+      // 2. Entry assets changed -> skips store reset and returns "reload" for native hard reload
+      remoteHtml = nextHtml;
+      const genAfterSoft = activity.generation;
+      notifyAppReadySpy.mockClear();
+      expect(await softRefresh!()).toBe("reload");
+      expect(activity.generation).toBe(genAfterSoft);
+      expect(notifyAppReadySpy).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+    expect(
+      (window as Window & { __confluaSoftRefresh?: unknown }).__confluaSoftRefresh,
+    ).toBeUndefined();
   });
 });

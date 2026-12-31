@@ -6,9 +6,10 @@
     --card-foreground: 222 47% 11%;
     --popover: 0 0% 100%;
     --popover-foreground: 222 47% 11%;
-    --primary: 221.2 83.2% 53.3%;
+    --primary: 221.2 83.2% 50%;
+    --primary-button: var(--primary);
     --primary-foreground: 210 40% 98%;
-    --selection-background: color-mix(in srgb, hsl(var(--primary)) 12%, hsl(var(--card)));
+    --selection-background: color-mix(in srgb, hsl(var(--primary)) 10%, hsl(var(--card)));
     --secondary: 210 40% 96.1%;
     --secondary-foreground: 222.2 47.4% 11.2%;
     --muted: 210 40% 96.1%;
@@ -17,7 +18,7 @@
     --accent-foreground: 222.2 47.4% 11.2%;
     --destructive: 0 72.2% 50.6%;
     --destructive-foreground: 210 40% 98%;
-    --warning: 32 90% 36%;
+    --warning: 32 90% 30%;
     --new-message: 45 94% 38%;
     --success: 158 35% 30%;
     --reference: 216 25% 98%;
@@ -55,7 +56,8 @@
     --popover: 220 17% 11%;
     --popover-foreground: 210 40% 96%;
     --primary: 217.2 91.2% 59.8%;
-    --primary-foreground: 222.2 47.4% 11.2%;
+    --primary-button: 221.2 83.2% 50%;
+    --primary-foreground: 210 40% 98%;
     --selection-background: color-mix(in srgb, hsl(var(--primary)) 20%, hsl(var(--card)));
     --secondary: 220 14% 17%;
     --secondary-foreground: 210 40% 96%;

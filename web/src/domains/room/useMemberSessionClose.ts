@@ -4,6 +4,7 @@ import {
   MEMBER_BATCH_CONCURRENCY,
   runWithConcurrency,
 } from "@/domains/room/memberBatchConcurrency";
+import { isExternalMember } from "@/domains/room/memberStatusHint";
 import { describeApiError } from "@/services/api";
 import { closeRoomMemberSession } from "@/services/roomApi";
 import type { ChangedMember, Member } from "@/services/roomApi";
@@ -13,6 +14,7 @@ export function isClosableSessionMember(member: Member): boolean {
   return (
     member.kind === "agent" &&
     !member.deletedAt &&
+    !isExternalMember(member) &&
     Boolean(member.sessionId) &&
     member.presence === "available"
   );
@@ -40,13 +42,14 @@ export function useMemberSessionClose(
     currentChannel: string,
     currentScope: string,
     notify: boolean,
-  ): Promise<"closed" | "failed" | "skipped"> {
+    deferRefresh = false,
+  ): Promise<{ outcome: "closed" | "failed" | "skipped"; receipt?: ChangedMember }> {
     if (!isClosableSessionMember(member)) {
-      return "skipped";
+      return { outcome: "skipped" };
     }
     const key = JSON.stringify([currentRoom, currentChannel, member.id]);
     if (pending.value.has(key)) {
-      return "skipped";
+      return { outcome: "skipped" };
     }
     pending.value.set(key, { memberId: member.id, scope: currentScope });
     let closed: ChangedMember | undefined;
@@ -54,7 +57,7 @@ export function useMemberSessionClose(
     try {
       closed = await closeRoomMemberSession(currentRoom, member.id, currentChannel);
       if (scope() !== currentScope) {
-        return outcome;
+        return { outcome, receipt: closed };
       }
       if (notify) {
         toasts.success({
@@ -65,14 +68,14 @@ export function useMemberSessionClose(
     } catch (caught) {
       outcome = "failed";
       if (scope() !== currentScope) {
-        return outcome;
+        return { outcome };
       }
       if (notify) {
         toasts.error(describeApiError(caught, "errors.memberCloseSession"));
       }
     } finally {
       try {
-        if (scope() === currentScope) {
+        if (!deferRefresh && scope() === currentScope) {
           await refresh(currentRoom, currentChannel, closed);
         }
       } catch (caught) {
@@ -83,7 +86,7 @@ export function useMemberSessionClose(
         pending.value.delete(key);
       }
     }
-    return outcome;
+    return { outcome, receipt: closed };
   }
 
   async function closeMemberSession(member: Member): Promise<void> {
@@ -124,26 +127,43 @@ export function useMemberSessionClose(
     batchScopes.value.add(currentScope);
     let succeeded = 0;
     let failed = 0;
+    let latestReceipt: ChangedMember | undefined;
     try {
       await runWithConcurrency(
         targets,
         MEMBER_BATCH_CONCURRENCY,
         async (member) => {
-          const outcome = await closeSingle(
+          const { outcome, receipt } = await closeSingle(
             member,
             currentRoom,
             currentChannel,
             currentScope,
             false,
+            true,
           );
           if (outcome === "closed") {
             succeeded += 1;
+            if (
+              receipt &&
+              (!latestReceipt || receipt.metadata.eventId >= latestReceipt.metadata.eventId)
+            ) {
+              latestReceipt = receipt;
+            }
           } else if (outcome === "failed") {
             failed += 1;
           }
         },
         () => scope() === currentScope,
       );
+      if ((succeeded > 0 || failed > 0) && scope() === currentScope) {
+        try {
+          await refresh(currentRoom, currentChannel, failed === 0 ? latestReceipt : undefined);
+        } catch (caught) {
+          if (scope() === currentScope) {
+            toasts.error(describeApiError(caught, "errors.sessionRefresh"));
+          }
+        }
+      }
     } finally {
       batchScopes.value.delete(currentScope);
     }
