@@ -194,6 +194,7 @@ import RoomOverviewDialog from "@/domains/room/RoomOverviewDialog.vue";
 import RoomOverviewItem from "@/domains/room/RoomOverviewItem.vue";
 import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
 import { createAppI18n } from "@/i18n";
+import { appCacheKey } from "@/services/cacheKeys";
 import { resetDesktopShellUxForTest } from "@/services/desktopShellUx";
 import { clearShortcutBinding, resetKeyboardShortcutsForTest } from "@/services/keyboardShortcuts";
 import { resetRemoteContextForTest, selectDesktopPeer } from "@/services/remoteContext";
@@ -476,6 +477,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
       shortcut: ["Ctrl", "K"],
     });
     expect(html).toContain("project-switcher-overview");
+    expect(html).not.toContain("project-switcher-add");
     expect(html).toContain('aria-keyshortcuts="Control+K"');
 
     // Cancelled shortcut hides tooltip keycaps and aria-keyshortcuts
@@ -830,7 +832,7 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     expect(uncollapseSpy).toHaveBeenCalledWith("room-2");
     expect(uiOrder.collapsedRooms).not.toContain("room-2");
 
-    // RoomOverviewDialog shows collapsed badge and Uncollapse/Collapse actions
+    // RoomOverviewDialog hides collapsed room-1 by default (Option A) and surfaces it in the sort menu
     const onCollapse = vi.fn();
     const onUncollapse = vi.fn();
     capturedDropdownItems.length = 0;
@@ -850,21 +852,189 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     overviewApp.use(pinia);
     overviewApp.use(i18n);
     const overviewHtml = await renderToString(overviewApp);
-    expect(overviewHtml).toContain("已折叠");
-    expect(overviewHtml).toContain("project-overview-collapsed-badge");
+    expect(overviewHtml).toContain("project-sort-trigger");
+    expect(overviewHtml).toContain("显示折叠项目（1）");
+    expect(overviewHtml).not.toContain('id="opt-room-1"');
+    expect(overviewHtml).not.toContain(">Alpha<");
+    expect(overviewHtml).toContain(">Beta<");
+    expect(overviewHtml).toContain(">Gamma<");
 
-    const overviewUncollapse = capturedDropdownItems.find(
-      (item) => item.menuLabel === alphaMenuLabel && item.label === "取消折叠",
-    );
     const overviewCollapse = capturedDropdownItems.find(
       (item) => item.menuLabel === betaMenuLabel && item.label === "折叠",
     );
-    expect(overviewUncollapse).toBeDefined();
     expect(overviewCollapse).toBeDefined();
-    overviewUncollapse!.onSelect?.();
     overviewCollapse!.onSelect?.();
-    expect(onUncollapse).toHaveBeenCalledWith(sampleRooms[0]);
     expect(onCollapse).toHaveBeenCalledWith(sampleRooms[1]);
+    expect(onUncollapse).not.toHaveBeenCalled();
+  });
+
+  it("supports PC RoomOverviewDialog sorting, Option A collapsed toggle, search penetration, drag guards, and persistent highlight", async () => {
+    const values = new Map<string, string>();
+    const local: Storage = {
+      get length() {
+        return values.size;
+      },
+      key: (index) => [...values.keys()][index] ?? null,
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => void values.set(key, value),
+      removeItem: (key) => void values.delete(key),
+      clear: () => values.clear(),
+    };
+    vi.stubGlobal("window", { localStorage: local });
+
+    const rooms: Room[] = [
+      { ...sampleRooms[0], name: "Alpha", createdAt: "2026-01-01T00:00:00Z" },
+      { ...sampleRooms[1], name: "Beta", createdAt: "2026-06-01T00:00:00Z" },
+      { ...sampleRooms[2], name: "Gamma", createdAt: "2026-12-01T00:00:00Z" },
+    ];
+
+    // 1. SSR renders persisted sort order with unread-first and collapsed unread dot
+    values.set(
+      appCacheKey("mobile-projects-sort"),
+      JSON.stringify({ mode: "name-desc", unreadFirst: true }),
+    );
+    const ssrApp = createSSRApp({
+      render: () =>
+        h(RoomOverviewDialog, {
+          open: true,
+          rooms,
+          activeRoomId: "room-2",
+          hasActivity: (id) => id === "room-1",
+          collapsedRoomIds: new Set(["room-1"]),
+          canCollapseRoom: (id) => id !== "room-1",
+        }),
+    });
+    ssrApp.use(createAppI18n("zh-CN"));
+    const ssrHtml = await renderToString(ssrApp);
+    expect(ssrHtml).toContain("project-sort-trigger is-active");
+    expect(ssrHtml).toContain("project-sort-collapsed-dot");
+    expect(ssrHtml).toContain("project-sort-collapsed-option-dot");
+    expect(ssrHtml).toContain("显示折叠项目（1）");
+    expect(ssrHtml).toContain('aria-label="项目排序：Z-A，未读优先 · 折叠项目有新消息"');
+    const renderedNames = [
+      ...ssrHtml.matchAll(/class="project-overview-item-name"[^>]*>([^<]+)</g),
+    ].map((match) => match[1] ?? "");
+    expect(renderedNames).toEqual(["Gamma", "Beta"]);
+
+    // 2. Interactive mount checks default-hide, showCollapsed toggle, search penetration, drag guards, and highlight tracking
+    values.clear();
+    interface MockNode {
+      tag: string;
+      parent: MockNode | null;
+      children: MockNode[];
+    }
+    const renderer = createRenderer<MockNode, MockNode>({
+      patchProp: () => undefined,
+      insert: (child, parent) => {
+        child.parent = parent;
+        parent.children.push(child);
+      },
+      remove: () => undefined,
+      createElement: (tag): MockNode => ({ tag, parent: null, children: [] }),
+      createText: (): MockNode => ({ tag: "#text", parent: null, children: [] }),
+      createComment: (): MockNode => ({ tag: "#comment", parent: null, children: [] }),
+      setText: () => undefined,
+      setElementText: () => undefined,
+      parentNode: (node) => node.parent,
+      nextSibling: () => null,
+    });
+
+    const DialogMount = {
+      ...RoomOverviewDialog,
+      ssrRender: undefined,
+      render: () => null,
+    } as unknown as typeof RoomOverviewDialog;
+
+    const dialogOpen = ref(true);
+    const collapsed = ref(new Set(["room-1"]));
+    const onUpdateOpen = vi.fn((next: boolean) => {
+      dialogOpen.value = next;
+    });
+    const onCollapse = vi.fn();
+    const onUncollapse = vi.fn();
+    const onMarkRead = vi.fn();
+    let exposed: InstanceType<typeof RoomOverviewDialog> | null = null;
+    const app = renderer.createApp({
+      setup: () => () =>
+        h(DialogMount, {
+          open: dialogOpen.value,
+          rooms,
+          activeRoomId: "room-2",
+          hasActivity: (id: string) => id === "room-1",
+          collapsedRoomIds: collapsed.value,
+          canCollapseRoom: (id: string) => !collapsed.value.has(id),
+          "onUpdate:open": onUpdateOpen,
+          onCollapse,
+          onUncollapse,
+          onMarkRead,
+          ref: (instance: unknown) => {
+            exposed = instance as InstanceType<typeof RoomOverviewDialog> | null;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(createAppI18n("zh-CN"));
+    app.mount({ tag: "root", parent: null, children: [] });
+    await nextTick();
+
+    const displayedIds = () => exposed!.displayedRooms.map((room) => room.id);
+
+    // Hidden collapsed room-1 -> drag disabled to protect hidden ordering
+    expect(exposed!.showCollapsed).toBe(false);
+    expect(displayedIds()).toEqual(["room-2", "room-3"]);
+    expect(exposed!.hasHiddenCollapsedActivity).toBe(true);
+    expect(exposed!.canDragReorder).toBe(false);
+    expect(exposed!.highlightedIndex).toBe(0);
+
+    // Show collapsed reveals all rooms and enables drag reorder in default order
+    exposed!.handleToggleShowCollapsed(true);
+    await nextTick();
+    expect(displayedIds()).toEqual(["room-1", "room-2", "room-3"]);
+    expect(exposed!.hasHiddenCollapsedActivity).toBe(false);
+    expect(exposed!.canDragReorder).toBe(true);
+    expect(exposed!.sortAnnouncement).toBe("已显示折叠项目，共 3 个项目");
+    expect(local.getItem(appCacheKey("mobile-projects-sort"))).toBeNull();
+    // Highlight follows active room-2 to index 1
+    expect(exposed!.highlightedIndex).toBe(1);
+
+    // Sort Z-A disables drag reorder and keeps highlight anchored on room-2
+    exposed!.handleSelectSortMode("name-desc");
+    await nextTick();
+    expect(displayedIds()).toEqual(["room-3", "room-2", "room-1"]);
+    expect(exposed!.canDragReorder).toBe(false);
+    expect(exposed!.highlightedIndex).toBe(1);
+    expect(exposed!.sortAnnouncement).toBe("已按名称倒序（Z → A）排列，共 3 个项目");
+
+    // Unread-first moves room-1 to top and keeps highlight anchored on room-2 (index 2)
+    exposed!.handleToggleUnreadFirst(true);
+    await nextTick();
+    expect(displayedIds()).toEqual(["room-1", "room-3", "room-2"]);
+    expect(exposed!.highlightedIndex).toBe(2);
+
+    // Row actions keep dialog open
+    exposed!.triggerUncollapse(rooms[0]);
+    exposed!.triggerCollapse(rooms[2]);
+    exposed!.triggerMarkRead(rooms[0]);
+    expect(onUncollapse).toHaveBeenCalledWith(rooms[0]);
+    expect(onCollapse).toHaveBeenCalledWith(rooms[2]);
+    expect(onMarkRead).toHaveBeenCalledWith(rooms[0]);
+    expect(onUpdateOpen).not.toHaveBeenCalledWith(false);
+
+    // Closing and reopening resets showCollapsed while retaining persisted sort preference
+    dialogOpen.value = false;
+    await nextTick();
+    dialogOpen.value = true;
+    await nextTick();
+    expect(exposed!.showCollapsed).toBe(false);
+    expect(displayedIds()).toEqual(["room-3", "room-2"]);
+
+    // Search penetrates collapsed rooms even while showCollapsed is false
+    exposed!.searchQuery = "alpha";
+    await nextTick();
+    expect(displayedIds()).toEqual(["room-1"]);
+    expect(exposed!.canDragReorder).toBe(false);
+
+    app.unmount();
   });
 
   it("shows mark-as-read actions in RoomSwitcher, RoomOverviewItem, and RoomOverviewDialog only when unread exists", async () => {

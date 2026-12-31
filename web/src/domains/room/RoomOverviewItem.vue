@@ -29,6 +29,7 @@
       class="project-overview-choice"
       :aria-selected="highlighted || active ? 'true' : 'false'"
       :aria-current="active ? 'page' : undefined"
+      :aria-description="hasActivity ? t('navigation.newMessages') : undefined"
       :title="displayPath"
       :aria-keyshortcuts="draggable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
       @click="emit('select')"
@@ -58,7 +59,7 @@
       </span>
     </button>
     <div class="project-overview-row-actions">
-      <DropdownMenuRoot>
+      <DropdownMenuRoot :open="menuOpen" @update:open="emit('update:menuOpen', $event)">
         <DropdownMenuTrigger as-child>
           <button
             type="button"
@@ -153,9 +154,11 @@
     collapsed?: boolean;
     canCollapse?: boolean;
     showCollapseAction?: boolean;
+    menuOpen?: boolean;
   }>();
 
   const emit = defineEmits<{
+    "update:menuOpen": [open: boolean];
     select: [];
     markRead: [];
     edit: [];

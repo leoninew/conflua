@@ -47,6 +47,29 @@ export function parseMobileProjectSortPreference(raw: unknown): MobileProjectSor
   };
 }
 
+export type ProjectSortLabelKey =
+  | "navigation.sortDefault"
+  | "navigation.sortNameAsc"
+  | "navigation.sortNameDesc"
+  | "navigation.sortCreatedAsc"
+  | "navigation.sortCreatedDesc";
+
+export function projectSortModeLabelKey(mode: MobileProjectSortMode): ProjectSortLabelKey {
+  if (mode === "name-asc") {
+    return "navigation.sortNameAsc";
+  }
+  if (mode === "name-desc") {
+    return "navigation.sortNameDesc";
+  }
+  if (mode === "created-asc") {
+    return "navigation.sortCreatedAsc";
+  }
+  if (mode === "created-desc") {
+    return "navigation.sortCreatedDesc";
+  }
+  return "navigation.sortDefault";
+}
+
 export function isCustomMobileProjectSort(preference: MobileProjectSortPreference): boolean {
   return preference.mode !== "default" || preference.unreadFirst;
 }

@@ -9,22 +9,40 @@
     @close="emit('update:open', false)"
   >
     <div v-if="open" class="project-overview-body">
-      <div class="project-overview-search">
-        <AppInput
-          id="project-overview-search-input"
-          v-model="searchQuery"
-          :placeholder="t('navigation.searchProjectsPlaceholder')"
-          :aria-label="t('navigation.searchProjects')"
-          :clear-label="t('navigation.clearProjectSearch')"
-          :aria-controls="filteredRooms.length ? listboxId : undefined"
-          :aria-activedescendant="activeDescendantId"
-          autocomplete="off"
-          @keydown="handleSearchKeydown"
+      <div v-if="rooms.length > 0" class="project-overview-toolbar">
+        <div class="project-overview-search">
+          <AppInput
+            id="project-overview-search-input"
+            v-model="searchQuery"
+            :placeholder="t('navigation.searchProjectsPlaceholder')"
+            :aria-label="t('navigation.searchProjects')"
+            :clear-label="t('navigation.clearProjectSearch')"
+            :aria-controls="displayedRooms.length ? listboxId : undefined"
+            :aria-activedescendant="activeDescendantId"
+            autocomplete="off"
+            @keydown="handleSearchKeydown"
+          />
+        </div>
+        <ProjectSortMenu
+          v-if="showSortTrigger"
+          variant="desktop"
+          :open="sortMenuOpen"
+          :sort-preference="sortPreference"
+          :is-custom-sort="isCustomSort"
+          :show-collapsed="showCollapsed"
+          :collapsed-count="collapsedCount"
+          :has-hidden-collapsed-activity="hasHiddenCollapsedActivity"
+          @update:open="setSortMenuOpen"
+          @select-mode="handleSelectSortMode"
+          @toggle-unread-first="handleToggleUnreadFirst"
+          @toggle-show-collapsed="handleToggleShowCollapsed"
         />
       </div>
 
+      <p class="sr-only" role="status" aria-live="polite">{{ sortAnnouncement }}</p>
+
       <div
-        v-if="filteredRooms.length"
+        v-if="displayedRooms.length"
         ref="listWrapRef"
         class="project-overview-list-wrap"
         :class="{ 'is-keyboard-nav': keyboardNavActive }"
@@ -45,7 +63,7 @@
           :animation="150"
         >
           <RoomOverviewItem
-            v-for="(room, index) in rooms"
+            v-for="(room, index) in displayedRooms"
             :key="room.id"
             :choice-id="optionId(room.id)"
             :data-overview-index="index"
@@ -56,16 +74,18 @@
             :has-activity="hasActivity(room.id)"
             :has-unread="roomHasUnread(room.id)"
             :can-open-workspace="canOpenWorkspace"
-            :collapsed="Boolean(collapsedRoomIds?.has(room.id))"
+            :collapsed="effectiveCollapsedSet.has(room.id)"
             :can-collapse="canCollapseRoom ? canCollapseRoom(room.id) : false"
             :show-collapse-action="Boolean(collapsedRoomIds)"
+            :menu-open="openMenuRoomId === room.id"
             draggable
+            @update:menu-open="(isOpen) => setMenuOpen(room.id, isOpen)"
             @mouseenter="highlightedIndex = index"
             @select="selectFromOverview(room)"
-            @mark-read="emit('markRead', room)"
+            @mark-read="triggerMarkRead(room)"
             @edit="openEditFromOverview(room)"
-            @collapse="emit('collapse', room)"
-            @uncollapse="emit('uncollapse', room)"
+            @collapse="triggerCollapse(room)"
+            @uncollapse="triggerUncollapse(room)"
             @delete="openDeleteFromOverview(room)"
             @open-explorer="openExplorerFromOverview(room)"
             @open-terminal="openTerminalFromOverview(room)"
@@ -74,7 +94,7 @@
         </VueDraggable>
         <ul v-else :id="listboxId" role="listbox" class="project-overview-list">
           <RoomOverviewItem
-            v-for="(room, index) in filteredRooms"
+            v-for="(room, index) in displayedRooms"
             :key="room.id"
             :choice-id="optionId(room.id)"
             :data-overview-index="index"
@@ -85,23 +105,28 @@
             :has-activity="hasActivity(room.id)"
             :has-unread="roomHasUnread(room.id)"
             :can-open-workspace="canOpenWorkspace"
-            :collapsed="Boolean(collapsedRoomIds?.has(room.id))"
+            :collapsed="effectiveCollapsedSet.has(room.id)"
             :can-collapse="canCollapseRoom ? canCollapseRoom(room.id) : false"
             :show-collapse-action="Boolean(collapsedRoomIds)"
+            :menu-open="openMenuRoomId === room.id"
+            @update:menu-open="(isOpen) => setMenuOpen(room.id, isOpen)"
             @mouseenter="highlightedIndex = index"
             @select="selectFromOverview(room)"
-            @mark-read="emit('markRead', room)"
+            @mark-read="triggerMarkRead(room)"
             @edit="openEditFromOverview(room)"
-            @collapse="emit('collapse', room)"
-            @uncollapse="emit('uncollapse', room)"
+            @collapse="triggerCollapse(room)"
+            @uncollapse="triggerUncollapse(room)"
             @delete="openDeleteFromOverview(room)"
             @open-explorer="openExplorerFromOverview(room)"
             @open-terminal="openTerminalFromOverview(room)"
           />
         </ul>
       </div>
-      <p v-else class="project-overview-empty" role="status">
+      <p v-else-if="rooms.length > 0" class="project-overview-empty" role="status">
         {{ t("navigation.noMatchingProjects") }}
+      </p>
+      <p v-else class="project-overview-empty" role="status">
+        {{ t("navigation.noProjects") }}
       </p>
 
       <footer class="project-overview-footer">
@@ -133,8 +158,18 @@
   import AppDialog from "@/components/AppDialog.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppInput from "@/components/AppInput.vue";
-  import { filterProjects } from "@/domains/room/projectDisplay";
+  import {
+    projectSortModeLabelKey,
+    sortProjects,
+    useMobileProjectSort,
+    type MobileProjectSortMode,
+  } from "@/domains/room/mobileProjectSort";
+  import ProjectSortMenu from "@/domains/room/ProjectSortMenu.vue";
   import RoomOverviewItem from "@/domains/room/RoomOverviewItem.vue";
+  import {
+    normalizeEffectiveCollapsedRoomIds,
+    resolveMobilePickerRooms,
+  } from "@/domains/room/roomTabCollapse";
   import type { Room } from "@/services/roomApi";
 
   const props = defineProps<{
@@ -165,21 +200,57 @@
     move: [roomId: string, delta: -1 | 1];
   }>();
 
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const listboxId = useId();
   const searchQuery = ref("");
+  const showCollapsed = ref(false);
+  const openMenuRoomId = ref<string>();
+  const sortMenuOpen = ref(false);
+  const sortAnnouncement = ref("");
   const highlightedIndex = ref(-1);
   const keyboardNavActive = ref(false);
   const listWrapRef = ref<HTMLElement>();
 
-  const filteredRooms = computed(() => filterProjects(props.rooms, searchQuery.value));
+  const { sortPreference, isCustomSort, setSortMode, setUnreadFirst } = useMobileProjectSort();
+
+  const effectiveCollapsedSet = computed(() =>
+    normalizeEffectiveCollapsedRoomIds(props.rooms, props.collapsedRoomIds, props.activeRoomId),
+  );
+  const collapsedCount = computed(() => effectiveCollapsedSet.value.size);
+  const hasCollapsedActivity = computed(() =>
+    props.rooms.some(
+      (room) => effectiveCollapsedSet.value.has(room.id) && props.hasActivity(room.id),
+    ),
+  );
+  const hasHiddenCollapsedActivity = computed(
+    () => !showCollapsed.value && hasCollapsedActivity.value,
+  );
+  const showSortTrigger = computed(() => props.rooms.length > 1 || collapsedCount.value > 0);
+  const filteredRooms = computed(() =>
+    resolveMobilePickerRooms(props.rooms, {
+      collapsedRoomIds: effectiveCollapsedSet.value,
+      activeRoomId: props.activeRoomId,
+      showCollapsed: showCollapsed.value,
+      searchQuery: searchQuery.value,
+    }),
+  );
+  const displayedRooms = computed(() =>
+    sortProjects(filteredRooms.value, sortPreference.value, {
+      locale: locale.value,
+      hasActivity: props.hasActivity,
+    }),
+  );
   const roomHasUnread = (roomId: string) =>
     props.hasUnread ? props.hasUnread(roomId) : props.hasActivity(roomId);
   const showMarkAllRead = computed(
     () => props.hasAnyUnread ?? props.rooms.some((room) => roomHasUnread(room.id)),
   );
   const canDragReorder = computed(
-    () => searchQuery.value.trim().length === 0 && props.rooms.length > 1,
+    () =>
+      searchQuery.value.trim().length === 0 &&
+      !isCustomSort.value &&
+      displayedRooms.value.length > 1 &&
+      displayedRooms.value.length === props.rooms.length,
   );
   const draggableRooms = computed({
     get: () => props.rooms,
@@ -208,13 +279,29 @@
   }
 
   const highlightedRoom = computed(() =>
-    highlightedIndex.value >= 0 && highlightedIndex.value < filteredRooms.value.length
-      ? filteredRooms.value[highlightedIndex.value]
+    highlightedIndex.value >= 0 && highlightedIndex.value < displayedRooms.value.length
+      ? displayedRooms.value[highlightedIndex.value]
       : undefined,
   );
   const activeDescendantId = computed(() =>
     props.open && highlightedRoom.value ? optionId(highlightedRoom.value.id) : undefined,
   );
+
+  function announceSortChange(): void {
+    const { mode, unreadFirst } = sortPreference.value;
+    const count = displayedRooms.value.length;
+    if (unreadFirst && mode === "default") {
+      sortAnnouncement.value = t("navigation.sortAnnounced", {
+        order: t("navigation.sortUnreadFirst"),
+        count,
+      });
+      return;
+    }
+    const order = t(projectSortModeLabelKey(mode));
+    sortAnnouncement.value = unreadFirst
+      ? t("navigation.sortAnnouncedWithUnread", { order, count })
+      : t("navigation.sortAnnounced", { order, count });
+  }
 
   function scrollHighlightedIntoView(): void {
     const container = listWrapRef.value;
@@ -230,11 +317,15 @@
   watch(
     () => props.open,
     (open) => {
+      openMenuRoomId.value = undefined;
+      sortMenuOpen.value = false;
+      sortAnnouncement.value = "";
       keyboardNavActive.value = false;
       if (open) {
         searchQuery.value = "";
+        showCollapsed.value = false;
         highlightedIndex.value = resolveInitialHighlightedIndex(
-          props.rooms,
+          displayedRooms.value,
           props.activeRoomId,
           "",
         );
@@ -246,42 +337,116 @@
     { immediate: true },
   );
 
+  watch(showSortTrigger, (visible) => {
+    if (!visible) {
+      sortMenuOpen.value = false;
+    }
+  });
+
   watch(searchQuery, (query) => {
     if (!props.open) {
       return;
     }
     highlightedIndex.value = resolveInitialHighlightedIndex(
-      filteredRooms.value,
+      displayedRooms.value,
       props.activeRoomId,
       query,
     );
   });
 
   watch(
-    () => filteredRooms.value.length,
-    (count) => {
+    () => displayedRooms.value.map((room) => room.id),
+    (nextIds, prevIds) => {
       if (!props.open) {
         return;
       }
-      if (count === 0) {
+      if (nextIds.length === 0) {
         highlightedIndex.value = -1;
-      } else if (highlightedIndex.value < 0 || highlightedIndex.value >= count) {
-        highlightedIndex.value = resolveInitialHighlightedIndex(
-          filteredRooms.value,
-          props.activeRoomId,
-          searchQuery.value,
-        );
+        return;
       }
+      const prevId = prevIds?.[highlightedIndex.value];
+      const preservedIdx = prevId ? nextIds.indexOf(prevId) : -1;
+      highlightedIndex.value =
+        preservedIdx >= 0
+          ? preservedIdx
+          : resolveInitialHighlightedIndex(
+              displayedRooms.value,
+              props.activeRoomId,
+              searchQuery.value,
+            );
     },
   );
 
+  function setSortMenuOpen(isOpen: boolean): void {
+    if (isOpen) {
+      openMenuRoomId.value = undefined;
+    }
+    sortMenuOpen.value = isOpen;
+  }
+
+  function setMenuOpen(roomId: string, isOpen: boolean): void {
+    if (isOpen) {
+      sortMenuOpen.value = false;
+      openMenuRoomId.value = roomId;
+    } else if (openMenuRoomId.value === roomId) {
+      openMenuRoomId.value = undefined;
+    }
+  }
+
+  function handleSelectSortMode(mode: MobileProjectSortMode): void {
+    if (mode === sortPreference.value.mode) {
+      return;
+    }
+    setSortMode(mode);
+    announceSortChange();
+  }
+
+  function handleToggleUnreadFirst(checked: boolean): void {
+    if (checked === sortPreference.value.unreadFirst) {
+      return;
+    }
+    setUnreadFirst(checked);
+    announceSortChange();
+  }
+
+  function handleToggleShowCollapsed(checked: boolean): void {
+    if (checked === showCollapsed.value) {
+      return;
+    }
+    showCollapsed.value = checked;
+    sortAnnouncement.value = t(
+      checked ? "navigation.showCollapsedAnnounced" : "navigation.hideCollapsedAnnounced",
+      { count: displayedRooms.value.length },
+    );
+  }
+
+  function triggerMarkRead(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
+    emit("markRead", room);
+  }
+
+  function triggerCollapse(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
+    emit("collapse", room);
+  }
+
+  function triggerUncollapse(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
+    emit("uncollapse", room);
+  }
+
   function selectFromOverview(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
     emit("update:open", false);
     emit("select", room);
   }
 
   function moveHighlight(delta: -1 | 1): void {
-    const count = filteredRooms.value.length;
+    const count = displayedRooms.value.length;
     if (count === 0) {
       highlightedIndex.value = -1;
       return;
@@ -328,7 +493,7 @@
   }
 
   function selectHighlightedRoom(): void {
-    const target = highlightedRoom.value ?? filteredRooms.value[0];
+    const target = highlightedRoom.value ?? displayedRooms.value[0];
     if (target) {
       selectFromOverview(target);
     }
@@ -355,26 +520,36 @@
   }
 
   function openCreateFromOverview(): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
     emit("update:open", false);
     emit("create");
   }
 
   function openEditFromOverview(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
     emit("update:open", false);
     emit("edit", room);
   }
 
   function openDeleteFromOverview(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
     emit("update:open", false);
     emit("delete", room);
   }
 
   function openExplorerFromOverview(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
     emit("update:open", false);
     emit("openExplorer", room);
   }
 
   function openTerminalFromOverview(room: Room): void {
+    openMenuRoomId.value = undefined;
+    sortMenuOpen.value = false;
     emit("update:open", false);
     emit("openTerminal", room);
   }
@@ -382,24 +557,43 @@
   defineExpose({
     highlightedIndex,
     keyboardNavActive,
+    showCollapsed,
+    searchQuery,
+    displayedRooms,
+    canDragReorder,
+    hasHiddenCollapsedActivity,
+    sortAnnouncement,
+    handleSelectSortMode,
+    handleToggleUnreadFirst,
+    handleToggleShowCollapsed,
     handleSearchKeydown,
     handleListKeydown,
     handleListPointerMove,
+    triggerCollapse,
+    triggerUncollapse,
+    triggerMarkRead,
   });
 </script>
 
 <style>
   .app-dialog.project-overview-dialog {
-    width: min(460px, calc(100vw - 24px));
+    width: min(480px, calc(100vw - 24px));
   }
   .project-overview-body {
     display: flex;
     flex-direction: column;
-    max-height: min(440px, calc(100dvh - 140px));
+    max-height: min(480px, calc(100dvh - 140px));
+  }
+  .project-overview-toolbar {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    flex-shrink: 0;
+    margin-bottom: 10px;
   }
   .project-overview-search {
-    flex-shrink: 0;
-    margin-bottom: 8px;
+    flex: 1 1 auto;
+    min-width: 0;
   }
   .project-overview-list-wrap {
     flex: 1 1 auto;
@@ -408,7 +602,7 @@
   }
   .project-overview-list {
     display: grid;
-    gap: 2px;
+    gap: 6px;
     margin: 0;
     padding: 0;
     list-style: none;
@@ -419,16 +613,24 @@
     gap: 4px;
     min-width: 0;
     padding: 2px 4px;
-    border-radius: 6px;
+    border: 1px solid hsl(var(--border));
+    border-radius: var(--radius-sm);
+    background: hsl(var(--background) / 0.45);
+    transition:
+      border-color 120ms ease,
+      background-color 120ms ease;
   }
   .project-overview-item:hover,
   .project-overview-item.is-highlighted {
-    background: hsl(var(--muted) / 0.7);
+    border-color: hsl(var(--muted-foreground) / 0.3);
+    background: hsl(var(--muted) / 0.62);
   }
   .project-overview-item.is-current {
+    border-color: hsl(var(--primary) / 0.45);
     background: var(--selection-background);
   }
   .project-overview-item.is-current.is-highlighted {
+    border-color: hsl(var(--primary) / 0.6);
     background: color-mix(in srgb, hsl(var(--primary)) 16%, hsl(var(--card)));
   }
   .project-overview-item.is-keyboard-highlighted,
@@ -442,9 +644,9 @@
     justify-content: center;
     flex: none;
     width: 20px;
-    height: 32px;
+    height: 36px;
     border: 0;
-    border-radius: 4px;
+    border-radius: var(--radius-xs);
     background: transparent;
     color: hsl(var(--muted-foreground));
     cursor: grab;
@@ -464,13 +666,16 @@
     gap: 8px;
     flex: 1 1 auto;
     min-width: 0;
-    min-height: 36px;
-    padding: 4px 6px;
+    min-height: 44px;
+    padding: 6px 8px;
     border: 0;
     border-radius: var(--radius-xs);
     background: transparent;
     color: hsl(var(--foreground));
     text-align: left;
+  }
+  .project-overview-item:has(> .project-overview-grip) .project-overview-choice {
+    padding-left: 2px;
   }
   .project-overview-item-main {
     display: grid;
@@ -490,18 +695,13 @@
     color: hsl(var(--primary));
   }
   .project-overview-item-path {
-    display: none;
+    display: block;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: hsl(var(--muted-foreground));
     font-size: var(--font-size-caption);
     line-height: var(--line-height-caption);
-  }
-  .project-overview-item:hover .project-overview-item-path,
-  .project-overview-item:focus-within .project-overview-item-path,
-  .project-overview-item.is-highlighted .project-overview-item-path {
-    display: block;
   }
   .project-overview-status {
     display: inline-flex;
@@ -521,29 +721,20 @@
     align-items: center;
     gap: 2px;
     flex: none;
-    opacity: 0;
-    transition: opacity 120ms ease;
-  }
-  .project-overview-item:hover .project-overview-row-actions,
-  .project-overview-item:focus-within .project-overview-row-actions,
-  .project-overview-item:has([data-state="open"]) .project-overview-row-actions {
-    opacity: 1;
   }
   .project-overview-row-btn {
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
+  }
+  .project-overview-row-btn[aria-expanded="true"] {
+    background: hsl(var(--muted));
+    color: hsl(var(--foreground));
   }
   .project-overview-row-btn svg {
     width: 15px;
     height: 15px;
   }
   @media (hover: none), (pointer: coarse) {
-    .project-overview-item-path {
-      display: block;
-    }
-    .project-overview-row-actions {
-      opacity: 1;
-    }
     .project-overview-row-btn {
       width: 34px;
       height: 34px;

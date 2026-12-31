@@ -145,15 +145,6 @@
           </VueDraggable>
         </div>
 
-        <button
-          type="button"
-          class="room-navigation-action project-switcher-add"
-          :aria-label="t('navigation.createProject')"
-          :title="t('navigation.createProject')"
-          @click="startCreate"
-        >
-          <AppIcon name="plus" />
-        </button>
         <AppTooltip
           :text="t('navigation.openProjectSwitcher')"
           :shortcut="switchProjectShortcutKeys"
@@ -734,7 +725,6 @@
   .project-tab-drag-chosen {
     cursor: pointer;
   }
-  .project-switcher-add,
   .project-switcher-overview {
     position: relative;
     width: 30px;
@@ -747,7 +737,6 @@
     top: 4px;
     right: 4px;
   }
-  .project-switcher-add:hover,
   .project-switcher-overview:hover {
     background: hsl(var(--muted));
     color: hsl(var(--foreground));

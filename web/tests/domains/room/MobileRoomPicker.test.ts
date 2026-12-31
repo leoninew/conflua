@@ -101,6 +101,7 @@ vi.mock("reka-ui", async (importOriginal) => {
 });
 
 import MobileRoomPicker from "@/domains/room/MobileRoomPicker.vue";
+import ProjectSortMenu from "@/domains/room/ProjectSortMenu.vue";
 
 function memoryStorage(): Storage {
   const values = new Map<string, string>();
@@ -460,7 +461,6 @@ describe("MobileRoomPicker", () => {
     expect(state.showCollapsed).toBe(false);
     expect(displayedNames()).toEqual(["Alpha", "Gamma"]);
     expect(state.hasHiddenCollapsedActivity).toBe(true);
-    expect(state.isSortTriggerActive).toBe(false);
 
     // Toggle "显示折叠项目" on -> shows Beta, clears hidden unread dot, highlights button, announces, does not persist
     (state.handleToggleShowCollapsed as (checked: boolean) => void)(true);
@@ -469,10 +469,25 @@ describe("MobileRoomPicker", () => {
     expect(displayedNames()).toEqual(["Alpha", "Beta", "Gamma"]);
     expect((state.isRoomCollapsed as (roomId: string) => boolean)("r2")).toBe(true);
     expect(state.hasHiddenCollapsedActivity).toBe(false);
-    expect(state.isSortTriggerActive).toBe(true);
-    expect(state.sortTriggerAriaLabel).toBe("项目排序：默认 · 含折叠项目");
     expect(state.sortAnnouncement).toBe("已显示折叠项目，共 3 个项目");
     expect(local.getItem(appCacheKey("mobile-projects-sort"))).toBeNull();
+
+    const activeSortMenuApp = createSSRApp({
+      render: () =>
+        h(ProjectSortMenu, {
+          variant: "mobile",
+          open: false,
+          sortPreference: { mode: "default", unreadFirst: false },
+          isCustomSort: false,
+          showCollapsed: true,
+          collapsedCount: 1,
+          hasHiddenCollapsedActivity: false,
+        }),
+    });
+    activeSortMenuApp.use(createAppI18n("zh-CN"));
+    const activeSortMenuHtml = await renderToString(activeSortMenuApp);
+    expect(activeSortMenuHtml).toContain("mobile-project-sort-trigger is-active");
+    expect(activeSortMenuHtml).toContain('aria-label="项目排序：默认 · 含折叠项目"');
 
     // Row actions emit uncollapse / collapse while keeping the sheet open
     (state.triggerUncollapse as (room: Room) => void)(rooms[1]);

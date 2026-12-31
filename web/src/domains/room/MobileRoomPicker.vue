@@ -33,108 +33,20 @@
         />
       </div>
 
-      <DropdownMenuRoot v-if="showSortTrigger" :open="sortMenuOpen" @update:open="setSortMenuOpen">
-        <DropdownMenuTrigger as-child>
-          <button
-            type="button"
-            class="mobile-project-sort-trigger"
-            :class="{ 'is-active': isSortTriggerActive }"
-            :aria-label="sortTriggerAriaLabel"
-            :title="sortTriggerAriaLabel"
-          >
-            <span
-              v-if="sortPreference.mode === 'default' && sortPreference.unreadFirst"
-              class="navigation-message-dot mobile-project-sort-unread-dot"
-              aria-hidden="true"
-            />
-            <AppIcon v-else :name="sortTriggerIcon" class="mobile-project-sort-icon" />
-            <span class="mobile-project-sort-label">{{ sortTriggerShortLabel }}</span>
-            <span
-              v-if="sortPreference.unreadFirst && sortPreference.mode !== 'default'"
-              class="navigation-message-dot mobile-project-sort-unread-dot"
-              aria-hidden="true"
-            />
-            <span
-              v-if="hasHiddenCollapsedActivity"
-              class="navigation-message-dot mobile-project-sort-collapsed-dot"
-              aria-hidden="true"
-            />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuPortal>
-          <DropdownMenuContent
-            class="room-switcher-menu mobile-project-sort-menu"
-            :aria-label="t('navigation.sortProjects')"
-            side="bottom"
-            align="end"
-            :side-offset="6"
-            :collision-padding="12"
-          >
-            <DropdownMenuRadioGroup
-              :model-value="sortPreference.mode"
-              @update:model-value="handleSelectSortMode"
-            >
-              <DropdownMenuRadioItem
-                v-for="option in sortModeOptions"
-                :key="option.value"
-                :value="option.value"
-                class="room-menu-action mobile-project-sort-option"
-              >
-                <span class="mobile-project-sort-option-main">
-                  <AppIcon :name="option.icon" />
-                  <span>{{ option.label }}</span>
-                </span>
-                <span class="mobile-project-sort-check" aria-hidden="true">
-                  <DropdownMenuItemIndicator>
-                    <AppIcon name="check" />
-                  </DropdownMenuItemIndicator>
-                </span>
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-            <DropdownMenuSeparator class="mobile-project-sort-separator" />
-            <DropdownMenuCheckboxItem
-              :model-value="sortPreference.unreadFirst"
-              class="room-menu-action mobile-project-sort-option"
-              @update:model-value="handleToggleUnreadFirst"
-            >
-              <span class="mobile-project-sort-option-main">
-                <span class="mobile-project-sort-option-dot" aria-hidden="true">
-                  <span class="navigation-message-dot" />
-                </span>
-                <span class="mobile-project-sort-option-label">{{
-                  t("navigation.sortUnreadFirst")
-                }}</span>
-              </span>
-              <span class="mobile-project-sort-check" aria-hidden="true">
-                <DropdownMenuItemIndicator>
-                  <AppIcon name="check" />
-                </DropdownMenuItemIndicator>
-              </span>
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem
-              :model-value="showCollapsed"
-              class="room-menu-action mobile-project-sort-option"
-              :aria-label="showCollapsedOptionAriaLabel"
-              @update:model-value="handleToggleShowCollapsed"
-            >
-              <span class="mobile-project-sort-option-main">
-                <AppIcon name="chevrons-up-down" />
-                <span class="mobile-project-sort-option-label">{{ showCollapsedOptionLabel }}</span>
-                <span
-                  v-if="hasHiddenCollapsedActivity"
-                  class="navigation-message-dot mobile-project-sort-collapsed-option-dot"
-                  aria-hidden="true"
-                />
-              </span>
-              <span class="mobile-project-sort-check" aria-hidden="true">
-                <DropdownMenuItemIndicator>
-                  <AppIcon name="check" />
-                </DropdownMenuItemIndicator>
-              </span>
-            </DropdownMenuCheckboxItem>
-          </DropdownMenuContent>
-        </DropdownMenuPortal>
-      </DropdownMenuRoot>
+      <ProjectSortMenu
+        v-if="showSortTrigger"
+        variant="mobile"
+        :open="sortMenuOpen"
+        :sort-preference="sortPreference"
+        :is-custom-sort="isCustomSort"
+        :show-collapsed="showCollapsed"
+        :collapsed-count="collapsedCount"
+        :has-hidden-collapsed-activity="hasHiddenCollapsedActivity"
+        @update:open="setSortMenuOpen"
+        @select-mode="handleSelectSortMode"
+        @toggle-unread-first="handleToggleUnreadFirst"
+        @toggle-show-collapsed="handleToggleShowCollapsed"
+      />
     </div>
 
     <p class="sr-only" role="status" aria-live="polite">{{ sortAnnouncement }}</p>
@@ -265,15 +177,10 @@
 
 <script setup lang="ts">
   import {
-    DropdownMenuCheckboxItem,
     DropdownMenuContent,
     DropdownMenuItem,
-    DropdownMenuItemIndicator,
     DropdownMenuPortal,
-    DropdownMenuRadioGroup,
-    DropdownMenuRadioItem,
     DropdownMenuRoot,
-    DropdownMenuSeparator,
     DropdownMenuTrigger,
   } from "reka-ui";
   import { computed, ref, watch } from "vue";
@@ -284,7 +191,7 @@
   import AppInput from "@/components/AppInput.vue";
   import AppSheet from "@/components/AppSheet.vue";
   import {
-    isMobileProjectSortMode,
+    projectSortModeLabelKey,
     sortProjects,
     useMobileProjectSort,
     type MobileProjectSortMode,
@@ -294,15 +201,13 @@
     formatProjectPathSummary,
     projectDisplayPath,
   } from "@/domains/room/projectDisplay";
+  import ProjectSortMenu from "@/domains/room/ProjectSortMenu.vue";
   import {
     normalizeEffectiveCollapsedRoomIds,
     resolveMobilePickerRooms,
   } from "@/domains/room/roomTabCollapse";
   import { useBackHandler } from "@/services/mobileBack";
   import type { Room } from "@/services/roomApi";
-
-  type SortIconName =
-    "arrow-up-down" | "arrow-down-a-z" | "arrow-up-z-a" | "clock-arrow-down" | "clock-arrow-up";
 
   const props = defineProps<{
     rooms: readonly Room[];
@@ -353,17 +258,6 @@
     () => !showCollapsed.value && hasCollapsedActivity.value,
   );
   const showSortTrigger = computed(() => props.rooms.length > 1 || collapsedCount.value > 0);
-  const isSortTriggerActive = computed(() => isCustomSort.value || showCollapsed.value);
-  const showCollapsedOptionLabel = computed(() =>
-    collapsedCount.value > 0
-      ? t("navigation.showCollapsedProjectsCount", { count: collapsedCount.value })
-      : t("navigation.showCollapsedProjects"),
-  );
-  const showCollapsedOptionAriaLabel = computed(() =>
-    hasHiddenCollapsedActivity.value
-      ? `${showCollapsedOptionLabel.value} · ${t("navigation.collapsedProjectsHaveUnread")}`
-      : undefined,
-  );
   const filteredRooms = computed(() =>
     resolveMobilePickerRooms(props.rooms, {
       collapsedRoomIds: effectiveCollapsedSet.value,
@@ -390,85 +284,6 @@
     [t("navigation.projects"), currentRoom.value?.name].filter(Boolean).join(" · "),
   );
 
-  const sortModeOptions = computed<
-    readonly { value: MobileProjectSortMode; label: string; icon: SortIconName }[]
-  >(() => [
-    { value: "default", label: t("navigation.sortDefault"), icon: "arrow-up-down" },
-    { value: "name-asc", label: t("navigation.sortNameAsc"), icon: "arrow-down-a-z" },
-    { value: "name-desc", label: t("navigation.sortNameDesc"), icon: "arrow-up-z-a" },
-    { value: "created-asc", label: t("navigation.sortCreatedAsc"), icon: "clock-arrow-down" },
-    { value: "created-desc", label: t("navigation.sortCreatedDesc"), icon: "clock-arrow-up" },
-  ]);
-
-  const sortTriggerIcon = computed<SortIconName>(() => {
-    if (sortPreference.value.mode === "name-asc") {
-      return "arrow-down-a-z";
-    }
-    if (sortPreference.value.mode === "name-desc") {
-      return "arrow-up-z-a";
-    }
-    if (sortPreference.value.mode === "created-asc") {
-      return "clock-arrow-down";
-    }
-    if (sortPreference.value.mode === "created-desc") {
-      return "clock-arrow-up";
-    }
-    return "arrow-up-down";
-  });
-
-  const sortTriggerShortLabel = computed(() => {
-    if (sortPreference.value.mode === "name-asc") {
-      return t("navigation.sortNameAscShort");
-    }
-    if (sortPreference.value.mode === "name-desc") {
-      return t("navigation.sortNameDescShort");
-    }
-    if (sortPreference.value.mode === "created-asc") {
-      return t("navigation.sortCreatedAscShort");
-    }
-    if (sortPreference.value.mode === "created-desc") {
-      return t("navigation.sortCreatedDescShort");
-    }
-    if (sortPreference.value.unreadFirst) {
-      return t("navigation.sortUnreadShort");
-    }
-    return t("navigation.sortDefaultShort");
-  });
-
-  const sortTriggerAriaLabel = computed(() => {
-    const { mode, unreadFirst } = sortPreference.value;
-    const base =
-      mode === "default" && unreadFirst
-        ? t("navigation.sortProjectsAria", { label: t("navigation.sortUnreadFirst") })
-        : unreadFirst
-          ? t("navigation.sortProjectsWithUnreadAria", { label: sortTriggerShortLabel.value })
-          : t("navigation.sortProjectsAria", { label: sortTriggerShortLabel.value });
-    const notes: string[] = [];
-    if (showCollapsed.value) {
-      notes.push(t("navigation.showingCollapsedProjects"));
-    }
-    if (hasHiddenCollapsedActivity.value) {
-      notes.push(t("navigation.collapsedProjectsHaveUnread"));
-    }
-    return notes.length ? `${base} · ${notes.join(" · ")}` : base;
-  });
-
-  function sortModeLabel(mode: MobileProjectSortMode): string {
-    if (mode === "name-asc") {
-      return t("navigation.sortNameAsc");
-    }
-    if (mode === "name-desc") {
-      return t("navigation.sortNameDesc");
-    }
-    if (mode === "created-asc") {
-      return t("navigation.sortCreatedAsc");
-    }
-    if (mode === "created-desc") {
-      return t("navigation.sortCreatedDesc");
-    }
-    return t("navigation.sortDefault");
-  }
-
   function announceSortChange(): void {
     const { mode, unreadFirst } = sortPreference.value;
     const count = displayedRooms.value.length;
@@ -479,7 +294,7 @@
       });
       return;
     }
-    const order = sortModeLabel(mode);
+    const order = t(projectSortModeLabelKey(mode));
     sortAnnouncement.value = unreadFirst
       ? t("navigation.sortAnnouncedWithUnread", { order, count })
       : t("navigation.sortAnnounced", { order, count });
@@ -522,31 +337,29 @@
     sortMenuOpen.value = isOpen;
   }
 
-  function handleSelectSortMode(value: unknown): void {
-    if (!isMobileProjectSortMode(value) || value === sortPreference.value.mode) {
+  function handleSelectSortMode(mode: MobileProjectSortMode): void {
+    if (mode === sortPreference.value.mode) {
       return;
     }
-    setSortMode(value);
+    setSortMode(mode);
     announceSortChange();
   }
 
-  function handleToggleUnreadFirst(checked: boolean | "indeterminate"): void {
-    const next = checked === true;
-    if (next === sortPreference.value.unreadFirst) {
+  function handleToggleUnreadFirst(checked: boolean): void {
+    if (checked === sortPreference.value.unreadFirst) {
       return;
     }
-    setUnreadFirst(next);
+    setUnreadFirst(checked);
     announceSortChange();
   }
 
-  function handleToggleShowCollapsed(checked: boolean | "indeterminate"): void {
-    const next = checked === true;
-    if (next === showCollapsed.value) {
+  function handleToggleShowCollapsed(checked: boolean): void {
+    if (checked === showCollapsed.value) {
       return;
     }
-    showCollapsed.value = next;
+    showCollapsed.value = checked;
     sortAnnouncement.value = t(
-      next ? "navigation.showCollapsedAnnounced" : "navigation.hideCollapsedAnnounced",
+      checked ? "navigation.showCollapsedAnnounced" : "navigation.hideCollapsedAnnounced",
       { count: displayedRooms.value.length },
     );
   }
@@ -699,122 +512,6 @@
   .mobile-project-search :deep(.app-clear-button) {
     top: 50%;
     transform: translateY(-50%);
-  }
-  .mobile-project-sort-trigger {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    flex: none;
-    min-width: 44px;
-    min-height: 44px;
-    padding: 0 10px;
-    border: 1px solid hsl(var(--input));
-    border-radius: var(--radius-sm);
-    background: hsl(var(--card));
-    color: hsl(var(--foreground));
-    font-size: var(--font-size-caption);
-    line-height: var(--line-height-caption);
-    font-weight: 500;
-    white-space: nowrap;
-    cursor: pointer;
-    transition:
-      border-color 150ms,
-      background-color 150ms,
-      color 150ms;
-  }
-  .mobile-project-sort-trigger:hover,
-  .mobile-project-sort-trigger[aria-expanded="true"] {
-    background: hsl(var(--muted));
-  }
-  .mobile-project-sort-trigger.is-active {
-    border-color: hsl(var(--primary) / 0.45);
-    background: var(--selection-background);
-    color: hsl(var(--primary));
-  }
-  .mobile-project-sort-trigger.is-active:hover,
-  .mobile-project-sort-trigger.is-active[aria-expanded="true"] {
-    border-color: hsl(var(--primary) / 0.6);
-  }
-  .mobile-project-sort-trigger:focus-visible {
-    outline: 2px solid hsl(var(--primary));
-    outline-offset: -2px;
-  }
-  .mobile-project-sort-icon {
-    flex: none;
-    width: 15px;
-    height: 15px;
-    color: hsl(var(--muted-foreground));
-  }
-  .mobile-project-sort-trigger.is-active .mobile-project-sort-icon {
-    color: hsl(var(--primary));
-  }
-  .mobile-project-sort-unread-dot {
-    flex: none;
-  }
-  .mobile-project-sort-collapsed-dot {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    pointer-events: none;
-  }
-  :global(.room-switcher-menu.mobile-project-sort-menu) {
-    min-width: 196px;
-    max-width: min(280px, calc(100vw - 24px));
-  }
-  :global(.mobile-project-sort-option) {
-    justify-content: space-between;
-  }
-  :global(.mobile-project-sort-option[data-state="checked"]) {
-    color: hsl(var(--primary));
-    font-weight: 500;
-  }
-  :global(.mobile-project-sort-option[data-state="checked"] svg) {
-    color: hsl(var(--primary));
-  }
-  :global(.mobile-project-sort-option-main) {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  :global(.mobile-project-sort-option-main svg) {
-    flex: none;
-  }
-  :global(.mobile-project-sort-option-label) {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  :global(.mobile-project-sort-collapsed-option-dot) {
-    flex: none;
-  }
-  :global(.mobile-project-sort-option-dot) {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 16px;
-    height: 16px;
-    flex: none;
-  }
-  :global(.mobile-project-sort-check) {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 16px;
-    height: 16px;
-    flex: none;
-    color: hsl(var(--primary));
-  }
-  :global(.mobile-project-sort-check svg) {
-    width: 15px;
-    height: 15px;
-  }
-  :global(.mobile-project-sort-separator) {
-    height: 1px;
-    margin: 4px 6px;
-    background: hsl(var(--border));
   }
   .mobile-project-list {
     display: grid;
