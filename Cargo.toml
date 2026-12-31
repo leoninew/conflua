@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "desktop",
     "crates/conflua-domain",
+    "crates/conflua-protocol",
     "crates/conflua-storage",
     "crates/conflua-workspace",
     "crates/conflua-desktop-host",
@@ -23,6 +24,7 @@ authors = ["Conflua"]
 
 [workspace.dependencies]
 conflua-domain = { path = "crates/conflua-domain" }
+conflua-protocol = { path = "crates/conflua-protocol" }
 conflua-storage = { path = "crates/conflua-storage" }
 conflua-workspace = { path = "crates/conflua-workspace" }
 conflua-desktop-host = { path = "crates/conflua-desktop-host" }

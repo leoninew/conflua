@@ -855,6 +855,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "conflua-protocol"
+version = "0.251.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.26",
+]
+
+[[package]]
 name = "conflua-remote"
 version = "0.251.0"
 dependencies = [
@@ -863,6 +872,7 @@ dependencies = [
  "bytes",
  "chrono",
  "conflua-domain",
+ "conflua-protocol",
  "conflua-storage",
  "flate2",
  "futures-util",

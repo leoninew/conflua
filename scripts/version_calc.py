@@ -61,6 +61,7 @@ TAURI_PACKAGE_NAME = "conflua-desktop"
 WORKSPACE_PACKAGE_NAMES: tuple[str, ...] = (
     TAURI_PACKAGE_NAME,
     "conflua-domain",
+    "conflua-protocol",
     "conflua-storage",
     "conflua-workspace",
     "conflua-desktop-host",

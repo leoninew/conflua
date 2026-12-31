@@ -204,19 +204,11 @@ impl RemoteAccessError {
 }
 
 pub fn is_valid_server_device_id(raw: &str) -> bool {
-    let len = raw.len();
-    (4..=32).contains(&len)
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    conflua_protocol::is_valid_server_device_id(raw)
 }
 
 pub fn is_valid_client_device_id(raw: &str) -> bool {
-    let len = raw.len();
-    (4..=64).contains(&len)
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    conflua_protocol::is_valid_client_device_id(raw)
 }
 
 pub fn validate_server_device_id(raw: &str) -> Result<String, RemoteAccessError> {
