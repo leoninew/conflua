@@ -47,7 +47,18 @@ vi.mock("@/services/capacitorShell", async (importOriginal) => {
 });
 
 import ImageLightbox from "@/components/ImageLightbox.vue";
+import {
+  buildImageLightboxContextMenuItems,
+  isSafeLightboxExternalUrl,
+} from "@/components/imageLightboxState";
 import { createAppI18n } from "@/i18n";
+import {
+  markContextMenuDismissEvent,
+  openContextMenu,
+  resetContextMenuForTest,
+  useContextMenu,
+  type ContextMenuActionItem,
+} from "@/services/contextMenu";
 import { useToastsStore } from "@/stores/toasts";
 
 interface MockNode {
@@ -103,6 +114,7 @@ const sampleImages = [{ src: "/api/images/sample.png", alt: "sample.png" }] as c
 describe("ImageLightbox media actions", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    resetContextMenuForTest();
     mediaMocks.androidShell = false;
     mediaMocks.mediaActionsSupported = false;
     mediaMocks.saveImageViaAndroid.mockReset();
@@ -111,6 +123,7 @@ describe("ImageLightbox media actions", () => {
   });
 
   afterEach(() => {
+    resetContextMenuForTest();
     vi.clearAllMocks();
   });
 
@@ -333,5 +346,219 @@ describe("ImageLightbox media actions", () => {
     ).toBe(true);
 
     app.unmount();
+  });
+
+  it("validates safe lightbox external URLs and builds context menu items by state", () => {
+    expect(isSafeLightboxExternalUrl("/api/images/sample.png")).toBe(true);
+    expect(isSafeLightboxExternalUrl("https://cdn.example.com/pic.png")).toBe(true);
+    expect(isSafeLightboxExternalUrl("http://localhost:8080/a.png")).toBe(true);
+    expect(isSafeLightboxExternalUrl("//evil.example.com/a.png")).toBe(false);
+    expect(isSafeLightboxExternalUrl("/\\evil.com")).toBe(false);
+    expect(isSafeLightboxExternalUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeLightboxExternalUrl("data:image/png;base64,AAAA")).toBe(false);
+    expect(isSafeLightboxExternalUrl("")).toBe(false);
+
+    const passthrough = (key: string) => key;
+    const itemsAt1x = buildImageLightboxContextMenuItems({
+      image: { src: "/api/images/sample.png", alt: "sample.png" },
+      zoom: 1,
+      showBrowserDownload: true,
+      showExternalLink: true,
+      mediaBusy: false,
+      translate: passthrough,
+      onDownload: vi.fn(),
+      onToggleZoomPreset: vi.fn(),
+      onOpenOriginal: vi.fn(),
+    }) as ContextMenuActionItem[];
+    expect(itemsAt1x.map((item) => item.id)).toEqual([
+      "lightbox-download",
+      "lightbox-toggle-zoom",
+      "lightbox-open-original",
+    ]);
+    expect(itemsAt1x[1]?.label).toBe("lightbox.actualSize");
+
+    const itemsZoomedUnsafe = buildImageLightboxContextMenuItems({
+      image: { src: "javascript:alert(1)", alt: "unsafe" },
+      zoom: 2,
+      showBrowserDownload: true,
+      showExternalLink: true,
+      mediaBusy: true,
+      translate: passthrough,
+      onDownload: vi.fn(),
+      onToggleZoomPreset: vi.fn(),
+      onOpenOriginal: vi.fn(),
+    }) as ContextMenuActionItem[];
+    expect(itemsZoomedUnsafe.map((item) => item.id)).toEqual([
+      "lightbox-download",
+      "lightbox-toggle-zoom",
+    ]);
+    expect(itemsZoomedUnsafe[0]?.disabled).toBe(true);
+    expect(itemsZoomedUnsafe[1]?.label).toBe("lightbox.resetZoom");
+  });
+
+  it("opens image context menu without target highlight and guards DialogContent dismiss while open", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const renderer = createMockRenderer();
+    const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
+    const closeSpy = vi.fn();
+    const openSpy = vi.fn();
+    const prevWindow = globalThis.window;
+    vi.stubGlobal("HTMLImageElement", class MockHTMLImageElement {});
+    vi.stubGlobal("window", {
+      open: openSpy,
+      location: { origin: "https://conflua.local" },
+      matchMedia: () => ({ matches: false }),
+    });
+
+    let setupState:
+      | {
+          handleImageContextMenu: (event: MouseEvent) => void;
+          handleDialogEscapeKeyDown: (event: Event) => void;
+          handleDialogInteractOutside: (event: Event) => void;
+          handleKeydown: (event: KeyboardEvent) => void;
+          handlePointerDown: (event: PointerEvent) => void;
+          handleStageClick: () => void;
+          zoom: { value: number };
+          dragging: { value: boolean };
+        }
+      | undefined;
+
+    const LightboxMount = {
+      ...ImageLightbox,
+      ssrRender: undefined,
+      setup(props: Record<string, unknown>, ctx: SetupContext) {
+        const result = (
+          ImageLightbox as unknown as {
+            setup: (
+              p: { open: boolean; images: typeof sampleImages },
+              c: SetupContext,
+            ) => typeof setupState;
+          }
+        ).setup(props as { open: boolean; images: typeof sampleImages }, ctx);
+        setupState = result;
+        return result;
+      },
+      render() {
+        return h("div");
+      },
+    };
+
+    try {
+      const app = renderer.createApp(LightboxMount, {
+        open: true,
+        images: sampleImages,
+        onClose: closeSpy,
+      });
+      app.provide(ssrContextKey, { modules: new Set() });
+      app.use(pinia);
+      app.use(createAppI18n("zh-CN"));
+      app.mount(container);
+      await nextTick();
+
+      const imgTarget = {
+        getBoundingClientRect: () => ({
+          left: 0,
+          top: 0,
+          right: 100,
+          bottom: 100,
+          width: 100,
+          height: 100,
+        }),
+        classList: { add: vi.fn(), remove: vi.fn() },
+      };
+      const event = {
+        clientX: 40,
+        clientY: 60,
+        currentTarget: imgTarget,
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+      } as unknown as MouseEvent;
+
+      setupState!.handleImageContextMenu(event);
+      const ctx = useContextMenu();
+      expect(ctx.state.open).toBe(true);
+      expect(ctx.state.targetEl).toBeNull();
+      expect(imgTarget.classList.add).not.toHaveBeenCalled();
+
+      const openOriginalItem = ctx.state.items.find(
+        (item): item is ContextMenuActionItem =>
+          item.kind !== "separator" && item.id === "lightbox-open-original",
+      );
+      expect(openOriginalItem).toBeDefined();
+      await openOriginalItem!.onSelect();
+      expect(openSpy).toHaveBeenCalledWith(
+        "/api/images/sample.png",
+        "_blank",
+        "noopener,noreferrer",
+      );
+
+      // While context menu is open, Escape, interact-outside, and Arrow/zoom shortcuts are blocked.
+      const escapeEvent = { preventDefault: vi.fn() } as unknown as Event;
+      const outsideEvent = { preventDefault: vi.fn() } as unknown as Event;
+      const zoomKeyEvent = { key: "+", preventDefault: vi.fn() } as unknown as KeyboardEvent;
+      setupState!.handleDialogEscapeKeyDown(escapeEvent);
+      setupState!.handleDialogInteractOutside(outsideEvent);
+      setupState!.handleKeydown(zoomKeyEvent);
+      expect(escapeEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(outsideEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(zoomKeyEvent.preventDefault).not.toHaveBeenCalled();
+      expect(setupState!.zoom.value).toBe(1);
+      expect(closeSpy).not.toHaveBeenCalled();
+
+      // Once closed, dialog dismiss events pass through normally and zoom shortcut works.
+      ctx.close({ reason: "escape" });
+      const escapeAfterClose = { preventDefault: vi.fn() } as unknown as Event;
+      setupState!.handleDialogEscapeKeyDown(escapeAfterClose);
+      expect(escapeAfterClose.preventDefault).not.toHaveBeenCalled();
+
+      const zoomAfterClose = { key: "+", preventDefault: vi.fn() } as unknown as KeyboardEvent;
+      setupState!.handleKeydown(zoomAfterClose);
+      expect(zoomAfterClose.preventDefault).toHaveBeenCalledTimes(1);
+      expect(setupState!.zoom.value).toBeGreaterThan(1);
+
+      // Re-open guard sanity check via direct openContextMenu.
+      openContextMenu({
+        x: 10,
+        y: 10,
+        items: [{ id: "noop", label: "Noop", onSelect: vi.fn() }],
+      });
+      const escapeAgain = { preventDefault: vi.fn() } as unknown as Event;
+      setupState!.handleDialogEscapeKeyDown(escapeAgain);
+      expect(escapeAgain.preventDefault).toHaveBeenCalledTimes(1);
+
+      // Dismissing a context menu via backdrop pointerdown must not drag or close the lightbox on the follow-up click.
+      const dismissPointerDown = {
+        button: 0,
+        pointerId: 1,
+        clientX: 12,
+        clientY: 12,
+        target: {},
+        currentTarget: null,
+      } as unknown as PointerEvent;
+      markContextMenuDismissEvent(dismissPointerDown);
+      setupState!.handlePointerDown(dismissPointerDown);
+      expect(setupState!.dragging.value).toBe(false);
+      ctx.close({ reason: "outside" });
+      setupState!.handleStageClick();
+      expect(closeSpy).not.toHaveBeenCalled();
+
+      // A fresh normal backdrop pointerdown + click closes the lightbox as expected.
+      setupState!.handlePointerDown({
+        button: 0,
+        pointerId: 2,
+        clientX: 20,
+        clientY: 20,
+        target: {},
+        currentTarget: null,
+      } as unknown as PointerEvent);
+      setupState!.handleStageClick();
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      app.unmount();
+    } finally {
+      vi.stubGlobal("window", prevWindow);
+      vi.unstubAllGlobals();
+    }
   });
 });

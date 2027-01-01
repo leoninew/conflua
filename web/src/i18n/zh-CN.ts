@@ -1792,6 +1792,11 @@ export default {
       openInExplorer: "在文件管理器中打开",
       openInTerminal: "在终端中打开",
     },
+    monaco: {
+      copyPathAndLine: "复制路径与行号",
+      quoteLocation: "引用位置到聊天框",
+      openExternalIdeAtLine: "在外部 IDE 打开当前行",
+    },
   },
   contextMenu: {
     menuAria: "上下文菜单",

@@ -16,6 +16,7 @@
   import type * as Monaco from "monaco-editor";
   import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 
+  import { registerMonacoContextActions, resolveMonacoActionText } from "./monacoContextActions";
   import { createReadOnlyEditorOptions, loadMonaco, observeMonacoTheme } from "./monacoLoader";
   import type { MonacoModule } from "./monacoLoader";
   import { useWorkspaceText } from "./workspaceI18n";
@@ -30,6 +31,9 @@
       column?: number;
       mobile?: boolean;
       wordWrap?: boolean;
+      canQuoteToChat?: boolean;
+      canOpenExternalIde?: boolean;
+      externalIdeLabel?: string;
     }>(),
     {
       cacheKey: "",
@@ -39,8 +43,16 @@
       column: undefined,
       mobile: false,
       wordWrap: false,
+      canQuoteToChat: true,
+      canOpenExternalIde: false,
+      externalIdeLabel: "",
     },
   );
+
+  const emit = defineEmits<{
+    (e: "quote-location", location: string): void;
+    (e: "open-external-at-line", payload: { line: number; column: number }): void;
+  }>();
 
   const t = useWorkspaceText();
   const containerRef = ref<HTMLElement | null>(null);
@@ -61,8 +73,32 @@
   let activeCacheKey: string | null = null;
   const modelCache = new Map<string, CachedEditorModel>();
   let decorations: Monaco.editor.IEditorDecorationsCollection | null = null;
+  let actionDisposables: Monaco.IDisposable[] = [];
   let stopThemeObserver: (() => void) | null = null;
   let unmounted = false;
+
+  function disposeContextActions(): void {
+    for (const disposable of actionDisposables) {
+      disposable.dispose();
+    }
+    actionDisposables = [];
+  }
+
+  function syncContextActions(): void {
+    disposeContextActions();
+    if (!editor || props.mobile || !props.path || typeof editor.addAction !== "function") {
+      return;
+    }
+    actionDisposables = registerMonacoContextActions(editor, {
+      path: props.path,
+      canQuoteToChat: props.canQuoteToChat,
+      canOpenExternalIde: props.canOpenExternalIde,
+      externalIdeLabel: props.externalIdeLabel,
+      translate: t,
+      onQuoteLocation: (location) => emit("quote-location", location),
+      onOpenExternalIde: (payload) => emit("open-external-at-line", payload),
+    });
+  }
 
   function resolveCacheKey(): string {
     return props.cacheKey || props.path || `__anonymous__:${props.language || "plaintext"}`;
@@ -240,6 +276,7 @@
         ...buildViewOptions(),
         model,
       });
+      syncContextActions();
       stopThemeObserver = observeMonacoTheme(mod);
       applyLineTarget(props.line, props.column);
     } catch (error) {
@@ -283,12 +320,30 @@
     },
   );
 
+  watch(
+    () =>
+      [
+        props.path,
+        props.mobile,
+        props.canQuoteToChat,
+        props.canOpenExternalIde,
+        props.externalIdeLabel,
+        resolveMonacoActionText(t, "workspace.monaco.copyPathAndLine"),
+        resolveMonacoActionText(t, "workspace.monaco.quoteLocation"),
+        resolveMonacoActionText(t, "workspace.monaco.openExternalIdeAtLine"),
+      ] as const,
+    () => {
+      syncContextActions();
+    },
+  );
+
   onMounted(() => {
     void initEditor();
   });
 
   onBeforeUnmount(() => {
     unmounted = true;
+    disposeContextActions();
     stopThemeObserver?.();
     stopThemeObserver = null;
     decorations?.clear();

@@ -6,6 +6,8 @@
         class="image-lightbox-content"
         :aria-describedby="undefined"
         @keydown="handleKeydown"
+        @escape-key-down="handleDialogEscapeKeyDown"
+        @interact-outside="handleDialogInteractOutside"
       >
         <DialogTitle class="sr-only">{{ t("lightbox.title") }}</DialogTitle>
         <header class="image-lightbox-toolbar">
@@ -110,7 +112,7 @@
 
         <div
           class="image-lightbox-stage"
-          @click.self="close"
+          @click.self="handleStageClick"
           @wheel.prevent="handleWheel"
           @pointerdown="handlePointerDown"
           @pointermove="handlePointerMove"
@@ -141,6 +143,7 @@
             :style="imageStyle"
             draggable="false"
             @dblclick.stop="toggleZoomPreset"
+            @contextmenu="handleImageContextMenu"
             @click.stop
           />
 
@@ -176,7 +179,9 @@
   import {
     MAX_LIGHTBOX_ZOOM,
     MIN_LIGHTBOX_ZOOM,
+    buildImageLightboxContextMenuItems,
     clampLightboxZoom,
+    isSafeLightboxExternalUrl,
     stepLightboxIndex,
     stepLightboxZoom,
     type LightboxImage,
@@ -188,6 +193,12 @@
     saveImageViaAndroid,
     shareImageViaAndroid,
   } from "@/services/capacitorShell";
+  import {
+    isContextMenuDismissEvent,
+    isContextMenuOpen,
+    isInteractionInContextMenuHost,
+    openContextMenuFromEvent,
+  } from "@/services/contextMenu";
   import { useBackHandler } from "@/services/mobileBack";
   import { useToastsStore } from "@/stores/toasts";
 
@@ -219,6 +230,7 @@
   let dragOriginY = 0;
   let pinchStartDistance = 0;
   let pinchStartZoom = 1;
+  let suppressStageCloseClick = false;
 
   function isSameOriginMediaSrc(src: string): boolean {
     const trimmed = src.trim();
@@ -268,6 +280,7 @@
     ([isOpen, start]) => {
       if (isOpen) {
         currentIndex.value = Math.min(Math.max(0, start), Math.max(0, props.images.length - 1));
+        suppressStageCloseClick = false;
         resetTransform();
       }
     },
@@ -276,6 +289,14 @@
 
   function close(): void {
     emit("close");
+  }
+
+  function handleStageClick(): void {
+    if (suppressStageCloseClick || isContextMenuOpen()) {
+      suppressStageCloseClick = false;
+      return;
+    }
+    close();
   }
 
   function handleOpenChange(isOpen: boolean): void {
@@ -389,7 +410,57 @@
     }
   }
 
+  function shouldBlockDialogDismiss(event: Event): boolean {
+    return (
+      isContextMenuOpen() ||
+      isContextMenuDismissEvent(event) ||
+      isInteractionInContextMenuHost(event)
+    );
+  }
+
+  function handleDialogEscapeKeyDown(event: Event): void {
+    if (shouldBlockDialogDismiss(event)) {
+      event.preventDefault();
+    }
+  }
+
+  function handleDialogInteractOutside(event: Event): void {
+    if (shouldBlockDialogDismiss(event)) {
+      event.preventDefault();
+    }
+  }
+
+  function openOriginalImage(): void {
+    const image = currentImage.value;
+    if (!image || !isSafeLightboxExternalUrl(image.src) || typeof window === "undefined") {
+      return;
+    }
+    window.open(image.src, "_blank", "noopener,noreferrer");
+  }
+
+  function handleImageContextMenu(event: MouseEvent): void {
+    const items = buildImageLightboxContextMenuItems({
+      image: currentImage.value,
+      zoom: zoom.value,
+      showBrowserDownload: showBrowserDownload.value,
+      showExternalLink: showExternalLink.value,
+      mediaBusy: mediaBusy.value,
+      translate: t,
+      onDownload: handleBrowserDownload,
+      onToggleZoomPreset: toggleZoomPreset,
+      onOpenOriginal: openOriginalImage,
+    });
+    openContextMenuFromEvent(event, {
+      ariaLabel: t("lightbox.title"),
+      targetEl: null,
+      items,
+    });
+  }
+
   function handleKeydown(event: KeyboardEvent): void {
+    if (isContextMenuOpen()) {
+      return;
+    }
     if (event.key === "ArrowLeft") {
       event.preventDefault();
       goPrevious();
@@ -409,6 +480,11 @@
   }
 
   function handlePointerDown(event: PointerEvent): void {
+    if (isContextMenuOpen() || isContextMenuDismissEvent(event)) {
+      suppressStageCloseClick = true;
+      return;
+    }
+    suppressStageCloseClick = false;
     if (zoom.value <= 1 || event.button !== 0 || !(event.target instanceof HTMLImageElement)) {
       return;
     }

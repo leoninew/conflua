@@ -285,7 +285,13 @@
                 workspace.getRootBadgeLabel(activeTab.rootId, t('workspace.sidebar.rootMainBadge'))
               "
               :render-side-by-side="diffSideBySide"
+              :modified-exists="activeTab.diffData.modifiedExists"
+              :can-quote-to-chat="canQuoteToChat"
+              :can-open-external-ide="canOpenExternalIdeForTab(activeTab)"
+              :external-ide-label="externalIdeLabel"
               @hunk-change="onHunkChange"
+              @quote-location="emit('quote-path', $event)"
+              @open-external-at-line="emitOpenExternalAtLine(activeTab, $event)"
             />
           </template>
         </template>
@@ -394,6 +400,11 @@
             :path="activeTab.path"
             :line="activeTab.target?.line"
             :column="activeTab.target?.column"
+            :can-quote-to-chat="canQuoteToChat"
+            :can-open-external-ide="canOpenExternalIdeForTab(activeTab)"
+            :external-ide-label="externalIdeLabel"
+            @quote-location="emit('quote-path', $event)"
+            @open-external-at-line="emitOpenExternalAtLine(activeTab, $event)"
           />
         </template>
       </div>
@@ -637,6 +648,14 @@
     imageNaturalSize.value = null;
   }
 
+  function canOpenExternalIdeForTab(tab: WorkspaceTab): boolean {
+    return (
+      effectiveCanOpenLocalActions.value &&
+      !tab.error &&
+      !(tab.viewKind === "diff" && tab.diffData?.modifiedExists === false)
+    );
+  }
+
   function emitOpenExternal(tab: WorkspaceTab): void {
     const payload = props.workspace.buildExternalOpenPayload(tab);
     if (tab.viewKind === "diff" && tab.diffData && !tab.diffData.modifiedExists) {
@@ -648,6 +667,21 @@
       return;
     }
     emit("open-external", payload);
+  }
+
+  function emitOpenExternalAtLine(
+    tab: WorkspaceTab,
+    target: { line: number; column: number },
+  ): void {
+    if (!canOpenExternalIdeForTab(tab)) {
+      return;
+    }
+    const payload = props.workspace.buildExternalOpenPayload(tab);
+    emit("open-external", {
+      ...payload,
+      line: target.line,
+      column: target.column,
+    });
   }
 
   function emitRevealInExplorer(tab: WorkspaceTab): void {

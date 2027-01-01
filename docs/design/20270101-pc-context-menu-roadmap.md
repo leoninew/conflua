@@ -1,6 +1,6 @@
 # PC 端 / GUI 鼠标右键菜单分阶段实施蓝图
 
-最后修改时间: 2027-01-01 23:23:00
+最后修改时间: 2027-01-01 23:36:00
 
 本文档基于主线 `develop @ d571d62c` 的全仓 PC 端 / GUI 模块盘点与 Tauri 2 / Rust 单进程架构现状，将 Conflua PC 端鼠标右键菜单支持拆分为 **3 个阶段、9 个独立可验收且可独立提交的 `/conflua:flow` 任务**，在独立 Worktree 分支 `conflua/context-menu`（`D:/SourceCodes/mywork/conflua-context-menu`）上逐项推进。
 
@@ -100,6 +100,6 @@ flowchart TB
 | 阶段一 | `1.4` `ctxmenu-workspace-file-workbench` | 已完成 | `1383a052` | 独立复验 PASS，Web 217 文件 1469 用例与构建全绿 |
 | 阶段二 | `2.1` `ctxmenu-chat-timeline-and-search` | 已完成 | `390d8ca8` | 独立验收 PASS，`MessageRow` 零改动，Web 221 文件 1484 用例全绿 |
 | 阶段二 | `2.2` `ctxmenu-tasks-and-dag` | 已完成 | `389c013f` | 独立复验 PASS（同步根治 `contextMenu` `targetEl: null`），Web 224 文件 1493 用例全绿 |
-| 阶段二 | `2.3` `ctxmenu-queue-and-activity-drawer` | 已完成 | 本次提交（下批回填哈希） | 独立验收 PASS，活动抽屉防误关与输入区放行全绿，Web 226 文件 1504 用例全绿 |
-| 阶段三 | `3.1` `ctxmenu-settings-cards-and-lightbox` | 实施中 | — | Beat 1 已完成，正收口 Beat 2 双语文案与全量门禁 |
-| 阶段三 | `3.2` `ctxmenu-e2e-verification-and-docs` | 待实施 | — | 终局验收与文档收口 |
+| 阶段二 | `2.3` `ctxmenu-queue-and-activity-drawer` | 已完成 | `0cb1a85e` | 独立验收 PASS，活动抽屉防误关与输入区放行全绿，Web 226 文件 1504 用例全绿 |
+| 阶段三 | `3.1` `ctxmenu-settings-cards-and-lightbox` | 已完成 | 本次提交（下批回填哈希） | 独立复验 PASS（同步修复灯箱暗色背景点击穿透与 `/\` 外链拦截），Web 226 文件 1504 用例全绿 |
+| 阶段三 | `3.2` `ctxmenu-e2e-verification-and-docs` | 实施中 | — | 全栈回归、跨端边界巡检、中英帮助文档与终局验证收口 |

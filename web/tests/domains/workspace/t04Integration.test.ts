@@ -54,6 +54,19 @@ describe("T04 workspace integration", () => {
         `zh-CN missing ${key}`,
       ).toBeTypeOf("string");
     }
+    const monacoKeys = WORKSPACE_I18N_KEYS.filter((key) => key.startsWith("workspace.monaco."));
+    expect(monacoKeys).toEqual([
+      "workspace.monaco.copyPathAndLine",
+      "workspace.monaco.quoteLocation",
+      "workspace.monaco.openExternalIdeAtLine",
+    ]);
+    for (const key of monacoKeys) {
+      expect(getNestedValue(en as Record<string, unknown>, key), `en empty ${key}`).toBeTruthy();
+      expect(
+        getNestedValue(zhCN as Record<string, unknown>, key),
+        `zh-CN empty ${key}`,
+      ).toBeTruthy();
+    }
   });
 
   it("exempts mod shortcuts when focus is inside .monaco-editor", () => {

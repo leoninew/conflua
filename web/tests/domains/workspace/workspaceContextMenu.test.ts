@@ -45,6 +45,9 @@ describe("workspaceContextMenu", () => {
     expect(formatWorkspacePathReference("/docs/guide.md")).toBe("`docs/guide.md`");
     expect(formatWorkspacePathReference("   ")).toBe("");
     expect(formatWorkspacePathReference("dir/a`b.md")).toBe("`` dir/a`b.md ``");
+    expect(formatWorkspacePathReference("src/main.rs:42")).toBe("`src/main.rs:42`");
+    expect(formatWorkspacePathReference("./src\\main.rs#L10-L20")).toBe("`src/main.rs#L10-L20`");
+    expect(formatWorkspacePathReference("/docs/a`b.md:7")).toBe("`` docs/a`b.md:7 ``");
   });
 
   it("identifies deleted git statuses accurately", () => {

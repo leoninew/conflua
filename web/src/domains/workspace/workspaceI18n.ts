@@ -140,6 +140,9 @@ export const WORKSPACE_DEFAULT_MESSAGES = {
   "workspace.contextMenu.revealInExplorer": "Reveal in file explorer",
   "workspace.contextMenu.openInExplorer": "Open in file explorer",
   "workspace.contextMenu.openInTerminal": "Open in terminal",
+  "workspace.monaco.copyPathAndLine": "Copy path and line",
+  "workspace.monaco.quoteLocation": "Quote location in chat",
+  "workspace.monaco.openExternalIdeAtLine": "Open current line in external IDE",
 } as const satisfies Record<string, string>;
 
 export type WorkspaceI18nKey = keyof typeof WORKSPACE_DEFAULT_MESSAGES;

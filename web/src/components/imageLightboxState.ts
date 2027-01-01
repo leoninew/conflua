@@ -1,7 +1,11 @@
+import type { ContextMenuItem } from "@/services/contextMenu";
+
 export interface LightboxImage {
   src: string;
   alt: string;
 }
+
+export type ImageLightboxTranslateFn = (key: string, params?: Record<string, unknown>) => string;
 
 export const MIN_LIGHTBOX_ZOOM = 0.5;
 export const MAX_LIGHTBOX_ZOOM = 4;
@@ -60,4 +64,70 @@ export function collectMessageLightboxImages(
     })),
     index,
   };
+}
+
+export function isSafeLightboxExternalUrl(src: string): boolean {
+  const trimmed = src.trim();
+  if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
+    return false;
+  }
+  if (trimmed.startsWith("/")) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+export interface BuildImageLightboxContextMenuParams {
+  image: LightboxImage | null | undefined;
+  zoom: number;
+  showBrowserDownload: boolean;
+  showExternalLink: boolean;
+  mediaBusy: boolean;
+  translate: ImageLightboxTranslateFn;
+  onDownload: () => void | Promise<void>;
+  onToggleZoomPreset: () => void;
+  onOpenOriginal: () => void;
+}
+
+export function buildImageLightboxContextMenuItems(
+  params: BuildImageLightboxContextMenuParams,
+): ContextMenuItem[] {
+  if (!params.image) {
+    return [];
+  }
+  const { translate } = params;
+  const items: ContextMenuItem[] = [];
+
+  if (params.showBrowserDownload) {
+    items.push({
+      id: "lightbox-download",
+      label: translate("lightbox.download"),
+      icon: "download",
+      disabled: params.mediaBusy,
+      onSelect: params.onDownload,
+    });
+  }
+
+  items.push({
+    id: "lightbox-toggle-zoom",
+    label: params.zoom === 1 ? translate("lightbox.actualSize") : translate("lightbox.resetZoom"),
+    icon: params.zoom === 1 ? "zoom-in" : "rotate-ccw",
+    onSelect: params.onToggleZoomPreset,
+  });
+
+  if (params.showExternalLink && isSafeLightboxExternalUrl(params.image.src)) {
+    items.push({
+      id: "lightbox-open-original",
+      label: translate("lightbox.openOriginal"),
+      icon: "external-link",
+      onSelect: params.onOpenOriginal,
+    });
+  }
+
+  return items;
 }

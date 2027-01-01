@@ -21,6 +21,8 @@
               class="entity-card gateway-card"
               :class="{ 'is-active': isGatewayEnabled(gw) }"
               :data-gateway-id="gw.id"
+              @contextmenu="onGatewayContextMenu($event, gw)"
+              @keydown="onGatewayKeydown($event, gw)"
             >
               <div class="gateway-row">
                 <div class="gateway-main">
@@ -87,7 +89,11 @@
                   >
                     <SwitchThumb class="app-switch-thumb" />
                   </SwitchRoot>
-                  <DropdownMenuRoot :modal="false">
+                  <DropdownMenuRoot
+                    :open="openMenuGatewayId === gw.id"
+                    :modal="false"
+                    @update:open="(open) => handleGatewayMenuOpenChange(gw.id, open)"
+                  >
                     <DropdownMenuTrigger as-child>
                       <button
                         type="button"
@@ -296,7 +302,7 @@
     SwitchRoot,
     SwitchThumb,
   } from "reka-ui";
-  import { computed, ref, watch } from "vue";
+  import { computed, onBeforeUnmount, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppButton from "@/components/AppButton.vue";
@@ -313,8 +319,14 @@
   } from "@/domains/settings/gatewayPreflight";
   import { normalizePcGatewayUrl } from "@/domains/settings/relayOrigin";
   import SettingsCard from "@/domains/settings/SettingsCard.vue";
+  import { buildGatewayCardMenuItems } from "@/domains/settings/settingsCardContextMenu";
   import { normalizeEndpointOrigin } from "@/domains/settings/unifiedDeviceTypes";
   import { useAsyncCardAction, useTimedCopy } from "@/domains/settings/useSettingsCardHelpers";
+  import {
+    onContextMenuOpen,
+    openContextMenuFromEvent,
+    openContextMenuFromKeyboard,
+  } from "@/services/contextMenu";
   import {
     useRemoteAccessBridge,
     type RemoteConnectionStatus,
@@ -364,6 +376,53 @@
   const deleteError = ref<string | null>(null);
 
   const qrTargetId = ref<string | null>(null);
+  const openMenuGatewayId = ref<string | null>(null);
+
+  const stopContextMenuListener = onContextMenuOpen(() => {
+    openMenuGatewayId.value = null;
+  });
+
+  onBeforeUnmount(() => {
+    stopContextMenuListener();
+  });
+
+  function handleGatewayMenuOpenChange(id: string, open: boolean): void {
+    if (open) {
+      openMenuGatewayId.value = id;
+    } else if (openMenuGatewayId.value === id) {
+      openMenuGatewayId.value = null;
+    }
+  }
+
+  function buildGatewayContextMenuOptions(gw: RemoteGatewayItem) {
+    return {
+      ariaLabel: t("gateways.relayManage", { name: gw.label }),
+      items: buildGatewayCardMenuItems({
+        enabled: isGatewayEnabled(gw),
+        busy: busy.value,
+        translate: t,
+        onRefresh: () => refreshPcGateway(gw),
+        onRename: () => {
+          if (!busy.value) {
+            startRename({ id: gw.id, label: gw.label });
+          }
+        },
+        onDelete: () => {
+          if (!busy.value && !isGatewayEnabled(gw)) {
+            startDelete({ id: gw.id, label: gw.label });
+          }
+        },
+      }),
+    };
+  }
+
+  function onGatewayContextMenu(event: MouseEvent, gw: RemoteGatewayItem): void {
+    openContextMenuFromEvent(event, buildGatewayContextMenuOptions(gw));
+  }
+
+  function onGatewayKeydown(event: KeyboardEvent, gw: RemoteGatewayItem): void {
+    openContextMenuFromKeyboard(event, buildGatewayContextMenuOptions(gw));
+  }
 
   const hasPerGatewayFields = computed(() =>
     pcGateways.value.some(

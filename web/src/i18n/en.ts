@@ -1909,6 +1909,11 @@ export default {
       openInExplorer: "Open in file explorer",
       openInTerminal: "Open in terminal",
     },
+    monaco: {
+      copyPathAndLine: "Copy path and line",
+      quoteLocation: "Quote location in chat",
+      openExternalIdeAtLine: "Open current line in external IDE",
+    },
   },
   contextMenu: {
     menuAria: "Context menu",

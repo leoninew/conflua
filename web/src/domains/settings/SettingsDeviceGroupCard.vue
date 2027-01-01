@@ -4,6 +4,8 @@
     class="entity-card settings-device-card settings-device-local"
     :class="{ 'is-active': group.device.isCurrent }"
     :aria-current="group.device.isCurrent ? 'true' : undefined"
+    @contextmenu="onLocalContextMenu"
+    @keydown="onLocalKeydown"
   >
     <button
       type="button"
@@ -29,7 +31,11 @@
         <AppSpinner class="device-status-spinner" />
         <span class="device-live-status-label">{{ t("peers.refreshing") }}</span>
       </span>
-      <DropdownMenuRoot :modal="false">
+      <DropdownMenuRoot
+        :open="openMenuId === group.device.id"
+        :modal="false"
+        @update:open="handleLocalMenuOpenChange"
+      >
         <DropdownMenuTrigger as-child>
           <button
             type="button"
@@ -65,6 +71,8 @@
     class="entity-card settings-device-card"
     :class="{ 'is-active': group.endpoint.device.isCurrent }"
     :aria-current="group.endpoint.device.isCurrent ? 'true' : undefined"
+    @contextmenu="onRemoteContextMenu"
+    @keydown="onRemoteKeydown"
   >
     <button
       type="button"
@@ -143,7 +151,9 @@
       </AppTooltip>
       <DropdownMenuRoot
         v-if="hasDeviceRowMenu(group.endpoint.device) || resolveEndpointShareUrl(group.endpoint)"
+        :open="openMenuId === group.endpoint.id"
         :modal="false"
+        @update:open="handleRemoteMenuOpenChange"
       >
         <DropdownMenuTrigger as-child>
           <button
@@ -216,11 +226,16 @@
     DropdownMenuRoot,
     DropdownMenuTrigger,
   } from "reka-ui";
+  import { onBeforeUnmount, ref } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import {
+    buildLocalDeviceCardMenuItems,
+    buildRemoteDeviceCardMenuItems,
+  } from "@/domains/settings/settingsCardContextMenu";
   import {
     resolveEndpointShareUrl,
     type SettingsDeviceEndpoint,
@@ -231,6 +246,11 @@
     peerStatusTone,
     type UnifiedDeviceRow,
   } from "@/domains/settings/unifiedDeviceTypes";
+  import {
+    onContextMenuOpen,
+    openContextMenuFromEvent,
+    openContextMenuFromKeyboard,
+  } from "@/services/contextMenu";
   import { useToastsStore } from "@/stores/toasts";
   import { copyText } from "@/utils/clipboard";
 
@@ -250,6 +270,137 @@
 
   const { t } = useI18n();
   const toasts = useToastsStore();
+  const openMenuId = ref<string | null>(null);
+
+  const stopContextMenuListener = onContextMenuOpen(() => {
+    openMenuId.value = null;
+  });
+
+  onBeforeUnmount(() => {
+    stopContextMenuListener();
+  });
+
+  function handleMenuOpenChange(id: string, open: boolean): void {
+    if (open) {
+      openMenuId.value = id;
+    } else if (openMenuId.value === id) {
+      openMenuId.value = null;
+    }
+  }
+
+  function handleLocalMenuOpenChange(open: boolean): void {
+    if (props.group.kind === "local") {
+      handleMenuOpenChange(props.group.device.id, open);
+    }
+  }
+
+  function handleRemoteMenuOpenChange(open: boolean): void {
+    if (props.group.kind !== "local") {
+      handleMenuOpenChange(props.group.endpoint.id, open);
+    }
+  }
+
+  function buildLocalContextMenuOptions() {
+    if (props.group.kind !== "local") {
+      return null;
+    }
+    const { device } = props.group;
+    const disabled = isEndpointMenuDisabled(device.id);
+    const items = buildLocalDeviceCardMenuItems({
+      canRefresh: device.canRefresh,
+      disabled,
+      translate: t,
+      onRefresh: () => {
+        if (!isEndpointMenuDisabled(device.id)) {
+          emit("refresh", device);
+        }
+      },
+    });
+    if (!items.length) {
+      return null;
+    }
+    return {
+      ariaLabel: t("peers.manageDevice", { name: device.label }),
+      items,
+    };
+  }
+
+  function buildRemoteContextMenuOptions() {
+    if (props.group.kind === "local") {
+      return null;
+    }
+    const { endpoint, label, endpointCount } = props.group;
+    const { device } = endpoint;
+    const disabled = isEndpointMenuDisabled(endpoint.id);
+    const items = buildRemoteDeviceCardMenuItems({
+      canRefresh: device.canRefresh,
+      shareUrl: resolveEndpointShareUrl(endpoint),
+      canRename: device.canRename,
+      canRemove: device.canRemove,
+      removeDisabled: device.removeDisabled,
+      disabled,
+      translate: t,
+      onRefresh: () => {
+        if (!isEndpointMenuDisabled(endpoint.id)) {
+          emit("refresh", device);
+        }
+      },
+      onCopyAddress: () => {
+        if (!isEndpointMenuDisabled(endpoint.id)) {
+          return copyEndpointAddress(endpoint);
+        }
+      },
+      onRename: () => {
+        if (!isEndpointMenuDisabled(endpoint.id)) {
+          emit("rename", device);
+        }
+      },
+      onRemove: () => {
+        if (!isEndpointMenuDisabled(endpoint.id) && !device.removeDisabled) {
+          emit(
+            "removeDevice",
+            device,
+            endpointCount > 1 ? formatEndpointSummary(endpoint) : undefined,
+          );
+        }
+      },
+    });
+    if (!items.length) {
+      return null;
+    }
+    return {
+      ariaLabel: t("peers.manageDevice", { name: label }),
+      items,
+    };
+  }
+
+  function onLocalContextMenu(event: MouseEvent): void {
+    const options = buildLocalContextMenuOptions();
+    if (options) {
+      openContextMenuFromEvent(event, options);
+    }
+  }
+
+  function onLocalKeydown(event: KeyboardEvent): void {
+    const options = buildLocalContextMenuOptions();
+    if (options) {
+      openContextMenuFromKeyboard(event, options);
+    }
+  }
+
+  function onRemoteContextMenu(event: MouseEvent): void {
+    const options = buildRemoteContextMenuOptions();
+    if (options) {
+      openContextMenuFromEvent(event, options);
+    }
+  }
+
+  function onRemoteKeydown(event: KeyboardEvent): void {
+    const options = buildRemoteContextMenuOptions();
+    if (options) {
+      openContextMenuFromKeyboard(event, options);
+    }
+  }
 
   async function copyEndpointAddress(endpoint: SettingsDeviceEndpoint): Promise<void> {
     const url = resolveEndpointShareUrl(endpoint);
