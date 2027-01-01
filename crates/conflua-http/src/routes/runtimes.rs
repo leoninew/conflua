@@ -228,6 +228,9 @@ async fn start_agent_install(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0);
     if !is_local_agent_setup_request(remote_ctx, peer, req.headers()) {
+        // Drain a small bounded body before returning 403 so HTTP/1.1 clients (notably on
+        // Windows loopback under fast release builds) read the JSON error instead of TCP RST.
+        let _ = axum::body::to_bytes(req.into_body(), 4096).await;
         return Err(AppError::new(
             DomainError::forbidden(
                 "local_only_operation",
@@ -236,7 +239,13 @@ async fn start_agent_install(
             rid,
         ));
     }
-    let runtime = parse_agent_runtime(&runtime_raw, &rid)?;
+    let runtime = match parse_agent_runtime(&runtime_raw, &rid) {
+        Ok(rt) => rt,
+        Err(err) => {
+            let _ = axum::body::to_bytes(req.into_body(), 4096).await;
+            return Err(err);
+        }
+    };
     let JsonBody(body) = JsonBody::<StartAgentInstallBody>::from_request(req, &state).await?;
     if !body.confirmed {
         return Err(AppError::new(
