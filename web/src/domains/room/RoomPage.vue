@@ -288,6 +288,7 @@
             @retry="search.submitSearch"
             @load-more="search.loadMoreResults"
             @view-context="search.viewContext"
+            @copy-link="interactions.copyMessageLink"
           />
           <div
             v-if="search.timelineFilterActive.value && search.error.value"
@@ -359,8 +360,10 @@
             :closing-session-member-ids="closingSessionMemberIds"
             :workspace-links-enabled="true"
             :workspace-image-context="messageWorkspaceImageContext"
+            :can-open-local-actions="canOpenLocalDesktopWorkspace"
             @load-older="handleTimelineLoadOlder"
             @open-workspace-file="handleOpenWorkspaceFile"
+            @open-workspace-file-external="handleOpenWorkspaceFileExternal"
             @load-newer="dataSync.loadNewer"
             @latest="dataSync.loadLatest"
             @reply="quoteMessage"
@@ -1791,6 +1794,60 @@
       }
     } catch {
       toasts.error({ key: "desktopShell.openFailed" });
+    }
+  }
+
+  async function handleOpenWorkspaceFileExternal(payload: {
+    path: string;
+    line?: number;
+    column?: number;
+  }): Promise<void> {
+    const roomId = currentRoomId.value;
+    if (!roomId || !canOpenLocalDesktopWorkspace.value) {
+      return;
+    }
+    try {
+      const result = await resolveWorkspaceFileLink({
+        roomId,
+        preferredRootId: resolveChannelWorkspaceRootId(),
+        path: payload.path,
+      });
+      if (currentRoomId.value !== roomId) {
+        return;
+      }
+      if (result.kind === "resolved") {
+        await openExternalEditorTarget({
+          rootId: result.rootId,
+          channelId: currentChannelId.value ?? null,
+          relativePath: result.path,
+          line: payload.line ?? null,
+          column: payload.column ?? null,
+        });
+        return;
+      }
+      if (result.kind === "ambiguous") {
+        toasts.info({ key: "workspace.link.multipleMatches" });
+        return;
+      }
+      if (result.kind === "not_found") {
+        toasts.info({
+          key: "workspace.link.notFound",
+          params: { path: result.path || payload.path },
+        });
+        return;
+      }
+      toasts.error({
+        key: "workspace.link.openFailed",
+        params: { path: result.path || payload.path },
+      });
+    } catch (error) {
+      if (isWorkspaceRequestCanceledError(error)) {
+        return;
+      }
+      toasts.error({
+        key: "workspace.link.openFailed",
+        params: { path: payload.path },
+      });
     }
   }
 

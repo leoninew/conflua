@@ -28,6 +28,7 @@
             class="room-search-result-item"
             :class="{ 'is-active': item.message.id === activeResultId }"
             @click="emit('view-context', item.message)"
+            @contextmenu="handleResultContextMenu($event, item.message)"
           >
             <div class="room-search-result-meta">
               <span class="room-search-result-sender">{{ item.senderName }}</span>
@@ -80,10 +81,15 @@
 
   import AppButton from "@/components/AppButton.vue";
   import AppLoading from "@/components/AppLoading.vue";
+  import { messageText } from "@/domains/room/inlineSkills";
   import { useMemberDisplayName } from "@/domains/room/memberDisplayName";
+  import { buildSearchResultContextMenuItems } from "@/domains/room/messageContextMenu";
   import { buildSearchSnippet } from "@/domains/room/roomSearchHighlight";
   import { translateMessage, type MessageDescriptor } from "@/i18n";
+  import { openContextMenuFromEvent } from "@/services/contextMenu";
   import type { Member, RoomMessage } from "@/services/roomApi";
+  import { useToastsStore } from "@/stores/toasts";
+  import { copyText } from "@/utils/clipboard";
   import { formatDateTime } from "@/utils/time";
 
   const props = defineProps<{
@@ -104,10 +110,33 @@
     retry: [];
     "load-more": [];
     "view-context": [message: RoomMessage];
+    "copy-link": [message: RoomMessage];
   }>();
 
   const { t } = useI18n();
+  const toasts = useToastsStore();
   const displayMemberName = useMemberDisplayName();
+
+  async function handleCopyMessageContent(message: RoomMessage): Promise<void> {
+    try {
+      await copyText(messageText(message.content, message.capabilities));
+      toasts.success({ key: "notice.copied" });
+    } catch {
+      toasts.error({ key: "notice.copyFailed" });
+    }
+  }
+
+  function handleResultContextMenu(event: MouseEvent, message: RoomMessage): void {
+    openContextMenuFromEvent(event, {
+      ariaLabel: t("timeline.copyMessage", { seq: message.seq }),
+      items: buildSearchResultContextMenuItems({
+        t,
+        onViewContext: () => emit("view-context", message),
+        onCopyContent: () => handleCopyMessageContent(message),
+        onCopyLink: () => emit("copy-link", message),
+      }),
+    });
+  }
 
   const membersById = computed(() => new Map(props.members.map((member) => [member.id, member])));
   const snippetCache = new Map<
