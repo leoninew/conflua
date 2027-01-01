@@ -613,6 +613,8 @@ export default {
     manageMember: "Manage member: {name}",
     sendMessage: "Send message",
     filterMessages: "Filter messages",
+    copySessionId: "Copy session ID",
+    sessionIdCopied: "Session ID copied",
     manageGroup: "Manage group: {name}",
     expandGroup: "Expand group: {name}",
     collapseGroup: "Collapse group: {name}",

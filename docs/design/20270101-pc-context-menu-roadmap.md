@@ -1,6 +1,6 @@
 # PC 端 / GUI 鼠标右键菜单分阶段实施蓝图
 
-最后修改时间: 2027-01-01 22:22:00
+最后修改时间: 2027-01-01 22:35:00
 
 本文档基于主线 `develop @ d571d62c` 的全仓 PC 端 / GUI 模块盘点与 Tauri 2 / Rust 单进程架构现状，将 Conflua PC 端鼠标右键菜单支持拆分为 **3 个阶段、9 个独立可验收且可独立提交的 `/conflua:flow` 任务**，在独立 Worktree 分支 `conflua/context-menu`（`D:/SourceCodes/mywork/conflua-context-menu`）上逐项推进。
 
@@ -94,10 +94,10 @@ flowchart TB
 
 | 阶段 | Flow | 状态 | 提交哈希 | 备注 |
 | --- | --- | --- | --- | --- |
-| 阶段一 | `1.1` `ctxmenu-foundation-and-shell-policy` | 已完成 | 本次提交（下批回填哈希） | 独立复验 PASS，Web 全量门禁与构建全绿 |
+| 阶段一 | `1.1` `ctxmenu-foundation-and-shell-policy` | 已完成 | `69ebd7cc` | 独立复验 PASS，Web 全量门禁与构建全绿 |
 | 阶段一 | `1.2` `ctxmenu-rust-workspace-reveal` | 已完成 | `160ae5ac` | 独立验收 PASS，Rust/Tauri/Web 全绿 |
-| 阶段一 | `1.3` `ctxmenu-nav-projects-channels-members` | 实施中 | — | 依赖 1.1、1.2（已满足） |
-| 阶段一 | `1.4` `ctxmenu-workspace-file-workbench` | 实施中 | — | 依赖 1.1、1.2（已满足），与 1.3 并行 |
+| 阶段一 | `1.3` `ctxmenu-nav-projects-channels-members` | 已完成 | 本次提交（下批回填哈希） | 独立验收 PASS，Web 217 文件 1466 用例与构建全绿 |
+| 阶段一 | `1.4` `ctxmenu-workspace-file-workbench` | 实施中 | — | Beat 1 已完成，正收口 Beat 2 接线与双语文案 |
 | 阶段二 | `2.1` `ctxmenu-chat-timeline-and-search` | 待实施 | — | 依赖 1.1、1.2 |
 | 阶段二 | `2.2` `ctxmenu-tasks-and-dag` | 待实施 | — | 依赖 1.1，可与 2.1/2.3 并行 |
 | 阶段二 | `2.3` `ctxmenu-queue-and-activity-drawer` | 待实施 | — | 依赖 1.1，可与 2.1/2.2 并行 |

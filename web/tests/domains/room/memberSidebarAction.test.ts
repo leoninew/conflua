@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  buildAgentMemberMenuActions,
+  buildGroupMenuActions,
+  buildHumanMemberMenuActions,
   buildMemberRowActions,
+  buildSidebarContextMenuItems,
   memberSidebarAction,
   resolveMemberStatusView,
 } from "@/domains/room/memberSidebarAction";
@@ -184,5 +188,120 @@ describe("member sidebar actions", () => {
     expect(t(clearedPrimary!.ariaLabelKey, { name: member.name })).not.toBe(
       scenario.pendingAriaLabel,
     );
+  });
+
+  it("builds shared member and group menu entries respecting readonly mode and copySessionId", () => {
+    const members = roomFixture().members;
+    const busyBound = { ...members[0]!, presence: "busy" as const, sessionId: "sess-busy" };
+    const availableBound = {
+      ...members[0]!,
+      presence: "available" as const,
+      sessionId: "sess-avail",
+    };
+    const unbound = { ...members[1]!, presence: "offline" as const, sessionId: null };
+
+    expect(
+      buildHumanMemberMenuActions().map((item) => (item.kind === "separator" ? "---" : item.key)),
+    ).toEqual(["viewDetails", "filterMessages"]);
+
+    expect(
+      buildAgentMemberMenuActions(busyBound).map((item) =>
+        item.kind === "separator" ? "---" : item.key,
+      ),
+    ).toEqual([
+      "viewDetails",
+      "sendMessage",
+      "activity",
+      "filterMessages",
+      "---",
+      "interrupt",
+      "copySessionId",
+    ]);
+
+    expect(
+      buildAgentMemberMenuActions(availableBound).map((item) =>
+        item.kind === "separator" ? "---" : item.key,
+      ),
+    ).toEqual([
+      "viewDetails",
+      "sendMessage",
+      "activity",
+      "filterMessages",
+      "---",
+      "toggleHostingMode",
+      "edit",
+      "closeSession",
+      "copySessionId",
+      "---",
+      "delete",
+    ]);
+
+    // Unbound member omits copySessionId, toggleHostingMode, closeSession
+    expect(
+      buildAgentMemberMenuActions(unbound).map((item) =>
+        item.kind === "separator" ? "---" : item.key,
+      ),
+    ).toEqual(["viewDetails", "sendMessage", "filterMessages", "---", "edit", "---", "delete"]);
+
+    // Readonly archived channel hides all write actions while retaining copySessionId for bound agents
+    expect(
+      buildAgentMemberMenuActions(availableBound, { readonly: true }).map((item) =>
+        item.kind === "separator" ? "---" : item.key,
+      ),
+    ).toEqual(["viewDetails", "filterMessages", "---", "copySessionId"]);
+    expect(
+      buildAgentMemberMenuActions(unbound, { readonly: true }).map((item) =>
+        item.kind === "separator" ? "---" : item.key,
+      ),
+    ).toEqual(["viewDetails", "filterMessages"]);
+
+    // Group & root menus
+    expect(
+      buildGroupMenuActions({
+        kind: "root",
+        closableCount: 1,
+        resumableCount: 0,
+      }).map((item) => (item.kind === "separator" ? "---" : item.key)),
+    ).toEqual(["viewDetails", "addMember", "closeSessions", "resumeMembers"]);
+    expect(
+      buildGroupMenuActions({
+        kind: "group",
+        closableCount: 0,
+        resumableCount: 1,
+      }).map((item) => (item.kind === "separator" ? "---" : item.key)),
+    ).toEqual([
+      "viewDetails",
+      "sendMessage",
+      "addMember",
+      "closeSessions",
+      "resumeMembers",
+      "---",
+      "editGroup",
+      "deleteGroup",
+    ]);
+    expect(
+      buildGroupMenuActions({
+        kind: "group",
+        readonly: true,
+        closableCount: 2,
+        resumableCount: 2,
+      }).map((item) => (item.kind === "separator" ? "---" : item.key)),
+    ).toEqual(["viewDetails"]);
+
+    // Converts entries to ContextMenuItem list
+    const i18n = createAppI18n("zh-CN");
+    const clicked: string[] = [];
+    const ctxItems = buildSidebarContextMenuItems(
+      buildAgentMemberMenuActions(availableBound, { readonly: true }),
+      i18n.global.t,
+      (key) => clicked.push(key),
+    );
+    const copyItem = ctxItems.find((item) => item.id === "copySessionId");
+    expect(copyItem).toBeDefined();
+    if (copyItem && copyItem.kind !== "separator" && copyItem.kind !== "submenu") {
+      expect(copyItem.label).toBe("复制会话 ID");
+      void copyItem.onSelect();
+    }
+    expect(clicked).toEqual(["copySessionId"]);
   });
 });

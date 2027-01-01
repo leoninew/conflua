@@ -592,6 +592,8 @@ export default {
     manageMember: "管理成员：{name}",
     sendMessage: "发消息",
     filterMessages: "过滤消息",
+    copySessionId: "复制会话 ID",
+    sessionIdCopied: "会话 ID 已复制",
     manageGroup: "管理分组：{name}",
     expandGroup: "展开分组：{name}",
     collapseGroup: "折叠分组：{name}",

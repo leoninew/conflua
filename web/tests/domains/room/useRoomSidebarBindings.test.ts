@@ -12,6 +12,7 @@ function createBindingsHarness() {
   const member = snapshot.members[0]!;
   const group: MemberGroup = { id: "group-1", name: "研发组", parentGroupId: null };
   const viewChannelDetails = vi.fn();
+  const exportChannel = vi.fn(async () => {});
   const viewGroupDetails = vi.fn();
   const messageMember = vi.fn(async () => {});
   const filterMemberMessages = vi.fn(async () => {});
@@ -70,6 +71,7 @@ function createBindingsHarness() {
     selectChannelDesktop: vi.fn(async () => {}),
     selectChannelFromMobile: vi.fn(async () => {}),
     viewChannelDetails,
+    exportChannel,
     interruptMember: vi.fn(),
     resumeMember: vi.fn(),
     closeMemberSession,
@@ -90,6 +92,7 @@ function createBindingsHarness() {
     member,
     group,
     viewChannelDetails,
+    exportChannel,
     viewGroupDetails,
     messageMember,
     filterMemberMessages,
@@ -107,6 +110,7 @@ describe("useRoomSidebarBindings", () => {
       member,
       group,
       viewChannelDetails,
+      exportChannel,
       viewGroupDetails,
       messageMember,
       filterMemberMessages,
@@ -132,12 +136,16 @@ describe("useRoomSidebarBindings", () => {
       createdAt: null,
     };
     desktopChannelEvents.viewDetails(channel);
+    desktopChannelEvents.export(channel);
     expect(viewChannelDetails).toHaveBeenCalledWith(channel);
-    expect(closeNavigation).toHaveBeenCalledTimes(1);
+    expect(exportChannel).toHaveBeenCalledWith(channel);
+    expect(closeNavigation).toHaveBeenCalledTimes(2);
 
     const mobileChannelEvents = bindings.bindChannelBarEvents();
     mobileChannelEvents.viewDetails(channel);
+    mobileChannelEvents.export(channel);
     expect(viewChannelDetails).toHaveBeenCalledTimes(2);
+    expect(exportChannel).toHaveBeenCalledTimes(2);
 
     closeNavigation.mockClear();
     const desktopEvents = bindings.bindMemberPanelEvents(closeNavigation);

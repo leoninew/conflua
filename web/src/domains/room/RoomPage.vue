@@ -1493,6 +1493,7 @@
       selectChannelDesktop: (channelId) => dataSync.selectChannel(channelId),
       selectChannelFromMobile,
       viewChannelDetails,
+      exportChannel: (channel) => interactions.exportChannelMarkdown(channel),
       interruptMember,
       resumeMember,
       closeMemberSession,

@@ -17,11 +17,19 @@ import { renderToString } from "vue/server-renderer";
 import { createAppI18n } from "@/i18n";
 import type { MemberGroup } from "@/services/roomApi";
 
+import { isContextMenuOpen, resetContextMenuForTest, useContextMenu } from "@/services/contextMenu";
+import { useToastsStore } from "@/stores/toasts";
+import { copyText } from "@/utils/clipboard";
 import { roomFixture } from "../../fixtures/room";
+
+vi.mock("@/utils/clipboard", () => ({
+  copyText: vi.fn().mockResolvedValue(undefined),
+}));
 
 type CapturedTreeItem = {
   id: string;
   onSelect?: (event: { preventDefault: () => void }) => void;
+  onContextmenu?: (event: MouseEvent) => void;
 };
 
 type CapturedMenuItem = {
@@ -45,7 +53,8 @@ vi.mock("reka-ui", async (importOriginal) => {
     const id = String(props.value?.key ?? "");
     const onSelect = attrs.onSelect as
       ((event: { preventDefault: () => void }) => void) | undefined;
-    capturedTreeItems.push({ id, onSelect });
+    const onContextmenu = attrs.onContextmenu as ((event: MouseEvent) => void) | undefined;
+    capturedTreeItems.push({ id, onSelect, onContextmenu });
     return h(
       "div",
       { class: attrs.class, "data-node-key": id },
@@ -336,6 +345,7 @@ describe("MemberPanel member node click behavior", () => {
       "查看活动",
       "过滤消息",
       "打断",
+      "复制会话 ID",
     ]);
     expect(capturedMenuOpenStates.every((open) => !open)).toBe(true);
 
@@ -610,5 +620,108 @@ describe("MemberPanel folder batch session close menu", () => {
     expect(setupState.openMenuKey).toBeNull();
 
     mounted.unmount();
+  });
+
+  it("opens context menu without switching selection, exposes readonly actions in archived channels, and copies session ID", async () => {
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+    const onSelect = vi.fn();
+    const onSelectGroup = vi.fn();
+    const pinia = createPinia();
+    setActivePinia(pinia);
+
+    capturedTreeItems.length = 0;
+    const snapshot = roomFixture();
+    const agent = snapshot.members[0]!;
+    const activeApp = createSSRApp({
+      render: () =>
+        h(MemberPanel, {
+          readonly: false,
+          snapshot,
+          channelId: "channel-1",
+          busy: false,
+          interruptingMemberIds: [],
+          resumingMemberIds: [],
+          onSelect,
+          onSelectGroup,
+        }),
+    });
+    activeApp.use(pinia);
+    activeApp.use(createAppI18n("zh-CN"));
+    await renderToString(activeApp);
+
+    const agentNode = capturedTreeItems.find((item) => item.id === `member:${agent.id}`);
+    agentNode?.onContextmenu?.({
+      clientX: 80,
+      clientY: 120,
+      currentTarget: null,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+
+    expect(isContextMenuOpen()).toBe(true);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(onSelectGroup).not.toHaveBeenCalled();
+
+    const copyItem = useContextMenu().state.items.find((item) => item.id === "copySessionId");
+    expect(copyItem).toBeDefined();
+    if (copyItem && copyItem.kind !== "separator" && copyItem.kind !== "submenu") {
+      await copyItem.onSelect();
+    }
+    expect(copyText).toHaveBeenCalledWith(agent.sessionId);
+    expect(useToastsStore(pinia).items.at(-1)?.message.key).toBe("sidebar.sessionIdCopied");
+
+    // Archived readonly mode hides write actions on right-click while retaining read-only entries
+    resetContextMenuForTest();
+    capturedTreeItems.length = 0;
+    const readonlyApp = createSSRApp({
+      render: () =>
+        h(MemberPanel, {
+          readonly: true,
+          snapshot,
+          channelId: "channel-1",
+          busy: false,
+          interruptingMemberIds: [],
+          resumingMemberIds: [],
+          onSelect,
+          onSelectGroup,
+        }),
+    });
+    readonlyApp.use(pinia);
+    readonlyApp.use(createAppI18n("zh-CN"));
+    await renderToString(readonlyApp);
+
+    const readonlyAgentNode = capturedTreeItems.find((item) => item.id === `member:${agent.id}`);
+    readonlyAgentNode?.onContextmenu?.({
+      clientX: 80,
+      clientY: 120,
+      currentTarget: null,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+    expect(useContextMenu().state.items.map((item) => item.id ?? item.kind)).toEqual([
+      "viewDetails",
+      "filterMessages",
+      "sidebar-sep-2",
+      "copySessionId",
+    ]);
+
+    const readonlyRootNode = capturedTreeItems.find((item) => item.id === "root");
+    readonlyRootNode?.onContextmenu?.({
+      clientX: 80,
+      clientY: 120,
+      currentTarget: null,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+    } as unknown as MouseEvent);
+    expect(useContextMenu().state.items.map((item) => item.id)).toEqual(["viewDetails"]);
+
+    resetContextMenuForTest();
+    vi.unstubAllGlobals();
   });
 });

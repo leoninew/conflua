@@ -60,6 +60,7 @@
             :aria-expanded="item.value.kind === 'archived-root' ? expanded : undefined"
             @select.prevent="selectTreeNode(item.value, $event)"
             @toggle.prevent="handleNodeToggle(item.value)"
+            @contextmenu="handleTreeItemContextMenu($event, item.value)"
             @keydown.right.self="handleNodeKeyRight(item.value, $event)"
             @keydown.alt.up.prevent.stop="handleKeyboardMove(item.value, -1)"
             @keydown.alt.down.prevent.stop="handleKeyboardMove(item.value, 1)"
@@ -196,95 +197,22 @@
                     :collision-padding="12"
                     @close-auto-focus="handleMenuCloseAutoFocus"
                   >
-                    <template v-if="item.value.kind === 'default'">
+                    <template
+                      v-for="(entry, entryIndex) in channelMenuEntries(item.value)"
+                      :key="entry.kind === 'separator' ? `sep-${entryIndex}` : entry.key"
+                    >
+                      <DropdownMenuSeparator
+                        v-if="entry.kind === 'separator'"
+                        class="context-menu-separator"
+                      />
                       <DropdownMenuItem
+                        v-else
                         class="room-menu-action"
-                        @select="handleViewDetails(item.value.channel)"
+                        :class="{ 'room-menu-danger': entry.tone === 'destructive' }"
+                        :disabled="entry.disabled"
+                        @select="runChannelAction(entry.key, item.value.channel)"
                       >
-                        <AppIcon name="info" />{{ t("timeline.view") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        v-if="hasActivity(item.value.channel)"
-                        class="room-menu-action"
-                        @select="
-                          activity.markChannelRead(item.value.channel.roomId, item.value.channel.id)
-                        "
-                      >
-                        <AppIcon name="check-check" />{{ t("channel.markRead") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action room-menu-danger"
-                        @select="$emit('clear', item.value.channel)"
-                      >
-                        <AppIcon name="eraser" />{{ t("channel.clear") }}
-                      </DropdownMenuItem>
-                    </template>
-                    <template v-else-if="item.value.kind === 'custom'">
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        @select="handleViewDetails(item.value.channel)"
-                      >
-                        <AppIcon name="info" />{{ t("timeline.view") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        v-if="hasActivity(item.value.channel)"
-                        class="room-menu-action"
-                        @select="
-                          activity.markChannelRead(item.value.channel.roomId, item.value.channel.id)
-                        "
-                      >
-                        <AppIcon name="check-check" />{{ t("channel.markRead") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        @select="$emit('edit', item.value.channel)"
-                      >
-                        <AppIcon name="edit" />{{ t("common.edit") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        v-if="canArchiveChannel(item.value.channel, channelId)"
-                        class="room-menu-action"
-                        @select="$emit('archive', item.value.channel)"
-                      >
-                        <AppIcon name="archive" />{{ t("channel.archive") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        @select="$emit('clear', item.value.channel)"
-                      >
-                        <AppIcon name="eraser" />{{ t("channel.clear") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action room-menu-danger"
-                        @select="$emit('delete', item.value.channel)"
-                      >
-                        <AppIcon name="trash" />{{ t("common.delete") }}
-                      </DropdownMenuItem>
-                    </template>
-                    <template v-else-if="item.value.kind === 'archived'">
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        @select="handleViewDetails(item.value.channel)"
-                      >
-                        <AppIcon name="info" />{{ t("timeline.view") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        @select="$emit('edit', item.value.channel)"
-                      >
-                        <AppIcon name="edit" />{{ t("common.edit") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action"
-                        @select="$emit('unarchive', item.value.channel)"
-                      >
-                        <AppIcon name="refresh" />{{ t("channel.restoreAction") }}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="room-menu-action room-menu-danger"
-                        @select="$emit('delete', item.value.channel)"
-                      >
-                        <AppIcon name="trash" />{{ t("common.delete") }}
+                        <AppIcon :name="entry.icon" />{{ t(entry.labelKey) }}
                       </DropdownMenuItem>
                     </template>
                   </DropdownMenuContent>
@@ -304,6 +232,7 @@
     DropdownMenuItem,
     DropdownMenuPortal,
     DropdownMenuRoot,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
     TooltipArrow,
     TooltipContent,
@@ -315,11 +244,20 @@
     TreeRoot,
     type TreeItemSelectEvent,
   } from "reka-ui";
-  import { computed, ref, watch } from "vue";
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
   import AppSpinner from "@/components/AppSpinner.vue";
+  import {
+    buildChannelActions,
+    buildChannelContextMenuItems,
+    canOpenLocalChannelWorkspace,
+    isChannelActionNode,
+    type ChannelActionKey,
+    type ChannelActionNode,
+    type ChannelMenuEntry,
+  } from "@/domains/channel/channelActions";
   import {
     channelDescriptionTooltip,
     channelIconName,
@@ -338,10 +276,17 @@
     type ChannelDropPlacement,
     type ChannelTreeNode,
   } from "@/domains/channel/channelTree";
-  import { canArchiveChannel } from "@/domains/channel/useChannelArchive";
   import RoomSidebarSection from "@/domains/room/RoomSidebarSection.vue";
   import { ApiClientError, describeApiError } from "@/services/api";
   import type { Channel } from "@/services/channelApi";
+  import { onContextMenuOpen, openContextMenuFromEvent } from "@/services/contextMenu";
+  import {
+    canOpenLocalDesktopWorkspace,
+    openWorkspaceInEditor,
+    openWorkspaceInExplorer,
+    openWorkspaceInTerminal,
+    type DesktopWorkspaceOpenResult,
+  } from "@/services/desktopShellUx";
   import { useChannelsStore } from "@/stores/channels";
   import { hasChannelDraft } from "@/stores/messageDrafts";
   import { useNavigationActivity } from "@/stores/navigationActivity";
@@ -362,6 +307,7 @@
     move: [channelId: string, offset: number];
     viewDetails: [channel: Channel];
     edit: [channel: Channel];
+    export: [channel: Channel];
     archive: [channel: Channel];
     clear: [channel: Channel];
     unarchive: [channel: Channel];
@@ -570,6 +516,154 @@
     skipMenuCloseAutoFocus = true;
     emit("viewDetails", channel);
   }
+
+  const mobileQuery =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 720px)")
+      : undefined;
+  const mobile = ref(mobileQuery?.matches ?? false);
+
+  function syncViewport(): void {
+    mobile.value = mobileQuery?.matches ?? false;
+  }
+
+  function canOpenChannelWorkspace(channel: Channel): boolean {
+    return canOpenLocalChannelWorkspace({
+      channel,
+      roomId: effectiveRoomId.value,
+      canOpenLocalDesktop: canOpenLocalDesktopWorkspace.value,
+      mobile: mobile.value,
+    });
+  }
+
+  function reportWorkspaceOpenFailure(result: DesktopWorkspaceOpenResult): void {
+    if (result.status === "ok") {
+      return;
+    }
+    if (result.status === "missing_path" || result.status === "not_found") {
+      toasts.error({ key: "desktopShell.openPathMissing" });
+      return;
+    }
+    if (result.status === "unsupported" && result.code === "terminal_unavailable") {
+      toasts.error({ key: "desktopShell.openTerminalUnavailable" });
+      return;
+    }
+    if (result.status === "unsupported" && result.code === "editor_unavailable") {
+      toasts.error({ key: "externalEditor.unavailable" });
+      return;
+    }
+    toasts.error({ key: "desktopShell.openFailed" });
+  }
+
+  async function openChannelWorkspace(
+    channel: Channel,
+    opener: (roomId: string, channelId?: string | null) => Promise<DesktopWorkspaceOpenResult>,
+  ): Promise<void> {
+    const roomId = channel.roomId || effectiveRoomId.value;
+    if (!roomId) {
+      return;
+    }
+    try {
+      const result = await opener(roomId, channel.id);
+      reportWorkspaceOpenFailure(result);
+    } catch {
+      toasts.error({ key: "desktopShell.openFailed" });
+    }
+  }
+
+  function channelActionParams(node: ChannelActionNode) {
+    return {
+      node,
+      activeChannelId: props.channelId,
+      hasUnread: node.kind !== "archived" && hasActivity(node.channel),
+      canOpenWorkspace: canOpenChannelWorkspace(node.channel),
+      disabled: props.disabled,
+    };
+  }
+
+  function channelMenuEntries(node: ChannelActionNode): ChannelMenuEntry[] {
+    return buildChannelActions(channelActionParams(node));
+  }
+
+  function runChannelAction(actionKey: ChannelActionKey, channel: Channel): void {
+    switch (actionKey) {
+      case "viewDetails":
+        handleViewDetails(channel);
+        return;
+      case "markRead":
+        skipMenuCloseAutoFocus = true;
+        activity.markChannelRead(channel.roomId, channel.id);
+        return;
+      case "edit":
+        skipMenuCloseAutoFocus = true;
+        emit("edit", channel);
+        return;
+      case "export":
+        skipMenuCloseAutoFocus = true;
+        emit("export", channel);
+        return;
+      case "openExplorer":
+        skipMenuCloseAutoFocus = true;
+        void openChannelWorkspace(channel, openWorkspaceInExplorer);
+        return;
+      case "openTerminal":
+        skipMenuCloseAutoFocus = true;
+        void openChannelWorkspace(channel, openWorkspaceInTerminal);
+        return;
+      case "openEditor":
+        skipMenuCloseAutoFocus = true;
+        void openChannelWorkspace(channel, (roomId, targetChannelId) =>
+          openWorkspaceInEditor({ roomId, channelId: targetChannelId ?? null }),
+        );
+        return;
+      case "archive":
+        skipMenuCloseAutoFocus = true;
+        emit("archive", channel);
+        return;
+      case "clear":
+        skipMenuCloseAutoFocus = true;
+        emit("clear", channel);
+        return;
+      case "unarchive":
+        skipMenuCloseAutoFocus = true;
+        emit("unarchive", channel);
+        return;
+      case "delete":
+        skipMenuCloseAutoFocus = true;
+        emit("delete", channel);
+        return;
+    }
+  }
+
+  function handleTreeItemContextMenu(event: MouseEvent, node: ChannelTreeNode): void {
+    if (!isChannelActionNode(node) || (node.kind === "archived" && node.channel.isDefault)) {
+      return;
+    }
+    openContextMenuFromEvent(event, {
+      ariaLabel: t("channel.manage", { name: channelNodeLabel(node) }),
+      items: buildChannelContextMenuItems({
+        ...channelActionParams(node),
+        t,
+        onAction: (key) => runChannelAction(key, node.channel),
+      }),
+    });
+  }
+
+  let stopContextMenuOpen: (() => void) | undefined;
+
+  onMounted(() => {
+    syncViewport();
+    mobileQuery?.addEventListener?.("change", syncViewport);
+    stopContextMenuOpen = onContextMenuOpen(() => {
+      openMenuKey.value = null;
+    });
+  });
+
+  onBeforeUnmount(() => {
+    mobileQuery?.removeEventListener?.("change", syncViewport);
+    stopContextMenuOpen?.();
+    stopContextMenuOpen = undefined;
+  });
 
   function isChannelTooltipDisabled(channel: Channel): boolean {
     return Boolean(draggingKey.value || openMenuKey.value || !channelDescriptionTooltip(channel));
