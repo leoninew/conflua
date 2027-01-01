@@ -7,80 +7,70 @@
   <meta name="color-scheme" content="light dark">
   <meta name="gate-auth" content="__GATE_AUTH__">
   <link rel="icon" href="data:,">
-  <title>Gate Overview</title>
+  <title>Gate</title>
   <style>
     :root {
       color-scheme: light dark;
 
-      --bg-light: #f6f8fa;
-      --bg-dark: #0d1117;
+      --bg-light: #fafafa;
+      --bg-dark: #0c0e12;
       --surface-light: #ffffff;
-      --surface-dark: #161b22;
-      --surface-muted-light: #f0f3f6;
-      --surface-muted-dark: #1f2630;
-      --border-light: #d8dee4;
-      --border-dark: #30363d;
-      --text-light: #1f2328;
+      --surface-dark: #13171f;
+      --subtle-light: #f3f4f6;
+      --subtle-dark: #1a1f29;
+      --hover-light: #f9fafb;
+      --hover-dark: #171c25;
+      --border-light: #e5e7eb;
+      --border-dark: #252c38;
+      --text-light: #111827;
       --text-dark: #e6edf3;
-      --text-muted-light: #59636e;
-      --text-muted-dark: #8b949e;
+      --muted-light: #6b7280;
+      --muted-dark: #8b949e;
       --accent-light: #0969da;
       --accent-dark: #58a6ff;
       --accent-fg-light: #ffffff;
-      --accent-fg-dark: #0d1117;
-      --ok-bg-light: #dafbe1;
-      --ok-bg-dark: #123320;
-      --ok-fg-light: #116329;
-      --ok-fg-dark: #56d364;
-      --warn-bg-light: #fff8c5;
-      --warn-bg-dark: #3b2e0c;
-      --warn-fg-light: #9a6700;
-      --warn-fg-dark: #e3b341;
-      --danger-bg-light: #ffebe9;
-      --danger-bg-dark: #3d1619;
-      --danger-fg-light: #cf222e;
-      --danger-fg-dark: #ff7b72;
-      --neutral-bg-light: #eaeef2;
-      --neutral-bg-dark: #262c36;
-      --neutral-fg-light: #59636e;
-      --neutral-fg-dark: #9ea7b3;
+      --accent-fg-dark: #0c0e12;
+      --ok-light: #15803d;
+      --ok-dark: #4ade80;
+      --danger-light: #b91c1c;
+      --danger-dark: #f87171;
+      --danger-bg-light: #fef2f2;
+      --danger-bg-dark: #2c1316;
+      --scroll-thumb-light: #c4cbd4;
+      --scroll-thumb-dark: #3b4454;
 
       --bg: var(--bg-light);
       --surface: var(--surface-light);
-      --surface-muted: var(--surface-muted-light);
+      --subtle: var(--subtle-light);
+      --hover: var(--hover-light);
       --border: var(--border-light);
       --text: var(--text-light);
-      --text-muted: var(--text-muted-light);
+      --muted: var(--muted-light);
       --accent: var(--accent-light);
       --accent-fg: var(--accent-fg-light);
-      --ok-bg: var(--ok-bg-light);
-      --ok-fg: var(--ok-fg-light);
-      --warn-bg: var(--warn-bg-light);
-      --warn-fg: var(--warn-fg-light);
+      --ok: var(--ok-light);
+      --danger: var(--danger-light);
       --danger-bg: var(--danger-bg-light);
-      --danger-fg: var(--danger-fg-light);
-      --neutral-bg: var(--neutral-bg-light);
-      --neutral-fg: var(--neutral-fg-light);
+      --scroll-thumb: var(--scroll-thumb-light);
+
+      scrollbar-color: var(--scroll-thumb) transparent;
     }
 
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: var(--bg-dark);
         --surface: var(--surface-dark);
-        --surface-muted: var(--surface-muted-dark);
+        --subtle: var(--subtle-dark);
+        --hover: var(--hover-dark);
         --border: var(--border-dark);
         --text: var(--text-dark);
-        --text-muted: var(--text-muted-dark);
+        --muted: var(--muted-dark);
         --accent: var(--accent-dark);
         --accent-fg: var(--accent-fg-dark);
-        --ok-bg: var(--ok-bg-dark);
-        --ok-fg: var(--ok-fg-dark);
-        --warn-bg: var(--warn-bg-dark);
-        --warn-fg: var(--warn-fg-dark);
+        --ok: var(--ok-dark);
+        --danger: var(--danger-dark);
         --danger-bg: var(--danger-bg-dark);
-        --danger-fg: var(--danger-fg-dark);
-        --neutral-bg: var(--neutral-bg-dark);
-        --neutral-fg: var(--neutral-fg-dark);
+        --scroll-thumb: var(--scroll-thumb-dark);
       }
     }
 
@@ -88,20 +78,17 @@
       :root {
         --bg: light-dark(var(--bg-light), var(--bg-dark));
         --surface: light-dark(var(--surface-light), var(--surface-dark));
-        --surface-muted: light-dark(var(--surface-muted-light), var(--surface-muted-dark));
+        --subtle: light-dark(var(--subtle-light), var(--subtle-dark));
+        --hover: light-dark(var(--hover-light), var(--hover-dark));
         --border: light-dark(var(--border-light), var(--border-dark));
         --text: light-dark(var(--text-light), var(--text-dark));
-        --text-muted: light-dark(var(--text-muted-light), var(--text-muted-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
         --accent: light-dark(var(--accent-light), var(--accent-dark));
         --accent-fg: light-dark(var(--accent-fg-light), var(--accent-fg-dark));
-        --ok-bg: light-dark(var(--ok-bg-light), var(--ok-bg-dark));
-        --ok-fg: light-dark(var(--ok-fg-light), var(--ok-fg-dark));
-        --warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
-        --warn-fg: light-dark(var(--warn-fg-light), var(--warn-fg-dark));
+        --ok: light-dark(var(--ok-light), var(--ok-dark));
+        --danger: light-dark(var(--danger-light), var(--danger-dark));
         --danger-bg: light-dark(var(--danger-bg-light), var(--danger-bg-dark));
-        --danger-fg: light-dark(var(--danger-fg-light), var(--danger-fg-dark));
-        --neutral-bg: light-dark(var(--neutral-bg-light), var(--neutral-bg-dark));
-        --neutral-fg: light-dark(var(--neutral-fg-light), var(--neutral-fg-dark));
+        --scroll-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
       }
     }
 
@@ -117,14 +104,23 @@
       margin: 0;
       min-block-size: 100dvh;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-      font-size: 14px;
-      line-height: 1.5;
+      font-size: 13.5px;
+      line-height: 1.45;
       background: var(--bg);
       color: var(--text);
     }
 
     [hidden] {
       display: none !important;
+    }
+
+    .sr-only {
+      position: absolute;
+      inline-size: 1px;
+      block-size: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
     }
 
     .mono {
@@ -136,120 +132,148 @@
       font-variant-numeric: tabular-nums;
     }
 
-    .login-shell {
-      min-block-size: 100dvh;
-      display: grid;
-      place-items: center;
-      padding: 1.5rem;
+    .muted {
+      color: var(--muted);
     }
 
-    .login-card {
-      inline-size: min(100%, 400px);
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 1.75rem;
-    }
-
-    .login-card h1 {
-      margin: 0 0 0.375rem;
-      font-size: 1.25rem;
-      font-weight: 600;
-    }
-
-    .login-subtitle {
-      margin: 0 0 1.25rem;
-      color: var(--text-muted);
-      font-size: 0.875rem;
-    }
-
-    .field-group {
-      display: flex;
-      flex-direction: column;
-      gap: 0.4rem;
-      margin-block-end: 1rem;
-    }
-
-    .field-group label {
-      font-weight: 500;
-      font-size: 0.875rem;
-    }
-
-    .password-row {
-      display: flex;
-      gap: 0.5rem;
-    }
-
-    input[type="password"],
-    input[type="text"],
-    input[type="search"] {
-      flex: 1;
-      min-inline-size: 0;
-      padding: 0.55rem 0.75rem;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--text);
+    input, button {
       font: inherit;
+      color: inherit;
     }
 
     input:focus-visible,
     button:focus-visible,
     .table-wrapper:focus-visible {
       outline: 2px solid var(--accent);
-      outline-offset: 2px;
+      outline-offset: 1px;
     }
 
-    button {
-      cursor: pointer;
-      border-radius: 8px;
+    /* Login */
+    .login-shell {
+      min-block-size: 100dvh;
+      display: grid;
+      place-items: center;
+      padding: 1.25rem;
+    }
+
+    .login-card {
+      inline-size: min(100%, 360px);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.5rem;
+    }
+
+    .login-card h1 {
+      margin: 0 0 1rem;
+      font-size: 1.05rem;
+      font-weight: 600;
+    }
+
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+      margin-block-end: 0.85rem;
+    }
+
+    .field-group label {
+      font-size: 0.82rem;
+      color: var(--muted);
+      font-weight: 500;
+    }
+
+    .password-row {
+      display: flex;
+      gap: 0.4rem;
+    }
+
+    .control {
+      block-size: 32px;
+      padding: 0 0.65rem;
+      border-radius: 6px;
       border: 1px solid var(--border);
       background: var(--surface);
       color: var(--text);
-      font: inherit;
+    }
+
+    .password-row .control {
+      flex: 1;
+      min-inline-size: 0;
+      block-size: 36px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.3rem;
+      block-size: 32px;
+      padding: 0 0.7rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
       font-weight: 500;
-      padding: 0.5rem 0.85rem;
       white-space: nowrap;
+      cursor: pointer;
     }
 
-    button:hover:not(:disabled) {
-      background: var(--surface-muted);
+    .btn:hover:not(:disabled) {
+      background: var(--subtle);
     }
 
-    button:disabled {
-      opacity: 0.6;
+    .btn:disabled {
+      opacity: 0.55;
       cursor: not-allowed;
     }
 
-    button.primary {
+    .btn-ghost {
+      border-color: transparent;
+      background: transparent;
+      color: var(--muted);
+      padding: 0 0.5rem;
+    }
+
+    .btn-ghost:hover:not(:disabled) {
+      background: var(--subtle);
+      color: var(--text);
+    }
+
+    .btn-primary {
       inline-size: 100%;
+      block-size: 36px;
       background: var(--accent);
       border-color: var(--accent);
       color: var(--accent-fg);
-      padding: 0.6rem 1rem;
     }
 
-    button.primary:hover:not(:disabled) {
+    .btn-primary:hover:not(:disabled) {
       opacity: 0.92;
       background: var(--accent);
     }
 
-    .alert-error {
-      margin: 0.75rem 0 0;
-      padding: 0.6rem 0.75rem;
-      border-radius: 8px;
-      background: var(--danger-bg);
-      color: var(--danger-fg);
-      font-size: 0.85rem;
+    .password-row .btn {
+      block-size: 36px;
     }
 
+    .alert-error {
+      margin: 0.65rem 0 0;
+      padding: 0.5rem 0.7rem;
+      border-radius: 6px;
+      background: var(--danger-bg);
+      color: var(--danger);
+      font-size: 0.82rem;
+    }
+
+    /* Main workspace */
     .page-shell {
-      max-inline-size: 1240px;
+      max-inline-size: 1200px;
       margin-inline: auto;
-      padding: 1.25rem 1.25rem 2.5rem;
+      padding: 0.9rem 1.25rem 1.75rem;
       display: flex;
       flex-direction: column;
-      gap: 1.25rem;
+      gap: 0.85rem;
     }
 
     .topbar {
@@ -257,120 +281,78 @@
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
+      gap: 0.5rem 1rem;
+      padding-block-end: 0.6rem;
+      border-block-end: 1px solid var(--border);
     }
 
-    .title-block {
+    .topbar-left {
       display: flex;
       flex-wrap: wrap;
       align-items: baseline;
-      gap: 0.6rem;
+      gap: 0.65rem;
     }
 
-    .title-block h1 {
+    .topbar h1 {
       margin: 0;
-      font-size: 1.25rem;
+      font-size: 1.05rem;
       font-weight: 600;
+      letter-spacing: -0.01em;
     }
 
-    .meta-pill {
-      display: inline-flex;
-      align-items: center;
-      padding: 0.15rem 0.55rem;
-      border-radius: 999px;
-      font-size: 0.75rem;
-      font-weight: 500;
-      background: var(--surface-muted);
-      color: var(--text-muted);
-      border: 1px solid var(--border);
+    .topbar-meta {
+      font-size: 0.8rem;
+      color: var(--muted);
     }
 
     .topbar-actions {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 0.5rem;
+      gap: 0.3rem;
     }
 
     .auto-toggle {
       display: inline-flex;
       align-items: center;
-      gap: 0.4rem;
-      font-size: 0.85rem;
-      color: var(--text-muted);
-      padding: 0.35rem 0.5rem;
+      gap: 0.35rem;
+      block-size: 32px;
+      padding: 0 0.45rem;
+      font-size: 0.8rem;
+      color: var(--muted);
+      cursor: pointer;
       user-select: none;
     }
 
-    .kpi-grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-      gap: 0.85rem;
+    .auto-toggle input {
+      margin: 0;
     }
 
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 1rem 1.1rem;
-    }
-
-    .kpi-label {
-      font-size: 0.8rem;
-      color: var(--text-muted);
-      margin-block-end: 0.35rem;
-    }
-
-    .kpi-value {
-      font-size: 1.75rem;
-      font-weight: 600;
-      line-height: 1.2;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .kpi-sub {
-      margin-block-start: 0.25rem;
-      font-size: 0.78rem;
-      color: var(--text-muted);
-    }
-
-    .kpi-value.ok {
-      color: var(--ok-fg);
-    }
-
-    .kpi-value.warn {
-      color: var(--warn-fg);
-    }
-
+    /* Compact breakdown panels */
     .breakdown-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-      gap: 0.85rem;
-    }
-
-    .section-header {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
       gap: 0.75rem;
-      margin-block-end: 0.75rem;
     }
 
-    .section-header h2 {
-      margin: 0;
-      font-size: 0.95rem;
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.7rem 0.85rem;
+    }
+
+    .panel-title {
+      margin: 0 0 0.5rem;
+      font-size: 0.82rem;
       font-weight: 600;
-    }
-
-    .section-hint {
-      font-size: 0.78rem;
-      color: var(--text-muted);
+      color: var(--muted);
     }
 
     .bucket-list {
       display: flex;
       flex-direction: column;
-      gap: 0.5rem;
+      gap: 0.35rem;
     }
 
     .bucket-item {
@@ -378,16 +360,21 @@
       text-align: start;
       display: flex;
       flex-direction: column;
-      gap: 0.3rem;
-      padding: 0.55rem 0.7rem;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--bg);
+      gap: 0.25rem;
+      padding: 0.4rem 0.55rem;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: var(--subtle);
+      cursor: pointer;
+    }
+
+    .bucket-item:hover {
+      border-color: var(--border);
     }
 
     .bucket-item[aria-pressed="true"] {
       border-color: var(--accent);
-      background: var(--surface-muted);
+      background: var(--hover);
     }
 
     .bucket-row {
@@ -395,100 +382,155 @@
       align-items: center;
       justify-content: space-between;
       gap: 0.5rem;
-      font-size: 0.85rem;
+      font-size: 0.82rem;
     }
 
     .bucket-bar-track {
-      block-size: 6px;
+      block-size: 4px;
       border-radius: 999px;
-      background: var(--surface-muted);
+      background: var(--border);
       overflow: hidden;
       display: flex;
     }
 
     .bucket-bar-online {
-      background: var(--ok-fg);
+      background: var(--ok);
       block-size: 100%;
     }
 
     .bucket-bar-offline {
-      background: var(--neutral-fg);
-      opacity: 0.45;
+      background: var(--muted);
+      opacity: 0.4;
       block-size: 100%;
     }
 
+    .panel-empty {
+      padding: 0.65rem 0.25rem;
+      color: var(--muted);
+      font-size: 0.82rem;
+    }
+
+    /* Toolbar + flat table */
     .toolbar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.65rem;
-      margin-block-end: 0.85rem;
+      gap: 0.5rem;
     }
 
-    .filter-group {
-      display: flex;
+    .seg-group {
+      display: inline-flex;
       flex-wrap: wrap;
-      gap: 0.4rem;
+      align-items: center;
+      gap: 0.2rem;
+      padding: 2px;
+      border-radius: 7px;
+      background: var(--subtle);
+      border: 1px solid var(--border);
     }
 
-    .filter-btn {
-      padding: 0.35rem 0.7rem;
+    .seg-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      block-size: 26px;
+      padding: 0 0.6rem;
+      border-radius: 5px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
       font-size: 0.82rem;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
     }
 
-    .filter-btn[aria-pressed="true"] {
-      background: var(--accent);
-      border-color: var(--accent);
-      color: var(--accent-fg);
+    .seg-btn:hover {
+      color: var(--text);
     }
 
-    .search-box {
-      display: flex;
-      align-items: center;
-      gap: 0.5rem;
-      flex: 1;
-      max-inline-size: 320px;
-      min-inline-size: 200px;
+    .seg-btn[aria-pressed="true"] {
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
     }
 
-    .active-chips {
+    .seg-count {
+      font-size: 0.76rem;
+      opacity: 0.78;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .seg-btn[data-filter="online"] .seg-count {
+      color: var(--ok);
+      opacity: 1;
+    }
+
+    .toolbar-right {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 0.5rem;
-      margin-block-end: 0.75rem;
+      gap: 0.4rem;
+      flex: 1 1 240px;
+      justify-content: flex-end;
     }
 
     .chip-btn {
-      font-size: 0.8rem;
-      padding: 0.25rem 0.6rem;
-      background: var(--surface-muted);
+      block-size: 28px;
+      padding: 0 0.55rem;
+      font-size: 0.78rem;
+      background: var(--subtle);
+    }
+
+    .search-input {
+      inline-size: min(100%, 230px);
+      min-inline-size: 160px;
+      font-size: 0.82rem;
     }
 
     .table-wrapper {
       overflow: auto;
       max-inline-size: 100%;
-      max-block-size: min(620px, 72dvh);
+      flex: 1 1 auto;
+      min-block-size: 220px;
+      background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 8px;
       container-type: inline-size;
+      scrollbar-width: thin;
+      scrollbar-color: var(--scroll-thumb) transparent;
+    }
+
+    @media (min-width: 720px) and (min-height: 620px) {
+      .page-shell {
+        block-size: 100dvh;
+        padding-block-end: 1rem;
+      }
+    }
+
+    @supports not (scrollbar-color: auto) {
+      .table-wrapper {
+        scrollbar-width: auto;
+      }
+      .table-wrapper::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      .table-wrapper::-webkit-scrollbar-thumb {
+        background: var(--scroll-thumb);
+        border-radius: 999px;
+      }
+      .table-wrapper::-webkit-scrollbar-track {
+        background: transparent;
+      }
     }
 
     table {
       inline-size: 100%;
       border-collapse: separate;
       border-spacing: 0;
-      font-size: 0.85rem;
-    }
-
-    caption {
-      position: absolute;
-      inline-size: 1px;
-      block-size: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
+      font-size: 0.84rem;
     }
 
     thead {
@@ -498,18 +540,24 @@
     }
 
     thead th {
-      background: var(--surface-muted);
-      color: var(--text-muted);
+      background: var(--subtle);
+      color: var(--muted);
+      font-size: 0.78rem;
       font-weight: 600;
       text-align: start;
-      padding: 0.65rem 0.75rem;
+      padding: 0.5rem 0.75rem;
       border-block-end: 1px solid var(--border);
       white-space: nowrap;
     }
 
+    tbody tr:hover th,
+    tbody tr:hover td {
+      background: var(--hover);
+    }
+
     tbody th,
     tbody td {
-      padding: 0.65rem 0.75rem;
+      padding: 0.5rem 0.75rem;
       border-block-end: 1px solid var(--border);
       text-align: start;
       vertical-align: middle;
@@ -526,70 +574,85 @@
       inset-inline-start: 0;
       z-index: 1;
       background: var(--surface);
-      font-weight: 600;
+      font-weight: 500;
     }
 
-    .badge {
+    .status-cell {
       display: inline-flex;
       align-items: center;
-      gap: 0.35rem;
-      padding: 0.15rem 0.5rem;
+      gap: 0.4rem;
+    }
+
+    .dot {
+      inline-size: 7px;
+      block-size: 7px;
       border-radius: 999px;
+      flex-shrink: 0;
+    }
+
+    .dot.online {
+      background: var(--ok);
+    }
+
+    .dot.offline {
+      background: var(--muted);
+      opacity: 0.45;
+    }
+
+    .dot.revoked {
+      background: var(--danger);
+    }
+
+    .status-online {
+      color: var(--text);
+      font-weight: 500;
+    }
+
+    .status-offline {
+      color: var(--muted);
+    }
+
+    .status-revoked {
+      color: var(--danger);
+      font-weight: 500;
+    }
+
+    .stream-tag {
       font-size: 0.76rem;
-      font-weight: 600;
-    }
-
-    .badge.online {
-      background: var(--ok-bg);
-      color: var(--ok-fg);
-    }
-
-    .badge.offline {
-      background: var(--neutral-bg);
-      color: var(--neutral-fg);
-    }
-
-    .badge.revoked {
-      background: var(--danger-bg);
-      color: var(--danger-fg);
-    }
-
-    .badge.unknown {
-      background: var(--warn-bg);
-      color: var(--warn-fg);
+      color: var(--muted);
     }
 
     .empty-state {
       padding: 2rem 1rem;
       text-align: center;
-      color: var(--text-muted);
-      font-size: 0.875rem;
+      color: var(--muted);
+      font-size: 0.85rem;
     }
 
-    .pagination-bar {
+    .footer-bar {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
-      gap: 0.75rem;
-      margin-block-start: 0.85rem;
-      font-size: 0.84rem;
-      color: var(--text-muted);
+      gap: 0.5rem;
+      font-size: 0.8rem;
+      color: var(--muted);
     }
 
     .pagination-actions {
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      gap: 0.5rem;
+      gap: 0.35rem;
     }
 
-    @container (width < 720px) {
-      table,
-      thead,
-      tbody,
-      tr,
-      th,
-      td {
+    @container (width < 700px) {
+      .table-wrapper {
+        max-block-size: none;
+        border: none;
+        background: transparent;
+      }
+
+      table, thead, tbody, tr, th, td {
         display: block;
       }
 
@@ -598,7 +661,7 @@
       }
 
       tbody tr {
-        margin: 0.65rem;
+        margin-block-end: 0.55rem;
         border: 1px solid var(--border);
         border-radius: 8px;
         background: var(--surface);
@@ -610,8 +673,9 @@
         inset-block-start: 0;
         inset-inline-start: auto;
         z-index: 2;
-        background: var(--surface-muted);
+        background: var(--subtle);
         border-block-end: 1px solid var(--border);
+        font-weight: 600;
       }
 
       tbody td {
@@ -629,8 +693,8 @@
 
       tbody td::before {
         content: attr(data-label);
-        color: var(--text-muted);
-        font-weight: 500;
+        color: var(--muted);
+        font-size: 0.78rem;
         flex-shrink: 0;
       }
     }
@@ -639,15 +703,15 @@
 <body>
   <main id="login-view" class="login-shell" hidden>
     <section class="login-card" aria-labelledby="login-title">
-      <h1 id="login-title">Gate 运行总览</h1>
-      <p id="login-subtitle" class="login-subtitle">仅限管理员只读访问，请输入访问口令。</p>
+      <h1 id="login-title">Gate 设备总览</h1>
       <form id="login-form" novalidate>
         <input type="text" name="username" value="gate-admin" autocomplete="username" readonly hidden>
         <div class="field-group">
-          <label id="token-label" for="admin-token">管理员口令</label>
+          <label id="token-label" for="admin-token">访问口令</label>
           <div class="password-row">
             <input
               id="admin-token"
+              class="control"
               name="token"
               type="password"
               autocomplete="current-password"
@@ -655,10 +719,10 @@
               spellcheck="false"
               required
             >
-            <button id="toggle-token-btn" type="button" aria-pressed="false">显示</button>
+            <button id="toggle-token-btn" class="btn" type="button" aria-pressed="false">显示</button>
           </div>
         </div>
-        <button id="login-submit-btn" type="submit" class="primary">解锁总览</button>
+        <button id="login-submit-btn" type="submit" class="btn btn-primary">登录</button>
         <p id="login-error" class="alert-error" role="alert" aria-live="assertive" hidden></p>
       </form>
     </section>
@@ -666,108 +730,83 @@
 
   <main id="dashboard-view" class="page-shell" hidden>
     <header class="topbar">
-      <div class="title-block">
+      <div class="topbar-left">
         <h1 id="dash-title">Gate 设备与版本总览</h1>
-        <span id="gate-version-pill" class="meta-pill mono">Gate</span>
-        <span id="generated-at-pill" class="meta-pill num">—</span>
+        <span id="gate-version-meta" class="topbar-meta mono"></span>
+        <span id="streams-meta" class="topbar-meta num" hidden></span>
+        <span id="updated-meta" class="topbar-meta num"></span>
       </div>
       <div class="topbar-actions">
         <label class="auto-toggle">
           <input id="auto-refresh-cb" type="checkbox">
-          <span id="auto-refresh-label">自动刷新 (15s)</span>
+          <span id="auto-refresh-label">15s</span>
         </label>
-        <button id="lang-toggle-btn" type="button">EN</button>
-        <button id="refresh-btn" type="button">刷新</button>
-        <button id="logout-btn" type="button">退出</button>
+        <button id="refresh-btn" class="btn" type="button">刷新</button>
+        <button id="lang-toggle-btn" class="btn btn-ghost" type="button">EN</button>
+        <button id="logout-btn" class="btn btn-ghost" type="button">退出</button>
       </div>
     </header>
 
     <p id="dash-error" class="alert-error" role="alert" aria-live="assertive" hidden></p>
 
-    <section class="kpi-grid" aria-label="Summary">
-      <div class="card">
-        <div id="kpi-online-label" class="kpi-label">当前在线</div>
-        <div id="kpi-online-val" class="kpi-value ok">0</div>
-        <div id="kpi-online-sub" class="kpi-sub"></div>
-      </div>
-      <div class="card">
-        <div id="kpi-active-label" class="kpi-label">活跃设备</div>
-        <div id="kpi-active-val" class="kpi-value">0</div>
-        <div id="kpi-active-sub" class="kpi-sub"></div>
-      </div>
-      <div class="card">
-        <div id="kpi-unknown-label" class="kpi-label">未上报版本（旧版）</div>
-        <div id="kpi-unknown-val" class="kpi-value warn">0</div>
-        <div id="kpi-unknown-sub" class="kpi-sub"></div>
-      </div>
-      <div class="card">
-        <div id="kpi-revoked-label" class="kpi-label">已吊销设备</div>
-        <div id="kpi-revoked-val" class="kpi-value">0</div>
-        <div id="kpi-revoked-sub" class="kpi-sub"></div>
-      </div>
-    </section>
-
     <section class="breakdown-grid">
-      <div class="card">
-        <div class="section-header">
-          <h2 id="versions-heading">版本分布</h2>
-          <span id="versions-hint" class="section-hint">点击按版本筛选</span>
-        </div>
+      <div class="panel">
+        <h2 id="versions-heading" class="panel-title">版本分布</h2>
         <div id="versions-list" class="bucket-list"></div>
       </div>
-      <div class="card">
-        <div class="section-header">
-          <h2 id="platforms-heading">平台与架构分布</h2>
-          <span id="platforms-hint" class="section-hint">点击按平台筛选</span>
-        </div>
+      <div class="panel">
+        <h2 id="platforms-heading" class="panel-title">平台与架构</h2>
         <div id="platforms-list" class="bucket-list"></div>
       </div>
     </section>
 
-    <section class="card">
-      <div class="section-header">
-        <h2 id="devices-heading">设备明细</h2>
-        <span id="devices-count" class="section-hint num">0</span>
+    <section class="toolbar" aria-label="Filters">
+      <div class="seg-group" role="group" aria-label="Status">
+        <button type="button" class="seg-btn" data-filter="all" aria-pressed="true"></button>
+        <button type="button" class="seg-btn" data-filter="online" aria-pressed="false"></button>
+        <button type="button" class="seg-btn" data-filter="offline" aria-pressed="false"></button>
+        <button type="button" class="seg-btn" data-filter="unknown" aria-pressed="false"></button>
+        <button type="button" class="seg-btn" data-filter="revoked" aria-pressed="false" hidden></button>
       </div>
-      <div class="toolbar">
-        <div class="filter-group" role="group" aria-label="Status filter">
-          <button type="button" class="filter-btn" data-filter="all" aria-pressed="true"></button>
-          <button type="button" class="filter-btn" data-filter="online" aria-pressed="false"></button>
-          <button type="button" class="filter-btn" data-filter="offline" aria-pressed="false"></button>
-          <button type="button" class="filter-btn" data-filter="unknown" aria-pressed="false"></button>
-          <button type="button" class="filter-btn" data-filter="revoked" aria-pressed="false"></button>
-        </div>
-        <div class="search-box">
-          <input id="search-input" type="search" enterkeyhint="search" spellcheck="false">
-        </div>
+
+      <div class="toolbar-right">
+        <button id="clear-version-btn" class="btn chip-btn" type="button" hidden></button>
+        <button id="clear-platform-btn" class="btn chip-btn" type="button" hidden></button>
+        <input
+          id="search-input"
+          class="control search-input"
+          type="search"
+          enterkeyhint="search"
+          spellcheck="false"
+        >
       </div>
-      <div id="active-chips" class="active-chips" hidden></div>
-      <div tabindex="0" role="region" aria-labelledby="devices-heading" class="table-wrapper">
-        <table>
-          <caption id="devices-caption">Gate 注册设备明细列表</caption>
-          <thead>
-            <tr>
-              <th scope="col" id="col-device">设备 ID</th>
-              <th scope="col" id="col-status">状态</th>
-              <th scope="col" id="col-version">版本</th>
-              <th scope="col" id="col-platform">平台 / 架构</th>
-              <th scope="col" id="col-streams">活跃流 / 代数</th>
-              <th scope="col" id="col-last-seen">最近上线时间</th>
-              <th scope="col" id="col-created">登记时间</th>
-            </tr>
-          </thead>
-          <tbody id="devices-tbody"></tbody>
-        </table>
-      </div>
-      <div id="devices-empty" class="empty-state" hidden></div>
-      <nav id="pagination-bar" class="pagination-bar" aria-label="Pagination" hidden>
-        <span id="pagination-info" class="num"></span>
-        <div class="pagination-actions">
-          <button id="prev-page-btn" type="button">上一页</button>
-          <button id="next-page-btn" type="button">下一页</button>
-        </div>
-      </nav>
     </section>
+
+    <div tabindex="0" role="region" aria-labelledby="devices-caption" class="table-wrapper">
+      <table>
+        <caption id="devices-caption" class="sr-only">Gate 注册设备列表</caption>
+        <thead>
+          <tr>
+            <th scope="col" id="col-device">设备 ID</th>
+            <th scope="col" id="col-status">状态</th>
+            <th scope="col" id="col-version">版本</th>
+            <th scope="col" id="col-platform">平台 / 架构</th>
+            <th scope="col" id="col-last-seen">最近活跃</th>
+            <th scope="col" id="col-created">登记时间</th>
+          </tr>
+        </thead>
+        <tbody id="devices-tbody"></tbody>
+      </table>
+      <div id="devices-empty" class="empty-state" hidden></div>
+    </div>
+
+    <footer id="footer-bar" class="footer-bar">
+      <span id="summary-info" class="num"></span>
+      <nav id="pagination-actions" class="pagination-actions" aria-label="Pagination" hidden>
+        <button id="prev-page-btn" class="btn" type="button">上一页</button>
+        <button id="next-page-btn" class="btn" type="button">下一页</button>
+      </nav>
+    </footer>
   </main>
 
   <script>
@@ -778,125 +817,107 @@
       const I18N = {
         zh: {
           pageTitle: "Gate 设备与版本总览",
-          loginTitle: "Gate 运行总览",
-          loginSubtitle: "仅限管理员只读访问，请输入访问口令。",
-          tokenLabel: "管理员口令",
+          loginTitle: "Gate 设备总览",
+          tokenLabel: "访问口令",
           tokenPlaceholder: "输入 CONFLUA_GATE_ADMIN_TOKEN",
           show: "显示",
           hide: "隐藏",
-          signIn: "解锁总览",
+          signIn: "登录",
           signingIn: "校验中...",
-          tokenRequired: "请输入管理员口令。",
+          tokenRequired: "请输入访问口令。",
           authFailed: "口令无效或会话已过期。",
           rateLimited: "尝试过于频繁，请稍后再试。",
           networkError: "请求失败，请检查网络连接。",
           dashTitle: "Gate 设备与版本总览",
-          autoRefresh: "自动刷新 (15s)",
+          autoRefresh: "15s",
+          autoRefreshTitle: "每 15 秒自动刷新",
           refresh: "刷新",
-          refreshing: "刷新中...",
+          refreshing: "刷新中",
           logout: "退出",
           langBtn: "EN",
-          kpiOnline: "当前在线",
-          kpiActive: "活跃设备",
-          kpiUnknown: "未上报版本（旧版）",
-          kpiRevoked: "已吊销设备",
-          streamsSub: (n) => `活跃代理流：${n}`,
-          offlineSub: (n) => `离线：${n}`,
-          unknownOnlineSub: (n) => `其中在线：${n}`,
-          totalSub: (n) => `历史总计：${n}`,
+          activeStreams: (n) => `${n} 活跃流`,
           versionsHeading: "版本分布",
-          platformsHeading: "平台与架构分布",
-          clickVersionHint: "点击按版本筛选",
-          clickPlatformHint: "点击按平台筛选",
-          devicesHeading: "设备明细",
-          devicesCaption: "Gate 注册设备明细列表",
-          searchPlaceholder: "搜索设备 ID...",
+          platformsHeading: "平台与架构",
+          unknownLabel: "未上报",
+          bucketCount: (on, tot) => `${on} / ${tot}`,
+          bucketTitle: (on, tot) => `${on} 在线 / ${tot} 活跃（点击筛选）`,
+          emptyBuckets: "暂无数据",
           filterAll: "全部",
           filterOnline: "在线",
           filterOffline: "离线",
-          filterUnknown: "旧版未上报",
+          filterUnknown: "未上报",
           filterRevoked: "已吊销",
+          searchPlaceholder: "搜索设备 ID",
+          devicesCaption: "Gate 注册设备列表",
           colDevice: "设备 ID",
           colStatus: "状态",
           colVersion: "版本",
           colPlatform: "平台 / 架构",
-          colStreams: "活跃流 / 代数",
-          colLastSeen: "最近上线时间",
+          colLastSeen: "最近活跃",
           colCreated: "登记时间",
           statusOnline: "在线",
           statusOffline: "离线",
           statusRevoked: "已吊销",
-          unknownLabel: "未上报（旧版）",
-          onlineTotal: (on, tot) => `${on} 在线 / ${tot} 活跃`,
-          showingCount: (shown, total) => `${shown} / ${total}`,
-          emptyBuckets: "暂无活跃设备数据",
-          emptyDevices: "没有符合当前筛选条件的设备",
-          clearFilter: (label) => `清除筛选：${label} ×`,
-          updatedPrefix: "更新于 ",
+          streamCount: (n) => `${n} 流`,
+          streamTooltip: (streams, gen) => `活跃代理流：${streams}，连接代数：#${gen}`,
+          emptyDevices: "无匹配设备",
           prevPage: "上一页",
           nextPage: "下一页",
-          pageRange: (start, end, total) => `第 ${start}–${end} 条 / 共 ${total} 条`,
+          countTotal: (n) => `共 ${n} 台设备`,
+          countFiltered: (shown, total) => `匹配 ${shown} / 共 ${total} 台`,
+          pageRange: (start, end, total) => `第 ${start}–${end} / ${total} 条`,
         },
         en: {
           pageTitle: "Gate Devices & Versions",
           loginTitle: "Gate Overview",
-          loginSubtitle: "Read-only administrator console. Enter your access token.",
-          tokenLabel: "Administrator Token",
+          tokenLabel: "Access Token",
           tokenPlaceholder: "Enter CONFLUA_GATE_ADMIN_TOKEN",
           show: "Show",
           hide: "Hide",
           signIn: "Sign In",
           signingIn: "Verifying...",
-          tokenRequired: "Enter the administrator token.",
+          tokenRequired: "Enter the access token.",
           authFailed: "Invalid token or expired session.",
           rateLimited: "Too many failed attempts; retry later.",
           networkError: "Request failed. Check your connection.",
           dashTitle: "Gate Devices & Versions",
-          autoRefresh: "Auto-refresh (15s)",
+          autoRefresh: "15s",
+          autoRefreshTitle: "Auto-refresh every 15s",
           refresh: "Refresh",
-          refreshing: "Refreshing...",
+          refreshing: "Loading",
           logout: "Sign Out",
           langBtn: "中文",
-          kpiOnline: "Online Now",
-          kpiActive: "Active Devices",
-          kpiUnknown: "Unknown / Legacy",
-          kpiRevoked: "Revoked Devices",
-          streamsSub: (n) => `Active streams: ${n}`,
-          offlineSub: (n) => `Offline: ${n}`,
-          unknownOnlineSub: (n) => `Online: ${n}`,
-          totalSub: (n) => `Total devices: ${n}`,
-          versionsHeading: "Version Breakdown",
+          activeStreams: (n) => `${n} streams`,
+          versionsHeading: "Versions",
           platformsHeading: "Platform & Arch",
-          clickVersionHint: "Click to filter by version",
-          clickPlatformHint: "Click to filter by platform",
-          devicesHeading: "Devices",
-          devicesCaption: "Gate registered devices",
-          searchPlaceholder: "Search device ID...",
+          unknownLabel: "unknown",
+          bucketCount: (on, tot) => `${on} / ${tot}`,
+          bucketTitle: (on, tot) => `${on} online / ${tot} active (click to filter)`,
+          emptyBuckets: "No data",
           filterAll: "All",
           filterOnline: "Online",
           filterOffline: "Offline",
           filterUnknown: "Legacy",
           filterRevoked: "Revoked",
+          searchPlaceholder: "Search device ID",
+          devicesCaption: "Gate registered devices",
           colDevice: "Device ID",
           colStatus: "Status",
           colVersion: "Version",
           colPlatform: "Platform / Arch",
-          colStreams: "Streams / Gen",
-          colLastSeen: "Last Connected",
+          colLastSeen: "Last Active",
           colCreated: "Registered",
           statusOnline: "Online",
           statusOffline: "Offline",
           statusRevoked: "Revoked",
-          unknownLabel: "unknown (legacy)",
-          onlineTotal: (on, tot) => `${on} online / ${tot} active`,
-          showingCount: (shown, total) => `${shown} / ${total}`,
-          emptyBuckets: "No active devices yet",
-          emptyDevices: "No devices match the current filters",
-          clearFilter: (label) => `Clear: ${label} ×`,
-          updatedPrefix: "Updated ",
-          prevPage: "Previous",
+          streamCount: (n) => `${n} st`,
+          streamTooltip: (streams, gen) => `Active streams: ${streams}, generation #${gen}`,
+          emptyDevices: "No matching devices",
+          prevPage: "Prev",
           nextPage: "Next",
-          pageRange: (start, end, total) => `Showing ${start}–${end} of ${total}`,
+          countTotal: (n) => `${n} devices`,
+          countFiltered: (shown, total) => `${shown} of ${total} devices`,
+          pageRange: (start, end, total) => `${start}–${end} of ${total}`,
         },
       };
 
@@ -921,31 +942,57 @@
       const loginSubmitBtn = el("login-submit-btn");
       const loginError = el("login-error");
       const dashError = el("dash-error");
+      const clearVersionBtn = el("clear-version-btn");
+      const clearPlatformBtn = el("clear-platform-btn");
       const searchInput = el("search-input");
       const autoRefreshCb = el("auto-refresh-cb");
       const refreshBtn = el("refresh-btn");
       const logoutBtn = el("logout-btn");
       const langToggleBtn = el("lang-toggle-btn");
-      const paginationBar = el("pagination-bar");
-      const paginationInfo = el("pagination-info");
+      const footerBar = el("footer-bar");
+      const summaryInfo = el("summary-info");
+      const paginationActions = el("pagination-actions");
       const prevPageBtn = el("prev-page-btn");
       const nextPageBtn = el("next-page-btn");
 
       const t = () => I18N[lang];
+      const pad2 = (n) => String(n).padStart(2, "0");
 
-      function formatTime(iso) {
-        if (!iso) return "—";
-        const date = new Date(iso);
-        if (Number.isNaN(date.getTime())) return "—";
-        return date.toLocaleString(lang === "zh" ? "zh-CN" : "en-US", {
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-          hour: "2-digit",
-          minute: "2-digit",
-          second: "2-digit",
-          hour12: false,
-        });
+      function formatCompactTime(iso, dateOnly) {
+        if (!iso) return { text: "—", full: "" };
+        const d = new Date(iso);
+        if (Number.isNaN(d.getTime())) return { text: "—", full: "" };
+        const now = new Date();
+        const sameYear = d.getFullYear() === now.getFullYear();
+        const sameDay = sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+        const ymd = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+        const md = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+        const hms = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+        const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+        const full = `${ymd} ${hms}`;
+        if (dateOnly) {
+          return { text: sameYear ? md : ymd, full };
+        }
+        if (sameDay) return { text: hms, full };
+        if (sameYear) return { text: `${md} ${hm}`, full };
+        return { text: ymd, full };
+      }
+
+      function platformKey(platform, arch) {
+        return `${platform || "unknown"} / ${arch || "unknown"}`;
+      }
+
+      function setSegButtonContent(btn, label, count) {
+        btn.replaceChildren();
+        const lbl = document.createElement("span");
+        lbl.textContent = label;
+        btn.appendChild(lbl);
+        if (count !== null && count !== undefined) {
+          const cnt = document.createElement("span");
+          cnt.className = "seg-count";
+          cnt.textContent = String(count);
+          btn.appendChild(cnt);
+        }
       }
 
       function applyStaticText() {
@@ -953,7 +1000,6 @@
         document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
         document.title = dict.pageTitle;
         el("login-title").textContent = dict.loginTitle;
-        el("login-subtitle").textContent = dict.loginSubtitle;
         el("token-label").textContent = dict.tokenLabel;
         tokenInput.placeholder = dict.tokenPlaceholder;
         const showing = tokenInput.type === "text";
@@ -961,41 +1007,121 @@
         loginSubmitBtn.textContent = dict.signIn;
         el("dash-title").textContent = dict.dashTitle;
         el("auto-refresh-label").textContent = dict.autoRefresh;
+        el("auto-refresh-label").parentElement.title = dict.autoRefreshTitle;
         refreshBtn.textContent = dict.refresh;
         logoutBtn.textContent = dict.logout;
         langToggleBtn.textContent = dict.langBtn;
-        el("kpi-online-label").textContent = dict.kpiOnline;
-        el("kpi-active-label").textContent = dict.kpiActive;
-        el("kpi-unknown-label").textContent = dict.kpiUnknown;
-        el("kpi-revoked-label").textContent = dict.kpiRevoked;
         el("versions-heading").textContent = dict.versionsHeading;
-        el("versions-hint").textContent = dict.clickVersionHint;
         el("platforms-heading").textContent = dict.platformsHeading;
-        el("platforms-hint").textContent = dict.clickPlatformHint;
-        el("devices-heading").textContent = dict.devicesHeading;
-        el("devices-caption").textContent = dict.devicesCaption;
         searchInput.placeholder = dict.searchPlaceholder;
+        el("devices-caption").textContent = dict.devicesCaption;
         el("col-device").textContent = dict.colDevice;
         el("col-status").textContent = dict.colStatus;
         el("col-version").textContent = dict.colVersion;
         el("col-platform").textContent = dict.colPlatform;
-        el("col-streams").textContent = dict.colStreams;
         el("col-last-seen").textContent = dict.colLastSeen;
         el("col-created").textContent = dict.colCreated;
         prevPageBtn.textContent = dict.prevPage;
         nextPageBtn.textContent = dict.nextPage;
+        renderStatusTabs();
+      }
 
-        const filterLabels = {
-          all: dict.filterAll,
-          online: dict.filterOnline,
-          offline: dict.filterOffline,
-          unknown: dict.filterUnknown,
-          revoked: dict.filterRevoked,
+      function renderStatusTabs() {
+        const dict = t();
+        const s = overviewData ? overviewData.summary : null;
+        const defs = {
+          all: { label: dict.filterAll, count: s ? s.totalDevices : null, show: true },
+          online: { label: dict.filterOnline, count: s ? s.onlineDevices : null, show: true },
+          offline: { label: dict.filterOffline, count: s ? s.offlineDevices : null, show: true },
+          unknown: {
+            label: dict.filterUnknown,
+            count: s ? s.unknownVersionTotal : null,
+            show: !s || s.unknownVersionTotal > 0 || statusFilter === "unknown",
+          },
+          revoked: {
+            label: dict.filterRevoked,
+            count: s ? s.revokedDevices : null,
+            show: Boolean(s && s.revokedDevices > 0) || statusFilter === "revoked",
+          },
         };
-        document.querySelectorAll(".filter-btn").forEach((btn) => {
-          btn.textContent = filterLabels[btn.dataset.filter] || btn.dataset.filter;
-          btn.setAttribute("aria-pressed", String(btn.dataset.filter === statusFilter));
+        document.querySelectorAll(".seg-btn").forEach((btn) => {
+          const key = btn.dataset.filter;
+          const def = defs[key];
+          if (!def) return;
+          btn.hidden = !def.show;
+          btn.setAttribute("aria-pressed", String(key === statusFilter));
+          setSegButtonContent(btn, def.label, def.count);
         });
+      }
+
+      function renderBuckets(containerId, items, totalBase, activeValue, onSelect) {
+        const container = el(containerId);
+        container.replaceChildren();
+        const dict = t();
+        if (!items.length) {
+          const empty = document.createElement("div");
+          empty.className = "panel-empty";
+          empty.textContent = dict.emptyBuckets;
+          container.appendChild(empty);
+          return;
+        }
+        const denom = Math.max(1, totalBase);
+        for (const item of items) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "bucket-item";
+          btn.setAttribute("aria-pressed", String(activeValue === item.key));
+          btn.title = dict.bucketTitle(item.onlineCount, item.totalCount);
+          btn.addEventListener("click", () => onSelect(item.key));
+
+          const row = document.createElement("div");
+          row.className = "bucket-row";
+
+          const left = document.createElement("span");
+          left.className = item.muted ? "muted" : "mono";
+          left.textContent = item.label;
+
+          const right = document.createElement("span");
+          right.className = "muted num";
+          right.textContent = dict.bucketCount(item.onlineCount, item.totalCount);
+
+          row.append(left, right);
+
+          const track = document.createElement("div");
+          track.className = "bucket-bar-track";
+
+          const onlineBar = document.createElement("div");
+          onlineBar.className = "bucket-bar-online";
+          onlineBar.style.inlineSize = `${(item.onlineCount / denom) * 100}%`;
+
+          const offlineCount = Math.max(0, item.totalCount - item.onlineCount);
+          const offlineBar = document.createElement("div");
+          offlineBar.className = "bucket-bar-offline";
+          offlineBar.style.inlineSize = `${(offlineCount / denom) * 100}%`;
+
+          track.append(onlineBar, offlineBar);
+          btn.append(row, track);
+          container.appendChild(btn);
+        }
+      }
+
+      function renderActiveChips() {
+        const dict = t();
+        if (versionFilter !== null) {
+          const label = versionFilter === "unknown" ? dict.unknownLabel : versionFilter;
+          clearVersionBtn.textContent = `${label} ×`;
+          clearVersionBtn.hidden = false;
+        } else {
+          clearVersionBtn.hidden = true;
+        }
+        if (platformFilter !== null) {
+          const isUnknown = platformFilter.platform === "unknown" && platformFilter.arch === "unknown";
+          const label = isUnknown ? dict.unknownLabel : platformKey(platformFilter.platform, platformFilter.arch);
+          clearPlatformBtn.textContent = `${label} ×`;
+          clearPlatformBtn.hidden = false;
+        } else {
+          clearPlatformBtn.hidden = true;
+        }
       }
 
       function showLogin(errorText) {
@@ -1031,122 +1157,29 @@
         autoRefreshCb.checked = false;
       }
 
-      function platformKey(platform, arch) {
-        const p = platform || "unknown";
-        const a = arch || "unknown";
-        return `${p} / ${a}`;
-      }
-
-      function renderBuckets(containerId, items, totalBase, activeValue, onSelect) {
-        const container = el(containerId);
-        container.replaceChildren();
-        const dict = t();
-        if (!items.length) {
-          const empty = document.createElement("div");
-          empty.className = "empty-state";
-          empty.textContent = dict.emptyBuckets;
-          container.appendChild(empty);
-          return;
-        }
-        const denom = Math.max(1, totalBase);
-        for (const item of items) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "bucket-item";
-          btn.setAttribute("aria-pressed", String(activeValue === item.key));
-          btn.addEventListener("click", () => onSelect(item.key));
-
-          const row = document.createElement("div");
-          row.className = "bucket-row";
-
-          const left = document.createElement("span");
-          left.className = "mono";
-          left.textContent = item.label;
-
-          const right = document.createElement("span");
-          right.className = "section-hint num";
-          right.textContent = dict.onlineTotal(item.onlineCount, item.totalCount);
-
-          row.append(left, right);
-
-          const track = document.createElement("div");
-          track.className = "bucket-bar-track";
-
-          const onlineBar = document.createElement("div");
-          onlineBar.className = "bucket-bar-online";
-          onlineBar.style.inlineSize = `${(item.onlineCount / denom) * 100}%`;
-
-          const offlineCount = Math.max(0, item.totalCount - item.onlineCount);
-          const offlineBar = document.createElement("div");
-          offlineBar.className = "bucket-bar-offline";
-          offlineBar.style.inlineSize = `${(offlineCount / denom) * 100}%`;
-
-          track.append(onlineBar, offlineBar);
-          btn.append(row, track);
-          container.appendChild(btn);
-        }
-      }
-
-      function renderActiveChips() {
-        const chips = el("active-chips");
-        chips.replaceChildren();
-        const dict = t();
-        const entries = [];
-        if (versionFilter !== null) {
-          entries.push({
-            label: versionFilter === "unknown" ? dict.unknownLabel : versionFilter,
-            clear: () => {
-              versionFilter = null;
-              pageOffset = 0;
-              void loadOverview(false);
-            },
-          });
-        }
-        if (platformFilter !== null) {
-          entries.push({
-            label: `${platformFilter.platform} / ${platformFilter.arch}`,
-            clear: () => {
-              platformFilter = null;
-              pageOffset = 0;
-              void loadOverview(false);
-            },
-          });
-        }
-        if (!entries.length) {
-          chips.hidden = true;
-          return;
-        }
-        chips.hidden = false;
-        for (const entry of entries) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.className = "chip-btn";
-          btn.textContent = dict.clearFilter(entry.label);
-          btn.addEventListener("click", entry.clear);
-          chips.appendChild(btn);
-        }
-      }
-
       function renderOverview() {
         if (!overviewData) return;
         const dict = t();
         const s = overviewData.summary;
 
-        el("gate-version-pill").textContent = `Gate v${overviewData.gateVersion}`;
-        el("generated-at-pill").textContent = `${dict.updatedPrefix}${formatTime(overviewData.generatedAt)}`;
+        el("gate-version-meta").textContent = `v${overviewData.gateVersion}`;
+        const updated = formatCompactTime(overviewData.generatedAt, false);
+        const updatedEl = el("updated-meta");
+        updatedEl.textContent = updated.text;
+        updatedEl.title = updated.full;
 
-        el("kpi-online-val").textContent = String(s.onlineDevices);
-        el("kpi-online-sub").textContent = dict.streamsSub(s.totalActiveStreams);
-        el("kpi-active-val").textContent = String(s.activeDevices);
-        el("kpi-active-sub").textContent = dict.offlineSub(s.offlineDevices);
-        el("kpi-unknown-val").textContent = String(s.unknownVersionTotal);
-        el("kpi-unknown-sub").textContent = dict.unknownOnlineSub(s.unknownVersionOnline);
-        el("kpi-revoked-val").textContent = String(s.revokedDevices);
-        el("kpi-revoked-sub").textContent = dict.totalSub(s.totalDevices);
+        const streamsMeta = el("streams-meta");
+        if (s.totalActiveStreams > 0) {
+          streamsMeta.textContent = dict.activeStreams(s.totalActiveStreams);
+          streamsMeta.hidden = false;
+        } else {
+          streamsMeta.hidden = true;
+        }
 
         const versionItems = overviewData.versions.map((v) => ({
           key: v.version,
           label: v.version === "unknown" ? dict.unknownLabel : v.version,
+          muted: v.version === "unknown",
           onlineCount: v.onlineCount,
           totalCount: v.totalCount,
         }));
@@ -1161,9 +1194,11 @@
           : null;
         const platformItems = overviewData.platforms.map((p) => {
           const k = platformKey(p.platform, p.arch);
+          const isUnknown = p.platform === "unknown" && p.arch === "unknown";
           return {
             key: k,
-            label: k,
+            label: isUnknown ? dict.unknownLabel : k,
+            muted: isUnknown,
             onlineCount: p.onlineCount,
             totalCount: p.totalCount,
             raw: { platform: p.platform, arch: p.arch },
@@ -1176,18 +1211,18 @@
           void loadOverview(false);
         });
 
+        renderStatusTabs();
         renderActiveChips();
 
-        const filtered = overviewData.devices || [];
+        const rows = overviewData.devices || [];
         const page = overviewData.pagination || {
-          total: filtered.length,
+          total: rows.length,
           limit: pageLimit,
           offset: pageOffset,
           hasMore: false,
         };
 
-        el("devices-count").textContent = dict.showingCount(page.total, s.totalDevices);
-        if (page.offset > 0 && filtered.length === 0) {
+        if (page.offset > 0 && rows.length === 0) {
           const nextOffset =
             page.total > 0 ? Math.floor((page.total - 1) / Math.max(1, page.limit)) * page.limit : 0;
           if (nextOffset !== pageOffset) {
@@ -1196,28 +1231,35 @@
             return;
           }
         }
-        if (filtered.length > 0 && (page.total > page.limit || page.offset > 0)) {
-          const start = page.offset + 1;
-          const end = page.offset + filtered.length;
-          paginationInfo.textContent = dict.pageRange(start, end, page.total);
+
+        const isPaged = rows.length > 0 && (page.total > page.limit || page.offset > 0);
+        if (isPaged) {
+          summaryInfo.textContent = dict.pageRange(page.offset + 1, page.offset + rows.length, page.total);
           prevPageBtn.disabled = page.offset <= 0;
           nextPageBtn.disabled = !page.hasMore;
-          paginationBar.hidden = false;
+          paginationActions.hidden = false;
+          footerBar.hidden = false;
+        } else if (page.total !== s.totalDevices) {
+          paginationActions.hidden = true;
+          summaryInfo.textContent = dict.countFiltered(page.total, s.totalDevices);
+          footerBar.hidden = false;
         } else {
-          paginationBar.hidden = true;
+          paginationActions.hidden = true;
+          footerBar.hidden = true;
         }
+
         const tbody = el("devices-tbody");
         tbody.replaceChildren();
         const emptyEl = el("devices-empty");
 
-        if (!filtered.length) {
+        if (!rows.length) {
           emptyEl.textContent = dict.emptyDevices;
           emptyEl.hidden = false;
           return;
         }
         emptyEl.hidden = true;
 
-        for (const item of filtered) {
+        for (const item of rows) {
           const tr = document.createElement("tr");
 
           const th = document.createElement("th");
@@ -1228,18 +1270,34 @@
 
           const tdStatus = document.createElement("td");
           tdStatus.dataset.label = dict.colStatus;
-          const statusBadge = document.createElement("span");
+          const wrap = document.createElement("span");
+          wrap.className = "status-cell";
+          const dot = document.createElement("span");
+          const label = document.createElement("span");
           if (item.status === "revoked") {
-            statusBadge.className = "badge revoked";
-            statusBadge.textContent = dict.statusRevoked;
+            dot.className = "dot revoked";
+            label.className = "status-revoked";
+            label.textContent = dict.statusRevoked;
           } else if (item.online) {
-            statusBadge.className = "badge online";
-            statusBadge.textContent = dict.statusOnline;
+            dot.className = "dot online";
+            label.className = "status-online";
+            label.textContent = dict.statusOnline;
           } else {
-            statusBadge.className = "badge offline";
-            statusBadge.textContent = dict.statusOffline;
+            dot.className = "dot offline";
+            label.className = "status-offline";
+            label.textContent = dict.statusOffline;
           }
-          tdStatus.appendChild(statusBadge);
+          wrap.append(dot, label);
+          if (item.online) {
+            wrap.title = dict.streamTooltip(item.activeStreams, item.generation);
+            if (item.activeStreams > 0) {
+              const st = document.createElement("span");
+              st.className = "stream-tag num";
+              st.textContent = dict.streamCount(item.activeStreams);
+              wrap.appendChild(st);
+            }
+          }
+          tdStatus.appendChild(wrap);
           tr.appendChild(tdStatus);
 
           const tdVer = document.createElement("td");
@@ -1248,52 +1306,51 @@
             tdVer.className = "mono";
             tdVer.textContent = item.appVersion;
           } else {
-            const unknownBadge = document.createElement("span");
-            unknownBadge.className = "badge unknown";
-            unknownBadge.textContent = dict.unknownLabel;
-            tdVer.appendChild(unknownBadge);
+            tdVer.className = "muted";
+            tdVer.textContent = "—";
           }
           tr.appendChild(tdVer);
 
           const tdPlat = document.createElement("td");
           tdPlat.dataset.label = dict.colPlatform;
-          tdPlat.className = "mono";
-          tdPlat.textContent = item.platform || item.arch ? platformKey(item.platform, item.arch) : "—";
+          if (item.platform || item.arch) {
+            tdPlat.className = "mono";
+            tdPlat.textContent = platformKey(item.platform, item.arch);
+          } else {
+            tdPlat.className = "muted";
+            tdPlat.textContent = "—";
+          }
           tr.appendChild(tdPlat);
-
-          const tdStreams = document.createElement("td");
-          tdStreams.dataset.label = dict.colStreams;
-          tdStreams.className = "mono";
-          tdStreams.textContent = item.online
-            ? `${item.activeStreams} / #${item.generation}`
-            : "—";
-          tr.appendChild(tdStreams);
 
           const tdSeen = document.createElement("td");
           tdSeen.dataset.label = dict.colLastSeen;
-          tdSeen.className = "num";
           const seenIso = item.connectedAt || item.lastConnectedAt;
-          if (seenIso) {
+          const seenFmt = formatCompactTime(seenIso, false);
+          if (seenIso && seenFmt.full) {
+            tdSeen.className = "num";
             const timeEl = document.createElement("time");
             timeEl.dateTime = seenIso;
-            timeEl.title = seenIso;
-            timeEl.textContent = formatTime(seenIso);
+            timeEl.title = seenFmt.full;
+            timeEl.textContent = seenFmt.text;
             tdSeen.appendChild(timeEl);
           } else {
+            tdSeen.className = "muted";
             tdSeen.textContent = "—";
           }
           tr.appendChild(tdSeen);
 
           const tdCreated = document.createElement("td");
           tdCreated.dataset.label = dict.colCreated;
-          tdCreated.className = "num";
-          if (item.createdAt) {
+          const createdFmt = formatCompactTime(item.createdAt, true);
+          if (item.createdAt && createdFmt.full) {
+            tdCreated.className = "num muted";
             const timeEl = document.createElement("time");
             timeEl.dateTime = item.createdAt;
-            timeEl.title = item.createdAt;
-            timeEl.textContent = formatTime(item.createdAt);
+            timeEl.title = createdFmt.full;
+            timeEl.textContent = createdFmt.text;
             tdCreated.appendChild(timeEl);
           } else {
+            tdCreated.className = "muted";
             tdCreated.textContent = "—";
           }
           tr.appendChild(tdCreated);
@@ -1449,15 +1506,25 @@
         }
       });
 
-      document.querySelectorAll(".filter-btn").forEach((btn) => {
+      document.querySelectorAll(".seg-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           statusFilter = btn.dataset.filter || "all";
           pageOffset = 0;
-          document.querySelectorAll(".filter-btn").forEach((b) => {
-            b.setAttribute("aria-pressed", String(b.dataset.filter === statusFilter));
-          });
+          renderStatusTabs();
           void loadOverview(false);
         });
+      });
+
+      clearVersionBtn.addEventListener("click", () => {
+        versionFilter = null;
+        pageOffset = 0;
+        void loadOverview(false);
+      });
+
+      clearPlatformBtn.addEventListener("click", () => {
+        platformFilter = null;
+        pageOffset = 0;
+        void loadOverview(false);
       });
 
       searchInput.addEventListener("input", () => {
