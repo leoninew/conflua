@@ -222,11 +222,17 @@ pub fn decode_json_object(frame: &Frame) -> Result<serde_json::Map<String, Value
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthHelloPayload {
     pub server_device_id: String,
     pub device_secret: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,9 +427,22 @@ fn non_empty_owned(value: Option<&str>) -> Option<String> {
 }
 
 pub fn build_auth_hello(server_device_id: &str, device_secret: &str) -> Vec<u8> {
+    build_auth_hello_with_metadata(server_device_id, device_secret, None, None, None)
+}
+
+pub fn build_auth_hello_with_metadata(
+    server_device_id: &str,
+    device_secret: &str,
+    app_version: Option<&str>,
+    platform: Option<&str>,
+    arch: Option<&str>,
+) -> Vec<u8> {
     let payload = AuthHelloPayload {
         server_device_id: server_device_id.to_string(),
         device_secret: device_secret.to_string(),
+        app_version: non_empty_owned(app_version),
+        platform: non_empty_owned(platform),
+        arch: non_empty_owned(arch),
     };
     encode_json_frame(FrameType::AuthHello, 0, FLAG_FIN, &payload).expect("static json")
 }
@@ -603,4 +622,38 @@ pub fn build_stream_reset(stream_id: u32, code: &str, reason: &str) -> Vec<u8> {
         reason: non_empty_owned(Some(reason)),
     };
     encode_json_frame(FrameType::StreamReset, stream_id, FLAG_FIN, &payload).expect("static json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auth_hello_omits_optional_metadata_when_unset_and_roundtrips_when_set() {
+        let legacy_raw = build_auth_hello("pc-legacy-01", "sec_1234567890abcdef");
+        let legacy_frame = decode_frame(&legacy_raw).expect("decode legacy");
+        let legacy_obj = decode_json_object(&legacy_frame).expect("legacy json obj");
+        assert!(!legacy_obj.contains_key("appVersion"));
+        assert!(!legacy_obj.contains_key("platform"));
+        assert!(!legacy_obj.contains_key("arch"));
+        let legacy_typed: AuthHelloPayload =
+            decode_json_payload(&legacy_frame).expect("legacy typed");
+        assert_eq!(legacy_typed.app_version, None);
+        assert_eq!(legacy_typed.platform, None);
+        assert_eq!(legacy_typed.arch, None);
+
+        let modern_raw = build_auth_hello_with_metadata(
+            "pc-modern-01",
+            "sec_1234567890abcdef",
+            Some("0.280.1"),
+            Some("macos"),
+            Some("aarch64"),
+        );
+        let modern_frame = decode_frame(&modern_raw).expect("decode modern");
+        let modern_typed: AuthHelloPayload =
+            decode_json_payload(&modern_frame).expect("modern typed");
+        assert_eq!(modern_typed.app_version.as_deref(), Some("0.280.1"));
+        assert_eq!(modern_typed.platform.as_deref(), Some("macos"));
+        assert_eq!(modern_typed.arch.as_deref(), Some("aarch64"));
+    }
 }

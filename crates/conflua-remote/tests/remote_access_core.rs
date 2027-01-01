@@ -722,6 +722,12 @@ async fn outbound_tunnel_connects_over_real_ws_and_dispatches_to_axum() {
         assert_eq!(hello_frame.frame_type, FrameType::AuthHello);
         let hello_json = decode_json_payload(&hello_frame).unwrap();
         let sid = hello_json["serverDeviceId"].as_str().unwrap().to_string();
+        assert_eq!(
+            hello_json["appVersion"].as_str(),
+            Some(conflua_domain::VERSION)
+        );
+        assert_eq!(hello_json["platform"].as_str(), Some(std::env::consts::OS));
+        assert_eq!(hello_json["arch"].as_str(), Some(std::env::consts::ARCH));
 
         // Reply AUTH_OK
         let auth_ok = encode_json_frame(

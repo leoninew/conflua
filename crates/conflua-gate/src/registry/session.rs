@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
+use chrono::{DateTime, Utc};
 use conflua_protocol::{
     decode_frame, decode_json_payload, encode_frame, encode_json_frame, AccessCheckPayload,
     AccessResultPayload, DeviceAuthChallengePayload, DeviceAuthChallengeResultPayload,
@@ -19,15 +20,29 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::http_error::new_request_id;
+use crate::instances::TunnelClientMetadata;
 use crate::registry::stream::{StreamError, StreamHandle, StreamMessage};
 use crate::registry::{PairDecisionCallback, RegistryConfig};
 
 const CONTROL_CHANNEL_CAP: usize = 256;
 const DATA_CHANNEL_CAP: usize = 1024;
 
+#[derive(Debug, Clone)]
+pub struct ActiveTunnelSnapshot {
+    pub server_device_id: String,
+    pub generation: u64,
+    pub connected_at: DateTime<Utc>,
+    pub app_version: Option<String>,
+    pub platform: Option<String>,
+    pub arch: Option<String>,
+    pub active_streams: usize,
+}
+
 pub struct TunnelSession {
     pub server_device_id: String,
     pub generation: u64,
+    pub connected_at: DateTime<Utc>,
+    pub client_meta: TunnelClientMetadata,
     cfg: RegistryConfig,
     on_pair_decision: Option<PairDecisionCallback>,
 
@@ -56,6 +71,8 @@ impl TunnelSession {
     pub(crate) fn new(
         server_device_id: String,
         generation: u64,
+        connected_at: DateTime<Utc>,
+        client_meta: TunnelClientMetadata,
         cfg: RegistryConfig,
         on_pair_decision: Option<PairDecisionCallback>,
     ) -> (Arc<Self>, SessionChannels) {
@@ -65,6 +82,8 @@ impl TunnelSession {
         let session = Arc::new(Self {
             server_device_id,
             generation,
+            connected_at,
+            client_meta,
             cfg,
             on_pair_decision,
             control_tx,
@@ -90,6 +109,22 @@ impl TunnelSession {
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    pub fn active_stream_count(&self) -> usize {
+        self.streams.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
+    pub fn snapshot(&self) -> ActiveTunnelSnapshot {
+        ActiveTunnelSnapshot {
+            server_device_id: self.server_device_id.clone(),
+            generation: self.generation,
+            connected_at: self.connected_at,
+            app_version: self.client_meta.app_version.clone(),
+            platform: self.client_meta.platform.clone(),
+            arch: self.client_meta.arch.clone(),
+            active_streams: self.active_stream_count(),
+        }
     }
 
     pub async fn wait_done(&self) {
@@ -734,6 +769,8 @@ mod tests {
         let (sess, _channels) = TunnelSession::new(
             "pc-full-01".to_string(),
             1,
+            Utc::now(),
+            TunnelClientMetadata::default(),
             RegistryConfig {
                 max_concurrent_streams: 8,
                 stream_window_bytes: STREAM_WINDOW_BYTES,

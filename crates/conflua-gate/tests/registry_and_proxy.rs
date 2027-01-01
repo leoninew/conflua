@@ -109,6 +109,7 @@ async fn connect_mock_pc(base_url: &str, server_device_id: &str, secret: &str) -
         &AuthHelloPayload {
             server_device_id: server_device_id.to_string(),
             device_secret: secret.to_string(),
+            ..Default::default()
         },
     )
     .expect("encode hello");

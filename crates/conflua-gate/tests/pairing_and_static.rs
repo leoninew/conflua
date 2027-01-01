@@ -205,6 +205,7 @@ async fn dial_pc(base_url: &str, id: &str, secret: &str) -> PcWs {
         &AuthHelloPayload {
             server_device_id: id.to_string(),
             device_secret: secret.to_string(),
+            ..Default::default()
         },
     )
     .unwrap();

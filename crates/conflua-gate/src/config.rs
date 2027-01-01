@@ -15,6 +15,24 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use url::Url;
 
 pub const MAX_PAIRING_TTL: Duration = Duration::from_secs(MAX_PAIRING_TTL_SECONDS);
+pub const MIN_ADMIN_TOKEN_LEN: usize = 16;
+pub const MIN_ADMIN_PATH_LEN: usize = 4;
+pub const MAX_ADMIN_PATH_LEN: usize = 128;
+
+const RESERVED_ADMIN_PREFIXES: &[&str] = &[
+    "/api",
+    "/gate",
+    "/tunnel",
+    "/portal",
+    "/docs",
+    "/assets",
+    "/remote",
+    "/static",
+    "/en",
+    "/robots.txt",
+    "/sitemap.xml",
+    "/manifest.webmanifest",
+];
 
 mod go_duration_serde {
     use super::*;
@@ -47,6 +65,29 @@ pub struct TlsConfig {
     pub key_file: String,
 }
 
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AdminConfig {
+    pub path: String,
+    pub token: String,
+}
+
+impl std::fmt::Debug for AdminConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminConfig")
+            .field("path", &self.path)
+            .field(
+                "token",
+                &if self.token.trim().is_empty() {
+                    "<unset>"
+                } else {
+                    "<redacted>"
+                },
+            )
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GateConfig {
@@ -57,6 +98,7 @@ pub struct GateConfig {
     pub docs_dir: String,
     pub instances_file: String,
     pub tls: TlsConfig,
+    pub admin: AdminConfig,
     pub trusted_proxy: bool,
     pub trusted_proxy_cidrs: Vec<String>,
     pub allow_insecure_http: bool,
@@ -93,6 +135,7 @@ impl Default for GateConfig {
             docs_dir: String::new(),
             instances_file: "./gate-instances.json".to_string(),
             tls: TlsConfig::default(),
+            admin: AdminConfig::default(),
             trusted_proxy: false,
             trusted_proxy_cidrs: Vec::new(),
             allow_insecure_http: false,
@@ -242,6 +285,18 @@ impl GateConfig {
                 self.docs_dir = trimmed.to_string();
             }
         }
+        if let Some(raw) = lookup("CONFLUA_GATE_ADMIN_PATH") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                self.admin.path = trimmed.to_string();
+            }
+        }
+        if let Some(raw) = lookup("CONFLUA_GATE_ADMIN_TOKEN") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                self.admin.token = trimmed.to_string();
+            }
+        }
         Ok(())
     }
 
@@ -338,9 +393,32 @@ impl GateConfig {
             self.parsed_trusted_cidrs.push(net);
         }
 
+        // Validate optional hidden read-only admin overview config.
+        let trimmed_admin_path = self.admin.path.trim().to_string();
+        let trimmed_admin_token = self.admin.token.trim().to_string();
+        self.admin.path = trimmed_admin_path;
+        self.admin.token = trimmed_admin_token;
+        let has_admin_path = !self.admin.path.is_empty();
+        let has_admin_token = !self.admin.token.is_empty();
+        if has_admin_path != has_admin_token {
+            return Err("admin.path and admin.token must both be provided".to_string());
+        }
+        if has_admin_path {
+            self.admin.path = validate_admin_path(&self.admin.path)?;
+            if self.admin.token.len() < MIN_ADMIN_TOKEN_LEN {
+                return Err(format!(
+                    "admin.token must be at least {MIN_ADMIN_TOKEN_LEN} characters"
+                ));
+            }
+        }
+
         // Ensure stream window is never absurdly smaller than a chunk when unconfigured.
         let _ = MAX_CHUNK_BYTES;
         Ok(())
+    }
+
+    pub fn admin_enabled(&self) -> bool {
+        !self.admin.path.is_empty() && !self.admin.token.is_empty()
     }
 
     /// Normalize Go-style `:8443` listen addresses to `0.0.0.0:8443` for Tokio socket binding.
@@ -518,4 +596,42 @@ fn parse_env_bool(raw: &str) -> Result<bool, String> {
         "0" | "f" | "false" | "no" | "off" => Ok(false),
         other => Err(format!("cannot parse {other:?} as boolean")),
     }
+}
+
+fn validate_admin_path(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('/') {
+        return Err("admin.path must start with '/'".to_string());
+    }
+    let normalized = trimmed.trim_end_matches('/').to_string();
+    if normalized.len() < MIN_ADMIN_PATH_LEN || normalized.len() > MAX_ADMIN_PATH_LEN {
+        return Err(format!(
+            "admin.path length must be between {MIN_ADMIN_PATH_LEN} and {MAX_ADMIN_PATH_LEN} characters"
+        ));
+    }
+    if normalized.contains("//")
+        || normalized
+            .split('/')
+            .skip(1)
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err("admin.path must not contain empty or relative path segments".to_string());
+    }
+    if !normalized
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_'))
+    {
+        return Err(
+            "admin.path may only contain ASCII letters, digits, '/', '-', and '_'".to_string(),
+        );
+    }
+    let lower = normalized.to_ascii_lowercase();
+    for reserved in RESERVED_ADMIN_PREFIXES {
+        if lower == *reserved || lower.starts_with(&format!("{reserved}/")) {
+            return Err(format!(
+                "admin.path conflicts with reserved route prefix {reserved:?}"
+            ));
+        }
+    }
+    Ok(normalized)
 }

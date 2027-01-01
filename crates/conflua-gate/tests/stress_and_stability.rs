@@ -74,6 +74,7 @@ async fn spawn_stress_pc(
         &AuthHelloPayload {
             server_device_id: server_device_id.to_string(),
             device_secret: secret.to_string(),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -707,6 +708,7 @@ async fn stress_heartbeat_timeout_cleanup_and_reconnect_generation_takeover_stab
             &AuthHelloPayload {
                 server_device_id: "pc-takeover".to_string(),
                 device_secret: "sec_takeover_0123456789".to_string(),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -772,6 +774,7 @@ async fn stress_heartbeat_timeout_cleanup_and_reconnect_generation_takeover_stab
             &AuthHelloPayload {
                 server_device_id: id.clone(),
                 device_secret: seeds[&id].clone(),
+                ..Default::default()
             },
         )
         .unwrap();

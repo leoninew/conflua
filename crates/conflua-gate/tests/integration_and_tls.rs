@@ -127,6 +127,7 @@ impl SimulatedPc {
             &AuthHelloPayload {
                 server_device_id: self.server_device_id.clone(),
                 device_secret: self.secret.clone(),
+                ..Default::default()
             },
         )
         .unwrap();

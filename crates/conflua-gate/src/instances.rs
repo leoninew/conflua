@@ -18,6 +18,45 @@ use thiserror::Error;
 const INSTANCE_STORE_VERSION: u32 = 1;
 const SHA256_PREFIX: &str = "sha256:";
 const MIN_AUTO_REGISTER_SECRET_LEN: usize = 16;
+const MAX_APP_VERSION_LEN: usize = 64;
+const MAX_PLATFORM_META_LEN: usize = 32;
+
+/// Sanitized client metadata reported in `AuthHelloPayload`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TunnelClientMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+}
+
+impl TunnelClientMetadata {
+    pub fn sanitize(app_version: Option<&str>, platform: Option<&str>, arch: Option<&str>) -> Self {
+        Self {
+            app_version: sanitize_meta_value(app_version, MAX_APP_VERSION_LEN),
+            platform: sanitize_meta_value(platform, MAX_PLATFORM_META_LEN),
+            arch: sanitize_meta_value(arch, MAX_PLATFORM_META_LEN),
+        }
+    }
+}
+
+fn sanitize_meta_value(raw: Option<&str>, max_len: usize) -> Option<String> {
+    let cleaned: String = raw?
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(max_len)
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum InstanceStoreError {
@@ -49,6 +88,16 @@ pub struct InstanceRecord {
     pub updated_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_connected_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_disconnected_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_arch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +110,16 @@ pub struct InstanceSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<DateTime<Utc>>,
     pub secret_digest_hint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_connected_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_disconnected_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_arch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +178,11 @@ impl InstanceStore {
                     created_at: now,
                     updated_at: now,
                     revoked_at: None,
+                    last_connected_at: None,
+                    last_disconnected_at: None,
+                    last_app_version: None,
+                    last_platform: None,
+                    last_arch: None,
                 },
             );
         }
@@ -214,6 +278,11 @@ impl InstanceStore {
             created_at: now,
             updated_at: now,
             revoked_at: None,
+            last_connected_at: None,
+            last_disconnected_at: None,
+            last_app_version: None,
+            last_platform: None,
+            last_arch: None,
         };
 
         let mut guard = self.instances.write().unwrap_or_else(|p| p.into_inner());
@@ -309,11 +378,75 @@ impl InstanceStore {
                     updated_at: rec.updated_at,
                     revoked_at: rec.revoked_at,
                     secret_digest_hint: hint,
+                    last_connected_at: rec.last_connected_at,
+                    last_disconnected_at: rec.last_disconnected_at,
+                    last_app_version: rec.last_app_version.clone(),
+                    last_platform: rec.last_platform.clone(),
+                    last_arch: rec.last_arch.clone(),
                 }
             })
             .collect();
         out.sort_by(|a, b| a.server_device_id.cmp(&b.server_device_id));
         out
+    }
+
+    pub fn list_records(&self) -> Vec<InstanceRecord> {
+        let guard = self.instances.read().unwrap_or_else(|p| p.into_inner());
+        let mut out: Vec<InstanceRecord> = guard.values().cloned().collect();
+        out.sort_by(|a, b| a.server_device_id.cmp(&b.server_device_id));
+        out
+    }
+
+    /// Best-effort persistence of client version/platform metadata on tunnel connect.
+    pub fn record_tunnel_connected(
+        &self,
+        server_device_id: &str,
+        meta: &TunnelClientMetadata,
+        connected_at: DateTime<Utc>,
+    ) {
+        let mut guard = self.instances.write().unwrap_or_else(|p| p.into_inner());
+        let Some(rec) = guard.get_mut(server_device_id) else {
+            return;
+        };
+        rec.last_connected_at = Some(connected_at);
+        if meta.app_version.is_some() {
+            rec.last_app_version = meta.app_version.clone();
+        }
+        if meta.platform.is_some() {
+            rec.last_platform = meta.platform.clone();
+        }
+        if meta.arch.is_some() {
+            rec.last_arch = meta.arch.clone();
+        }
+        if let Err(err) = self.save_locked(&guard) {
+            tracing::warn!(
+                serverDeviceId = server_device_id,
+                path = ?self.path,
+                error = %err,
+                "persist tunnel connect metadata failed"
+            );
+        }
+    }
+
+    /// Best-effort persistence of disconnect timestamp when the active tunnel generation closes.
+    pub fn record_tunnel_disconnected(
+        &self,
+        server_device_id: &str,
+        disconnected_at: DateTime<Utc>,
+    ) {
+        let mut guard = self.instances.write().unwrap_or_else(|p| p.into_inner());
+        let Some(rec) = guard.get_mut(server_device_id) else {
+            return;
+        };
+        rec.last_disconnected_at = Some(disconnected_at);
+        if let Err(err) = self.save_locked(&guard) {
+            tracing::warn!(
+                serverDeviceId = server_device_id,
+                path = ?self.path,
+                error = %err,
+                "persist tunnel disconnect metadata failed"
+            );
+        }
     }
 
     pub fn has_active_instance(&self, server_device_id: &str) -> bool {
@@ -421,6 +554,11 @@ impl InstanceStore {
                 created_at: now,
                 updated_at: now,
                 revoked_at: None,
+                last_connected_at: None,
+                last_disconnected_at: None,
+                last_app_version: None,
+                last_platform: None,
+                last_arch: None,
             },
         );
         if let Err(err) = self.save_locked(&guard) {

@@ -71,6 +71,8 @@ struct ServeArgs {
     auto_register: Option<bool>,
     #[arg(long = "max-instances", value_name = "N")]
     max_instances: Option<usize>,
+    #[arg(long = "admin-path", value_name = "PATH")]
+    admin_path: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -191,6 +193,9 @@ fn build_serve_config(args: &ServeArgs) -> Result<GateConfig, String> {
     if let Some(v) = args.max_instances {
         cfg.max_registered_instances = v;
     }
+    if let Some(ref v) = args.admin_path {
+        cfg.admin.path = v.clone();
+    }
     Ok(cfg)
 }
 
@@ -273,6 +278,7 @@ fn run_serve(args: ServeArgs, stderr: &mut dyn Write) -> i32 {
             staticDir = %cfg.static_dir,
             portalDir = %cfg.portal_dir,
             docsDir = %cfg.docs_dir,
+            adminEnabled = cfg.admin_enabled(),
             "conflua gate starting"
         );
         let serve_res = gate.listen_and_serve(shutdown_signal()).await;
@@ -391,13 +397,27 @@ fn run_instance(action: InstanceCommand, stdout: &mut dyn Write, stderr: &mut dy
                 return print_json(stdout, stderr, &items);
             }
             for item in items {
+                let version = item.last_app_version.as_deref().unwrap_or("-");
+                let platform = match (&item.last_platform, &item.last_arch) {
+                    (Some(p), Some(a)) => format!("{p}/{a}"),
+                    (Some(p), None) => p.clone(),
+                    (None, Some(a)) => format!("-/{a}"),
+                    (None, None) => "-".to_string(),
+                };
+                let last_seen = item
+                    .last_connected_at
+                    .map(|ts| ts.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+                    .unwrap_or_else(|| "-".to_string());
                 let _ = writeln!(
                     stdout,
-                    "{}\t{}\t{}\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     item.server_device_id,
                     item.status,
                     item.updated_at.format("%Y-%m-%dT%H:%M:%SZ"),
-                    item.secret_digest_hint
+                    item.secret_digest_hint,
+                    version,
+                    platform,
+                    last_seen
                 );
             }
             0

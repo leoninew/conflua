@@ -12,6 +12,7 @@ use axum::Router;
 use conflua_protocol::{raw_request_path, ErrorCode};
 use tokio::net::TcpListener;
 
+use crate::admin::AdminHandler;
 use crate::config::GateConfig;
 use crate::http_error::write_error;
 use crate::instances::InstanceStore;
@@ -27,6 +28,7 @@ pub struct GateServer {
     registry: Arc<Registry>,
     broker: Arc<Broker>,
     proxy: Arc<ProxyHandler>,
+    admin: Option<Arc<AdminHandler>>,
     static_handler: Arc<StaticHandler>,
 }
 
@@ -57,6 +59,7 @@ impl GateServer {
             broker_for_cb.handle_pair_decision(server_id, decision);
         })));
         let proxy = Arc::new(ProxyHandler::new(cfg.clone(), Arc::clone(&registry)));
+        let admin = AdminHandler::new(cfg.clone(), Arc::clone(&store), Arc::clone(&registry));
 
         Ok(Arc::new(Self {
             cfg,
@@ -64,6 +67,7 @@ impl GateServer {
             registry,
             broker,
             proxy,
+            admin,
             static_handler,
         }))
     }
@@ -256,6 +260,14 @@ impl GateServer {
 
         if raw_path == "/api" || raw_path.starts_with("/api/") {
             return self.proxy.handle(req, peer_addr, is_tls, &req_host).await;
+        }
+
+        if let Some(ref admin) = self.admin {
+            if admin.matches_path(&raw_path) {
+                return admin
+                    .handle(&raw_path, req, peer_addr, is_tls, &req_host)
+                    .await;
+            }
         }
 
         self.static_handler

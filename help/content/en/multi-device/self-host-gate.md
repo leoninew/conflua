@@ -58,7 +58,20 @@ Pass `--trusted-proxy` so Gate recognizes forwarded HTTPS / WSS headers from you
 ./build/gate instance revoke ...
 ```
 
-## 4. Containers & Switching Desktop to Your Gate
+## 4. Read-Only Overview Page (Optional)
+
+To view connected PC online status, Conflua version breakdown, and platform/architecture distribution in a browser without SSHing into the server, configure both a **custom hidden path** and an **administrator token** (disabled by default when unset):
+
+```bash
+export CONFLUA_GATE_ADMIN_PATH="/_ops/your-secret-path"
+export CONFLUA_GATE_ADMIN_TOKEN="replace-with-a-random-secret-at-least-16-chars"
+```
+
+- Both `CONFLUA_GATE_ADMIN_PATH` (leading `/`, length 4–128, cannot collide with reserved prefixes like `/api`, `/gate`, `/tunnel`, `/portal`, `/docs`) and `CONFLUA_GATE_ADMIN_TOKEN` (at least 16 characters) must be set together; partial or invalid configuration fails fast on startup.
+- The page is strictly read-only, never linked from the portal/docs/sitemap, sends `noindex, nofollow` and `no-store`, and authenticates via `HttpOnly; SameSite=Strict` session cookies (or `Authorization: Bearer <token>` against `<path>/api/overview`).
+- Older clients that do not report metadata are grouped under `unknown` so legacy deployments are easy to spot.
+
+## 5. Containers & Switching Desktop to Your Gate
 
 - `gate/Dockerfile` and `gate/Dockerfile.cn` build a ready-to-run container image bundling the Web UI.
 - Once running, open **Settings → Connection → Gateways** on your host PC, add and enable `https://conflua.example.com`, and copy the new pairing link for your other PCs or phone.

@@ -60,6 +60,7 @@ async fn dial_mock_pc(
         &AuthHelloPayload {
             server_device_id: server_device_id.to_string(),
             device_secret: secret.to_string(),
+            ..Default::default()
         },
     )
     .expect("encode hello");

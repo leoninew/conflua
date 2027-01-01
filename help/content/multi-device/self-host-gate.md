@@ -58,7 +58,20 @@ cd .. && make gate-build
 ./build/gate instance revoke ...
 ```
 
-## 4. 容器部署与桌面端切换
+## 4. 只读运行总览页（可选）
+
+如果希望在浏览器里查看接入该网关的电脑在线状态、Conflua 版本分布与平台/架构分布（无需登录服务器敲 `instance list`），可通过环境变量或配置文件同时启用**自定义隐蔽路径**和**管理员口令**（未配置时默认完全关闭，不暴露任何入口）：
+
+```bash
+export CONFLUA_GATE_ADMIN_PATH="/_ops/your-secret-path"
+export CONFLUA_GATE_ADMIN_TOKEN="replace-with-a-random-secret-at-least-16-chars"
+```
+
+- 必须同时配置 `CONFLUA_GATE_ADMIN_PATH`（以 `/` 开头、长度 4–128、不得占用 `/api`、`/gate`、`/tunnel`、`/portal`、`/docs` 等系统前缀）与 `CONFLUA_GATE_ADMIN_TOKEN`（不少于 16 位字符），否则启动时直接校验失败。
+- 页面严格只读、不出现在门户/文档/站点地图中、带 `noindex, nofollow` 与 `no-store`，登录使用 `HttpOnly; SameSite=Strict` 会话 Cookie（也支持 `Authorization: Bearer <token>` 请求 `<path>/api/overview`）。
+- 未上报版本的老客户端会自动归类为 `unknown`（未上报旧版），便于排查存量版本升级进度。
+
+## 5. 容器部署与桌面端切换
 
 - `gate/` 目录下自带 `Dockerfile` 与 `Dockerfile.cn`，支持直接打容器镜像。
 - 网关启动后，在目标电脑的 **设置 → 连接 → 网关** 里添加并启用你的域名 `https://conflua.example.com`，再把生成的配对链接发给其他电脑或手机即可。

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::response::Response;
+use chrono::{DateTime, Utc};
 use conflua_protocol::{
     decode_frame, decode_json_payload, encode_json_frame, AuthErrorPayload, AuthHelloPayload,
     AuthOkPayload, FrameType, PairDecisionPayload, FLAG_FIN, HEARTBEAT_INTERVAL_SECONDS,
@@ -17,8 +18,8 @@ use conflua_protocol::{
 };
 use futures_util::{SinkExt, StreamExt};
 
-use crate::instances::InstanceStore;
-pub use session::TunnelSession;
+use crate::instances::{InstanceStore, TunnelClientMetadata};
+pub use session::{ActiveTunnelSnapshot, TunnelSession};
 pub use stream::{StreamError, StreamHandle, StreamMessage};
 
 pub type PairDecisionCallback = Arc<dyn Fn(&str, PairDecisionPayload) + Send + Sync>;
@@ -32,6 +33,15 @@ pub trait InstanceVerifier: Send + Sync {
         auto_register: bool,
         max_instances: usize,
     ) -> bool;
+    fn record_tunnel_connected(
+        &self,
+        _server_device_id: &str,
+        _meta: &TunnelClientMetadata,
+        _connected_at: DateTime<Utc>,
+    ) {
+    }
+    fn record_tunnel_disconnected(&self, _server_device_id: &str, _disconnected_at: DateTime<Utc>) {
+    }
 }
 
 impl InstanceVerifier for InstanceStore {
@@ -53,6 +63,19 @@ impl InstanceVerifier for InstanceStore {
             auto_register,
             max_instances,
         )
+    }
+
+    fn record_tunnel_connected(
+        &self,
+        server_device_id: &str,
+        meta: &TunnelClientMetadata,
+        connected_at: DateTime<Utc>,
+    ) {
+        InstanceStore::record_tunnel_connected(self, server_device_id, meta, connected_at);
+    }
+
+    fn record_tunnel_disconnected(&self, server_device_id: &str, disconnected_at: DateTime<Utc>) {
+        InstanceStore::record_tunnel_disconnected(self, server_device_id, disconnected_at);
     }
 }
 
@@ -138,6 +161,20 @@ impl Registry {
     pub fn get(&self, server_device_id: &str) -> Option<Arc<TunnelSession>> {
         let guard = self.state.read().unwrap_or_else(|p| p.into_inner());
         guard.tunnels.get(server_device_id).cloned()
+    }
+
+    pub fn active_snapshots(&self) -> Vec<ActiveTunnelSnapshot> {
+        let sessions: Vec<Arc<TunnelSession>> = {
+            let guard = self.state.read().unwrap_or_else(|p| p.into_inner());
+            guard.tunnels.values().cloned().collect()
+        };
+        let mut out: Vec<ActiveTunnelSnapshot> = sessions
+            .into_iter()
+            .filter(|sess| !sess.is_closed())
+            .map(|sess| sess.snapshot())
+            .collect();
+        out.sort_by(|a, b| a.server_device_id.cmp(&b.server_device_id));
+        out
     }
 
     pub fn close_all(&self) {
@@ -227,6 +264,15 @@ impl Registry {
             return;
         }
 
+        let client_meta = TunnelClientMetadata::sanitize(
+            hello.app_version.as_deref(),
+            hello.platform.as_deref(),
+            hello.arch.as_deref(),
+        );
+        let connected_at = Utc::now();
+        self.verifier
+            .record_tunnel_connected(&hello.server_device_id, &client_meta, connected_at);
+
         let (gen, previous, session, channels) = {
             let mut guard = self.state.write().unwrap_or_else(|p| p.into_inner());
             let entry = guard
@@ -239,6 +285,8 @@ impl Registry {
             let (session, channels) = TunnelSession::new(
                 hello.server_device_id.clone(),
                 gen,
+                connected_at,
+                client_meta.clone(),
                 self.cfg.clone(),
                 on_pair_decision,
             );
@@ -291,6 +339,9 @@ impl Registry {
             generation = gen,
             remoteAddr = %remote_str,
             replacedPrevious = previous.is_some(),
+            appVersion = client_meta.app_version.as_deref().unwrap_or("unknown"),
+            platform = client_meta.platform.as_deref().unwrap_or("unknown"),
+            arch = client_meta.arch.as_deref().unwrap_or("unknown"),
             "tunnel connected"
         );
 
@@ -298,7 +349,11 @@ impl Registry {
         session.run(ws_tx, ws_rx, channels).await;
 
         session.close(1000, "session ended");
-        self.remove_if_match(&hello.server_device_id, &session);
+        let removed_active = self.remove_if_match(&hello.server_device_id, &session);
+        if removed_active {
+            self.verifier
+                .record_tunnel_disconnected(&hello.server_device_id, Utc::now());
+        }
         tracing::info!(
             serverDeviceId = %hello.server_device_id,
             generation = gen,
@@ -306,7 +361,7 @@ impl Registry {
         );
     }
 
-    fn remove_if_match(&self, server_device_id: &str, session: &Arc<TunnelSession>) {
+    fn remove_if_match(&self, server_device_id: &str, session: &Arc<TunnelSession>) -> bool {
         let mut guard = self.state.write().unwrap_or_else(|p| p.into_inner());
         let matches = guard
             .tunnels
@@ -315,6 +370,7 @@ impl Registry {
         if matches {
             guard.tunnels.remove(server_device_id);
         }
+        matches
     }
 
     async fn reject_auth(&self, socket: &mut WebSocket, message: &str) {

@@ -1,6 +1,6 @@
 use crate::crypto::format_rfc3339_utc;
 use crate::protocol::{
-    build_access_result, build_auth_hello, build_device_auth_challenge_result,
+    build_access_result, build_auth_hello_with_metadata, build_device_auth_challenge_result,
     build_device_auth_exchange_result, build_pair_decision, build_ping, build_pong, decode_frame,
     decode_json_payload, FrameType, HEARTBEAT_INTERVAL_SECONDS, HEARTBEAT_TIMEOUT_SECONDS,
     MAX_CHUNK_BYTES, MAX_CONCURRENT_STREAMS, STREAM_WINDOW_BYTES,
@@ -393,7 +393,13 @@ impl RemoteAccessTunnelClient {
         generation: u64,
     ) -> Result<bool, String> {
         let (mut ws_sink, mut ws_source) = ws_stream.split();
-        let hello = build_auth_hello(&config.server_device_id, &config.device_secret);
+        let hello = build_auth_hello_with_metadata(
+            &config.server_device_id,
+            &config.device_secret,
+            Some(conflua_domain::VERSION),
+            Some(std::env::consts::OS),
+            Some(std::env::consts::ARCH),
+        );
         ws_sink
             .send(Message::Binary(hello.into()))
             .await
