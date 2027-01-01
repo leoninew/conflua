@@ -63,6 +63,31 @@
           :mobile="mobile"
           :desktop-shell="desktopShell"
         />
+        <AppTooltip
+          v-if="showAssistantButton"
+          :text="assistantTooltipText"
+          :shortcut="assistantShortcutKeys"
+        >
+          <button
+            ref="assistantHeaderButtonRef"
+            type="button"
+            class="icon-button assistant-header-button"
+            :class="{ 'is-active': assistantDrawerStore.open }"
+            data-testid="assistant-header-button"
+            :aria-label="t(assistantDrawerStore.open ? 'assistant.close' : 'assistant.open')"
+            :aria-expanded="assistantDrawerStore.open"
+            :aria-keyshortcuts="assistantAriaKeyshortcuts"
+            @click="assistantDrawerStore.toggle()"
+          >
+            <AppIcon name="bot" />
+            <span
+              v-if="hasDirectAssistantIndicator"
+              class="assistant-header-dot"
+              data-testid="assistant-header-dot"
+              aria-hidden="true"
+            />
+          </button>
+        </AppTooltip>
       </template>
     </header>
     <div
@@ -159,6 +184,11 @@
         @interrupt="handleMemberActivityInterrupt"
         @message="handleMemberActivityMessage"
       />
+      <GlobalAssistantDrawer
+        v-if="assistantDrawerKeepAliveVisible"
+        :mobile="mobile"
+        @close="assistantDrawerStore.close()"
+      />
     </main>
     <DesktopPeerModals v-if="desktopPeersEnabled" />
     <AppToasts />
@@ -209,6 +239,7 @@
   import AppMenu from "@/components/AppMenu.vue";
   import { resolveAppMenuVisibility } from "@/components/appMenuPolicy";
   import AppToasts from "@/components/AppToasts.vue";
+  import AppTooltip from "@/components/AppTooltip.vue";
   import DesktopExitDialog from "@/components/DesktopExitDialog.vue";
   import ShortcutsHelpDialog from "@/components/ShortcutsHelpDialog.vue";
   import { useVisualViewport } from "@/composables/useVisualViewport";
@@ -238,6 +269,7 @@
     useDesktopNavigationInset,
     useDesktopSidebarMounted,
   } from "@/domains/room/desktopSidebarState";
+  import { isDirectRoom } from "@/domains/room/projectDisplay";
   import RoomSwitcher from "@/domains/room/RoomSwitcher.vue";
   import { translateMessage } from "@/i18n";
   import {
@@ -245,6 +277,7 @@
     scheduleInitialAppFrameReady,
   } from "@/services/appFrameReadiness";
   import {
+    firstRouteParam,
     computeUnreadSummary,
     executeSoftRefresh,
     resolveActiveTitleRoomName,
@@ -266,7 +299,14 @@
   import { initDesktopContextMenuGuard } from "@/services/desktopContextMenuGuard";
   import { initDesktopShellUnreadBridge } from "@/services/desktopShellUx";
   import { useDocumentTitle } from "@/services/documentTitle";
-  import { provideShortcutsHelp, useKeyboardShortcut } from "@/services/keyboardShortcuts";
+  import {
+    formatAriaKeyshortcuts,
+    formatShortcutKeys,
+    hasBlockingModalOpen,
+    isShortcutRecording,
+    provideShortcutsHelp,
+    useKeyboardShortcut,
+  } from "@/services/keyboardShortcuts";
   import { publishUnreadSummary } from "@/services/messageAlerts";
   import { useBackHandler } from "@/services/mobileBack";
   import { onNetworkReconnect, useNetworkStatus } from "@/services/networkStatus";
@@ -283,7 +323,15 @@
   import type { RemotePeerTargetView } from "@/services/remotePeersApi";
   import { onDesktopShellReady } from "@/services/shell/desktopBridge";
   import { initUiZoom } from "@/services/uiZoom";
+  import {
+    hasDirectAssistantActivity,
+    hasOpenAssistantOverlay,
+    shouldCloseAssistantDrawer,
+    shouldShowAssistantButton,
+    useAssistantDrawerStore,
+  } from "@/stores/assistantDrawer";
   import { useChannelsStore } from "@/stores/channels";
+  import { useDirectChatStore } from "@/stores/directChat";
   import { useMemberActivityStore } from "@/stores/memberActivity";
   import { useNavigationActivity } from "@/stores/navigationActivity";
   import { usePreferencesStore } from "@/stores/preferences";
@@ -294,6 +342,9 @@
 
   const MemberActivityDrawer = defineAsyncComponent(
     () => import("@/domains/room/MemberActivityDrawer.vue"),
+  );
+  const GlobalAssistantDrawer = defineAsyncComponent(
+    () => import("@/domains/direct/GlobalAssistantDrawer.vue"),
   );
 
   const { t } = useI18n();
@@ -307,6 +358,10 @@
   const preferences = usePreferencesStore();
   const roomsStore = useRoomsStore();
   const channelsStore = useChannelsStore();
+  const directChatStore = useDirectChatStore();
+  const assistantDrawerStore = useAssistantDrawerStore();
+  const assistantHeaderButtonRef = ref<HTMLButtonElement>();
+  let assistantReturnFocusTarget: HTMLElement | null = null;
   const memberActivityStore = useMemberActivityStore();
   const uiOrder = useUiOrderStore();
   const activity = useNavigationActivity();
@@ -402,6 +457,10 @@
   useBackHandler(
     () => Boolean(activityTarget.value),
     () => memberActivityStore.close(),
+  );
+  useBackHandler(
+    () => assistantDrawerStore.open,
+    () => assistantDrawerStore.close(),
   );
   const isRemoteRoute = computed(
     () => currentRoute.name === "remote-picker" || currentRoute.name === "remote-pair",
@@ -592,6 +651,153 @@
       (remoteReady.value && remote.remoteMode.value && !desktopShell.value),
   );
 
+  const currentRoomForAssistant = computed(() => {
+    const roomId = currentRouteRoomId();
+    return roomId ? roomsStore.rooms.find((room) => room.id === roomId) : undefined;
+  });
+  const isCurrentRoomDirect = computed(() => isDirectRoom(currentRoomForAssistant.value));
+  const showAssistantButton = computed(() =>
+    shouldShowAssistantButton({
+      canRunWorkspaceSession: canRunWorkspaceSession.value,
+      routeName: currentRoute.name,
+      hasResolvedRoom: Boolean(currentRoomForAssistant.value),
+      isCurrentRoomDirect: isCurrentRoomDirect.value,
+    }),
+  );
+  const assistantDrawerKeepAliveVisible = computed(
+    () =>
+      assistantDrawerStore.open &&
+      !shouldCloseAssistantDrawer({
+        canRunWorkspaceSession: canRunWorkspaceSession.value,
+        routeName: currentRoute.name,
+        isCurrentRoomDirect: isCurrentRoomDirect.value,
+      }),
+  );
+  const directRoom = computed(() => roomsStore.rooms.find((room) => isDirectRoom(room)));
+  const hasDirectAssistantIndicator = computed(() => {
+    const room = directRoom.value;
+    if (!room || assistantDrawerStore.open) {
+      return false;
+    }
+    return hasDirectAssistantActivity({
+      directRoomId: room.id,
+      unreadRoomIds: activity.unread,
+      activeChannelIds: channelsStore.activeChannels(room.id).map((ch) => ch.id),
+      isChannelStreaming: (channelId) => directChatStore.isStreaming(channelId),
+      directEntries: directChatStore.entries,
+    });
+  });
+  const assistantShortcutKeys = computed(() =>
+    !mobileClient.value ? formatShortcutKeys("toggle-assistant") : [],
+  );
+  const assistantAriaKeyshortcuts = computed(() =>
+    !mobileClient.value ? formatAriaKeyshortcuts("toggle-assistant") : undefined,
+  );
+  const assistantTooltipText = computed(() =>
+    hasDirectAssistantIndicator.value
+      ? t("assistant.unreadOrStreamingHint")
+      : t(assistantDrawerStore.open ? "assistant.close" : "assistant.open"),
+  );
+
+  const currentRegularContextScope = computed(() => {
+    if (!showAssistantButton.value) {
+      return null;
+    }
+    const roomId = currentRouteRoomId();
+    if (!roomId) {
+      return null;
+    }
+    const channelId =
+      currentRoute.name === "channel"
+        ? firstRouteParam(currentRoute.params.channelId)
+        : channelsStore.entryChannelId(roomId);
+    return channelId ? `${roomId}:${channelId}` : roomId;
+  });
+
+  watch(
+    [() => currentRoute.name, isCurrentRoomDirect, canRunWorkspaceSession],
+    ([routeName, isDirect, allowed]) => {
+      if (
+        shouldCloseAssistantDrawer({
+          canRunWorkspaceSession: allowed,
+          routeName,
+          isCurrentRoomDirect: isDirect,
+        })
+      ) {
+        assistantDrawerStore.close();
+      }
+    },
+  );
+
+  watch(currentRegularContextScope, (nextScope, prevScope) => {
+    if (
+      nextScope &&
+      prevScope &&
+      nextScope !== prevScope &&
+      assistantDrawerStore.contextAttachmentDismissedScope !== null &&
+      assistantDrawerStore.contextAttachmentDismissedScope !== nextScope
+    ) {
+      assistantDrawerStore.restoreContextScope();
+    }
+  });
+
+  watch(activePeerId, () => {
+    assistantDrawerStore.reset();
+  });
+
+  watch(
+    () => assistantDrawerStore.open,
+    (isOpen, wasOpen) => {
+      if (isOpen && !wasOpen) {
+        assistantReturnFocusTarget =
+          typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : (assistantHeaderButtonRef.value ?? null);
+        return;
+      }
+      if (!isOpen && wasOpen) {
+        const restoreTarget = assistantReturnFocusTarget ?? assistantHeaderButtonRef.value;
+        assistantReturnFocusTarget = null;
+        if (showAssistantButton.value && restoreTarget && restoreTarget.isConnected) {
+          void nextTick(() => {
+            restoreTarget.focus();
+          });
+        }
+      }
+    },
+  );
+
+  useKeyboardShortcut(
+    "toggle-assistant",
+    () => {
+      assistantDrawerStore.toggle();
+    },
+    {
+      enabled: () => !mobileClient.value && showAssistantButton.value,
+    },
+  );
+
+  function handleAssistantEscape(event: KeyboardEvent): void {
+    if (
+      !assistantDrawerStore.open ||
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey ||
+      isShortcutRecording() ||
+      hasBlockingModalOpen() ||
+      hasOpenAssistantOverlay()
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    assistantDrawerStore.close();
+  }
+
   const settingsShortcutTarget = computed(
     () =>
       resolveAppMenuVisibility({
@@ -747,6 +953,7 @@
 
   onMounted(() => {
     mobileQuery.addEventListener("change", syncMobileViewport);
+    window.addEventListener("keydown", handleAssistantEscape);
     stopDesktopShellReady = onDesktopShellReady(updateDesktopShell);
     updateDesktopShell();
     stopUiZoom = initUiZoom();
@@ -799,6 +1006,7 @@
   onBeforeUnmount(() => {
     cancelInitialFrameReady?.();
     cancelInitialFrameReady = undefined;
+    window.removeEventListener("keydown", handleAssistantEscape);
     stopUiZoom?.();
     stopUiZoom = undefined;
     stopDesktopShellUnreadBridge?.();
@@ -956,6 +1164,25 @@
   }
   .app-header {
     flex-shrink: 0;
+  }
+  .assistant-header-button {
+    position: relative;
+    flex: none;
+  }
+  .assistant-header-button.is-active {
+    background: var(--selection-background);
+    color: hsl(var(--primary));
+  }
+  .assistant-header-dot {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: hsl(var(--new-message));
+    box-shadow: 0 0 0 2px hsl(var(--background));
+    pointer-events: none;
   }
   .app-network-banner {
     display: flex;

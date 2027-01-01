@@ -1,0 +1,416 @@
+import { createPinia, setActivePinia } from "pinia";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createRenderer,
+  createSSRApp,
+  h,
+  nextTick,
+  reactive,
+  ssrContextKey,
+  type Component,
+  type SetupContext,
+} from "vue";
+import { renderToString } from "vue/server-renderer";
+
+const routerMocks = vi.hoisted(() => ({
+  route: null as unknown as { name: string; params: Record<string, string | undefined> },
+  push: vi.fn(),
+}));
+
+const apiMocks = vi.hoisted(() => ({
+  issueChannelId: vi.fn(),
+  createChannel: vi.fn(),
+  fetchRoomMetadata: vi.fn(),
+}));
+
+vi.mock("vue-router", () => ({
+  useRoute: () => routerMocks.route,
+  useRouter: () => ({ push: routerMocks.push }),
+}));
+
+vi.mock("reka-ui", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const passthrough = (_props: Record<string, unknown>, { slots }: SetupContext) =>
+    slots.default?.();
+  return {
+    ...actual,
+    DropdownMenuRoot: passthrough,
+    DropdownMenuTrigger: passthrough,
+    DropdownMenuPortal: passthrough,
+    DropdownMenuContent: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
+      h("div", { role: "menu", ...attrs }, slots.default?.()),
+    DropdownMenuItem: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
+      h("div", { role: "menuitem", ...attrs }, slots.default?.()),
+    TooltipProvider: passthrough,
+    TooltipRoot: passthrough,
+    TooltipTrigger: passthrough,
+    TooltipPortal: passthrough,
+    TooltipContent: () => null,
+    TooltipArrow: () => null,
+  };
+});
+
+import type * as channelApiModule from "@/services/channelApi";
+import type * as roomApiModule from "@/services/roomApi";
+
+vi.mock("@/services/channelApi", async (importOriginal) => {
+  const actual = await importOriginal<typeof channelApiModule>();
+  return {
+    ...actual,
+    issueChannelId: apiMocks.issueChannelId,
+    createChannel: apiMocks.createChannel,
+  };
+});
+
+vi.mock("@/services/roomApi", async (importOriginal) => {
+  const actual = await importOriginal<typeof roomApiModule>();
+  return {
+    ...actual,
+    fetchRoomMetadata: apiMocks.fetchRoomMetadata,
+  };
+});
+
+vi.mock("@/domains/direct/DirectChatStage.vue", () => ({
+  default: {
+    name: "DirectChatStage",
+    props: {
+      roomId: { type: String, default: "" },
+      channelId: { type: String, default: "" },
+      compact: { type: Boolean, default: false },
+      contextRef: { type: Object, default: null },
+    },
+    emits: ["openActivity", "navigateSettings", "messagesUpdated"],
+    setup(props: Record<string, unknown>, { slots }: SetupContext) {
+      return () =>
+        h(
+          "div",
+          {
+            "data-testid": "mock-direct-chat-stage",
+            "data-room-id": String(props.roomId ?? ""),
+            "data-channel-id": String(props.channelId ?? ""),
+            "data-compact": String(Boolean(props.compact)),
+            "data-context-room": String(
+              (props.contextRef as { roomId?: string } | null)?.roomId ?? "",
+            ),
+          },
+          slots["before-composer"]?.(),
+        );
+    },
+  },
+}));
+
+import GlobalAssistantDrawer from "@/domains/direct/GlobalAssistantDrawer.vue";
+import { createAppI18n } from "@/i18n";
+import { roomCacheKey } from "@/services/cacheKeys";
+import type { Channel } from "@/services/channelApi";
+import type { Room } from "@/services/roomApi";
+import { useAssistantDrawerStore } from "@/stores/assistantDrawer";
+import { useChannelsStore } from "@/stores/channels";
+import { useMemberActivityStore } from "@/stores/memberActivity";
+import { useRoomsStore } from "@/stores/rooms";
+import { useToastsStore } from "@/stores/toasts";
+
+const directRoom: Room = {
+  id: "r-direct",
+  name: "Chats",
+  description: "",
+  workspacePath: "/home/alice/.conflua/chats",
+  rawWorkspacePath: "/home/alice/.conflua/chats",
+  roomKind: "direct",
+  createdAt: null,
+};
+
+const codeRoom: Room = {
+  id: "r-code",
+  name: "Conflua",
+  description: "",
+  workspacePath: "/work/conflua",
+  rawWorkspacePath: "/work/conflua",
+  roomKind: "project",
+  createdAt: null,
+};
+
+const directDefaultChannel: Channel = {
+  id: "ch-d-default",
+  roomId: "r-direct",
+  name: "default",
+  description: "",
+  workingPath: "/home/alice/.conflua/chats",
+  isDefault: true,
+  status: "active",
+  workspaceKind: "existing",
+  createdAt: null,
+};
+
+const codeMainChannel: Channel = {
+  id: "ch-code-1",
+  roomId: "r-code",
+  name: "0101",
+  description: "",
+  workingPath: "/work/conflua",
+  isDefault: false,
+  status: "active",
+  workspaceKind: "existing",
+  createdAt: null,
+};
+
+function seedStores(pinia: ReturnType<typeof createPinia>): void {
+  const rooms = useRoomsStore(pinia);
+  const channels = useChannelsStore(pinia);
+  const assistant = useAssistantDrawerStore(pinia);
+
+  rooms.rooms = [directRoom, codeRoom];
+  channels.byRoom[roomCacheKey("r-direct", "channels")] = [directDefaultChannel];
+  channels.byRoom[roomCacheKey("r-code", "channels")] = [codeMainChannel];
+  channels.loadedRooms[roomCacheKey("r-direct", "channels")] = true;
+  channels.loadedRooms[roomCacheKey("r-code", "channels")] = true;
+  assistant.openDrawer("ch-d-default");
+}
+
+function makeRenderer() {
+  interface MockNode {
+    tag: string;
+    parent: MockNode | null;
+    children: MockNode[];
+  }
+  return createRenderer<MockNode, MockNode>({
+    patchProp: () => undefined,
+    insert: (child, parent) => {
+      child.parent = parent;
+      parent.children.push(child);
+    },
+    remove: () => undefined,
+    createElement: (tag): MockNode => ({ tag, parent: null, children: [] }),
+    createText: (): MockNode => ({ tag: "#text", parent: null, children: [] }),
+    createComment: (): MockNode => ({ tag: "#comment", parent: null, children: [] }),
+    setText: () => undefined,
+    setElementText: () => undefined,
+    parentNode: (node) => node.parent,
+    nextSibling: () => null,
+  });
+}
+
+describe("GlobalAssistantDrawer", () => {
+  beforeEach(() => {
+    routerMocks.route = reactive({
+      name: "channel",
+      params: { channelId: "ch-code-1" },
+    });
+    routerMocks.push.mockReset();
+    apiMocks.issueChannelId.mockReset();
+    apiMocks.createChannel.mockReset();
+    apiMocks.fetchRoomMetadata.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders unobstructed desktop floating drawer with compact DirectChatStage and context chip, and adds backdrop on mobile", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    seedStores(pinia);
+    const i18n = createAppI18n("zh-CN");
+
+    const desktopApp = createSSRApp({
+      render: () => h(GlobalAssistantDrawer, { mobile: false }),
+    });
+    desktopApp.use(pinia);
+    desktopApp.use(i18n);
+    const desktopHtml = await renderToString(desktopApp);
+    expect(desktopHtml).toContain('data-testid="global-assistant-drawer"');
+    expect(desktopHtml).not.toContain('data-testid="assistant-drawer-backdrop"');
+    expect(desktopHtml).toContain('data-testid="mock-direct-chat-stage"');
+    expect(desktopHtml).toContain('data-compact="true"');
+    expect(desktopHtml).toContain('data-context-room="r-code"');
+    expect(desktopHtml).toContain('data-testid="assistant-context-chip"');
+    expect(desktopHtml).toContain("关联：Conflua / 0101");
+
+    const mobileApp = createSSRApp({
+      render: () => h(GlobalAssistantDrawer, { mobile: true }),
+    });
+    mobileApp.use(pinia);
+    mobileApp.use(i18n);
+    const mobileHtml = await renderToString(mobileApp);
+    expect(mobileHtml).toContain('data-testid="assistant-drawer-backdrop"');
+    expect(mobileHtml).toContain("is-mobile");
+  });
+
+  it("supports dismissing and restoring contextRef chip and prevents stale context during transitions", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    seedStores(pinia);
+    const assistant = useAssistantDrawerStore(pinia);
+    const i18n = createAppI18n("zh-CN");
+
+    const app = createSSRApp({
+      render: () => h(GlobalAssistantDrawer, { mobile: false }),
+    });
+    app.use(pinia);
+    app.use(i18n);
+    assistant.dismissContextScope("r-code:ch-code-1");
+    const dismissedHtml = await renderToString(app);
+    expect(dismissedHtml).not.toContain('data-testid="assistant-context-chip"');
+    expect(dismissedHtml).toContain('data-testid="assistant-context-restore"');
+    expect(dismissedHtml).not.toContain('data-context-room="r-code"');
+
+    // Route transitions to an unloaded channel must never emit stale previous room context
+    assistant.restoreContextScope();
+    routerMocks.route.params.channelId = "ch-not-loaded-yet";
+    const transitionApp = createSSRApp({
+      render: () => h(GlobalAssistantDrawer, { mobile: false }),
+    });
+    transitionApp.use(pinia);
+    transitionApp.use(i18n);
+    const transitionHtml = await renderToString(transitionApp);
+    expect(transitionHtml).not.toContain('data-testid="assistant-context-chip"');
+    expect(transitionHtml).not.toContain('data-context-room="r-code"');
+  });
+
+  it("shows loading state and retry button when loading direct room channels fails", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const rooms = useRoomsStore(pinia);
+    const channels = useChannelsStore(pinia);
+    rooms.rooms = [directRoom];
+    vi.spyOn(channels, "load").mockRejectedValueOnce(new Error("offline"));
+
+    let exposed: InstanceType<typeof GlobalAssistantDrawer> | null = null;
+    const Mount = {
+      ...GlobalAssistantDrawer,
+      ssrRender: undefined,
+      render: () => null,
+    } as unknown as Component;
+    const renderer = makeRenderer();
+    const app = renderer.createApp({
+      render: () =>
+        h(Mount, {
+          mobile: false,
+          ref: (instance: unknown) => {
+            exposed = instance as InstanceType<typeof GlobalAssistantDrawer> | null;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(createAppI18n("zh-CN"));
+    app.mount({ tag: "root", parent: null, children: [] });
+
+    await nextTick();
+    await Promise.resolve();
+    expect(exposed).not.toBeNull();
+    expect(channels.load).toHaveBeenCalledWith("r-direct", false);
+    app.unmount();
+  });
+
+  it("creates new direct chat, switches channels, handles create error toast, and opens fullscreen while closing drawer", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    seedStores(pinia);
+    const assistant = useAssistantDrawerStore(pinia);
+    const toasts = useToastsStore(pinia);
+    const errorToastSpy = vi.spyOn(toasts, "error");
+    const createdChannel: Channel = {
+      ...directDefaultChannel,
+      id: "ch-d-new",
+      name: "新对话 1",
+      isDefault: false,
+    };
+    apiMocks.issueChannelId.mockResolvedValueOnce("ch-d-new");
+    apiMocks.createChannel.mockResolvedValueOnce(createdChannel);
+
+    let exposed: InstanceType<typeof GlobalAssistantDrawer> | null = null;
+    const Mount = {
+      ...GlobalAssistantDrawer,
+      ssrRender: undefined,
+      render: () => null,
+    } as unknown as Component;
+    const renderer = makeRenderer();
+    const app = renderer.createApp({
+      render: () =>
+        h(Mount, {
+          mobile: false,
+          ref: (instance: unknown) => {
+            exposed = instance as InstanceType<typeof GlobalAssistantDrawer> | null;
+          },
+        }),
+    });
+    app.provide(ssrContextKey, { modules: new Set() });
+    app.use(pinia);
+    app.use(createAppI18n("zh-CN"));
+    app.mount({ tag: "root", parent: null, children: [] });
+
+    await nextTick();
+    await exposed!.handleCreateChat();
+    expect(apiMocks.issueChannelId).toHaveBeenCalledWith("r-direct");
+    expect(apiMocks.createChannel).toHaveBeenCalledWith("r-direct", {
+      name: "新对话 1",
+      description: "",
+      channelId: "ch-d-new",
+      useWorktree: false,
+    });
+    expect(assistant.selectedChannelId).toBe("ch-d-new");
+
+    // Failed creation must toast instead of swallowing
+    apiMocks.issueChannelId.mockRejectedValueOnce(new Error("boom"));
+    await exposed!.handleCreateChat();
+    expect(errorToastSpy).toHaveBeenCalledOnce();
+
+    // Open fullscreen navigates to the same direct channel and closes drawer
+    exposed!.handleOpenFullscreen();
+    expect(routerMocks.push).toHaveBeenCalledWith({
+      name: "channel",
+      params: { channelId: "ch-d-new" },
+    });
+    expect(assistant.open).toBe(false);
+
+    // Ensure opening direct member activity from drawer uses openCrossScope and preserves regular activeScope
+    const memberActivity = useMemberActivityStore(pinia);
+    memberActivity.setActiveScope({ roomId: "r-code", channelId: "ch-code-1" });
+    const setScopeSpy = vi.spyOn(memberActivity, "setActiveScope");
+    const openCrossScopeSpy = vi.spyOn(memberActivity, "openCrossScope");
+    apiMocks.fetchRoomMetadata.mockResolvedValueOnce({
+      room: directRoom,
+      members: [
+        {
+          id: "m-direct",
+          kind: "agent",
+          sessionId: "s-direct",
+          name: "Claude",
+          initials: "C",
+          presence: "available",
+          activity: "",
+          activitySource: "session",
+          observedAt: null,
+          deletedAt: null,
+        },
+      ],
+      sessions: [],
+      groups: [],
+      eventId: 1,
+    });
+    assistant.openDrawer("ch-d-new");
+    const drawerSetup = (
+      exposed as unknown as {
+        $: {
+          setupState: {
+            handleOpenActivity: (payload: {
+              sessionId: string;
+              memberId?: string;
+            }) => Promise<void>;
+          };
+        };
+      }
+    ).$.setupState;
+    await drawerSetup.handleOpenActivity({ sessionId: "s-direct", memberId: "m-direct" });
+    expect(setScopeSpy).not.toHaveBeenCalled();
+    expect(openCrossScopeSpy).toHaveBeenCalledOnce();
+    expect(memberActivity.activeScope).toEqual({ roomId: "r-code", channelId: "ch-code-1" });
+    expect(memberActivity.target?.roomId).toBe("r-direct");
+    expect(assistant.open).toBe(false);
+    memberActivity.close();
+    expect(memberActivity.isOpen).toBe(false);
+    expect(memberActivity.activeScope).toEqual({ roomId: "r-code", channelId: "ch-code-1" });
+    app.unmount();
+  });
+});

@@ -12,6 +12,7 @@ import {
   type Member,
   type RoomSnapshot,
 } from "@/services/roomApi";
+import { useAssistantDrawerStore } from "@/stores/assistantDrawer";
 import { useRoomsStore } from "@/stores/rooms";
 import { useToastsStore } from "@/stores/toasts";
 
@@ -44,12 +45,16 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
   const toasts = useToastsStore();
 
   const targetsByRoom = ref<Record<string, MemberActivityTargetState>>({});
+  const overrideTarget = ref<MemberActivityTargetState | null>(null);
   const activeScope = ref<MemberActivityScopeRef | null>(null);
   const pendingInterruptKeys = ref<string[]>([]);
   const pendingMessageRequest = ref<MemberActivityMessageRequest | null>(null);
   let generation = 0;
 
   const target = computed<MemberActivityTargetState | null>(() => {
+    if (overrideTarget.value) {
+      return overrideTarget.value;
+    }
     const scope = activeScope.value;
     if (!scope) {
       return null;
@@ -93,14 +98,42 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
     ) {
       return false;
     }
+    overrideTarget.value = null;
     setRoomTarget(next.roomId, {
       ...next,
       member: { ...next.member },
     });
+    // Strictly mutually exclusive with the global assistant drawer.
+    useAssistantDrawerStore().close();
+    return true;
+  }
+
+  /**
+   * Opens a member activity drawer from another room (e.g. GlobalAssistantDrawer inspecting
+   * the built-in direct room) without mutating the current workspace `activeScope`.
+   */
+  function openCrossScope(next: MemberActivityTargetState): boolean {
+    if (
+      !next.roomId ||
+      !next.channelId ||
+      isExternalMember(next.member) ||
+      !canOpenMemberActivity(next.member)
+    ) {
+      return false;
+    }
+    overrideTarget.value = {
+      ...next,
+      member: { ...next.member },
+    };
+    useAssistantDrawerStore().close();
     return true;
   }
 
   function close(): void {
+    if (overrideTarget.value) {
+      overrideTarget.value = null;
+      return;
+    }
     const scope = activeScope.value;
     if (!scope) {
       return;
@@ -109,6 +142,15 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
   }
 
   function closeForMember(roomId: string, channelId: string, memberId: string): void {
+    const override = overrideTarget.value;
+    if (
+      override &&
+      override.roomId === roomId &&
+      override.channelId === channelId &&
+      override.member.id === memberId
+    ) {
+      overrideTarget.value = null;
+    }
     const current = targetsByRoom.value[roomId];
     if (current && current.channelId === channelId && current.member.id === memberId) {
       setRoomTarget(roomId, null);
@@ -218,9 +260,25 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
           const metadata = await fetchRoomMetadata(current.roomId, undefined, current.channelId);
           if (generation === requestGeneration) {
             roomsStore.syncMetadata(metadata, current.channelId);
+            const updated = metadata.members.find((item) => item.id === current.member.id);
+            if (
+              overrideTarget.value &&
+              overrideTarget.value.roomId === current.roomId &&
+              overrideTarget.value.channelId === current.channelId
+            ) {
+              if (!updated || isExternalMember(updated) || !canOpenMemberActivity(updated)) {
+                overrideTarget.value = null;
+              } else {
+                overrideTarget.value = {
+                  ...overrideTarget.value,
+                  member: { ...updated },
+                  sessionName: memberSessionName(updated, metadata.members, metadata.sessions),
+                  runtime: memberSessionRuntime(updated, metadata.members, metadata.sessions),
+                };
+              }
+            }
             const saved = targetsByRoom.value[current.roomId];
             if (saved && saved.channelId === current.channelId) {
-              const updated = metadata.members.find((item) => item.id === saved.member.id);
               if (!updated || isExternalMember(updated) || !canOpenMemberActivity(updated)) {
                 setRoomTarget(current.roomId, null);
               } else {
@@ -247,6 +305,7 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
   function reset(): void {
     generation += 1;
     targetsByRoom.value = {};
+    overrideTarget.value = null;
     activeScope.value = null;
     pendingInterruptKeys.value = [];
     pendingMessageRequest.value = null;
@@ -255,11 +314,13 @@ export const useMemberActivityStore = defineStore("memberActivity", () => {
   return {
     target,
     targetsByRoom,
+    overrideTarget,
     activeScope,
     pendingMessageRequest,
     isOpen,
     interrupting,
     open,
+    openCrossScope,
     close,
     closeForMember,
     setActiveScope,

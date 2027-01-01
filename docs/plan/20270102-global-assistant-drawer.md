@@ -1,14 +1,14 @@
 # Plan / 计划：global-assistant-drawer
 
-最后修改时间: 2027-01-02 00:20:00
+最后修改时间: 2027-01-02 02:26:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Intent basis / 意图依据
 
-- 意图文档：`docs/intent/20270102-global-assistant-drawer.md`（状态：`Draft`，前置依赖意图 1–3 验收提交，来源频道 `0SQ6VNN8406ZX` `seq: 9, 11, 13`）
+- 意图文档：`docs/intent/20270102-global-assistant-drawer.md`（状态：`Accepted`，前置依赖意图 1–3 验收提交，来源频道 `0SQ6VNN8406ZX` `seq: 9, 11, 13`）
 - 覆盖验收编号：`A01`–`A06`
 - 频道主任务：`T10`（依赖 `T6`）
 

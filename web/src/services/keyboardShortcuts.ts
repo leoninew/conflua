@@ -28,6 +28,7 @@ export type ShortcutId =
   | "switch-tab-tasks"
   | "toggle-left-sidebar"
   | "toggle-right-panel"
+  | "toggle-assistant"
   | "open-settings"
   | "show-shortcuts";
 
@@ -160,6 +161,15 @@ export const PC_SHORTCUTS: readonly ShortcutDefinition[] = [
     code: "Backslash",
     keyFallback: "\\",
     mod: true,
+  },
+  {
+    id: "toggle-assistant",
+    group: "workspace",
+    labelKey: "shortcuts.actions.toggleAssistant",
+    code: "KeyA",
+    keyFallback: "a",
+    mod: true,
+    shift: true,
   },
   {
     id: "open-settings",

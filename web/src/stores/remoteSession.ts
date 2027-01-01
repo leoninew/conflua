@@ -1,6 +1,7 @@
 import type { Pinia } from "pinia";
 
 import { onRemoteInstanceChange } from "@/services/remoteContext";
+import { useAssistantDrawerStore } from "@/stores/assistantDrawer";
 import { useChannelsStore } from "@/stores/channels";
 import { useDirectChatStore } from "@/stores/directChat";
 import { useMemberActivityStore } from "@/stores/memberActivity";
@@ -14,6 +15,7 @@ import { useUiOrderStore } from "@/stores/uiOrder";
 
 export function resetInstanceStores(pinia?: Pinia): void {
   useNavigationActivity(pinia).reset();
+  useAssistantDrawerStore(pinia).reset();
   useMemberActivityStore(pinia).reset();
   useRoomsStore(pinia).reset();
   useChannelsStore(pinia).reset();

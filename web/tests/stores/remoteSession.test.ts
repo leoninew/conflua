@@ -10,6 +10,7 @@ import {
 } from "@/services/remoteContext";
 import { fetchMemberModels, fetchSessionModels } from "@/services/roomApi";
 import type * as roomApi from "@/services/roomApi";
+import { useAssistantDrawerStore } from "@/stores/assistantDrawer";
 import { useChannelsStore } from "@/stores/channels";
 import { useDirectChatStore } from "@/stores/directChat";
 import { useNavigationActivity } from "@/stores/navigationActivity";
@@ -92,6 +93,7 @@ describe("remote instance store isolation & reset", () => {
 
       const rooms = useRoomsStore();
       const channels = useChannelsStore();
+      const assistantDrawer = useAssistantDrawerStore();
       const directChat = useDirectChatStore();
       const activity = useNavigationActivity();
       const panels = usePanelPreferencesStore();
@@ -109,6 +111,8 @@ describe("remote instance store isolation & reset", () => {
       uiOrder.memberTrees = { [`${snapshot.room.id}:ch-1`]: ["member:m1"] };
       uiOrder.loaded = true;
       channels.loadedRooms[channelCacheKey(snapshot.room.id, "channel-default")] = true;
+      assistantDrawer.openDrawer("direct-ch-1");
+      assistantDrawer.dismissContextScope(`${snapshot.room.id}:channel-default`);
       directChat.applyStreamEvent({
         type: "direct_stream_started",
         channelId: "direct-ch-1",
@@ -162,6 +166,9 @@ describe("remote instance store isolation & reset", () => {
       expect(rooms.rooms).toEqual([]);
       expect(rooms.snapshots).toEqual({});
       expect(channels.loadedRooms).toEqual({});
+      expect(assistantDrawer.open).toBe(false);
+      expect(assistantDrawer.selectedChannelId).toBeUndefined();
+      expect(assistantDrawer.contextAttachmentDismissedScope).toBeNull();
       expect(directChat.entries).toEqual({});
       expect(activity.unread.size).toBe(0);
       expect(panels.collapsed).toEqual({ navigation: false, details: true });

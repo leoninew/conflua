@@ -142,8 +142,8 @@ describe("keyboardShortcuts", () => {
     }
   }
 
-  it("defines all 13 PC shortcuts aligned with the rev2 default binding table", () => {
-    expect(PC_SHORTCUTS).toHaveLength(13);
+  it("defines all 14 PC shortcuts aligned with the rev2 default binding table", () => {
+    expect(PC_SHORTCUTS).toHaveLength(14);
 
     const expected: Record<ShortcutId, { win: string; mac: string; code: string }> = {
       "switch-project": { win: "Ctrl + K", mac: "⌘K", code: "KeyK" },
@@ -157,6 +157,7 @@ describe("keyboardShortcuts", () => {
       "switch-tab-tasks": { win: "Alt + 2", mac: "⌥2", code: "Digit2" },
       "toggle-left-sidebar": { win: "Ctrl + B", mac: "⌘B", code: "KeyB" },
       "toggle-right-panel": { win: "Ctrl + \\", mac: "⌘\\", code: "Backslash" },
+      "toggle-assistant": { win: "Ctrl + Shift + A", mac: "⌘⇧A", code: "KeyA" },
       "open-settings": { win: "Ctrl + ,", mac: "⌘,", code: "Comma" },
       "show-shortcuts": { win: "Ctrl + /", mac: "⌘/", code: "Slash" },
     };

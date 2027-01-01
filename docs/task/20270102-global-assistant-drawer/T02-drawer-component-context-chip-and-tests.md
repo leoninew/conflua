@@ -1,10 +1,10 @@
 # Task / 子任务 T02：drawer-component-context-chip-and-tests
 
-最后修改时间: 2027-01-02 00:20:00
+最后修改时间: 2027-01-02 02:26:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Scope and plan / 范围与方案
 
@@ -31,7 +31,25 @@ Draft
 
 ## Delivery and evidence / 交付与验证证据
 
-- 工作区与基线：待实施
-- 实际变更与偏差：待实施
-- 检查结果：待实施
-- 风险与阻塞：无
+- 工作区与基线：`/Users/hui/Documents/SourceCodes/conflua`，基于 T01 工作区（基线 `develop @ a998e9ac`；严守 `web/**` 边界，未修改 `crates/**` / `src/`，未执行 `git commit`）。
+- 实际变更与偏差：
+  - 新增 `web/src/domains/direct/assistantContextRef.ts`：纯函数 `resolveAssistantContextRef`（兼容 `/channel/:channelId` 与 `/room/:roomId`，校验 `!isDirectRoom`、`channel.roomId === room.id` 且仅在双方就绪时返回，杜绝路由过渡期发出过期旧上下文）、`assistantContextScopeKey`、`nextAssistantChatName`。
+  - 新增 `web/src/domains/direct/GlobalAssistantDrawer.vue`：
+    - 桌面端（`> 720px`）无遮罩右侧轻悬浮抽屉（宽 `440px`，`z-index: 20`，严格低于 Popover Portal `z-index: 50`、`AppMenu` 与 `AppDialog`），不阻断左侧项目操作；
+    - 移动端（`<= 720px`）全宽覆盖抽屉 + 轻遮罩（`.assistant-drawer-backdrop`），适配 `--app-viewport-height` / `--app-viewport-offset-top` 与 `safe-area-inset-*` 及 `44px` 触控热区；
+    - 极简顶栏：Reka UI `DropdownMenu` 对话切换器（`z-index: 50`）+ `+ 新建对话`（调用 `issueChannelId(room.id)` + `channelsStore.create` 并即时切入，失败经 `describeApiError` + `toasts.error` 提示）+ 「全屏打开」（跳转 `{ name: "channel", params: { channelId } }` 并收起抽屉，保留 Gate `device` query）+ 关闭（`×`）；
+    - 未就绪时自动触发 `roomsStore.load()` / `channelsStore.load(room.id, force)` 并呈现加载态与失败重试按钮；
+    - 100% 复用 `DirectChatStage`（`compact` 模式，默认 `externalStream=false` 自管理同源 `useDirectChatStore` 与 SSE）；通过 `handleMessagesUpdated` 调 `activity.presented` 清理未读提示点；`@open-activity` 拉取或读取 `roomsStore.snapshots[snapshotKey]` 并调用 `memberActivityStore.open`（自动互斥收起管家抽屉）；`@navigate-settings` 跳设置页并收起抽屉；
+    - `#before-composer` 插槽渲染可一键关闭/恢复的「当前项目 / 频道」上下文轻感知胶囊，开启时透传只读 `contextRef`，点 `×` 后停止透传并显示恢复入口。
+  - 更新 `web/src/App.vue`：在 `<main>` 顶层与 `MemberActivityDrawer` 同级异步挂载 `<GlobalAssistantDrawer />`，并在抽屉打开/关闭时保存与恢复焦点至触发按钮或此前聚焦元素。
+  - 补齐 `web/src/i18n/{zh-CN,en}.ts` 的 `assistant.*` 双语文案；新增 `web/tests/domains/direct/{assistantContextRef,GlobalAssistantDrawer}.test.ts`。
+  - 偏差说明：无实质偏差。
+- 检查结果（`cd web && corepack pnpm`）：
+  - `typecheck` (`vue-tsc --build`)：PASS
+  - `lint` (`eslint .`)：PASS
+  - `format` (`prettier --check .`)：PASS
+  - 定向 `--silent=false` 零警告核验（`assistantContextRef` / `GlobalAssistantDrawer` / `i18n` / `assistantDrawer`）：`4 passed (4)`，`16 passed (16)`，`0` `[Vue warn]`
+  - 全量 `test`：`244 passed (244)`，`1600 passed (1600)`，`0` `[Vue warn]`
+  - `build`：`✓ built in 41.99s`（异步分包 `GlobalAssistantDrawer-BRtLzU9E.js` `9.31 kB` / gzip `3.36 kB`）
+  - `git diff --check -- web/`：PASS
+- 风险与阻塞：无。
