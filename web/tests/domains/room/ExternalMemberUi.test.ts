@@ -304,6 +304,8 @@ describe("External member UI (T03)", () => {
     expect(html).toContain("setup-external-option");
     expect(html).toContain("以非托管外部会话接入（不接管终端进程）");
     expect(html).toContain('aria-checked="true"');
+    expect(html).not.toContain("field-hint");
+    expect(html).not.toContain("勾选后仅通过收件箱投递消息");
 
     // Verify state defaults to false and resets cleanly on context/runtime reset
     const scope = effectScope();

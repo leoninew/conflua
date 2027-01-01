@@ -35,19 +35,27 @@
 
 .setup-external-option {
   display: grid;
-  gap: 4px;
-  padding: 8px 10px;
-  border: 1px solid hsl(var(--border));
-  border-radius: 6px;
-  background: hsl(var(--muted) / 0.35);
+  justify-items: start;
+  padding-top: 4px;
 }
 
-.setup-external-checkbox {
-  justify-content: flex-start;
+.setup-external-option .setup-external-checkbox,
+.setup-external-option .setup-external-checkbox[data-state="checked"] {
+  justify-self: start;
   gap: 8px;
+  min-height: 28px;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  color: hsl(var(--foreground));
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
-  color: hsl(var(--foreground));
+  text-align: start;
+}
+
+.setup-external-option .setup-external-checkbox:focus-visible {
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: 2px;
 }
 
 .member-session-dialog .field-hint {

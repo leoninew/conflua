@@ -384,8 +384,6 @@ export default {
     loadMoreSessions: "Load more",
     externalSessionLabel:
       "Attach as unmanaged external session (do not take over terminal process)",
-    externalSessionHint:
-      "Mentions are delivered to the inbox only. Conflua will not spawn, resume, or close the external terminal process.",
     workspacePath: "Workspace path",
     clearPath: "Clear workspace path",
     browsePath: "Browse",

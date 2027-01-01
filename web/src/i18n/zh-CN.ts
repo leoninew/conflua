@@ -377,7 +377,6 @@ export default {
     unavailableSessions: "不可用会话",
     loadMoreSessions: "加载更多",
     externalSessionLabel: "以非托管外部会话接入（不接管终端进程）",
-    externalSessionHint: "勾选后仅通过收件箱投递消息，Conflua 不会启动、恢复或关闭该外部终端进程。",
     workspacePath: "工作目录",
     clearPath: "清空工作目录",
     browsePath: "浏览",

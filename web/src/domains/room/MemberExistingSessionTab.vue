@@ -96,9 +96,8 @@
         class="setup-external-checkbox"
         @update:model-value="$emit('update:externalSession', Boolean($event))"
       >
-        <span>{{ t("setup.externalSessionLabel") }}</span>
+        {{ t("setup.externalSessionLabel") }}
       </AppCheckbox>
-      <p class="field-hint">{{ t("setup.externalSessionHint") }}</p>
     </div>
     <CollapsibleRoot
       v-if="!sessionsLoading && !sessionsError && filteredUnavailableSessions.length"
