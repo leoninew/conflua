@@ -1731,4 +1731,8 @@ export default {
       viewImageFullscreen: "全屏查看图片",
     },
   },
+  contextMenu: {
+    menuAria: "上下文菜单",
+    submenuAria: "子菜单",
+  },
 };

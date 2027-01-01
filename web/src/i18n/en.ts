@@ -1848,4 +1848,8 @@ export default {
       viewImageFullscreen: "View image fullscreen",
     },
   },
+  contextMenu: {
+    menuAria: "Context menu",
+    submenuAria: "Submenu",
+  },
 };

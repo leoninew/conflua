@@ -162,6 +162,7 @@
     </main>
     <DesktopPeerModals v-if="desktopPeersEnabled" />
     <AppToasts />
+    <AppContextMenuHost />
     <DesktopExitDialog />
     <ShortcutsHelpDialog
       v-if="!mobileClient"
@@ -203,6 +204,7 @@
     type RouteLocationRaw,
   } from "vue-router";
 
+  import AppContextMenuHost from "@/components/AppContextMenuHost.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppMenu from "@/components/AppMenu.vue";
   import { resolveAppMenuVisibility } from "@/components/appMenuPolicy";
@@ -261,6 +263,7 @@
     registerAndroidTargetNavigationHandler,
   } from "@/services/capacitorShell";
   import { syncCurrentClientPreferencesToAndroid } from "@/services/clientPreferences";
+  import { initDesktopContextMenuGuard } from "@/services/desktopContextMenuGuard";
   import { initDesktopShellUnreadBridge } from "@/services/desktopShellUx";
   import { useDocumentTitle } from "@/services/documentTitle";
   import { provideShortcutsHelp, useKeyboardShortcut } from "@/services/keyboardShortcuts";
@@ -737,6 +740,7 @@
   let stopUiZoom: (() => void) | undefined;
   let stopDesktopShellReady: (() => void) | undefined;
   let stopDesktopShellUnreadBridge: (() => void) | undefined;
+  let stopDesktopContextMenuGuard: (() => void) | undefined;
   let stopAndroidAlertBridge: (() => void) | undefined;
   let stopAndroidNavigationHandler: (() => void) | undefined;
   let cancelInitialFrameReady: (() => void) | undefined;
@@ -747,6 +751,7 @@
     updateDesktopShell();
     stopUiZoom = initUiZoom();
     stopDesktopShellUnreadBridge = initDesktopShellUnreadBridge();
+    stopDesktopContextMenuGuard = initDesktopContextMenuGuard();
     stopAndroidAlertBridge = initAndroidAlertBridge();
     stopAndroidNavigationHandler = registerAndroidTargetNavigationHandler((safePath) => {
       void router.push(safePath);
@@ -798,6 +803,8 @@
     stopUiZoom = undefined;
     stopDesktopShellUnreadBridge?.();
     stopDesktopShellUnreadBridge = undefined;
+    stopDesktopContextMenuGuard?.();
+    stopDesktopContextMenuGuard = undefined;
     stopAndroidAlertBridge?.();
     stopAndroidAlertBridge = undefined;
     stopAndroidNavigationHandler?.();

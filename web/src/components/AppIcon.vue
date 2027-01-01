@@ -8,7 +8,7 @@
   />
 </template>
 
-<script setup lang="ts">
+<script lang="ts">
   import {
     Activity,
     Archive,
@@ -115,8 +115,6 @@
     GrokBrandIcon,
   } from "@/components/BrandIcons";
 
-  defineProps<{ name: keyof typeof icons }>();
-
   const icons = {
     activity: Activity,
     "alert-circle": CircleAlert,
@@ -219,4 +217,10 @@
     "zoom-in": ZoomIn,
     "zoom-out": ZoomOut,
   };
+
+  export type AppIconName = keyof typeof icons;
+</script>
+
+<script setup lang="ts">
+  defineProps<{ name: AppIconName }>();
 </script>
