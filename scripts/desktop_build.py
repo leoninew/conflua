@@ -61,6 +61,10 @@ WINDOWS_SIGNING_ENV_KEYS = frozenset(
 WINDOWS_SIGNING_MODE = Literal["signed", "unsigned"]
 DESKTOP_SIDECAR_KIND = Literal["rust", "python"]
 DESKTOP_SIDECAR_ENV = "CONFLUA_DESKTOP_SIDECAR"
+MACOS_RUST_TARGETS: dict[str, str] = {
+    "amd64": "x86_64-apple-darwin",
+    "arm64": "aarch64-apple-darwin",
+}
 MACOS_BUNDLE_IDENTIFIER = "io.github.leoninew.conflua"
 MACOS_DEFAULT_ENTITLEMENTS = Path("packaging") / "macos" / "entitlements.plist"
 MACOS_SIGNING_P12_PATH_ENV = "CONFLUA_MACOS_SIGNING_P12_PATH"
@@ -206,6 +210,32 @@ def package_target() -> tuple[str, str]:
     raise ValueError(f"Unsupported desktop build platform: {sys.platform}/{machine}")
 
 
+def resolve_rust_target_triple(
+    system: str,
+    architecture: str,
+    *,
+    host_architecture: str,
+) -> str | None:
+    """Return the Cargo target triple for cross-compilation, or ``None`` for native builds."""
+    if system == "windows":
+        if architecture != "x64":
+            raise ValueError(
+                f"Unsupported desktop target architecture for windows: {architecture!r} "
+                "(expected 'x64')"
+            )
+        return None
+    if system == "macos":
+        if architecture not in MACOS_RUST_TARGETS:
+            raise ValueError(
+                f"Unsupported desktop target architecture for macos: {architecture!r} "
+                "(expected 'amd64' or 'arm64')"
+            )
+        if architecture == host_architecture:
+            return None
+        return MACOS_RUST_TARGETS[architecture]
+    raise ValueError(f"Unsupported desktop build platform: {system}/{architecture}")
+
+
 def resolve_web_build_command(
     env: Mapping[str, str] | None = None,
     *,
@@ -287,8 +317,15 @@ def resolve_desktop_sidecar(
     )
 
 
-def rust_sidecar_build_command(cargo_executable: str) -> list[str]:
-    return [cargo_executable, "build", "--release", "-p", "conflua-cli", "--locked"]
+def rust_sidecar_build_command(
+    cargo_executable: str,
+    *,
+    target: str | None = None,
+) -> list[str]:
+    command = [cargo_executable, "build", "--release", "-p", "conflua-cli", "--locked"]
+    if target:
+        command.extend(["--target", target])
+    return command
 
 
 def assemble_rust_sidecar(
@@ -297,11 +334,14 @@ def assemble_rust_sidecar(
     sidecar_dir: Path,
     target_system: str,
     cli_binary: Path | None = None,
+    cargo_target: str | None = None,
 ) -> Path:
     """Stage ``conflua-cli(.exe)`` and flat ``_internal/resources`` without PyInstaller."""
     is_windows = target_system == "windows"
     exe_name = "conflua-cli.exe" if is_windows else "conflua-cli"
-    source_cli = cli_binary or (resolve_cargo_target_release_dir(repo_root) / exe_name)
+    source_cli = cli_binary or (
+        resolve_cargo_target_release_dir(repo_root, target=cargo_target) / exe_name
+    )
     if not source_cli.is_file():
         raise FileNotFoundError(f"Built Rust sidecar binary not found: {source_cli}")
 
@@ -355,8 +395,9 @@ def cargo_build_command(
     cargo_executable: str,
     *,
     manifest_path: Path | str = TAURI_CARGO_MANIFEST,
+    target: str | None = None,
 ) -> list[str]:
-    return [
+    command = [
         cargo_executable,
         "build",
         "--release",
@@ -366,6 +407,9 @@ def cargo_build_command(
         Path(manifest_path).as_posix(),
         "--locked",
     ]
+    if target:
+        command.extend(["--target", target])
+    return command
 
 
 def _default_run_step(
@@ -1378,11 +1422,14 @@ def build_tauri_package(
     macos_signing: MacosSigningConfig | None = None,
     sign_macos: bool = True,
     signing_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    cargo_target: str | None = None,
 ) -> Path:
     """Build web frontend, backend sidecar (Rust default or Python fallback), and Tauri shell."""
     target_system = system or ("macos" if sys.platform == "darwin" else "windows")
     process_env = dict(os.environ if env is None else env)
     effective_sidecar = resolve_desktop_sidecar(sidecar, env=process_env)
+    if cargo_target and effective_sidecar != "rust":
+        raise ValueError(f"Cross-target desktop build ({cargo_target}) requires --sidecar rust")
     cargo = resolve_cargo_executable(process_env, which=which)
     if not skip_web_build:
         web_cmd = resolve_web_build_command(process_env, which=which)
@@ -1393,13 +1440,14 @@ def build_tauri_package(
     package_dir = resolved_dist / "conflua"
 
     if effective_sidecar == "rust":
-        cli_cmd = rust_sidecar_build_command(cargo)
+        cli_cmd = rust_sidecar_build_command(cargo, target=cargo_target)
         run_step("Building Rust backend sidecar (conflua-cli)...", cli_cmd, repo_root, process_env)
         if copy_shell_binary:
             assemble_rust_sidecar(
                 repo_root,
                 sidecar_dir=package_dir,
                 target_system=target_system,
+                cargo_target=cargo_target,
             )
     else:
         uv = resolve_uv_executable(process_env, which=which)
@@ -1412,12 +1460,14 @@ def build_tauri_package(
         run_step(
             "Packaging Tauri backend sidecar with PyInstaller...", pyi_cmd, repo_root, process_env
         )
-    cargo_cmd = cargo_build_command(cargo)
+    cargo_cmd = cargo_build_command(cargo, target=cargo_target)
     run_step("Building Tauri desktop shell with Cargo...", cargo_cmd, repo_root, process_env)
     if target_system == "macos":
         app_bundle = resolved_dist / "Conflua.app"
         if copy_shell_binary:
-            shell_source = resolve_cargo_target_release_dir(repo_root) / "conflua"
+            shell_source = (
+                resolve_cargo_target_release_dir(repo_root, target=cargo_target) / "conflua"
+            )
             assemble_macos_tauri_app(
                 repo_root,
                 sidecar_dir=package_dir,
@@ -1439,7 +1489,9 @@ def build_tauri_package(
         return app_bundle
 
     if copy_shell_binary:
-        shell_source = resolve_cargo_target_release_dir(repo_root) / "conflua.exe"
+        shell_source = (
+            resolve_cargo_target_release_dir(repo_root, target=cargo_target) / "conflua.exe"
+        )
         if not shell_source.is_file():
             raise FileNotFoundError(f"Built Tauri shell binary not found: {shell_source}")
         package_dir.mkdir(parents=True, exist_ok=True)
@@ -1447,10 +1499,11 @@ def build_tauri_package(
     return package_dir
 
 
-def resolve_cargo_target_release_dir(repo_root: Path) -> Path:
+def resolve_cargo_target_release_dir(repo_root: Path, *, target: str | None = None) -> Path:
     """Resolve Cargo's release target directory (workspace root when Cargo.toml exists)."""
-    workspace_target = repo_root / "target" / "release"
-    desktop_target = repo_root / "desktop" / "target" / "release"
+    subpath = Path(target) / "release" if target else Path("release")
+    workspace_target = repo_root / "target" / subpath
+    desktop_target = repo_root / "desktop" / "target" / subpath
     if ((repo_root / "Cargo.toml").is_file() or workspace_target.is_dir()) and (
         workspace_target.is_dir() or not desktop_target.is_dir()
     ):
@@ -2334,6 +2387,15 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--target-arch",
+        choices=("x64", "amd64", "arm64"),
+        default=None,
+        help=(
+            "Target desktop architecture override "
+            "(macOS Rust sidecar supports cross-compiling amd64/arm64)"
+        ),
+    )
+    parser.add_argument(
         "--smoke",
         action="store_true",
         help="Smoke-test the built CLI and stdio MCP server without creating a ZIP",
@@ -2405,18 +2467,27 @@ def main() -> None:
         or arguments.bundle
         or arguments.smoke
         or arguments.package is not None
+        or arguments.target_arch is not None
     ):
         parser.error(
-            "--restart cannot be combined with --check-version, --bundle, --smoke, or --package"
+            "--restart cannot be combined with --check-version, --bundle, --smoke, "
+            "--package, or --target-arch"
         )
     if arguments.check_version and (
-        arguments.build or arguments.bundle or arguments.smoke or arguments.skip_web_build
+        arguments.build
+        or arguments.bundle
+        or arguments.smoke
+        or arguments.skip_web_build
+        or arguments.target_arch is not None
     ):
         parser.error(
-            "--check-version cannot be combined with --build, --bundle, --skip-web-build or --smoke"
+            "--check-version cannot be combined with --build, --bundle, --skip-web-build, "
+            "--smoke, or --target-arch"
         )
-    if arguments.bundle and (arguments.build or arguments.smoke):
-        parser.error("--bundle cannot be combined with --build or --smoke")
+    if arguments.bundle and (
+        arguments.build or arguments.smoke or arguments.target_arch is not None
+    ):
+        parser.error("--bundle cannot be combined with --build, --smoke, or --target-arch")
     if arguments.unsigned_bundle and not arguments.bundle:
         parser.error("--unsigned-bundle requires --bundle")
     if arguments.skip_web_build and not (arguments.build or arguments.bundle or arguments.restart):
@@ -2435,7 +2506,24 @@ def main() -> None:
         print(version)
         return
 
-    system, architecture = package_target()
+    system, host_architecture = package_target()
+    architecture = arguments.target_arch or host_architecture
+    try:
+        cargo_target = resolve_rust_target_triple(
+            system,
+            architecture,
+            host_architecture=host_architecture,
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    if arguments.build and cargo_target is not None and effective_sidecar != "rust":
+        print(
+            f"Error: Cross-architecture desktop build ({host_architecture} -> {architecture}) "
+            "requires --sidecar rust",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
     if arguments.bundle and system != "windows":
         raise ValueError(f"Unsupported Tauri NSIS bundle platform: {system}/{architecture}")
 
@@ -2480,6 +2568,7 @@ def main() -> None:
                 system=system,
                 version=version,
                 macos_signing=macos_signing,
+                cargo_target=cargo_target,
             )
         except RuntimeError as exc:
             print(f"Error: {exc}", file=sys.stderr)

@@ -15,6 +15,7 @@ restart ?=
 skip_web ?=
 sidecar ?= rust
 target ?=
+target_arch ?=
 unsigned ?=
 delay ?=
 apply ?=
@@ -31,7 +32,9 @@ MAINTAINED_SCRIPTS := scripts/android_run.py scripts/desktop_build.py scripts/de
 GATE_BIN_EXT := $(if $(filter Windows_NT,$(OS)),.exe,)
 GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mingw32-gcc 2>/dev/null),x86_64-w64-mingw32-gcc,),)
 
-.PHONY: help deps check test web webapi migrate doc desktop install uninstall \
+.PHONY: help deps check check-python check-web check-rust \
+	test test-python test-web test-rust \
+	web web-build webapi migrate doc desktop install uninstall \
 	desktop-build desktop-bundle desktop-smoke \
 	gate-test gate-build portal-build \
 	android-deps android-sync android-test android-build android-install \
@@ -52,9 +55,9 @@ help:
 	@printf "  make install [force=1]     Install editable Conflua CLI via uv\n"
 	@printf "  make uninstall             Uninstall CLI and remove Conflua plugin and marketplace registrations\n"
 	@printf "\nDesktop:\n"
-	@printf "  make desktop-build [sidecar=rust|python restart=1 fast=1 skip_web=1 detach=1 delay=N target=PATH] Build desktop package; restart=1 updates and relaunches (macOS installs to Applications)\n"
-	@printf "  make desktop-bundle [sidecar=rust|python unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
-	@printf "  make desktop-smoke [sidecar=rust|python] Validate an existing desktop package and run CLI + MCP + sidecar smoke checks\n"
+	@printf "  make desktop-build [sidecar=rust|python restart=1 fast=1 skip_web=1 detach=1 delay=N target=PATH target_arch=x64|amd64|arm64] Build desktop package; restart=1 updates and relaunches (macOS installs to Applications)\n"
+	@printf "  make desktop-bundle [sidecar=rust|python skip_web=1 unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
+	@printf "  make desktop-smoke [sidecar=rust|python target_arch=x64|amd64|arm64] Validate an existing desktop package and run CLI + MCP + sidecar smoke checks\n"
 	@printf "\nGate & Portal:\n"
 	@printf "  make gate-test             Run Go race tests and go vet for the public Gate proxy\n"
 	@printf "  make gate-build            Build the standalone Gate binary into build/\n"
@@ -77,21 +80,33 @@ deps:
 	cd web && $(PNPM) install --frozen-lockfile
 	cd help && $(PNPM) install --frozen-lockfile
 
-check:
+check-python:
 	$(UV_RUN) mypy src tests
 	$(UV_RUN) mypy migrations
 	$(UV_RUN) mypy $(MAINTAINED_SCRIPTS)
 	$(UV_RUN) ruff check . $(RUFF_CHECK_ARGS)
 	$(UV_RUN) ruff format $(RUFF_FORMAT_ARGS)
+
+check-web:
 	cd web && $(PNPM) run typecheck
 	cd web && $(PNPM) run $(WEB_LINT_SCRIPT)
 	cd web && $(PNPM) run $(WEB_FORMAT_SCRIPT)
+
+check-rust:
 	cargo fmt --all $(CARGO_FMT_ARGS) && cargo clippy --workspace --all-targets -- -D warnings
 
-test:
+check: check-python check-web check-rust
+
+test-python:
 	$(UV_RUN) pytest tests/unit scripts/test_agent.py
+
+test-web:
 	cd web && $(PNPM) run test
+
+test-rust:
 	cargo test --workspace --locked
+
+test: test-python test-web test-rust
 
 # ---------------------------------------------------------------------------
 # Local Dev
@@ -101,6 +116,9 @@ desktop migrate webapi: export CONFLUA_PROFILE = $(profile)
 
 web:
 	cd web && $(PNPM) exec vite --mode "$(profile)"
+
+web-build:
+	cd web && node --max-old-space-size=4096 ./node_modules/vite/bin/vite.js build --mode release
 
 webapi:
 	$(UV_RUN) python -m conflua.server
@@ -146,14 +164,14 @@ ifneq ($(filter 1 true yes,$(restart)),)
 		$(if $(delay),--delay $(delay),) \
 		$(if $(target),--install-dir "$(target)",)
 else
-	$(UV_RUN) python scripts/desktop_build.py --build --sidecar $(sidecar)$(if $(filter 1 true yes,$(skip_web)), --skip-web-build,)
+	$(UV_RUN) python scripts/desktop_build.py --build --sidecar $(sidecar)$(if $(filter 1 true yes,$(skip_web)), --skip-web-build,)$(if $(target_arch), --target-arch $(target_arch),)
 endif
 
 desktop-bundle:
-	$(UV_RUN) python scripts/desktop_build.py --bundle --sidecar $(sidecar) $(if $(filter 1 true yes,$(unsigned)),--unsigned-bundle,)
+	$(UV_RUN) python scripts/desktop_build.py --bundle --sidecar $(sidecar)$(if $(filter 1 true yes,$(skip_web)), --skip-web-build,)$(if $(filter 1 true yes,$(unsigned)), --unsigned-bundle,)
 
 desktop-smoke:
-	$(UV_RUN) python scripts/desktop_build.py --smoke --sidecar $(sidecar)
+	$(UV_RUN) python scripts/desktop_build.py --smoke --sidecar $(sidecar)$(if $(target_arch), --target-arch $(target_arch),)
 
 # ---------------------------------------------------------------------------
 # Gate & Portal

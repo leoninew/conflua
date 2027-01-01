@@ -1897,9 +1897,254 @@ def test_main_restart_delegates_to_desktop_restart_and_validates_flags(
         ["desktop_build.py", "--restart", "--smoke"],
         ["desktop_build.py", "--restart", "--check-version"],
         ["desktop_build.py", "--restart", "--package", str(tmp_path)],
+        ["desktop_build.py", "--restart", "--target-arch", "amd64"],
+        ["desktop_build.py", "--check-version", "--target-arch", "amd64"],
+        ["desktop_build.py", "--bundle", "--target-arch", "x64"],
         ["desktop_build.py", "--restart", "--delay", "-1"],
     ):
         monkeypatch.setattr(binary.sys, "argv", invalid_argv)
         with pytest.raises(SystemExit) as exc_info:
             binary.main()
         assert exc_info.value.code == 2
+
+
+def test_resolve_rust_target_triple_and_commands(binary: ModuleType, tmp_path: Path) -> None:
+    assert binary.resolve_rust_target_triple("windows", "x64", host_architecture="x64") is None
+    assert binary.resolve_rust_target_triple("macos", "arm64", host_architecture="arm64") is None
+    assert binary.resolve_rust_target_triple("macos", "amd64", host_architecture="amd64") is None
+    assert (
+        binary.resolve_rust_target_triple("macos", "amd64", host_architecture="arm64")
+        == "x86_64-apple-darwin"
+    )
+    assert (
+        binary.resolve_rust_target_triple("macos", "arm64", host_architecture="amd64")
+        == "aarch64-apple-darwin"
+    )
+
+    with pytest.raises(ValueError, match="Unsupported desktop target architecture for windows"):
+        binary.resolve_rust_target_triple("windows", "amd64", host_architecture="x64")
+    with pytest.raises(ValueError, match="Unsupported desktop target architecture for macos"):
+        binary.resolve_rust_target_triple("macos", "x64", host_architecture="arm64")
+    with pytest.raises(ValueError, match="Unsupported desktop build platform"):
+        binary.resolve_rust_target_triple("linux", "amd64", host_architecture="amd64")
+
+    assert binary.rust_sidecar_build_command("/tools/cargo", target="x86_64-apple-darwin") == [
+        "/tools/cargo",
+        "build",
+        "--release",
+        "-p",
+        "conflua-cli",
+        "--locked",
+        "--target",
+        "x86_64-apple-darwin",
+    ]
+    assert binary.cargo_build_command("/tools/cargo", target="x86_64-apple-darwin") == [
+        "/tools/cargo",
+        "build",
+        "--release",
+        "--features",
+        "custom-protocol",
+        "--manifest-path",
+        "desktop/Cargo.toml",
+        "--locked",
+        "--target",
+        "x86_64-apple-darwin",
+    ]
+
+    (tmp_path / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+    assert (
+        binary.resolve_cargo_target_release_dir(tmp_path, target="x86_64-apple-darwin")
+        == tmp_path / "target" / "x86_64-apple-darwin" / "release"
+    )
+    assert binary.resolve_cargo_target_release_dir(tmp_path) == tmp_path / "target" / "release"
+
+
+def test_cross_compile_macos_amd64_on_arm64_builds_from_target_triple(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    version = "0.251.0"
+    repo_root = tmp_path / "repo"
+    (repo_root / "Cargo.toml").parent.mkdir(parents=True, exist_ok=True)
+    (repo_root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+    (repo_root / "assets").mkdir(parents=True)
+    (repo_root / "config").mkdir(parents=True)
+    (repo_root / "config" / "conflua.yaml").write_text("server: {}\n", encoding="utf-8")
+    (repo_root / "web" / "dist").mkdir(parents=True)
+    (repo_root / "web" / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+    (repo_root / "web" / "dist" / "conflua.png").write_bytes(b"png")
+    source_root = Path(__file__).resolve().parents[3]
+    shutil.copytree(source_root / "plugins" / "conflua", repo_root / "plugins" / "conflua")
+    shutil.copytree(source_root / ".claude-plugin", repo_root / ".claude-plugin")
+    shutil.copytree(source_root / ".agents", repo_root / ".agents")
+    create_plugin_manifests(repo_root / "plugins" / "conflua", version)
+    shutil.copy2(
+        source_root / "assets" / "conflua-macos.png", repo_root / "assets" / "conflua-macos.png"
+    )
+
+    events: list[list[str]] = []
+
+    def fake_run_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
+        events.append(list(command))
+        target_dir = repo_root / "target" / "x86_64-apple-darwin" / "release"
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if "-p" in command and "conflua-cli" in command:
+            cli_out = target_dir / "conflua-cli"
+            cli_out.write_bytes(b"x86-64-cli")
+            cli_out.chmod(0o755)
+        elif "--manifest-path" in command:
+            shell_out = target_dir / "conflua"
+            shell_out.write_bytes(b"x86-64-shell")
+            shell_out.chmod(0o755)
+
+    monkeypatch.setattr(
+        binary,
+        "sign_macos_app_bundle",
+        lambda app, **_kw: _kw["signing_config"],
+    )
+    app_bundle = binary.build_tauri_package(
+        repo_root=repo_root,
+        skip_web_build=True,
+        env={"PATH": "/tools"},
+        run_step=fake_run_step,
+        which=lambda name, path=None: f"/tools/{name}" if name == "cargo" else None,
+        system="macos",
+        version=version,
+        macos_signing=binary.MacosSigningConfig(mode="adhoc"),
+        cargo_target="x86_64-apple-darwin",
+    )
+    assert events == [
+        [
+            "/tools/cargo",
+            "build",
+            "--release",
+            "-p",
+            "conflua-cli",
+            "--locked",
+            "--target",
+            "x86_64-apple-darwin",
+        ],
+        [
+            "/tools/cargo",
+            "build",
+            "--release",
+            "--features",
+            "custom-protocol",
+            "--manifest-path",
+            "desktop/Cargo.toml",
+            "--locked",
+            "--target",
+            "x86_64-apple-darwin",
+        ],
+    ]
+    assert (app_bundle / "Contents" / "MacOS" / "conflua").read_bytes() == b"x86-64-shell"
+    assert (
+        app_bundle / "Contents" / "Resources" / "backend" / "conflua-cli"
+    ).read_bytes() == b"x86-64-cli"
+
+    with pytest.raises(ValueError, match="requires --sidecar rust"):
+        binary.build_tauri_package(
+            repo_root=repo_root,
+            skip_web_build=True,
+            sidecar="python",
+            env={"PATH": "/tools"},
+            which=lambda name, path=None: f"/tools/{name}" if name in {"cargo", "uv"} else None,
+            system="macos",
+            version=version,
+            cargo_target="x86_64-apple-darwin",
+        )
+
+
+def test_main_macos_cross_target_arch_archives_amd64_and_rejects_invalid(
+    binary: ModuleType,
+    tmp_path: Path,
+    monkeypatch: MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    package = create_package(tmp_path / "dist", "macos", version="0.251.0")
+    output_file = tmp_path / "github_output.txt"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output_file))
+    monkeypatch.setattr(binary, "ROOT", tmp_path)
+    monkeypatch.setattr(binary, "package_target", lambda: ("macos", "arm64"))
+    monkeypatch.setattr(binary, "project_version", lambda: "0.251.0")
+    monkeypatch.setattr(
+        binary,
+        "resolve_macos_signing_config",
+        lambda *_a, **_kw: binary.MacosSigningConfig(mode="adhoc"),
+    )
+    build_mock = Mock(return_value=package)
+    monkeypatch.setattr(binary, "build_tauri_package", build_mock)
+    monkeypatch.setattr(binary.subprocess, "check_output", Mock(return_value="x86_64\n"))
+    monkeypatch.setattr(binary, "verify_macos_code_signature", Mock())
+    monkeypatch.setattr(binary, "verify_macos_no_openssl_linkage", Mock())
+    monkeypatch.setattr(binary, "smoke_cli", Mock())
+
+    def fake_archive(pkg: Path, arch: Path, system: str) -> None:
+        assert pkg == package
+        assert system == "macos"
+        arch.write_bytes(b"fake-macos-amd64-zip")
+
+    monkeypatch.setattr(binary, "archive_package", fake_archive)
+    monkeypatch.setattr(
+        binary.sys,
+        "argv",
+        ["desktop_build.py", "--build", "--skip-web-build", "--target-arch", "amd64"],
+    )
+
+    binary.main()
+
+    assert build_mock.call_args.kwargs["cargo_target"] == "x86_64-apple-darwin"
+    expected_archive = tmp_path / "dist" / "conflua-0.251.0-macos-amd64.zip"
+    expected_sha = tmp_path / "dist" / "conflua-0.251.0-macos-amd64.zip.sha256"
+    assert expected_archive.is_file()
+    assert expected_sha.is_file()
+    assert output_file.read_text(encoding="utf-8") == (
+        f"package={package.as_posix()}\n"
+        f"artifact_name=conflua-0.251.0-macos-amd64\n"
+        f"archive={expected_archive.as_posix()}\n"
+        f"sha256={expected_sha.as_posix()}\n"
+    )
+
+    # Smoke-testing an existing amd64 bundle on arm64 host validates x86_64 and skips build
+    smoke_mcp_mock = AsyncMock()
+    smoke_sidecar_mock = Mock()
+    monkeypatch.setattr(binary, "smoke_mcp", smoke_mcp_mock)
+    monkeypatch.setattr(binary, "smoke_tauri_sidecar", smoke_sidecar_mock)
+    monkeypatch.setattr(
+        binary.sys,
+        "argv",
+        ["desktop_build.py", "--smoke", "--target-arch", "amd64"],
+    )
+    binary.main()
+    cli_exe = package / "Contents" / "Resources" / "backend" / "conflua-cli"
+    smoke_mcp_mock.assert_awaited_once_with(cli_exe, package.parent)
+    smoke_sidecar_mock.assert_called_once_with(cli_exe, package.parent)
+
+    # Cross-arch with python sidecar fails clearly
+    monkeypatch.setattr(
+        binary.sys,
+        "argv",
+        [
+            "desktop_build.py",
+            "--build",
+            "--sidecar",
+            "python",
+            "--target-arch",
+            "amd64",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        binary.main()
+    assert exc_info.value.code == 1
+    assert "requires --sidecar rust" in capsys.readouterr().err
+
+    # Unsupported target arch for windows fails clearly
+    monkeypatch.setattr(binary, "package_target", lambda: ("windows", "x64"))
+    monkeypatch.setattr(
+        binary.sys,
+        "argv",
+        ["desktop_build.py", "--build", "--target-arch", "amd64"],
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        binary.main()
+    assert exc_info.value.code == 1
+    assert "Unsupported desktop target architecture for windows" in capsys.readouterr().err
