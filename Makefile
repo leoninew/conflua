@@ -13,7 +13,6 @@ detach ?=
 fast ?=
 restart ?=
 skip_web ?=
-sidecar ?= rust
 target ?=
 target_arch ?=
 unsigned ?=
@@ -27,10 +26,9 @@ RUFF_FORMAT_ARGS := $(if $(filter 1,$(fix)),.,--check .)
 CARGO_FMT_ARGS := $(if $(filter 1,$(fix)),,--check)
 WEB_LINT_SCRIPT := $(if $(filter 1,$(fix)),lint:fix,lint)
 WEB_FORMAT_SCRIPT := $(if $(filter 1,$(fix)),format:write,format)
-MAINTAINED_SCRIPTS := scripts/android_run.py scripts/desktop_build.py scripts/desktop_restart.py scripts/install_cli.py scripts/uninstall.py scripts/version_calc.py
+MAINTAINED_SCRIPTS := scripts/android_run.py scripts/desktop_build.py scripts/desktop_restart.py scripts/install_cli.py scripts/project_meta.py scripts/uninstall.py scripts/version_calc.py
 
 GATE_BIN_EXT := $(if $(filter Windows_NT,$(OS)),.exe,)
-GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mingw32-gcc 2>/dev/null),x86_64-w64-mingw32-gcc,),)
 
 .PHONY: help deps check check-python check-web check-rust \
 	test test-python test-web test-rust \
@@ -42,25 +40,25 @@ GATE_CC ?= $(if $(filter Windows_NT,$(OS)),$(if $(shell command -v x86_64-w64-mi
 
 help:
 	@printf "Setup & Quality:\n"
-	@printf "  make deps                  Install locked backend, Web, and help-site dependencies\n"
-	@printf "  make check [fix=1]         Run Python/script/Web/Rust type, lint, and format checks; fix=1 applies fixes\n"
-	@printf "  make test                  Run backend, Web, and Rust unit tests\n"
+	@printf "  make deps                  Install locked script/test, Web, and help-site dependencies\n"
+	@printf "  make check [fix=1]         Run script/packaging, Web, and Rust type, lint, and format checks; fix=1 applies fixes\n"
+	@printf "  make test                  Run packaging/agent, Web, and Rust unit tests\n"
 	@printf "\nLocal Dev:\n"
 	@printf "  make web [profile=debug]     Start the Vite development server on port 9080\n"
-	@printf "  make webapi [profile=debug]  Start the FastAPI development server on port 9081\n"
-	@printf "  make desktop [profile=debug sidecar=rust|python] Build frontend and launch Tauri desktop shell\n"
-	@printf "  make migrate [profile=debug] Upgrade the configured database schema\n"
+	@printf "  make webapi [profile=debug]  Start the Rust conflua-server development server on port 9081\n"
+	@printf "  make desktop [profile=debug] Build frontend and launch single-process Tauri desktop app\n"
+	@printf "  make migrate [profile=debug] Upgrade the configured database schema via Rust conflua-cli\n"
 	@printf "  make doc                     Serve the bilingual help site at http://127.0.0.1:9083/conflua/\n"
 	@printf "\nLocal CLI:\n"
-	@printf "  make install [force=1]     Install editable Conflua CLI via uv\n"
+	@printf "  make install [force=1]     Build and install the Rust conflua CLI binary\n"
 	@printf "  make uninstall             Uninstall CLI and remove Conflua plugin and marketplace registrations\n"
 	@printf "\nDesktop:\n"
-	@printf "  make desktop-build [sidecar=rust|python restart=1 fast=1 skip_web=1 detach=1 delay=N target=PATH target_arch=x64|amd64|arm64] Build desktop package; restart=1 updates and relaunches (macOS installs to Applications)\n"
-	@printf "  make desktop-bundle [sidecar=rust|python skip_web=1 unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
-	@printf "  make desktop-smoke [sidecar=rust|python target_arch=x64|amd64|arm64] Validate an existing desktop package and run CLI + MCP + sidecar smoke checks\n"
+	@printf "  make desktop-build [restart=1 fast=1 skip_web=1 detach=1 delay=N target=PATH target_arch=x64|amd64|arm64] Build desktop package; restart=1 updates and relaunches (macOS installs to Applications)\n"
+	@printf "  make desktop-bundle [skip_web=1 unsigned=1] Build Windows x64 Tauri NSIS installer, .sig, latest.json and SHA-256\n"
+	@printf "  make desktop-smoke [target_arch=x64|amd64|arm64] Validate an existing desktop package and run single-process desktop + CLI + MCP smoke checks\n"
 	@printf "\nGate & Portal:\n"
-	@printf "  make gate-test             Run Go race tests and go vet for the public Gate proxy\n"
-	@printf "  make gate-build            Build the standalone Gate binary into build/\n"
+	@printf "  make gate-test             Run Rust unit, integration, and protocol tests for the public Gate proxy\n"
+	@printf "  make gate-build            Build the standalone Rust Gate binary into build/\n"
 	@printf "  make portal-build          Build the bilingual static Gate portal into portal/dist/\n"
 	@printf "\nAndroid:\n"
 	@printf "  make android-deps          Install locked Capacitor Android dependencies\n"
@@ -76,14 +74,12 @@ help:
 # ---------------------------------------------------------------------------
 
 deps:
-	$(UV) sync --all-groups --all-extras --locked
+	$(UV) sync --all-groups --locked
 	cd web && $(PNPM) install --frozen-lockfile
 	cd help && $(PNPM) install --frozen-lockfile
 
 check-python:
-	$(UV_RUN) mypy src tests
-	$(UV_RUN) mypy migrations
-	$(UV_RUN) mypy $(MAINTAINED_SCRIPTS)
+	$(UV_RUN) mypy $(MAINTAINED_SCRIPTS) tests/unit/packaging
 	$(UV_RUN) ruff check . $(RUFF_CHECK_ARGS)
 	$(UV_RUN) ruff format $(RUFF_FORMAT_ARGS)
 
@@ -98,7 +94,7 @@ check-rust:
 check: check-python check-web check-rust
 
 test-python:
-	$(UV_RUN) pytest tests/unit scripts/test_agent.py
+	$(UV_RUN) pytest tests/unit/packaging scripts/test_agent.py
 
 test-web:
 	cd web && $(PNPM) run test
@@ -121,19 +117,14 @@ web-build:
 	cd web && node --max-old-space-size=4096 ./node_modules/vite/bin/vite.js build --mode release
 
 webapi:
-	$(UV_RUN) python -m conflua.server
+	cargo run --locked -p conflua-server
 
 desktop:
 	cd web && $(PNPM) build
-ifeq ($(sidecar),python)
-	CONFLUA_DESKTOP_HOST_CMD="$(UV) run --locked --no-sync conflua desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
-else
-	cargo build -p conflua-cli --locked
-	CONFLUA_DESKTOP_HOST_CMD="target/debug/conflua-cli desktop-host --shell tauri" cargo run --manifest-path desktop/Cargo.toml --locked
-endif
+	cargo run --manifest-path desktop/Cargo.toml --locked
 
 migrate:
-	$(UV_RUN) python -m conflua.migrate
+	cargo run --locked -p conflua-cli -- migrate
 
 doc:
 	cd help && $(PNPM) run dev --host 127.0.0.1 --port 9083 --strictPort
@@ -157,33 +148,32 @@ uninstall:
 desktop-build:
 ifneq ($(filter 1 true yes,$(restart)),)
 	$(UV_RUN) python scripts/desktop_build.py --build --restart \
-		--sidecar $(sidecar) \
 		$(if $(filter 1 true yes,$(detach)),--detach,) \
 		$(if $(filter 1 true yes,$(fast)),--fast,) \
 		$(if $(filter 1 true yes,$(skip_web)),--skip-web-build,) \
 		$(if $(delay),--delay $(delay),) \
 		$(if $(target),--install-dir "$(target)",)
 else
-	$(UV_RUN) python scripts/desktop_build.py --build --sidecar $(sidecar)$(if $(filter 1 true yes,$(skip_web)), --skip-web-build,)$(if $(target_arch), --target-arch $(target_arch),)
+	$(UV_RUN) python scripts/desktop_build.py --build$(if $(filter 1 true yes,$(skip_web)), --skip-web-build,)$(if $(target_arch), --target-arch $(target_arch),)
 endif
 
 desktop-bundle:
-	$(UV_RUN) python scripts/desktop_build.py --bundle --sidecar $(sidecar)$(if $(filter 1 true yes,$(skip_web)), --skip-web-build,)$(if $(filter 1 true yes,$(unsigned)), --unsigned-bundle,)
+	$(UV_RUN) python scripts/desktop_build.py --bundle$(if $(filter 1 true yes,$(skip_web)), --skip-web-build,)$(if $(filter 1 true yes,$(unsigned)), --unsigned-bundle,)
 
 desktop-smoke:
-	$(UV_RUN) python scripts/desktop_build.py --smoke --sidecar $(sidecar)$(if $(target_arch), --target-arch $(target_arch),)
+	$(UV_RUN) python scripts/desktop_build.py --smoke$(if $(target_arch), --target-arch $(target_arch),)
 
 # ---------------------------------------------------------------------------
 # Gate & Portal
 # ---------------------------------------------------------------------------
 
 gate-test:
-	cd gate && $(if $(GATE_CC),CC=$(GATE_CC) CGO_ENABLED=1,) go test -race ./...
-	cd gate && go vet ./...
+	cargo test -p conflua-protocol -p conflua-gate --locked
 
 gate-build:
 	mkdir -p build
-	cd gate && go build -o ../build/gate$(GATE_BIN_EXT) ./cmd/gate
+	cargo build --release -p conflua-gate --locked
+	cp target/release/conflua-gate$(GATE_BIN_EXT) build/gate$(GATE_BIN_EXT)
 
 portal-build:
 	node portal/scripts/build.mjs

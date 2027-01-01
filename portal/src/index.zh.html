@@ -108,7 +108,7 @@
               >下载桌面端与 Android</a>
               <a class="btn btn-ghost" href="/docs/">阅读使用手册</a>
             </div>
-            <p class="hero-meta">开源软件（Apache-2.0），支持 Windows、macOS、Android 与自建 Go Gate 公网中继。</p>
+            <p class="hero-meta">开源软件（Apache-2.0），支持 Windows、macOS、Android 与自建 Gate 公网中继。</p>
           </div>
         </div>
       </section>
@@ -212,7 +212,7 @@
               <h3>多台电脑互联，代码不离开本机</h3>
               <div class="editorial-row-body">
                 <p>
-                  每台电脑各自运行自己的 Conflua 实例、仓库与 CLI 会话。通过局域网直连或公网 Go Gate 反向隧道互联后，你可以在任意一台已授权的桌面端顶部菜单直接切换目标开发机，像操作本机一样指挥远端团队。
+                  每台电脑各自运行自己的 Conflua 实例、仓库与 CLI 会话。通过局域网直连或公网 Gate 反向隧道互联后，你可以在任意一台已授权的桌面端顶部菜单直接切换目标开发机，像操作本机一样指挥远端团队。
                 </p>
                 <a class="inline-link" href="/docs/multi-device/multi-pc.html">阅读多 PC 互联指南</a>
               </div>
@@ -245,7 +245,7 @@
               <ul class="arch-points">
                 <li>
                   <strong>PC 主动外连，无需公网 IP</strong>
-                  开发机通过出站 WebSocket（<code>/tunnel/v1</code>）连向 Go Gate，公司内网与家庭宽带都无需做端口映射。
+                  开发机通过出站 WebSocket（<code>/tunnel/v1</code>）连向 Gate，公司内网与家庭宽带都无需做端口映射。
                 </li>
                 <li>
                   <strong>6 位确认码显式批准</strong>
@@ -253,11 +253,11 @@
                 </li>
                 <li>
                   <strong>既可直连本中继，也可自建私有 Gate</strong>
-                  Go Gate 编译为单一静态二进制并附带 Docker 镜像，几分钟就能部署到自己的云主机。
+                  Gate 编译为单一独立二进制并附带 Docker 镜像，几分钟就能部署到自己的云主机。
                 </li>
               </ul>
 
-              <a class="inline-link" href="/docs/multi-device/self-host-gate.html">查看自建 Go Gate 手册</a>
+              <a class="inline-link" href="/docs/multi-device/self-host-gate.html">查看自建 Gate 手册</a>
             </div>
 
             <div class="arch-card" data-tab-group>
@@ -286,7 +286,7 @@
                 <button
                   type="button"
                   class="zoom-trigger"
-                  data-caption="Conflua 全景架构：多台开发机本地运行智能体，通过局域网或 Go Gate 中继连接桌面端、Android App 与浏览器。"
+                  data-caption="Conflua 全景架构：多台开发机本地运行智能体，通过局域网或 Gate 中继连接桌面端、Android App 与浏览器。"
                 >
                   <img
                     src="/portal/images/conflua-architecture.png"

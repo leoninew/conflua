@@ -3,10 +3,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
-import os
-import shlex
 import sqlite3
-import subprocess
 import threading
 import time
 import urllib.error
@@ -19,13 +16,10 @@ from typing import Any
 from uuid import uuid4
 
 from contract.conftest import (
-    DESKTOP_TOKEN_HEADER,
     LiveServer,
     _prepare_isolated_dirs,
-    default_python_cli_command,
-    http_request,
-    read_json_line,
-    terminate_process,
+    default_server_command,
+    run_conflua_server,
 )
 
 _PNG_1X1 = base64.b64decode(
@@ -35,20 +29,7 @@ _INTERRUPTED_ERROR = "提交中断，发送结果未知；不会自动重发"
 
 
 def _server_command() -> tuple[str, ...]:
-    raw = os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip()
-    if raw:
-        command = tuple(shlex.split(raw))
-        if not command:
-            raise RuntimeError("CONFLUA_CONTRACT_SERVER_CMD must not be empty")
-        return command
-    return (
-        *default_python_cli_command(),
-        "desktop-host",
-        "--shell",
-        "tauri",
-        "--parent-pid",
-        str(os.getpid()),
-    )
+    return default_server_command()
 
 
 def _api_request(
@@ -158,47 +139,6 @@ def _create_room_and_channel(
     return room_id, channel_id, str(human["id"])
 
 
-def _start_isolated_instance(
-    root: Path, env: dict[str, str]
-) -> tuple[subprocess.Popen[str], str, str]:
-    process = subprocess.Popen(
-        list(_server_command()),
-        env=env,
-        cwd=root,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        bufsize=1,
-    )
-    ready = read_json_line(process, timeout=30.0, label="isolated instance ready")
-    assert ready.get("event") == "ready", f"failed to reach ready: {ready!r}"
-    return process, str(ready["url"]), str(ready.get("desktopToken") or "")
-
-
-def _stop_isolated_instance(process: subprocess.Popen[str], url: str, token: str) -> None:
-    try:
-        if token:
-            with contextlib.suppress(urllib.error.URLError, TimeoutError, OSError):
-                http_request(
-                    f"{url}/local/desktop/shutdown",
-                    method="POST",
-                    headers={
-                        DESKTOP_TOKEN_HEADER: token,
-                        "Content-Type": "application/json",
-                    },
-                    body=b'{"notifyOffline":false}',
-                    timeout=10.0,
-                )
-            with contextlib.suppress(TimeoutError, AssertionError, json.JSONDecodeError):
-                read_json_line(process, timeout=15.0, label="isolated instance stopped")
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=15.0)
-    finally:
-        terminate_process(process)
-
-
 def test_startup_submitting_delivery_recovery(tmp_path: Path) -> None:
     root = tmp_path / "recover-instance"
     root.mkdir(parents=True, exist_ok=True)
@@ -206,16 +146,13 @@ def test_startup_submitting_delivery_recovery(tmp_path: Path) -> None:
     db_path = user_root / "data" / "conflua.db"
 
     # 1. Start server, create room/channel/agent/message, then stop cleanly
-    proc1, url1, token1 = _start_isolated_instance(root, env)
-    try:
-        server1 = LiveServer(
-            url=url1,
-            root=root,
-            user_root=user_root,
-            db_path=db_path,
-            desktop_token=token1,
-            base_env=env,
-        )
+    with run_conflua_server(
+        root=root,
+        user_root=user_root,
+        env=env,
+        command=_server_command(),
+        label="recover-initial",
+    ) as server1:
         ws = root / "ws"
         room_id, channel_id, human_id = _create_room_and_channel(server1, ws, channel_name="rec")
         agent = _api_json(
@@ -246,8 +183,6 @@ def test_startup_submitting_delivery_recovery(tmp_path: Path) -> None:
         )
         msg_id = str(msg["id"])
         delivery_id = str(msg["deliveries"][0]["id"])
-    finally:
-        _stop_isolated_instance(proc1, url1, token1)
 
     # 2. Force the delivery row to status='submitting' (simulating mid-submit crash)
     with sqlite3.connect(db_path) as conn:
@@ -263,8 +198,14 @@ def test_startup_submitting_delivery_recovery(tmp_path: Path) -> None:
         conn.commit()
 
     # 3. Restart server against the same DB -> recovery transitions submitting -> unknown
-    proc2, url2, token2 = _start_isolated_instance(root, env)
-    try:
+    with run_conflua_server(
+        root=root,
+        user_root=user_root,
+        env=env,
+        command=_server_command(),
+        label="recover-restart",
+    ) as server2:
+        url2 = server2.url
         deadline = time.monotonic() + 8.0
         recovered_delivery: dict[str, Any] | None = None
         while time.monotonic() < deadline:
@@ -297,8 +238,6 @@ def test_startup_submitting_delivery_recovery(tmp_path: Path) -> None:
             and ev.get("messageId") == msg_id
             for ev in events
         )
-    finally:
-        _stop_isolated_instance(proc2, url2, token2)
 
 
 def test_filesystem_directories_browser_contract(core_server: LiveServer) -> None:

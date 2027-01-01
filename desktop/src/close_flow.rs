@@ -1,4 +1,4 @@
-use crate::protocol::CloseBehavior;
+use crate::shell_scripts::CloseBehavior;
 
 #[derive(Debug, Clone, Default)]
 pub struct CloseState {
@@ -6,6 +6,8 @@ pub struct CloseState {
     pub exit_in_progress: bool,
     pub exit_dialog_open: bool,
     pub page_loaded: bool,
+    pub exit_request_seq: u64,
+    pub page_exit_acked: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -85,9 +87,37 @@ impl CloseState {
         self.exit_dialog_open = true;
     }
 
+    /// Begin a page-handled exit confirmation request via native Tauri event and return a
+    /// monotonic sequence token used to guard the fallback-to-native timeout watchdog.
+    pub fn begin_page_exit_request(&mut self) -> u64 {
+        self.exit_request_seq = self.exit_request_seq.wrapping_add(1);
+        self.exit_dialog_open = true;
+        self.page_exit_acked = false;
+        self.exit_request_seq
+    }
+
+    /// Record that the page received `conflua-request-desktop-exit` and took ownership of
+    /// displaying the exit confirmation dialog.
+    pub fn ack_page_exit_request(&mut self) {
+        if self.exit_dialog_open && !self.close_confirmed && !self.exit_in_progress {
+            self.page_exit_acked = true;
+        }
+    }
+
+    /// Return `true` when the page did not acknowledge `seq` before the fallback timeout
+    /// and no other transition (cancel, confirm, or native confirm) has occurred.
+    pub fn should_fallback_to_native_after_timeout(&self, seq: u64) -> bool {
+        self.exit_request_seq == seq
+            && self.exit_dialog_open
+            && !self.page_exit_acked
+            && !self.close_confirmed
+            && !self.exit_in_progress
+    }
+
     pub fn cancel_dialog(&mut self) {
         if !self.exit_in_progress {
             self.exit_dialog_open = false;
+            self.page_exit_acked = false;
         }
     }
 
@@ -97,12 +127,14 @@ impl CloseState {
         }
         self.exit_in_progress = true;
         self.exit_dialog_open = true;
+        self.page_exit_acked = false;
         true
     }
 
     pub fn end_native_confirm(&mut self) {
         self.exit_in_progress = false;
         self.exit_dialog_open = false;
+        self.page_exit_acked = false;
     }
 
     pub fn mark_confirmed(&mut self) -> bool {
@@ -112,6 +144,7 @@ impl CloseState {
         self.close_confirmed = true;
         self.exit_in_progress = false;
         self.exit_dialog_open = false;
+        self.page_exit_acked = false;
         true
     }
 }
@@ -298,5 +331,39 @@ mod tests {
         assert!(!should_intercept_exit_request(None, true, false, false));
         assert!(!should_intercept_exit_request(None, false, true, false));
         assert!(!should_intercept_exit_request(None, false, false, true));
+    }
+
+    #[test]
+    fn page_exit_ack_and_timeout_fallback_handle_all_transitions() {
+        // Unacknowledged request falls back to native confirm on timeout.
+        let mut state = loaded_state();
+        let seq1 = state.begin_page_exit_request();
+        assert!(state.should_fallback_to_native_after_timeout(seq1));
+
+        // Page ack suppresses fallback timeout.
+        state.ack_page_exit_request();
+        assert!(!state.should_fallback_to_native_after_timeout(seq1));
+
+        // Cancelling resets dialog and suppresses stale timeout.
+        state.cancel_dialog();
+        assert!(!state.should_fallback_to_native_after_timeout(seq1));
+
+        // Starting a new request invalidates earlier seq and falls back unless cancelled/confirmed.
+        let seq2 = state.begin_page_exit_request();
+        assert_ne!(seq1, seq2);
+        assert!(!state.should_fallback_to_native_after_timeout(seq1));
+        assert!(state.should_fallback_to_native_after_timeout(seq2));
+
+        // Immediate native confirm fallback (e.g. page called cancel_exit(fallbackNative=true))
+        // suppresses duplicate watchdog fallback.
+        assert!(state.begin_native_confirm());
+        assert!(!state.should_fallback_to_native_after_timeout(seq2));
+        state.end_native_confirm();
+        assert!(!state.should_fallback_to_native_after_timeout(seq2));
+
+        // Confirmed exit suppresses watchdog fallback.
+        let seq3 = state.begin_page_exit_request();
+        state.mark_confirmed();
+        assert!(!state.should_fallback_to_native_after_timeout(seq3));
     }
 }

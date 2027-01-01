@@ -32,7 +32,7 @@ const zhSidebar = [
       { text: '多 PC 互联与远端控制', link: '/multi-device/multi-pc.html' },
       { text: '手机端（Android App 与 PWA）', link: '/multi-device/mobile.html' },
       { text: '局域网、网关与设备安全', link: '/multi-device/networking-security.html' },
-      { text: '自建 Go Gate 网关', link: '/multi-device/self-host-gate.html' },
+      { text: '自建 Gate 网关', link: '/multi-device/self-host-gate.html' },
     ],
   },
   {
@@ -78,7 +78,7 @@ const enSidebar = [
       { text: 'Multi-PC Interconnection & Control', link: '/en/multi-device/multi-pc.html' },
       { text: 'Mobile (Android App & PWA)', link: '/en/multi-device/mobile.html' },
       { text: 'LAN, GATE & Device Security', link: '/en/multi-device/networking-security.html' },
-      { text: 'Self-Hosting Go Gate', link: '/en/multi-device/self-host-gate.html' },
+      { text: 'Self-Hosting Gate', link: '/en/multi-device/self-host-gate.html' },
     ],
   },
   {

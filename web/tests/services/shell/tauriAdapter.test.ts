@@ -1,15 +1,21 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { invokeMock, openDialogMock, updatePreferencesMock, updaterCheckMock } = vi.hoisted(() => ({
-  invokeMock: vi.fn(),
-  openDialogMock: vi.fn(),
-  updatePreferencesMock: vi.fn(),
-  updaterCheckMock: vi.fn(),
-}));
+const { invokeMock, listenMock, openDialogMock, updatePreferencesMock, updaterCheckMock } =
+  vi.hoisted(() => ({
+    invokeMock: vi.fn(),
+    listenMock: vi.fn(),
+    openDialogMock: vi.fn(),
+    updatePreferencesMock: vi.fn(),
+    updaterCheckMock: vi.fn(),
+  }));
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: invokeMock,
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: listenMock,
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
@@ -35,7 +41,7 @@ import {
   registerDesktopExitHandler,
 } from "@/services/desktopExit";
 import { getDesktopShellBridge, syncDesktopShellLanguage } from "@/services/shell/desktopBridge";
-import { DESKTOP_TOKEN_HEADER, resetDesktopEventsForTest } from "@/services/shell/desktopEvents";
+import { resetDesktopEventsForTest } from "@/services/shell/desktopEvents";
 import {
   getTauriDesktopBridge,
   getTauriShellInfo,
@@ -51,7 +57,6 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 function stubTauriWindow(options?: {
-  token?: string;
   withInternals?: boolean;
   platform?: string;
   updaterMode?: "tauri" | "bridge";
@@ -59,8 +64,7 @@ function stubTauriWindow(options?: {
   const win: Record<string, unknown> = {
     __confluaDesktopShell: {
       kind: "tauri",
-      apiVersion: 1,
-      ...(options?.token !== undefined ? { token: options.token } : { token: "secret-tok-1" }),
+      apiVersion: 2,
       ...(options?.updaterMode !== undefined ? { updaterMode: options.updaterMode } : {}),
     },
     ...(options?.withInternals === false ? {} : { __TAURI_INTERNALS__: {} }),
@@ -75,6 +79,8 @@ function stubTauriWindow(options?: {
 describe("tauriAdapter", () => {
   beforeEach(() => {
     invokeMock.mockReset();
+    listenMock.mockReset();
+    listenMock.mockResolvedValue(vi.fn());
     openDialogMock.mockReset();
     updatePreferencesMock.mockReset();
     updaterCheckMock.mockReset();
@@ -107,60 +113,67 @@ describe("tauriAdapter", () => {
     // Tauri marker without __TAURI_INTERNALS__
     stubTauriWindow({ withInternals: false });
     const bridge = getTauriDesktopBridge();
+    await expect(bridge.desktop_shell_get_state?.()).rejects.toThrow(/Tauri shell runtime/i);
     await expect(bridge.force_exit?.()).rejects.toThrow(/Tauri shell runtime/i);
     await expect(bridge.cancel_exit?.()).rejects.toThrow(/Tauri shell runtime/i);
     await expect(bridge.pick_directory?.("D:/repo")).rejects.toThrow(/Tauri shell runtime/i);
+    await expect(bridge.open_workspace_in_explorer?.("room-1")).rejects.toThrow(
+      /Tauri shell runtime/i,
+    );
     expect(await syncDesktopShellLanguage("en")).toBe(false);
     expect(invokeMock).not.toHaveBeenCalled();
     expect(openDialogMock).not.toHaveBeenCalled();
-  });
-
-  it("fails fast without calling fetch when the desktop token is missing", async () => {
-    stubTauriWindow({ token: "" });
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-
-    const bridge = getTauriDesktopBridge();
-    await expect(bridge.desktop_shell_get_state?.()).rejects.toThrow(/token/i);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("attaches X-Conflua-Desktop-Token on /local/desktop/* and maps shell, update, workspace, and remote-access responses", async () => {
-    stubTauriWindow({ token: "tok-xyz" });
+  it("routes all desktop control-plane calls over Tauri IPC and keeps remote-access over /local/remote-access/*", async () => {
+    stubTauriWindow();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "/local/desktop/shell") {
-        return jsonResponse({
-          trayAvailable: true,
-          closeBehavior: "minimize_to_tray",
-          platform: "win32",
-          language: "zh-CN",
-          backgroundColor: "#101216",
-          messages: { exitTitle: "退出 Conflua" },
-        });
-      }
-      if (url === "/local/desktop/shell/close-behavior" && init?.method === "PUT") {
-        return jsonResponse({ trayAvailable: true, closeBehavior: "exit", platform: "win32" });
-      }
-      if (url === "/local/desktop/update/open-download") {
-        return jsonResponse({ ok: true });
-      }
-      if (url === "/local/desktop/workspace/explorer") {
-        return jsonResponse({ status: "ok" });
-      }
-      if (url === "/local/desktop/workspace/terminal") {
-        return jsonResponse({ status: "missing_path", code: "workspace_path_not_found" });
-      }
       if (url === "/local/remote-access/state?refresh=true") {
         return jsonResponse({ refreshed: true });
       }
       if (url === "/local/remote-access/gateways/gw%201" && init?.method === "PATCH") {
         return jsonResponse({ updated: true });
       }
-      return jsonResponse({ status: "idle" });
+      throw new Error(`Unexpected fetch URL: ${url}`);
     });
     vi.stubGlobal("fetch", fetchMock);
-    invokeMock.mockResolvedValue(undefined);
+
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "desktop_shell_get_state") {
+        return {
+          trayAvailable: true,
+          closeBehavior: "minimize_to_tray",
+          platform: "win32",
+          language: "zh-CN",
+          backgroundColor: "#101216",
+          messages: { exitTitle: "退出 Conflua" },
+        };
+      }
+      if (command === "desktop_shell_set_close_behavior") {
+        return { trayAvailable: true, closeBehavior: "exit", platform: "win32" };
+      }
+      if (command === "desktop_shell_dismiss_portable_migration") {
+        return { dismissed: true, removed: false };
+      }
+      if (command === "desktop_update_check") {
+        return { status: "idle" };
+      }
+      if (command === "desktop_update_open_download") {
+        return { ok: true };
+      }
+      if (command === "desktop_open_workspace_explorer") {
+        return { status: "ok" };
+      }
+      if (command === "desktop_open_workspace_terminal") {
+        return { status: "missing_path", code: "workspace_path_not_found" };
+      }
+      if (command === "desktop_open_workspace_editor") {
+        return { status: "ok" };
+      }
+      return undefined;
+    });
 
     const bridge = getDesktopShellBridge()!;
     await expect(bridge.desktop_shell_get_state?.()).resolves.toEqual({
@@ -168,126 +181,139 @@ describe("tauriAdapter", () => {
       closeBehavior: "minimize_to_tray",
       platform: "win32",
     });
+    expect(invokeMock).toHaveBeenCalledWith("desktop_shell_get_state", undefined);
+
     await expect(bridge.desktop_shell_set_close_behavior?.("exit")).resolves.toEqual({
       trayAvailable: true,
       closeBehavior: "exit",
       platform: "win32",
     });
+    expect(invokeMock).toHaveBeenCalledWith("desktop_shell_set_close_behavior", {
+      behavior: "exit",
+    });
+
+    await expect(bridge.desktop_shell_dismiss_portable_migration?.()).resolves.toEqual({
+      dismissed: true,
+      removed: false,
+    });
+    expect(invokeMock).toHaveBeenCalledWith("desktop_shell_dismiss_portable_migration", undefined);
+
     await expect(bridge.desktop_shell_set_unread_state?.(true, 3.8)).resolves.toEqual({
       status: "ok",
     });
     expect(invokeMock).toHaveBeenCalledWith("shell_set_unread", { hasUnread: true, count: 3 });
 
     await expect(bridge.app_update_check?.(true)).resolves.toEqual({ status: "idle" });
+    expect(invokeMock).toHaveBeenCalledWith("desktop_update_check", { manual: true });
+
     await expect(bridge.app_update_open_download?.()).resolves.toEqual({ ok: true });
+    expect(invokeMock).toHaveBeenCalledWith("desktop_update_open_download", undefined);
+
     await expect(bridge.open_workspace_in_explorer?.("room-1", "ch-1")).resolves.toEqual({
       status: "ok",
     });
+    expect(invokeMock).toHaveBeenCalledWith("desktop_open_workspace_explorer", {
+      roomId: "room-1",
+      channelId: "ch-1",
+    });
+
     await expect(bridge.open_workspace_in_terminal?.("room-1")).resolves.toEqual({
       status: "missing_path",
       code: "workspace_path_not_found",
     });
+    expect(invokeMock).toHaveBeenCalledWith("desktop_open_workspace_terminal", {
+      roomId: "room-1",
+      channelId: null,
+    });
+
+    await expect(
+      bridge.open_workspace_in_editor?.({
+        roomId: "room-1",
+        channelId: "ch-1",
+        relativePath: "src/main.rs",
+        line: 12,
+        column: 3,
+      }),
+    ).resolves.toEqual({ status: "ok" });
+    expect(invokeMock).toHaveBeenCalledWith("desktop_open_workspace_editor", {
+      roomId: "room-1",
+      channelId: "ch-1",
+      rootId: null,
+      relativePath: "src/main.rs",
+      line: 12,
+      column: 3,
+    });
+
     await expect(bridge.remote_access_refresh_state?.()).resolves.toEqual({ refreshed: true });
     await expect(
       bridge.remote_access_update_gateway?.({ gatewayId: "gw 1", enabled: false }),
     ).resolves.toEqual({ updated: true });
 
-    const desktopCalls = fetchMock.mock.calls.filter(([url]) =>
-      String(url).startsWith("/local/desktop/"),
-    );
-    expect(desktopCalls.length).toBeGreaterThanOrEqual(7);
-    for (const [url, init] of desktopCalls) {
-      expect(String(url)).not.toContain("tok-xyz");
+    // Zero /local/desktop/* HTTP requests; only /local/remote-access/* uses fetch without desktop token headers
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(String(url).startsWith("/local/remote-access/")).toBe(true);
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      expect(headers[DESKTOP_TOKEN_HEADER]).toBe("tok-xyz");
+      expect(headers["X-Conflua-Desktop-Token"]).toBeUndefined();
       expect(init?.credentials).toBe("same-origin");
     }
 
-    const remoteCalls = fetchMock.mock.calls.filter(([url]) =>
-      String(url).startsWith("/local/remote-access/"),
-    );
-    expect(remoteCalls).toHaveLength(2);
-    for (const [, init] of remoteCalls) {
-      const headers = (init?.headers ?? {}) as Record<string, string>;
-      expect(headers[DESKTOP_TOKEN_HEADER]).toBeUndefined();
-    }
-
-    // 403 guard rejections surface either string detail or unified { error } contract
-    fetchMock.mockResolvedValueOnce(jsonResponse({ detail: "Invalid desktop token" }, 403));
-    await expect(bridge.desktop_shell_get_state?.()).rejects.toThrow("Invalid desktop token");
-    fetchMock.mockResolvedValueOnce(
-      jsonResponse(
-        {
-          code: "forbidden",
-          error: "Desktop token is missing or invalid.",
-          requestId: "req_test",
-        },
-        403,
-      ),
-    );
-    await expect(bridge.desktop_shell_get_state?.()).rejects.toThrow(
-      "Desktop token is missing or invalid.",
+    // IPC errors propagate cleanly to callers
+    invokeMock.mockRejectedValueOnce(new Error("Invalid desktop close behavior"));
+    await expect(bridge.desktop_shell_set_close_behavior?.("bogus")).rejects.toThrow(
+      "Invalid desktop close behavior",
     );
   });
 
-  it("handles confirm_exit partial failures, notify-offline, force_exit, cancel_exit, and window.__confluaRequestDesktopExit", async () => {
-    stubTauriWindow({ token: "tok-exit" });
+  it("handles confirm_exit partial failures, notify-offline, force_exit, cancel_exit, and window.__confluaRequestDesktopExit over Tauri IPC", async () => {
+    stubTauriWindow();
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
     const failures = [{ sessionId: "s1", code: "close_failed", status: "unknown", bindings: [] }];
     let closeSessionsCalls = 0;
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === "/local/desktop/events") {
-        return new Response(null, { status: 401 });
-      }
-      if (url === "/local/desktop/exit/close-sessions") {
+    invokeMock.mockImplementation(async (command: string) => {
+      if (command === "desktop_exit_close_sessions") {
         closeSessionsCalls += 1;
-        return jsonResponse(
-          closeSessionsCalls === 1
-            ? { status: "partial", failures }
-            : { status: "closing", failures: [] },
-        );
+        return closeSessionsCalls === 1
+          ? { status: "partial", failures }
+          : { status: "closing", failures: [] };
       }
-      if (url === "/local/desktop/exit/notify-offline") {
-        return jsonResponse({ status: "ok" });
+      if (command === "desktop_exit_notify_offline") {
+        return { status: "ok" };
       }
-      return jsonResponse({});
+      return undefined;
     });
-    vi.stubGlobal("fetch", fetchMock);
-    invokeMock.mockResolvedValue(undefined);
 
-    const exitCalls = () =>
-      fetchMock.mock.calls.filter(([url]) => String(url).startsWith("/local/desktop/exit/"));
-
-    // 1. closeSessions=true with partial failures returns partial and does NOT call exit_app or notify-offline
+    // 1. closeSessions=true with partial failures returns partial and does NOT call exit_app
     await expect(confirmDesktopExit(true)).resolves.toEqual({ status: "partial", failures });
-    expect(exitCalls().map(([url]) => url)).toEqual(["/local/desktop/exit/close-sessions"]);
-    expect(invokeMock).not.toHaveBeenCalled();
+    expect(invokeMock.mock.calls.map(([cmd]) => cmd)).toEqual(["desktop_exit_close_sessions"]);
 
-    // 2. closeSessions=true with no failures calls close-sessions -> exit_app (NO notify-offline)
+    // 2. closeSessions=true with no failures calls desktop_exit_close_sessions -> exit_app
     await expect(confirmDesktopExit(true)).resolves.toEqual({ status: "closing", failures: [] });
-    expect(exitCalls().map(([url]) => url)).toEqual([
-      "/local/desktop/exit/close-sessions",
-      "/local/desktop/exit/close-sessions",
+    expect(invokeMock.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "desktop_exit_close_sessions",
+      "desktop_exit_close_sessions",
+      "exit_app",
     ]);
-    expect(invokeMock).toHaveBeenLastCalledWith("exit_app", undefined);
 
-    // 3. closeSessions=false calls notify-offline -> exit_app (never /shutdown)
+    // 3. closeSessions=false calls desktop_exit_notify_offline -> exit_app
     await expect(confirmDesktopExit(false)).resolves.toEqual({ status: "closing", failures: [] });
-    expect(exitCalls().map(([url]) => url)).toEqual([
-      "/local/desktop/exit/close-sessions",
-      "/local/desktop/exit/close-sessions",
-      "/local/desktop/exit/notify-offline",
+    expect(invokeMock.mock.calls.slice(-2).map(([cmd]) => cmd)).toEqual([
+      "desktop_exit_notify_offline",
+      "exit_app",
     ]);
-    expect(invokeMock).toHaveBeenLastCalledWith("exit_app", undefined);
-    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/shutdown"))).toBe(false);
 
     // 4. force_exit calls exit_app directly
     await expect(forceDesktopExit()).resolves.toEqual({ status: "closing", failures: [] });
     expect(invokeMock).toHaveBeenLastCalledWith("exit_app", undefined);
 
-    // 5. cancel_exit invokes cancel_exit command and validates response shape
+    // 5. cancel_exit invokes cancel_exit command
     await expect(cancelDesktopExit()).resolves.toBeUndefined();
     expect(invokeMock).toHaveBeenLastCalledWith("cancel_exit", undefined);
+
+    // Zero HTTP calls during the entire desktop exit flow
+    expect(fetchMock).not.toHaveBeenCalled();
 
     // 6. window.__confluaRequestDesktopExit contract works under Tauri
     const handler = vi.fn(() => true);
@@ -298,14 +324,15 @@ describe("tauriAdapter", () => {
     expect(window.__confluaRequestDesktopExit).toBeUndefined();
   });
 
-  it("resolves initial directory and opens Tauri dialogs with Windows executable filters", async () => {
-    stubTauriWindow({ token: "tok-dlg", platform: "Win32" });
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(jsonResponse({ path: "D:\\Projects" }))
-      .mockResolvedValueOnce(jsonResponse({ path: "C:\\Tools" }))
-      .mockResolvedValueOnce(jsonResponse({ path: "C:\\Tools" }));
+  it("resolves initial directory via Tauri IPC and opens native dialogs with Windows executable filters", async () => {
+    stubTauriWindow({ platform: "Win32" });
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
+
+    invokeMock
+      .mockResolvedValueOnce({ path: "D:\\Projects" })
+      .mockResolvedValueOnce({ path: "C:\\Tools" })
+      .mockResolvedValueOnce({ path: "C:\\Tools" });
 
     openDialogMock
       .mockResolvedValueOnce("D:\\Projects\\conflua")
@@ -317,9 +344,10 @@ describe("tauriAdapter", () => {
       status: "selected",
       path: "D:\\Projects\\conflua",
     });
-    expect(fetchMock.mock.calls[0][1]?.body).toBe(
-      JSON.stringify({ initialPath: "D:\\Projects", resolveCommand: false }),
-    );
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "desktop_resolve_initial_directory", {
+      initialPath: "D:\\Projects",
+      resolveCommand: false,
+    });
     expect(openDialogMock).toHaveBeenNthCalledWith(1, {
       directory: true,
       multiple: false,
@@ -330,9 +358,10 @@ describe("tauriAdapter", () => {
       status: "selected",
       path: "C:\\Tools\\codex.exe",
     });
-    expect(fetchMock.mock.calls[1][1]?.body).toBe(
-      JSON.stringify({ initialPath: "codex", resolveCommand: true }),
-    );
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "desktop_resolve_initial_directory", {
+      initialPath: "codex",
+      resolveCommand: true,
+    });
     expect(openDialogMock).toHaveBeenNthCalledWith(2, {
       directory: false,
       multiple: false,
@@ -347,10 +376,11 @@ describe("tauriAdapter", () => {
       status: "cancelled",
       path: null,
     });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("syncs language with deduplication and from preferences store only inside Tauri", async () => {
-    stubTauriWindow({ token: "tok-lang" });
+    stubTauriWindow();
     invokeMock.mockResolvedValue(undefined);
 
     expect(await syncDesktopShellLanguage("en")).toBe(true);
@@ -377,36 +407,44 @@ describe("tauriAdapter", () => {
     });
   });
 
-  it("routes app_update_* to Tauri plugin when updaterMode=tauri and keeps HTTP in bridge/default mode", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValue(jsonResponse({ platform: "desktop", status: "idle" }));
+  it("routes app_update_* to Tauri plugin when updaterMode=tauri and to desktop_update_* IPC in bridge/default mode", async () => {
+    const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
+    invokeMock.mockResolvedValue({ platform: "desktop", status: "idle" });
 
-    // Default (omitted) & explicit bridge mode use /local/desktop/update/* HTTP endpoints
-    stubTauriWindow({ token: "tok-bridge", updaterMode: "bridge" });
+    // Default (omitted) & explicit bridge mode use desktop_update_* Tauri commands (zero HTTP)
+    stubTauriWindow({ updaterMode: "bridge" });
     const bridge = getTauriDesktopBridge();
+    await bridge.app_update_get_state?.();
     await bridge.app_update_check?.(true);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "/local/desktop/update/check",
-      expect.objectContaining({ method: "POST" }),
-    );
+    await bridge.app_update_download?.();
+    await bridge.app_update_cancel?.();
+    await bridge.app_update_install?.();
+    expect(invokeMock.mock.calls).toEqual([
+      ["desktop_update_get_state", undefined],
+      ["desktop_update_check", { manual: true }],
+      ["desktop_update_download", undefined],
+      ["desktop_update_cancel", undefined],
+      ["desktop_update_install", undefined],
+    ]);
     expect(updaterCheckMock).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
 
-    // Tauri updater mode routes to plugin-updater and does NOT call /local/desktop/update/*
-    fetchMock.mockClear();
-    stubTauriWindow({ token: "tok-tauri", updaterMode: "tauri" });
+    // Tauri updater mode routes to plugin-updater and does NOT call desktop_update_* IPC or fetch
+    invokeMock.mockClear();
+    stubTauriWindow({ updaterMode: "tauri" });
     updaterCheckMock.mockResolvedValueOnce(null);
     await expect(bridge.app_update_check?.(true)).resolves.toMatchObject({
       platform: "desktop",
       status: "up_to_date",
     });
     expect(updaterCheckMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
 
     // Missing __TAURI_INTERNALS__ in updaterMode=tauri never calls plugin-updater
     updaterCheckMock.mockClear();
-    stubTauriWindow({ token: "tok-no-int", updaterMode: "tauri", withInternals: false });
+    stubTauriWindow({ updaterMode: "tauri", withInternals: false });
     await expect(bridge.app_update_check?.(true)).rejects.toThrow(/Tauri shell runtime/i);
     expect(updaterCheckMock).not.toHaveBeenCalled();
   });

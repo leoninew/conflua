@@ -697,26 +697,52 @@ impl ConfluaClient {
 
 #[cfg(test)]
 mod tests {
-    use axum::http::StatusCode;
-    use axum::routing::post;
-    use axum::{Json, Router};
     use serde_json::{json, Value};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     use crate::client::ConfluaClient;
 
     async fn spawn_close_mock(response_body: Value, request_id: &'static str) -> String {
-        let router = Router::new().route(
-            "/api/session/{session_id}/close",
-            post(move || {
-                let body = response_body.clone();
-                async move { (StatusCode::OK, [("x-request-id", request_id)], Json(body)) }
-            }),
-        );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let body_text = serde_json::to_string(&response_body).unwrap();
         tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let body_text = body_text.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 2048];
+                    while let Ok(n) = socket.read(&mut tmp).await {
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    let req_line = String::from_utf8_lossy(&buf)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    let resp = if req_line.starts_with("POST /api/session/")
+                        && req_line.contains("/close ")
+                    {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Request-Id: {request_id}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body_text.len(),
+                            body_text
+                        )
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    };
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
         });
         format!("http://127.0.0.1:{}", addr.port())
     }

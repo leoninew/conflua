@@ -192,6 +192,7 @@ export default {
     titleRequired: "Enter a task title.",
     description: "Description",
     status: "Status",
+    startedAt: "Started",
     elapsed: "Elapsed",
     assignee: "Assignee",
     unassigned: "Unassigned",

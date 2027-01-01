@@ -893,18 +893,105 @@ pub(crate) fn agent_preferences_patch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Bytes;
-    use axum::http::StatusCode;
-    use axum::response::IntoResponse;
-    use axum::routing::{get, post};
-    use axum::{Json, Router};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
-    async fn spawn_mock_server(router: Router) -> String {
+    async fn read_http_request(
+        socket: &mut tokio::net::TcpStream,
+    ) -> (
+        String,
+        String,
+        std::collections::HashMap<String, String>,
+        Vec<u8>,
+    ) {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let header_end = loop {
+            let n = socket.read(&mut tmp).await.unwrap();
+            assert!(n > 0, "unexpected EOF reading HTTP headers");
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos;
+            }
+        };
+        let header_text = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+        let mut lines = header_text.split("\r\n");
+        let req_line = lines.next().unwrap_or("");
+        let mut parts = req_line.split_whitespace();
+        let method = parts.next().unwrap_or("").to_string();
+        let path = parts.next().unwrap_or("").to_string();
+        let mut headers = std::collections::HashMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+        let content_len: usize = headers
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let mut body = buf[header_end + 4..].to_vec();
+        while body.len() < content_len {
+            let n = socket.read(&mut tmp).await.unwrap();
+            assert!(n > 0, "unexpected EOF reading HTTP body");
+            body.extend_from_slice(&tmp[..n]);
+        }
+        body.truncate(content_len);
+        (method, path, headers, body)
+    }
+
+    async fn spawn_mock_server() -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let _ = axum::serve(listener, router).await;
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let (method, path, headers, body) = read_http_request(&mut socket).await;
+                    let response = match (method.as_str(), path.as_str()) {
+                        ("GET", "/api/room") => {
+                            assert_eq!(
+                                headers.get("x-conflua-session-id").map(String::as_str),
+                                Some("sess-abc")
+                            );
+                            assert_eq!(
+                                headers.get("x-conflua-image-paths").map(String::as_str),
+                                Some("local")
+                            );
+                            let json_body = serde_json::to_string(&json!({ "rooms": [] })).unwrap();
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Request-Id: req-room-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                json_body.len(),
+                                json_body
+                            )
+                        }
+                        ("GET", "/redirect") => {
+                            "HTTP/1.1 302 Found\r\nLocation: /api/room\r\nContent-Length: 8\r\nConnection: close\r\n\r\nredirect".to_string()
+                        }
+                        ("POST", "/api/channel/ch1/image") => {
+                            let ct = headers.get("content-type").map(String::as_str).unwrap_or("");
+                            assert!(ct.starts_with("multipart/form-data; boundary="));
+                            let text = String::from_utf8_lossy(&body);
+                            assert!(text.contains("name=\"file\""));
+                            assert!(text.contains("filename=\"pic.png\""));
+                            assert!(text.contains("image/png"));
+                            assert!(text.contains("PNGDATA"));
+                            let json_body = serde_json::to_string(
+                                &json!({ "imageId": "img-1", "url": "/img-1" }),
+                            )
+                            .unwrap();
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                json_body.len(),
+                                json_body
+                            )
+                        }
+                        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string(),
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
         });
         format!("http://127.0.0.1:{}", addr.port())
     }
@@ -983,53 +1070,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_handles_headers_no_redirect_and_multipart() {
-        let router = Router::new()
-            .route(
-                "/api/room",
-                get(|headers: axum::http::HeaderMap| async move {
-                    assert_eq!(
-                        headers
-                            .get("x-conflua-session-id")
-                            .and_then(|v| v.to_str().ok()),
-                        Some("sess-abc")
-                    );
-                    assert_eq!(
-                        headers
-                            .get("x-conflua-image-paths")
-                            .and_then(|v| v.to_str().ok()),
-                        Some("local")
-                    );
-                    (
-                        StatusCode::OK,
-                        [("x-request-id", "req-room-1")],
-                        Json(json!({ "rooms": [] })),
-                    )
-                }),
-            )
-            .route(
-                "/redirect",
-                get(|| async {
-                    (StatusCode::FOUND, [("location", "/api/room")], "redirect").into_response()
-                }),
-            )
-            .route(
-                "/api/channel/ch1/image",
-                post(|headers: axum::http::HeaderMap, body: Bytes| async move {
-                    let ct = headers
-                        .get("content-type")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("");
-                    assert!(ct.starts_with("multipart/form-data; boundary="));
-                    let text = String::from_utf8_lossy(&body);
-                    assert!(text.contains("name=\"file\""));
-                    assert!(text.contains("filename=\"pic.png\""));
-                    assert!(text.contains("image/png"));
-                    assert!(text.contains("PNGDATA"));
-                    Json(json!({ "imageId": "img-1", "url": "/img-1" }))
-                }),
-            );
-
-        let url = spawn_mock_server(router).await;
+        let url = spawn_mock_server().await;
         let client = ConfluaClient::new(
             url,
             Some(5.0),

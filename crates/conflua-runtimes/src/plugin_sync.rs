@@ -195,6 +195,16 @@ pub fn resolve_bundled_resources_root(
             if packaged.join("plugins").join("conflua").is_dir() {
                 return Some(packaged);
             }
+            if let Some(contents_dir) = exe_dir.parent() {
+                let macos_packaged = contents_dir
+                    .join("Resources")
+                    .join("backend")
+                    .join("_internal")
+                    .join("resources");
+                if macos_packaged.join("plugins").join("conflua").is_dir() {
+                    return Some(macos_packaged);
+                }
+            }
         }
     }
     if let Some(root) = repo_root {
@@ -526,5 +536,31 @@ mod tests {
             resolve_bundled_plugin_dir(Some(&dir.path().join("missing")), Some(&repo_root)),
             Some(repo_root.join("plugins").join("conflua"))
         );
+
+        // macOS single-process `.app` layout (`Contents/MacOS/conflua` -> `Contents/Resources/backend/_internal/resources`).
+        let app_contents = dir.path().join("Conflua.app").join("Contents");
+        let macos_exe = app_contents.join("MacOS").join("conflua");
+        let macos_res = app_contents
+            .join("Resources")
+            .join("backend")
+            .join("_internal")
+            .join("resources");
+        let macos_plugin = macos_res.join("plugins").join("conflua");
+        fs::create_dir_all(&macos_plugin).unwrap();
+        fs::create_dir_all(macos_res.join(".claude-plugin")).unwrap();
+        fs::write(
+            macos_res.join(".claude-plugin").join("marketplace.json"),
+            "{}",
+        )
+        .unwrap();
+
+        assert_eq!(
+            resolve_bundled_plugin_dir(Some(&macos_exe), Some(&repo_root)),
+            Some(macos_plugin)
+        );
+        let macos_manifests =
+            resolve_bundled_marketplace_manifests(Some(&macos_exe), Some(&repo_root));
+        assert_eq!(macos_manifests.len(), 1);
+        assert!(macos_manifests[0].ends_with(".claude-plugin/marketplace.json"));
     }
 }

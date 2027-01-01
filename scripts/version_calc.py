@@ -6,13 +6,12 @@ Rules (x is fixed at 0):
   * a commit whose subject starts with "feat"  -> y += 1, z = 0
   * any other commit                           -> z += 1
 
-``--no-dry-run`` updates the single Python version source in
-``src/conflua/__init__.py`` (which ``pyproject.toml`` reads dynamically via
-Hatchling, so neither ``pyproject.toml`` nor ``uv.lock`` needs to change),
-the Conflua plugin manifests, the default ``androidVersionName`` /
-``androidVersionCode`` values in ``mobile/android/app/build.gradle``, and the
-Tauri/Rust desktop manifests (``desktop/tauri.conf.json``,
-``desktop/Cargo.toml``, and ``desktop/Cargo.lock``).
+``--no-dry-run`` updates the single workspace version source in the root
+``Cargo.toml`` (``[workspace.package].version``), the Conflua plugin manifests,
+the default ``androidVersionName`` / ``androidVersionCode`` values in
+``mobile/android/app/build.gradle``, ``desktop/tauri.conf.json``,
+``Cargo.lock``, and (when explicitly pinned) ``desktop/Cargo.toml`` (otherwise
+verifies ``version.workspace = true`` without rewriting it).
 The target defaults to this script's repository, independently of the current
 working directory.
 The About dialog and CLI ``--version`` use this runtime version in source and
@@ -32,11 +31,11 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 
 DEFAULT_TARGET = Path(__file__).resolve().parents[1]
-PACKAGE_VERSION_RE = re.compile(rb"^(\s*__version__\s*=\s*\")([^\"]+)(\")", re.MULTILINE)
 SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
 AGENT_MANIFEST = "agent.json"
 PLUGIN_MANIFESTS = (
@@ -62,12 +61,15 @@ TAURI_PACKAGE_NAME = "conflua-desktop"
 WORKSPACE_PACKAGE_NAMES: tuple[str, ...] = (
     TAURI_PACKAGE_NAME,
     "conflua-domain",
+    "conflua-protocol",
     "conflua-storage",
     "conflua-workspace",
     "conflua-desktop-host",
+    "conflua-desktop-runtime",
     "conflua-remote",
     "conflua-runtimes",
     "conflua-http",
+    "conflua-gate",
     "conflua-server",
     "conflua-cli",
 )
@@ -101,8 +103,8 @@ def resolve_target_dir(path: Path) -> Path:
         encoding="utf-8",
     )
     repository = Path(completed.stdout.strip()).resolve()
-    if not (repository / "pyproject.toml").is_file():
-        raise RuntimeError(f"target repository has no pyproject.toml: {repository}")
+    if not (repository / "Cargo.toml").is_file():
+        raise RuntimeError(f"target repository has no Cargo.toml: {repository}")
     return repository
 
 
@@ -154,31 +156,6 @@ def calculate_version(repository: Path) -> str:
         raise RuntimeError("no commits found; cannot derive version")
 
     return f"{major}.{minor}.{patch}"
-
-
-def package_version_files(repository: Path) -> tuple[Path, ...]:
-    """Require the runtime version used by the API, CLI, packaging, and desktop app."""
-    path = repository / "src" / "conflua" / "__init__.py"
-    if not path.is_file():
-        raise RuntimeError(f"target repository has no Conflua package: {repository}")
-    return (path,)
-
-
-def prepare_package_version_update(
-    path: Path, repository: Path, version: str
-) -> tuple[str, bytes, bytes]:
-    """Return the current package version, original body, and updated body."""
-    original = path.read_bytes()
-    matches = list(PACKAGE_VERSION_RE.finditer(original))
-    if len(matches) != 1:
-        relative_path = path.relative_to(repository)
-        raise RuntimeError(f"expected one static __version__ in {relative_path}")
-    match = matches[0]
-
-    previous = match.group(2).decode("utf-8")
-    value_start, value_end = match.span(2)
-    updated = original[:value_start] + version.encode("utf-8") + original[value_end:]
-    return previous, original, updated
 
 
 def prepare_agent_manifest_version_update(path: Path, version: str) -> tuple[str, bytes, bytes]:
@@ -315,6 +292,15 @@ def prepare_cargo_toml_version_update(
     headers = list(header_re.finditer(original))
     if len(headers) != 1:
         raise RuntimeError(f"expected one {section_label} section in {relative_path}")
+    if not workspace_package:
+        try:
+            parsed = tomllib.loads(original.decode("utf-8"))
+        except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+            raise RuntimeError(f"invalid TOML in {relative_path}: {exc}") from exc
+        package = parsed.get("package")
+        raw_version = package.get("version") if isinstance(package, dict) else None
+        if isinstance(raw_version, dict) and raw_version.get("workspace") is True:
+            return "workspace", original, original
     body_start, body_end = _section_span(original, headers[0])
     section = original[body_start:body_end]
     matches = list(TOML_VERSION_RE.finditer(section))
@@ -399,11 +385,7 @@ def restore_version_files(version_files: dict[Path, bytes]) -> None:
 
 
 def apply_version(repository: Path, version: str) -> None:
-    """Update Python, plugin, Android Gradle, and Tauri/Rust version metadata atomically."""
-    package_updates = {
-        path: prepare_package_version_update(path, repository, version)
-        for path in package_version_files(repository)
-    }
+    """Update workspace Cargo, plugin, Android Gradle, and desktop versions atomically."""
     plugin_updates = {
         path: prepare_plugin_version_update(path, version)
         for path in (repository / relative for relative in PLUGIN_MANIFESTS)
@@ -419,23 +401,22 @@ def apply_version(repository: Path, version: str) -> None:
     previous_android_name, previous_android_code, target_android_code, android_orig, android_new = (
         android_update
     )
+    workspace_cargo_toml_path = repository / WORKSPACE_CARGO_TOML
     tauri_config_path = repository / TAURI_CONFIG_FILE
     cargo_toml_path = repository / TAURI_CARGO_TOML
-    workspace_cargo_toml_path = repository / WORKSPACE_CARGO_TOML
     cargo_lock_path = repository / TAURI_CARGO_LOCK
     desktop_updates = {
+        workspace_cargo_toml_path: prepare_cargo_toml_version_update(
+            workspace_cargo_toml_path, repository, version, workspace_package=True
+        ),
         tauri_config_path: prepare_tauri_config_version_update(
             tauri_config_path, repository, version
         ),
         cargo_toml_path: prepare_cargo_toml_version_update(cargo_toml_path, repository, version),
         cargo_lock_path: prepare_cargo_lock_version_update(cargo_lock_path, repository, version),
     }
-    if workspace_cargo_toml_path.is_file():
-        desktop_updates[workspace_cargo_toml_path] = prepare_cargo_toml_version_update(
-            workspace_cargo_toml_path, repository, version, workspace_package=True
-        )
 
-    version_updates = package_updates | agent_updates | plugin_updates | desktop_updates
+    version_updates = desktop_updates | agent_updates | plugin_updates
     all_writes: dict[Path, tuple[bytes, bytes]] = {
         path: (original, updated) for path, (_, original, updated) in version_updates.items()
     }
@@ -452,11 +433,15 @@ def apply_version(repository: Path, version: str) -> None:
 
     for path, (previous_version, _, _) in version_updates.items():
         relative_path = path.relative_to(repository).as_posix()
-        field = "__version__" if path in package_updates else "version"
+        if path == cargo_toml_path and previous_version == "workspace":
+            write_output(
+                f"unchanged {relative_path} -> version.workspace = true (inherits {version!r})"
+            )
+            continue
         if previous_version == version:
-            write_output(f"unchanged {relative_path} -> {field} = {version!r}")
+            write_output(f"unchanged {relative_path} -> version = {version!r}")
         else:
-            write_output(f"updated {relative_path} -> {field} {previous_version!r} -> {version!r}")
+            write_output(f"updated {relative_path} -> version {previous_version!r} -> {version!r}")
 
     android_rel = android_path.relative_to(repository).as_posix()
     if previous_android_name == version and previous_android_code == target_android_code:

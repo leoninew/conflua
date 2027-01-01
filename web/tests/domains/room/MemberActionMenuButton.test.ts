@@ -34,6 +34,13 @@ vi.mock("reka-ui", async (importOriginal) => {
     DropdownMenuPortal: passthrough,
     DropdownMenuRoot,
     DropdownMenuTrigger: passthrough,
+    TooltipArrow: () => null,
+    TooltipContent: passthrough,
+    TooltipPortal: passthrough,
+    TooltipProvider: passthrough,
+    TooltipRoot: (_props: Record<string, unknown>, { slots }: SetupContext) =>
+      slots.default?.({ open: false }),
+    TooltipTrigger: passthrough,
   };
 });
 
@@ -407,5 +414,167 @@ describe("MemberActionMenuButton", () => {
     (rowMounted.setupState.handleMenuCloseAutoFocus as (e: Event) => void)(closeEvent);
     expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
     rowMounted.unmount();
+  });
+
+  it("forwards showExternalBadge=false across lazy, mounted, and disabled branches while preserving external tooltip", async () => {
+    const externalMember = makeMember({
+      id: "m-ext",
+      name: "External Worker",
+      presence: "offline",
+      hostingMode: "external",
+      lastExternalSeenAt: "2026-12-30T14:00:00Z",
+    });
+
+    const renderButton = async (extraProps: Record<string, unknown> = {}) => {
+      const app = createSSRApp({
+        render: () =>
+          h(MemberActionMenuButton, {
+            member: externalMember,
+            actionMember: externalMember,
+            sessionName: "Ext CLI",
+            ...extraProps,
+          }),
+      });
+      app.use(createPinia());
+      app.use(createAppI18n("en"));
+      return renderToString(app);
+    };
+
+    // Default keeps the external badge
+    const defaultHtml = await renderButton();
+    expect(defaultHtml).toContain("member-external-badge");
+    expect(defaultHtml).toContain("External session · Ext CLI");
+
+    // Lazy interactive branch hides the badge but preserves tooltip
+    const lazyHiddenHtml = await renderButton({ showExternalBadge: false });
+    expect(lazyHiddenHtml).not.toContain("member-external-badge");
+    expect(lazyHiddenHtml).toContain("is-external");
+    expect(lazyHiddenHtml).toContain("External session · Ext CLI");
+
+    // Disabled (v-else) branch hides the badge but preserves tooltip
+    const disabledHiddenHtml = await renderButton({ readonly: true, showExternalBadge: false });
+    expect(disabledHiddenHtml).not.toContain("member-external-badge");
+    expect(disabledHiddenHtml).toContain("disabled");
+    expect(disabledHiddenHtml).toContain("is-external");
+    expect(disabledHiddenHtml).toContain("External session · Ext CLI");
+
+    // Mounted DropdownMenuRoot (v-if) branch hides the badge both while open and after closing
+    type SfcWithSetup = typeof MemberActionMenuButton & {
+      setup?: (
+        componentProps: Record<string, unknown>,
+        ctx: SetupContext,
+      ) => { openLazyMenu?: () => void; handleOpenChange?: (open: boolean) => void } | undefined;
+    };
+    const renderMountedBranch = async (open: boolean) => {
+      dropdownRootRenderCount = 0;
+      const MountedBranchButton = {
+        ...MemberActionMenuButton,
+        setup(componentProps: Record<string, unknown>, ctx: SetupContext) {
+          const state = (MemberActionMenuButton as SfcWithSetup).setup?.(componentProps, ctx);
+          state?.openLazyMenu?.();
+          if (!open) {
+            state?.handleOpenChange?.(false);
+          }
+          return state;
+        },
+      } as unknown as Component;
+      const app = createSSRApp({
+        render: () =>
+          h(MountedBranchButton, {
+            member: externalMember,
+            actionMember: externalMember,
+            sessionName: "Ext CLI",
+            showExternalBadge: false,
+          }),
+      });
+      app.use(createPinia());
+      app.use(createAppI18n("en"));
+      return renderToString(app);
+    };
+
+    const mountedOpenHtml = await renderMountedBranch(true);
+    expect(dropdownRootRenderCount).toBe(1);
+    expect(mountedOpenHtml).not.toContain("member-external-badge");
+    expect(mountedOpenHtml).toContain("is-external");
+    expect(mountedOpenHtml).toContain("External Worker");
+
+    const mountedClosedHtml = await renderMountedBranch(false);
+    expect(dropdownRootRenderCount).toBe(1);
+    expect(mountedClosedHtml).not.toContain("member-external-badge");
+    expect(mountedClosedHtml).toContain("is-external");
+    expect(mountedClosedHtml).toContain("External session · Ext CLI");
+  });
+
+  it("hides external badge for both author and recipients in MessageRow chat bubbles while preserving tooltips", async () => {
+    const extAuthor = makeMember({
+      id: "m-ext-author",
+      name: "External Author",
+      presence: "offline",
+      hostingMode: "external",
+      lastExternalSeenAt: "2026-12-30T14:00:00Z",
+    });
+    const extRecipient = makeMember({
+      id: "m-ext-recipient",
+      name: "External Recipient",
+      presence: "offline",
+      hostingMode: "external",
+      lastExternalSeenAt: "2026-12-30T14:05:00Z",
+    });
+    const message = makeMessage({
+      senderId: extAuthor.id,
+      senderName: extAuthor.name,
+      mentionedMemberIds: [extRecipient.id],
+      recipientIds: [extRecipient.id],
+    });
+
+    const app = createSSRApp({
+      render: () =>
+        h(MessageRow, {
+          message,
+          isOptimistic: false,
+          showDateDivider: false,
+          dateLabel: "",
+          showMinuteDivider: false,
+          minuteLabel: "",
+          isSelected: false,
+          isSpeaking: false,
+          isMenuOpen: false,
+          isCollapsed: false,
+          showCollapseToggle: false,
+          isJumpTarget: false,
+          isUser: false,
+          authorName: extAuthor.name,
+          authorMember: extAuthor,
+          authorActionMember: extAuthor,
+          authorSessionName: "Author CLI",
+          recipients: [
+            {
+              id: extRecipient.id,
+              member: extRecipient,
+              actionMember: extRecipient,
+              sessionName: "Recipient CLI",
+            },
+          ],
+          renderedContent: "<p>Hello</p>",
+          remainingCapabilities: [],
+          skillDescriptions: new Map(),
+          referenceLabel: "",
+          readonly: false,
+          busy: false,
+          speechSupported: false,
+          interruptingMemberIds: [],
+          resumingMemberIds: [],
+          closingSessionMemberIds: [],
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("en"));
+    const html = await renderToString(app);
+
+    expect(html).toContain("External Author");
+    expect(html).toContain("External Recipient");
+    expect(html).not.toContain("member-external-badge");
+    expect(html).toContain("External session · Author CLI");
+    expect(html).toContain("External session · Recipient CLI");
   });
 });

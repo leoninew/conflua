@@ -2,8 +2,8 @@ import axios from "axios";
 import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from "axios";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import errorsFixture from "../../../gate/protocol/v1/fixtures/errors.json";
-import pairingFixture from "../../../gate/protocol/v1/fixtures/pairing.json";
+import errorsFixture from "../../../crates/conflua-protocol/fixtures/v1/errors.json";
+import pairingFixture from "../../../crates/conflua-protocol/fixtures/v1/pairing.json";
 import { createAppI18n } from "@/i18n";
 import { ApiClientError, apiClient, describeApiError } from "@/services/api";
 import {

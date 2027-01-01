@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 import urllib.error
@@ -16,7 +15,7 @@ from contract.conftest import LiveServer, write_python_cli_stub
 
 
 def _is_rust_target() -> bool:
-    return bool(os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip())
+    return True
 
 
 def _api_request(

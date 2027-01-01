@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 import shutil
@@ -15,9 +14,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import websockets
-
 from contract.conftest import LiveServer
+from contract.support import ws_read_first_text_and_close
 
 _PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -713,17 +711,9 @@ def test_events_pagination_over_200_and_ws_resync_close_code(core_server: LiveSe
     ws_url = core_server.url.replace("http://", "ws://", 1)
     stream_url = f"{ws_url}/api/channel/{ch_id}/event/stream?after_event_id={pre_clear_ev}"
 
-    async def _check_ws_resync() -> tuple[dict[str, Any], int | None]:
-        async with websockets.connect(stream_url) as sock:
-            raw_msg = await asyncio.wait_for(sock.recv(), timeout=5.0)
-            payload = json.loads(raw_msg)
-            try:
-                await asyncio.wait_for(sock.recv(), timeout=5.0)
-            except websockets.exceptions.ConnectionClosed as closed:
-                return payload, (closed.rcvd.code if closed.rcvd is not None else sock.close_code)
-            return payload, sock.close_code
-
-    ws_payload, close_code = asyncio.run(_check_ws_resync())
+    raw_msg, close_code, _close_reason = ws_read_first_text_and_close(stream_url, timeout=5.0)
+    assert raw_msg is not None
+    ws_payload = json.loads(raw_msg)
     assert ws_payload["resyncRequired"] is True
     assert ws_payload["events"] == []
     assert close_code == 1000

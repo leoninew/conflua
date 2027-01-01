@@ -92,7 +92,7 @@ jobs:
 
       - name: Install locked Python and Web dependencies
         run: |
-          uv sync --all-groups --all-extras --locked
+          uv sync --all-groups --locked
           cd web && corepack pnpm install --frozen-lockfile
 
       - name: Check version consistency
@@ -258,10 +258,10 @@ jobs:
 
       - name: Build and validate Windows Tauri desktop package
         id: tauri_binary
-        run: uv run --locked --no-sync python scripts/desktop_build.py --build --sidecar rust --skip-web-build
+        run: uv run --locked --no-sync python scripts/desktop_build.py --build --skip-web-build
 
-      - name: Smoke-test packaged Tauri CLI, MCP, and sidecar
-        run: uv run --locked --no-sync python scripts/desktop_build.py --smoke --sidecar rust
+      - name: Smoke-test packaged single-process desktop, thin CLI, and MCP
+        run: uv run --locked --no-sync python scripts/desktop_build.py --smoke
 
       - name: Verify Windows Tauri package directory and ZIP artifact
         env:
@@ -300,7 +300,7 @@ jobs:
           CONFLUA_WIN_SIGN_COMMAND: ${{ secrets.CONFLUA_WIN_SIGN_COMMAND }}
         run: |
           set -euo pipefail
-          uv run --locked --no-sync python scripts/desktop_build.py --bundle --sidecar rust --skip-web-build
+          uv run --locked --no-sync python scripts/desktop_build.py --bundle --skip-web-build
 
       - name: Verify signed Windows Tauri NSIS bundle and latest.json
         env:
@@ -479,18 +479,21 @@ jobs:
           CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}
         run: make desktop-build skip_web=1 target_arch=${{ matrix.architecture }}
 
-      - name: Verify zero dynamic OpenSSL linkage in packaged Rust sidecar
+      - name: Verify zero dynamic OpenSSL linkage in packaged Rust binaries
         run: |
           set -euo pipefail
-          cli_bin="dist/Conflua.app/Contents/Resources/backend/conflua-cli"
-          test -x "$cli_bin"
-          otool -L "$cli_bin"
-          if otool -L "$cli_bin" | grep -Eq 'lib(ssl|crypto)'; then
-            printf 'Unexpected dynamic OpenSSL linkage in %s\n' "$cli_bin" >&2
-            exit 1
-          fi
+          for target_bin in \
+            "dist/Conflua.app/Contents/MacOS/conflua" \
+            "dist/Conflua.app/Contents/Resources/backend/conflua-cli"; do
+            test -x "$target_bin"
+            otool -L "$target_bin"
+            if otool -L "$target_bin" | grep -Eq 'lib(ssl|crypto)'; then
+              printf 'Unexpected dynamic OpenSSL linkage in %s\n' "$target_bin" >&2
+              exit 1
+            fi
+          done
 
-      - name: Smoke-test packaged macOS Tauri CLI, MCP, and sidecar
+      - name: Smoke-test packaged macOS single-process desktop, thin CLI, and MCP
         env:
           CONFLUA_MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
           CONFLUA_MACOS_CODESIGN_IDENTITY: ${{ secrets.MACOS_CODESIGN_IDENTITY }}

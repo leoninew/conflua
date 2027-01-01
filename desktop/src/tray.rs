@@ -1,7 +1,7 @@
-use crate::backend::BackendClient;
 #[cfg(target_os = "macos")]
 use crate::messages::MacosMenuLabels;
 use crate::messages::{format_tray_tooltip, Locale, NativeMessages, NativeMessagesOverride};
+use conflua_desktop_host::DesktopHostService;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use tauri::image::Image;
@@ -167,7 +167,7 @@ impl TrayState {
         if let Ok(img) = Image::from_bytes(bytes) {
             let _ = tray.set_icon(Some(img));
             // Keep full-color RGBA rendering on macOS menu bar so the orange unread badge dot
-            // rendered by `host/tray.py` remains visible instead of being flattened to monochrome.
+            // rendered by `conflua-desktop-host` remains visible instead of being flattened to monochrome.
             let _ = tray.set_icon_as_template(false);
         }
         let tooltip = format_tray_tooltip(&self.messages(), self.has_unread, self.unread_count);
@@ -183,7 +183,7 @@ pub fn build_tray(
     on_quit: impl Fn(&AppHandle) + Send + Sync + 'static,
 ) -> TrayState {
     // Use the bundled fallback icon synchronously so main-window creation never blocks on
-    // localhost HTTP icon fetches; themed/unread icons are fetched asynchronously afterwards.
+    // PNG encoding; themed/unread icons are rendered in a background thread right afterwards.
     let normal_png = FALLBACK_ICON_PNG.to_vec();
     let unread_png = FALLBACK_ICON_PNG.to_vec();
 
@@ -228,7 +228,7 @@ pub fn build_tray(
 
     let builder = TrayIconBuilder::with_id("conflua-tray")
         .icon(icon)
-        // `host/tray.py` renders full-color `conflua.png` plus an orange (#f97316) unread dot;
+        // `conflua-desktop-host` renders full-color `conflua.png` plus an orange (#f97316) unread dot;
         // `icon_as_template(false)` prevents macOS AppKit from painting the icon solid black/white.
         .icon_as_template(false)
         .tooltip(tooltip)
@@ -274,21 +274,25 @@ pub fn build_tray(
     }
 }
 
-/// Fetch themed normal and unread tray icons from the local sidecar in a background thread and
-/// hot-update the tray icon on the main UI thread without delaying window creation.
+/// Render themed normal and unread tray icons in-process via `DesktopHostService` on a
+/// background thread and hot-update the tray icon on the main UI thread without delaying
+/// window creation.
 pub fn spawn_tray_icon_refresh(
     app: AppHandle,
-    backend: BackendClient,
+    service: Arc<DesktopHostService>,
     tray_state: Arc<Mutex<TrayState>>,
 ) {
     let _ = thread::Builder::new()
         .name("conflua-tray-icon-sync".to_string())
         .spawn(move || {
-            let normal_png = backend
-                .fetch_tray_icon(false)
+            let normal_png = service
+                .render_tray_icon(false)
                 .ok()
                 .filter(|b| !b.is_empty());
-            let unread_png = backend.fetch_tray_icon(true).ok().filter(|b| !b.is_empty());
+            let unread_png = service
+                .render_tray_icon(true)
+                .ok()
+                .filter(|b| !b.is_empty());
             let (Some(normal), unread) = (normal_png, unread_png) else {
                 return;
             };

@@ -50,12 +50,12 @@ Conflua 采用「本地主机托管 + 多端按需接入」架构：
 
 ## 本地开发
 
-需要 Python 3.12+（uv）、Node.js（见 `.node-version`，pnpm 由各目录固定）、Rust 1.90+（含 `rustfmt` / `clippy`，用于 `desktop/` Tauri 2 外壳及 `make check` / `make test`）以及 GNU Make / Bash。构建公网网关另需 Go 1.24+，构建 Android 另需 JDK 21 与 Android SDK 37（见 [`mobile/README.md`](mobile/README.md)）。
+需要 Python 3.12+（uv）、Node.js（见 `.node-version`，pnpm 由各目录固定）、Rust 1.90+（含 `rustfmt` / `clippy`，用于后端、CLI、公网网关、`desktop/` Tauri 2 外壳及 `make check` / `make test`）以及 GNU Make / Bash。构建 Android 另需 JDK 21 与 Android SDK 37（见 [`mobile/README.md`](mobile/README.md)）。
 
 ```bash
 make deps               # 安装后端、Web 与帮助站依赖
 make web                # 启动前端开发服务 (http://localhost:9080)
-make webapi             # 启动后端服务 (http://127.0.0.1:9081，默认 SQLite)
+make webapi             # 启动 Rust conflua-server 后端服务 (http://127.0.0.1:9081，默认 SQLite)
 make desktop            # 构建前端并启动开发态桌面应用（Tauri 2）
 make doc                # 预览中英帮助文档 (http://127.0.0.1:9083/conflua/)
 make check              # Python / Web / Rust 类型、lint 与格式检查
@@ -65,12 +65,12 @@ make test               # 运行后端、Web 与 Rust 单元测试
 ### 打包与分发
 
 ```bash
-make desktop-build      # 构建桌面应用（Windows / macOS，默认 Rust sidecar；加 sidecar=python 应急回退 Python）
-make gate-build         # 构建 Go Gate 网关
+make desktop-build      # 构建单进程桌面应用与极薄 conflua-cli（Windows / macOS）
+make gate-build         # 构建 Rust Gate 网关
 make android-build      # 构建 Android APK
 ```
 
-桌面发布包与无头容器镜像（`Dockerfile` / `Dockerfile.cn`）默认使用 Rust 后端（`conflua-cli` sidecar / `conflua-server`），并保留 `_internal/resources/` 布局兼容存量桌面版原地升级；构建时可通过 `sidecar=python`（`CONFLUA_DESKTOP_SIDECAR=python`）应急回退至 Python sidecar。完整目标、签名发布与贡献规范见 `make help`、[`docs/guide/releases.md`](docs/guide/releases.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
+桌面发布包采用 Rust 业务后端直嵌 Tauri 2 的单进程形态（随包附带极薄 `conflua-cli` 供终端与 Agent stdio MCP 调用），无头容器镜像（`Dockerfile` / `Dockerfile.cn`）运行独立 `conflua-server`，并保留 `_internal/resources/` 布局兼容存量桌面版原地升级。完整目标、签名发布与贡献规范见 `make help`、[`docs/guide/releases.md`](docs/guide/releases.md) 与 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 文档与许可证
 

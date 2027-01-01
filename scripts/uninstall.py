@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import logging
+import os
 import shutil
 import subprocess
 import sys
-import tomllib
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from agent import (
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from agent import (  # noqa: E402
     CLIENTS,
     STALE_MARKETPLACE_MARKER,
     ClientTarget,
@@ -31,84 +37,261 @@ from agent import (
     select_targets,
     skip_unavailable_target,
 )
+from project_meta import CLI_RECEIPT_FILENAME, CLI_RECEIPT_KIND, cli_binary_name  # noqa: E402
 
+PROJECT_NAME = "conflua"
+HASH_CHUNK_SIZE = 256 * 1024
 RunSubprocess = Callable[..., subprocess.CompletedProcess[str]]
 
 
-def _project_name(repo_root: Path) -> str:
-    pyproject_path = repo_root / "pyproject.toml"
-    with pyproject_path.open("rb") as file:
-        pyproject = tomllib.load(file)
-    project = pyproject.get("project")
-    if not isinstance(project, dict):
-        raise SyncError(f"missing [project] table in {pyproject_path}")
-    name = project.get("name")
-    if not isinstance(name, str) or not name.strip():
-        raise SyncError(f"missing project.name in {pyproject_path}")
-    return name.strip()
+def _normalize_path(path: Path | str) -> str:
+    text = str(Path(path).resolve())
+    if text.startswith("\\\\?\\"):
+        text = text[4:]
+    return os.path.normcase(os.path.normpath(text))
 
 
-def _uv_tool_dir(repo_root: Path, *, run_subprocess: RunSubprocess = subprocess.run) -> Path | None:
-    completed = run_subprocess(
-        ["uv", "tool", "dir"],
-        cwd=repo_root,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
+def _home_dir(env: Mapping[str, str]) -> Path:
+    if sys.platform == "win32":
+        profile = env.get("USERPROFILE", "").strip()
+        if profile:
+            return Path(profile)
+    home = env.get("HOME", "").strip()
+    if home:
+        return Path(home)
+    return Path.home()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(HASH_CHUNK_SIZE), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _run_uv_dir_query(
+    args: Sequence[str],
+    repo_root: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    run_subprocess: RunSubprocess = subprocess.run,
+) -> Path | None:
+    kwargs: dict[str, object] = {
+        "cwd": repo_root,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "check": False,
+    }
+    if env is not None:
+        kwargs["env"] = dict(env)
+    try:
+        completed = run_subprocess(["uv", *args], **kwargs)
+    except OSError:
+        return None
     if completed.returncode != 0 or not completed.stdout.strip():
         return None
     return Path(completed.stdout.strip())
+
+
+def _uv_tool_dir(
+    repo_root: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    run_subprocess: RunSubprocess = subprocess.run,
+) -> Path | None:
+    return _run_uv_dir_query(["tool", "dir"], repo_root, env=env, run_subprocess=run_subprocess)
+
+
+def _uv_tool_bin_dir(
+    repo_root: Path,
+    *,
+    env: Mapping[str, str] | None = None,
+    run_subprocess: RunSubprocess = subprocess.run,
+) -> Path | None:
+    return _run_uv_dir_query(
+        ["tool", "dir", "--bin"], repo_root, env=env, run_subprocess=run_subprocess
+    )
 
 
 def _is_uv_tool_installed(
     project_name: str,
     repo_root: Path,
     *,
+    env: Mapping[str, str] | None = None,
     run_subprocess: RunSubprocess = subprocess.run,
 ) -> bool:
-    tool_dir = _uv_tool_dir(repo_root, run_subprocess=run_subprocess)
+    tool_dir = _uv_tool_dir(repo_root, env=env, run_subprocess=run_subprocess)
     if tool_dir is None:
         return False
     tool_env = tool_dir / project_name
     return (tool_env / "uv-receipt.toml").is_file() or tool_env.is_dir()
 
 
+def _candidate_cli_dirs(
+    repo_root: Path,
+    *,
+    install_dir: Path | None,
+    env: Mapping[str, str],
+    run_subprocess: RunSubprocess,
+) -> list[Path]:
+    raw_dirs: list[Path] = []
+    if install_dir is not None:
+        raw_dirs.append(install_dir.expanduser())
+    env_dir = env.get("CONFLUA_INSTALL_DIR", "").strip()
+    if env_dir:
+        raw_dirs.append(Path(env_dir).expanduser())
+    uv_bin = _uv_tool_bin_dir(repo_root, env=env, run_subprocess=run_subprocess)
+    if uv_bin is not None:
+        raw_dirs.append(uv_bin.expanduser())
+    cargo_home = env.get("CARGO_HOME", "").strip()
+    if cargo_home:
+        raw_dirs.append(Path(cargo_home).expanduser() / "bin")
+    raw_dirs.append(_home_dir(env) / ".cargo" / "bin")
+
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for candidate in raw_dirs:
+        key = _normalize_path(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(candidate.resolve())
+    return unique
+
+
+def _remove_rust_cli_from_dir(install_dir: Path, *, dry_run: bool) -> tuple[bool, bool]:
+    """Remove receipt-verified Rust ``conflua[.exe]``. Returns ``(found, failed)``."""
+    receipt_path = install_dir / CLI_RECEIPT_FILENAME
+    if not receipt_path.is_file():
+        return False, False
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        logging.warning(
+            "cli=%s dir=%s action=skip reason=unreadable install receipt",
+            PROJECT_NAME,
+            install_dir,
+        )
+        return False, False
+    if not isinstance(receipt, dict) or receipt.get("kind") != CLI_RECEIPT_KIND:
+        return False, False
+
+    binary_path = install_dir / cli_binary_name()
+    recorded_hash = receipt.get("binary_sha256")
+    if binary_path.exists() or binary_path.is_symlink():
+        if binary_path.is_symlink():
+            logging.warning(
+                "cli=%s path=%s action=skip reason=target is a symlink, not a Rust binary",
+                PROJECT_NAME,
+                binary_path,
+            )
+            return True, False
+        if not isinstance(recorded_hash, str) or _sha256_file(binary_path) != recorded_hash:
+            logging.warning(
+                "cli=%s path=%s action=skip reason=binary hash does not match install receipt",
+                PROJECT_NAME,
+                binary_path,
+            )
+            return True, False
+        if dry_run:
+            logging.info(
+                "cli=%s path=%s action=remove rust cli (dry-run)", PROJECT_NAME, binary_path
+            )
+            return True, False
+        try:
+            binary_path.unlink()
+            receipt_path.unlink(missing_ok=True)
+        except OSError as exc:
+            logging.error(
+                "cli=%s path=%s action=failed reason=%s",
+                PROJECT_NAME,
+                binary_path,
+                exc,
+            )
+            if sys.platform == "win32":
+                print(
+                    "Hint: if removing conflua.exe failed with Access is denied, close agent "
+                    "sessions running `conflua mcp` and retry `make uninstall`.",
+                    file=sys.stderr,
+                )
+            return True, True
+        logging.info("cli=%s path=%s action=removed rust cli", PROJECT_NAME, binary_path)
+        return True, False
+
+    if dry_run:
+        logging.info(
+            "cli=%s path=%s action=remove stale rust cli receipt (dry-run)",
+            PROJECT_NAME,
+            receipt_path,
+        )
+        return True, False
+    try:
+        receipt_path.unlink(missing_ok=True)
+    except OSError as exc:
+        logging.error("cli=%s path=%s action=failed reason=%s", PROJECT_NAME, receipt_path, exc)
+        return True, True
+    logging.info("cli=%s path=%s action=removed stale rust cli receipt", PROJECT_NAME, receipt_path)
+    return True, False
+
+
 def uninstall_cli(
     repo_root: Path,
     *,
     dry_run: bool,
+    install_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
     run_subprocess: RunSubprocess = subprocess.run,
 ) -> bool:
-    """Uninstall the editable uv tool for this project. Returns True on failure."""
-    project_name = _project_name(repo_root)
-    if not _is_uv_tool_installed(project_name, repo_root, run_subprocess=run_subprocess):
-        logging.info("cli=%s action=remove state=absent", project_name)
-        return False
-    if dry_run:
-        logging.info("cli=%s action=uninstall uv tool %s (dry-run)", project_name, project_name)
-        return False
-    logging.info("cli=%s action=uninstall uv tool %s", project_name, project_name)
-    completed = run_subprocess(
-        ["uv", "tool", "uninstall", project_name],
-        cwd=repo_root,
-        check=False,
-    )
-    if completed.returncode != 0:
-        logging.error(
-            "cli=%s action=failed reason=uv tool uninstall exited with code %s",
-            project_name,
-            completed.returncode,
-        )
-        if sys.platform == "win32":
-            print(
-                "Hint: if uv failed with Access is denied (os error 5), close agent sessions "
-                "running `conflua mcp` and retry `make uninstall`.",
-                file=sys.stderr,
-            )
-        return True
-    return False
+    """Remove receipt-verified Rust ``conflua[.exe]`` and legacy ``uv tool conflua``."""
+    active_env = os.environ if env is None else env
+    failed = False
+    found_any = False
+
+    for candidate_dir in _candidate_cli_dirs(
+        repo_root, install_dir=install_dir, env=active_env, run_subprocess=run_subprocess
+    ):
+        found, dir_failed = _remove_rust_cli_from_dir(candidate_dir, dry_run=dry_run)
+        found_any = found_any or found
+        failed = failed or dir_failed
+
+    if _is_uv_tool_installed(
+        PROJECT_NAME, repo_root, env=active_env, run_subprocess=run_subprocess
+    ):
+        found_any = True
+        if dry_run:
+            logging.info("cli=%s action=uninstall uv tool %s (dry-run)", PROJECT_NAME, PROJECT_NAME)
+        else:
+            logging.info("cli=%s action=uninstall uv tool %s", PROJECT_NAME, PROJECT_NAME)
+            try:
+                completed = run_subprocess(
+                    ["uv", "tool", "uninstall", PROJECT_NAME],
+                    cwd=repo_root,
+                    env=dict(active_env),
+                    check=False,
+                )
+            except OSError as exc:
+                logging.error("cli=%s action=failed reason=%s", PROJECT_NAME, exc)
+                failed = True
+            else:
+                if completed.returncode != 0:
+                    logging.error(
+                        "cli=%s action=failed reason=uv tool uninstall exited with code %s",
+                        PROJECT_NAME,
+                        completed.returncode,
+                    )
+                    if sys.platform == "win32":
+                        print(
+                            "Hint: if uv failed with Access is denied (os error 5), close agent "
+                            "sessions running `conflua mcp` and retry `make uninstall`.",
+                            file=sys.stderr,
+                        )
+                    failed = True
+
+    if not found_any:
+        logging.info("cli=%s action=remove state=absent", PROJECT_NAME)
+    return failed
 
 
 def _clear_stale_codex_marketplace(
@@ -307,6 +490,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Preview plugin, marketplace, and CLI uninstall actions without making changes",
     )
+    parser.add_argument(
+        "--install-dir",
+        type=Path,
+        default=None,
+        help="Additional directory to check for a receipt-tracked Rust conflua binary",
+    )
     return parser
 
 
@@ -314,6 +503,7 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     repo_root: Path | None = None,
+    env: Mapping[str, str] | None = None,
     find_command: Callable[[str], str | None] = shutil.which,
     runner: CommandRunner | None = None,
     run_subprocess: RunSubprocess = subprocess.run,
@@ -403,7 +593,16 @@ def main(
                 or failed
             )
 
-        failed = uninstall_cli(root, dry_run=args.dry_run, run_subprocess=run_subprocess) or failed
+        failed = (
+            uninstall_cli(
+                root,
+                dry_run=args.dry_run,
+                install_dir=args.install_dir,
+                env=env,
+                run_subprocess=run_subprocess,
+            )
+            or failed
+        )
     except SyncError as error:
         logging.error("command=uninstall failed: %s", error)
         return 1

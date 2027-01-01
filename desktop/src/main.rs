@@ -1,43 +1,39 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod backend;
 mod capabilities;
 mod close_flow;
 mod commands;
 mod geometry;
-mod job_object;
 mod messages;
 mod native_dialog;
 mod navigation;
-mod protocol;
-mod sidecar;
+mod shell_scripts;
+mod startup;
 mod tray;
 mod updater;
 mod window_ops;
 
-use backend::BackendClient;
 use close_flow::{should_intercept_exit_request, CloseDecision, CloseInput, CloseState};
+use conflua_desktop_host::{
+    DesktopHostService, UpdaterMode as HostUpdaterMode, WindowGeometryRequest,
+};
+use conflua_desktop_runtime::{
+    start_embedded_desktop, DesktopLaunchError, DesktopLaunchInfo, DesktopRuntimeOptions,
+    EmbeddedDesktopHandle,
+};
 use geometry::{
     resolve_restored_geometry, GeometryTracker, ScreenRect, StoredGeometryInput, GEOMETRY_DEBOUNCE,
     MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
 };
-use messages::{Locale, NativeMessages};
+use messages::{Locale, NativeMessages, NativeMessagesOverride};
 use navigation::{NavigationDecision, NavigationPolicy, NewWindowAction};
-use protocol::{
-    build_exit_request_script, build_init_script, CloseBehavior, ReadyPayload,
-    DEFAULT_STARTUP_TIMEOUT_SECONDS,
-};
-use sidecar::{
-    detach_cwd_from_install_dir, resolve_sidecar_command, ReadyOutcome, RuntimeSidecarEvent,
-    SidecarHandle,
-};
-use std::path::PathBuf;
+use shell_scripts::{build_init_script, CloseBehavior};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 use tray::TrayState;
 use updater::{
@@ -51,9 +47,9 @@ use window_ops::{
 
 #[derive(Clone)]
 pub struct AppState {
-    pub ready: Arc<ReadyPayload>,
-    pub backend: BackendClient,
-    pub sidecar: Arc<Mutex<Option<SidecarHandle>>>,
+    pub launch: Arc<DesktopLaunchInfo>,
+    pub service: Arc<DesktopHostService>,
+    pub embedded: Arc<Mutex<Option<EmbeddedDesktopHandle>>>,
     pub close_state: Arc<Mutex<CloseState>>,
     pub geometry: Arc<GeometryTracker>,
     pub tray: Arc<Mutex<TrayState>>,
@@ -63,13 +59,11 @@ pub struct AppState {
     pub updater_mode: UpdaterMode,
 }
 
-fn startup_timeout() -> Duration {
-    let seconds = std::env::var("CONFLUA_DESKTOP_STARTUP_TIMEOUT_SECONDS")
-        .ok()
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .unwrap_or(DEFAULT_STARTUP_TIMEOUT_SECONDS);
-    Duration::from_secs_f64(seconds)
+fn to_host_updater_mode(mode: UpdaterMode) -> HostUpdaterMode {
+    match mode {
+        UpdaterMode::Tauri => HostUpdaterMode::Tauri,
+        UpdaterMode::Bridge => HostUpdaterMode::Bridge,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -228,23 +222,24 @@ fn format_error_dialog_text(locale: Locale, message: &str, log_path: Option<&str
     }
 }
 
+const REQUEST_DESKTOP_EXIT_EVENT_NAME: &str = "conflua-request-desktop-exit";
+const PAGE_EXIT_ACK_TIMEOUT: Duration = Duration::from_millis(600);
+
 pub fn handle_close_request(app: AppHandle, state: AppState, from_tray_quit: bool) {
     let tray_available = state
         .tray
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .is_available();
-    let close_behavior = state
-        .backend
-        .fetch_close_behavior(state.ready.close_behavior());
+    let close_behavior = CloseBehavior::parse(&state.service.get_shell_info().close_behavior);
     let active_session_count =
         if close_behavior == CloseBehavior::MinimizeToTray && tray_available && !from_tray_quit {
             None
         } else {
-            state.backend.get_active_session_count().ok()
+            Some(state.service.get_active_exit_sessions().count as u64)
         };
 
-    let decision = {
+    let (decision, exit_request_seq) = {
         let mut guard = state.close_state.lock().unwrap_or_else(|p| p.into_inner());
         let decision = guard.decide(CloseInput {
             tray_available,
@@ -252,13 +247,15 @@ pub fn handle_close_request(app: AppHandle, state: AppState, from_tray_quit: boo
             active_session_count,
             from_tray_quit,
         });
-        if matches!(
-            decision,
-            CloseDecision::AskPage { .. } | CloseDecision::AskNative
-        ) {
-            guard.mark_dialog_open();
-        }
-        decision
+        let seq = match decision {
+            CloseDecision::AskPage { .. } => Some(guard.begin_page_exit_request()),
+            CloseDecision::AskNative => {
+                guard.mark_dialog_open();
+                None
+            }
+            _ => None,
+        };
+        (decision, seq)
     };
 
     match decision {
@@ -281,13 +278,27 @@ pub fn handle_close_request(app: AppHandle, state: AppState, from_tray_quit: boo
             active_session_count,
         } => {
             activate_main_window(&app);
-            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                let script = build_exit_request_script(active_session_count);
-                if window.eval(&script).is_err() {
-                    prompt_native_confirm(app, state);
-                }
-            } else {
+            let payload = serde_json::json!({ "activeSessionCount": active_session_count });
+            if app.emit(REQUEST_DESKTOP_EXIT_EVENT_NAME, payload).is_err() {
                 prompt_native_confirm(app, state);
+                return;
+            }
+            if let Some(seq) = exit_request_seq {
+                let watchdog_app = app.clone();
+                let watchdog_state = state.clone();
+                let _ = thread::Builder::new()
+                    .name("conflua-exit-ack-watchdog".to_string())
+                    .spawn(move || {
+                        thread::sleep(PAGE_EXIT_ACK_TIMEOUT);
+                        let should_fallback = watchdog_state
+                            .close_state
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .should_fallback_to_native_after_timeout(seq);
+                        if should_fallback {
+                            prompt_native_confirm(watchdog_app, watchdog_state);
+                        }
+                    });
             }
         }
         CloseDecision::AskNative => {
@@ -329,6 +340,12 @@ pub fn prompt_native_confirm(app: AppHandle, state: AppState) {
 }
 
 pub fn perform_exit(app: AppHandle, state: AppState) {
+    // Shell-initiated normal exits pass notify_offline: false; the page handles
+    // offline notifications separately during confirm_exit(false).
+    perform_exit_with_notify(app, state, false);
+}
+
+pub fn perform_exit_with_notify(app: AppHandle, state: AppState, notify_offline: bool) {
     {
         let mut guard = state.close_state.lock().unwrap_or_else(|p| p.into_inner());
         guard.mark_confirmed();
@@ -337,16 +354,13 @@ pub fn perform_exit(app: AppHandle, state: AppState) {
         return;
     }
 
-    let should_shutdown_sidecar = !state.shutdown_started.swap(true, Ordering::SeqCst);
+    let should_shutdown_backend = !state.shutdown_started.swap(true, Ordering::SeqCst);
     thread::spawn(move || {
-        if should_shutdown_sidecar {
+        if should_shutdown_backend {
             state.geometry.stop_and_flush();
-            // Shell-initiated shutdown always passes notifyOffline: false; the page handles
-            // offline notifications separately during confirm_exit(false).
-            let _ = state.backend.post_shutdown(false);
-            let mut sidecar_guard = state.sidecar.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(mut handle) = sidecar_guard.take() {
-                handle.shutdown(Duration::from_secs(8));
+            let mut embedded_guard = state.embedded.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(handle) = embedded_guard.take() {
+                handle.shutdown_blocking(notify_offline, Duration::from_secs(8));
             }
         }
         app.exit(0);
@@ -361,77 +375,16 @@ pub fn prepare_update_install_sync(state: &AppState) -> Result<(), String> {
             guard.mark_confirmed();
         },
         || state.geometry.stop_and_flush(),
-        || state.backend.post_shutdown(true),
         || {
-            let mut sidecar_guard = state.sidecar.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(mut handle) = sidecar_guard.take() {
-                handle.shutdown(Duration::from_secs(8));
-            }
-        },
-    )
-}
-
-fn spawn_sidecar_event_loop(
-    app: AppHandle,
-    state: AppState,
-    rx: std::sync::mpsc::Receiver<RuntimeSidecarEvent>,
-) {
-    let _ = thread::Builder::new()
-        .name("conflua-sidecar-events".to_string())
-        .spawn(move || {
-            for event in rx {
-                match event {
-                    RuntimeSidecarEvent::Activate => {
-                        activate_main_window(&app);
-                    }
-                    RuntimeSidecarEvent::Stopped => {
-                        if !state.shutdown_started.load(Ordering::SeqCst) {
-                            perform_exit(app, state);
-                        }
-                        break;
-                    }
-                    RuntimeSidecarEvent::Error(err) => {
-                        if !state.shutdown_started.load(Ordering::SeqCst) {
-                            let locale = state
-                                .tray
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .locale();
-                            let msgs = NativeMessages::defaults(locale);
-                            let body = format_error_dialog_text(
-                                locale,
-                                &err.message,
-                                err.log_path.as_deref(),
-                            );
-                            native_dialog::show_error_dialog_with_label(
-                                "Conflua",
-                                &body,
-                                &msgs.dialog_ok,
-                            );
-                            perform_exit(app, state);
-                            break;
-                        }
-                    }
-                    RuntimeSidecarEvent::StdoutClosed => {
-                        if !state.shutdown_started.load(Ordering::SeqCst) {
-                            let locale = state
-                                .tray
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .locale();
-                            let msgs = NativeMessages::defaults(locale);
-                            native_dialog::show_error_dialog_with_label(
-                                "Conflua",
-                                &msgs.startup_failed,
-                                &msgs.dialog_ok,
-                            );
-                            perform_exit(app, state);
-                        }
-                        break;
-                    }
+            let mut embedded_guard = state.embedded.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(handle) = embedded_guard.take() {
+                if !handle.shutdown_blocking(true, Duration::from_secs(8)) {
+                    return Err("embedded desktop backend shutdown timed out".to_string());
                 }
             }
-        });
+            Ok(())
+        },
+    )
 }
 
 fn collect_logical_screens(app: &tauri::App) -> Vec<ScreenRect> {
@@ -463,7 +416,45 @@ fn collect_logical_screens(app: &tauri::App) -> Vec<ScreenRect> {
     screens
 }
 
+fn shutdown_embedded_if_initialized(state_cell: &OnceLock<AppState>, timeout: Duration) {
+    if let Some(state) = state_cell.get() {
+        if !state.shutdown_started.swap(true, Ordering::SeqCst) {
+            state.geometry.stop_and_flush();
+        }
+        let mut guard = state.embedded.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(handle) = guard.take() {
+            handle.shutdown_blocking(false, timeout);
+        }
+    }
+}
+
 fn main() {
+    startup::strip_current_process_host_terminal_env();
+
+    if std::env::args_os()
+        .skip(1)
+        .any(|arg| arg == "--smoke-embedded")
+    {
+        let current_exe = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(err) => {
+                eprintln!("Unable to resolve executable path: {err}");
+                std::process::exit(1);
+            }
+        };
+        startup::detach_cwd_from_install_dir(&current_exe);
+        match conflua_desktop_runtime::run_embedded_smoke(current_exe) {
+            Ok(report) => {
+                println!("{report}");
+                std::process::exit(0);
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let context = tauri::generate_context!();
     let current_exe = match std::env::current_exe() {
         Ok(path) => path,
@@ -475,6 +466,8 @@ fn main() {
             std::process::exit(1);
         }
     };
+    startup::detach_cwd_from_install_dir(&current_exe);
+
     let updater_pubkey = extract_updater_pubkey(&context.config().plugins.0);
     let updater_mode_override = std::env::var(UPDATER_MODE_ENV_VAR).ok();
     let updater_mode = resolve_updater_mode(
@@ -482,100 +475,10 @@ fn main() {
         updater_pubkey.as_deref(),
         &current_exe,
     );
-    let override_cmd = std::env::var("CONFLUA_DESKTOP_HOST_CMD").ok();
-    detach_cwd_from_install_dir(&current_exe, override_cmd.as_deref());
-    let spec = match resolve_sidecar_command(
-        override_cmd.as_deref(),
-        &current_exe,
-        std::process::id(),
-        updater_mode,
-    ) {
-        Ok(s) => s,
-        Err(err) => {
-            native_dialog::show_error_dialog("Conflua", &err);
-            std::process::exit(1);
-        }
-    };
 
-    let mut sidecar = match SidecarHandle::spawn(&spec) {
-        Ok(handle) => handle,
-        Err(err) => {
-            let locale = Locale::detect_system();
-            let msgs = NativeMessages::defaults(locale);
-            let body = format_error_dialog_text(locale, &err, None);
-            native_dialog::show_error_dialog_with_label("Conflua", &body, &msgs.dialog_ok);
-            std::process::exit(1);
-        }
-    };
-
-    let ready = match sidecar.wait_for_ready(startup_timeout()) {
-        ReadyOutcome::Ready(payload) => payload,
-        ReadyOutcome::AlreadyRunning => {
-            std::process::exit(0);
-        }
-        ReadyOutcome::Failed { message, log_path } => {
-            let locale = Locale::detect_system();
-            let msgs = NativeMessages::defaults(locale);
-            let body = format_error_dialog_text(locale, &message, log_path.as_deref());
-            native_dialog::show_error_dialog_with_label("Conflua", &body, &msgs.dialog_ok);
-            sidecar.shutdown(Duration::from_secs(2));
-            std::process::exit(1);
-        }
-    };
-
-    let nav_policy = match NavigationPolicy::from_ready_url(&ready.url) {
-        Ok(policy) => policy,
-        Err(err) => {
-            native_dialog::show_error_dialog("Conflua", &err);
-            sidecar.shutdown(Duration::from_secs(2));
-            std::process::exit(1);
-        }
-    };
-    let app_url = match Url::parse(&ready.app_url()) {
-        Ok(url) => url,
-        Err(err) => {
-            native_dialog::show_error_dialog("Conflua", &format!("Invalid app URL: {err}"));
-            sidecar.shutdown(Duration::from_secs(2));
-            std::process::exit(1);
-        }
-    };
-
-    let runtime_rx = sidecar.take_runtime_rx();
-    let backend = BackendClient::new(&ready.url, &ready.desktop_token);
-    let backend_for_geometry = backend.clone();
-    let initial_maximized = ready
-        .window
-        .as_ref()
-        .and_then(|w| w.maximized)
-        .unwrap_or(false);
-    let geometry = Arc::new(GeometryTracker::new(
-        initial_maximized,
-        GEOMETRY_DEBOUNCE,
-        move |snapshot| {
-            let _ = backend_for_geometry.put_window_geometry(&snapshot);
-        },
-    ));
-    let initial_locale = ready.locale();
-    let initial_overrides = ready.messages.clone();
-
-    let state = AppState {
-        ready: Arc::from(ready),
-        backend,
-        sidecar: Arc::new(Mutex::new(Some(sidecar))),
-        close_state: Arc::new(Mutex::new(CloseState::default())),
-        geometry,
-        tray: Arc::new(Mutex::new(TrayState::unavailable(
-            initial_locale,
-            initial_overrides,
-        ))),
-        reveal_done: Arc::new(AtomicBool::new(false)),
-        shutdown_started: Arc::new(AtomicBool::new(false)),
-        exit_requested: Arc::new(AtomicBool::new(false)),
-        updater_mode,
-    };
-
-    let state_for_setup = state.clone();
-    let state_for_run = state.clone();
+    let shared_state: Arc<OnceLock<AppState>> = Arc::new(OnceLock::new());
+    let state_cell_for_setup = Arc::clone(&shared_state);
+    let state_cell_for_run = Arc::clone(&shared_state);
 
     // Disable opener's injected JS click interceptor (`init-iife.js`): our minimal
     // dynamic capability intentionally omits `opener:allow-open-url`, so JS interception
@@ -593,7 +496,6 @@ fn main() {
         .plugin(opener_plugin)
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(state.clone())
         .invoke_handler(tauri::generate_handler![
             commands::exit_app,
             commands::cancel_exit,
@@ -601,10 +503,132 @@ fn main() {
             commands::shell_sync_language,
             commands::shell_info,
             commands::prepare_update_install,
+            commands::desktop_shell_get_state,
+            commands::desktop_shell_set_close_behavior,
+            commands::desktop_shell_dismiss_portable_migration,
+            commands::desktop_exit_close_sessions,
+            commands::desktop_exit_notify_offline,
+            commands::desktop_exit_ack,
+            commands::desktop_update_get_state,
+            commands::desktop_update_check,
+            commands::desktop_update_download,
+            commands::desktop_update_cancel,
+            commands::desktop_update_install,
+            commands::desktop_update_open_download,
+            commands::desktop_open_workspace_explorer,
+            commands::desktop_open_workspace_terminal,
+            commands::desktop_open_workspace_editor,
+            commands::desktop_resolve_initial_directory,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let state = state_for_setup;
+            let tokio_handle = tauri::async_runtime::handle().inner().clone();
+
+            let activate_handle = handle.clone();
+            let on_activate = Arc::new(move || {
+                activate_main_window(&activate_handle);
+            });
+
+            let update_exit_handle = handle.clone();
+            let update_exit_state_cell = Arc::clone(&state_cell_for_setup);
+            let on_update_exit = Arc::new(move || {
+                if let Some(app_state) = update_exit_state_cell.get().cloned() {
+                    perform_exit_with_notify(update_exit_handle.clone(), app_state, true);
+                } else {
+                    update_exit_handle.exit(0);
+                }
+            });
+
+            let ui_event_handle = handle.clone();
+            let on_ui_event = Arc::new(move |event_name: &str, detail: serde_json::Value| {
+                if let Err(err) = ui_event_handle.emit(event_name, detail) {
+                    eprintln!("warning: failed to emit desktop UI event '{event_name}': {err}");
+                }
+            });
+
+            let embedded = match start_embedded_desktop(
+                DesktopRuntimeOptions {
+                    updater_mode: to_host_updater_mode(updater_mode),
+                    cli_port: None,
+                    current_exe: Some(current_exe.clone()),
+                    tray_available: Some(true),
+                    on_activate: Some(on_activate),
+                    on_update_exit: Some(on_update_exit),
+                    on_ui_event: Some(on_ui_event),
+                    ..Default::default()
+                },
+                tokio_handle,
+            ) {
+                Ok(embedded_handle) => embedded_handle,
+                Err(DesktopLaunchError::Failed {
+                    message, log_path, ..
+                }) => {
+                    let locale = Locale::detect_system();
+                    let msgs = NativeMessages::defaults(locale);
+                    let body = format_error_dialog_text(locale, &message, log_path.as_deref());
+                    native_dialog::show_error_dialog_with_label("Conflua", &body, &msgs.dialog_ok);
+                    std::process::exit(1);
+                }
+            };
+
+            let launch = Arc::new(embedded.launch_info().clone());
+            let service = embedded.service();
+
+            let nav_policy = match NavigationPolicy::from_ready_url(&launch.url) {
+                Ok(policy) => policy,
+                Err(err) => {
+                    native_dialog::show_error_dialog("Conflua", &err);
+                    embedded.shutdown_blocking(false, Duration::from_secs(2));
+                    std::process::exit(1);
+                }
+            };
+            let app_url = match Url::parse(&launch.app_url()) {
+                Ok(url) => url,
+                Err(err) => {
+                    native_dialog::show_error_dialog("Conflua", &format!("Invalid app URL: {err}"));
+                    embedded.shutdown_blocking(false, Duration::from_secs(2));
+                    std::process::exit(1);
+                }
+            };
+
+            let initial_maximized = launch.window.maximized;
+            let service_for_geometry = Arc::clone(&service);
+            let geometry = Arc::new(GeometryTracker::new(
+                initial_maximized,
+                GEOMETRY_DEBOUNCE,
+                move |snapshot| {
+                    let req = WindowGeometryRequest {
+                        width: snapshot.width.map(i64::from),
+                        height: snapshot.height.map(i64::from),
+                        x: snapshot.x.map(i64::from),
+                        y: snapshot.y.map(i64::from),
+                        maximized: Some(snapshot.maximized),
+                    };
+                    let _ = service_for_geometry.update_window_geometry(&req);
+                },
+            ));
+
+            let initial_locale = Locale::parse(launch.language.as_str());
+            let initial_overrides = Some(NativeMessagesOverride::from_map(&launch.messages));
+
+            let state = AppState {
+                launch: Arc::clone(&launch),
+                service: Arc::clone(&service),
+                embedded: Arc::new(Mutex::new(Some(embedded))),
+                close_state: Arc::new(Mutex::new(CloseState::default())),
+                geometry,
+                tray: Arc::new(Mutex::new(TrayState::unavailable(
+                    initial_locale,
+                    initial_overrides.clone(),
+                ))),
+                reveal_done: Arc::new(AtomicBool::new(false)),
+                shutdown_started: Arc::new(AtomicBool::new(false)),
+                exit_requested: Arc::new(AtomicBool::new(false)),
+                updater_mode,
+            };
+
+            let _ = state_cell_for_setup.set(state.clone());
+            app.manage(state.clone());
 
             let dynamic_capability =
                 capabilities::build_dynamic_capability(&nav_policy.origin_string())
@@ -614,11 +638,13 @@ fn main() {
             let quit_state = state.clone();
             let tray_state = tray::build_tray(
                 &handle,
-                state.ready.locale(),
-                state.ready.messages.clone(),
+                initial_locale,
+                initial_overrides,
                 activate_main_window,
                 move |app_handle| {
-                    handle_close_request(app_handle.clone(), quit_state.clone(), true)
+                    let h = app_handle.clone();
+                    let s = quit_state.clone();
+                    thread::spawn(move || handle_close_request(h, s, true));
                 },
             );
             *state.tray.lock().unwrap_or_else(|p| p.into_inner()) = tray_state;
@@ -651,22 +677,23 @@ fn main() {
                 }
             }
 
-            let win_cfg = state.ready.window.as_ref();
-            let min_w = win_cfg
-                .and_then(|w| w.min_width)
-                .filter(|&w| w > 0)
-                .unwrap_or(MIN_WINDOW_WIDTH);
-            let min_h = win_cfg
-                .and_then(|w| w.min_height)
-                .filter(|&h| h > 0)
-                .unwrap_or(MIN_WINDOW_HEIGHT);
+            let min_w = if state.launch.window.min_width > 0 {
+                state.launch.window.min_width
+            } else {
+                MIN_WINDOW_WIDTH
+            };
+            let min_h = if state.launch.window.min_height > 0 {
+                state.launch.window.min_height
+            } else {
+                MIN_WINDOW_HEIGHT
+            };
             let screens = collect_logical_screens(app);
             let restored = resolve_restored_geometry(
                 StoredGeometryInput {
-                    width: win_cfg.and_then(|w| w.width),
-                    height: win_cfg.and_then(|w| w.height),
-                    x: win_cfg.and_then(|w| w.x),
-                    y: win_cfg.and_then(|w| w.y),
+                    width: Some(state.launch.window.width),
+                    height: Some(state.launch.window.height),
+                    x: state.launch.window.x,
+                    y: state.launch.window.y,
                     maximized: initial_maximized,
                     min_width: min_w,
                     min_height: min_h,
@@ -674,12 +701,8 @@ fn main() {
                 &screens,
             );
 
-            let init_script = build_init_script(
-                &nav_policy.origin_string(),
-                &state.ready.desktop_token,
-                state.updater_mode,
-            );
-            let bg_color = parse_hex_color(state.ready.background_color());
+            let init_script = build_init_script(&nav_policy.origin_string(), state.updater_mode);
+            let bg_color = parse_hex_color(&state.launch.background_color);
 
             let nav_handle = handle.clone();
             let nav_policy_clone = nav_policy.clone();
@@ -742,20 +765,18 @@ fn main() {
                 builder = builder.center();
             }
 
-            if let Some(ref data_dir) = state.ready.webview_data_dir {
-                let dir_path = PathBuf::from(data_dir);
-                if std::fs::create_dir_all(&dir_path).is_ok() {
-                    builder = builder.data_directory(dir_path);
-                }
+            let data_dir = state.launch.webview_data_dir.clone();
+            if std::fs::create_dir_all(&data_dir).is_ok() {
+                builder = builder.data_directory(data_dir);
             }
 
             let window = builder.build()?;
 
-            // Asynchronously fetch themed/unread tray icons after main window construction so
-            // cold-start WebView loading begins without waiting for synchronous HTTP icon calls.
+            // Render themed/unread tray icons in-process on a background thread after main window
+            // construction so cold-start WebView loading begins without waiting for PNG encoding.
             tray::spawn_tray_icon_refresh(
                 handle.clone(),
-                state.backend.clone(),
+                Arc::clone(&state.service),
                 Arc::clone(&state.tray),
             );
 
@@ -804,7 +825,7 @@ fn main() {
                 _ => {}
             });
 
-            let reveal_timeout = Duration::from_secs_f64(state.ready.reveal_timeout_seconds());
+            let reveal_timeout = Duration::from_secs_f64(state.launch.reveal_timeout_seconds);
             let reveal_window = window.clone();
             let reveal_flag = Arc::clone(&state.reveal_done);
             let reveal_maximize = restored.maximized;
@@ -815,10 +836,6 @@ fn main() {
                     reveal_main_window_once(&reveal_window, &reveal_flag, reveal_maximize);
                 });
 
-            if let Some(rx) = runtime_rx {
-                spawn_sidecar_event_loop(handle, state, rx);
-            }
-
             Ok(())
         })
         .build(context);
@@ -827,35 +844,27 @@ fn main() {
         Ok(app) => {
             app.run(move |app_handle, event| match event {
                 RunEvent::ExitRequested { api, code, .. } => {
-                    let close_confirmed = state_for_run
-                        .close_state
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .close_confirmed;
-                    if should_intercept_exit_request(
-                        code,
-                        state_for_run.exit_requested.load(Ordering::SeqCst),
-                        state_for_run.shutdown_started.load(Ordering::SeqCst),
-                        close_confirmed,
-                    ) {
-                        api.prevent_exit();
-                        let h = app_handle.clone();
-                        let s = state_for_run.clone();
-                        thread::spawn(move || handle_close_request(h, s, true));
+                    if let Some(state) = state_cell_for_run.get() {
+                        let close_confirmed = state
+                            .close_state
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .close_confirmed;
+                        if should_intercept_exit_request(
+                            code,
+                            state.exit_requested.load(Ordering::SeqCst),
+                            state.shutdown_started.load(Ordering::SeqCst),
+                            close_confirmed,
+                        ) {
+                            api.prevent_exit();
+                            let h = app_handle.clone();
+                            let s = state.clone();
+                            thread::spawn(move || handle_close_request(h, s, true));
+                        }
                     }
                 }
                 RunEvent::Exit => {
-                    if !state_for_run.shutdown_started.swap(true, Ordering::SeqCst) {
-                        state_for_run.geometry.stop_and_flush();
-                        let _ = state_for_run.backend.post_shutdown(false);
-                    }
-                    let mut guard = state_for_run
-                        .sidecar
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    if let Some(mut handle) = guard.take() {
-                        handle.shutdown(Duration::from_secs(3));
-                    }
+                    shutdown_embedded_if_initialized(&state_cell_for_run, Duration::from_secs(3));
                 }
                 #[cfg(target_os = "macos")]
                 RunEvent::Reopen { .. } => {
@@ -869,10 +878,7 @@ fn main() {
                 "Conflua",
                 &format!("Failed to initialize Tauri shell: {err}"),
             );
-            let mut guard = state.sidecar.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(mut handle) = guard.take() {
-                handle.shutdown(Duration::from_secs(2));
-            }
+            shutdown_embedded_if_initialized(&shared_state, Duration::from_secs(2));
             std::process::exit(1);
         }
     }

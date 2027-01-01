@@ -20,8 +20,6 @@ def version_calc() -> ModuleType:
 @pytest.fixture
 def version_files(tmp_path: Path) -> dict[Path, bytes]:
     files = {
-        tmp_path / "pyproject.toml": b'[project]\nname = "conflua"\ndynamic = ["version"]\n',
-        tmp_path / "src/conflua/__init__.py": b'__version__ = "0.48.2"\n',
         tmp_path / "agent.json": (
             b'{"schemaVersion":1,"plugins":[{"name":"conflua","version":"0.48.2"}]}\n'
         ),
@@ -113,7 +111,7 @@ def test_explicit_version_option_skips_git_calculation(
     apply.assert_called_once_with(tmp_path, "0.49.0")
 
 
-def test_apply_updates_package_plugin_and_android_versions_without_touching_pyproject_or_lock(
+def test_apply_updates_workspace_plugin_android_and_desktop_versions(
     version_calc: ModuleType,
     tmp_path: Path,
     version_files: dict[Path, bytes],
@@ -127,8 +125,6 @@ def test_apply_updates_package_plugin_and_android_versions_without_touching_pypr
             assert json.loads(path.read_bytes()) == expected_agent
         elif path.suffix == ".json":
             assert json.loads(path.read_bytes()) == json.loads(original) | {"version": "0.48.3"}
-        elif path.name == "__init__.py":
-            assert path.read_bytes() == original.replace(b"0.48.2", b"0.48.3")
         elif path.name == "build.gradle":
             expected = original.replace(b"'0.48.2'", b"'0.48.3'").replace(b"'48002'", b"'48003'")
             actual = path.read_bytes()
@@ -264,7 +260,7 @@ def test_prepare_android_version_update_rejects_missing_or_malformed_gradle(
         version_calc.apply_version(tmp_path, "0.48.3")
 
 
-@pytest.mark.parametrize("fail_on_call", [2, 5, 9])
+@pytest.mark.parametrize("fail_on_call", [2, 5, 8])
 def test_failed_write_restores_all_versions(
     version_calc: ModuleType,
     tmp_path: Path,
@@ -289,3 +285,41 @@ def test_failed_write_restores_all_versions(
 
     monkeypatch.undo()
     assert {path: path.read_bytes() for path in version_files} == version_files
+
+
+def test_apply_version_preserves_workspace_inheritance(
+    version_calc: ModuleType,
+    tmp_path: Path,
+    version_files: dict[Path, bytes],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    desktop_cargo = tmp_path / "desktop/Cargo.toml"
+    workspace_cargo_content = (
+        b'[package]\nname = "conflua-desktop"\nversion.workspace = true\nedition = "2021"\n'
+    )
+    desktop_cargo.write_bytes(workspace_cargo_content)
+
+    version_calc.apply_version(tmp_path, "0.49.0")
+    out = capsys.readouterr().out
+    assert "updated Cargo.toml -> version '0.48.2' -> '0.49.0'" in out
+    assert "unchanged desktop/Cargo.toml -> version.workspace = true (inherits '0.49.0')" in out
+    assert desktop_cargo.read_bytes() == workspace_cargo_content
+    assert b'version = "0.49.0"' in (tmp_path / "Cargo.toml").read_bytes()
+    assert b'name = "conflua-desktop"\nversion = "0.49.0"' in (tmp_path / "Cargo.lock").read_bytes()
+
+
+def test_resolve_target_dir_requires_cargo_toml_not_pyproject(
+    version_calc: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(
+        version_calc.subprocess,
+        "run",
+        lambda *a, **kw: type("Proc", (), {"stdout": f"{repo}\n"})(),
+    )
+    with pytest.raises(RuntimeError, match="no Cargo.toml"):
+        version_calc.resolve_target_dir(repo)
+
+    (repo / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.0"\n', encoding="utf-8")
+    assert version_calc.resolve_target_dir(repo) == repo.resolve()

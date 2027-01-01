@@ -50,12 +50,12 @@ See [Orchestrating with `/lead` & `/flow`](https://leoninew.github.io/conflua/en
 
 ## Local Development
 
-Requires Python 3.12+ (uv), Node.js (see `.node-version`, pnpm pinned per workspace), Rust 1.90+ (with `rustfmt` and `clippy`, for the `desktop/` Tauri 2 shell and `make check` / `make test`), and GNU Make / Bash. Optional: Go 1.24+ for `gate/`, JDK 21 + Android SDK 37 for `mobile/` (see [`mobile/README.md`](mobile/README.md)).
+Requires Python 3.12+ (uv), Node.js (see `.node-version`, pnpm pinned per workspace), Rust 1.90+ (with `rustfmt` and `clippy`, for the backend, CLI, public Gate proxy, `desktop/` Tauri 2 shell, and `make check` / `make test`), and GNU Make / Bash. Optional: JDK 21 + Android SDK 37 for `mobile/` (see [`mobile/README.md`](mobile/README.md)).
 
 ```bash
 make deps               # Install locked backend, Web, and help-site dependencies
 make web                # Start Vite dev server (http://localhost:9080)
-make webapi             # Start FastAPI server (http://127.0.0.1:9081, SQLite default)
+make webapi             # Start Rust conflua-server (http://127.0.0.1:9081, SQLite default)
 make desktop            # Build Web assets and launch desktop app from source (Tauri 2)
 make doc                # Preview the bilingual help site (http://127.0.0.1:9083/conflua/)
 make check              # Run Python, Web, and Rust type, lint, and format checks
@@ -65,12 +65,12 @@ make test               # Run backend, Web, and Rust unit tests
 ### Packaging & Distribution
 
 ```bash
-make desktop-build      # Build desktop app (Windows / macOS, Rust sidecar default; pass sidecar=python to fall back)
-make gate-build         # Build the Go Gate proxy binary
+make desktop-build      # Build single-process desktop app & thin conflua-cli (Windows / macOS)
+make gate-build         # Build the Rust Gate proxy binary
 make android-build      # Build the Android APK
 ```
 
-Desktop bundles and headless container images (`Dockerfile` / `Dockerfile.cn`) default to the Rust backend (`conflua-cli` sidecar / `conflua-server`) while preserving the `_internal/resources/` layout for seamless in-place upgrades from legacy desktop builds; pass `sidecar=python` (`CONFLUA_DESKTOP_SIDECAR=python`) to fall back to the Python sidecar. Run `make help` or see [`docs/guide/releases.md`](docs/guide/releases.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for packaging, signing, and contribution details.
+Desktop bundles embed the Rust backend directly inside the single-process Tauri 2 app (shipping a thin `conflua-cli` binary for terminal commands and agent stdio MCP), headless container images (`Dockerfile` / `Dockerfile.cn`) run `conflua-server`, and the `_internal/resources/` layout is preserved for seamless in-place upgrades from legacy desktop builds. Run `make help` or see [`docs/guide/releases.md`](docs/guide/releases.md) and [CONTRIBUTING.md](CONTRIBUTING.md) for packaging, signing, and contribution details.
 
 ## Docs & License
 

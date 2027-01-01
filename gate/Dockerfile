@@ -9,7 +9,7 @@ COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.npmrc ./
 RUN --mount=type=cache,id=pnpm10-store,target=/pnpm/store,sharing=locked \
     corepack pnpm install --store-dir=/pnpm/store --frozen-lockfile
 
-COPY gate/protocol/v1/fixtures /src/gate/protocol/v1/fixtures
+COPY crates/conflua-protocol/fixtures/v1 /src/crates/conflua-protocol/fixtures/v1
 COPY web/ ./
 RUN corepack pnpm build
 
@@ -32,21 +32,31 @@ COPY help/content/illustrations/ ./help/content/illustrations/
 COPY web/public/conflua.png ./web/public/conflua.png
 RUN node portal/scripts/build.mjs
 
-FROM golang:1.25-alpine AS builder
-WORKDIR /src/gate
+FROM rust:1.90-slim-bookworm AS rust-build
+WORKDIR /src
 
-COPY gate/go.mod gate/go.sum ./
-RUN go mod download
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y pkg-config \
+    && rm -rf /var/lib/apt/lists/*
 
-COPY gate/ ./
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/gate ./cmd/gate
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY desktop/Cargo.toml desktop/Cargo.toml
 
-FROM alpine:3.21 AS runtime
-RUN apk add --no-cache ca-certificates tzdata \
-  && adduser -D -u 10001 -h /var/lib/conflua-gate gate
+# Provide a stub binary for desktop workspace member resolution without compiling GUI deps.
+RUN mkdir -p desktop/src \
+    && printf 'fn main() {}\n' > desktop/src/main.rs \
+    && cargo build --release -p conflua-gate --locked
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+    && apt-get install --no-install-recommends -y ca-certificates tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --home-dir /var/lib/conflua-gate --uid 10001 --shell /usr/sbin/nologin gate \
+    && install -d -o gate -g gate /var/lib/conflua-gate
 
 WORKDIR /var/lib/conflua-gate
-COPY --from=builder /out/gate /usr/local/bin/gate
+COPY --from=rust-build /src/target/release/conflua-gate /usr/local/bin/gate
 COPY --from=web-build --chown=gate:gate /src/web/dist /srv/conflua/web/dist
 COPY --from=portal-build --chown=gate:gate /src/portal/dist /srv/conflua/portal
 COPY --from=docs-build --chown=gate:gate /src/help/.vitepress/dist /srv/conflua/docs

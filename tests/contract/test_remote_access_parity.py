@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import http.cookiejar
 import json
 import os
 import re
-import shlex
 import shutil
 import socket
 import subprocess
@@ -14,25 +12,24 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from conflua.application.remote_access.device_crypto import public_key_fingerprint
-from conflua.application.remote_access.identity import hash_token
-from conflua.infrastructure.remote_access.device_identity import DeviceIdentityStore
-from conflua.infrastructure.remote_access.store import SqliteRemoteAccessStore
 from contract.conftest import (
     _prepare_isolated_dirs,
-    default_python_cli_command,
-    read_json_line,
+    default_server_command,
+    run_conflua_server,
     terminate_process,
+)
+from contract.support import (
+    public_key_fingerprint,
+    seed_remote_access_grant,
+    seed_remote_access_identity,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-GATE_DIR = REPO_ROOT / "gate"
 _SIX_DIGIT_RE = re.compile(r"^[0-9]{6}$")
 
 
@@ -43,20 +40,7 @@ def _find_free_port() -> int:
 
 
 def _target_server_command() -> tuple[str, ...]:
-    raw = os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip()
-    if raw:
-        command = tuple(shlex.split(raw))
-        if not command:
-            raise RuntimeError("CONFLUA_CONTRACT_SERVER_CMD must not be empty")
-        return command
-    return (
-        *default_python_cli_command(),
-        "desktop-host",
-        "--shell",
-        "tauri",
-        "--parent-pid",
-        str(os.getpid()),
-    )
+    return default_server_command()
 
 
 def _http_call(
@@ -109,53 +93,55 @@ def _run_server(root: Path, *, extra_env: dict[str, str] | None = None) -> Itera
     _home, user_root, _static_dir, env = _prepare_isolated_dirs(root)
     if extra_env:
         env.update(extra_env)
-    command = _target_server_command()
-    process = subprocess.Popen(
-        list(command),
+    with run_conflua_server(
+        root=root,
+        user_root=user_root,
         env=env,
-        cwd=root,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        bufsize=1,
-    )
-    try:
-        ready = read_json_line(process, timeout=30.0, label="remote-parity server ready")
-        assert ready.get("event") == "ready", f"server failed to reach ready: {ready!r}"
+        command=_target_server_command(),
+        label="remote-parity server",
+    ) as server:
         yield {
-            "url": str(ready["url"]),
+            "url": server.url,
             "user_root": user_root,
             "root": root,
             "env": env,
-            "process": process,
         }
-    finally:
-        terminate_process(process)
 
 
 @pytest.fixture(scope="module")
-def gate_binary(tmp_path_factory: pytest.TempPathFactory) -> Path:
-    if shutil.which("go") is None:
-        pytest.skip("Go toolchain is required for real gate end-to-end parity test")
-    out_dir = tmp_path_factory.mktemp("conflua-gate-bin")
+def gate_binary() -> Path:
+    override = os.environ.get("CONFLUA_GATE_BIN", "").strip()
+    if override:
+        override_path = Path(override).expanduser().resolve()
+        if not override_path.is_file():
+            raise AssertionError(f"CONFLUA_GATE_BIN points to missing executable: {override_path}")
+        return override_path
+
     binary_name = "conflua-gate.exe" if os.name == "nt" else "conflua-gate"
-    binary_path = out_dir / binary_name
+    for profile in ("release", "debug"):
+        candidate = REPO_ROOT / "target" / profile / binary_name
+        if candidate.is_file():
+            return candidate
+
+    if shutil.which("cargo") is None:
+        pytest.skip("Rust cargo toolchain is required for real gate end-to-end parity test")
+
     result = subprocess.run(
-        ["go", "build", "-o", str(binary_path), "./cmd/gate"],
-        cwd=GATE_DIR,
+        ["cargo", "build", "-p", "conflua-gate", "--locked"],
+        cwd=REPO_ROOT,
         capture_output=True,
         text=True,
-        timeout=120.0,
+        timeout=300.0,
         check=False,
     )
     if result.returncode != 0:
         raise AssertionError(
-            f"Failed to build Go gate (rc={result.returncode}): {result.stderr or result.stdout}"
+            f"Failed to build Rust conflua-gate (rc={result.returncode}): "
+            f"{result.stderr or result.stdout}"
         )
-    assert binary_path.is_file()
-    return binary_path
+    built_path = REPO_ROOT / "target" / "debug" / binary_name
+    assert built_path.is_file(), f"Expected built binary at {built_path}"
+    return built_path
 
 
 @contextlib.contextmanager
@@ -196,7 +182,7 @@ def _run_gate(binary: Path, work_dir: Path) -> Iterator[str]:
             except (urllib.error.URLError, OSError, TimeoutError):
                 return False
 
-        _wait_until(_gate_ready, timeout=15.0, desc=f"Go gate on {origin}")
+        _wait_until(_gate_ready, timeout=15.0, desc=f"conflua-gate on {origin}")
         yield origin
     finally:
         terminate_process(process)
@@ -249,7 +235,7 @@ def test_remote_access_state_etag_and_local_config(tmp_path: Path) -> None:
         assert (srv["user_root"] / "remote_access.db").is_file()
 
 
-def test_real_go_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: Path) -> None:
+def test_real_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: Path) -> None:
     gate_dir = tmp_path / "gate"
     gate_dir.mkdir(parents=True, exist_ok=True)
     with _run_gate(gate_binary, gate_dir) as gate_url, _run_server(tmp_path / "srv") as srv:
@@ -271,7 +257,7 @@ def test_real_go_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: 
             st, _h, b = _http_call(f"{base_url}/local/remote-access/state")
             return st == 200 and json.loads(b).get("connectionStatus") == "connected"
 
-        _wait_until(_is_connected, timeout=15.0, desc="tunnel connected to real Go gate")
+        _wait_until(_is_connected, timeout=15.0, desc="tunnel connected to real conflua-gate")
 
         _jar, browser = _new_cookie_opener()
         gate_headers = {
@@ -283,7 +269,7 @@ def test_real_go_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: 
         assert st == 200, b
         assert json.loads(b)["state"] == "unpaired"
 
-        # Create 6-digit pairing request via real Go gate.
+        # Create 6-digit pairing request via real conflua-gate.
         st, _h, b = _http_call(
             f"{gate_url}/gate/pairing",
             method="POST",
@@ -311,7 +297,7 @@ def test_real_go_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: 
         pending_item = _wait_until(_find_pending, timeout=10.0, desc="pending pairing on server")
         assert pending_item["confirmCode"] == confirm_code
 
-        # Approve locally and claim grant cookie through real Go gate.
+        # Approve locally and claim grant cookie through real conflua-gate.
         st, _h, b = _http_call(
             f"{base_url}/local/remote-access/pairings/{request_id}/approve",
             method="POST",
@@ -330,13 +316,13 @@ def test_real_go_gate_pairing_proxy_and_revocation(gate_binary: Path, tmp_path: 
             return None
 
         _claim_status, claim_body = _wait_until(
-            _claim_approved, timeout=10.0, desc="claim pairing through Go gate"
+            _claim_approved, timeout=10.0, desc="claim pairing through conflua-gate"
         )
         claimed = json.loads(claim_body)
         assert claimed["status"] == "claimed"
         grant_id = str(claimed["grantId"])
 
-        # Access state now reports authorized, and /api/app proxies through real Go gate.
+        # Access state now reports authorized, and /api/app proxies through real conflua-gate.
         st, _h, b = _http_call(f"{gate_url}/gate/access", headers=gate_headers, opener=browser)
         assert st == 200, b
         assert json.loads(b)["state"] == "authorized"
@@ -383,30 +369,21 @@ def test_python_seeded_identity_and_db_continue_working_through_gate(
     srv_root = tmp_path / "srv"
     _home, user_root, _static_dir, _env = _prepare_isolated_dirs(srv_root)
 
-    # Seed Python-format device.json and remote_access.db with a pre-existing active grant.
-    identity_store = DeviceIdentityStore(user_root / "device.json")
-    identity = identity_store.get_or_create(hostname="legacy-py")
-    expected_fp = public_key_fingerprint(identity.public_key)
+    # Seed v2 device.json and remote_access.db with a pre-existing active grant.
+    server_device_id, public_key = seed_remote_access_identity(user_root, hostname="legacy-py")
+    expected_fp = public_key_fingerprint(public_key)
     raw_grant_token = "legacy-python-grant-token-1234567890"
-    ra_store = SqliteRemoteAccessStore(
+    seed_remote_access_grant(
         user_root / "remote_access.db",
-        device_identity_store=identity_store,
+        grant_id="grant_py_seeded",
+        server_device_id=server_device_id,
+        device_label="Seeded Phone",
+        raw_token=raw_grant_token,
+        access_mode="gate",
     )
-    try:
-        ra_store.create_grant(
-            grant_id="grant_py_seeded",
-            server_device_id=identity.device_id,
-            device_label="Seeded Phone",
-            fingerprint=hashlib.sha256(b"seeded").hexdigest()[:16],
-            token_hash=hash_token(raw_grant_token),
-            created_at=datetime.now(UTC),
-            access_mode="gate",
-        )
-    finally:
-        ra_store.close()
 
     with _run_gate(gate_binary, gate_dir) as gate_url:
-        # Enable remote access pointing at the live Go gate via preferences.json before startup.
+        # Enable remote access pointing at the live conflua-gate via preferences.json.
         prefs_path = user_root / "preferences.json"
         prefs_path.write_text(
             json.dumps(
@@ -445,24 +422,24 @@ def test_python_seeded_identity_and_db_continue_working_through_gate(
             st, _h, b = _http_call(f"{base_url}/local/remote-access/state")
             assert st == 200, b
             state = json.loads(b)
-            assert state["config"]["serverDeviceId"] == identity.device_id
+            assert state["config"]["serverDeviceId"] == server_device_id
             assert any(
                 g.get("grantId") == "grant_py_seeded" and g.get("status") == "active"
                 for g in state.get("grants", [])
             )
 
-            # Verify pre-seeded Python grant token authorizes immediately through Go gate.
+            # Verify pre-seeded grant token authorizes immediately through conflua-gate.
             gate_headers = {
-                "X-Conflua-Device": identity.device_id,
+                "X-Conflua-Device": server_device_id,
                 "Origin": gate_url,
-                "Cookie": f"conflua_grant_{identity.device_id}={raw_grant_token}",
+                "Cookie": f"conflua_grant_{server_device_id}={raw_grant_token}",
             }
             st, _h, b = _http_call(f"{gate_url}/gate/access", headers=gate_headers)
             assert st == 200, b
             assert json.loads(b)["state"] == "authorized"
 
             st, _h, b = _http_call(
-                f"{gate_url}/api/app?device={identity.device_id}",
+                f"{gate_url}/api/app?device={server_device_id}",
                 headers=gate_headers,
             )
             assert st == 200, b

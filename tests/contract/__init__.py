@@ -1,1 +1,1 @@
-"""Cross-language black-box CLI/MCP/desktop-host contract tests."""
+"""Black-box CLI, MCP, and conflua-server contract tests."""

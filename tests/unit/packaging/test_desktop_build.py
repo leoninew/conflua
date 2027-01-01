@@ -93,11 +93,8 @@ def create_package(root: Path, system: str, version: str = "0.48.2") -> Path:
         "resources/config/conflua.yaml",
         "resources/web/dist/index.html",
         "resources/web/dist/conflua.png",
-        "resources/alembic.ini",
-        "resources/migrations/sqlite/env.py",
         "resources/plugins/conflua/.claude-plugin/mcp.json",
         "resources/plugins/conflua/.codex-plugin/mcp.json",
-        "conflua/logging.yaml",
     ):
         target = runtime / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -185,7 +182,7 @@ def test_validate_package(
     assert executable.name == ("conflua" if system == "macos" else "conflua.exe")
     assert inspect_arch.call_count == (2 if system == "macos" else 0)
     assert verify_sig.call_count == (1 if system == "macos" else 0)
-    assert verify_openssl.call_count == (1 if system == "macos" else 0)
+    assert verify_openssl.call_count == (2 if system == "macos" else 0)
 
 
 @pytest.mark.parametrize("extra", ["conflua.com", "conflua-gui.exe", "extra.com"])
@@ -364,9 +361,9 @@ def test_project_version_requires_each_plugin_manifest_to_match(
 ) -> None:
     plugin = tmp_path / "plugins/conflua"
     create_plugin_manifests(plugin, "0.48.2")
+    _write_tauri_version_files(tmp_path, "0.48.2")
     (plugin / relative).write_text('{"name": "conflua", "version": "0.1.0"}', encoding="utf-8")
     monkeypatch.setattr(binary, "ROOT", tmp_path)
-    monkeypatch.setattr(binary, "__version__", "0.48.2")
 
     with pytest.raises(ValueError, match="Plugin version '0.1.0' does not match"):
         binary.project_version()
@@ -454,10 +451,11 @@ def test_smoke_mcp_surfaces_exit_code_and_stderr_on_early_eof(
         asyncio.run(binary.smoke_mcp(tmp_path / "conflua", tmp_path))
 
 
-def test_isolated_package_smokes_windows_tauri_cli_mcp_and_sidecar(
+def test_isolated_package_smokes_windows_tauri_cli_mcp_and_embedded_desktop(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     package = create_package(tmp_path / "isolated package", "windows")
+    executable = package / "conflua.exe"
     cli = package / "conflua-cli.exe"
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
@@ -466,32 +464,93 @@ def test_isolated_package_smokes_windows_tauri_cli_mcp_and_sidecar(
         [
             "desktop_build.py",
             "--smoke",
-            "--sidecar",
-            "python",
             "--package",
             str(package.relative_to(tmp_path)),
         ],
     )
     monkeypatch.setattr(binary, "package_target", lambda: ("windows", "x64"))
     monkeypatch.setattr(binary, "project_version", lambda: "0.48.2")
-    validate_pyz = Mock()
-    monkeypatch.setattr(binary, "validate_pyz_hygiene", validate_pyz)
     smoke = AsyncMock()
     monkeypatch.setattr(binary, "smoke_mcp", smoke)
-    smoke_sidecar = Mock()
-    monkeypatch.setattr(binary, "smoke_tauri_sidecar", smoke_sidecar)
+    smoke_embedded = Mock(return_value={"status": "ok", "readyMs": 12.3, "rssMib": 45.6})
+    monkeypatch.setattr(binary, "smoke_embedded_desktop", smoke_embedded)
     run = Mock(side_effect=[Mock(stdout=b"Usage: conflua"), Mock(returncode=2, stderr=b"invalid")])
     monkeypatch.setattr(binary.subprocess, "run", run)
 
     binary.main()
 
-    validate_pyz.assert_called_once_with(package, "windows")
     assert [entry.args[0] for entry in run.call_args_list] == [
         [str(cli), "--help"],
         [str(cli), "--invalid-smoke-option"],
     ]
     smoke.assert_awaited_once_with(cli, package.parent)
-    smoke_sidecar.assert_called_once_with(cli, package.parent)
+    smoke_embedded.assert_called_once_with(executable, package.parent)
+
+
+def test_smoke_embedded_desktop_validates_json_cli_path_and_log(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    package = create_package(tmp_path, "macos")
+    executable = package / "Contents" / "MacOS" / "conflua"
+    cli = package / "Contents" / "Resources" / "backend" / "conflua-cli"
+
+    def fake_ok_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert cmd == [str(executable), "--smoke-embedded"]
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        assert env["CONFLUA_PROFILE"] == ""
+        user_root = Path(env["HOME"]) / ".conflua"
+        log_file = user_root / "logs" / "conflua.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text("INFO embedded desktop runtime ready\n", encoding="utf-8")
+        payload = json.dumps(
+            {
+                "status": "ok",
+                "version": "0.48.2",
+                "url": "http://127.0.0.1:54321",
+                "cliExecutable": str(cli),
+                "readyMs": 18.5,
+                "rssMib": 42.0,
+            }
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{payload}\n", stderr="")
+
+    monkeypatch.setattr(binary.subprocess, "run", fake_ok_run)
+    report = binary.smoke_embedded_desktop(executable, package.parent)
+    assert report["status"] == "ok"
+    assert report["readyMs"] == 18.5
+
+    # Non-zero exit fails immediately
+    monkeypatch.setattr(
+        binary.subprocess,
+        "run",
+        lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 1, stdout="", stderr="boom"),
+    )
+    with pytest.raises(RuntimeError, match="embedded desktop smoke failed.*boom"):
+        binary.smoke_embedded_desktop(executable, package.parent)
+
+    # Mismatched cliExecutable is rejected
+    wrong_cli = tmp_path / "other-cli"
+    wrong_cli.write_bytes(b"other")
+
+    def fake_wrong_cli(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        log_file = Path(env["HOME"]) / ".conflua" / "logs" / "conflua.log"
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text("ok\n", encoding="utf-8")
+        payload = json.dumps(
+            {
+                "status": "ok",
+                "url": "http://127.0.0.1:54321",
+                "cliExecutable": str(wrong_cli),
+            }
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{payload}\n", stderr="")
+
+    monkeypatch.setattr(binary.subprocess, "run", fake_wrong_cli)
+    with pytest.raises(ValueError, match="Expected embedded desktop cliExecutable"):
+        binary.smoke_embedded_desktop(executable, package.parent)
 
 
 def test_main_windows_build_archives_tauri_zip_and_sha256(
@@ -504,7 +563,6 @@ def test_main_windows_build_archives_tauri_zip_and_sha256(
     monkeypatch.setattr(binary, "package_target", lambda: ("windows", "x64"))
     monkeypatch.setattr(binary, "project_version", lambda: "0.239.0")
     monkeypatch.setattr(binary, "build_tauri_package", Mock(return_value=package))
-    monkeypatch.setattr(binary, "validate_pyz_hygiene", Mock())
     monkeypatch.setattr(binary, "smoke_cli", Mock())
     monkeypatch.setattr(binary.sys, "argv", ["desktop_build.py", "--build"])
 
@@ -545,7 +603,6 @@ def test_main_macos_build_archives_tauri_zip_and_sha256(
     monkeypatch.setattr(binary.subprocess, "check_output", Mock(return_value="arm64\n"))
     monkeypatch.setattr(binary, "verify_macos_code_signature", Mock())
     monkeypatch.setattr(binary, "verify_macos_no_openssl_linkage", Mock())
-    monkeypatch.setattr(binary, "validate_pyz_hygiene", Mock())
     monkeypatch.setattr(binary, "smoke_cli", Mock())
 
     def fake_archive(pkg: Path, arch: Path, system: str) -> None:
@@ -570,30 +627,97 @@ def test_main_macos_build_archives_tauri_zip_and_sha256(
     )
 
 
+def _decode_rgba_png(png_bytes: bytes) -> tuple[int, int, bytearray]:
+    """Minimal stdlib decoder for 8-bit non-interlaced RGBA PNG images."""
+    import zlib
+
+    assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
+    offset = 8
+    width = height = 0
+    idat_parts: list[bytes] = []
+    while offset < len(png_bytes):
+        length = struct.unpack(">I", png_bytes[offset : offset + 4])[0]
+        chunk_type = png_bytes[offset + 4 : offset + 8]
+        data = png_bytes[offset + 8 : offset + 8 + length]
+        offset += 12 + length
+        if chunk_type == b"IHDR":
+            width, height, bit_depth, color_type, _comp, _filt, interlace = struct.unpack(
+                ">IIBBBBB", data
+            )
+            assert bit_depth == 8 and color_type == 6 and interlace == 0
+        elif chunk_type == b"IDAT":
+            idat_parts.append(data)
+        elif chunk_type == b"IEND":
+            break
+    raw = zlib.decompress(b"".join(idat_parts))
+    bpp = 4
+    stride = width * bpp
+    out = bytearray(height * stride)
+    pos = 0
+    for y in range(height):
+        flt = raw[pos]
+        pos += 1
+        row_start = y * stride
+        prev_start = (y - 1) * stride
+        for x in range(stride):
+            val = raw[pos + x]
+            left = out[row_start + x - bpp] if x >= bpp else 0
+            up = out[prev_start + x] if y > 0 else 0
+            up_left = out[prev_start + x - bpp] if (y > 0 and x >= bpp) else 0
+            if flt == 1:
+                val = (val + left) & 0xFF
+            elif flt == 2:
+                val = (val + up) & 0xFF
+            elif flt == 3:
+                val = (val + ((left + up) >> 1)) & 0xFF
+            elif flt == 4:
+                p = left + up - up_left
+                pa, pb, pc = abs(p - left), abs(p - up), abs(p - up_left)
+                pred = left if (pa <= pb and pa <= pc) else (up if pb <= pc else up_left)
+                val = (val + pred) & 0xFF
+            out[row_start + x] = val
+        pos += stride
+    return width, height, out
+
+
+def _extract_icns_png(icns_bytes: bytes) -> bytes:
+    assert icns_bytes[:4] == b"icns"
+    offset = 8
+    while offset + 8 <= len(icns_bytes):
+        ostype = icns_bytes[offset : offset + 4]
+        length = struct.unpack(">I", icns_bytes[offset + 4 : offset + 8])[0]
+        payload = icns_bytes[offset + 8 : offset + length]
+        offset += length
+        if ostype in {b"ic10", b"ic09", b"ic08"} and payload[:8] == b"\x89PNG\r\n\x1a\n":
+            return payload
+    raise AssertionError("No embedded PNG chunk found in macOS .icns icon")
+
+
 def test_macos_app_icon_has_hig_margins_and_encodes_as_icns() -> None:
-    import io
-
-    from PIL import Image
-
     root = Path(__file__).resolve().parents[3]
     icon_path = root / "assets" / "conflua-macos.png"
     assert icon_path.is_file()
 
-    with Image.open(icon_path) as image:
-        assert image.size == (1024, 1024)
-        assert image.mode == "RGBA"
-        alpha = image.getchannel("A")
-        # Outer border must stay transparent (Apple HIG 100px inset around 824x824 icon)
-        assert alpha.getpixel((0, 512)) == 0
-        assert alpha.getpixel((1023, 512)) == 0
-        assert alpha.getpixel((512, 0)) == 0
-        assert alpha.getpixel((512, 1023)) == 0
-        opaque_bbox = alpha.point(lambda a: 255 if a >= 200 else 0).getbbox()
-        assert opaque_bbox == (100, 100, 924, 924)
+    width, height, pixels = _decode_rgba_png(icon_path.read_bytes())
+    assert (width, height) == (1024, 1024)
 
-        icns_buffer = io.BytesIO()
-        image.save(icns_buffer, format="ICNS")
-        assert icns_buffer.getvalue()[:4] == b"icns"
+    def alpha_at(x: int, y: int) -> int:
+        return pixels[(y * width + x) * 4 + 3]
+
+    # Outer border must stay transparent (Apple HIG 100px inset around 824x824 icon)
+    assert alpha_at(0, 512) == 0
+    assert alpha_at(1023, 512) == 0
+    assert alpha_at(512, 0) == 0
+    assert alpha_at(512, 1023) == 0
+    min_x, min_y, max_x, max_y = width, height, -1, -1
+    for y in range(height):
+        for x in range(width):
+            if alpha_at(x, y) >= 200:
+                min_x = min(min_x, x)
+                min_y = min(min_y, y)
+                max_x = max(max_x, x)
+                max_y = max(max_y, y)
+    assert (min_x, min_y, max_x + 1, max_y + 1) == (100, 100, 924, 924)
 
     # Tauri config must reference the HIG-padded macOS .icns and declare custom-protocol
     # so release builds disable cfg(dev) and dev builds do not fall back to unpadded conflua.png
@@ -601,52 +725,11 @@ def test_macos_app_icon_has_hig_margins_and_encodes_as_icns() -> None:
     assert "icons/conflua-macos.icns" in tauri_conf["bundle"]["icon"]
     desktop_icns = root / "desktop" / "icons" / "conflua-macos.icns"
     assert desktop_icns.is_file() and desktop_icns.read_bytes()[:4] == b"icns"
-    with Image.open(desktop_icns) as icns_image:
-        icns_alpha = icns_image.convert("RGBA").getchannel("A")
-        w, h = icns_image.size
-        assert icns_alpha.getpixel((0, h // 2)) == 0
-        assert icns_alpha.getpixel((w // 2, h // 2)) == 255
+    icns_w, icns_h, icns_px = _decode_rgba_png(_extract_icns_png(desktop_icns.read_bytes()))
+    assert icns_px[((icns_h // 2) * icns_w + 0) * 4 + 3] == 0
+    assert icns_px[((icns_h // 2) * icns_w + (icns_w // 2)) * 4 + 3] == 255
     cargo_toml = (root / "desktop" / "Cargo.toml").read_text(encoding="utf-8")
     assert 'custom-protocol = ["tauri/custom-protocol"]' in cargo_toml
-
-
-def test_validate_pyz_hygiene_windows_and_macos(
-    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
-) -> None:
-    import PyInstaller.archive.readers as readers  # type: ignore[import-untyped]
-
-    win_pkg = create_package(tmp_path / "win", "windows")
-    mac_pkg = create_package(tmp_path / "mac", "macos")
-
-    toc_by_name: dict[str, dict[str, tuple[int, int, int]]] = {
-        "conflua-cli.exe": {"conflua": (1, 0, 10), "uvicorn": (1, 10, 20)},
-        "conflua-cli": {"conflua": (1, 0, 10), "uvicorn": (1, 10, 20)},
-    }
-
-    def fake_carchive(path: str) -> Mock:
-        archive = Mock()
-        archive.open_embedded_archive.return_value = Mock(toc=toc_by_name[Path(path).name])
-        return archive
-
-    monkeypatch.setattr(readers, "CArchiveReader", fake_carchive)
-
-    binary.validate_pyz_hygiene(win_pkg, "windows")
-    binary.validate_pyz_hygiene(mac_pkg, "macos")
-
-    # Reject dev-only and forbidden GUI modules in Windows and macOS embedded PYZ
-    toc_by_name["conflua-cli.exe"]["pygments.lexers"] = (0, 30, 40)
-    with pytest.raises(ValueError, match="Unexpected dev-only modules in packaged PYZ: pygments"):
-        binary.validate_pyz_hygiene(win_pkg, "windows")
-    toc_by_name["conflua-cli.exe"].pop("pygments.lexers")
-
-    toc_by_name["conflua-cli"]["mypy.nodes"] = (0, 20, 30)
-    with pytest.raises(ValueError, match="Unexpected dev-only modules in packaged PYZ: mypy"):
-        binary.validate_pyz_hygiene(mac_pkg, "macos")
-    toc_by_name["conflua-cli"].pop("mypy.nodes")
-
-    toc_by_name["conflua-cli"]["webview.window"] = (0, 40, 50)
-    with pytest.raises(ValueError, match="Unexpected dev-only modules in packaged PYZ: webview"):
-        binary.validate_pyz_hygiene(mac_pkg, "macos")
 
 
 def test_resolve_web_build_command_prefers_pnpm_then_corepack(binary: ModuleType) -> None:
@@ -663,15 +746,23 @@ def test_resolve_web_build_command_prefers_pnpm_then_corepack(binary: ModuleType
         binary.resolve_web_build_command(env, which=lambda name, path=None: None)
 
 
-def _write_tauri_version_files(root: Path, version: str) -> None:
+def _write_tauri_version_files(
+    root: Path, version: str, *, workspace_inherit: bool = False
+) -> None:
+    (root / "Cargo.toml").write_text(
+        f'[workspace]\nmembers = ["desktop"]\n\n[workspace.package]\nversion = "{version}"\n',
+        encoding="utf-8",
+    )
     desktop = root / "desktop"
     desktop.mkdir(parents=True, exist_ok=True)
     (desktop / "tauri.conf.json").write_text(
         json.dumps({"productName": "Conflua", "version": version}), encoding="utf-8"
     )
+    cargo_version_line = (
+        "version.workspace = true" if workspace_inherit else f'version = "{version}"'
+    )
     (desktop / "Cargo.toml").write_text(
-        f'[package]\nname = "conflua-desktop"\nversion = "{version}"\n\n'
-        '[dependencies]\nurl = "2"\n',
+        f'[package]\nname = "conflua-desktop"\n{cargo_version_line}\n\n[dependencies]\nurl = "2"\n',
         encoding="utf-8",
     )
 
@@ -680,11 +771,11 @@ def test_project_version_checks_tauri_config_and_cargo_toml(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     create_plugin_manifests(tmp_path / "plugins/conflua", "0.48.2")
-    _write_tauri_version_files(tmp_path, "0.48.2")
+    _write_tauri_version_files(tmp_path, "0.48.2", workspace_inherit=True)
     monkeypatch.setattr(binary, "ROOT", tmp_path)
-    monkeypatch.setattr(binary, "__version__", "0.48.2")
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
     monkeypatch.delenv("GITHUB_REF_TYPE", raising=False)
+    assert not (tmp_path / "src/conflua/__init__.py").exists()
     assert binary.project_version() == "0.48.2"
 
     (tmp_path / "desktop/tauri.conf.json").write_text(
@@ -703,47 +794,35 @@ def test_project_version_checks_tauri_config_and_cargo_toml(
         binary.project_version()
 
 
-def test_build_tauri_package_runs_web_pyinstaller_cargo_and_copies_shell(
+def test_build_tauri_package_runs_web_rust_sidecar_cargo_and_copies_shell(
     binary: ModuleType, tmp_path: Path
 ) -> None:
     events: list[object] = []
 
     def fake_run_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
         events.append((cwd, list(command)))
-        if "cargo" in command[0]:
-            shell_out = tmp_path / "desktop" / "target" / "release" / "conflua.exe"
+        if "-p" in command and "conflua-cli" in command:
+            cli_out = tmp_path / "target" / "release" / "conflua-cli.exe"
+            cli_out.parent.mkdir(parents=True, exist_ok=True)
+            cli_out.write_bytes(b"rust-sidecar-exe")
+        elif "--manifest-path" in command:
+            shell_out = tmp_path / "target" / "release" / "conflua.exe"
             shell_out.parent.mkdir(parents=True, exist_ok=True)
             shell_out.write_bytes(b"tauri-exe")
 
     package_dir = binary.build_tauri_package(
         repo_root=tmp_path,
         system="windows",
-        sidecar="python",
         env={"PATH": "/tools"},
         run_step=fake_run_step,
-        which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm", "cargo"} else None,
+        which=lambda name, path=None: f"/tools/{name}" if name in {"pnpm", "cargo"} else None,
     )
     assert package_dir == tmp_path / "dist" / "conflua"
     assert (package_dir / "conflua.exe").read_bytes() == b"tauri-exe"
+    assert (package_dir / "conflua-cli.exe").read_bytes() == b"rust-sidecar-exe"
     assert events == [
         (tmp_path / "web", ["/tools/pnpm", "build"]),
-        (
-            tmp_path,
-            [
-                "/tools/uv",
-                "run",
-                "--locked",
-                "--no-sync",
-                "pyinstaller",
-                "--noconfirm",
-                "--clean",
-                "--distpath",
-                "dist",
-                "--workpath",
-                "build/pyinstaller",
-                "packaging/tauri/backend.spec",
-            ],
-        ),
+        (tmp_path, ["/tools/cargo", "build", "--release", "-p", "conflua-cli", "--locked"]),
         (
             tmp_path,
             [
@@ -760,11 +839,7 @@ def test_build_tauri_package_runs_web_pyinstaller_cargo_and_copies_shell(
     ]
 
 
-def test_validate_tauri_package_hygiene_and_sha256(
-    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
-) -> None:
-    import PyInstaller.archive.readers as readers
-
+def test_validate_tauri_package_hygiene_and_sha256(binary: ModuleType, tmp_path: Path) -> None:
     pkg = create_package(tmp_path / "tauri", "windows", version="0.228.0")
     executable = binary.validate_package(pkg, "windows", "x64", "0.228.0")
     assert executable == pkg / "conflua.exe"
@@ -780,19 +855,6 @@ def test_validate_tauri_package_hygiene_and_sha256(
     with pytest.raises(ValueError, match="Unexpected desktop executables"):
         binary.validate_package(pkg, "windows", "x64", "0.228.0")
     (pkg / "conflua.com").unlink()
-
-    # PYZ hygiene verifies embedded PYZ inside conflua-cli.exe excludes webview/clr/dev
-    toc: dict[str, tuple[int, int, int]] = {"conflua": (1, 0, 10), "uvicorn": (1, 10, 20)}
-    monkeypatch.setattr(
-        readers,
-        "CArchiveReader",
-        lambda _path: Mock(open_embedded_archive=lambda _name: Mock(toc=toc)),
-    )
-    binary.validate_pyz_hygiene(pkg, "windows")
-
-    toc["webview.window"] = (1, 20, 30)
-    with pytest.raises(ValueError, match="Unexpected dev-only modules.*webview"):
-        binary.validate_pyz_hygiene(pkg, "windows")
 
     # SHA-256 sidecar file matches standard sha256sum format
     sample = tmp_path / "conflua-0.240.0-macos-arm64.zip"
@@ -1030,15 +1092,15 @@ def test_build_tauri_bundle_signing_fallback_strict_and_signed_artifacts(
 
     def fake_run_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
         events.append((cwd, list(command)))
-        if "pyinstaller" in command:
-            cli_out = tmp_path / "dist" / "conflua" / "conflua-cli.exe"
+        if "-p" in command and "conflua-cli" in command:
+            cli_out = tmp_path / "target" / "release" / "conflua-cli.exe"
             cli_out.parent.mkdir(parents=True, exist_ok=True)
             cli_out.write_bytes(b"sidecar-exe")
         elif "tauri" in command:
             captured_tauri_envs.append(dict(env))
             cfg_path = Path(command[command.index("--config") + 1])
             captured_configs.append(json.loads(cfg_path.read_text(encoding="utf-8")))
-            nsis_dir = tmp_path / "desktop" / "target" / "release" / "bundle" / "nsis"
+            nsis_dir = tmp_path / "target" / "release" / "bundle" / "nsis"
             nsis_dir.mkdir(parents=True, exist_ok=True)
             installer = nsis_dir / "Conflua_0.236.0_x64-setup.exe"
             installer.write_bytes(b"MZ-signed-nsis-installer")
@@ -1065,13 +1127,12 @@ def test_build_tauri_bundle_signing_fallback_strict_and_signed_artifacts(
     signed_outputs = binary.build_tauri_bundle(
         repo_root=tmp_path,
         version="0.236.0",
-        sidecar="python",
         notes="Release notes 0.236.0",
         pub_date="2026-12-23T09:15:00Z",
         env={"PATH": "/tools"},
         run_step=fake_run_step,
         which=lambda name, path=None: (
-            f"/tools/{name}" if name in {"uv", "pnpm", "cargo", "cargo-tauri"} else None
+            f"/tools/{name}" if name in {"pnpm", "cargo", "cargo-tauri"} else None
         ),
     )
     assert (
@@ -1128,10 +1189,14 @@ def test_build_tauri_bundle_signing_fallback_strict_and_signed_artifacts(
     unsigned_configs: list[dict[str, object]] = []
 
     def fake_unsigned_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
-        if "--bundles" in command:
+        if "-p" in command and "conflua-cli" in command:
+            cli_out = unsigned_root / "target" / "release" / "conflua-cli.exe"
+            cli_out.parent.mkdir(parents=True, exist_ok=True)
+            cli_out.write_bytes(b"sidecar-exe")
+        elif "--bundles" in command:
             cfg_path = Path(command[command.index("--config") + 1])
             unsigned_configs.append(json.loads(cfg_path.read_text(encoding="utf-8")))
-            nsis_dir = unsigned_root / "desktop" / "target" / "release" / "bundle" / "nsis"
+            nsis_dir = unsigned_root / "target" / "release" / "bundle" / "nsis"
             nsis_dir.mkdir(parents=True, exist_ok=True)
             (nsis_dir / "Conflua_0.236.0_x64-setup.exe").write_bytes(b"MZ-unsigned")
 
@@ -1139,10 +1204,9 @@ def test_build_tauri_bundle_signing_fallback_strict_and_signed_artifacts(
         repo_root=unsigned_root,
         version="0.236.0",
         skip_web_build=True,
-        sidecar="python",
         env={"PATH": "/tools"},
         run_step=fake_unsigned_step,
-        which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm"} else None,
+        which=lambda name, path=None: f"/tools/{name}" if name in {"cargo", "pnpm"} else None,
     )
     assert set(unsigned_outputs.keys()) == {"installer", "installer_sha256"}
     assert unsigned_outputs["installer"].is_file()
@@ -1161,60 +1225,38 @@ def test_build_tauri_bundle_signing_fallback_strict_and_signed_artifacts(
     ]
 
 
-def _create_macos_tauri_sidecar_output(dist_conflua: Path, version: str = "0.238.0") -> None:
-    """Populate a fake PyInstaller onedir output for macOS Tauri sidecar."""
-    runtime = dist_conflua / "_internal"
-    for relative in (
-        "resources/assets/conflua-macos.png",
-        "resources/config/conflua.yaml",
-        "resources/web/dist/index.html",
-        "resources/web/dist/conflua.png",
-        "resources/alembic.ini",
-        "resources/migrations/sqlite/env.py",
-        "resources/plugins/conflua/.claude-plugin/mcp.json",
-        "resources/plugins/conflua/.codex-plugin/mcp.json",
-        "conflua/logging.yaml",
-    ):
-        target = runtime / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.touch()
-    source_skills = Path(__file__).resolve().parents[3] / "plugins" / "conflua" / "skills"
-    shutil.copytree(source_skills, runtime / "resources/plugins/conflua/skills")
-    create_plugin_manifests(runtime / "resources/plugins/conflua", version)
-    create_marketplace(runtime / "resources", {"source": "local", "path": "./plugins/conflua"})
-    claude_mp = runtime / "resources/.claude-plugin/marketplace.json"
-    claude_mp.parent.mkdir(parents=True, exist_ok=True)
-    claude_mp.write_text(
-        json.dumps(
-            {
-                "name": "conflua-local",
-                "owner": {"name": "Conflua contributors"},
-                "plugins": [{"name": "conflua", "source": "./plugins/conflua"}],
-            }
-        ),
-        encoding="utf-8",
+def _seed_macos_repo_resources(repo_root: Path, version: str = "0.238.0") -> None:
+    """Populate minimal repo resources for macOS Rust-sidecar Tauri assembly tests."""
+    source_root = Path(__file__).resolve().parents[3]
+    (repo_root / "assets").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(
+        source_root / "assets" / "conflua-macos.png", repo_root / "assets" / "conflua-macos.png"
     )
-    cli_bin = dist_conflua / "conflua-cli"
-    cli_bin.write_bytes(b"macho-sidecar")
-    cli_bin.chmod(0o755)
+    (repo_root / "config").mkdir(parents=True, exist_ok=True)
+    (repo_root / "config" / "conflua.yaml").write_text("server: {}\n", encoding="utf-8")
+    (repo_root / "web" / "dist").mkdir(parents=True, exist_ok=True)
+    (repo_root / "web" / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
+    (repo_root / "web" / "dist" / "conflua.png").write_bytes(b"png")
+    shutil.copytree(source_root / "plugins" / "conflua", repo_root / "plugins" / "conflua")
+    shutil.copytree(source_root / ".claude-plugin", repo_root / ".claude-plugin")
+    shutil.copytree(source_root / ".agents", repo_root / ".agents")
+    create_plugin_manifests(repo_root / "plugins" / "conflua", version)
 
 
 def test_build_validate_and_smoke_macos_tauri_app_bundle(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
-    import PyInstaller.archive.readers as readers
-
     version = "0.238.0"
-    real_icon = Path(__file__).resolve().parents[3] / "assets" / "conflua-macos.png"
-    repo_assets = tmp_path / "assets"
-    repo_assets.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(real_icon, repo_assets / "conflua-macos.png")
+    _seed_macos_repo_resources(tmp_path, version)
 
     def fake_run_step(label: str, command: list[str], cwd: Path, env: dict[str, str]) -> None:
-        if "pyinstaller" in command:
-            _create_macos_tauri_sidecar_output(tmp_path / "dist" / "conflua", version)
-        elif "cargo" in command[0]:
-            shell_out = tmp_path / "desktop" / "target" / "release" / "conflua"
+        if "-p" in command and "conflua-cli" in command:
+            cli_out = tmp_path / "target" / "release" / "conflua-cli"
+            cli_out.parent.mkdir(parents=True, exist_ok=True)
+            cli_out.write_bytes(b"macho-sidecar")
+            cli_out.chmod(0o755)
+        elif "--manifest-path" in command:
+            shell_out = tmp_path / "target" / "release" / "conflua"
             shell_out.parent.mkdir(parents=True, exist_ok=True)
             shell_out.write_bytes(b"macho-rust-shell")
             shell_out.chmod(0o755)
@@ -1225,15 +1267,19 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
         sign_calls.append(app)
         return _kw["signing_config"]
 
+    def fake_icon(_source: Path, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"icns-stub")
+
     monkeypatch.setattr(binary, "sign_macos_app_bundle", fake_sign)
     app_bundle = binary.build_tauri_package(
         repo_root=tmp_path,
-        sidecar="python",
         env={"PATH": "/tools"},
         run_step=fake_run_step,
-        which=lambda name, path=None: f"/tools/{name}" if name in {"uv", "pnpm", "cargo"} else None,
+        which=lambda name, path=None: f"/tools/{name}" if name in {"pnpm", "cargo"} else None,
         system="macos",
         version=version,
+        icon_generator=fake_icon,
         macos_signing=binary.MacosSigningConfig(mode="adhoc"),
     )
     assert app_bundle == tmp_path / "dist" / "Conflua.app"
@@ -1267,11 +1313,18 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
         return "arm64\n"
 
     monkeypatch.setattr(binary.subprocess, "check_output", fake_check_output)
+    openssl_checked: list[Path] = []
+    monkeypatch.setattr(
+        binary,
+        "verify_macos_no_openssl_linkage",
+        lambda target, **_kw: openssl_checked.append(target),
+    )
     verify_sig = Mock()
     monkeypatch.setattr(binary, "verify_macos_code_signature", verify_sig)
-    executable = binary.validate_package(app_bundle, "macos", "arm64", version, sidecar="python")
+    executable = binary.validate_package(app_bundle, "macos", "arm64", version)
     assert executable == shell_exe
     assert verify_sig.call_count == 1
+    assert openssl_checked == [shell_exe, cli_exe]
     assert lipo_calls == [
         ["/usr/bin/lipo", "-archs", str(shell_exe)],
         ["/usr/bin/lipo", "-archs", str(cli_exe)],
@@ -1283,32 +1336,15 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
 
     monkeypatch.setattr(binary.subprocess, "check_output", mismatched_cli_lipo)
     with pytest.raises(ValueError, match="Expected arm64, got x86_64.*conflua-cli"):
-        binary.validate_package(app_bundle, "macos", "arm64", version, sidecar="python")
+        binary.validate_package(app_bundle, "macos", "arm64", version)
 
     # Reject leaked macOS PyObjC artifact in _internal
     monkeypatch.setattr(binary.subprocess, "check_output", lambda _cmd, text=True: "arm64\n")
     leaked_objc = app_bundle / "Contents" / "Resources" / "backend" / "_internal" / "objc"
     leaked_objc.mkdir()
     with pytest.raises(ValueError, match="Unexpected dev-only artifacts.*objc"):
-        binary.validate_package(app_bundle, "macos", "arm64", version, sidecar="python")
+        binary.validate_package(app_bundle, "macos", "arm64", version)
     shutil.rmtree(leaked_objc)
-
-    # PYZ hygiene inspects Contents/Resources/backend/conflua-cli and blocks objc/webview
-    toc: dict[str, tuple[int, int, int]] = {"conflua": (1, 0, 10), "uvicorn": (1, 10, 20)}
-    inspected: list[str] = []
-
-    def fake_carchive(path: str) -> Mock:
-        inspected.append(path)
-        return Mock(open_embedded_archive=lambda _name: Mock(toc=toc))
-
-    monkeypatch.setattr(readers, "CArchiveReader", fake_carchive)
-    binary.validate_pyz_hygiene(app_bundle, "macos")
-    assert inspected == [str(cli_exe)]
-
-    toc["objc._objc"] = (1, 20, 30)
-    with pytest.raises(ValueError, match="Unexpected dev-only modules.*objc"):
-        binary.validate_pyz_hygiene(app_bundle, "macos")
-    toc.pop("objc._objc")
 
     # CLI smoke & main --smoke target Contents/Resources/backend/conflua-cli
     run_mock = Mock(
@@ -1324,10 +1360,10 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
         lambda *_a, **_kw: binary.MacosSigningConfig(mode="adhoc"),
     )
     smoke_mcp_mock = AsyncMock()
-    smoke_sidecar_mock = Mock()
+    smoke_embedded_mock = Mock(return_value={"status": "ok", "readyMs": 15.0, "rssMib": 40.0})
     monkeypatch.setattr(binary, "smoke_mcp", smoke_mcp_mock)
-    monkeypatch.setattr(binary, "smoke_tauri_sidecar", smoke_sidecar_mock)
-    monkeypatch.setattr(binary.sys, "argv", ["desktop_build.py", "--smoke", "--sidecar", "python"])
+    monkeypatch.setattr(binary, "smoke_embedded_desktop", smoke_embedded_mock)
+    monkeypatch.setattr(binary.sys, "argv", ["desktop_build.py", "--smoke"])
 
     binary.main()
 
@@ -1336,38 +1372,15 @@ def test_build_validate_and_smoke_macos_tauri_app_bundle(
         [str(cli_exe), "--invalid-smoke-option"],
     ]
     smoke_mcp_mock.assert_awaited_once_with(cli_exe, app_bundle.parent)
-    smoke_sidecar_mock.assert_called_once_with(cli_exe, app_bundle.parent)
+    smoke_embedded_mock.assert_called_once_with(shell_exe, app_bundle.parent)
 
 
 def test_default_rust_sidecar_builds_flat_internal_resources_and_checks_openssl(
     binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
 ) -> None:
     version = "0.239.2"
-    assert binary.resolve_desktop_sidecar(None, env={}) == "rust"
-    assert binary.resolve_desktop_sidecar(None, env={"CONFLUA_DESKTOP_SIDECAR": "python"}) == (
-        "python"
-    )
-    with pytest.raises(ValueError, match="Invalid desktop sidecar mode"):
-        binary.resolve_desktop_sidecar("node")
-
-    # Seed minimal repo resources expected by assemble_rust_sidecar and validate_package.
     repo_root = tmp_path / "repo"
-    (repo_root / "assets").mkdir(parents=True)
-    (repo_root / "assets" / "conflua-macos.png").write_bytes(b"png")
-    (repo_root / "config").mkdir(parents=True)
-    (repo_root / "config" / "conflua.yaml").write_text("server: {}\n", encoding="utf-8")
-    (repo_root / "web" / "dist").mkdir(parents=True)
-    (repo_root / "web" / "dist" / "index.html").write_text("<html></html>", encoding="utf-8")
-    (repo_root / "web" / "dist" / "conflua.png").write_bytes(b"png")
-    source_root = Path(__file__).resolve().parents[3]
-    shutil.copytree(source_root / "plugins" / "conflua", repo_root / "plugins" / "conflua")
-    shutil.copytree(source_root / ".claude-plugin", repo_root / ".claude-plugin")
-    shutil.copytree(source_root / ".agents", repo_root / ".agents")
-    create_plugin_manifests(repo_root / "plugins" / "conflua", version)
-    # Match real icon for icns generation.
-    shutil.copy2(
-        source_root / "assets" / "conflua-macos.png", repo_root / "assets" / "conflua-macos.png"
-    )
+    _seed_macos_repo_resources(repo_root, version)
 
     events: list[list[str]] = []
 
@@ -1384,6 +1397,10 @@ def test_default_rust_sidecar_builds_flat_internal_resources_and_checks_openssl(
             shell_out.write_bytes(b"rust-shell")
             shell_out.chmod(0o755)
 
+    def fake_icon(_source: Path, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"icns-stub")
+
     monkeypatch.setattr(
         binary,
         "sign_macos_app_bundle",
@@ -1397,6 +1414,7 @@ def test_default_rust_sidecar_builds_flat_internal_resources_and_checks_openssl(
         which=lambda name, path=None: f"/tools/{name}" if name == "cargo" else None,
         system="macos",
         version=version,
+        icon_generator=fake_icon,
         macos_signing=binary.MacosSigningConfig(mode="adhoc"),
     )
     assert events == [
@@ -1850,8 +1868,6 @@ def test_main_restart_delegates_to_desktop_restart_and_validates_flags(
             "desktop_build.py",
             "--build",
             "--restart",
-            "--sidecar",
-            "python",
             "--fast",
             "--skip-web-build",
             "--detach",
@@ -1869,8 +1885,6 @@ def test_main_restart_delegates_to_desktop_restart_and_validates_flags(
 
     assert captured == [
         [
-            "--sidecar",
-            "python",
             "--detach",
             "--delay",
             "5",
@@ -2041,18 +2055,6 @@ def test_cross_compile_macos_amd64_on_arm64_builds_from_target_triple(
         app_bundle / "Contents" / "Resources" / "backend" / "conflua-cli"
     ).read_bytes() == b"x86-64-cli"
 
-    with pytest.raises(ValueError, match="requires --sidecar rust"):
-        binary.build_tauri_package(
-            repo_root=repo_root,
-            skip_web_build=True,
-            sidecar="python",
-            env={"PATH": "/tools"},
-            which=lambda name, path=None: f"/tools/{name}" if name in {"cargo", "uv"} else None,
-            system="macos",
-            version=version,
-            cargo_target="x86_64-apple-darwin",
-        )
-
 
 def test_main_macos_cross_target_arch_archives_amd64_and_rejects_invalid(
     binary: ModuleType,
@@ -2106,9 +2108,9 @@ def test_main_macos_cross_target_arch_archives_amd64_and_rejects_invalid(
 
     # Smoke-testing an existing amd64 bundle on arm64 host validates x86_64 and skips build
     smoke_mcp_mock = AsyncMock()
-    smoke_sidecar_mock = Mock()
+    smoke_embedded_mock = Mock(return_value={"readyMs": 42.0, "rssMib": 64.0})
     monkeypatch.setattr(binary, "smoke_mcp", smoke_mcp_mock)
-    monkeypatch.setattr(binary, "smoke_tauri_sidecar", smoke_sidecar_mock)
+    monkeypatch.setattr(binary, "smoke_embedded_desktop", smoke_embedded_mock)
     monkeypatch.setattr(
         binary.sys,
         "argv",
@@ -2116,26 +2118,9 @@ def test_main_macos_cross_target_arch_archives_amd64_and_rejects_invalid(
     )
     binary.main()
     cli_exe = package / "Contents" / "Resources" / "backend" / "conflua-cli"
+    app_exe = package / "Contents" / "MacOS" / "conflua"
     smoke_mcp_mock.assert_awaited_once_with(cli_exe, package.parent)
-    smoke_sidecar_mock.assert_called_once_with(cli_exe, package.parent)
-
-    # Cross-arch with python sidecar fails clearly
-    monkeypatch.setattr(
-        binary.sys,
-        "argv",
-        [
-            "desktop_build.py",
-            "--build",
-            "--sidecar",
-            "python",
-            "--target-arch",
-            "amd64",
-        ],
-    )
-    with pytest.raises(SystemExit) as exc_info:
-        binary.main()
-    assert exc_info.value.code == 1
-    assert "requires --sidecar rust" in capsys.readouterr().err
+    smoke_embedded_mock.assert_called_once_with(app_exe, package.parent)
 
     # Unsupported target arch for windows fails clearly
     monkeypatch.setattr(binary, "package_target", lambda: ("windows", "x64"))

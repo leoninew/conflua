@@ -724,15 +724,11 @@ dependencies = [
 name = "conflua-cli"
 version = "0.280.1"
 dependencies = [
- "axum",
  "clap",
- "conflua-desktop-host",
  "conflua-domain",
- "conflua-http",
  "conflua-storage",
  "dotenvy",
  "futures-util",
- "getrandom 0.2.17",
  "percent-encoding",
  "reqwest",
  "rustls",
@@ -751,6 +747,9 @@ dependencies = [
 name = "conflua-desktop"
 version = "0.280.1"
 dependencies = [
+ "conflua-desktop-host",
+ "conflua-desktop-runtime",
+ "conflua-domain",
  "serde",
  "serde_json",
  "tauri",
@@ -760,7 +759,6 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
- "ureq",
  "url",
  "windows-sys 0.101.0",
 ]
@@ -788,6 +786,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "conflua-desktop-runtime"
+version = "0.280.1"
+dependencies = [
+ "axum",
+ "conflua-desktop-host",
+ "conflua-domain",
+ "conflua-http",
+ "conflua-remote",
+ "conflua-runtimes",
+ "conflua-storage",
+ "conflua-workspace",
+ "dotenvy",
+ "futures-util",
+ "reqwest",
+ "rustls",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.26",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "conflua-domain"
 version = "0.280.1"
 dependencies = [
@@ -797,6 +819,48 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.26",
+]
+
+[[package]]
+name = "conflua-gate"
+version = "0.280.1"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "conflua-protocol",
+ "futures-util",
+ "getrandom 0.2.17",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ipnet",
+ "mime_guess",
+ "p256",
+ "percent-encoding",
+ "rand 0.8.8",
+ "regex",
+ "reqwest",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.26",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tower",
+ "tower-service",
+ "tracing",
+ "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -833,6 +897,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "conflua-protocol"
+version = "0.280.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.26",
+]
+
+[[package]]
 name = "conflua-remote"
 version = "0.280.1"
 dependencies = [
@@ -841,6 +914,7 @@ dependencies = [
  "bytes",
  "chrono",
  "conflua-domain",
+ "conflua-protocol",
  "conflua-storage",
  "flate2",
  "futures-util",
@@ -864,7 +938,6 @@ dependencies = [
  "tower",
  "tracing",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -873,7 +946,6 @@ version = "0.280.1"
 dependencies = [
  "chrono",
  "conflua-domain",
- "conflua-storage",
  "futures-util",
  "hex",
  "regex",
@@ -884,7 +956,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.26",
  "tokio",
- "tokio-stream",
  "tracing",
  "url",
  "uuid",
@@ -895,7 +966,6 @@ name = "conflua-server"
 version = "0.280.1"
 dependencies = [
  "axum",
- "clap",
  "conflua-desktop-host",
  "conflua-domain",
  "conflua-http",
@@ -903,6 +973,7 @@ dependencies = [
  "conflua-workspace",
  "dotenvy",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -936,8 +1007,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.26",
- "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -2114,6 +2183,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "h2"
+version = "0.4.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "fnv",
+ "futures-core",
+ "futures-sink",
+ "http",
+ "indexmap 2.15.0",
+ "slab",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2285,7 +2373,9 @@ checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
 dependencies = [
  "atomic-waker",
  "bytes",
+ "futures-channel",
  "futures-core",
+ "h2",
  "http",
  "http-body",
  "httparse",
@@ -4242,6 +4332,7 @@ version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -5853,6 +5944,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "libc",
  "pin-project-lite",
  "tokio",
 ]
@@ -6191,31 +6283,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
-name = "ureq"
-version = "3.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b019e091c7f0b7d69ff216293c10bfaffc2073516b55ee4bb38e897fbed17559"
-dependencies = [
- "base64 0.23.1",
- "log",
- "percent-encoding",
- "ureq-proto",
- "utf8-zero",
-]
-
-[[package]]
-name = "ureq-proto"
-version = "0.7.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c52bf72dd94070b2931265ffa590a5a6db92a6878e1795ce0c5591196edb0704"
-dependencies = [
- "base64 0.23.1",
- "http",
- "httparse",
- "log",
-]
-
-[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6239,12 +6306,6 @@ dependencies = [
  "serde",
  "url",
 ]
-
-[[package]]
-name = "utf8-zero"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"

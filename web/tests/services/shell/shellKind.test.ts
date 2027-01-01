@@ -5,7 +5,7 @@ import { isDesktopShell } from "@/services/remoteContext";
 import { getDesktopShellBridge, onDesktopShellReady } from "@/services/shell/desktopBridge";
 import { resetDesktopEventsForTest } from "@/services/shell/desktopEvents";
 import {
-  getTauriDesktopToken,
+  getTauriUpdaterMode,
   hasTauriInternals,
   isTauriShell,
   shellKind,
@@ -24,7 +24,7 @@ describe("shellKind and desktopBridge", () => {
     expect(isDesktopShell()).toBe(false);
     expect(isTauriShell()).toBe(false);
     expect(hasTauriInternals()).toBe(false);
-    expect(getTauriDesktopToken()).toBeUndefined();
+    expect(getTauriUpdaterMode()).toBe("bridge");
     expect(getDesktopShellBridge()).toBeUndefined();
 
     const win: Record<string, unknown> = {};
@@ -32,19 +32,19 @@ describe("shellKind and desktopBridge", () => {
     expect(shellKind()).toBe("browser");
     expect(isDesktopShell()).toBe(false);
 
-    // Explicit desktop marker (Tauri)
-    win.__confluaDesktopShell = { kind: "tauri", apiVersion: 1, token: " tok-123 " };
+    // Explicit desktop marker (Tauri apiVersion 2, no HTTP token)
+    win.__confluaDesktopShell = { kind: "tauri", apiVersion: 2, updaterMode: "tauri" };
     expect(shellKind()).toBe("desktop");
     expect(isDesktopShell()).toBe(true);
     expect(isTauriShell()).toBe(true);
-    expect(getTauriDesktopToken()).toBe("tok-123");
+    expect(getTauriUpdaterMode()).toBe("tauri");
     expect(getDesktopShellBridge()).toBe(getTauriDesktopBridge());
 
     // Clearing marker returns to browser immediately (no module-level cache)
     delete win.__confluaDesktopShell;
     expect(shellKind()).toBe("browser");
     expect(isTauriShell()).toBe(false);
-    expect(getTauriDesktopToken()).toBeUndefined();
+    expect(getTauriUpdaterMode()).toBe("bridge");
     expect(getDesktopShellBridge()).toBeUndefined();
 
     // Android only must never be classified as desktop
@@ -58,7 +58,7 @@ describe("shellKind and desktopBridge", () => {
   it("prefers desktop over android when both markers exist and disables getAndroidShell()", () => {
     const androidShell = { getShellInfo: () => "{}" };
     vi.stubGlobal("window", {
-      __confluaDesktopShell: { kind: "tauri", apiVersion: 1, token: "abc" },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 2 },
       __confluaAndroidShell: androidShell,
     });
     expect(shellKind()).toBe("desktop");
@@ -69,7 +69,7 @@ describe("shellKind and desktopBridge", () => {
 
   it("fires onDesktopShellReady in a microtask for Tauri and respects unsubscribe", async () => {
     vi.stubGlobal("window", {
-      __confluaDesktopShell: { kind: "tauri", apiVersion: 1 },
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 2 },
     });
 
     const immediateListener = vi.fn();

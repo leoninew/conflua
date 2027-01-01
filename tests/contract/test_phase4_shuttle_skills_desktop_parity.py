@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
-import shlex
 import subprocess
 import urllib.error
 import urllib.parse
@@ -11,32 +9,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from contract.conftest import (
-    DESKTOP_TOKEN_HEADER,
-    LiveServer,
-    _prepare_isolated_dirs,
-    default_python_cli_command,
-    http_request,
-    read_json_line,
-    terminate_process,
-)
-
-
-def _server_command() -> tuple[str, ...]:
-    raw = os.environ.get("CONFLUA_CONTRACT_SERVER_CMD", "").strip()
-    if raw:
-        command = tuple(shlex.split(raw))
-        if not command:
-            raise RuntimeError("CONFLUA_CONTRACT_SERVER_CMD must not be empty")
-        return command
-    return (
-        *default_python_cli_command(),
-        "desktop-host",
-        "--shell",
-        "tauri",
-        "--parent-pid",
-        str(os.getpid()),
-    )
+from contract.conftest import LiveServer
 
 
 def _api_request(
@@ -316,120 +289,3 @@ def test_channel_skills_multi_runtime_intersection_and_active_member_inference(
     assert "phase4-shared" in inferred_both
     assert "phase4-claude-only" not in inferred_both
     assert "phase4-codex-only" not in inferred_both
-
-
-def test_desktop_host_ports_workspace_resolver_exit_sessions_and_bridge_updater(
-    core_server: LiveServer, tmp_path: Path
-) -> None:
-    headers = {DESKTOP_TOKEN_HEADER: core_server.desktop_token}
-    ws = tmp_path / f"ws-desktop-{uuid4().hex[:6]}"
-    room, ch_id = _create_room(core_server, ws, name="Desktop Ports Room")
-    room_id = str(room["id"])
-
-    # 1. Workspace resolver is wired (does NOT return database_unavailable):
-    #    missing room -> room_not_found, missing file -> file_not_found
-    missing_room = _api_json(
-        core_server,
-        "POST",
-        "/local/desktop/workspace/explorer",
-        expected_status=200,
-        headers=headers,
-        body={"roomId": "nonexistent-room"},
-    )
-    assert missing_room["status"] == "not_found"
-    assert missing_room["code"] == "room_not_found"
-
-    missing_channel = _api_json(
-        core_server,
-        "POST",
-        "/local/desktop/workspace/explorer",
-        expected_status=200,
-        headers=headers,
-        body={"roomId": room_id, "channelId": "nonexistent-channel"},
-    )
-    assert missing_channel["status"] == "not_found"
-    assert missing_channel["code"] == "channel_not_found"
-
-    missing_file = _api_json(
-        core_server,
-        "POST",
-        "/local/desktop/workspace/editor",
-        expected_status=200,
-        headers=headers,
-        body={
-            "roomId": room_id,
-            "channelId": ch_id,
-            "relativePath": "does-not-exist.txt",
-        },
-    )
-    assert missing_file["status"] == "missing_path"
-    assert missing_file["code"] == "file_not_found"
-
-    # 2. ExitSessionPort lists active bound sessions in non-archived channels
-    member = _api_json(
-        core_server,
-        "POST",
-        f"/api/channel/{ch_id}/member",
-        expected_status=201,
-        body={"name": "ExitBot"},
-    )
-    sess_id = f"sess-exit-{uuid4().hex[:8]}"
-    core_server.bind_test_session(
-        room_id=room_id,
-        channel_id=ch_id,
-        member_id=str(member["id"]),
-        session_id=sess_id,
-        runtime="codex",
-    )
-    active_sessions = _api_json(
-        core_server,
-        "GET",
-        "/local/desktop/exit/active-sessions",
-        expected_status=200,
-        headers=headers,
-    )
-    assert sess_id in active_sessions["sessionIds"]
-    assert active_sessions["count"] == len(active_sessions["sessionIds"])
-
-    # 3. Bridge updater mode exposes /local/desktop/update/state with 200 OK (not 503)
-    #    The shared core_server starts with default updater_mode="bridge"
-    update_state = _api_json(
-        core_server,
-        "GET",
-        "/local/desktop/update/state",
-        expected_status=200,
-        headers=headers,
-    )
-    assert isinstance(update_state.get("currentVersion"), str) and update_state["currentVersion"]
-    assert update_state.get("status") in {"idle", "error"}
-
-    # 4. Verify an isolated bridge-mode desktop-host instance also serves /update/state
-    iso_root = tmp_path / f"iso-bridge-{uuid4().hex[:6]}"
-    _home, _user_root, _static_dir, env = _prepare_isolated_dirs(iso_root)
-    cmd = [*_server_command(), "--updater-mode", "bridge"]
-    proc = subprocess.Popen(
-        cmd,
-        env=env,
-        cwd=iso_root,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        bufsize=1,
-    )
-    try:
-        ready = read_json_line(proc, timeout=30.0, label="bridge desktop-host ready")
-        assert ready.get("event") == "ready"
-        url = str(ready["url"])
-        token = str(ready["desktopToken"])
-        status, body_text = http_request(
-            f"{url}/local/desktop/update/state",
-            headers={DESKTOP_TOKEN_HEADER: token},
-            timeout=10.0,
-        )
-        assert status == 200, f"expected 200 from bridge /update/state, got {status}: {body_text!r}"
-        parsed = json.loads(body_text)
-        assert isinstance(parsed.get("currentVersion"), str) and parsed["currentVersion"]
-    finally:
-        terminate_process(proc)

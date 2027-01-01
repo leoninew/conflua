@@ -11,7 +11,7 @@ Official packages are published on [GitHub Releases](https://github.com/leoninew
 
 ## Windows Desktop
 
-Windows x64 ships on Tauri 2 (Rust shell + WebView2 + Python sidecar) as both a **per-user NSIS installer** (recommended) and a **portable ZIP**:
+Windows x64 ships on Tauri 2 (single-process embedded Rust backend + WebView2) as both a **per-user NSIS installer** (recommended) and a **portable ZIP**:
 
 1. **Installer (recommended)**: Download and run `conflua-<version>-windows-x64-setup.exe` to install for the current user (no administrator privileges required; install Microsoft Edge WebView2 Runtime if prompted).
 2. **Portable ZIP**: Download `conflua-<version>-windows-x64.zip`, extract it to a writable folder, and run `conflua.exe` directly; in-app updates verify `.sha256` and replace the portable folder in place automatically.
@@ -45,8 +45,8 @@ Open your PC’s LAN URL or GATE link in a mobile browser and install it to your
 ```bash
 make deps               # Install dependencies
 make desktop            # Build Web assets and launch desktop app from source (Tauri 2, requires Rust 1.90+)
-make install            # Install editable conflua CLI (bundled plugin syncs automatically on launch)
+make install            # Build and install the Rust conflua CLI (bundled plugin syncs automatically on launch)
 make uninstall          # Uninstall CLI, plugins, and local marketplace registrations
 ```
 
-Headless server mode (`make webapi` or `uv run --locked --no-sync python -m conflua.server`) listens on `http://127.0.0.1:9081` by default. See [CLI Reference](../reference/cli.md#desktop-entry).
+Headless server mode (`make webapi` or `cargo run --locked -p conflua-server`) listens on `http://127.0.0.1:9081` by default. See [CLI Reference](../reference/cli.md#desktop-entry).

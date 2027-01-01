@@ -14,9 +14,12 @@
       <span :class="appearance === 'author' ? 'message-author' : 'member-name'">
         {{ displayMemberName(member, member.id) }}
       </span>
-      <span v-if="isExternal" class="status-badge member-external-badge" data-tone="info">{{
-        t("member.externalBadge")
-      }}</span>
+      <span
+        v-if="isExternal && showExternalBadge"
+        class="status-badge member-external-badge"
+        data-tone="info"
+        >{{ t("member.externalBadge") }}</span
+      >
     </span>
   </AppTooltip>
 </template>
@@ -45,6 +48,7 @@
       appearance?: "default" | "author" | "text";
       marker?: MemberMarkerIcon;
       showSessionTooltip?: boolean;
+      showExternalBadge?: boolean;
     }>(),
     {
       appearance: "default",
@@ -52,6 +56,7 @@
       runtime: undefined,
       marker: undefined,
       showSessionTooltip: true,
+      showExternalBadge: true,
     },
   );
   const iconName = computed<MemberMarkerIcon>(

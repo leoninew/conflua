@@ -3,12 +3,15 @@ resolver = "2"
 members = [
     "desktop",
     "crates/conflua-domain",
+    "crates/conflua-protocol",
     "crates/conflua-storage",
     "crates/conflua-workspace",
     "crates/conflua-desktop-host",
+    "crates/conflua-desktop-runtime",
     "crates/conflua-remote",
     "crates/conflua-runtimes",
     "crates/conflua-http",
+    "crates/conflua-gate",
     "crates/conflua-server",
     "crates/conflua-cli",
 ]
@@ -22,9 +25,11 @@ authors = ["Conflua"]
 
 [workspace.dependencies]
 conflua-domain = { path = "crates/conflua-domain" }
+conflua-protocol = { path = "crates/conflua-protocol" }
 conflua-storage = { path = "crates/conflua-storage" }
 conflua-workspace = { path = "crates/conflua-workspace" }
 conflua-desktop-host = { path = "crates/conflua-desktop-host" }
+conflua-desktop-runtime = { path = "crates/conflua-desktop-runtime" }
 conflua-remote = { path = "crates/conflua-remote" }
 conflua-runtimes = { path = "crates/conflua-runtimes" }
 conflua-http = { path = "crates/conflua-http" }
@@ -40,8 +45,13 @@ futures-util = "0.3"
 getrandom = "0.2"
 hex = "0.4"
 hmac = "0.12"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["server-auto", "tokio", "http1", "http2"] }
 if-addrs = "0.13"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+ipnet = "2"
 mime_guess = "2"
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8", "pem"] }
 percent-encoding = "2"
@@ -49,17 +59,21 @@ rand = "0.8"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json", "multipart", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring", "sqlite", "postgres", "chrono"] }
+subtle = "2"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "net", "process", "signal", "sync", "time", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs", "trace", "cors"] }
+tower-service = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 url = "2"

@@ -1,63 +1,31 @@
-[build-system]
-requires = ["hatchling>=1.26"]
-build-backend = "hatchling.build"
-
 [project]
 name = "conflua"
-dynamic = ["version"]
-description = "Agent collaboration message relay service."
+version = "0.0.0"
+description = "Maintenance scripts and contract test tooling for Conflua."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
-  "alembic>=1.14,<2",
-  "cryptography>=44",
-  "dynaconf>=3.3,<4",
-  "fastapi>=0.115",
-  "pydantic>=2.10",
   "PyYAML>=6.0",
-  "python-dotenv>=1.0",
-  "sqlalchemy>=2.0,<2.1",
-  "sqlparse>=0.5,<1",
-  "uvicorn[standard]>=0.34",
-  "websockets>=17.4,<18",
   "click>=8.1,<9",
-  "mcp>=2.2,<3",
-  "pillow>=12.0,<13",
-  "python-multipart>=0.0.22,<1",
+  "cryptography>=44",
   "psutil>=7,<8",
-  "tsidpy==1.1.5",
+  "python-dotenv>=1.0",
 ]
-
-[project.optional-dependencies]
-postgres = ["psycopg[binary]==3.3.4"]
-
-[project.scripts]
-conflua = "conflua.cli:main"
 
 [dependency-groups]
 dev = [
-  "build>=1.2",
   "httpx2>=2.12.0",
   "mypy>=1.15",
   "pytest>=8.3",
-  "pyinstaller>=6.16,<7",
   "ruff>=0.9",
   "types-psutil>=7,<8",
   "types-PyYAML>=6.0",
 ]
 
-[tool.hatch.version]
-path = "src/conflua/__init__.py"
-
-[tool.hatch.build.targets.wheel]
-packages = ["src/conflua"]
-
-[tool.hatch.build.targets.wheel.force-include]
-"alembic.ini" = "conflua/migration_resources/alembic.ini"
-"migrations/sqlite" = "conflua/migration_resources/migrations/sqlite"
-"migrations/postgresql" = "conflua/migration_resources/migrations/postgresql"
+[tool.uv]
+package = false
 
 [tool.ruff]
 line-length = 100
@@ -75,9 +43,9 @@ indent-style = "space"
 line-ending = "lf"
 
 [tool.pytest.ini_options]
-testpaths = ["tests/unit"]
+testpaths = ["tests/unit/packaging"]
 python_files = ["test_*.py"]
-pythonpath = ["src", "tests"]
+pythonpath = ["tests", "scripts"]
 addopts = "-ra"
 markers = [
   "integration: minimal persistence-only SQL and schema alignment checks",
@@ -89,8 +57,4 @@ python_version = "3.12"
 explicit_package_bases = true
 strict = true
 warn_unused_configs = true
-mypy_path = ["src", "tests", "scripts"]
-
-[[tool.mypy.overrides]]
-module = ["dynaconf"]
-ignore_missing_imports = true
+mypy_path = ["tests", "scripts"]

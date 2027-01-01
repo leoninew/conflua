@@ -1,0 +1,13 @@
+[package]
+name = "conflua-protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Zero-heavy-dependency Conflua v1 public tunnel wire protocol, pairing payloads, error codes, and device routing rules"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

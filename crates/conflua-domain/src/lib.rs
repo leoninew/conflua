@@ -1,4 +1,5 @@
 pub mod config;
+pub mod desktop_shell;
 pub mod domain_error;
 pub mod errors;
 pub mod host_env;
@@ -6,7 +7,6 @@ pub mod markdown;
 pub mod models;
 pub mod preferences;
 pub mod read_cursors;
-pub mod sidecar;
 pub mod tsid;
 pub mod ui_order;
 

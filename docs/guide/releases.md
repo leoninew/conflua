@@ -4,14 +4,14 @@
 
 - [ ] 核对本版本是否改变安装、应用菜单或 Agent 首次回复流程；如有变化，同步更新使用指南、截图及适用版本，并核对 README 与菜单的帮助入口。
 
-在目标平台运行 `make desktop-build`（Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 原生环境，均需 Rust 1.90+ 工具链；默认构建 Rust 后端 sidecar `conflua-cli`，如需应急回退至 PyInstaller Python sidecar 可传 `sidecar=python` 或设 `CONFLUA_DESKTOP_SIDECAR=python`）：
+在目标平台运行 `make desktop-build`（Windows x64 使用 GNU Make/Git Bash，macOS 分别使用 x86_64 或 arm64 原生环境，均需 Rust 1.90+ 工具链，构建 Tauri 2 单进程桌面主程序与极薄 Rust CLI `conflua-cli`）：
 
-- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe`、`conflua-cli.exe`、`_internal/resources/`），通过结构与 CLI 冒烟校验（回退 `sidecar=python` 时额外执行 PYZ 洁净校验）后归档为便携包 `dist/conflua-<version>-windows-x64.zip` 及 `.sha256`；`make desktop-bundle` 自动合并 `.env.release`（终端环境变量优先），配置了 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时产出按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`，本地未配置私钥且未设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 时自动回退为未签名 NSIS（跳过 `.sig` 与 `latest.json`）。
-- **macOS `amd64` / `arm64`**：`make desktop-build` 组装并签名 `dist/Conflua.app`（`Contents/Resources/backend/{conflua-cli,_internal/resources}`），保留 `_internal/resources/` 布局以兼容存量 Python 桌面版原地升级校验，通过架构、签名与冒烟校验后归档为 `dist/conflua-<version>-macos-amd64.zip` 或 `dist/conflua-<version>-macos-arm64.zip` 及对应 `.sha256`。
-- 无头容器镜像（`Dockerfile` / `Dockerfile.cn`）同样默认采用多阶段 Rust `conflua-server` 构建，保持端口 `80`、静态目录 `./static` 与 `appuser (10001)` 契约不变。
-- 包内布局、冒烟检查（`make desktop-smoke`）、本地重建重启/替换应用（`make desktop-build restart=1`）与运行要求见 [Windows 指南](windows-desktop.md) 和 [macOS 指南](macos-desktop.md)。
+- **Windows x64**：`make desktop-build` 产出 `dist/conflua/`（`conflua.exe` 单进程桌面应用、`conflua-cli.exe` 极薄 CLI/MCP、`_internal/resources/`），通过结构与 CLI 冒烟校验后归档为便携包 `dist/conflua-<version>-windows-x64.zip` 及 `.sha256`；`make desktop-bundle` 自动合并 `.env.release`（终端环境变量优先），配置了 `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PATH` 时产出按用户安装 NSIS 安装包 `dist/conflua-<version>-windows-x64-setup.exe` 及 `.sha256`、`.sig`、`dist/latest.json`、`dist/latest.json.sha256`，本地未配置私钥且未设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1` 时自动回退为未签名 NSIS（跳过 `.sig` 与 `latest.json`）。
+- **macOS `amd64` / `arm64`**：`make desktop-build` 组装并签名 `dist/Conflua.app`（`Contents/MacOS/conflua` 单进程主程序 + `Contents/Resources/backend/{conflua-cli,_internal/resources}`），保留 `_internal/resources/` 布局以兼容存量桌面版原地升级校验，对双二进制均通过架构、零动态 OpenSSL、签名与冒烟校验后归档为 `dist/conflua-<version>-macos-amd64.zip` 或 `dist/conflua-<version>-macos-arm64.zip` 及对应 `.sha256`。
+- 无头容器镜像（`Dockerfile` / `Dockerfile.cn`）采用多阶段 Rust `conflua-server` 构建，保持端口 `80`、静态目录 `./static` 与 `appuser (10001)` 契约不变。
+- 包内布局、冒烟检查（`make desktop-smoke`，含单进程 `--smoke-embedded`、极薄 CLI 与 stdio MCP 验证）、本地重建重启/替换应用（`make desktop-build restart=1`）与运行要求见 [Windows 指南](windows-desktop.md) 和 [macOS 指南](macos-desktop.md)。
 
-macOS 制品为包含 Tauri 2 外壳与 `Contents/Resources/backend/conflua-cli` 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。构建脚本支持通过 `.env.release` 或 GitHub Secrets 注入固定 `.p12` 代码签名证书（含临时钥匙串与 Designated Requirement 强校验）：GitHub CI 全量强制要求 `.p12` 不回退，仅本地未配置证书且未开严格模式时回退规范 `ad-hoc` 签名（见 [macOS 签名与发布指南](./macos-signing-release.md)）；当前尚未接入 Apple Developer ID 公证与 DMG 安装器。
+macOS 制品为包含单进程 Tauri 2 主程序 `Contents/MacOS/conflua` 与极薄 `Contents/Resources/backend/conflua-cli` 的 `Conflua.app`，不是 universal2 通用包；在各架构原生 runner 上分别构建。构建脚本支持通过 `.env.release` 或 GitHub Secrets 注入固定 `.p12` 代码签名证书（含临时钥匙串与 Designated Requirement 强校验）：GitHub CI 全量强制要求 `.p12` 不回退，仅本地未配置证书且未开严格模式时回退规范 `ad-hoc` 签名（见 [macOS 签名与发布指南](./macos-signing-release.md)）；当前尚未接入 Apple Developer ID 公证与 DMG 安装器。
 
 ## 版本计算与更新
 
@@ -26,9 +26,9 @@ make version apply=1 ver=0.106.0
 
 版本从执行时 `HEAD` 可达的全部提交计算，按从旧到新的顺序处理：主版本固定为 `0`，提交标题以 `feat` 开头时次版本加一、修订号归零，其他提交使修订号加一。计算不依赖已有 tag，也不计入未提交修改；默认只输出结果。
 
-`src/conflua/__init__.py` 中的 `__version__` 是 Python 侧唯一版本真源，`pyproject.toml` 通过 Hatchling 动态读取该值，`uv.lock` 也不再固化项目版本号。应用命令原子更新 `src/conflua/__init__.py`、`agent.json`、三份插件清单（`plugins/conflua/.antigravity-plugin/plugin.json`、`plugins/conflua/.codex-plugin/plugin.json`、`plugins/conflua/.claude-plugin/plugin.json`）、`mobile/android/app/build.gradle` 中的默认 `androidVersionName` 与 `androidVersionCode`（按 `max(1, major*1_000_000 + minor*1_000 + patch)` 计算，要求 `minor < 1000`、`patch < 1000` 且不超过 int32 上限，同时保留 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE` 环境变量覆盖），以及 Tauri/Rust 桌面清单（`desktop/tauri.conf.json`、`desktop/Cargo.toml` 的 `[package]` 段与 `desktop/Cargo.lock` 的 `conflua-desktop` 包段）；任一文件写入失败时自动回滚全部变更；脚本不提交或创建 tag，也不更新已安装环境。
+根目录 `Cargo.toml` 的 `[workspace.package].version` 是全仓唯一版本真源，`desktop/Cargo.toml` 通过 `version.workspace = true` 继承该版本。应用命令原子更新根 `Cargo.toml`、`agent.json`、三份插件清单（`plugins/conflua/.antigravity-plugin/plugin.json`、`plugins/conflua/.codex-plugin/plugin.json`、`plugins/conflua/.claude-plugin/plugin.json`）、`mobile/android/app/build.gradle` 中的默认 `androidVersionName` 与 `androidVersionCode`（按 `max(1, major*1_000_000 + minor*1_000 + patch)` 计算，要求 `minor < 1000`、`patch < 1000` 且不超过 int32 上限，同时保留 `CONFLUA_ANDROID_VERSION_NAME` 与 `CONFLUA_ANDROID_VERSION_CODE` 环境变量覆盖）、`desktop/tauri.conf.json` 与 `Cargo.lock` 中各工作区包段（若 `desktop/Cargo.toml` 仍显式写死版本号也会同步更新）；任一文件写入失败时自动回滚全部变更；脚本不提交或创建 tag，也不更新已安装环境。
 
-“关于”通过 `/api/app` 读取当前服务代码的 `__version__`，CLI `--version` 也直接读取同一真源。源码运行、wheel 安装和桌面版使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`scripts/desktop_build.py --check-version` 与打包流程会校验运行版本、三份插件清单、`desktop/tauri.conf.json`、`desktop/Cargo.toml` 以及发布 tag 一致，ZIP 文件名沿用该版本。
+“关于”通过 `/api/app` 读取当前服务版本的真源，CLI `--version` 也直接读取同一真源。源码运行和桌面版使用同一规则，版本随代码发布；本机另一个 tool 或虚拟环境的安装元数据不参与取值。`scripts/desktop_build.py --check-version` 与打包流程会校验根 `Cargo.toml`、三份插件清单、`desktop/tauri.conf.json`、`desktop/Cargo.toml` 以及发布 tag 一致，ZIP 文件名沿用该版本。
 
 ## GitHub Release 与持续构建
 
@@ -59,7 +59,7 @@ gh release edit vX.Y.Z --notes-file release-notes.md --draft=false
 - `develop` 分支 `push` 与 PR：完成全部平台版本一致性校验、`make check`、`make test`、`make desktop-build` 与 `make desktop-smoke`；**GitHub CI 全量不回退**——`build-windows-tauri` 强制要求 `TAURI_SIGNING_PRIVATE_KEY`（并设 `CONFLUA_WINDOWS_REQUIRE_SIGNED=1`）构建并校验签名 NSIS 与 `latest.json`，`build-macos-tauri` 强制要求 `MACOS_SIGNING_CERT_P12_BASE64` 与 `MACOS_SIGNING_CERT_PASSWORD`（并设 `CONFLUA_MACOS_REQUIRE_SIGNED=1`）执行固定 `.p12` 签名，避免配置缺失拖到发版阶段才暴露（不创建 GitHub Release；同一分支并发推送自动取消旧运行）。
 - `v*` tag `push` 与手动 `workflow_dispatch`（须填写已有版本 tag）：按 tag 检出并校验 `v<version>`，完成上述全量签名构建与冒烟后，`build-windows-tauri` 上传 5 项 NSIS 更新资产与 2 项 Windows 便携 ZIP（`conflua-<ver>-windows-x64.zip` + `.sha256`），`build-macos-tauri` 上传 4 项 macOS ZIP（`conflua-<ver>-macos-{amd64,arm64}.zip` + `.sha256`）资产。`release` job 汇总校验并上传全部 11 项桌面资产至对应 GitHub Release（首次创建为 **Draft**，已存在则通过 `--clobber` 覆盖同名资产，不自动公开）。
 
-tag 必须等于 `src/conflua/__init__.py` 的 `__version__` 前加 `v`。
+tag 必须等于根 `Cargo.toml` 的 `[workspace.package].version` 前加 `v`。
 
 ### macOS 固定代码签名（自签 `.p12` / 规范 `ad-hoc`）
 
@@ -119,7 +119,7 @@ Windows Tauri 2 正式版采用 **NSIS 按用户安装（`installMode: currentUs
    - 若已发布版本发现严重缺陷，撤下该 GitHub Release 中的 `latest.json` 即可立即阻止存量 Tauri 安装版继续发现该版本。
 
 5. **旧版（`v0.228.0` / `v0.237.1`）迁入 NSIS 说明**：
-   - `v0.239.2` 为最后一个保留 `-tauri-setup.exe` 命名的过渡版本，可供存量 `v0.228.0` / `v0.237.1` PyWebView 与旧便携 ZIP 客户端自动迁入签名 NSIS 安装版，再经 `latest.json` 自动升级至无后缀新版（也可直接下载最新 `-setup.exe` 手动安装）；迁入后旧便携目录原样保留，新安装版首次启动通过 `portable-migration.json` / `GET /local/desktop/shell` 提示用户手动清理（程序绝不自动删除旧目录），命令行入口由 `conflua.com` 切换为 `conflua-cli.exe`。
+   - `v0.239.2` 为最后一个保留 `-tauri-setup.exe` 命名的过渡版本，可供存量 `v0.228.0` / `v0.237.1` PyWebView 与旧便携 ZIP 客户端自动迁入签名 NSIS 安装版，再经 `latest.json` 自动升级至无后缀新版（也可直接下载最新 `-setup.exe` 手动安装）；迁入后旧便携目录原样保留，新安装版首次启动通过 `portable-migration.json` 与原生控制面 `desktop_shell_get_state` 提示用户手动清理（程序绝不自动删除旧目录），命令行入口由 `conflua.com` 切换为 `conflua-cli.exe`。
 
 ### Android APK
 

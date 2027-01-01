@@ -23,6 +23,7 @@
           :runtime="runtime"
           :appearance="appearance"
           :show-session-tooltip="!menuOpen"
+          :show-external-badge="showExternalBadge"
           tabindex="-1"
         />
       </button>
@@ -106,6 +107,7 @@
       :runtime="runtime"
       :appearance="appearance"
       :show-session-tooltip="true"
+      :show-external-badge="showExternalBadge"
       tabindex="-1"
     />
   </button>
@@ -122,6 +124,7 @@
       :session-name="sessionName"
       :runtime="runtime"
       :appearance="appearance"
+      :show-external-badge="showExternalBadge"
       tabindex="-1"
     />
   </button>
@@ -158,6 +161,7 @@
       sessionName?: string;
       runtime?: AgentRuntime;
       appearance?: "default" | "author" | "text";
+      showExternalBadge?: boolean;
       readonly?: boolean;
       busy?: boolean;
       interruptingMemberIds?: readonly string[];
@@ -169,6 +173,7 @@
       sessionName: undefined,
       runtime: undefined,
       appearance: "default",
+      showExternalBadge: true,
       readonly: false,
       busy: false,
       interruptingMemberIds: () => [],

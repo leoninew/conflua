@@ -746,7 +746,7 @@ mod tests {
             HttpLogLevel::Error
         );
         assert_eq!(
-            classify_http_log_level(&Method::POST, "/local/desktop/shutdown", 503),
+            classify_http_log_level(&Method::POST, "/local/remote-access/enabled", 503),
             HttpLogLevel::Error
         );
         assert_eq!(
@@ -754,7 +754,7 @@ mod tests {
             HttpLogLevel::Warn
         );
         assert_eq!(
-            classify_http_log_level(&Method::GET, "/local/desktop/update/state", 403),
+            classify_http_log_level(&Method::GET, "/local/remote-access/state", 403),
             HttpLogLevel::Warn
         );
         assert_eq!(

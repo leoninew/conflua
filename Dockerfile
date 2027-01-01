@@ -9,11 +9,11 @@ COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml web/.npmrc ./
 RUN --mount=type=cache,id=pnpm10-store,target=/pnpm/store,sharing=locked \
     corepack pnpm install --store-dir=/pnpm/store --frozen-lockfile
 
-COPY gate/protocol/v1/fixtures /src/gate/protocol/v1/fixtures
+COPY crates/conflua-protocol/fixtures/v1 /src/crates/conflua-protocol/fixtures/v1
 COPY web/ ./
 RUN corepack pnpm build
 
-FROM rust:1.90-slim AS rust-build
+FROM rust:1.90-slim-bookworm AS rust-build
 WORKDIR /src
 
 RUN apt-get update \

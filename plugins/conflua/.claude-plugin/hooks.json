@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'test -n \"${CLAUDE_ENV_FILE:-}\" && test -f \"$1\" || exit 0; for py in python3 python; do if \"$py\" -c \"import sys\" </dev/null >/dev/null 2>&1; then exec \"$py\" \"$1\"; fi; done; if command -v py >/dev/null 2>&1 && py -3 -c \"import sys\" </dev/null >/dev/null 2>&1; then exec py -3 \"$1\"; fi; exit 0' -- \"${CLAUDE_PLUGIN_ROOT}/hooks/export_session_id.py\""
+            "command": "sh -c 'test -n \"${CLAUDE_ENV_FILE:-}\" || exit 0; for cand in \"$1\" \"$2\"; do case \"$cand\" in /../*|\"\") continue ;; esac; if [ -f \"$cand\" ] && [ -x \"$cand\" ]; then exec \"$cand\" hook claude-session-start; fi; done; for name in conflua conflua-cli; do if command -v \"$name\" >/dev/null 2>&1; then exec \"$name\" hook claude-session-start; fi; done; exit 0' -- \"${CLAUDE_PLUGIN_ROOT}/../../../../conflua-cli\" \"${CLAUDE_PLUGIN_ROOT}/../../../../conflua-cli.exe\""
           }
         ]
       }

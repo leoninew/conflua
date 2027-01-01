@@ -6,13 +6,7 @@ import type {
   DesktopUpdateRemoteGatewayInput,
   DesktopWorkspaceEditorInput,
 } from "@/services/shell/desktopBridge";
-import { DESKTOP_TOKEN_HEADER } from "@/services/shell/desktopEvents";
-import {
-  getTauriDesktopToken,
-  getTauriUpdaterMode,
-  hasTauriInternals,
-  isTauriShell,
-} from "@/services/shell/shellKind";
+import { getTauriUpdaterMode, hasTauriInternals, isTauriShell } from "@/services/shell/shellKind";
 import {
   cancelTauriUpdateDownload,
   checkTauriUpdate,
@@ -23,7 +17,6 @@ import {
   resetTauriUpdaterForTest,
 } from "@/services/shell/tauriUpdater";
 
-const LOCAL_DESKTOP_BASE = "/local/desktop";
 const LOCAL_REMOTE_ACCESS_BASE = "/local/remote-access";
 
 const WINDOWS_EXECUTABLE_FILTERS = [
@@ -55,29 +48,17 @@ function isWindowsClient(): boolean {
   return /win/i.test(platformText);
 }
 
-function requireDesktopToken(): string {
-  const token = getTauriDesktopToken();
-  if (!token) {
-    throw new Error("Desktop shell token is unavailable.");
-  }
-  return token;
-}
-
 async function fetchJson(
   url: string,
   options: {
     method: "GET" | "PUT" | "POST" | "PATCH" | "DELETE";
     body?: unknown;
-    includeDesktopToken?: boolean;
   },
 ): Promise<unknown> {
   if (typeof fetch !== "function") {
     throw new Error("Fetch API is unavailable.");
   }
   const headers: Record<string, string> = {};
-  if (options.includeDesktopToken) {
-    headers[DESKTOP_TOKEN_HEADER] = requireDesktopToken();
-  }
   if (options.body !== undefined) {
     headers["Content-Type"] = "application/json";
   }
@@ -111,18 +92,6 @@ async function fetchJson(
   return payload;
 }
 
-function desktopRequest(
-  path: string,
-  method: "GET" | "PUT" | "POST" | "DELETE",
-  body?: unknown,
-): Promise<unknown> {
-  return fetchJson(`${LOCAL_DESKTOP_BASE}${path}`, {
-    method,
-    body,
-    includeDesktopToken: true,
-  });
-}
-
 function remoteAccessRequest(
   path: string,
   method: "GET" | "PUT" | "POST" | "PATCH" | "DELETE",
@@ -131,7 +100,6 @@ function remoteAccessRequest(
   return fetchJson(`${LOCAL_REMOTE_ACCESS_BASE}${path}`, {
     method,
     body,
-    includeDesktopToken: false,
   });
 }
 
@@ -191,7 +159,7 @@ async function resolveInitialDirectory(
   initialPath: string | undefined,
   resolveCommand: boolean,
 ): Promise<string | undefined> {
-  const payload = await desktopRequest("/dialog/initial-directory", "POST", {
+  const payload = await invokeTauri<unknown>("desktop_resolve_initial_directory", {
     initialPath: typeof initialPath === "string" ? initialPath : "",
     resolveCommand,
   });
@@ -265,13 +233,13 @@ const tauriDesktopBridge: DesktopShellBridge = {
   // Exit flow
   async confirm_exit(closeSessions: boolean) {
     if (closeSessions) {
-      const result = await desktopRequest("/exit/close-sessions", "POST");
+      const result = await invokeTauri<unknown>("desktop_exit_close_sessions");
       const failures = extractFailures(result);
       if (failures.length > 0 || (isRecord(result) && result.status === "partial")) {
         return { status: "partial", failures };
       }
     } else {
-      await desktopRequest("/exit/notify-offline", "POST");
+      await invokeTauri("desktop_exit_notify_offline");
     }
     await invokeTauri("exit_app");
     return { status: "closing", failures: [] };
@@ -295,10 +263,13 @@ const tauriDesktopBridge: DesktopShellBridge = {
 
   // Shell state and unread indicator
   async desktop_shell_get_state() {
-    return mapShellState(await desktopRequest("/shell", "GET"));
+    return mapShellState(await invokeTauri("desktop_shell_get_state"));
   },
   async desktop_shell_set_close_behavior(behavior: string) {
-    return mapShellState(await desktopRequest("/shell/close-behavior", "PUT", { behavior }));
+    return mapShellState(await invokeTauri("desktop_shell_set_close_behavior", { behavior }));
+  },
+  desktop_shell_dismiss_portable_migration() {
+    return invokeTauri("desktop_shell_dismiss_portable_migration");
   },
   async desktop_shell_set_unread_state(hasUnread: boolean, unreadChannelCount = 0) {
     const count = normalizeUnreadCount(unreadChannelCount);
@@ -311,44 +282,44 @@ const tauriDesktopBridge: DesktopShellBridge = {
     if (getTauriUpdaterMode() === "tauri") {
       return getTauriUpdateState();
     }
-    return desktopRequest("/update/state", "GET");
+    return invokeTauri("desktop_update_get_state");
   },
   app_update_check(manual = true) {
     if (getTauriUpdaterMode() === "tauri") {
       return checkTauriUpdate();
     }
-    return desktopRequest("/update/check", "POST", { manual: Boolean(manual) });
+    return invokeTauri("desktop_update_check", { manual: Boolean(manual) });
   },
   app_update_download() {
     if (getTauriUpdaterMode() === "tauri") {
       return downloadTauriUpdate();
     }
-    return desktopRequest("/update/download", "POST");
+    return invokeTauri("desktop_update_download");
   },
   app_update_cancel() {
     if (getTauriUpdaterMode() === "tauri") {
       return cancelTauriUpdateDownload();
     }
-    return desktopRequest("/update/cancel", "POST");
+    return invokeTauri("desktop_update_cancel");
   },
   app_update_install() {
     if (getTauriUpdaterMode() === "tauri") {
       return installTauriUpdate();
     }
-    return desktopRequest("/update/install", "POST");
+    return invokeTauri("desktop_update_install");
   },
   async app_update_open_download() {
     if (getTauriUpdaterMode() === "tauri") {
       return openTauriUpdateDownload();
     }
-    const result = await desktopRequest("/update/open-download", "POST");
+    const result = await invokeTauri<unknown>("desktop_update_open_download");
     if (isRecord(result)) {
       return { ok: Boolean(result.ok) };
     }
     return { ok: Boolean(result) };
   },
 
-  // Remote access management (reuses /local/remote-access/*)
+  // Remote access management (reuses /local/remote-access/* shared with local browser)
   remote_access_get_state() {
     return remoteAccessRequest("/state", "GET");
   },
@@ -392,19 +363,19 @@ const tauriDesktopBridge: DesktopShellBridge = {
 
   // Local workspace actions
   open_workspace_in_explorer(roomId: string, channelId?: string | null) {
-    return desktopRequest("/workspace/explorer", "POST", {
+    return invokeTauri("desktop_open_workspace_explorer", {
       roomId,
       channelId: channelId ?? null,
     });
   },
   open_workspace_in_terminal(roomId: string, channelId?: string | null) {
-    return desktopRequest("/workspace/terminal", "POST", {
+    return invokeTauri("desktop_open_workspace_terminal", {
       roomId,
       channelId: channelId ?? null,
     });
   },
   open_workspace_in_editor(payload: DesktopWorkspaceEditorInput) {
-    return desktopRequest("/workspace/editor", "POST", {
+    return invokeTauri("desktop_open_workspace_editor", {
       roomId: payload.roomId,
       channelId: payload.channelId ?? null,
       rootId: payload.rootId ?? null,

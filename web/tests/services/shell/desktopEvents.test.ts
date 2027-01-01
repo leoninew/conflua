@@ -1,29 +1,36 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const { listenMock, invokeMock } = vi.hoisted(() => ({
+  listenMock: vi.fn(),
+  invokeMock: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: listenMock,
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: invokeMock,
+}));
+
 import {
-  DESKTOP_EVENTS_PATH,
-  DESKTOP_TOKEN_HEADER,
-  SseParser,
+  APP_UPDATE_STATE_EVENT_NAME,
+  REMOTE_ACCESS_UPDATED_EVENT_NAME,
+  REQUEST_DESKTOP_EXIT_EVENT_NAME,
   dispatchDesktopEvent,
-  startDesktopEventStream,
+  ensureDesktopEventsStarted,
+  handleDesktopExitRequestEvent,
+  resetDesktopEventsForTest,
+  startDesktopEventBridge,
+  type TauriEventEnvelope,
 } from "@/services/shell/desktopEvents";
 
-function createReadableStreamFromChunks(chunks: string[]): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of chunks) {
-        controller.enqueue(encoder.encode(chunk));
-      }
-      controller.close();
-    },
-  });
-}
-
-function createEventWindow() {
+function createEventWindow(extras: Record<string, unknown> = {}) {
   const listeners = new Map<string, Set<(event: Event) => void>>();
   return {
     __confluaRemoteAccessUpdated: undefined as (() => void) | undefined,
+    __confluaRequestDesktopExit: undefined as
+      ((payload: { activeSessionCount: number }) => boolean) | undefined,
     addEventListener(type: string, listener: (event: Event) => void) {
       let set = listeners.get(type);
       if (!set) {
@@ -41,166 +48,192 @@ function createEventWindow() {
       }
       return true;
     },
+    ...extras,
   };
 }
 
-describe("desktopEvents SSE bridge", () => {
+describe("desktopEvents native Tauri event bridge", () => {
   afterEach(() => {
-    vi.useRealTimers();
+    listenMock.mockReset();
+    invokeMock.mockReset();
+    resetDesktopEventsForTest();
     vi.unstubAllGlobals();
   });
 
-  it("parses chunked SSE streams including CRLF splits, comments, ids, and multiline data", () => {
-    const parser = new SseParser();
-    const collected = [
-      ...parser.push(": connected\n\n"),
-      ...parser.push(": ping\n\n"),
-      ...parser.push(": heartbeat\r\n"),
-      ...parser.push("event: conflua-app-update-state\r"),
-      ...parser.push('\nid: 7\ndata: {"status":\n'),
-      ...parser.push('data: "available"}\n\n'),
-      ...parser.push("event: custom\ndata: trailing"),
-    ];
-    collected.push(...parser.finish());
-
-    expect(collected).toEqual([
-      {
-        event: "conflua-app-update-state",
-        id: "7",
-        data: '{"status":\n"available"}',
-      },
-      {
-        event: "custom",
-        id: "7",
-        data: "trailing",
-      },
-    ]);
-  });
-
-  it("dispatches CustomEvent and remote-access hook for SSE events and message envelopes", () => {
+  it("dispatches CustomEvent and remote-access hook for desktop events", () => {
     const win = createEventWindow();
     const remoteHook = vi.fn();
     win.__confluaRemoteAccessUpdated = remoteHook;
     vi.stubGlobal("window", win);
 
     const received: Array<{ type: string; detail: unknown }> = [];
-    win.addEventListener("conflua-app-update-state", (event) => {
+    win.addEventListener(APP_UPDATE_STATE_EVENT_NAME, (event) => {
       received.push({ type: event.type, detail: (event as CustomEvent).detail });
     });
 
-    dispatchDesktopEvent({
-      event: "conflua-app-update-state",
-      data: JSON.stringify({ platform: "desktop", status: "downloading", progress: 42 }),
+    dispatchDesktopEvent(APP_UPDATE_STATE_EVENT_NAME, {
+      platform: "desktop",
+      status: "downloading",
+      progress: 42,
     });
     expect(received).toEqual([
       {
-        type: "conflua-app-update-state",
+        type: APP_UPDATE_STATE_EVENT_NAME,
         detail: { platform: "desktop", status: "downloading", progress: 42 },
       },
     ]);
 
-    dispatchDesktopEvent({
-      event: "conflua-remote-access-updated",
-      data: "{}",
+    dispatchDesktopEvent(REMOTE_ACCESS_UPDATED_EVENT_NAME, {});
+    expect(remoteHook).toHaveBeenCalledTimes(1);
+  });
+
+  it("subscribes to Tauri native events and forwards update, remote-access, and exit requests", async () => {
+    const win = createEventWindow();
+    const remoteHook = vi.fn();
+    win.__confluaRemoteAccessUpdated = remoteHook;
+    win.__confluaRequestDesktopExit = vi.fn(() => true);
+    vi.stubGlobal("window", win);
+
+    const handlers = new Map<string, (event: TauriEventEnvelope<unknown>) => void>();
+    const unlisteners: Array<ReturnType<typeof vi.fn>> = [];
+    const customListen = vi.fn(
+      async (eventName: string, handler: (event: TauriEventEnvelope<unknown>) => void) => {
+        handlers.set(eventName, handler);
+        const unlisten = vi.fn();
+        unlisteners.push(unlisten);
+        return unlisten;
+      },
+    );
+    const customInvoke = vi.fn(async () => undefined);
+
+    const receivedUpdates: unknown[] = [];
+    win.addEventListener(APP_UPDATE_STATE_EVENT_NAME, (event) => {
+      receivedUpdates.push((event as CustomEvent).detail);
+    });
+
+    const handle = startDesktopEventBridge({
+      listenImpl: customListen,
+      invokeImpl: customInvoke,
+    });
+
+    await vi.waitFor(() => expect(customListen).toHaveBeenCalledTimes(3));
+    expect(handlers.has(APP_UPDATE_STATE_EVENT_NAME)).toBe(true);
+    expect(handlers.has(REMOTE_ACCESS_UPDATED_EVENT_NAME)).toBe(true);
+    expect(handlers.has(REQUEST_DESKTOP_EXIT_EVENT_NAME)).toBe(true);
+
+    // 1. Update event forwarded to window CustomEvent
+    handlers.get(APP_UPDATE_STATE_EVENT_NAME)?.({
+      event: APP_UPDATE_STATE_EVENT_NAME,
+      payload: { platform: "desktop", status: "checking" },
+    });
+    expect(receivedUpdates).toEqual([{ platform: "desktop", status: "checking" }]);
+
+    // 2. Remote-access event triggers hook
+    handlers.get(REMOTE_ACCESS_UPDATED_EVENT_NAME)?.({
+      event: REMOTE_ACCESS_UPDATED_EVENT_NAME,
+      payload: {},
     });
     expect(remoteHook).toHaveBeenCalledTimes(1);
 
-    dispatchDesktopEvent({
-      event: "message",
-      data: JSON.stringify({ event: "conflua-remote-access-updated", detail: { ok: true } }),
+    // 3. Exit request accepted by page -> invokes desktop_exit_ack
+    handlers.get(REQUEST_DESKTOP_EXIT_EVENT_NAME)?.({
+      event: REQUEST_DESKTOP_EXIT_EVENT_NAME,
+      payload: { activeSessionCount: 3.9 },
     });
-    expect(remoteHook).toHaveBeenCalledTimes(2);
-  });
+    await vi.waitFor(() => expect(customInvoke).toHaveBeenCalledWith("desktop_exit_ack"));
+    expect(win.__confluaRequestDesktopExit).toHaveBeenCalledWith({ activeSessionCount: 3 });
 
-  it("streams SSE with X-Conflua-Desktop-Token header only and reconnects with exponential backoff", async () => {
-    vi.useFakeTimers();
-    const win = createEventWindow();
-    vi.stubGlobal("window", win);
-
-    const onEvent = vi.fn();
-    const fetchMock = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(
-        new Response(
-          createReadableStreamFromChunks([
-            'event: conflua-app-update-state\ndata: {"status":"checking"}\n\n',
-          ]),
-          { status: 200, headers: { "Content-Type": "text/event-stream" } },
-        ),
-      )
-      .mockRejectedValueOnce(new Error("temporary disconnect"))
-      .mockResolvedValueOnce(
-        new Response(null, {
-          status: 503,
-        }),
-      )
-      .mockResolvedValueOnce(
-        new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(
-                new TextEncoder().encode("event: conflua-remote-access-updated\ndata: {}\n\n"),
-              );
-              // Keep open until aborted by handle.stop()
-            },
-          }),
-          { status: 200, headers: { "Content-Type": "text/event-stream" } },
-        ),
-      );
-
-    const handle = startDesktopEventStream({
-      baseDelayMs: 100,
-      maxDelayMs: 400,
-      fetchImpl: fetchMock,
-      getToken: () => "sse-secret",
-      onEvent,
-    });
-
-    // Initial connection
-    await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(1));
-    const [firstUrl, firstInit] = fetchMock.mock.calls[0];
-    expect(String(firstUrl)).toBe(DESKTOP_EVENTS_PATH);
-    expect(String(firstUrl)).not.toContain("sse-secret");
-    expect((firstInit?.headers as Record<string, string>)[DESKTOP_TOKEN_HEADER]).toBe("sse-secret");
-    expect((firstInit?.headers as Record<string, string>).Accept).toBe("text/event-stream");
-
-    // Reconnect #1 after stream EOF (100ms) -> network error
-    await vi.advanceTimersByTimeAsync(100);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-
-    // Reconnect #2 after backoff (200ms) -> 503
-    await vi.advanceTimersByTimeAsync(200);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-
-    // Reconnect #3 after capped backoff (400ms) -> success
-    await vi.advanceTimersByTimeAsync(400);
-    await vi.waitFor(() => expect(onEvent).toHaveBeenCalledTimes(2));
-    expect(onEvent).toHaveBeenLastCalledWith({
-      event: "conflua-remote-access-updated",
-      data: "{}",
-    });
-
-    // Stopping cancels further reconnects
+    // 4. Stopping calls every unlisten and drops subsequent events
     handle.stop();
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(unlisteners).toHaveLength(3);
+    for (const unlisten of unlisteners) {
+      expect(unlisten).toHaveBeenCalledTimes(1);
+    }
+
+    handlers.get(REMOTE_ACCESS_UPDATED_EVENT_NAME)?.({
+      event: REMOTE_ACCESS_UPDATED_EVENT_NAME,
+      payload: {},
+    });
+    expect(remoteHook).toHaveBeenCalledTimes(1);
   });
 
-  it("stops retrying on 401/403 authentication errors", async () => {
-    vi.useFakeTimers();
+  it("falls back to cancel_exit({ fallbackNative: true }) when exit handler is missing, returns false, or throws", async () => {
+    const win = createEventWindow();
+    vi.stubGlobal("window", win);
+    const customInvoke = vi.fn(async () => undefined);
+
+    // Missing handler
+    await handleDesktopExitRequestEvent({ activeSessionCount: 2 }, customInvoke);
+    expect(customInvoke).toHaveBeenLastCalledWith("cancel_exit", { fallbackNative: true });
+
+    // Handler returns false
+    win.__confluaRequestDesktopExit = () => false;
+    await handleDesktopExitRequestEvent({ activeSessionCount: 1 }, customInvoke);
+    expect(customInvoke).toHaveBeenLastCalledWith("cancel_exit", { fallbackNative: true });
+
+    // Handler throws
+    win.__confluaRequestDesktopExit = () => {
+      throw new Error("boom");
+    };
+    await handleDesktopExitRequestEvent({ activeSessionCount: 0 }, customInvoke);
+    expect(customInvoke).toHaveBeenLastCalledWith("cancel_exit", { fallbackNative: true });
+    expect(customInvoke).toHaveBeenCalledTimes(3);
+  });
+
+  it("cleans up late-resolving listen handles if stopped before subscription completes", async () => {
     const win = createEventWindow();
     vi.stubGlobal("window", win);
 
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 401 }));
-    startDesktopEventStream({
-      baseDelayMs: 50,
-      maxDelayMs: 200,
-      fetchImpl: fetchMock,
-      getToken: () => "bad-token",
-    });
+    const lateUnlisten = vi.fn();
+    let resolveListen!: (fn: () => void) => void;
+    const pendingListen = vi.fn(
+      () =>
+        new Promise<() => void>((resolve) => {
+          resolveListen = resolve;
+        }),
+    );
 
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const handle = startDesktopEventBridge({
+      listenImpl: pendingListen,
+      invokeImpl: vi.fn(async () => undefined),
+    });
+    handle.stop();
+    resolveListen(lateUnlisten);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(lateUnlisten).toHaveBeenCalled();
+  });
+
+  it("is a complete no-op in browser and Android shells without Tauri internals", async () => {
+    // Browser
+    vi.stubGlobal("window", createEventWindow());
+    ensureDesktopEventsStarted();
+    expect(listenMock).not.toHaveBeenCalled();
+
+    // Android
+    vi.stubGlobal("window", createEventWindow({ __confluaAndroidShell: {} }));
+    ensureDesktopEventsStarted();
+    expect(listenMock).not.toHaveBeenCalled();
+
+    // Tauri marker without __TAURI_INTERNALS__
+    vi.stubGlobal(
+      "window",
+      createEventWindow({ __confluaDesktopShell: { kind: "tauri", apiVersion: 2 } }),
+    );
+    ensureDesktopEventsStarted();
+    expect(listenMock).not.toHaveBeenCalled();
+
+    // Tauri marker WITH __TAURI_INTERNALS__ starts listening once
+    listenMock.mockResolvedValue(vi.fn());
+    vi.stubGlobal(
+      "window",
+      createEventWindow({
+        __confluaDesktopShell: { kind: "tauri", apiVersion: 2 },
+        __TAURI_INTERNALS__: {},
+      }),
+    );
+    ensureDesktopEventsStarted();
+    ensureDesktopEventsStarted();
+    await vi.waitFor(() => expect(listenMock).toHaveBeenCalledTimes(3));
   });
 });

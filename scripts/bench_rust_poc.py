@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Benchmark Python vs optional Rust PoC Conflua CLI in isolated temp environments."""
+"""Benchmark the Rust Conflua CLI in isolated temp environments."""
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -15,8 +16,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,7 +24,6 @@ from typing import Any
 import psutil
 
 MIB = 1024 * 1024
-DESKTOP_TOKEN_HEADER = "X-Conflua-Desktop-Token"
 MCP_PROTOCOL_VERSION = "2025-03-26"
 
 
@@ -49,16 +47,20 @@ class BackendBenchmark:
     desktop_idle_rss_mib: MetricSummary
 
 
-def _default_python_cmd() -> list[str]:
-    bin_dir = Path(sys.executable).resolve().parent
-    for name in ("conflua", "conflua.exe"):
-        candidate = bin_dir / name
+def _default_rust_bin() -> Path:
+    repo_root = Path(__file__).resolve().parents[1]
+    exe_name = "conflua-cli.exe" if sys.platform == "win32" else "conflua-cli"
+    for profile in ("release", "debug"):
+        candidate = repo_root / "target" / profile / exe_name
         if candidate.is_file():
-            return [str(candidate)]
-    resolved = shutil.which("conflua")
+            return candidate
+    resolved = shutil.which("conflua-cli") or shutil.which("conflua")
     if resolved is not None:
-        return [resolved]
-    raise RuntimeError("Could not locate conflua CLI executable; pass --python-cmd")
+        return Path(resolved)
+    raise RuntimeError(
+        "Could not locate Rust conflua-cli binary; build with `cargo build -p conflua-cli` "
+        "or pass --rust-bin"
+    )
 
 
 def _summarize(samples: list[float]) -> MetricSummary:
@@ -238,71 +240,78 @@ def _measure_process_tree_rss_mib(pid: int) -> float:
     return total_bytes / MIB
 
 
-def _shutdown_desktop_host(url: str, token: str) -> None:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    request = urllib.request.Request(
-        f"{url}/local/desktop/shutdown",
-        data=b'{"notifyOffline":false}',
-        method="POST",
-        headers={
-            DESKTOP_TOKEN_HEADER: token,
-            "Content-Type": "application/json",
-        },
+def _default_server_bin() -> Path:
+    repo_root = Path(__file__).resolve().parents[1]
+    exe_name = "conflua-server.exe" if sys.platform == "win32" else "conflua-server"
+    for profile in ("release", "debug"):
+        candidate = repo_root / "target" / profile / exe_name
+        if candidate.is_file():
+            return candidate
+    raise RuntimeError(
+        "Could not locate Rust conflua-server binary; build with `cargo build -p conflua-server` "
+        "or pass --server-bin"
     )
-    try:
-        with opener.open(request, timeout=10.0):
-            pass
-    except (urllib.error.URLError, TimeoutError, OSError):
-        pass
 
 
-def _measure_desktop_host(command: list[str]) -> tuple[float, float]:
-    with tempfile.TemporaryDirectory(prefix="conflua-bench-host-") as tmp:
-        env, cwd = _make_isolated_env(Path(tmp))
+def _measure_server_ready(server_command: list[str]) -> tuple[float, float]:
+    with tempfile.TemporaryDirectory(prefix="conflua-bench-server-") as tmp:
+        tmp_path = Path(tmp)
+        env, cwd = _make_isolated_env(tmp_path)
+        ready_file = tmp_path / "server-ready.json"
+        env["CONFLUA_SERVER__READY_FILE"] = str(ready_file)
+        env["CONFLUA_REMOTE_ACCESS__VISIBLE"] = "true"
         start = time.perf_counter()
         process = subprocess.Popen(
-            [*command, "desktop-host", "--shell", "tauri", "--parent-pid", str(os.getpid())],
+            server_command,
             env=env,
             cwd=cwd,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             text=True,
             encoding="utf-8",
-            bufsize=1,
         )
         try:
-            ready = _read_json_line(process, timeout=30.0, label="D02 ready")
-            ready_ms = (time.perf_counter() - start) * 1000.0
-            if ready.get("event") != "ready":
-                raise RuntimeError(f"Expected ready event, got {ready!r}")
-            url = str(ready.get("url") or "")
-            token = str(ready.get("desktopToken") or "")
+            deadline = time.monotonic() + 30.0
+            ready_ms: float | None = None
+            while time.monotonic() < deadline:
+                if ready_file.is_file():
+                    try:
+                        payload = json.loads(ready_file.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        payload = None
+                    if isinstance(payload, dict) and str(payload.get("url") or "").startswith(
+                        "http://127.0.0.1:"
+                    ):
+                        ready_ms = (time.perf_counter() - start) * 1000.0
+                        break
+                if process.poll() is not None:
+                    stderr = process.stderr.read() if process.stderr is not None else ""
+                    raise RuntimeError(
+                        f"conflua-server exited before ready (rc={process.returncode}): {stderr}"
+                    )
+                time.sleep(0.02)
+            if ready_ms is None:
+                raise TimeoutError("Timed out waiting for conflua-server ready file")
             time.sleep(0.5)
             rss_mib = _measure_process_tree_rss_mib(process.pid)
-            if url and token:
-                _shutdown_desktop_host(url, token)
-            elif process.stdin is not None:
-                process.stdin.close()
-            try:
-                _read_json_line(process, timeout=15.0, label="D02 stopped")
-                process.wait(timeout=15.0)
-            except (TimeoutError, RuntimeError, subprocess.TimeoutExpired):
-                pass
+            process.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=10.0)
             return ready_ms, rss_mib
         finally:
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=5.0)
-            for stream in (process.stdin, process.stdout, process.stderr):
-                if stream is not None:
-                    stream.close()
+            if process.stderr is not None:
+                process.stderr.close()
 
 
 def benchmark_backend(
     label: str,
     command: list[str],
     *,
+    server_command: list[str],
     binary_path: Path | None,
     warmup: int,
     runs: int,
@@ -320,11 +329,11 @@ def benchmark_backend(
     mcp_samples = [_measure_mcp_handshake(command) for _ in range(runs)]
 
     for _ in range(warmup):
-        _measure_desktop_host(command)
+        _measure_server_ready(server_command)
     ready_samples: list[float] = []
     rss_samples: list[float] = []
     for _ in range(runs):
-        ready_ms, rss_mib = _measure_desktop_host(command)
+        ready_ms, rss_mib = _measure_server_ready(server_command)
         ready_samples.append(ready_ms)
         rss_samples.append(rss_mib)
 
@@ -454,9 +463,9 @@ def render_markdown(
                 f"| {_format_ratio(py_res.migrate_ms.median, rs_res.migrate_ms.median)} |",
                 f"| `mcp` stdio handshake (ms) | {py_res.mcp_handshake_ms.median:.2f} "
                 f"| {rs_res.mcp_handshake_ms.median:.2f} | {mcp_ratio} |",
-                f"| `desktop-host` ready (ms) | {py_res.desktop_ready_ms.median:.2f} "
+                f"| `conflua-server` ready (ms) | {py_res.desktop_ready_ms.median:.2f} "
                 f"| {rs_res.desktop_ready_ms.median:.2f} | {ready_ratio} |",
-                f"| `desktop-host` idle RSS (MiB) | {py_res.desktop_idle_rss_mib.median:.2f} "
+                f"| `conflua-server` idle RSS (MiB) | {py_res.desktop_idle_rss_mib.median:.2f} "
                 f"| {rs_res.desktop_idle_rss_mib.median:.2f} | {rss_ratio} |",
             ]
         )
@@ -473,9 +482,9 @@ def render_markdown(
                 f"| {res.migrate_ms.min:.2f} | {res.migrate_ms.max:.2f} |",
                 f"| `mcp` stdio handshake (ms) | {res.mcp_handshake_ms.median:.2f} "
                 f"| {res.mcp_handshake_ms.min:.2f} | {res.mcp_handshake_ms.max:.2f} |",
-                f"| `desktop-host` ready (ms) | {res.desktop_ready_ms.median:.2f} "
+                f"| `conflua-server` ready (ms) | {res.desktop_ready_ms.median:.2f} "
                 f"| {res.desktop_ready_ms.min:.2f} | {res.desktop_ready_ms.max:.2f} |",
-                f"| `desktop-host` idle RSS (MiB) | {res.desktop_idle_rss_mib.median:.2f} "
+                f"| `conflua-server` idle RSS (MiB) | {res.desktop_idle_rss_mib.median:.2f} "
                 f"| {res.desktop_idle_rss_mib.min:.2f} "
                 f"| {res.desktop_idle_rss_mib.max:.2f} |",
             ]
@@ -494,17 +503,26 @@ def render_markdown(
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Benchmark Python vs Rust PoC Conflua CLI.")
-    parser.add_argument(
-        "--python-cmd",
-        default="",
-        help="Command for Python backend (default: current venv conflua).",
-    )
+    parser = argparse.ArgumentParser(description="Benchmark the Rust Conflua CLI.")
     parser.add_argument(
         "--rust-bin",
         type=Path,
         default=None,
-        help="Optional path to Rust PoC binary (e.g., target/release/conflua-cli).",
+        help="Path to Rust conflua-cli binary (defaults to target/{release,debug}/conflua-cli).",
+    )
+    parser.add_argument(
+        "--server-bin",
+        type=Path,
+        default=None,
+        help=(
+            "Path to Rust conflua-server binary "
+            "(defaults to target/{release,debug}/conflua-server)."
+        ),
+    )
+    parser.add_argument(
+        "--baseline-cmd",
+        default="",
+        help="Optional baseline command for side-by-side comparison.",
     )
     parser.add_argument("--warmup", type=int, default=1, help="Warmup iterations per metric.")
     parser.add_argument("--runs", type=int, default=5, help="Measured iterations per metric.")
@@ -537,30 +555,35 @@ def main(argv: list[str] | None = None) -> int:
     if args.warmup < 0 or args.runs <= 0:
         raise SystemExit("--warmup must be >= 0 and --runs must be > 0")
 
-    py_cmd = shlex.split(args.python_cmd) if args.python_cmd.strip() else _default_python_cmd()
-    results = [
-        benchmark_backend(
-            "Python",
-            py_cmd,
-            binary_path=None,
-            warmup=args.warmup,
-            runs=args.runs,
-        )
-    ]
+    rust_bin = args.rust_bin.resolve() if args.rust_bin is not None else _default_rust_bin()
+    if not rust_bin.is_file():
+        raise SystemExit(f"Rust binary not found: {rust_bin}")
+    server_bin = args.server_bin.resolve() if args.server_bin is not None else _default_server_bin()
+    if not server_bin.is_file():
+        raise SystemExit(f"Rust server binary not found: {server_bin}")
 
-    if args.rust_bin is not None:
-        rust_bin = args.rust_bin.resolve()
-        if not rust_bin.is_file():
-            raise SystemExit(f"Rust binary not found: {rust_bin}")
+    results: list[BackendBenchmark] = []
+    if args.baseline_cmd.strip():
         results.append(
             benchmark_backend(
-                "Rust PoC",
-                [str(rust_bin)],
-                binary_path=rust_bin,
+                "Baseline",
+                shlex.split(args.baseline_cmd),
+                server_command=[str(server_bin)],
+                binary_path=None,
                 warmup=args.warmup,
                 runs=args.runs,
             )
         )
+    results.append(
+        benchmark_backend(
+            "Rust",
+            [str(rust_bin)],
+            server_command=[str(server_bin)],
+            binary_path=rust_bin,
+            warmup=args.warmup,
+            runs=args.runs,
+        )
+    )
 
     bundles = _resolve_bundle_artifacts(macos_app=args.macos_app, archive=args.archive)
     print(render_markdown(results, warmup=args.warmup, runs=args.runs, bundles=bundles))

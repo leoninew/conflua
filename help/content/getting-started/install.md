@@ -11,7 +11,7 @@
 
 ## Windows 桌面版
 
-Windows x64 统一采用 Tauri 2（Rust 外壳 + WebView2 + Python sidecar），提供**按用户安装 NSIS 安装包**（推荐）与**免安装便携 ZIP**两种正式包：
+Windows x64 统一采用 Tauri 2（单进程内置 Rust 后端 + WebView2），提供**按用户安装 NSIS 安装包**（推荐）与**免安装便携 ZIP**两种正式包：
 
 1. **安装版（推荐）**：下载并运行 `conflua-<version>-windows-x64-setup.exe` 完成按用户安装（无需管理员权限；如系统提示缺少 WebView2 Runtime，按提示安装即可）。
 2. **便携版**：下载 `conflua-<version>-windows-x64.zip` 解压到可写目录后直接双击 `conflua.exe` 运行，支持应用内校验 `.sha256` 并自动原地覆盖升级。
@@ -45,8 +45,8 @@ Windows x64 统一采用 Tauri 2（Rust 外壳 + WebView2 + Python sidecar），
 ```bash
 make deps               # 安装依赖
 make desktop            # 构建前端并启动开发态桌面版（Tauri 2，需 Rust 1.90+）
-make install            # 安装可编辑 conflua CLI（自带插件由启动时自动同步）
+make install            # 编译并安装 Rust conflua CLI（自带插件由启动时自动同步）
 make uninstall          # 卸载 CLI、插件及本机市场注册
 ```
 
-无界面服务模式（`make webapi` 或 `uv run --locked --no-sync python -m conflua.server`）默认监听 `http://127.0.0.1:9081`。更多命令行说明见 [CLI 命令总览](../reference/cli.md#desktop-entry)。
+无界面服务模式（`make webapi` 或 `cargo run --locked -p conflua-server`）默认监听 `http://127.0.0.1:9081`。更多命令行说明见 [CLI 命令总览](../reference/cli.md#desktop-entry)。
