@@ -109,7 +109,6 @@ flowchart LR
 ## 运行与验证入口
 
 - **质量门禁**：`make check`（维护脚本 mypy / ruff、Web vue-tsc / eslint / prettier、Rust `cargo fmt --check` / `cargo clippy --workspace --all-targets -- -D warnings`）。
-- **单元与集成测试**：`make test`（Python packaging 与 agent 布局单测、Web Vitest 单测、Rust `cargo test --workspace --locked`）。
-- **公网网关测试与构建**：`make gate-test`（`conflua-protocol` + `conflua-gate` 单测/集成/压测）、`make gate-build`（产出零 OpenSSL 依赖的 `build/gate`）。
+- **单元与集成测试**：`make test`（Python packaging 与 agent 布局单测、Web Vitest 单测、Rust `cargo test --workspace --locked`；全部最小持久化与协议/黑盒集成测试已收敛至 `crates/*/tests/`，原 `tests/contract/` 已退役移除）。
+- **公网网关测试与构建**：`make gate-test`（`conflua-protocol` + `conflua-gate` 单测与协议集成测试，不含压测）、`make gate-stress`（按需运行 `#[ignore]` 压测与稳定性套件）、`make gate-build`（产出零 OpenSSL 依赖的 `build/gate`）。
 - **本地开发与打包**：`make webapi`（`conflua-server`）、`make web`（Vite）、`make desktop`（单进程 Tauri 2 开发态）、`make migrate`（`conflua-cli migrate`）、`make desktop-build` 与 `make desktop-smoke`（打包校验与无头 `--smoke-embedded` 实测）。
-- **黑盒契约测试**：`uv run --locked --no-sync pytest tests/contract -v`（覆盖 SQLite 迁移、HTTP/WS/SSE、CLI/MCP 57 工具、运行时生命周期、worktree、原地升级回滚与纯 Rust `conflua-gate` 端到端远程接入）。

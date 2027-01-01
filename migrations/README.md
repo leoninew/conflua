@@ -26,4 +26,4 @@ Conflua 采用纯 SQL 迁移文件（`migrations/sqlite/sql/**` 与 `migrations/
 
 1. 在 `migrations/sqlite/sql/<批次>/` 与 `migrations/postgresql/sql/<批次>/` 编写 `.up.sql`，显式定义表、约束和索引。
 2. 在 `crates/conflua-storage/src/migrations.rs` 的 `SQLITE_MIGRATIONS` 与 `POSTGRESQL_MIGRATIONS` 末尾追加对应 `MigrationStep`（`down_revision` 指向当前 head，并通过 `include_str!` 引入 SQL）。
-3. 更新并运行 `cargo test -p conflua-storage --locked`（含全量迁移与增量升级校验）以及 `tests/contract/test_migrate_sqlite.py`。
+3. 更新并运行 `cargo test -p conflua-storage --locked`（含全量迁移与增量升级校验）以及 `cargo test -p conflua-cli --test cli_and_mcp_contract --locked`。

@@ -574,7 +574,6 @@ def test_read_package_version_uses_root_cargo_toml_without_python_package(
         '[workspace]\nmembers = ["desktop"]\n\n[workspace.package]\nversion = "0.251.0"\n',
         encoding="utf-8",
     )
-    assert not (tmp_path / "src/conflua/__init__.py").exists()
     assert release_mod.read_package_version(tmp_path) == "0.251.0"
 
 
@@ -582,8 +581,6 @@ def test_github_draft_stages_without_python_package_init(
     release_mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     for rel_path in release_mod.VERSION_BUMP_FILES:
-        if rel_path == "src/conflua/__init__.py":
-            continue
         full = tmp_path / rel_path
         full.parent.mkdir(parents=True, exist_ok=True)
         full.write_text("x", encoding="utf-8")
@@ -617,4 +614,3 @@ def test_github_draft_stages_without_python_package_init(
     assert code == 0
     add_cmd = next(cmd for cmd in commands if cmd[:3] == ["git", "add", "--"])
     assert "Cargo.toml" in add_cmd
-    assert "src/conflua/__init__.py" not in add_cmd

@@ -34,7 +34,7 @@ GATE_BIN_EXT := $(if $(filter Windows_NT,$(OS)),.exe,)
 	test test-python test-web test-rust \
 	web web-build webapi migrate doc desktop install uninstall \
 	desktop-build desktop-bundle desktop-smoke \
-	gate-test gate-build portal-build \
+	gate-test gate-stress gate-build portal-build \
 	android-deps android-sync android-test android-build android-install \
 	version
 
@@ -58,6 +58,7 @@ help:
 	@printf "  make desktop-smoke [target_arch=x64|amd64|arm64] Validate an existing desktop package and run single-process desktop + CLI + MCP smoke checks\n"
 	@printf "\nGate & Portal:\n"
 	@printf "  make gate-test             Run Rust unit, integration, and protocol tests for the public Gate proxy\n"
+	@printf "  make gate-stress           Run ignored stress and stability tests for the public Gate proxy on demand\n"
 	@printf "  make gate-build            Build the standalone Rust Gate binary into build/\n"
 	@printf "  make portal-build          Build the bilingual static Gate portal into portal/dist/\n"
 	@printf "\nAndroid:\n"
@@ -117,10 +118,12 @@ web-build:
 	cd web && node --max-old-space-size=4096 ./node_modules/vite/bin/vite.js build --mode release
 
 webapi:
+	cargo build --locked -p conflua-cli
 	cargo run --locked -p conflua-server
 
 desktop:
 	cd web && $(PNPM) build
+	cargo build --locked -p conflua-cli
 	cargo run --manifest-path desktop/Cargo.toml --locked
 
 migrate:
@@ -169,6 +172,9 @@ desktop-smoke:
 
 gate-test:
 	cargo test -p conflua-protocol -p conflua-gate --locked
+
+gate-stress:
+	cargo test -p conflua-gate --test stress_and_stability --locked -- --ignored
 
 gate-build:
 	mkdir -p build

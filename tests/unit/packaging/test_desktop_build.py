@@ -775,7 +775,6 @@ def test_project_version_checks_tauri_config_and_cargo_toml(
     monkeypatch.setattr(binary, "ROOT", tmp_path)
     monkeypatch.delenv("CI_COMMIT_TAG", raising=False)
     monkeypatch.delenv("GITHUB_REF_TYPE", raising=False)
-    assert not (tmp_path / "src/conflua/__init__.py").exists()
     assert binary.project_version() == "0.48.2"
 
     (tmp_path / "desktop/tauri.conf.json").write_text(
@@ -1432,7 +1431,6 @@ def test_default_rust_sidecar_builds_flat_internal_resources_and_checks_openssl(
     ]
     backend_internal = app_bundle / "Contents" / "Resources" / "backend" / "_internal"
     assert (backend_internal / "resources" / "web" / "dist" / "index.html").is_file()
-    assert not (backend_internal / "conflua" / "logging.yaml").exists()
 
     # verify_macos_no_openssl_linkage rejects dynamic libssl/libcrypto
     bad_otool = subprocess.CompletedProcess(
@@ -1686,8 +1684,6 @@ def test_sign_macos_app_bundle_inside_out_p12_dev_id_and_adhoc(
     ):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
-    symlink_lib = dylib.parent / "libfoo-link.dylib"
-    symlink_lib.symlink_to(dylib.name)
 
     p12 = tmp_path / "data" / "conflua-macos-codesign.p12"
     p12.parent.mkdir(parents=True)
@@ -1765,6 +1761,75 @@ def test_sign_macos_app_bundle_inside_out_p12_dev_id_and_adhoc(
         "io.github.leoninew.conflua",
         str(app),
     ]
+
+
+def test_discover_macos_signing_targets_skips_symlink_entries(
+    binary: ModuleType, tmp_path: Path, monkeypatch: MonkeyPatch
+) -> None:
+    app = tmp_path / "dist" / "Conflua.app"
+    main_exe = app / "Contents" / "MacOS" / "conflua"
+    sidecar = app / "Contents" / "Resources" / "backend" / "conflua-cli"
+    internal = app / "Contents" / "Resources" / "backend" / "_internal"
+    real_fw = internal / "Foo.framework"
+    symlink_fw = internal / "FooLink.framework"
+    dylib = internal / "libfoo.dylib"
+    symlink_lib = internal / "libfoo-link.dylib"
+    real_fw.mkdir(parents=True)
+    symlink_fw.mkdir(parents=True)
+    for path, content in (
+        (main_exe, b"\xcf\xfa\xed\xfe" + b"\x00" * 16),
+        (sidecar, b"\xcf\xfa\xed\xfe" + b"\x00" * 16),
+        (dylib, b"\xce\xfa\xed\xfe" + b"\x00" * 16),
+        (symlink_lib, b"\xce\xfa\xed\xfe" + b"\x00" * 16),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+
+    # Simulate symlink entries without requiring OS symlink privileges (e.g. unprivileged Windows).
+    real_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        return self in {symlink_lib, symlink_fw} or real_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", fake_is_symlink)
+
+    macho_files, nested_bundles, found_sidecar, found_main = binary.discover_macos_signing_targets(
+        app
+    )
+    assert macho_files == [dylib]
+    assert nested_bundles == [real_fw]
+    assert found_sidecar == sidecar
+    assert found_main == main_exe
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink discovery test")
+def test_discover_macos_signing_targets_skips_real_posix_symlinks(
+    binary: ModuleType, tmp_path: Path
+) -> None:
+    app = tmp_path / "dist" / "Conflua.app"
+    main_exe = app / "Contents" / "MacOS" / "conflua"
+    sidecar = app / "Contents" / "Resources" / "backend" / "conflua-cli"
+    internal = app / "Contents" / "Resources" / "backend" / "_internal"
+    real_fw = internal / "Foo.framework"
+    dylib = internal / "libfoo.dylib"
+    real_fw.mkdir(parents=True)
+    for path, content in (
+        (main_exe, b"\xcf\xfa\xed\xfe" + b"\x00" * 16),
+        (sidecar, b"\xcf\xfa\xed\xfe" + b"\x00" * 16),
+        (dylib, b"\xce\xfa\xed\xfe" + b"\x00" * 16),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    (internal / "libfoo-link.dylib").symlink_to(dylib.name)
+    (internal / "FooLink.framework").symlink_to(real_fw.name)
+
+    macho_files, nested_bundles, found_sidecar, found_main = binary.discover_macos_signing_targets(
+        app
+    )
+    assert macho_files == [dylib]
+    assert nested_bundles == [real_fw]
+    assert found_sidecar == sidecar
+    assert found_main == main_exe
 
 
 def test_verify_macos_code_signature_enforces_strict_and_certificate_dr(
@@ -2010,6 +2075,10 @@ def test_cross_compile_macos_amd64_on_arm64_builds_from_target_triple(
             shell_out.write_bytes(b"x86-64-shell")
             shell_out.chmod(0o755)
 
+    def fake_icon(_source: Path, target: Path) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"icns-stub")
+
     monkeypatch.setattr(
         binary,
         "sign_macos_app_bundle",
@@ -2023,6 +2092,7 @@ def test_cross_compile_macos_amd64_on_arm64_builds_from_target_triple(
         which=lambda name, path=None: f"/tools/{name}" if name == "cargo" else None,
         system="macos",
         version=version,
+        icon_generator=fake_icon,
         macos_signing=binary.MacosSigningConfig(mode="adhoc"),
         cargo_target="x86_64-apple-darwin",
     )
