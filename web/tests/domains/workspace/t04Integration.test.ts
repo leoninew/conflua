@@ -1,11 +1,14 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createSSRApp, effectScope, h } from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import ExternalEditorSettingsCard from "@/domains/settings/ExternalEditorSettingsCard.vue";
 import WorkspaceEditorStage from "@/domains/workspace/WorkspaceEditorStage.vue";
 import { useWorkspaceMultiRoot } from "@/domains/workspace/useWorkspaceMultiRoot";
+import { resolveDesktopOpenErrorKey } from "@/domains/workspace/workspaceContextMenu";
 import { WORKSPACE_I18N_KEYS } from "@/domains/workspace/workspaceI18n";
 import { createAppI18n } from "@/i18n";
 import en from "@/i18n/en";
@@ -13,8 +16,11 @@ import zhCN from "@/i18n/zh-CN";
 import {
   formatExternalEditorLabel,
   openWorkspaceInEditor,
+  openWorkspaceInExplorer,
+  openWorkspaceInTerminal,
   resetDesktopShellUxForTest,
 } from "@/services/desktopShellUx";
+import * as desktopBridgeModule from "@/services/shell/desktopBridge";
 import {
   isEventInMonacoEditor,
   registerKeyboardShortcut,
@@ -217,5 +223,94 @@ describe("T04 workspace integration", () => {
     expect(html).toContain("Windsurf");
     expect(html).toContain("自定义");
     expect(html).toContain('data-field="externalEditorCommand"');
+  });
+
+  it("includes all 33 workspace.contextMenu.* keys in both locales and wires RoomPage local/quote/lightbox actions", async () => {
+    const contextMenuKeys = WORKSPACE_I18N_KEYS.filter((key) =>
+      key.startsWith("workspace.contextMenu."),
+    );
+    expect(contextMenuKeys).toHaveLength(33);
+    for (const key of contextMenuKeys) {
+      expect(getNestedValue(en as Record<string, unknown>, key), `en missing ${key}`).toBeTruthy();
+      expect(
+        getNestedValue(zhCN as Record<string, unknown>, key),
+        `zh-CN missing ${key}`,
+      ).toBeTruthy();
+    }
+
+    expect(resolveDesktopOpenErrorKey({ status: "unsupported", code: "editor_unavailable" })).toBe(
+      "externalEditor.unavailable",
+    );
+    expect(
+      resolveDesktopOpenErrorKey({ status: "unsupported", code: "terminal_unavailable" }),
+    ).toBe("desktopShell.openTerminalUnavailable");
+    expect(resolveDesktopOpenErrorKey({ status: "missing_path", code: "file_not_found" })).toBe(
+      "desktopShell.openPathMissing",
+    );
+    expect(resolveDesktopOpenErrorKey({ status: "not_found", code: "room_not_found" })).toBe(
+      "desktopShell.openPathMissing",
+    );
+    expect(resolveDesktopOpenErrorKey({ status: "error", code: "open_failed" })).toBe(
+      "desktopShell.openFailed",
+    );
+
+    const openExplorerSpy = vi.fn().mockResolvedValue({ status: "ok" });
+    const openTerminalSpy = vi.fn().mockResolvedValue({ status: "ok" });
+    const bridgeSpy = vi.spyOn(desktopBridgeModule, "getDesktopShellBridge").mockReturnValue({
+      open_workspace_in_explorer: openExplorerSpy,
+      open_workspace_in_terminal: openTerminalSpy,
+    });
+    vi.stubGlobal("window", {
+      __confluaDesktopShell: { kind: "tauri", apiVersion: 2 },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    resetDesktopShellUxForTest();
+
+    try {
+      await expect(
+        openWorkspaceInExplorer("room-1", "ch-wb", {
+          rootId: "channel:ch-wb",
+          relativePath: "src/main.rs",
+        }),
+      ).resolves.toEqual({ status: "ok" });
+      expect(openExplorerSpy).toHaveBeenCalledWith("room-1", "ch-wb", {
+        rootId: "channel:ch-wb",
+        relativePath: "src/main.rs",
+      });
+
+      await expect(
+        openWorkspaceInTerminal("room-1", "ch-wb", {
+          rootId: "channel:ch-wb",
+          relativePath: "src",
+        }),
+      ).resolves.toEqual({ status: "ok" });
+      expect(openTerminalSpy).toHaveBeenCalledWith("room-1", "ch-wb", {
+        rootId: "channel:ch-wb",
+        relativePath: "src",
+      });
+    } finally {
+      bridgeSpy.mockRestore();
+    }
+
+    const roomPageSource = readFileSync(
+      resolve(process.cwd(), "src/domains/room/RoomPage.vue"),
+      "utf-8",
+    );
+    for (const token of [
+      ':can-open-local-actions="canOpenLocalDesktopWorkspace"',
+      ':can-quote-to-chat="!isArchivedChannel"',
+      '@open-external="handleOpenWorkspaceExternal"',
+      '@open-external-root="handleOpenWorkspaceExternalRoot"',
+      '@open-explorer="handleOpenWorkspaceExplorer"',
+      '@open-terminal="handleOpenWorkspaceTerminal"',
+      '@quote-path="handleQuoteWorkspacePath"',
+      '@preview-image="handlePreviewWorkspaceImage"',
+      "formatWorkspacePathReference(path)",
+      'composerFocus.focusInChat({ kind: "insertText", text: formatted })',
+      "<ImageLightbox",
+    ]) {
+      expect(roomPageSource, `RoomPage.vue missing ${token}`).toContain(token);
+    }
   });
 });

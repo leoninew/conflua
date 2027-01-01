@@ -74,8 +74,14 @@
         :workspace="workspaceStore"
         :active-channel-id="currentChannelId"
         :show-external-ide-button="canOpenLocalDesktopWorkspace"
+        :can-open-local-actions="canOpenLocalDesktopWorkspace"
+        :can-quote-to-chat="!isArchivedChannel"
         :external-ide-label="externalIdeButtonLabel"
         @open-external-root="handleOpenWorkspaceExternalRoot"
+        @open-external="handleOpenWorkspaceExternal"
+        @open-explorer="handleOpenWorkspaceExplorer"
+        @open-terminal="handleOpenWorkspaceTerminal"
+        @quote-path="handleQuoteWorkspacePath"
       >
         <template #header-left>
           <div class="sidebar-mode-tabs" role="tablist">
@@ -156,8 +162,13 @@
       v-if="!mobile && sidebarView === 'files'"
       :workspace="workspaceStore"
       :show-external-ide-button="canOpenLocalDesktopWorkspace"
+      :can-open-local-actions="canOpenLocalDesktopWorkspace"
+      :can-quote-to-chat="!isArchivedChannel"
       :external-ide-label="externalIdeButtonLabel"
       @open-external="handleOpenWorkspaceExternal"
+      @open-explorer="handleOpenWorkspaceExplorer"
+      @quote-path="handleQuoteWorkspacePath"
+      @preview-image="handlePreviewWorkspaceImage"
     />
 
     <section
@@ -584,6 +595,12 @@
     :initial-entry="mobileViewerEntry"
     @close="closeMobileViewer"
   />
+  <ImageLightbox
+    :open="active && !mobile && workspaceLightboxOpen"
+    :images="workspaceLightboxImages"
+    :initial-index="0"
+    @close="closeWorkspaceLightbox"
+  />
 </template>
 
 <script setup lang="ts">
@@ -604,6 +621,8 @@
   import AppButton from "@/components/AppButton.vue";
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
+  import ImageLightbox from "@/components/ImageLightbox.vue";
+  import type { LightboxImage } from "@/components/imageLightboxState";
   import {
     MobileWorkspaceBrowser,
     MobileWorkspaceViewer,
@@ -617,6 +636,11 @@
     type MobileViewerEntry,
     type WorkspaceExternalOpenPayload,
   } from "@/domains/workspace";
+  import {
+    formatWorkspacePathReference,
+    resolveDesktopOpenErrorKey,
+    type WorkspaceLocalTargetPayload,
+  } from "@/domains/workspace/workspaceContextMenu";
   import { useOptionalDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
   import type { PullToRefreshPhase } from "@/composables/usePullToRefresh";
   import ChannelBar from "@/domains/channel/ChannelBar.vue";
@@ -692,6 +716,8 @@
     canOpenLocalDesktopWorkspace,
     formatExternalEditorLabel,
     openWorkspaceInEditor,
+    openWorkspaceInExplorer,
+    openWorkspaceInTerminal,
   } from "@/services/desktopShellUx";
   import { useNetworkStatus } from "@/services/networkStatus";
   import { activePeer } from "@/services/remoteContext";
@@ -1722,6 +1748,24 @@
     }
   }
 
+  const workspaceLightboxImage = ref<LightboxImage | null>(null);
+  const workspaceLightboxOpen = computed(() => workspaceLightboxImage.value !== null);
+  const workspaceLightboxImages = computed<LightboxImage[]>(() =>
+    workspaceLightboxImage.value ? [workspaceLightboxImage.value] : [],
+  );
+
+  function handlePreviewWorkspaceImage(payload: { src: string; alt: string }): void {
+    const src = payload.src.trim();
+    if (!src) {
+      return;
+    }
+    workspaceLightboxImage.value = { src, alt: payload.alt };
+  }
+
+  function closeWorkspaceLightbox(): void {
+    workspaceLightboxImage.value = null;
+  }
+
   async function openExternalEditorTarget(payload: {
     rootId: string;
     channelId: string | null;
@@ -1742,18 +1786,9 @@
         line: payload.line ?? null,
         column: payload.column ?? null,
       });
-      if (result.status === "ok") {
-        return;
+      if (result.status !== "ok") {
+        toasts.error({ key: resolveDesktopOpenErrorKey(result) });
       }
-      if (result.status === "unsupported" && result.code === "editor_unavailable") {
-        toasts.error({ key: "externalEditor.unavailable" });
-        return;
-      }
-      if (result.status === "missing_path" || result.status === "not_found") {
-        toasts.error({ key: "desktopShell.openPathMissing" });
-        return;
-      }
-      toasts.error({ key: "desktopShell.openFailed" });
     } catch {
       toasts.error({ key: "desktopShell.openFailed" });
     }
@@ -1778,6 +1813,54 @@
       channelId: payload.channelId,
       relativePath: null,
     });
+  }
+
+  async function handleOpenWorkspaceExplorer(payload: WorkspaceLocalTargetPayload): Promise<void> {
+    const roomId = currentRoomId.value;
+    if (!roomId || !canOpenLocalDesktopWorkspace.value) {
+      return;
+    }
+    try {
+      const result = await openWorkspaceInExplorer(roomId, payload.channelId, {
+        rootId: payload.rootId,
+        relativePath: payload.relativePath ?? null,
+      });
+      if (result.status !== "ok") {
+        toasts.error({ key: resolveDesktopOpenErrorKey(result) });
+      }
+    } catch {
+      toasts.error({ key: "desktopShell.openFailed" });
+    }
+  }
+
+  async function handleOpenWorkspaceTerminal(payload: WorkspaceLocalTargetPayload): Promise<void> {
+    const roomId = currentRoomId.value;
+    if (!roomId || !canOpenLocalDesktopWorkspace.value) {
+      return;
+    }
+    try {
+      const result = await openWorkspaceInTerminal(roomId, payload.channelId, {
+        rootId: payload.rootId,
+        relativePath: payload.relativePath ?? null,
+      });
+      if (result.status !== "ok") {
+        toasts.error({ key: resolveDesktopOpenErrorKey(result) });
+      }
+    } catch {
+      toasts.error({ key: "desktopShell.openFailed" });
+    }
+  }
+
+  function handleQuoteWorkspacePath(path: string): void {
+    if (isArchivedChannel.value) {
+      return;
+    }
+    const formatted = formatWorkspacePathReference(path);
+    if (!formatted) {
+      return;
+    }
+    sidebarView.value = "channels";
+    void composerFocus.focusInChat({ kind: "insertText", text: formatted });
   }
 
   function handleWorkspaceShortcuts(event: KeyboardEvent): void {
@@ -1876,15 +1959,21 @@
 
   onDeactivated(() => {
     cancelPendingWorkspaceLinkJump();
+    closeWorkspaceLightbox();
     memberActivityStore.setActiveScope(null);
   });
 
   onBeforeUnmount(() => {
     cancelPendingWorkspaceLinkJump();
+    closeWorkspaceLightbox();
     memberActivityStore.setActiveScope(null);
     mobileQuery.removeEventListener("change", syncMobileViewport);
     window.removeEventListener("keydown", handleWorkspaceShortcuts);
     androidShare.stop();
+  });
+
+  watch(currentRoomId, () => {
+    closeWorkspaceLightbox();
   });
 
   watch(isArchivedChannel, (archived) => {

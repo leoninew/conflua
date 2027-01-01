@@ -3,10 +3,14 @@ import { nextTick, watch, type Ref } from "vue";
 import type { RoomMainTab } from "@/domains/room/useRoomPanel";
 
 export type ComposerFocusTarget =
-  { kind: "editor" } | { kind: "member"; id: string } | { kind: "group"; id: string };
+  | { kind: "editor" }
+  | { kind: "insertText"; text: string }
+  | { kind: "member"; id: string }
+  | { kind: "group"; id: string };
 
 export interface ComposerFocusInstance {
   focus?: () => void;
+  insertText?: (text: string) => boolean;
   focusMember: (memberId: string) => Promise<void>;
   focusGroup: (groupId: string | null) => Promise<void>;
 }
@@ -23,12 +27,22 @@ export function useComposerFocus(options: {
 }) {
   let pendingTarget: ComposerFocusTarget | undefined;
 
+  function isReadonlyBlocked(target: ComposerFocusTarget): boolean {
+    return Boolean(
+      options.readonly?.value && (target.kind === "editor" || target.kind === "insertText"),
+    );
+  }
+
   function applyTarget(
     instance: ComposerFocusInstance,
     target: ComposerFocusTarget,
   ): Promise<void> {
     if (target.kind === "editor") {
       instance.focus?.();
+      return Promise.resolve();
+    }
+    if (target.kind === "insertText") {
+      instance.insertText?.(target.text);
       return Promise.resolve();
     }
     if (target.kind === "member") {
@@ -44,7 +58,7 @@ export function useComposerFocus(options: {
         !instance ||
         options.activeMainTab.value !== "chat" ||
         !pendingTarget ||
-        (pendingTarget.kind === "editor" && options.readonly?.value)
+        isReadonlyBlocked(pendingTarget)
       ) {
         return;
       }
@@ -56,7 +70,7 @@ export function useComposerFocus(options: {
   );
 
   async function focusInChat(target: ComposerFocusTarget): Promise<void> {
-    if (target.kind === "editor" && options.readonly?.value) {
+    if (isReadonlyBlocked(target)) {
       return;
     }
     if (options.activeMainTab.value === "chat" && options.composer.value) {
@@ -71,7 +85,7 @@ export function useComposerFocus(options: {
       options.activeMainTab.value === "chat" &&
       options.composer.value &&
       pendingTarget === target &&
-      !(target.kind === "editor" && options.readonly?.value)
+      !isReadonlyBlocked(target)
     ) {
       pendingTarget = undefined;
       await applyTarget(options.composer.value, target);

@@ -717,22 +717,77 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     }
   }
 
-  function closeTab(tabKey: string): void {
-    const index = tabs.value.findIndex((tab) => tab.key === tabKey);
-    if (index < 0) {
-      return;
-    }
+  function abortTabRequest(tabKey: string): void {
     const controller = tabAbortControllers.get(tabKey);
     if (controller) {
       controller.abort();
       releaseController(controller);
       tabAbortControllers.delete(tabKey);
     }
+  }
+
+  function closeTab(tabKey: string): void {
+    const index = tabs.value.findIndex((tab) => tab.key === tabKey);
+    if (index < 0) {
+      return;
+    }
+    abortTabRequest(tabKey);
     tabs.value.splice(index, 1);
     if (activeTabKey.value === tabKey) {
       const next = tabs.value[index] ?? tabs.value[index - 1] ?? null;
       activeTabKey.value = next ? next.key : null;
     }
+  }
+
+  function closeOtherTabs(tabKey: string): void {
+    const target = tabs.value.find((tab) => tab.key === tabKey);
+    if (!target) {
+      return;
+    }
+    for (const tab of tabs.value) {
+      if (tab.key !== tabKey) {
+        abortTabRequest(tab.key);
+      }
+    }
+    tabs.value = [target];
+    activeTabKey.value = target.key;
+  }
+
+  function closeTabsToRight(tabKey: string): void {
+    const index = tabs.value.findIndex((tab) => tab.key === tabKey);
+    if (index < 0 || index >= tabs.value.length - 1) {
+      return;
+    }
+    const removed = tabs.value.slice(index + 1);
+    const removedKeys = new Set(removed.map((tab) => tab.key));
+    for (const tab of removed) {
+      abortTabRequest(tab.key);
+    }
+    tabs.value = tabs.value.slice(0, index + 1);
+    if (activeTabKey.value && removedKeys.has(activeTabKey.value)) {
+      activeTabKey.value = tabKey;
+    }
+  }
+
+  function closeAllTabs(): void {
+    for (const tab of tabs.value) {
+      abortTabRequest(tab.key);
+    }
+    tabs.value = [];
+    activeTabKey.value = null;
+  }
+
+  function collapseRootSubdirs(rootId: string): void {
+    const prefix = `${rootId}\0`;
+    for (const key of Array.from(expandedDirKeys)) {
+      if (key.startsWith(prefix)) {
+        expandedDirKeys.delete(key);
+      }
+    }
+  }
+
+  async function refreshDir(rootId: string, path = ""): Promise<void> {
+    await loadDir(rootId, path, true);
   }
 
   async function refreshTab(tabKey: string): Promise<void> {
@@ -856,6 +911,11 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     openDiff,
     selectTab,
     closeTab,
+    closeOtherTabs,
+    closeTabsToRight,
+    closeAllTabs,
+    collapseRootSubdirs,
+    refreshDir,
     refreshTab,
     buildExternalOpenPayload,
     resetState,

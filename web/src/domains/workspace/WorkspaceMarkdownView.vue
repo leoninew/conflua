@@ -4,6 +4,7 @@
     class="ws-markdown-scroll"
     :class="{ 'is-mobile': mobile }"
     @click="onContentClick"
+    @contextmenu="onContentContextMenu"
   >
     <div v-if="!content.trim()" class="ws-markdown-empty">
       {{ t("workspace.markdown.empty") }}
@@ -160,7 +161,13 @@
 <script setup lang="ts">
   import { computed, ref, watch } from "vue";
 
+  import { openContextMenuFromEvent } from "@/services/contextMenu";
   import { copyText } from "@/utils/clipboard";
+  import {
+    buildWorkspaceMarkdownContextMenuItems,
+    copyWorkspaceText,
+    workspaceTextKeyLabel,
+  } from "./workspaceContextMenu";
   import { useWorkspaceText } from "./workspaceI18n";
 
   const props = withDefaults(
@@ -171,6 +178,10 @@
       rootId?: string;
       cacheKey?: string;
       mobile?: boolean;
+      canViewSource?: boolean;
+      canRefresh?: boolean;
+      canOpenLocalActions?: boolean;
+      externalIdeLabel?: string;
     }>(),
     {
       path: undefined,
@@ -178,12 +189,19 @@
       rootId: undefined,
       cacheKey: undefined,
       mobile: false,
+      canViewSource: false,
+      canRefresh: false,
+      canOpenLocalActions: false,
+      externalIdeLabel: "",
     },
   );
 
   const emit = defineEmits<{
     (e: "navigate-link", href: string): void;
     (e: "preview-image", payload: { src: string; alt: string }): void;
+    (e: "view-source"): void;
+    (e: "refresh"): void;
+    (e: "open-external"): void;
   }>();
 
   const t = useWorkspaceText();
@@ -255,6 +273,82 @@
         });
       }
     }
+  }
+
+  function normalizeEventTargetElement(target: EventTarget | null): Element | null {
+    if (typeof Element !== "undefined" && target instanceof Element) {
+      return target;
+    }
+    if (typeof Node !== "undefined" && target instanceof Node) {
+      return target.parentElement;
+    }
+    return null;
+  }
+
+  function isSelectionInsideContainer(
+    selection: Selection | null,
+    container: HTMLElement | null,
+  ): boolean {
+    if (!selection) {
+      return false;
+    }
+    if (!container || typeof container.contains !== "function") {
+      return true;
+    }
+    const { anchorNode, focusNode } = selection;
+    if (!anchorNode && !focusNode) {
+      return false;
+    }
+    const anchorInside = anchorNode ? container.contains(anchorNode) : true;
+    const focusInside = focusNode ? container.contains(focusNode) : true;
+    return anchorInside && focusInside;
+  }
+
+  function onContentContextMenu(event: MouseEvent): void {
+    if (props.mobile) {
+      return;
+    }
+    const target = normalizeEventTargetElement(event.target);
+    // Snapshot selection synchronously before the context menu opens and changes focus.
+    const selection =
+      typeof window !== "undefined" && typeof window.getSelection === "function"
+        ? window.getSelection()
+        : null;
+    const selectedText = isSelectionInsideContainer(selection, scrollRef.value)
+      ? (selection?.toString() ?? "")
+      : "";
+    const codeBlock = target?.closest<HTMLElement>(".ws-md-code-block") ?? null;
+    const codeEl = codeBlock?.querySelector<HTMLElement>("pre > code") ?? null;
+    const codeText = codeEl ? (codeEl.textContent ?? "") : null;
+    const img = target?.closest<HTMLImageElement>("img") ?? null;
+    const imageSrc = (img?.getAttribute("src") ?? "").trim();
+    const imageAlt = (img?.getAttribute("alt") ?? "").trim();
+
+    openContextMenuFromEvent(event, {
+      ariaLabel: workspaceTextKeyLabel(t, "workspace.contextMenu.markdownLabel"),
+      targetEl: selectedText.trim() ? null : (codeBlock ?? img ?? null),
+      items: buildWorkspaceMarkdownContextMenuItems({
+        selectedText,
+        codeText,
+        imageSrc,
+        canViewSource: props.canViewSource,
+        canRefresh: props.canRefresh,
+        canOpenLocalActions: props.canOpenLocalActions,
+        externalIdeLabel: props.externalIdeLabel,
+        translate: t,
+        onCopySelection: () => copyWorkspaceText(selectedText),
+        onCopyCode: () => copyWorkspaceText(codeText ?? ""),
+        onPreviewImage: () => {
+          if (imageSrc) {
+            emit("preview-image", { src: imageSrc, alt: imageAlt });
+          }
+        },
+        onCopyImageUrl: () => copyWorkspaceText(imageSrc),
+        onViewSource: () => emit("view-source"),
+        onRefresh: () => emit("refresh"),
+        onOpenExternalIde: () => emit("open-external"),
+      }),
+    });
   }
 </script>
 

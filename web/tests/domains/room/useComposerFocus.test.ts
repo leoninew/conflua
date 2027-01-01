@@ -7,6 +7,7 @@ import type { RoomMainTab } from "@/domains/room/useRoomPanel";
 function createComposerMock(): ComposerFocusInstance {
   return {
     focus: vi.fn(),
+    insertText: vi.fn(() => true),
     focusMember: vi.fn().mockResolvedValue(undefined),
     focusGroup: vi.fn().mockResolvedValue(undefined),
   };
@@ -86,6 +87,50 @@ describe("useComposerFocus", () => {
       composer.value = instance;
       await nextTick();
       expect(instance.focusMember).toHaveBeenCalledWith("m-1");
+    } finally {
+      scope.stop();
+    }
+  });
+
+  it("defers insertText until delayed composer mount after switching from tasks to chat and blocks readonly channels", async () => {
+    const activeMainTab = ref<RoomMainTab>("tasks");
+    const readonly = ref(false);
+    const instance = createComposerMock();
+    const composer = ref<ComposerFocusInstance | undefined>(undefined);
+
+    const scope = effectScope();
+    const focus = scope.run(() => useComposerFocus({ activeMainTab, composer, readonly }))!;
+    try {
+      await focus.focusInChat({ kind: "insertText", text: "`src/main.rs`" });
+      expect(activeMainTab.value).toBe("chat");
+      expect(instance.insertText).not.toHaveBeenCalled();
+
+      // Delayed TabsContent mount after the first nextTick invokes insertText once
+      composer.value = instance;
+      await nextTick();
+      expect(instance.insertText).toHaveBeenCalledOnce();
+      expect(instance.insertText).toHaveBeenCalledWith("`src/main.rs`");
+
+      // Immediate insert when already in chat and mounted
+      await focus.focusInChat({ kind: "insertText", text: "`README.md`" });
+      expect(instance.insertText).toHaveBeenCalledTimes(2);
+      expect(instance.insertText).toHaveBeenLastCalledWith("`README.md`");
+
+      // Readonly archived channel blocks both immediate and pending insertText
+      readonly.value = true;
+      activeMainTab.value = "tasks";
+      await focus.focusInChat({ kind: "insertText", text: "`blocked.ts`" });
+      expect(activeMainTab.value).toBe("tasks");
+      expect(instance.insertText).toHaveBeenCalledTimes(2);
+
+      // Readonly turning true while pending delayed mount prevents insertion
+      readonly.value = false;
+      composer.value = undefined;
+      await focus.focusInChat({ kind: "insertText", text: "`late.ts`" });
+      readonly.value = true;
+      composer.value = instance;
+      await nextTick();
+      expect(instance.insertText).toHaveBeenCalledTimes(2);
     } finally {
       scope.stop();
     }

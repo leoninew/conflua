@@ -33,6 +33,8 @@
           class="ws-group-header"
           :aria-expanded="isExpanded(group.rootId)"
           @click="workspace.toggleChangeRoot(group.rootId)"
+          @contextmenu="onChangeRootContextMenu($event, group)"
+          @keydown="onChangeRootContextMenuKeydown($event, group)"
         >
           <ChevronRight
             class="ws-chevron"
@@ -88,6 +90,8 @@
                 :class="{ 'is-selected': isSelected(group.rootId, file.path) }"
                 :title="file.path"
                 @click="emit('open-diff', { rootId: group.rootId, path: file.path })"
+                @contextmenu="onChangeFileContextMenu($event, group, file)"
+                @keydown="onChangeFileContextMenuKeydown($event, group, file)"
               >
                 <span class="ws-change-status" :data-tone="statusTone(file.status)">
                   {{ formatStatusLetter(file.status) }}
@@ -128,8 +132,21 @@
   import { AlertCircle, CheckCircle2, ChevronRight, GitBranch, LoaderCircle } from "@lucide/vue";
   import { computed } from "vue";
 
-  import type { WorkspaceRootChanges } from "@/services/workspaceFilesApi";
-  import type { WorkspaceMultiRootStore } from "./useWorkspaceMultiRoot";
+  import { openContextMenuFromEvent, openContextMenuFromKeyboard } from "@/services/contextMenu";
+  import type { WorkspaceChangedFile, WorkspaceRootChanges } from "@/services/workspaceFilesApi";
+  import type {
+    WorkspaceExternalOpenPayload,
+    WorkspaceMultiRootStore,
+  } from "./useWorkspaceMultiRoot";
+  import {
+    buildWorkspaceChangeFileContextMenuItems,
+    buildWorkspaceChangeRootContextMenuItems,
+    copyWorkspaceText,
+    isDeletedChangeStatus,
+    workspaceFileDisplayName,
+    workspaceNormalizedPath,
+    type WorkspaceLocalTargetPayload,
+  } from "./workspaceContextMenu";
   import { useWorkspaceText } from "./workspaceI18n";
   import {
     fileBaseName,
@@ -139,15 +156,36 @@
     summarizeRootChanges,
   } from "./workspacePaths";
 
-  const props = defineProps<{
-    workspace: WorkspaceMultiRootStore;
-  }>();
+  const props = withDefaults(
+    defineProps<{
+      workspace: WorkspaceMultiRootStore;
+      showExternalIdeButton?: boolean;
+      canOpenLocalActions?: boolean;
+      canQuoteToChat?: boolean;
+      externalIdeLabel?: string;
+    }>(),
+    {
+      showExternalIdeButton: false,
+      canOpenLocalActions: undefined,
+      canQuoteToChat: true,
+      externalIdeLabel: "",
+    },
+  );
 
   const emit = defineEmits<{
     (e: "open-diff", payload: { rootId: string; path: string }): void;
+    (e: "open-external-root", payload: { rootId: string; channelId: string | null }): void;
+    (e: "open-external", payload: WorkspaceExternalOpenPayload): void;
+    (e: "open-explorer", payload: WorkspaceLocalTargetPayload): void;
+    (e: "open-terminal", payload: WorkspaceLocalTargetPayload): void;
+    (e: "quote-path", path: string): void;
   }>();
 
   const t = useWorkspaceText();
+
+  const effectiveCanOpenLocalActions = computed(
+    () => props.canOpenLocalActions ?? props.showExternalIdeButton,
+  );
 
   const isGloballyClean = computed(() => {
     const groups = props.workspace.rootChanges.value;
@@ -170,6 +208,100 @@
     return Boolean(
       active && active.viewKind === "diff" && active.rootId === rootId && active.path === path,
     );
+  }
+
+  function buildChangeRootMenuOptions(group: WorkspaceRootChanges) {
+    return {
+      ariaLabel: group.rootLabel,
+      items: buildWorkspaceChangeRootContextMenuItems({
+        canOpenLocalActions: effectiveCanOpenLocalActions.value,
+        externalIdeLabel: props.externalIdeLabel,
+        translate: t,
+        onRefreshChanges: () => props.workspace.loadChanges(),
+        onOpenExternalIde: () =>
+          emit("open-external-root", {
+            rootId: group.rootId,
+            channelId: group.channelId ?? null,
+          }),
+        onOpenInExplorer: () =>
+          emit("open-explorer", {
+            rootId: group.rootId,
+            channelId: group.channelId ?? null,
+            relativePath: null,
+          }),
+        onOpenInTerminal: () =>
+          emit("open-terminal", {
+            rootId: group.rootId,
+            channelId: group.channelId ?? null,
+            relativePath: null,
+          }),
+      }),
+    };
+  }
+
+  function onChangeRootContextMenu(event: MouseEvent, group: WorkspaceRootChanges): void {
+    openContextMenuFromEvent(event, buildChangeRootMenuOptions(group));
+  }
+
+  function onChangeRootContextMenuKeydown(event: KeyboardEvent, group: WorkspaceRootChanges): void {
+    openContextMenuFromKeyboard(event, buildChangeRootMenuOptions(group));
+  }
+
+  function buildChangeFileMenuOptions(group: WorkspaceRootChanges, file: WorkspaceChangedFile) {
+    const normalized = workspaceNormalizedPath(file.path);
+    const isDeleted = isDeletedChangeStatus(file.status);
+    return {
+      ariaLabel: workspaceFileDisplayName(normalized),
+      items: buildWorkspaceChangeFileContextMenuItems({
+        status: file.status,
+        canQuoteToChat: props.canQuoteToChat,
+        canOpenLocalActions: effectiveCanOpenLocalActions.value,
+        externalIdeLabel: props.externalIdeLabel,
+        translate: t,
+        onOpenDiff: () => emit("open-diff", { rootId: group.rootId, path: file.path }),
+        onViewSourceFile: () => {
+          if (!isDeleted) {
+            props.workspace.openFile(group.rootId, file.path, { viewKind: "source" });
+          }
+        },
+        onCopyRelativePath: () => copyWorkspaceText(normalized),
+        onQuotePath: () => emit("quote-path", normalized),
+        onOpenExternalIde: () => {
+          if (!isDeleted) {
+            emit("open-external", {
+              rootId: group.rootId,
+              channelId: group.channelId ?? null,
+              path: normalized,
+            });
+          }
+        },
+        onRevealInExplorer: () => {
+          if (!isDeleted) {
+            emit("open-explorer", {
+              rootId: group.rootId,
+              channelId: group.channelId ?? null,
+              relativePath: normalized,
+            });
+          }
+        },
+      }),
+    };
+  }
+
+  function onChangeFileContextMenu(
+    event: MouseEvent,
+    group: WorkspaceRootChanges,
+    file: WorkspaceChangedFile,
+  ): void {
+    openContextMenuFromEvent(event, buildChangeFileMenuOptions(group, file));
+  }
+
+  function onChangeFileContextMenuKeydown(
+    event: KeyboardEvent,
+    group: WorkspaceRootChanges,
+    file: WorkspaceChangedFile,
+  ): void {
+    openContextMenuFromKeyboard(event, buildChangeFileMenuOptions(group, file));
   }
 </script>
 
