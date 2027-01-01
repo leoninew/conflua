@@ -65,4 +65,4 @@ USER gate
 EXPOSE 8443
 
 ENTRYPOINT ["/usr/local/bin/gate"]
-CMD ["serve", "--static-dir", "/srv/conflua/web/dist", "--portal-dir", "/srv/conflua/portal", "--docs-dir", "/srv/conflua/docs", "--instances-file", "/var/lib/conflua-gate/instances.json"]
+CMD ["serve", "--static-dir", "/srv/conflua/web/dist", "--portal-dir", "/srv/conflua/portal", "--docs-dir", "/srv/conflua/docs", "--db-file", "/var/lib/conflua-gate/gate.db", "--instances-file", "/var/lib/conflua-gate/instances.json"]

@@ -29,7 +29,7 @@ cd .. && make gate-build
   --public-origin https://conflua.example.com \
   --trusted-proxy \
   --static-dir ./web/dist \
-  --instances-file ./gate-instances.json
+  --db-file ./gate.db
 ```
 
 ### 方式 B：网关直接挂证书
@@ -41,26 +41,27 @@ cd .. && make gate-build
   --tls-cert /path/to/fullchain.pem \
   --tls-key /path/to/privkey.pem \
   --static-dir ./web/dist \
-  --instances-file ./gate-instances.json
+  --db-file ./gate.db
 ```
 
 > 仅限本机临时调试时，可加 `--allow-insecure-http` 允许明文 HTTP。
 
 ## 3. 控制哪些电脑可以接入
 
-- **默认自动注册（`--auto-register=true`）**：你的电脑第一次连上自建网关时自动登记到 `--instances-file`，适合个人使用。
+- **默认自动注册（`--auto-register=true`）**：你的电脑第一次连上自建网关时自动登记到 SQLite 数据库（`--db-file`，默认 `./gate.db`，WAL 模式），适合个人使用。
+- **旧版 `instances.json` 平滑升级**：如果此前使用 `--instances-file ./gate-instances.json`，升级后可继续传入 `--instances-file`（或同时传 `--db-file ./gate.db --instances-file ./gate-instances.json`），首次启动会自动幂等导入已有设备凭证到 SQLite，原 JSON 文件保留不动。
 - **只允许预先登记的电脑**：启动时加 `--auto-register=false`，然后用子命令手工增删：
 
 ```bash
-./build/gate instance add    ...
-./build/gate instance list   --instances-file ./gate-instances.json
-./build/gate instance rotate ...
-./build/gate instance revoke ...
+./build/gate device add    ...
+./build/gate device list   --db-file ./gate.db
+./build/gate device rotate ...
+./build/gate device revoke ...
 ```
 
 ## 4. 只读运行总览页（可选）
 
-如果希望在浏览器里查看接入该网关的电脑在线状态、Conflua 版本分布与平台/架构分布（无需登录服务器敲 `instance list`），可通过环境变量或配置文件同时启用**自定义隐蔽路径**和**管理员口令**（未配置时默认完全关闭，不暴露任何入口）：
+如果希望在浏览器里查看接入该网关的设备在线状态、Conflua 版本分布与平台/架构分布（无需登录服务器敲 `device list`），可通过环境变量或配置文件同时启用**自定义隐蔽路径**和**管理员口令**（未配置时默认完全关闭，不暴露任何入口）：
 
 ```bash
 export CONFLUA_GATE_ADMIN_PATH="/_ops/your-secret-path"

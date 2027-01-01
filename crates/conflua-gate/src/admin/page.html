@@ -566,6 +566,23 @@
       font-size: 0.875rem;
     }
 
+    .pagination-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-block-start: 0.85rem;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+    }
+
+    .pagination-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
     @container (width < 720px) {
       table,
       thead,
@@ -650,7 +667,7 @@
   <main id="dashboard-view" class="page-shell" hidden>
     <header class="topbar">
       <div class="title-block">
-        <h1 id="dash-title">Gate 实例与版本总览</h1>
+        <h1 id="dash-title">Gate 设备与版本总览</h1>
         <span id="gate-version-pill" class="meta-pill mono">Gate</span>
         <span id="generated-at-pill" class="meta-pill num">—</span>
       </div>
@@ -674,7 +691,7 @@
         <div id="kpi-online-sub" class="kpi-sub"></div>
       </div>
       <div class="card">
-        <div id="kpi-active-label" class="kpi-label">活跃注册实例</div>
+        <div id="kpi-active-label" class="kpi-label">活跃设备</div>
         <div id="kpi-active-val" class="kpi-value">0</div>
         <div id="kpi-active-sub" class="kpi-sub"></div>
       </div>
@@ -684,7 +701,7 @@
         <div id="kpi-unknown-sub" class="kpi-sub"></div>
       </div>
       <div class="card">
-        <div id="kpi-revoked-label" class="kpi-label">已吊销实例</div>
+        <div id="kpi-revoked-label" class="kpi-label">已吊销设备</div>
         <div id="kpi-revoked-val" class="kpi-value">0</div>
         <div id="kpi-revoked-sub" class="kpi-sub"></div>
       </div>
@@ -709,8 +726,8 @@
 
     <section class="card">
       <div class="section-header">
-        <h2 id="instances-heading">实例明细</h2>
-        <span id="instances-count" class="section-hint num">0</span>
+        <h2 id="devices-heading">设备明细</h2>
+        <span id="devices-count" class="section-hint num">0</span>
       </div>
       <div class="toolbar">
         <div class="filter-group" role="group" aria-label="Status filter">
@@ -725,9 +742,9 @@
         </div>
       </div>
       <div id="active-chips" class="active-chips" hidden></div>
-      <div tabindex="0" role="region" aria-labelledby="instances-heading" class="table-wrapper">
+      <div tabindex="0" role="region" aria-labelledby="devices-heading" class="table-wrapper">
         <table>
-          <caption id="instances-caption">Gate 实例明细列表</caption>
+          <caption id="devices-caption">Gate 注册设备明细列表</caption>
           <thead>
             <tr>
               <th scope="col" id="col-device">设备 ID</th>
@@ -739,10 +756,17 @@
               <th scope="col" id="col-created">登记时间</th>
             </tr>
           </thead>
-          <tbody id="instances-tbody"></tbody>
+          <tbody id="devices-tbody"></tbody>
         </table>
       </div>
-      <div id="instances-empty" class="empty-state" hidden></div>
+      <div id="devices-empty" class="empty-state" hidden></div>
+      <nav id="pagination-bar" class="pagination-bar" aria-label="Pagination" hidden>
+        <span id="pagination-info" class="num"></span>
+        <div class="pagination-actions">
+          <button id="prev-page-btn" type="button">上一页</button>
+          <button id="next-page-btn" type="button">下一页</button>
+        </div>
+      </nav>
     </section>
   </main>
 
@@ -753,7 +777,7 @@
 
       const I18N = {
         zh: {
-          pageTitle: "Gate 实例与版本总览",
+          pageTitle: "Gate 设备与版本总览",
           loginTitle: "Gate 运行总览",
           loginSubtitle: "仅限管理员只读访问，请输入访问口令。",
           tokenLabel: "管理员口令",
@@ -766,16 +790,16 @@
           authFailed: "口令无效或会话已过期。",
           rateLimited: "尝试过于频繁，请稍后再试。",
           networkError: "请求失败，请检查网络连接。",
-          dashTitle: "Gate 实例与版本总览",
+          dashTitle: "Gate 设备与版本总览",
           autoRefresh: "自动刷新 (15s)",
           refresh: "刷新",
           refreshing: "刷新中...",
           logout: "退出",
           langBtn: "EN",
           kpiOnline: "当前在线",
-          kpiActive: "活跃注册实例",
+          kpiActive: "活跃设备",
           kpiUnknown: "未上报版本（旧版）",
-          kpiRevoked: "已吊销实例",
+          kpiRevoked: "已吊销设备",
           streamsSub: (n) => `活跃代理流：${n}`,
           offlineSub: (n) => `离线：${n}`,
           unknownOnlineSub: (n) => `其中在线：${n}`,
@@ -784,8 +808,8 @@
           platformsHeading: "平台与架构分布",
           clickVersionHint: "点击按版本筛选",
           clickPlatformHint: "点击按平台筛选",
-          instancesHeading: "实例明细",
-          instancesCaption: "Gate 实例明细列表",
+          devicesHeading: "设备明细",
+          devicesCaption: "Gate 注册设备明细列表",
           searchPlaceholder: "搜索设备 ID...",
           filterAll: "全部",
           filterOnline: "在线",
@@ -805,13 +829,16 @@
           unknownLabel: "未上报（旧版）",
           onlineTotal: (on, tot) => `${on} 在线 / ${tot} 活跃`,
           showingCount: (shown, total) => `${shown} / ${total}`,
-          emptyBuckets: "暂无活跃实例数据",
-          emptyInstances: "没有符合当前筛选条件的实例",
+          emptyBuckets: "暂无活跃设备数据",
+          emptyDevices: "没有符合当前筛选条件的设备",
           clearFilter: (label) => `清除筛选：${label} ×`,
           updatedPrefix: "更新于 ",
+          prevPage: "上一页",
+          nextPage: "下一页",
+          pageRange: (start, end, total) => `第 ${start}–${end} 条 / 共 ${total} 条`,
         },
         en: {
-          pageTitle: "Gate Instances & Versions",
+          pageTitle: "Gate Devices & Versions",
           loginTitle: "Gate Overview",
           loginSubtitle: "Read-only administrator console. Enter your access token.",
           tokenLabel: "Administrator Token",
@@ -824,26 +851,26 @@
           authFailed: "Invalid token or expired session.",
           rateLimited: "Too many failed attempts; retry later.",
           networkError: "Request failed. Check your connection.",
-          dashTitle: "Gate Instances & Versions",
+          dashTitle: "Gate Devices & Versions",
           autoRefresh: "Auto-refresh (15s)",
           refresh: "Refresh",
           refreshing: "Refreshing...",
           logout: "Sign Out",
           langBtn: "中文",
           kpiOnline: "Online Now",
-          kpiActive: "Active Instances",
+          kpiActive: "Active Devices",
           kpiUnknown: "Unknown / Legacy",
-          kpiRevoked: "Revoked",
+          kpiRevoked: "Revoked Devices",
           streamsSub: (n) => `Active streams: ${n}`,
           offlineSub: (n) => `Offline: ${n}`,
           unknownOnlineSub: (n) => `Online: ${n}`,
-          totalSub: (n) => `Total records: ${n}`,
+          totalSub: (n) => `Total devices: ${n}`,
           versionsHeading: "Version Breakdown",
           platformsHeading: "Platform & Arch",
           clickVersionHint: "Click to filter by version",
           clickPlatformHint: "Click to filter by platform",
-          instancesHeading: "Instances",
-          instancesCaption: "Gate registered instances",
+          devicesHeading: "Devices",
+          devicesCaption: "Gate registered devices",
           searchPlaceholder: "Search device ID...",
           filterAll: "All",
           filterOnline: "Online",
@@ -863,10 +890,13 @@
           unknownLabel: "unknown (legacy)",
           onlineTotal: (on, tot) => `${on} online / ${tot} active`,
           showingCount: (shown, total) => `${shown} / ${total}`,
-          emptyBuckets: "No active instances yet",
-          emptyInstances: "No instances match the current filters",
+          emptyBuckets: "No active devices yet",
+          emptyDevices: "No devices match the current filters",
           clearFilter: (label) => `Clear: ${label} ×`,
           updatedPrefix: "Updated ",
+          prevPage: "Previous",
+          nextPage: "Next",
+          pageRange: (start, end, total) => `Showing ${start}–${end} of ${total}`,
         },
       };
 
@@ -876,6 +906,10 @@
       let versionFilter = null;
       let platformFilter = null;
       let searchQuery = "";
+      let pageLimit = 100;
+      let pageOffset = 0;
+      let searchDebounceTimer = null;
+      let activeFetchSeq = 0;
       let refreshTimer = null;
 
       const el = (id) => document.getElementById(id);
@@ -892,6 +926,10 @@
       const refreshBtn = el("refresh-btn");
       const logoutBtn = el("logout-btn");
       const langToggleBtn = el("lang-toggle-btn");
+      const paginationBar = el("pagination-bar");
+      const paginationInfo = el("pagination-info");
+      const prevPageBtn = el("prev-page-btn");
+      const nextPageBtn = el("next-page-btn");
 
       const t = () => I18N[lang];
 
@@ -934,8 +972,8 @@
         el("versions-hint").textContent = dict.clickVersionHint;
         el("platforms-heading").textContent = dict.platformsHeading;
         el("platforms-hint").textContent = dict.clickPlatformHint;
-        el("instances-heading").textContent = dict.instancesHeading;
-        el("instances-caption").textContent = dict.instancesCaption;
+        el("devices-heading").textContent = dict.devicesHeading;
+        el("devices-caption").textContent = dict.devicesCaption;
         searchInput.placeholder = dict.searchPlaceholder;
         el("col-device").textContent = dict.colDevice;
         el("col-status").textContent = dict.colStatus;
@@ -944,6 +982,8 @@
         el("col-streams").textContent = dict.colStreams;
         el("col-last-seen").textContent = dict.colLastSeen;
         el("col-created").textContent = dict.colCreated;
+        prevPageBtn.textContent = dict.prevPage;
+        nextPageBtn.textContent = dict.nextPage;
 
         const filterLabels = {
           all: dict.filterAll,
@@ -960,6 +1000,11 @@
 
       function showLogin(errorText) {
         stopAutoRefresh();
+        if (searchDebounceTimer !== null) {
+          clearTimeout(searchDebounceTimer);
+          searchDebounceTimer = null;
+        }
+        activeFetchSeq += 1;
         dashboardView.hidden = true;
         loginView.hidden = false;
         if (errorText) {
@@ -1052,16 +1097,18 @@
             label: versionFilter === "unknown" ? dict.unknownLabel : versionFilter,
             clear: () => {
               versionFilter = null;
-              renderOverview();
+              pageOffset = 0;
+              void loadOverview(false);
             },
           });
         }
         if (platformFilter !== null) {
           entries.push({
-            label: platformFilter,
+            label: `${platformFilter.platform} / ${platformFilter.arch}`,
             clear: () => {
               platformFilter = null;
-              renderOverview();
+              pageOffset = 0;
+              void loadOverview(false);
             },
           });
         }
@@ -1088,14 +1135,14 @@
         el("gate-version-pill").textContent = `Gate v${overviewData.gateVersion}`;
         el("generated-at-pill").textContent = `${dict.updatedPrefix}${formatTime(overviewData.generatedAt)}`;
 
-        el("kpi-online-val").textContent = String(s.onlineInstances);
+        el("kpi-online-val").textContent = String(s.onlineDevices);
         el("kpi-online-sub").textContent = dict.streamsSub(s.totalActiveStreams);
-        el("kpi-active-val").textContent = String(s.activeInstances);
-        el("kpi-active-sub").textContent = dict.offlineSub(s.offlineInstances);
+        el("kpi-active-val").textContent = String(s.activeDevices);
+        el("kpi-active-sub").textContent = dict.offlineSub(s.offlineDevices);
         el("kpi-unknown-val").textContent = String(s.unknownVersionTotal);
         el("kpi-unknown-sub").textContent = dict.unknownOnlineSub(s.unknownVersionOnline);
-        el("kpi-revoked-val").textContent = String(s.revokedInstances);
-        el("kpi-revoked-sub").textContent = dict.totalSub(s.totalInstances);
+        el("kpi-revoked-val").textContent = String(s.revokedDevices);
+        el("kpi-revoked-sub").textContent = dict.totalSub(s.totalDevices);
 
         const versionItems = overviewData.versions.map((v) => ({
           key: v.version,
@@ -1103,11 +1150,15 @@
           onlineCount: v.onlineCount,
           totalCount: v.totalCount,
         }));
-        renderBuckets("versions-list", versionItems, s.activeInstances, versionFilter, (key) => {
+        renderBuckets("versions-list", versionItems, s.activeDevices, versionFilter, (key) => {
           versionFilter = versionFilter === key ? null : key;
-          renderOverview();
+          pageOffset = 0;
+          void loadOverview(false);
         });
 
+        const activePlatKey = platformFilter
+          ? platformKey(platformFilter.platform, platformFilter.arch)
+          : null;
         const platformItems = overviewData.platforms.map((p) => {
           const k = platformKey(p.platform, p.arch);
           return {
@@ -1115,44 +1166,52 @@
             label: k,
             onlineCount: p.onlineCount,
             totalCount: p.totalCount,
+            raw: { platform: p.platform, arch: p.arch },
           };
         });
-        renderBuckets("platforms-list", platformItems, s.activeInstances, platformFilter, (key) => {
-          platformFilter = platformFilter === key ? null : key;
-          renderOverview();
+        renderBuckets("platforms-list", platformItems, s.activeDevices, activePlatKey, (key) => {
+          const matched = platformItems.find((p) => p.key === key);
+          platformFilter = activePlatKey === key || !matched ? null : matched.raw;
+          pageOffset = 0;
+          void loadOverview(false);
         });
 
         renderActiveChips();
 
-        const needle = searchQuery.trim().toLowerCase();
-        const filtered = overviewData.instances.filter((item) => {
-          if (statusFilter === "online" && !item.online) return false;
-          if (statusFilter === "offline" && (item.online || item.status === "revoked")) return false;
-          if (statusFilter === "revoked" && item.status !== "revoked") return false;
-          if (statusFilter === "unknown" && (item.status === "revoked" || Boolean(item.appVersion))) {
-            return false;
-          }
-          const ver = item.appVersion || "unknown";
-          if (versionFilter !== null && (item.status === "revoked" || ver !== versionFilter)) {
-            return false;
-          }
-          const pKey = platformKey(item.platform, item.arch);
-          if (platformFilter !== null && (item.status === "revoked" || pKey !== platformFilter)) {
-            return false;
-          }
-          if (needle && !item.serverDeviceId.toLowerCase().includes(needle)) {
-            return false;
-          }
-          return true;
-        });
+        const filtered = overviewData.devices || [];
+        const page = overviewData.pagination || {
+          total: filtered.length,
+          limit: pageLimit,
+          offset: pageOffset,
+          hasMore: false,
+        };
 
-        el("instances-count").textContent = dict.showingCount(filtered.length, overviewData.instances.length);
-        const tbody = el("instances-tbody");
+        el("devices-count").textContent = dict.showingCount(page.total, s.totalDevices);
+        if (page.offset > 0 && filtered.length === 0) {
+          const nextOffset =
+            page.total > 0 ? Math.floor((page.total - 1) / Math.max(1, page.limit)) * page.limit : 0;
+          if (nextOffset !== pageOffset) {
+            pageOffset = nextOffset;
+            void loadOverview(false);
+            return;
+          }
+        }
+        if (filtered.length > 0 && (page.total > page.limit || page.offset > 0)) {
+          const start = page.offset + 1;
+          const end = page.offset + filtered.length;
+          paginationInfo.textContent = dict.pageRange(start, end, page.total);
+          prevPageBtn.disabled = page.offset <= 0;
+          nextPageBtn.disabled = !page.hasMore;
+          paginationBar.hidden = false;
+        } else {
+          paginationBar.hidden = true;
+        }
+        const tbody = el("devices-tbody");
         tbody.replaceChildren();
-        const emptyEl = el("instances-empty");
+        const emptyEl = el("devices-empty");
 
         if (!filtered.length) {
-          emptyEl.textContent = dict.emptyInstances;
+          emptyEl.textContent = dict.emptyDevices;
           emptyEl.hidden = false;
           return;
         }
@@ -1243,16 +1302,33 @@
         }
       }
 
+      function buildOverviewQuery() {
+        const params = new URLSearchParams();
+        if (statusFilter && statusFilter !== "all") params.set("status", statusFilter);
+        if (versionFilter !== null) params.set("version", versionFilter);
+        if (platformFilter !== null) {
+          params.set("platform", platformFilter.platform);
+          params.set("arch", platformFilter.arch);
+        }
+        const trimmedQ = searchQuery.trim();
+        if (trimmedQ) params.set("q", trimmedQ);
+        params.set("limit", String(pageLimit));
+        params.set("offset", String(pageOffset));
+        return `?${params.toString()}`;
+      }
+
       async function loadOverview(silentUnauth) {
+        const seq = ++activeFetchSeq;
         refreshBtn.disabled = true;
         refreshBtn.textContent = t().refreshing;
         try {
-          const resp = await fetch(apiUrl("/api/overview"), {
+          const resp = await fetch(apiUrl(`/api/overview${buildOverviewQuery()}`), {
             method: "GET",
             credentials: "same-origin",
             cache: "no-store",
             headers: { Accept: "application/json" },
           });
+          if (seq !== activeFetchSeq) return;
           if (resp.status === 401) {
             overviewData = null;
             showLogin(silentUnauth ? "" : t().authFailed);
@@ -1264,9 +1340,11 @@
             return;
           }
           overviewData = await resp.json();
+          if (seq !== activeFetchSeq) return;
           showDashboard();
           renderOverview();
         } catch {
+          if (seq !== activeFetchSeq) return;
           if (overviewData) {
             dashError.textContent = t().networkError;
             dashError.hidden = false;
@@ -1274,8 +1352,10 @@
             showLogin(silentUnauth ? "" : t().networkError);
           }
         } finally {
-          refreshBtn.disabled = false;
-          refreshBtn.textContent = t().refresh;
+          if (seq === activeFetchSeq) {
+            refreshBtn.disabled = false;
+            refreshBtn.textContent = t().refresh;
+          }
         }
       }
 
@@ -1334,6 +1414,11 @@
 
       logoutBtn.addEventListener("click", async () => {
         stopAutoRefresh();
+        if (searchDebounceTimer !== null) {
+          clearTimeout(searchDebounceTimer);
+          searchDebounceTimer = null;
+        }
+        activeFetchSeq += 1;
         try {
           await fetch(apiUrl("/api/logout"), {
             method: "POST",
@@ -1367,16 +1452,36 @@
       document.querySelectorAll(".filter-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           statusFilter = btn.dataset.filter || "all";
+          pageOffset = 0;
           document.querySelectorAll(".filter-btn").forEach((b) => {
             b.setAttribute("aria-pressed", String(b.dataset.filter === statusFilter));
           });
-          renderOverview();
+          void loadOverview(false);
         });
       });
 
       searchInput.addEventListener("input", () => {
         searchQuery = searchInput.value;
-        renderOverview();
+        pageOffset = 0;
+        if (searchDebounceTimer !== null) {
+          clearTimeout(searchDebounceTimer);
+        }
+        searchDebounceTimer = setTimeout(() => {
+          searchDebounceTimer = null;
+          void loadOverview(false);
+        }, 200);
+      });
+
+      prevPageBtn.addEventListener("click", () => {
+        if (pageOffset <= 0) return;
+        pageOffset = Math.max(0, pageOffset - pageLimit);
+        void loadOverview(false);
+      });
+
+      nextPageBtn.addEventListener("click", () => {
+        if (!overviewData || !overviewData.pagination || !overviewData.pagination.hasMore) return;
+        pageOffset += pageLimit;
+        void loadOverview(false);
       });
 
       applyStaticText();

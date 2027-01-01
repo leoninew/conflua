@@ -19,8 +19,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use crate::devices::TunnelClientMetadata;
 use crate::http_error::new_request_id;
-use crate::instances::TunnelClientMetadata;
 use crate::registry::stream::{StreamError, StreamHandle, StreamMessage};
 use crate::registry::{PairDecisionCallback, RegistryConfig};
 
@@ -173,13 +173,13 @@ impl TunnelSession {
 
     pub async fn send_control(&self, frame_bytes: Vec<u8>) -> Result<(), StreamError> {
         if self.is_closed() {
-            return Err(StreamError::InstanceOffline);
+            return Err(StreamError::DeviceOffline);
         }
         tokio::select! {
             biased;
-            _ = self.wait_done() => Err(StreamError::InstanceOffline),
+            _ = self.wait_done() => Err(StreamError::DeviceOffline),
             res = self.control_tx.send(frame_bytes) => {
-                res.map_err(|_| StreamError::InstanceOffline)
+                res.map_err(|_| StreamError::DeviceOffline)
             }
         }
     }
@@ -204,13 +204,13 @@ impl TunnelSession {
 
     pub async fn send_data(&self, frame_bytes: Vec<u8>) -> Result<(), StreamError> {
         if self.is_closed() {
-            return Err(StreamError::InstanceOffline);
+            return Err(StreamError::DeviceOffline);
         }
         tokio::select! {
             biased;
-            _ = self.wait_done() => Err(StreamError::InstanceOffline),
+            _ = self.wait_done() => Err(StreamError::DeviceOffline),
             res = self.data_tx.send(frame_bytes) => {
-                res.map_err(|_| StreamError::InstanceOffline)
+                res.map_err(|_| StreamError::DeviceOffline)
             }
         }
     }
@@ -236,7 +236,7 @@ impl TunnelSession {
     pub fn open_stream(self: &Arc<Self>) -> Result<Arc<StreamHandle>, StreamError> {
         let mut guard = self.streams.lock().unwrap_or_else(|p| p.into_inner());
         if self.is_closed() {
-            return Err(StreamError::InstanceOffline);
+            return Err(StreamError::DeviceOffline);
         }
         if guard.len() >= self.cfg.max_concurrent_streams {
             return Err(StreamError::MaxStreamsReached);
@@ -278,7 +278,7 @@ impl TunnelSession {
         {
             let mut guard = pending.lock().unwrap_or_else(|p| p.into_inner());
             if self.is_closed() {
-                return Err(StreamError::InstanceOffline);
+                return Err(StreamError::DeviceOffline);
             }
             guard.insert(req_id.clone(), tx);
         }
@@ -307,8 +307,8 @@ impl TunnelSession {
             self.send_control(frame_bytes).await?;
             tokio::select! {
                 biased;
-                _ = self.wait_done() => Err(StreamError::InstanceOffline),
-                res = rx => res.map_err(|_| StreamError::InstanceOffline),
+                _ = self.wait_done() => Err(StreamError::DeviceOffline),
+                res = rx => res.map_err(|_| StreamError::DeviceOffline),
             }
         };
 

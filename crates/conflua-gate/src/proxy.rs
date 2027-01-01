@@ -97,7 +97,7 @@ impl ProxyHandler {
                 return Err(code);
             }
         };
-        if !self.registry.has_instance(&server_device_id) {
+        if !self.registry.has_device(&server_device_id) {
             tracing::warn!(
                 method = %method,
                 path = raw_path,
@@ -240,7 +240,7 @@ impl ProxyHandler {
 
         if let Err(err) = stream.send_data_timeout(head_bytes, remaining()).await {
             upload_guard.disarm_close_only();
-            let code = if err == StreamError::InstanceOffline {
+            let code = if err == StreamError::DeviceOffline {
                 ErrorCode::DeviceOffline
             } else {
                 ErrorCode::UpstreamTimeout
@@ -270,7 +270,7 @@ impl ProxyHandler {
             };
             let frame_bytes = encode_frame(FrameType::HttpReqBody, stream.id, chunk_flags, chunk);
             if let Err(err) = stream.send_data_timeout(frame_bytes, remaining()).await {
-                if err == StreamError::InstanceOffline {
+                if err == StreamError::DeviceOffline {
                     upload_guard.disarm_close_only();
                     if let Some(msg) = stream.try_next() {
                         if msg.frame_type == FrameType::StreamReset {

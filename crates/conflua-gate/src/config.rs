@@ -1,7 +1,7 @@
 //! Gate server configuration, environment overrides, validation, and trusted-proxy helpers.
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use axum::http::HeaderMap;
@@ -14,6 +14,7 @@ use ipnet::IpNet;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use url::Url;
 
+pub const DEFAULT_GATE_DB_FILE: &str = "./gate.db";
 pub const MAX_PAIRING_TTL: Duration = Duration::from_secs(MAX_PAIRING_TTL_SECONDS);
 pub const MIN_ADMIN_TOKEN_LEN: usize = 16;
 pub const MIN_ADMIN_PATH_LEN: usize = 4;
@@ -96,6 +97,7 @@ pub struct GateConfig {
     pub static_dir: String,
     pub portal_dir: String,
     pub docs_dir: String,
+    pub db_file: String,
     pub instances_file: String,
     pub tls: TlsConfig,
     pub admin: AdminConfig,
@@ -103,7 +105,8 @@ pub struct GateConfig {
     pub trusted_proxy_cidrs: Vec<String>,
     pub allow_insecure_http: bool,
     pub auto_register: bool,
-    pub max_registered_instances: usize,
+    #[serde(alias = "maxRegisteredInstances")]
+    pub max_registered_devices: usize,
     #[serde(with = "go_duration_serde")]
     pub heartbeat_interval: Duration,
     #[serde(with = "go_duration_serde")]
@@ -115,7 +118,8 @@ pub struct GateConfig {
     pub max_body_bytes: usize,
     pub max_upload_bytes: usize,
     pub pair_rate_limit_per_minute: usize,
-    pub pair_max_pending_per_instance: usize,
+    #[serde(alias = "pairMaxPendingPerInstance")]
+    pub pair_max_pending_per_device: usize,
     #[serde(with = "go_duration_serde")]
     pub pairing_ttl: Duration,
     #[serde(with = "go_duration_serde")]
@@ -133,14 +137,15 @@ impl Default for GateConfig {
             static_dir: "../web/dist".to_string(),
             portal_dir: String::new(),
             docs_dir: String::new(),
-            instances_file: "./gate-instances.json".to_string(),
+            db_file: String::new(),
+            instances_file: String::new(),
             tls: TlsConfig::default(),
             admin: AdminConfig::default(),
             trusted_proxy: false,
             trusted_proxy_cidrs: Vec::new(),
             allow_insecure_http: false,
             auto_register: true,
-            max_registered_instances: 128,
+            max_registered_devices: 128,
             heartbeat_interval: Duration::from_secs(HEARTBEAT_INTERVAL_SECONDS),
             heartbeat_timeout: Duration::from_secs(HEARTBEAT_TIMEOUT_SECONDS),
             upstream_timeout: Duration::from_secs(30),
@@ -149,7 +154,7 @@ impl Default for GateConfig {
             max_body_bytes: MAX_BODY_BYTES,
             max_upload_bytes: MAX_UPLOAD_BYTES,
             pair_rate_limit_per_minute: 10,
-            pair_max_pending_per_instance: 5,
+            pair_max_pending_per_device: 5,
             pairing_ttl: Duration::from_secs(PAIRING_TTL_SECONDS),
             claim_memory_ttl: Duration::from_secs(CLAIM_MEMORY_TTL_SECONDS),
             parsed_trusted_cidrs: Vec::new(),
@@ -174,11 +179,8 @@ impl GateConfig {
         if self.static_dir.is_empty() {
             self.static_dir = def.static_dir;
         }
-        if self.instances_file.is_empty() {
-            self.instances_file = def.instances_file;
-        }
-        if self.max_registered_instances == 0 {
-            self.max_registered_instances = def.max_registered_instances;
+        if self.max_registered_devices == 0 {
+            self.max_registered_devices = def.max_registered_devices;
         }
         if self.heartbeat_interval.is_zero() {
             self.heartbeat_interval = def.heartbeat_interval;
@@ -204,8 +206,8 @@ impl GateConfig {
         if self.pair_rate_limit_per_minute == 0 {
             self.pair_rate_limit_per_minute = def.pair_rate_limit_per_minute;
         }
-        if self.pair_max_pending_per_instance == 0 {
-            self.pair_max_pending_per_instance = def.pair_max_pending_per_instance;
+        if self.pair_max_pending_per_device == 0 {
+            self.pair_max_pending_per_device = def.pair_max_pending_per_device;
         }
         if self.pairing_ttl.is_zero() {
             self.pairing_ttl = def.pairing_ttl;
@@ -245,21 +247,25 @@ impl GateConfig {
                 })?;
             }
         }
-        if let Some(raw) = lookup("CONFLUA_GATE_MAX_INSTANCES") {
+        let max_devices_raw = lookup("CONFLUA_GATE_MAX_DEVICES")
+            .filter(|v| !v.trim().is_empty())
+            .map(|v| ("CONFLUA_GATE_MAX_DEVICES", v))
+            .or_else(|| {
+                lookup("CONFLUA_GATE_MAX_INSTANCES")
+                    .filter(|v| !v.trim().is_empty())
+                    .map(|v| ("CONFLUA_GATE_MAX_INSTANCES", v))
+            });
+        if let Some((key, raw)) = max_devices_raw {
             let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                let parsed: i64 = trimmed.parse().map_err(|_| {
-                    format!(
-                        "invalid CONFLUA_GATE_MAX_INSTANCES value {raw:?}: must be a positive integer"
-                    )
-                })?;
-                if parsed <= 0 {
-                    return Err(format!(
-                        "invalid CONFLUA_GATE_MAX_INSTANCES value {raw:?}: must be a positive integer"
-                    ));
-                }
-                self.max_registered_instances = parsed as usize;
+            let parsed: i64 = trimmed
+                .parse()
+                .map_err(|_| format!("invalid {key} value {raw:?}: must be a positive integer"))?;
+            if parsed <= 0 {
+                return Err(format!(
+                    "invalid {key} value {raw:?}: must be a positive integer"
+                ));
             }
+            self.max_registered_devices = parsed as usize;
         }
         if let Some(raw) = lookup("CONFLUA_GATE_TLS_CERT") {
             let trimmed = raw.trim();
@@ -283,6 +289,18 @@ impl GateConfig {
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
                 self.docs_dir = trimmed.to_string();
+            }
+        }
+        if let Some(raw) = lookup("CONFLUA_GATE_DB_FILE") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                self.db_file = trimmed.to_string();
+            }
+        }
+        if let Some(raw) = lookup("CONFLUA_GATE_INSTANCES_FILE") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                self.instances_file = trimmed.to_string();
             }
         }
         if let Some(raw) = lookup("CONFLUA_GATE_ADMIN_PATH") {
@@ -419,6 +437,36 @@ impl GateConfig {
 
     pub fn admin_enabled(&self) -> bool {
         !self.admin.path.is_empty() && !self.admin.token.is_empty()
+    }
+
+    /// Resolve the SQLite database path and optional legacy `instances.json` import path.
+    pub fn resolved_storage_paths(&self) -> (PathBuf, Option<PathBuf>) {
+        let db_trimmed = self.db_file.trim();
+        let legacy_trimmed = self.instances_file.trim();
+        if !db_trimmed.is_empty() {
+            let db_path = PathBuf::from(db_trimmed);
+            let legacy = if legacy_trimmed.is_empty() {
+                None
+            } else {
+                let candidate = PathBuf::from(legacy_trimmed);
+                let is_json = candidate
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+                if is_json && candidate != db_path {
+                    Some(candidate)
+                } else {
+                    None
+                }
+            };
+            return (db_path, legacy);
+        }
+        if !legacy_trimmed.is_empty() {
+            return crate::devices::resolve_sqlite_path_and_legacy_source(Path::new(
+                legacy_trimmed,
+            ));
+        }
+        (PathBuf::from(DEFAULT_GATE_DB_FILE), None)
     }
 
     /// Normalize Go-style `:8443` listen addresses to `0.0.0.0:8443` for Tokio socket binding.

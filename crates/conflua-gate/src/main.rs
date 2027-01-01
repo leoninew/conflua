@@ -1,4 +1,5 @@
-//! `conflua-gate` CLI entrypoint supporting `serve` and `instance <add|list|rotate|revoke>`.
+//! `conflua-gate` CLI entrypoint supporting `serve` and `device <add|list|rotate|revoke>`
+//! (with `instance` kept as a backward-compatible alias).
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -6,7 +7,7 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 use conflua_gate::config::GateConfig;
-use conflua_gate::instances::InstanceStore;
+use conflua_gate::devices::DeviceStore;
 use conflua_gate::server::GateServer;
 use tracing_subscriber::EnvFilter;
 
@@ -21,10 +22,11 @@ struct Cli {
 enum Command {
     /// Start the Conflua Gate relay HTTP/HTTPS server
     Serve(ServeArgs),
-    /// Manage registered PC instances in the hashed instances store
-    Instance {
+    /// Manage registered PC devices in the SQLite device store
+    #[command(alias = "instance")]
+    Device {
         #[command(subcommand)]
-        action: InstanceCommand,
+        action: DeviceCommand,
     },
 }
 
@@ -42,6 +44,8 @@ struct ServeArgs {
     portal_dir: Option<String>,
     #[arg(long = "docs-dir", value_name = "PATH")]
     docs_dir: Option<String>,
+    #[arg(long = "db-file", value_name = "PATH")]
+    db_file: Option<String>,
     #[arg(long = "instances-file", value_name = "PATH")]
     instances_file: Option<String>,
     #[arg(long = "tls-cert", value_name = "PATH")]
@@ -69,24 +73,26 @@ struct ServeArgs {
         action = clap::ArgAction::Set
     )]
     auto_register: Option<bool>,
-    #[arg(long = "max-instances", value_name = "N")]
-    max_instances: Option<usize>,
+    #[arg(long = "max-devices", alias = "max-instances", value_name = "N")]
+    max_devices: Option<usize>,
     #[arg(long = "admin-path", value_name = "PATH")]
     admin_path: Option<String>,
 }
 
 #[derive(Debug, Subcommand)]
-enum InstanceCommand {
-    Add(InstanceActionArgs),
-    List(InstanceActionArgs),
-    Rotate(InstanceActionArgs),
-    Revoke(InstanceActionArgs),
+enum DeviceCommand {
+    Add(DeviceActionArgs),
+    List(DeviceActionArgs),
+    Rotate(DeviceActionArgs),
+    Revoke(DeviceActionArgs),
 }
 
 #[derive(Debug, Args)]
-struct InstanceActionArgs {
+struct DeviceActionArgs {
     #[arg(long, value_name = "PATH")]
     config: Option<String>,
+    #[arg(long = "db-file", value_name = "PATH")]
+    db_file: Option<String>,
     #[arg(long = "instances-file", value_name = "PATH")]
     instances_file: Option<String>,
     #[arg(long = "id", value_name = "ID")]
@@ -135,17 +141,14 @@ pub fn run(args: &[String], stdout: &mut dyn Write, stderr: &mut dyn Write) -> i
 
     match parsed.command {
         Command::Serve(serve_args) => run_serve(serve_args, stderr),
-        Command::Instance { action } => run_instance(action, stdout, stderr),
+        Command::Device { action } => run_device(action, stdout, stderr),
     }
 }
 
 fn print_usage(w: &mut dyn Write) -> std::io::Result<()> {
     writeln!(w, "Usage:")?;
     writeln!(w, "  conflua-gate serve [flags]")?;
-    writeln!(
-        w,
-        "  conflua-gate instance <add|list|rotate|revoke> [flags]"
-    )
+    writeln!(w, "  conflua-gate device <add|list|rotate|revoke> [flags]")
 }
 
 fn build_serve_config(args: &ServeArgs) -> Result<GateConfig, String> {
@@ -172,6 +175,9 @@ fn build_serve_config(args: &ServeArgs) -> Result<GateConfig, String> {
     if let Some(ref v) = args.docs_dir {
         cfg.docs_dir = v.clone();
     }
+    if let Some(ref v) = args.db_file {
+        cfg.db_file = v.clone();
+    }
     if let Some(ref v) = args.instances_file {
         cfg.instances_file = v.clone();
     }
@@ -190,8 +196,8 @@ fn build_serve_config(args: &ServeArgs) -> Result<GateConfig, String> {
     if let Some(v) = args.auto_register {
         cfg.auto_register = v;
     }
-    if let Some(v) = args.max_instances {
-        cfg.max_registered_instances = v;
+    if let Some(v) = args.max_devices {
+        cfg.max_registered_devices = v;
     }
     if let Some(ref v) = args.admin_path {
         cfg.admin.path = v.clone();
@@ -239,14 +245,6 @@ fn run_serve(args: ServeArgs, stderr: &mut dyn Write) -> i32 {
 
     init_serve_logging();
 
-    let store = match InstanceStore::open(&cfg.instances_file) {
-        Ok(s) => Arc::new(s),
-        Err(err) => {
-            tracing::error!(path = %cfg.instances_file, error = %err, "open instances store failed");
-            let _ = writeln!(stderr, "open instances store: {err}");
-            return 1;
-        }
-    };
     if let Err(err) = cfg.validate() {
         tracing::error!(error = %err, "invalid gate config");
         let _ = writeln!(stderr, "initialize gate: {err}");
@@ -264,7 +262,14 @@ fn run_serve(args: ServeArgs, stderr: &mut dyn Write) -> i32 {
         }
     };
 
+    let (db_path, legacy_json) = cfg.resolved_storage_paths();
     let result = rt.block_on(async move {
+        let store = Arc::new(
+            DeviceStore::open_with_legacy_json(&db_path, legacy_json.clone())
+                .await
+                .map_err(|err| format!("open device store: {err}"))?,
+        );
+        let devices_count = store.count_all().await.unwrap_or(0);
         let gate = GateServer::new(cfg.clone(), Arc::clone(&store))?;
         tracing::info!(
             listen = %cfg.listen_addr,
@@ -272,9 +277,10 @@ fn run_serve(args: ServeArgs, stderr: &mut dyn Write) -> i32 {
             publicOrigin = %cfg.public_origin,
             allowHttp = cfg.allow_insecure_http,
             autoRegister = cfg.auto_register,
-            maxInstances = cfg.max_registered_instances,
-            instancesCount = store.list().len(),
-            instancesFile = %cfg.instances_file,
+            maxDevices = cfg.max_registered_devices,
+            devicesCount = devices_count,
+            dbFile = %db_path.display(),
+            legacyInstancesFile = ?legacy_json,
             staticDir = %cfg.static_dir,
             portalDir = %cfg.portal_dir,
             docsDir = %cfg.docs_dir,
@@ -282,6 +288,7 @@ fn run_serve(args: ServeArgs, stderr: &mut dyn Write) -> i32 {
             "conflua gate starting"
         );
         let serve_res = gate.listen_and_serve(shutdown_signal()).await;
+        store.close().await;
         if serve_res.is_ok() {
             tracing::info!("conflua gate stopped");
         }
@@ -298,12 +305,12 @@ fn run_serve(args: ServeArgs, stderr: &mut dyn Write) -> i32 {
     }
 }
 
-fn run_instance(action: InstanceCommand, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
+fn run_device(action: DeviceCommand, stdout: &mut dyn Write, stderr: &mut dyn Write) -> i32 {
     let (kind, args) = match action {
-        InstanceCommand::Add(a) => ("add", a),
-        InstanceCommand::List(a) => ("list", a),
-        InstanceCommand::Rotate(a) => ("rotate", a),
-        InstanceCommand::Revoke(a) => ("revoke", a),
+        DeviceCommand::Add(a) => ("add", a),
+        DeviceCommand::List(a) => ("list", a),
+        DeviceCommand::Rotate(a) => ("rotate", a),
+        DeviceCommand::Revoke(a) => ("revoke", a),
     };
 
     let mut cfg = if let Some(ref path) = args.config {
@@ -317,6 +324,15 @@ fn run_instance(action: InstanceCommand, stdout: &mut dyn Write, stderr: &mut dy
     } else {
         GateConfig::default()
     };
+    if let Err(err) = cfg.apply_env() {
+        let _ = writeln!(stderr, "config env error: {err}");
+        return 1;
+    }
+    if let Some(ref path) = args.db_file {
+        if !path.is_empty() {
+            cfg.db_file = path.clone();
+        }
+    }
     if let Some(ref path) = args.instances_file {
         if !path.is_empty() {
             cfg.instances_file = path.clone();
@@ -338,92 +354,116 @@ fn run_instance(action: InstanceCommand, stdout: &mut dyn Write, stderr: &mut dy
         origin = "https://conflua.example.com".to_string();
     }
 
-    let store = match InstanceStore::open(&cfg.instances_file) {
-        Ok(s) => s,
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
         Err(err) => {
-            let _ = writeln!(stderr, "open instances store: {err}");
+            let _ = writeln!(stderr, "initialize runtime: {err}");
             return 1;
         }
     };
 
-    match kind {
-        "add" => {
-            let id = args.id.as_deref().map(str::trim).unwrap_or("");
-            if id.is_empty() {
-                let _ = writeln!(stderr, "--id is required");
-                return 2;
-            }
-            match store.add(id, &origin) {
-                Ok(out) => print_json(stdout, stderr, &out),
-                Err(err) => {
-                    let _ = writeln!(stderr, "add instance failed: {err}");
-                    1
-                }
-            }
-        }
-        "rotate" => {
-            let id = args.id.as_deref().map(str::trim).unwrap_or("");
-            if id.is_empty() {
-                let _ = writeln!(stderr, "--id is required");
-                return 2;
-            }
-            match store.rotate(id, &origin) {
-                Ok(out) => print_json(stdout, stderr, &out),
-                Err(err) => {
-                    let _ = writeln!(stderr, "rotate instance failed: {err}");
-                    1
-                }
-            }
-        }
-        "revoke" => {
-            let id = args.id.as_deref().map(str::trim).unwrap_or("");
-            if id.is_empty() {
-                let _ = writeln!(stderr, "--id is required");
-                return 2;
-            }
-            if let Err(err) = store.revoke(id) {
-                let _ = writeln!(stderr, "revoke instance failed: {err}");
+    let (db_path, legacy_json) = cfg.resolved_storage_paths();
+    rt.block_on(async move {
+        let store = match DeviceStore::open_with_legacy_json(&db_path, legacy_json).await {
+            Ok(s) => s,
+            Err(err) => {
+                let _ = writeln!(stderr, "open device store: {err}");
                 return 1;
             }
-            let payload = serde_json::json!({
-                "serverDeviceId": id,
-                "status": "revoked",
-            });
-            print_json(stdout, stderr, &payload)
-        }
-        "list" => {
-            let items = store.list();
-            if args.json {
-                return print_json(stdout, stderr, &items);
+        };
+
+        let code = match kind {
+            "add" => {
+                let id = args.id.as_deref().map(str::trim).unwrap_or("");
+                if id.is_empty() {
+                    let _ = writeln!(stderr, "--id is required");
+                    2
+                } else {
+                    match store.add(id, &origin).await {
+                        Ok(out) => print_json(stdout, stderr, &out),
+                        Err(err) => {
+                            let _ = writeln!(stderr, "add device failed: {err}");
+                            1
+                        }
+                    }
+                }
             }
-            for item in items {
-                let version = item.last_app_version.as_deref().unwrap_or("-");
-                let platform = match (&item.last_platform, &item.last_arch) {
-                    (Some(p), Some(a)) => format!("{p}/{a}"),
-                    (Some(p), None) => p.clone(),
-                    (None, Some(a)) => format!("-/{a}"),
-                    (None, None) => "-".to_string(),
-                };
-                let last_seen = item
-                    .last_connected_at
-                    .map(|ts| ts.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-                    .unwrap_or_else(|| "-".to_string());
-                let _ = writeln!(
-                    stdout,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    item.server_device_id,
-                    item.status,
-                    item.updated_at.format("%Y-%m-%dT%H:%M:%SZ"),
-                    item.secret_digest_hint,
-                    version,
-                    platform,
-                    last_seen
-                );
+            "rotate" => {
+                let id = args.id.as_deref().map(str::trim).unwrap_or("");
+                if id.is_empty() {
+                    let _ = writeln!(stderr, "--id is required");
+                    2
+                } else {
+                    match store.rotate(id, &origin).await {
+                        Ok(out) => print_json(stdout, stderr, &out),
+                        Err(err) => {
+                            let _ = writeln!(stderr, "rotate device failed: {err}");
+                            1
+                        }
+                    }
+                }
             }
-            0
-        }
-        _ => 2,
-    }
+            "revoke" => {
+                let id = args.id.as_deref().map(str::trim).unwrap_or("");
+                if id.is_empty() {
+                    let _ = writeln!(stderr, "--id is required");
+                    2
+                } else if let Err(err) = store.revoke(id).await {
+                    let _ = writeln!(stderr, "revoke device failed: {err}");
+                    1
+                } else {
+                    let payload = serde_json::json!({
+                        "serverDeviceId": id,
+                        "status": "revoked",
+                    });
+                    print_json(stdout, stderr, &payload)
+                }
+            }
+            "list" => match store.list().await {
+                Ok(items) => {
+                    if args.json {
+                        print_json(stdout, stderr, &items)
+                    } else {
+                        for item in items {
+                            let version = item.last_app_version.as_deref().unwrap_or("-");
+                            let platform = match (&item.last_platform, &item.last_arch) {
+                                (Some(p), Some(a)) => format!("{p}/{a}"),
+                                (Some(p), None) => p.clone(),
+                                (None, Some(a)) => format!("-/{a}"),
+                                (None, None) => "-".to_string(),
+                            };
+                            let last_seen = item
+                                .last_connected_at
+                                .map(|ts| ts.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+                                .unwrap_or_else(|| "-".to_string());
+                            let _ = writeln!(
+                                stdout,
+                                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                                item.server_device_id,
+                                item.status,
+                                item.updated_at.format("%Y-%m-%dT%H:%M:%SZ"),
+                                item.secret_digest_hint,
+                                version,
+                                platform,
+                                last_seen
+                            );
+                        }
+                        0
+                    }
+                }
+                Err(err) => {
+                    let _ = writeln!(stderr, "list devices failed: {err}");
+                    1
+                }
+            },
+            _ => 2,
+        };
+        store.close().await;
+        code
+    })
 }
 
 fn print_json<T: serde::Serialize>(
@@ -446,7 +486,7 @@ fn print_json<T: serde::Serialize>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use conflua_gate::instances::{ClientConnectConfig, InstanceSummary};
+    use conflua_gate::devices::{ClientConnectConfig, DeviceSummary};
 
     fn args(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_string()).collect()
@@ -482,10 +522,13 @@ mod tests {
         assert_eq!(add_cfg.server_device_id, "pc-office-01");
         assert!(!add_cfg.device_secret.is_empty());
 
-        // Verify file on disk never stores plaintext secret.
-        let raw_disk = std::fs::read_to_string(&instances_path).expect("read instances.json");
+        // Verify SQLite database on disk never stores plaintext secret.
+        let db_path = dir.path().join("instances.db");
+        let raw_disk = std::fs::read(&db_path).expect("read instances.db");
         assert!(
-            !raw_disk.contains(&add_cfg.device_secret),
+            !raw_disk
+                .windows(add_cfg.device_secret.len())
+                .any(|w| w == add_cfg.device_secret.as_bytes()),
             "plaintext secret leaked to disk"
         );
 
@@ -509,7 +552,7 @@ mod tests {
             !list_text.contains(&add_cfg.device_secret),
             "list output leaked plaintext secret"
         );
-        let list: Vec<InstanceSummary> = serde_json::from_slice(&out).expect("parse list json");
+        let list: Vec<DeviceSummary> = serde_json::from_slice(&out).expect("parse list json");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].status, "active");
 
@@ -579,9 +622,64 @@ mod tests {
             &mut err,
         );
         assert_eq!(code, 0);
-        let after: Vec<InstanceSummary> = serde_json::from_slice(&out).expect("parse after json");
+        let after: Vec<DeviceSummary> = serde_json::from_slice(&out).expect("parse after json");
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].status, "revoked");
+    }
+
+    #[test]
+    fn cli_device_add_list_rotate_revoke_with_db_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("gate.db");
+        let db_str = db_path.to_str().expect("utf8 path");
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run(
+            &args(&[
+                "device",
+                "add",
+                "--id",
+                "pc-dev-01",
+                "--db-file",
+                db_str,
+                "--public-origin",
+                "https://gate.example.com",
+            ]),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(
+            code,
+            0,
+            "device add failed: {}",
+            String::from_utf8_lossy(&err)
+        );
+        let add_cfg: ClientConnectConfig =
+            serde_json::from_slice(&out).expect("unmarshal device add output");
+        assert_eq!(add_cfg.server_device_id, "pc-dev-01");
+
+        out.clear();
+        err.clear();
+        let code = run(
+            &args(&["device", "list", "--db-file", db_str, "--json"]),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0);
+        let list: Vec<DeviceSummary> = serde_json::from_slice(&out).expect("list json");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].server_device_id, "pc-dev-01");
+        assert_eq!(list[0].status, "active");
+
+        out.clear();
+        err.clear();
+        let code = run(
+            &args(&["device", "revoke", "--id", "pc-dev-01", "--db-file", db_str]),
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, 0);
     }
 
     #[test]
@@ -595,19 +693,14 @@ mod tests {
         assert_eq!(run(&args(&["--help"]), &mut out, &mut err), 0);
         assert!(String::from_utf8_lossy(&out).contains("conflua-gate serve"));
 
-        // Missing --id on instance add returns exit code 2.
+        // Missing --id on device add returns exit code 2.
         let dir = tempfile::tempdir().expect("tempdir");
-        let instances_str = dir.path().join("instances.json");
+        let db_str = dir.path().join("gate.db");
         out.clear();
         err.clear();
         assert_eq!(
             run(
-                &args(&[
-                    "instance",
-                    "add",
-                    "--instances-file",
-                    instances_str.to_str().unwrap(),
-                ]),
+                &args(&["device", "add", "--db-file", db_str.to_str().unwrap(),]),
                 &mut out,
                 &mut err
             ),
@@ -650,7 +743,7 @@ mod tests {
                 assert!(cfg.trusted_proxy);
                 assert!(!cfg.auto_register);
                 assert!(cfg.allow_insecure_http);
-                assert_eq!(cfg.max_registered_instances, 64);
+                assert_eq!(cfg.max_registered_devices, 64);
             }
             _ => panic!("expected serve subcommand"),
         }

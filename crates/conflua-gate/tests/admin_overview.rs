@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use conflua_gate::config::AdminConfig;
-use conflua_gate::{AdminOverviewResponse, GateConfig, GateServer, InstanceStore};
+use conflua_gate::{AdminOverviewResponse, DeviceStore, GateConfig, GateServer};
 use conflua_protocol::{build_auth_hello, build_auth_hello_with_metadata, decode_frame, FrameType};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{AUTHORIZATION, COOKIE, ORIGIN};
@@ -46,7 +46,7 @@ fn test_client() -> reqwest::Client {
 
 async fn spawn_gate(
     cfg: GateConfig,
-    store: Arc<InstanceStore>,
+    store: Arc<DeviceStore>,
 ) -> (String, Arc<GateServer>, oneshot::Sender<()>) {
     let gate = GateServer::new(cfg, store).expect("new gate");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -173,7 +173,7 @@ async fn admin_disabled_exposes_no_admin_endpoints() {
     let static_dir = dir.path().join("web");
     write_minimal_static(&static_dir);
     let inst_file = dir.path().join("instances.json");
-    let store = Arc::new(InstanceStore::open(&inst_file).expect("open store"));
+    let store = Arc::new(DeviceStore::open(&inst_file).await.expect("open store"));
     let cfg = base_http_config(static_dir.to_str().unwrap(), inst_file.to_str().unwrap());
 
     let (base_url, _gate, stop) = spawn_gate(cfg, store).await;
@@ -219,7 +219,11 @@ async fn admin_auth_security_headers_rate_limit_and_overview_aggregation() {
     )
     .expect("write legacy instances.json");
 
-    let store = Arc::new(InstanceStore::open(&inst_file).expect("open legacy store"));
+    let store = Arc::new(
+        DeviceStore::open(&inst_file)
+            .await
+            .expect("open legacy store"),
+    );
     let mut cfg = base_http_config(static_dir.to_str().unwrap(), inst_file.to_str().unwrap());
     cfg.admin = AdminConfig {
         path: TEST_ADMIN_PATH.to_string(),
@@ -261,10 +265,12 @@ async fn admin_auth_security_headers_rate_limit_and_overview_aggregation() {
     let _ = ws_offline.close(None).await;
     tokio::time::sleep(Duration::from_millis(80)).await;
 
-    // Verify metadata persisted to instances.json and reloads cleanly.
-    let reloaded = InstanceStore::open(&inst_file).expect("reload store");
+    // Verify metadata persisted to SQLite WAL and reloads cleanly.
+    let reloaded = DeviceStore::open(&inst_file).await.expect("reload store");
     let offline_summary = reloaded
         .list()
+        .await
+        .expect("list")
         .into_iter()
         .find(|i| i.server_device_id == "pc-offline-01")
         .expect("pc-offline-01 persisted");
@@ -413,11 +419,11 @@ async fn admin_auth_security_headers_rate_limit_and_overview_aggregation() {
     let overview: AdminOverviewResponse =
         serde_json::from_str(&raw_overview).expect("parse overview");
     assert_eq!(overview.gate_version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(overview.summary.total_instances, 4);
-    assert_eq!(overview.summary.active_instances, 3);
-    assert_eq!(overview.summary.revoked_instances, 1);
-    assert_eq!(overview.summary.online_instances, 2);
-    assert_eq!(overview.summary.offline_instances, 1);
+    assert_eq!(overview.summary.total_devices, 4);
+    assert_eq!(overview.summary.active_devices, 3);
+    assert_eq!(overview.summary.revoked_devices, 1);
+    assert_eq!(overview.summary.online_devices, 2);
+    assert_eq!(overview.summary.offline_devices, 1);
     assert_eq!(overview.summary.unknown_version_online, 1);
     assert_eq!(overview.summary.unknown_version_total, 1);
 
@@ -436,14 +442,18 @@ async fn admin_auth_security_headers_rate_limit_and_overview_aggregation() {
     assert_eq!(overview.platforms[0].arch, "aarch64");
     assert_eq!(overview.platforms[2].platform, "unknown");
 
-    // Instances sorted: 2 online first, then 1 offline active, then 1 revoked last.
-    assert_eq!(overview.instances.len(), 4);
-    assert!(overview.instances[0].online);
-    assert!(overview.instances[1].online);
-    assert!(!overview.instances[2].online);
-    assert_eq!(overview.instances[2].status, "active");
-    assert_eq!(overview.instances[3].server_device_id, "pc-revoked-01");
-    assert_eq!(overview.instances[3].status, "revoked");
+    // Devices sorted: 2 online first, then 1 offline active, then 1 revoked last.
+    assert_eq!(overview.pagination.total, 4);
+    assert_eq!(overview.pagination.limit, 100);
+    assert_eq!(overview.pagination.offset, 0);
+    assert!(!overview.pagination.has_more);
+    assert_eq!(overview.devices.len(), 4);
+    assert!(overview.devices[0].online);
+    assert!(overview.devices[1].online);
+    assert!(!overview.devices[2].online);
+    assert_eq!(overview.devices[2].status, "active");
+    assert_eq!(overview.devices[3].server_device_id, "pc-revoked-01");
+    assert_eq!(overview.devices[3].status, "revoked");
 
     // 9. Logout revokes session cookie immediately.
     let logout = client
@@ -491,5 +501,304 @@ async fn admin_auth_security_headers_rate_limit_and_overview_aggregation() {
 
     let _ = ws_modern.close(None).await;
     let _ = ws_legacy.close(None).await;
+    let _ = stop.send(());
+}
+
+#[tokio::test]
+async fn admin_overview_sql_pagination_filters_and_1200_devices_scale() {
+    use chrono::Utc;
+    use conflua_gate::TunnelClientMetadata;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let static_dir = dir.path().join("web");
+    write_minimal_static(&static_dir);
+    let db_file = dir.path().join("scale-gate.db");
+    let store = Arc::new(DeviceStore::open(&db_file).await.expect("open sqlite db"));
+
+    // Seed 1,200 active devices + 50 revoked devices via SQLite WAL + concurrent metadata writes.
+    let now = Utc::now();
+    for i in 0..1200usize {
+        let id = format!("pc-scale-{i:04}");
+        let secret = format!("sec_scale_device_{i:04}_0123456789");
+        assert!(store.authenticate_or_register(&id, &secret, true, 0).await);
+        let meta = match i % 3 {
+            0 => TunnelClientMetadata::sanitize(Some("0.280.1"), Some("macos"), Some("aarch64")),
+            1 => TunnelClientMetadata::sanitize(Some("0.279.0"), Some("windows"), Some("x86_64")),
+            _ => TunnelClientMetadata::default(),
+        };
+        store
+            .record_tunnel_connected(&id, &meta, now - chrono::Duration::seconds(i as i64))
+            .await;
+    }
+    for i in 0..50usize {
+        let id = format!("pc-rev-{i:03}");
+        store
+            .add(&id, "https://gate.example.com")
+            .await
+            .expect("add revoked seed");
+        store.revoke(&id).await.expect("revoke seed");
+    }
+
+    let mut cfg = base_http_config(static_dir.to_str().unwrap(), db_file.to_str().unwrap());
+    cfg.db_file = db_file.to_string_lossy().to_string();
+    cfg.admin = AdminConfig {
+        path: TEST_ADMIN_PATH.to_string(),
+        token: TEST_ADMIN_TOKEN.to_string(),
+    };
+    let (base_url, _gate, stop) = spawn_gate(cfg, Arc::clone(&store)).await;
+
+    // Connect 3 live online tunnels (one of each version bucket).
+    let mut ws0 = connect_tunnel(
+        &base_url,
+        build_auth_hello_with_metadata(
+            "pc-scale-0000",
+            "sec_scale_device_0000_0123456789",
+            Some("0.280.1"),
+            Some("macos"),
+            Some("aarch64"),
+        ),
+    )
+    .await;
+    let mut ws1 = connect_tunnel(
+        &base_url,
+        build_auth_hello_with_metadata(
+            "pc-scale-0001",
+            "sec_scale_device_0001_0123456789",
+            Some("0.279.0"),
+            Some("windows"),
+            Some("x86_64"),
+        ),
+    )
+    .await;
+    let mut ws2 = connect_tunnel(
+        &base_url,
+        build_auth_hello("pc-scale-0002", "sec_scale_device_0002_0123456789"),
+    )
+    .await;
+
+    let client = test_client();
+
+    // 1. Page 1 (limit=25, offset=0): global summary covers all 1,250 records, page has 25 rows with 3 online first.
+    let p1: AdminOverviewResponse = client
+        .get(format!(
+            "{base_url}{TEST_ADMIN_PATH}/api/overview?limit=25&offset=0"
+        ))
+        .header(AUTHORIZATION, format!("Bearer {TEST_ADMIN_TOKEN}"))
+        .send()
+        .await
+        .expect("page 1")
+        .json()
+        .await
+        .expect("json p1");
+    assert_eq!(p1.summary.total_devices, 1250);
+    assert_eq!(p1.summary.active_devices, 1200);
+    assert_eq!(p1.summary.revoked_devices, 50);
+    assert_eq!(p1.summary.online_devices, 3);
+    assert_eq!(p1.summary.offline_devices, 1197);
+    assert_eq!(p1.summary.unknown_version_total, 400);
+    assert_eq!(p1.summary.unknown_version_online, 1);
+    assert_eq!(p1.pagination.total, 1250);
+    assert_eq!(p1.pagination.limit, 25);
+    assert_eq!(p1.pagination.offset, 0);
+    assert!(p1.pagination.has_more);
+    assert_eq!(p1.devices.len(), 25);
+    assert!(p1.devices[0].online && p1.devices[1].online && p1.devices[2].online);
+    assert!(!p1.devices[3].online);
+
+    // 2. Status=online returns only 3 hydrated live tunnels (with createdAt from SQLite batch query).
+    let online_only: AdminOverviewResponse = client
+        .get(format!(
+            "{base_url}{TEST_ADMIN_PATH}/api/overview?status=online&limit=10"
+        ))
+        .header(AUTHORIZATION, format!("Bearer {TEST_ADMIN_TOKEN}"))
+        .send()
+        .await
+        .expect("online only")
+        .json()
+        .await
+        .expect("json online");
+    assert_eq!(online_only.pagination.total, 3);
+    assert!(!online_only.pagination.has_more);
+    assert_eq!(online_only.devices.len(), 3);
+    assert!(online_only
+        .devices
+        .iter()
+        .all(|i| i.online && i.created_at.is_some()));
+
+    // 3. Compound SQL filter (status=offline, version=0.279.0, platform=windows, arch=x86_64, q=scale-01).
+    let filtered: AdminOverviewResponse = client
+        .get(format!(
+            "{base_url}{TEST_ADMIN_PATH}/api/overview?status=offline&version=0.279.0&platform=windows&arch=x86_64&q=scale-01&limit=10&offset=0"
+        ))
+        .header(AUTHORIZATION, format!("Bearer {TEST_ADMIN_TOKEN}"))
+        .send()
+        .await
+        .expect("filtered")
+        .json()
+        .await
+        .expect("json filtered");
+    assert!(filtered.pagination.total > 10);
+    assert_eq!(filtered.devices.len(), 10);
+    assert!(filtered.pagination.has_more);
+    assert!(filtered.devices.iter().all(|i| {
+        !i.online
+            && i.app_version.as_deref() == Some("0.279.0")
+            && i.platform.as_deref() == Some("windows")
+            && i.arch.as_deref() == Some("x86_64")
+            && i.server_device_id.contains("scale-01")
+    }));
+
+    // 4. Out-of-range offset short-circuits cleanly with accurate total and empty items.
+    let oob: AdminOverviewResponse = client
+        .get(format!(
+            "{base_url}{TEST_ADMIN_PATH}/api/overview?status=revoked&limit=20&offset=9999"
+        ))
+        .header(AUTHORIZATION, format!("Bearer {TEST_ADMIN_TOKEN}"))
+        .send()
+        .await
+        .expect("oob")
+        .json()
+        .await
+        .expect("json oob");
+    assert_eq!(oob.pagination.total, 50);
+    assert!(!oob.pagination.has_more);
+    assert!(oob.devices.is_empty());
+
+    let _ = ws0.close(None).await;
+    let _ = ws1.close(None).await;
+    let _ = ws2.close(None).await;
+    let _ = stop.send(());
+}
+
+#[tokio::test]
+async fn admin_overview_downgraded_reconnect_and_literal_unknown_consistency() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let static_dir = dir.path().join("web");
+    write_minimal_static(&static_dir);
+    let db_file = dir.path().join("gate.db");
+    let store = Arc::new(DeviceStore::open(&db_file).await.expect("open db"));
+
+    let mut cfg = base_http_config(static_dir.to_str().unwrap(), "");
+    cfg.db_file = db_file.to_string_lossy().to_string();
+    cfg.admin = AdminConfig {
+        path: TEST_ADMIN_PATH.to_string(),
+        token: TEST_ADMIN_TOKEN.to_string(),
+    };
+    let (base_url, _gate, stop) = spawn_gate(cfg, Arc::clone(&store)).await;
+
+    // 1. pc-downgraded reports 0.280.1 once, disconnects, then reconnects with a metadata-less legacy hello.
+    let sec_down = "sec_downgraded_0123456789abcdef";
+    let mut ws_v1 = connect_tunnel(
+        &base_url,
+        build_auth_hello_with_metadata(
+            "pc-downgraded",
+            sec_down,
+            Some("0.280.1"),
+            Some("macos"),
+            Some("aarch64"),
+        ),
+    )
+    .await;
+    let _ = ws_v1.close(None).await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let mut ws_down = connect_tunnel(&base_url, build_auth_hello("pc-downgraded", sec_down)).await;
+
+    // 2. pc-literal-unknown sends literal "unknown" strings -> normalized to None so buckets and filters stay bijective.
+    let mut ws_lit = connect_tunnel(
+        &base_url,
+        build_auth_hello_with_metadata(
+            "pc-literal-unknown",
+            "sec_literal_unk_0123456789abcdef",
+            Some("unknown"),
+            Some("UNKNOWN"),
+            Some("unknown"),
+        ),
+    )
+    .await;
+
+    // 3. pc-offline-modern stays offline at 0.280.1.
+    let mut ws_off = connect_tunnel(
+        &base_url,
+        build_auth_hello_with_metadata(
+            "pc-offline-modern",
+            "sec_offline_mod_0123456789abcdef",
+            Some("0.280.1"),
+            Some("macos"),
+            Some("aarch64"),
+        ),
+    )
+    .await;
+    let _ = ws_off.close(None).await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    let client = test_client();
+
+    let all: AdminOverviewResponse = client
+        .get(format!("{base_url}{TEST_ADMIN_PATH}/api/overview"))
+        .header(AUTHORIZATION, format!("Bearer {TEST_ADMIN_TOKEN}"))
+        .send()
+        .await
+        .expect("all")
+        .json()
+        .await
+        .expect("json all");
+    assert_eq!(all.summary.online_devices, 2);
+    assert_eq!(all.summary.unknown_version_online, 1);
+    assert_eq!(all.summary.unknown_version_total, 1);
+    let b_280 = all
+        .versions
+        .iter()
+        .find(|b| b.version == "0.280.1")
+        .expect("0.280.1 bucket");
+    assert_eq!((b_280.online_count, b_280.total_count), (1, 2));
+    let b_unk = all
+        .versions
+        .iter()
+        .find(|b| b.version == "unknown")
+        .expect("unknown bucket");
+    assert_eq!((b_unk.online_count, b_unk.total_count), (1, 1));
+
+    // ?version=0.280.1 must match both pc-downgraded (online, effective 0.280.1) and pc-offline-modern.
+    let by_280: AdminOverviewResponse = client
+        .get(format!(
+            "{base_url}{TEST_ADMIN_PATH}/api/overview?version=0.280.1"
+        ))
+        .header(AUTHORIZATION, format!("Bearer {TEST_ADMIN_TOKEN}"))
+        .send()
+        .await
+        .expect("by 280")
+        .json()
+        .await
+        .expect("json 280");
+    assert_eq!(by_280.pagination.total, 2);
+    assert_eq!(by_280.devices.len(), 2);
+    assert!(by_280
+        .devices
+        .iter()
+        .any(|d| d.server_device_id == "pc-downgraded" && d.online));
+    assert!(by_280
+        .devices
+        .iter()
+        .any(|d| d.server_device_id == "pc-offline-modern" && !d.online));
+
+    // ?version=unknown and ?status=unknown must both match ONLY pc-literal-unknown (1 row).
+    for q in ["version=unknown", "status=unknown"] {
+        let unk: AdminOverviewResponse = client
+            .get(format!("{base_url}{TEST_ADMIN_PATH}/api/overview?{q}"))
+            .header(AUTHORIZATION, format!("Bearer {TEST_ADMIN_TOKEN}"))
+            .send()
+            .await
+            .expect(q)
+            .json()
+            .await
+            .expect("json unk");
+        assert_eq!(unk.pagination.total, 1, "mismatch for {q}");
+        assert_eq!(unk.devices.len(), 1, "mismatch for {q}");
+        assert_eq!(unk.devices[0].server_device_id, "pc-literal-unknown");
+        assert_eq!(unk.devices[0].app_version, None);
+    }
+
+    let _ = ws_down.close(None).await;
+    let _ = ws_lit.close(None).await;
     let _ = stop.send(());
 }

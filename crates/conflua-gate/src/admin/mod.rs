@@ -1,4 +1,4 @@
-//! Hidden read-only Gate instance & version overview dashboard and JSON API.
+//! Hidden read-only Gate device & version overview dashboard and JSON API.
 //!
 //! Disabled by default unless both `admin.path` (`CONFLUA_GATE_ADMIN_PATH`) and
 //! `admin.token` (`CONFLUA_GATE_ADMIN_TOKEN`) are configured. Never linked from
@@ -27,8 +27,10 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::config::GateConfig;
+use crate::devices::{
+    DeviceRecord, DeviceStore, DeviceStoreError, OverviewFilter, OverviewStatusFilter,
+};
 use crate::http_error::{request_id_for, write_error};
-use crate::instances::InstanceStore;
 use crate::registry::{ActiveTunnelSnapshot, Registry};
 
 const ADMIN_PAGE_HTML: &str = include_str!("page.html");
@@ -37,7 +39,10 @@ const ADMIN_SESSION_TTL_SECS: i64 = 12 * 60 * 60;
 const MAX_ADMIN_SESSIONS: usize = 64;
 const LOGIN_RATE_WINDOW_SECS: i64 = 60;
 const LOGIN_MAX_FAILED_ATTEMPTS: usize = 10;
+const MAX_FAILED_IP_BUCKETS: usize = 4096;
 const MAX_LOGIN_BODY_BYTES: usize = 4 * 1024;
+const DEFAULT_OVERVIEW_LIMIT: usize = 100;
+const MAX_OVERVIEW_LIMIT: usize = 500;
 const UNKNOWN_LABEL: &str = "unknown";
 
 #[derive(Debug, Deserialize)]
@@ -57,14 +62,23 @@ struct AdminErrorEnvelope {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdminOverviewSummary {
-    pub total_instances: usize,
-    pub active_instances: usize,
-    pub revoked_instances: usize,
-    pub online_instances: usize,
-    pub offline_instances: usize,
+    pub total_devices: usize,
+    pub active_devices: usize,
+    pub revoked_devices: usize,
+    pub online_devices: usize,
+    pub offline_devices: usize,
     pub unknown_version_online: usize,
     pub unknown_version_total: usize,
     pub total_active_streams: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminOverviewPagination {
+    pub total: usize,
+    pub limit: usize,
+    pub offset: usize,
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,7 +100,7 @@ pub struct PlatformBucket {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AdminInstanceView {
+pub struct AdminDeviceView {
     pub server_device_id: String,
     pub status: String,
     pub online: bool,
@@ -118,9 +132,16 @@ pub struct AdminOverviewResponse {
     pub generated_at: DateTime<Utc>,
     pub gate_version: String,
     pub summary: AdminOverviewSummary,
+    pub pagination: AdminOverviewPagination,
     pub versions: Vec<VersionBucket>,
     pub platforms: Vec<PlatformBucket>,
-    pub instances: Vec<AdminInstanceView>,
+    pub devices: Vec<AdminDeviceView>,
+}
+
+struct OverviewQueryParams {
+    filter: OverviewFilter,
+    limit: usize,
+    offset: usize,
 }
 
 struct AdminState {
@@ -130,7 +151,7 @@ struct AdminState {
 
 pub struct AdminHandler {
     cfg: GateConfig,
-    store: Arc<InstanceStore>,
+    store: Arc<DeviceStore>,
     registry: Arc<Registry>,
     token_hash: [u8; 32],
     page_csp: String,
@@ -140,7 +161,7 @@ pub struct AdminHandler {
 impl AdminHandler {
     pub fn new(
         cfg: GateConfig,
-        store: Arc<InstanceStore>,
+        store: Arc<DeviceStore>,
         registry: Arc<Registry>,
     ) -> Option<Arc<Self>> {
         if !cfg.admin_enabled() {
@@ -175,6 +196,7 @@ impl AdminHandler {
     pub async fn handle(
         &self,
         raw_path: &str,
+        raw_query: &str,
         req: Request<Body>,
         peer_addr: Option<SocketAddr>,
         is_tls: bool,
@@ -208,7 +230,10 @@ impl AdminHandler {
             "/api/logout" => {
                 self.handle_logout(&parts.method, &parts.headers, peer_addr, is_tls, req_host)
             }
-            "/api/overview" => self.handle_overview(&parts.method, &parts.headers, peer_addr),
+            "/api/overview" => {
+                self.handle_overview(&parts.method, &parts.headers, raw_query, peer_addr)
+                    .await
+            }
             _ => admin_error_response(
                 &parts.headers,
                 StatusCode::NOT_FOUND,
@@ -414,10 +439,11 @@ impl AdminHandler {
         resp
     }
 
-    fn handle_overview(
+    async fn handle_overview(
         &self,
         method: &Method,
         headers: &HeaderMap,
+        raw_query: &str,
         peer_addr: Option<SocketAddr>,
     ) -> Response {
         if *method != Method::GET {
@@ -468,143 +494,106 @@ impl AdminHandler {
             );
         }
 
-        let payload = self.build_overview(now);
-        admin_json_response(StatusCode::OK, &payload)
+        let params = parse_overview_query(raw_query);
+        match self.build_overview(now, params).await {
+            Ok(payload) => admin_json_response(StatusCode::OK, &payload),
+            Err(err) => {
+                tracing::error!(error = %err, "build gate admin overview failed");
+                admin_error_response(
+                    headers,
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "Failed to query device overview.",
+                    &[],
+                )
+            }
+        }
     }
 
-    fn build_overview(&self, now: DateTime<Utc>) -> AdminOverviewResponse {
-        let records = self.store.list_records();
-        let active_list = self.registry.active_snapshots();
-        let mut live_by_id: HashMap<String, ActiveTunnelSnapshot> = active_list
+    async fn build_overview(
+        &self,
+        now: DateTime<Utc>,
+        params: OverviewQueryParams,
+    ) -> Result<AdminOverviewResponse, DeviceStoreError> {
+        let agg = self.store.aggregate_overview().await?;
+
+        // Active live tunnels from Registry (filtering out any revoked IDs via O(1) active set),
+        // hydrated once with SQLite records so summary, buckets, filters, and rows share identical
+        // effective metadata even when a previously versioned device reconnects from an older client.
+        let active_snaps: Vec<ActiveTunnelSnapshot> = self
+            .registry
+            .active_snapshots()
             .into_iter()
-            .map(|snap| (snap.server_device_id.clone(), snap))
+            .filter(|snap| self.store.has_active_device(&snap.server_device_id))
             .collect();
 
-        let mut instances: Vec<AdminInstanceView> = Vec::with_capacity(records.len());
-        for rec in records {
-            let live = live_by_id.remove(&rec.server_device_id);
-            let online = live.is_some() && !rec.revoked;
-            let (app_version, platform, arch, generation, active_streams, connected_at) = match live
-            {
-                Some(snap) => (
-                    snap.app_version.or(rec.last_app_version),
-                    snap.platform.or(rec.last_platform),
-                    snap.arch.or(rec.last_arch),
-                    snap.generation,
-                    snap.active_streams,
-                    Some(snap.connected_at),
-                ),
-                None => (
-                    rec.last_app_version,
-                    rec.last_platform,
-                    rec.last_arch,
-                    0,
-                    0,
-                    None,
-                ),
-            };
-            instances.push(AdminInstanceView {
-                server_device_id: rec.server_device_id,
-                status: if rec.revoked {
-                    "revoked".to_string()
-                } else {
-                    "active".to_string()
-                },
-                online,
+        let online_ids: Vec<String> = active_snaps
+            .iter()
+            .map(|snap| snap.server_device_id.clone())
+            .collect();
+        let mut online_records = self.store.fetch_records_by_ids(&online_ids).await?;
+
+        let mut online_devices_effective: Vec<EffectiveOnlineDevice> =
+            Vec::with_capacity(active_snaps.len());
+        let mut online_version_counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut online_platform_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+        let mut unknown_version_online = 0usize;
+        let mut total_active_streams = 0usize;
+
+        for snap in active_snaps {
+            let record = online_records.remove(&snap.server_device_id);
+            let app_version = snap
+                .app_version
+                .clone()
+                .or_else(|| record.as_ref().and_then(|r| r.last_app_version.clone()));
+            let platform = snap
+                .platform
+                .clone()
+                .or_else(|| record.as_ref().and_then(|r| r.last_platform.clone()));
+            let arch = snap
+                .arch
+                .clone()
+                .or_else(|| record.as_ref().and_then(|r| r.last_arch.clone()));
+
+            total_active_streams += snap.active_streams;
+            if app_version.is_none() {
+                unknown_version_online += 1;
+            }
+            let ver_key = app_version
+                .clone()
+                .unwrap_or_else(|| UNKNOWN_LABEL.to_string());
+            *online_version_counts.entry(ver_key).or_insert(0) += 1;
+
+            let plat_key = (
+                platform
+                    .clone()
+                    .unwrap_or_else(|| UNKNOWN_LABEL.to_string()),
+                arch.clone().unwrap_or_else(|| UNKNOWN_LABEL.to_string()),
+            );
+            *online_platform_counts.entry(plat_key).or_insert(0) += 1;
+
+            online_devices_effective.push(EffectiveOnlineDevice {
+                snap,
+                record,
                 app_version,
                 platform,
                 arch,
-                generation,
-                active_streams,
-                connected_at,
-                last_connected_at: connected_at.or(rec.last_connected_at),
-                last_disconnected_at: rec.last_disconnected_at,
-                created_at: Some(rec.created_at),
-                updated_at: Some(rec.updated_at),
-                revoked_at: rec.revoked_at,
             });
         }
 
-        // Include any active tunnel not present in persistent store (e.g. custom in-memory verifier).
-        for (_, snap) in live_by_id {
-            instances.push(AdminInstanceView {
-                server_device_id: snap.server_device_id,
-                status: "active".to_string(),
-                online: true,
-                app_version: snap.app_version,
-                platform: snap.platform,
-                arch: snap.arch,
-                generation: snap.generation,
-                active_streams: snap.active_streams,
-                connected_at: Some(snap.connected_at),
-                last_connected_at: Some(snap.connected_at),
-                last_disconnected_at: None,
-                created_at: None,
-                updated_at: None,
-                revoked_at: None,
-            });
+        // Merge SQL GROUP BY totals with live online counts.
+        let mut version_map: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+        for (ver, total) in agg.version_totals {
+            version_map.entry(ver).or_insert((0, 0)).1 = total;
         }
-
-        instances.sort_by(|a, b| {
-            b.online
-                .cmp(&a.online)
-                .then_with(|| (a.status == "revoked").cmp(&(b.status == "revoked")))
-                .then_with(|| b.last_connected_at.cmp(&a.last_connected_at))
-                .then_with(|| a.server_device_id.cmp(&b.server_device_id))
-        });
-
-        let mut active_instances = 0usize;
-        let mut revoked_instances = 0usize;
-        let mut online_instances = 0usize;
-        let mut unknown_version_online = 0usize;
-        let mut unknown_version_total = 0usize;
-        let mut total_active_streams = 0usize;
-        let mut version_counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-        let mut platform_counts: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
-
-        for item in &instances {
-            if item.status == "revoked" {
-                revoked_instances += 1;
-                continue;
-            }
-            active_instances += 1;
-            if item.online {
-                online_instances += 1;
-                total_active_streams += item.active_streams;
-            }
-
-            let ver_key = item
-                .app_version
-                .clone()
-                .unwrap_or_else(|| UNKNOWN_LABEL.to_string());
-            if item.app_version.is_none() {
-                unknown_version_total += 1;
-                if item.online {
-                    unknown_version_online += 1;
-                }
-            }
-            let ver_entry = version_counts.entry(ver_key).or_insert((0, 0));
-            ver_entry.1 += 1;
-            if item.online {
-                ver_entry.0 += 1;
-            }
-
-            let plat_key = (
-                item.platform
-                    .clone()
-                    .unwrap_or_else(|| UNKNOWN_LABEL.to_string()),
-                item.arch
-                    .clone()
-                    .unwrap_or_else(|| UNKNOWN_LABEL.to_string()),
-            );
-            let plat_entry = platform_counts.entry(plat_key).or_insert((0, 0));
-            plat_entry.1 += 1;
-            if item.online {
-                plat_entry.0 += 1;
+        for (ver, online) in online_version_counts {
+            let entry = version_map.entry(ver).or_insert((0, 0));
+            entry.0 = online;
+            if entry.1 < online {
+                entry.1 = online;
             }
         }
-
-        let mut versions: Vec<VersionBucket> = version_counts
+        let mut versions: Vec<VersionBucket> = version_map
             .into_iter()
             .map(|(version, (online_count, total_count))| VersionBucket {
                 version,
@@ -620,7 +609,18 @@ impl AdminHandler {
                 .then_with(|| b.version.cmp(&a.version))
         });
 
-        let mut platforms: Vec<PlatformBucket> = platform_counts
+        let mut platform_map: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
+        for (key, total) in agg.platform_totals {
+            platform_map.entry(key).or_insert((0, 0)).1 = total;
+        }
+        for (key, online) in online_platform_counts {
+            let entry = platform_map.entry(key).or_insert((0, 0));
+            entry.0 = online;
+            if entry.1 < online {
+                entry.1 = online;
+            }
+        }
+        let mut platforms: Vec<PlatformBucket> = platform_map
             .into_iter()
             .map(
                 |((platform, arch), (online_count, total_count))| PlatformBucket {
@@ -640,26 +640,102 @@ impl AdminHandler {
                 .then_with(|| a.arch.cmp(&b.arch))
         });
 
-        let total_instances = instances.len();
-        let offline_instances = active_instances.saturating_sub(online_instances);
+        // Two-part exact SQL-pushed pagination: matching live online tunnels first, then SQL page.
+        let mut matching_online: Vec<&EffectiveOnlineDevice> = if matches!(
+            params.filter.status,
+            OverviewStatusFilter::Offline | OverviewStatusFilter::Revoked
+        ) {
+            Vec::new()
+        } else {
+            online_devices_effective
+                .iter()
+                .filter(|dev| effective_online_matches_filter(dev, &params.filter))
+                .collect()
+        };
+        matching_online.sort_by(|a, b| {
+            b.snap
+                .connected_at
+                .cmp(&a.snap.connected_at)
+                .then_with(|| a.snap.server_device_id.cmp(&b.snap.server_device_id))
+        });
 
-        AdminOverviewResponse {
+        let (filtered_total, devices) = match params.filter.status {
+            OverviewStatusFilter::Online => {
+                let total = matching_online.len();
+                let start = params.offset.min(total);
+                let end = params.offset.saturating_add(params.limit).min(total);
+                let views = matching_online[start..end]
+                    .iter()
+                    .map(|dev| effective_online_to_view(dev))
+                    .collect();
+                (total, views)
+            }
+            OverviewStatusFilter::Offline | OverviewStatusFilter::Revoked => {
+                let exclude: &[String] = if params.filter.status == OverviewStatusFilter::Offline {
+                    &online_ids
+                } else {
+                    &[]
+                };
+                let page = self
+                    .store
+                    .query_filtered_page(&params.filter, exclude, params.limit, params.offset)
+                    .await?;
+                let views = page
+                    .records
+                    .into_iter()
+                    .map(record_to_offline_view)
+                    .collect();
+                (page.total, views)
+            }
+            OverviewStatusFilter::All | OverviewStatusFilter::Unknown => {
+                let online_total = matching_online.len();
+                let start = params.offset.min(online_total);
+                let end = params.offset.saturating_add(params.limit).min(online_total);
+                let mut views: Vec<AdminDeviceView> = matching_online[start..end]
+                    .iter()
+                    .map(|dev| effective_online_to_view(dev))
+                    .collect();
+
+                let remaining_limit = params.limit.saturating_sub(views.len());
+                let sql_offset = params.offset.saturating_sub(online_total);
+                let sql_page = self
+                    .store
+                    .query_filtered_page(&params.filter, &online_ids, remaining_limit, sql_offset)
+                    .await?;
+                views.extend(sql_page.records.into_iter().map(record_to_offline_view));
+                (online_total + sql_page.total, views)
+            }
+        };
+
+        let online_devices = online_devices_effective.len();
+        let active_devices = agg.active_devices.max(online_devices);
+        let offline_devices = active_devices.saturating_sub(online_devices);
+        let total_devices = agg.total_devices.max(active_devices + agg.revoked_devices);
+        let has_more = params.offset.saturating_add(devices.len()) < filtered_total;
+
+        Ok(AdminOverviewResponse {
             generated_at: now,
             gate_version: env!("CARGO_PKG_VERSION").to_string(),
             summary: AdminOverviewSummary {
-                total_instances,
-                active_instances,
-                revoked_instances,
-                online_instances,
-                offline_instances,
+                total_devices,
+                active_devices,
+                revoked_devices: agg.revoked_devices,
+                online_devices,
+                offline_devices,
                 unknown_version_online,
-                unknown_version_total,
+                unknown_version_total: agg.unknown_version_total.max(unknown_version_online),
                 total_active_streams,
+            },
+            pagination: AdminOverviewPagination {
+                total: filtered_total,
+                limit: params.limit,
+                offset: params.offset,
+                has_more,
             },
             versions,
             platforms,
-            instances,
-        }
+            devices,
+        })
     }
 
     fn verify_token(&self, candidate: &str) -> bool {
@@ -691,12 +767,147 @@ impl AdminHandler {
     fn record_failed_attempt(&self, client_ip: &str, now: DateTime<Utc>) {
         let cutoff = now - ChronoDuration::seconds(LOGIN_RATE_WINDOW_SECS);
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.failed_attempts.len() >= MAX_FAILED_IP_BUCKETS
+            && !guard.failed_attempts.contains_key(client_ip)
+        {
+            guard.failed_attempts.retain(|_, entries| {
+                entries.retain(|ts| *ts > cutoff);
+                !entries.is_empty()
+            });
+            while guard.failed_attempts.len() >= MAX_FAILED_IP_BUCKETS {
+                let oldest_ip = guard
+                    .failed_attempts
+                    .iter()
+                    .filter_map(|(ip, entries)| entries.last().map(|ts| (*ts, ip.clone())))
+                    .min_by_key(|(ts, _)| *ts)
+                    .map(|(_, ip)| ip);
+                let Some(ip) = oldest_ip else {
+                    break;
+                };
+                guard.failed_attempts.remove(&ip);
+            }
+        }
         let entries = guard
             .failed_attempts
             .entry(client_ip.to_string())
             .or_default();
         entries.retain(|ts| *ts > cutoff);
         entries.push(now);
+    }
+}
+
+struct EffectiveOnlineDevice {
+    snap: ActiveTunnelSnapshot,
+    record: Option<DeviceRecord>,
+    app_version: Option<String>,
+    platform: Option<String>,
+    arch: Option<String>,
+}
+
+fn effective_online_matches_filter(dev: &EffectiveOnlineDevice, filter: &OverviewFilter) -> bool {
+    if filter.status == OverviewStatusFilter::Unknown && dev.app_version.is_some() {
+        return false;
+    }
+    if let Some(ref ver) = filter.version {
+        let actual = dev.app_version.as_deref().unwrap_or(UNKNOWN_LABEL);
+        if actual != ver {
+            return false;
+        }
+    }
+    if let Some(ref plat) = filter.platform {
+        let actual = dev.platform.as_deref().unwrap_or(UNKNOWN_LABEL);
+        if actual != plat {
+            return false;
+        }
+    }
+    if let Some(ref arch) = filter.arch {
+        let actual = dev.arch.as_deref().unwrap_or(UNKNOWN_LABEL);
+        if actual != arch {
+            return false;
+        }
+    }
+    if let Some(ref q) = filter.query {
+        let needle = q.trim().to_lowercase();
+        if !needle.is_empty() && !dev.snap.server_device_id.to_lowercase().contains(&needle) {
+            return false;
+        }
+    }
+    true
+}
+
+fn effective_online_to_view(dev: &EffectiveOnlineDevice) -> AdminDeviceView {
+    AdminDeviceView {
+        server_device_id: dev.snap.server_device_id.clone(),
+        status: "active".to_string(),
+        online: true,
+        app_version: dev.app_version.clone(),
+        platform: dev.platform.clone(),
+        arch: dev.arch.clone(),
+        generation: dev.snap.generation,
+        active_streams: dev.snap.active_streams,
+        connected_at: Some(dev.snap.connected_at),
+        last_connected_at: Some(dev.snap.connected_at),
+        last_disconnected_at: dev.record.as_ref().and_then(|r| r.last_disconnected_at),
+        created_at: dev.record.as_ref().map(|r| r.created_at),
+        updated_at: dev.record.as_ref().map(|r| r.updated_at),
+        revoked_at: None,
+    }
+}
+
+fn record_to_offline_view(rec: DeviceRecord) -> AdminDeviceView {
+    AdminDeviceView {
+        server_device_id: rec.server_device_id,
+        status: if rec.revoked {
+            "revoked".to_string()
+        } else {
+            "active".to_string()
+        },
+        online: false,
+        app_version: rec.last_app_version,
+        platform: rec.last_platform,
+        arch: rec.last_arch,
+        generation: 0,
+        active_streams: 0,
+        connected_at: None,
+        last_connected_at: rec.last_connected_at,
+        last_disconnected_at: rec.last_disconnected_at,
+        created_at: Some(rec.created_at),
+        updated_at: Some(rec.updated_at),
+        revoked_at: rec.revoked_at,
+    }
+}
+
+fn parse_overview_query(raw_query: &str) -> OverviewQueryParams {
+    let mut filter = OverviewFilter::default();
+    let mut limit = DEFAULT_OVERVIEW_LIMIT;
+    let mut offset = 0usize;
+
+    for (k, v) in url::form_urlencoded::parse(raw_query.as_bytes()) {
+        let val = v.trim();
+        match k.as_ref() {
+            "status" => filter.status = OverviewStatusFilter::parse(Some(val)),
+            "version" if !val.is_empty() => filter.version = Some(val.to_string()),
+            "platform" if !val.is_empty() => filter.platform = Some(val.to_string()),
+            "arch" if !val.is_empty() => filter.arch = Some(val.to_string()),
+            "q" if !val.is_empty() => filter.query = Some(val.to_string()),
+            "limit" => {
+                if let Ok(parsed) = val.parse::<usize>() {
+                    limit = parsed.clamp(1, MAX_OVERVIEW_LIMIT);
+                }
+            }
+            "offset" => {
+                if let Ok(parsed) = val.parse::<usize>() {
+                    offset = parsed;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    OverviewQueryParams {
+        filter,
+        limit,
+        offset,
     }
 }
 

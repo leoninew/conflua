@@ -1,4 +1,4 @@
-//! Config validation, env overrides, instance store lifecycle, TOFU, log sanitization,
+//! Config validation, env overrides, device store lifecycle, TOFU, log sanitization,
 //! and Go `instances.json` cross-format interoperability tests.
 
 use std::collections::HashMap;
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use axum::http::{HeaderMap, HeaderValue};
 use conflua_gate::config::{GateConfig, MAX_PAIRING_TTL};
-use conflua_gate::instances::InstanceStore;
+use conflua_gate::devices::DeviceStore;
 use conflua_protocol::{MAX_PAIRING_TTL_SECONDS, PAIRING_TTL_SECONDS};
 
 fn headers_from(pairs: &[(&str, &str)]) -> HeaderMap {
@@ -106,47 +106,87 @@ fn config_validation_modes_origin_secure_and_client_ip() {
     assert!(direct.is_secure_request(None, true, &tls_headers));
 }
 
-#[test]
-fn instance_store_lifecycle_and_zero_plaintext_persistence() {
+#[tokio::test]
+async fn device_store_lifecycle_and_zero_plaintext_persistence() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("instances.json");
+    let path = dir.path().join("gate.db");
 
-    let store = InstanceStore::open(&path).expect("open empty store");
+    let store = DeviceStore::open(&path).await.expect("open empty store");
+    assert_eq!(store.count_all().await.expect("count empty"), 0);
     let cfg1 = store
         .add("pc-home-01", "https://gate.example.com")
-        .expect("add instance");
+        .await
+        .expect("add device");
+    assert_eq!(store.count_all().await.expect("count after add"), 1);
     assert_eq!(cfg1.server_device_id, "pc-home-01");
     assert_eq!(cfg1.gate_url, "https://gate.example.com");
     assert!(cfg1.device_secret.starts_with("sec_"));
-    assert!(store.authenticate_or_register("pc-home-01", &cfg1.device_secret, false, 0));
-    assert!(!store.authenticate_or_register("pc-home-01", "wrong-secret", false, 0));
+    assert!(
+        store
+            .authenticate_or_register("pc-home-01", &cfg1.device_secret, false, 0)
+            .await
+    );
+    assert!(
+        !store
+            .authenticate_or_register("pc-home-01", "wrong-secret", false, 0)
+            .await
+    );
 
-    // Plaintext secret must never exist in file on disk.
-    let raw_disk = std::fs::read_to_string(&path).expect("read instances.json");
-    assert!(!raw_disk.contains(&cfg1.device_secret));
+    // Plaintext secret must never exist in SQLite file on disk.
+    let raw_disk = std::fs::read(&path).expect("read gate.db");
+    assert!(
+        !raw_disk
+            .windows(cfg1.device_secret.len())
+            .any(|w| w == cfg1.device_secret.as_bytes()),
+        "plaintext secret leaked to sqlite file"
+    );
 
     // Duplicate add fails.
-    assert!(store.add("pc-home-01", "https://gate.example.com").is_err());
+    assert!(store
+        .add("pc-home-01", "https://gate.example.com")
+        .await
+        .is_err());
 
-    // Rotate invalidates previous secret and issues a fresh secret.
+    // Rotate invalidates previous secret, increments revision, and issues a fresh secret.
     let cfg2 = store
         .rotate("pc-home-01", "https://gate.example.com")
-        .expect("rotate instance");
+        .await
+        .expect("rotate device");
     assert_ne!(cfg2.device_secret, cfg1.device_secret);
-    assert!(!store.authenticate_or_register("pc-home-01", &cfg1.device_secret, false, 0));
-    assert!(store.authenticate_or_register("pc-home-01", &cfg2.device_secret, false, 0));
+    assert!(
+        !store
+            .authenticate_or_register("pc-home-01", &cfg1.device_secret, false, 0)
+            .await
+    );
+    assert!(
+        store
+            .authenticate_or_register("pc-home-01", &cfg2.device_secret, false, 0)
+            .await
+    );
+    let after_rotate = store.list_records().await.expect("records");
+    assert_eq!(after_rotate[0].revision, 1);
 
-    // Reload from disk preserves hashed credentials.
-    let reloaded = InstanceStore::open(&path).expect("reopen store");
-    assert!(reloaded.authenticate_or_register("pc-home-01", &cfg2.device_secret, false, 0));
+    // Reload from disk preserves hashed credentials and revision.
+    let reloaded = DeviceStore::open(&path).await.expect("reopen store");
+    assert!(
+        reloaded
+            .authenticate_or_register("pc-home-01", &cfg2.device_secret, false, 0)
+            .await
+    );
 
-    // Revoke disables verification & active check.
-    reloaded.revoke("pc-home-01").expect("revoke");
-    assert!(!reloaded.has_active_instance("pc-home-01"));
-    assert!(!reloaded.authenticate_or_register("pc-home-01", &cfg2.device_secret, false, 0));
-    let list = reloaded.list();
+    // Revoke disables verification, increments revision, and updates active cache.
+    reloaded.revoke("pc-home-01").await.expect("revoke");
+    assert!(!reloaded.has_active_device("pc-home-01"));
+    assert!(
+        !reloaded
+            .authenticate_or_register("pc-home-01", &cfg2.device_secret, false, 0)
+            .await
+    );
+    let list = reloaded.list().await.expect("list");
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].status, "revoked");
+    let after_revoke = reloaded.list_records().await.expect("records");
+    assert_eq!(after_revoke[0].revision, 2);
 }
 
 #[test]
@@ -173,7 +213,7 @@ fn config_env_overrides_and_smart_trusted_proxy_default() {
     assert!(!cfg.auto_register);
     assert_eq!(cfg.portal_dir, "/srv/conflua/portal");
     assert_eq!(cfg.docs_dir, "/srv/conflua/docs");
-    assert_eq!(cfg.max_registered_instances, 256);
+    assert_eq!(cfg.max_registered_devices, 256);
 
     // Invalid CONFLUA_GATE_MAX_INSTANCES=0 must fail.
     let mut bad_max = GateConfig::default();
@@ -196,47 +236,76 @@ fn config_env_overrides_and_smart_trusted_proxy_default() {
     assert_eq!(http_cfg.mode(), "http");
 }
 
-#[test]
-fn instance_store_auto_register_tofu_and_revoke_lockout() {
+#[tokio::test]
+async fn device_store_auto_register_tofu_and_revoke_lockout() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("instances.json");
-    let store = InstanceStore::open(&path).expect("open store");
+    let path = dir.path().join("gate.db");
+    let store = DeviceStore::open(&path).await.expect("open store");
 
     let secret1 = "auto_generated_secret_token_1234567890";
     // Weak secret rejected even when autoRegister=true.
-    assert!(!store.authenticate_or_register("pc-tofu-01", "short", true, 2));
-    // Disabled autoRegister rejects unseen instance.
-    assert!(!store.authenticate_or_register("pc-tofu-01", secret1, false, 2));
-    // First connect registers SHA-256 digest on disk.
-    assert!(store.authenticate_or_register("pc-tofu-01", secret1, true, 2));
-    let raw_disk = std::fs::read_to_string(&path).expect("read disk");
-    assert!(!raw_disk.contains(secret1));
+    assert!(
+        !store
+            .authenticate_or_register("pc-tofu-01", "short", true, 2)
+            .await
+    );
+    // Disabled autoRegister rejects unseen device.
+    assert!(
+        !store
+            .authenticate_or_register("pc-tofu-01", secret1, false, 2)
+            .await
+    );
+    // First connect registers SHA-256 digest in SQLite.
+    assert!(
+        store
+            .authenticate_or_register("pc-tofu-01", secret1, true, 2)
+            .await
+    );
+    let raw_disk = std::fs::read(&path).expect("read disk");
+    assert!(!raw_disk
+        .windows(secret1.len())
+        .any(|w| w == secret1.as_bytes()));
 
     // Matching reconnect succeeds even with autoRegister=false.
-    assert!(store.authenticate_or_register("pc-tofu-01", secret1, false, 2));
+    assert!(
+        store
+            .authenticate_or_register("pc-tofu-01", secret1, false, 2)
+            .await
+    );
     // Different secret for same ID must fail (anti-hijack).
-    assert!(!store.authenticate_or_register(
-        "pc-tofu-01",
-        "attacker_different_secret_987654321",
-        true,
-        2
-    ));
-    // Max instances cap enforced.
-    assert!(store.authenticate_or_register(
-        "pc-tofu-02",
-        "second_machine_secret_token_12345678",
-        true,
-        2
-    ));
-    assert!(!store.authenticate_or_register(
-        "pc-tofu-03",
-        "third_machine_secret_token_123456789",
-        true,
-        2
-    ));
+    assert!(
+        !store
+            .authenticate_or_register("pc-tofu-01", "attacker_different_secret_987654321", true, 2)
+            .await
+    );
+    // Max devices cap enforced atomically.
+    assert!(
+        store
+            .authenticate_or_register(
+                "pc-tofu-02",
+                "second_machine_secret_token_12345678",
+                true,
+                2
+            )
+            .await
+    );
+    assert!(
+        !store
+            .authenticate_or_register(
+                "pc-tofu-03",
+                "third_machine_secret_token_123456789",
+                true,
+                2
+            )
+            .await
+    );
     // Revoked ID cannot be re-registered even with autoRegister=true.
-    store.revoke("pc-tofu-01").expect("revoke");
-    assert!(!store.authenticate_or_register("pc-tofu-01", secret1, true, 16));
+    store.revoke("pc-tofu-01").await.expect("revoke");
+    assert!(
+        !store
+            .authenticate_or_register("pc-tofu-01", secret1, true, 16)
+            .await
+    );
 }
 
 #[test]
@@ -290,10 +359,11 @@ fn config_pairing_ttl_bounds_and_go_duration_json() {
     assert_eq!(loaded.upstream_timeout, Duration::from_secs(20));
 }
 
-#[test]
-fn instance_store_interoperates_with_go_instances_json_format() {
+#[tokio::test]
+async fn device_store_interoperates_with_go_instances_json_format() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("instances.json");
+    let json_path = dir.path().join("instances.json");
+    let db_path = dir.path().join("instances.db");
 
     // Seed an exact Go-serialized instances.json file for a known secret.
     let known_secret = "sec_go_generated_interop_secret_0123456789";
@@ -318,12 +388,19 @@ fn instance_store_interoperates_with_go_instances_json_format() {
 }}
 "#
     );
-    std::fs::write(&path, go_json).expect("write Go instances.json");
+    std::fs::write(&json_path, go_json).expect("write Go instances.json");
 
-    // Rust InstanceStore reads and authenticates Go-written record, preserving hint format.
-    let store = InstanceStore::open(&path).expect("open Go instances.json");
-    assert!(store.authenticate_or_register("pc-from-go-01", known_secret, false, 128));
-    let summaries = store.list();
+    // Opening the legacy JSON path automatically derives sibling SQLite DB and imports records.
+    let store = DeviceStore::open(&json_path)
+        .await
+        .expect("open Go instances.json via sqlite migration");
+    assert_eq!(store.db_path(), Some(db_path.as_path()));
+    assert!(
+        store
+            .authenticate_or_register("pc-from-go-01", known_secret, false, 128)
+            .await
+    );
+    let summaries = store.list().await.expect("list");
     assert_eq!(summaries.len(), 1);
     assert_eq!(summaries[0].server_device_id, "pc-from-go-01");
     assert_eq!(
@@ -331,19 +408,103 @@ fn instance_store_interoperates_with_go_instances_json_format() {
         format!("{}...", &expected_hash[..19])
     );
 
-    // Rust writes a new instance; verify JSON schema matches Go's exact keys and `version: 1`.
+    // Rotate in SQLite, then re-open with legacy JSON still present: idempotent INSERT OR IGNORE
+    // must NOT overwrite the rotated SQLite credential with the stale JSON record.
+    let rotated = store
+        .rotate("pc-from-go-01", "https://gate.example.com")
+        .await
+        .expect("rotate migrated device");
     let rust_added = store
         .add("pc-from-rust-02", "https://gate.example.com")
-        .expect("add rust instance");
-    let persisted: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&path).expect("read back")).expect("json");
-    assert_eq!(persisted["version"], 1);
-    let rec = &persisted["instances"]["pc-from-rust-02"];
-    assert_eq!(rec["serverDeviceId"], "pc-from-rust-02");
-    assert!(rec.get("revoked").is_none());
-    let sha = rec["secretHash"].as_str().expect("secretHash");
-    assert!(sha.starts_with("sha256:") && sha.len() == 7 + 64);
-    assert!(!sha.contains(&rust_added.device_secret));
-    assert!(rec["createdAt"].as_str().is_some());
-    assert!(rec["updatedAt"].as_str().is_some());
+        .await
+        .expect("add rust device");
+    store.close().await;
+
+    let reopened = DeviceStore::open(&json_path)
+        .await
+        .expect("reopen after migration");
+    assert!(
+        !reopened
+            .authenticate_or_register("pc-from-go-01", known_secret, false, 128)
+            .await
+    );
+    assert!(
+        reopened
+            .authenticate_or_register("pc-from-go-01", &rotated.device_secret, false, 128)
+            .await
+    );
+    assert!(
+        reopened
+            .authenticate_or_register("pc-from-rust-02", &rust_added.device_secret, false, 128)
+            .await
+    );
+    // Original legacy JSON file remains untouched on disk as safe rollback backup.
+    assert!(json_path.is_file());
+    assert!(db_path.is_file());
+
+    // Also verify GateConfig::resolved_storage_paths resolution rules.
+    let mut cfg = GateConfig::default();
+    assert_eq!(
+        cfg.resolved_storage_paths(),
+        (std::path::PathBuf::from("./gate.db"), None)
+    );
+    cfg.instances_file = "/srv/gate/instances.json".to_string();
+    assert_eq!(
+        cfg.resolved_storage_paths(),
+        (
+            std::path::PathBuf::from("/srv/gate/instances.db"),
+            Some(std::path::PathBuf::from("/srv/gate/instances.json"))
+        )
+    );
+    cfg.apply_env_with(|k| (k == "CONFLUA_GATE_DB_FILE").then(|| "/data/custom.db".to_string()))
+        .expect("apply env db file");
+    assert_eq!(
+        cfg.resolved_storage_paths(),
+        (
+            std::path::PathBuf::from("/data/custom.db"),
+            Some(std::path::PathBuf::from("/srv/gate/instances.json"))
+        )
+    );
+    // Non-JSON legacy path alongside explicit db_file must not be treated as JSON import source.
+    cfg.instances_file = "/srv/gate/other.db".to_string();
+    assert_eq!(
+        cfg.resolved_storage_paths(),
+        (std::path::PathBuf::from("/data/custom.db"), None)
+    );
+
+    // Direct import_legacy_json call must immediately refresh active_ids without requiring reload().
+    let fresh_db = dir.path().join("direct-import.db");
+    let direct_store = DeviceStore::open(&fresh_db).await.expect("open fresh db");
+    assert!(!direct_store.has_active_device("pc-from-go-01"));
+    let imported = direct_store
+        .import_legacy_json(&json_path)
+        .await
+        .expect("direct import");
+    assert_eq!(imported, 1);
+    assert!(direct_store.has_active_device("pc-from-go-01"));
+    assert_eq!(direct_store.count_all().await.expect("count_all"), 1);
+    direct_store.close().await;
+
+    // Concurrent cold open + multi-handle BEGIN IMMEDIATE rotate/revoke on shared WAL DB.
+    let shared_db = dir.path().join("concurrent-init.db");
+    let (s1, s2, s3) = tokio::join!(
+        DeviceStore::open(&shared_db),
+        DeviceStore::open(&shared_db),
+        DeviceStore::open(&shared_db),
+    );
+    let (s1, s2, s3) = (s1.expect("s1"), s2.expect("s2"), s3.expect("s3"));
+    s1.add("pc-shared-01", "https://gate.example.com")
+        .await
+        .expect("add shared");
+    let (r1, r2) = tokio::join!(
+        s2.rotate("pc-shared-01", "https://gate.example.com"),
+        s3.rotate("pc-shared-01", "https://gate.example.com"),
+    );
+    assert!(r1.is_ok() && r2.is_ok());
+    s2.revoke("pc-shared-01").await.expect("revoke shared");
+    let recs = s1.list_records().await.expect("list records");
+    assert_eq!(recs[0].revision, 3);
+    s1.close().await;
+    s2.close().await;
+    s3.close().await;
 }

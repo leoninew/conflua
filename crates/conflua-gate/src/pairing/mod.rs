@@ -332,7 +332,7 @@ impl Broker {
             Ok(id) => id,
             Err(code) => return Err(write_error(headers, code, &[])),
         };
-        if !self.registry.has_instance(&server_device_id) {
+        if !self.registry.has_device(&server_device_id) {
             return Err(write_error(headers, ErrorCode::DeviceNotFound, &[]));
         }
         let tunnel = self.registry.get(&server_device_id);

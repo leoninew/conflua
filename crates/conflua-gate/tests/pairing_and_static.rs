@@ -12,9 +12,9 @@ use axum::extract::{ConnectInfo, FromRequestParts, WebSocketUpgrade};
 use axum::http::{Method, Request, StatusCode};
 use axum::Router;
 use conflua_gate::config::GateConfig;
-use conflua_gate::instances::InstanceStore;
+use conflua_gate::devices::DeviceStore;
 use conflua_gate::pairing::Broker;
-use conflua_gate::registry::{InstanceVerifier, Registry, RegistryConfig};
+use conflua_gate::registry::{DeviceVerifier, Registry, RegistryConfig};
 use conflua_gate::static_files::{StaticHandler, StaticOptions};
 use conflua_protocol::{
     decode_frame, decode_json_payload, encode_json_frame, raw_request_path, AccessResponse,
@@ -40,7 +40,7 @@ fn test_client() -> reqwest::Client {
 
 async fn spawn_broker_server(
     cfg: GateConfig,
-    store: Arc<InstanceStore>,
+    store: Arc<DeviceStore>,
 ) -> (
     String,
     Arc<Registry>,
@@ -48,7 +48,7 @@ async fn spawn_broker_server(
     tokio::task::JoinHandle<()>,
 ) {
     let reg = Registry::new(
-        store as Arc<dyn InstanceVerifier>,
+        store as Arc<dyn DeviceVerifier>,
         RegistryConfig {
             heartbeat_interval: cfg.heartbeat_interval,
             heartbeat_timeout: cfg.heartbeat_timeout,
@@ -221,10 +221,11 @@ async fn dial_pc(base_url: &str, id: &str, secret: &str) -> PcWs {
 #[tokio::test]
 async fn pairing_rate_limit_claim_security_and_expiration() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-pair-01".to_string(),
             "sec_pair_1".to_string(),
         )]))
+        .await
         .unwrap(),
     );
     let mut cfg = GateConfig::default();
@@ -235,7 +236,7 @@ async fn pairing_rate_limit_claim_security_and_expiration() {
     cfg.pairing_ttl = Duration::from_secs(2);
     cfg.claim_memory_ttl = Duration::from_millis(250);
     cfg.pair_rate_limit_per_minute = 10;
-    cfg.pair_max_pending_per_instance = 5;
+    cfg.pair_max_pending_per_device = 5;
     cfg.validate().unwrap();
 
     let (base_url, reg, broker, srv_handle) = spawn_broker_server(cfg, store).await;
@@ -358,7 +359,7 @@ async fn pairing_rate_limit_claim_security_and_expiration() {
         .unwrap();
     assert_eq!(second_claim.status(), StatusCode::GONE);
 
-    // Pending limit (5 per instance) triggers 429 + Retry-After on the 6th.
+    // Pending limit (5 per device) triggers 429 + Retry-After on the 6th.
     for i in 0..6 {
         let res = client
             .post(format!("{base_url}/gate/pairing"))
@@ -384,16 +385,17 @@ async fn pairing_rate_limit_claim_security_and_expiration() {
 #[tokio::test]
 async fn create_pairing_device_identity_passthrough_and_validation() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-dev-01".to_string(),
             "sec_dev_1".to_string(),
         )]))
+        .await
         .unwrap(),
     );
     let mut cfg = GateConfig::default();
     cfg.allow_insecure_http = true;
     cfg.pair_rate_limit_per_minute = 20;
-    cfg.pair_max_pending_per_instance = 20;
+    cfg.pair_max_pending_per_device = 20;
     cfg.validate().unwrap();
 
     let (base_url, reg, broker, srv_handle) = spawn_broker_server(cfg, store).await;
@@ -495,10 +497,11 @@ async fn create_pairing_device_identity_passthrough_and_validation() {
 #[tokio::test]
 async fn device_auth_challenge_and_exchange_handlers() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-auth-01".to_string(),
             "sec_auth_1".to_string(),
         )]))
+        .await
         .unwrap(),
     );
     let mut cfg = GateConfig::default();
@@ -510,7 +513,7 @@ async fn device_auth_challenge_and_exchange_handlers() {
     let (base_url, reg, broker, srv_handle) = spawn_broker_server(cfg, store).await;
     let client = test_client();
 
-    // Origin / instance / offline checks before PC connects.
+    // Origin / device / offline checks before PC connects.
     let r = client
         .post(format!("{base_url}/gate/auth/challenge"))
         .header("Origin", "https://evil.example")
@@ -792,16 +795,17 @@ async fn device_auth_challenge_and_exchange_handlers() {
 #[tokio::test]
 async fn create_pairing_truncates_multibyte_utf8_device_label_by_runes() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-utf8-01".to_string(),
             "sec_utf8_1".to_string(),
         )]))
+        .await
         .unwrap(),
     );
     let mut cfg = GateConfig::default();
     cfg.allow_insecure_http = true;
     cfg.pair_rate_limit_per_minute = 20;
-    cfg.pair_max_pending_per_instance = 20;
+    cfg.pair_max_pending_per_device = 20;
     cfg.validate().unwrap();
 
     let (base_url, reg, broker, srv_handle) = spawn_broker_server(cfg, store).await;

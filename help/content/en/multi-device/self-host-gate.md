@@ -29,7 +29,7 @@ Pass `--trusted-proxy` so Gate recognizes forwarded HTTPS / WSS headers from you
   --public-origin https://conflua.example.com \
   --trusted-proxy \
   --static-dir ./web/dist \
-  --instances-file ./gate-instances.json
+  --db-file ./gate.db
 ```
 
 ### Option B: Direct TLS Certificates
@@ -41,26 +41,27 @@ Pass `--trusted-proxy` so Gate recognizes forwarded HTTPS / WSS headers from you
   --tls-cert /path/to/fullchain.pem \
   --tls-key /path/to/privkey.pem \
   --static-dir ./web/dist \
-  --instances-file ./gate-instances.json
+  --db-file ./gate.db
 ```
 
 > For local development testing only, pass `--allow-insecure-http` to permit plain HTTP.
 
 ## 3. Control Which PCs Can Connect
 
-- **Auto-register on first connect (default `--auto-register=true`)**: Your PCs register automatically into `--instances-file` on first connection—ideal for personal use.
+- **Auto-register on first connect (default `--auto-register=true`)**: Your PCs register automatically into the SQLite WAL database (`--db-file`, default `./gate.db`)—ideal for personal use.
+- **Seamless upgrade from legacy `instances.json`**: If upgrading from `--instances-file ./gate-instances.json`, keep passing `--instances-file` (or both `--db-file ./gate.db --instances-file ./gate-instances.json`) and Gate will idempotently import existing records into SQLite on first startup while leaving the original JSON untouched.
 - **Pre-registered PCs only**: Pass `--auto-register=false` and manage allowed hosts explicitly:
 
 ```bash
-./build/gate instance add    ...
-./build/gate instance list   --instances-file ./gate-instances.json
-./build/gate instance rotate ...
-./build/gate instance revoke ...
+./build/gate device add    ...
+./build/gate device list   --db-file ./gate.db
+./build/gate device rotate ...
+./build/gate device revoke ...
 ```
 
 ## 4. Read-Only Overview Page (Optional)
 
-To view connected PC online status, Conflua version breakdown, and platform/architecture distribution in a browser without SSHing into the server, configure both a **custom hidden path** and an **administrator token** (disabled by default when unset):
+To view connected device online status, Conflua version breakdown, and platform/architecture distribution in a browser without SSHing into the server, configure both a **custom hidden path** and an **administrator token** (disabled by default when unset):
 
 ```bash
 export CONFLUA_GATE_ADMIN_PATH="/_ops/your-secret-path"

@@ -14,17 +14,17 @@ use tokio::net::TcpListener;
 
 use crate::admin::AdminHandler;
 use crate::config::GateConfig;
+use crate::devices::DeviceStore;
 use crate::http_error::write_error;
-use crate::instances::InstanceStore;
 use crate::pairing::Broker;
 use crate::proxy::ProxyHandler;
-use crate::registry::{Registry, RegistryConfig};
+use crate::registry::{DeviceVerifier, Registry, RegistryConfig};
 use crate::static_files::{StaticHandler, StaticOptions};
 use crate::tls::{build_tls_acceptor, serve_tls, DirectTlsMarker};
 
 pub struct GateServer {
     cfg: GateConfig,
-    store: Arc<InstanceStore>,
+    store: Arc<DeviceStore>,
     registry: Arc<Registry>,
     broker: Arc<Broker>,
     proxy: Arc<ProxyHandler>,
@@ -33,7 +33,7 @@ pub struct GateServer {
 }
 
 impl GateServer {
-    pub fn new(mut cfg: GateConfig, store: Arc<InstanceStore>) -> Result<Arc<Self>, String> {
+    pub fn new(mut cfg: GateConfig, store: Arc<DeviceStore>) -> Result<Arc<Self>, String> {
         cfg.validate()?;
         let static_handler = Arc::new(StaticHandler::new_with_options(StaticOptions {
             static_dir: cfg.static_dir.clone(),
@@ -42,14 +42,14 @@ impl GateServer {
         })?);
 
         let registry = Registry::new(
-            Arc::clone(&store) as Arc<dyn crate::registry::InstanceVerifier>,
+            Arc::clone(&store) as Arc<dyn DeviceVerifier>,
             RegistryConfig {
                 heartbeat_interval: cfg.heartbeat_interval,
                 heartbeat_timeout: cfg.heartbeat_timeout,
                 max_concurrent_streams: cfg.max_concurrent_streams,
                 stream_window_bytes: cfg.stream_window_bytes,
                 auto_register: cfg.auto_register,
-                max_registered_instances: cfg.max_registered_instances,
+                max_registered_devices: cfg.max_registered_devices,
             },
             None,
         );
@@ -76,7 +76,7 @@ impl GateServer {
         &self.cfg
     }
 
-    pub fn store(&self) -> &Arc<InstanceStore> {
+    pub fn store(&self) -> &Arc<DeviceStore> {
         &self.store
     }
 
@@ -265,7 +265,7 @@ impl GateServer {
         if let Some(ref admin) = self.admin {
             if admin.matches_path(&raw_path) {
                 return admin
-                    .handle(&raw_path, req, peer_addr, is_tls, &req_host)
+                    .handle(&raw_path, &raw_query, req, peer_addr, is_tls, &req_host)
                     .await;
             }
         }

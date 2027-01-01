@@ -4,7 +4,9 @@ pub mod session;
 pub mod stream;
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -18,64 +20,84 @@ use conflua_protocol::{
 };
 use futures_util::{SinkExt, StreamExt};
 
-use crate::instances::{InstanceStore, TunnelClientMetadata};
+use crate::devices::{DeviceStore, TunnelClientMetadata};
 pub use session::{ActiveTunnelSnapshot, TunnelSession};
 pub use stream::{StreamError, StreamHandle, StreamMessage};
 
 pub type PairDecisionCallback = Arc<dyn Fn(&str, PairDecisionPayload) + Send + Sync>;
+pub type VerifierFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-pub trait InstanceVerifier: Send + Sync {
-    fn has_active_instance(&self, server_device_id: &str) -> bool;
-    fn authenticate_or_register(
-        &self,
-        server_device_id: &str,
-        secret: &str,
+pub trait DeviceVerifier: Send + Sync {
+    fn has_active_device(&self, server_device_id: &str) -> bool;
+    fn authenticate_or_register<'a>(
+        &'a self,
+        server_device_id: &'a str,
+        secret: &'a str,
         auto_register: bool,
-        max_instances: usize,
-    ) -> bool;
-    fn record_tunnel_connected(
-        &self,
-        _server_device_id: &str,
-        _meta: &TunnelClientMetadata,
+        max_devices: usize,
+    ) -> VerifierFuture<'a, bool>;
+    fn record_tunnel_connected<'a>(
+        &'a self,
+        _server_device_id: &'a str,
+        _meta: &'a TunnelClientMetadata,
         _connected_at: DateTime<Utc>,
-    ) {
+    ) -> VerifierFuture<'a, ()> {
+        Box::pin(async {})
     }
-    fn record_tunnel_disconnected(&self, _server_device_id: &str, _disconnected_at: DateTime<Utc>) {
+    fn record_tunnel_disconnected<'a>(
+        &'a self,
+        _server_device_id: &'a str,
+        _disconnected_at: DateTime<Utc>,
+    ) -> VerifierFuture<'a, ()> {
+        Box::pin(async {})
     }
 }
 
-impl InstanceVerifier for InstanceStore {
-    fn has_active_instance(&self, server_device_id: &str) -> bool {
-        InstanceStore::has_active_instance(self, server_device_id)
+impl DeviceVerifier for DeviceStore {
+    fn has_active_device(&self, server_device_id: &str) -> bool {
+        DeviceStore::has_active_device(self, server_device_id)
     }
 
-    fn authenticate_or_register(
-        &self,
-        server_device_id: &str,
-        secret: &str,
+    fn authenticate_or_register<'a>(
+        &'a self,
+        server_device_id: &'a str,
+        secret: &'a str,
         auto_register: bool,
-        max_instances: usize,
-    ) -> bool {
-        InstanceStore::authenticate_or_register(
+        max_devices: usize,
+    ) -> VerifierFuture<'a, bool> {
+        Box::pin(DeviceStore::authenticate_or_register(
             self,
             server_device_id,
             secret,
             auto_register,
-            max_instances,
-        )
+            max_devices,
+        ))
     }
 
-    fn record_tunnel_connected(
-        &self,
-        server_device_id: &str,
-        meta: &TunnelClientMetadata,
+    fn record_tunnel_connected<'a>(
+        &'a self,
+        server_device_id: &'a str,
+        meta: &'a TunnelClientMetadata,
         connected_at: DateTime<Utc>,
-    ) {
-        InstanceStore::record_tunnel_connected(self, server_device_id, meta, connected_at);
+    ) -> VerifierFuture<'a, ()> {
+        Box::pin(DeviceStore::record_tunnel_connected(
+            self,
+            server_device_id,
+            meta,
+            connected_at,
+        ))
     }
 
-    fn record_tunnel_disconnected(&self, server_device_id: &str, disconnected_at: DateTime<Utc>) {
-        InstanceStore::record_tunnel_disconnected(self, server_device_id, disconnected_at);
+    fn record_tunnel_disconnected<'a>(
+        &'a self,
+        server_device_id: &'a str,
+        disconnected_at: DateTime<Utc>,
+    ) -> VerifierFuture<'a, ()> {
+        Box::pin(DeviceStore::record_tunnel_disconnected(
+            self,
+            server_device_id,
+            disconnected_at,
+        ))
     }
 }
 
@@ -86,7 +108,7 @@ pub struct RegistryConfig {
     pub max_concurrent_streams: usize,
     pub stream_window_bytes: usize,
     pub auto_register: bool,
-    pub max_registered_instances: usize,
+    pub max_registered_devices: usize,
 }
 
 impl Default for RegistryConfig {
@@ -97,7 +119,7 @@ impl Default for RegistryConfig {
             max_concurrent_streams: MAX_CONCURRENT_STREAMS,
             stream_window_bytes: STREAM_WINDOW_BYTES,
             auto_register: true,
-            max_registered_instances: 128,
+            max_registered_devices: 128,
         }
     }
 }
@@ -127,14 +149,14 @@ struct RegistryState {
 }
 
 pub struct Registry {
-    verifier: Arc<dyn InstanceVerifier>,
+    verifier: Arc<dyn DeviceVerifier>,
     cfg: RegistryConfig,
     state: RwLock<RegistryState>,
 }
 
 impl Registry {
     pub fn new(
-        verifier: Arc<dyn InstanceVerifier>,
+        verifier: Arc<dyn DeviceVerifier>,
         cfg: RegistryConfig,
         on_pair_decision: Option<PairDecisionCallback>,
     ) -> Arc<Self> {
@@ -154,8 +176,8 @@ impl Registry {
         guard.on_pair_decision = cb;
     }
 
-    pub fn has_instance(&self, server_device_id: &str) -> bool {
-        self.verifier.has_active_instance(server_device_id)
+    pub fn has_device(&self, server_device_id: &str) -> bool {
+        self.verifier.has_active_device(server_device_id)
     }
 
     pub fn get(&self, server_device_id: &str) -> Option<Arc<TunnelSession>> {
@@ -247,19 +269,23 @@ impl Registry {
         let hello = match decode_json_payload::<AuthHelloPayload>(&hello_frame) {
             Ok(payload) => payload,
             Err(_) => {
-                self.reject_auth(&mut socket, "Invalid instance credentials")
+                self.reject_auth(&mut socket, "Invalid device credentials")
                     .await;
                 return;
             }
         };
 
-        if !self.verifier.authenticate_or_register(
-            &hello.server_device_id,
-            &hello.device_secret,
-            self.cfg.auto_register,
-            self.cfg.max_registered_instances,
-        ) {
-            self.reject_auth(&mut socket, "Invalid instance credentials")
+        if !self
+            .verifier
+            .authenticate_or_register(
+                &hello.server_device_id,
+                &hello.device_secret,
+                self.cfg.auto_register,
+                self.cfg.max_registered_devices,
+            )
+            .await
+        {
+            self.reject_auth(&mut socket, "Invalid device credentials")
                 .await;
             return;
         }
@@ -271,7 +297,8 @@ impl Registry {
         );
         let connected_at = Utc::now();
         self.verifier
-            .record_tunnel_connected(&hello.server_device_id, &client_meta, connected_at);
+            .record_tunnel_connected(&hello.server_device_id, &client_meta, connected_at)
+            .await;
 
         let (gen, previous, session, channels) = {
             let mut guard = self.state.write().unwrap_or_else(|p| p.into_inner());
@@ -352,7 +379,8 @@ impl Registry {
         let removed_active = self.remove_if_match(&hello.server_device_id, &session);
         if removed_active {
             self.verifier
-                .record_tunnel_disconnected(&hello.server_device_id, Utc::now());
+                .record_tunnel_disconnected(&hello.server_device_id, Utc::now())
+                .await;
         }
         tracing::info!(
             serverDeviceId = %hello.server_device_id,

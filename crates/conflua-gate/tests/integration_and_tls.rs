@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use conflua_gate::config::GateConfig;
-use conflua_gate::instances::InstanceStore;
+use conflua_gate::devices::DeviceStore;
 use conflua_gate::server::GateServer;
 use conflua_protocol::{
     decode_frame, decode_json_payload, encode_frame, encode_json_frame, AccessCheckPayload,
@@ -521,7 +521,7 @@ impl CookieJar {
 
 async fn start_gate(
     cfg: GateConfig,
-    store: Arc<InstanceStore>,
+    store: Arc<DeviceStore>,
 ) -> (String, Arc<GateServer>, oneshot::Sender<()>) {
     let gate = GateServer::new(cfg.clone(), store).expect("GateServer::new");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -597,7 +597,7 @@ async fn pair_browser(
 }
 
 #[tokio::test]
-async fn dual_pc_multi_instance_isolation_revocation_and_restart_recovery() {
+async fn dual_pc_multi_device_isolation_revocation_and_restart_recovery() {
     let tmp = tempfile::tempdir().unwrap();
     let static_dir = tmp.path().join("dist");
     std::fs::create_dir_all(&static_dir).unwrap();
@@ -608,11 +608,15 @@ async fn dual_pc_multi_instance_isolation_revocation_and_restart_recovery() {
     .unwrap();
 
     let instances_path = tmp.path().join("instances.json");
-    let store = Arc::new(InstanceStore::open(&instances_path).unwrap());
+    let store = Arc::new(DeviceStore::open(&instances_path).await.unwrap());
     let cfg_a = store
         .add("pc-alpha-01", "https://gate.example.com")
+        .await
         .unwrap();
-    let cfg_b = store.add("pc-beta-02", "https://gate.example.com").unwrap();
+    let cfg_b = store
+        .add("pc-beta-02", "https://gate.example.com")
+        .await
+        .unwrap();
 
     let mut cfg = GateConfig::default();
     cfg.static_dir = static_dir.to_string_lossy().to_string();
@@ -637,7 +641,7 @@ async fn dual_pc_multi_instance_isolation_revocation_and_restart_recovery() {
     let grant_a = pair_browser(&client, &mut jar1, &base_url, "pc-alpha-01").await;
     let _grant_b = pair_browser(&client, &mut jar2, &base_url, "pc-beta-02").await;
 
-    // Cross-instance cookie isolation: browser1 lacks pc-beta-02 cookie -> 401.
+    // Cross-device cookie isolation: browser1 lacks pc-beta-02 cookie -> 401.
     let cross = client
         .get(format!("{base_url}/api/room"))
         .header(DEVICE_HEADER, "pc-beta-02")
@@ -743,7 +747,7 @@ async fn dual_pc_multi_instance_isolation_revocation_and_restart_recovery() {
     let _ = stop_gate.send(());
     gate.close();
 
-    let reloaded = Arc::new(InstanceStore::open(&instances_path).unwrap());
+    let reloaded = Arc::new(DeviceStore::open(&instances_path).await.unwrap());
     let (base_url2, gate2, stop_gate2) = start_gate(cfg, reloaded).await;
     let stop_b2 = pc_b
         .connect_and_serve(&format!(
@@ -781,9 +785,10 @@ async fn device_identity_pairing_and_silent_auth_exchange_end_to_end() {
     .unwrap();
 
     let instances_path = tmp.path().join("instances.json");
-    let store = Arc::new(InstanceStore::open(&instances_path).unwrap());
+    let store = Arc::new(DeviceStore::open(&instances_path).await.unwrap());
     let cfg_pc = store
         .add("pc-silent-01", "https://gate.example.com")
+        .await
         .unwrap();
 
     let mut cfg = GateConfig::default();
@@ -1133,10 +1138,11 @@ async fn direct_tls_serves_https_with_secure_cookies_and_origin_enforcement() {
     std::fs::write(&key_path, key_pem.as_bytes()).unwrap();
 
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-tls-01".to_string(),
             "sec_tls_1".to_string(),
         )]))
+        .await
         .unwrap(),
     );
     let mut cfg = GateConfig::default();

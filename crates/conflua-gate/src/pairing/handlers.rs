@@ -68,7 +68,7 @@ impl Broker {
                 match check_res {
                     Ok(res) if res.authorized => AccessState::Authorized,
                     Ok(_) => AccessState::Revoked,
-                    Err(StreamError::InstanceOffline) => AccessState::Offline,
+                    Err(StreamError::DeviceOffline) => AccessState::Offline,
                     Err(_) => return write_error(headers, ErrorCode::UpstreamTimeout, &[]),
                 }
             }
@@ -201,7 +201,7 @@ impl Broker {
                 })
                 .count();
             if attempts_len >= self.cfg.pair_rate_limit_per_minute
-                || pending_count >= self.cfg.pair_max_pending_per_instance
+                || pending_count >= self.cfg.pair_max_pending_per_device
                 || guard.pairings.len() >= MAX_GLOBAL_PAIRINGS
             {
                 let total_pairings = guard.pairings.len();

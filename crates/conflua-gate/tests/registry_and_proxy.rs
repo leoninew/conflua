@@ -11,9 +11,9 @@ use axum::extract::{ConnectInfo, FromRequestParts, WebSocketUpgrade};
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use conflua_gate::config::GateConfig;
-use conflua_gate::instances::InstanceStore;
+use conflua_gate::devices::DeviceStore;
 use conflua_gate::proxy::ProxyHandler;
-use conflua_gate::registry::{InstanceVerifier, Registry, RegistryConfig, StreamError};
+use conflua_gate::registry::{DeviceVerifier, Registry, RegistryConfig, StreamError};
 use conflua_protocol::{
     decode_frame, decode_json_payload, encode_frame, encode_json_frame, raw_request_path,
     AuthHelloPayload, AuthOkPayload, DeviceAuthChallengePayload, DeviceAuthChallengeResultPayload,
@@ -132,21 +132,22 @@ async fn connect_mock_pc(base_url: &str, server_device_id: &str, secret: &str) -
 #[tokio::test]
 async fn registry_auth_generation_replacement_and_revocation() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-home-01".to_string(),
             "sec_valid_1".to_string(),
         )]))
+        .await
         .expect("store"),
     );
     let reg = Registry::new(
-        store as Arc<dyn InstanceVerifier>,
+        store as Arc<dyn DeviceVerifier>,
         RegistryConfig {
             heartbeat_interval: Duration::from_millis(50),
             heartbeat_timeout: Duration::from_millis(80),
             max_concurrent_streams: 2,
             stream_window_bytes: STREAM_WINDOW_BYTES,
             auto_register: false,
-            max_registered_instances: 128,
+            max_registered_devices: 128,
         },
         None,
     );
@@ -280,14 +281,15 @@ async fn registry_auth_generation_replacement_and_revocation() {
 #[tokio::test]
 async fn registry_enforces_max_concurrent_streams() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-max-01".to_string(),
             "sec_max_1".to_string(),
         )]))
+        .await
         .expect("store"),
     );
     let reg = Registry::new(
-        store as Arc<dyn InstanceVerifier>,
+        store as Arc<dyn DeviceVerifier>,
         RegistryConfig {
             heartbeat_interval: Duration::from_secs(10),
             heartbeat_timeout: Duration::from_secs(2),
@@ -319,14 +321,15 @@ async fn registry_enforces_max_concurrent_streams() {
 #[tokio::test]
 async fn priority_writer_control_preempts_data() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-prio-01".to_string(),
             "sec_1".to_string(),
         )]))
+        .await
         .expect("store"),
     );
     let reg = Registry::new(
-        store as Arc<dyn InstanceVerifier>,
+        store as Arc<dyn DeviceVerifier>,
         RegistryConfig {
             heartbeat_interval: Duration::from_secs(10),
             heartbeat_timeout: Duration::from_secs(2),
@@ -374,14 +377,15 @@ async fn priority_writer_control_preempts_data() {
 #[tokio::test]
 async fn device_auth_challenge_and_exchange_rpc() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-auth-01".to_string(),
             "sec_auth_1".to_string(),
         )]))
+        .await
         .expect("store"),
     );
     let reg = Registry::new(
-        store as Arc<dyn InstanceVerifier>,
+        store as Arc<dyn DeviceVerifier>,
         RegistryConfig {
             heartbeat_interval: Duration::from_secs(10),
             heartbeat_timeout: Duration::from_secs(2),
@@ -562,7 +566,7 @@ async fn device_auth_challenge_and_exchange_rpc() {
         StreamError::Timeout
     );
 
-    // 4. Session close while awaiting response returns StreamError::InstanceOffline.
+    // 4. Session close while awaiting response returns StreamError::DeviceOffline.
     let sess_wait = Arc::clone(&sess);
     let waiter = tokio::spawn(async move {
         sess_wait
@@ -573,7 +577,7 @@ async fn device_auth_challenge_and_exchange_rpc() {
     sess.close(1000, "shutdown");
     assert_eq!(
         waiter.await.unwrap().unwrap_err(),
-        StreamError::InstanceOffline
+        StreamError::DeviceOffline
     );
 
     pc_task.abort();
@@ -585,10 +589,11 @@ async fn start_mock_proxy(
     upstream_timeout: Duration,
 ) -> (String, Arc<Registry>, PcWs, tokio::task::JoinHandle<()>) {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-home-01".to_string(),
             "sec_home".to_string(),
         )]))
+        .await
         .expect("store"),
     );
     let mut cfg = GateConfig::default();
@@ -596,7 +601,7 @@ async fn start_mock_proxy(
     cfg.upstream_timeout = upstream_timeout;
     cfg.validate().expect("validate");
     let reg = Registry::new(
-        store as Arc<dyn InstanceVerifier>,
+        store as Arc<dyn DeviceVerifier>,
         RegistryConfig {
             heartbeat_interval: Duration::from_secs(10),
             heartbeat_timeout: Duration::from_secs(2),
@@ -1150,14 +1155,15 @@ async fn ws_open_client_cancel_sends_stream_reset_and_frees_slot() {
 #[tokio::test]
 async fn ws_proxy_immediate_close_releases_stream_slots_with_latched_cancel() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-ws-race".to_string(),
             "sec_ws_race".to_string(),
         )]))
+        .await
         .expect("store"),
     );
     let reg = Registry::new(
-        store as Arc<dyn InstanceVerifier>,
+        store as Arc<dyn DeviceVerifier>,
         RegistryConfig {
             heartbeat_interval: Duration::from_secs(30),
             heartbeat_timeout: Duration::from_secs(5),

@@ -15,8 +15,8 @@ pub const MAX_RETAINED_INBOX_CAP: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum StreamError {
-    #[error("instance offline")]
-    InstanceOffline,
+    #[error("device offline")]
+    DeviceOffline,
     #[error("maximum concurrent streams reached")]
     MaxStreamsReached,
     #[error("stream closed")]
@@ -264,7 +264,7 @@ impl StreamHandle {
 
     pub async fn send_data(&self, frame_bytes: Vec<u8>) -> Result<(), StreamError> {
         let Some(session) = self.session.as_ref().and_then(Weak::upgrade) else {
-            return Err(StreamError::InstanceOffline);
+            return Err(StreamError::DeviceOffline);
         };
         session.send_data(frame_bytes).await
     }
@@ -275,7 +275,7 @@ impl StreamHandle {
         timeout: Duration,
     ) -> Result<(), StreamError> {
         let Some(session) = self.session.as_ref().and_then(Weak::upgrade) else {
-            return Err(StreamError::InstanceOffline);
+            return Err(StreamError::DeviceOffline);
         };
         session.send_data_timeout(frame_bytes, timeout).await
     }

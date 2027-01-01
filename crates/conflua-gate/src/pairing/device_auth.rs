@@ -79,7 +79,7 @@ impl Broker {
             .await
         {
             Ok(r) => r,
-            Err(StreamError::InstanceOffline) => {
+            Err(StreamError::DeviceOffline) => {
                 return write_error(headers, ErrorCode::DeviceOffline, &[]);
             }
             Err(_) => return write_error(headers, ErrorCode::UpstreamTimeout, &[]),
@@ -192,7 +192,7 @@ impl Broker {
             .await
         {
             Ok(r) => r,
-            Err(StreamError::InstanceOffline) => {
+            Err(StreamError::DeviceOffline) => {
                 return write_error(headers, ErrorCode::DeviceOffline, &[]);
             }
             Err(_) => return write_error(headers, ErrorCode::UpstreamTimeout, &[]),

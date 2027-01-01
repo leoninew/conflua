@@ -22,8 +22,8 @@ use tokio_tungstenite::tungstenite::Message as TungMsg;
 
 use super::{Broker, PairRecord, MAX_GLOBAL_PAIRINGS};
 use crate::config::GateConfig;
-use crate::instances::InstanceStore;
-use crate::registry::{InstanceVerifier, Registry, RegistryConfig, StreamError};
+use crate::devices::DeviceStore;
+use crate::registry::{DeviceVerifier, Registry, RegistryConfig, StreamError};
 
 fn test_client() -> reqwest::Client {
     #[allow(deprecated)]
@@ -164,12 +164,13 @@ fn build_broker_router(registry: Arc<Registry>, broker: Arc<Broker>) -> Router {
 }
 
 #[tokio::test]
-async fn handle_access_with_instance_offline_upstream_timeout_and_revoked_cookie_clear() {
+async fn handle_access_with_device_offline_upstream_timeout_and_revoked_cookie_clear() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-wrap-01".to_string(),
             "sec_wrap_1".to_string(),
         )]))
+        .await
         .expect("store"),
     );
     let mut cfg = GateConfig::default();
@@ -179,7 +180,7 @@ async fn handle_access_with_instance_offline_upstream_timeout_and_revoked_cookie
     cfg.upstream_timeout = Duration::from_secs(2);
 
     let reg = Registry::new(
-        Arc::clone(&store) as Arc<dyn InstanceVerifier>,
+        Arc::clone(&store) as Arc<dyn DeviceVerifier>,
         RegistryConfig {
             heartbeat_interval: cfg.heartbeat_interval,
             heartbeat_timeout: cfg.heartbeat_timeout,
@@ -194,9 +195,9 @@ async fn handle_access_with_instance_offline_upstream_timeout_and_revoked_cookie
 
     let client = test_client();
 
-    // 1. InstanceOffline resolves to 200 AccessOffline (not 504 upstream_timeout).
+    // 1. DeviceOffline resolves to 200 AccessOffline (not 504 upstream_timeout).
     broker.set_check_access_override(Some(Arc::new(|_, _| {
-        Box::pin(async { Err(StreamError::InstanceOffline) })
+        Box::pin(async { Err(StreamError::DeviceOffline) })
     })));
     let resp = client
         .get(format!("{base_url}/gate/access"))
@@ -267,10 +268,11 @@ async fn handle_access_with_instance_offline_upstream_timeout_and_revoked_cookie
 #[tokio::test]
 async fn global_pairings_cap_and_recovery_after_expiry() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-cap-01".to_string(),
             "sec_cap_1".to_string(),
         )]))
+        .await
         .expect("store"),
     );
     let mut cfg = GateConfig::default();
@@ -279,10 +281,10 @@ async fn global_pairings_cap_and_recovery_after_expiry() {
     cfg.heartbeat_timeout = Duration::from_secs(2);
     cfg.upstream_timeout = Duration::from_secs(2);
     cfg.pair_rate_limit_per_minute = 500;
-    cfg.pair_max_pending_per_instance = 500;
+    cfg.pair_max_pending_per_device = 500;
 
     let reg = Registry::new(
-        Arc::clone(&store) as Arc<dyn InstanceVerifier>,
+        Arc::clone(&store) as Arc<dyn DeviceVerifier>,
         RegistryConfig {
             heartbeat_interval: cfg.heartbeat_interval,
             heartbeat_timeout: cfg.heartbeat_timeout,
@@ -356,19 +358,20 @@ async fn global_pairings_cap_and_recovery_after_expiry() {
     srv_handle.abort();
 }
 
-#[test]
-fn separate_challenge_and_exchange_rate_limit_buckets() {
+#[tokio::test]
+async fn separate_challenge_and_exchange_rate_limit_buckets() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-rl-01".to_string(),
             "sec_1".to_string(),
         )]))
+        .await
         .expect("store"),
     );
     let mut cfg = GateConfig::default();
     cfg.pair_rate_limit_per_minute = 3;
     let reg = Registry::new(
-        store as Arc<dyn InstanceVerifier>,
+        store as Arc<dyn DeviceVerifier>,
         RegistryConfig::default(),
         None,
     );
@@ -401,10 +404,11 @@ fn separate_challenge_and_exchange_rate_limit_buckets() {
 #[tokio::test]
 async fn broker_clamps_pairing_ttl_to_three_minutes_and_enforces_expiry() {
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-ttl-01".to_string(),
             "sec_ttl_1".to_string(),
         )]))
+        .await
         .expect("store"),
     );
 
@@ -418,7 +422,7 @@ async fn broker_clamps_pairing_ttl_to_three_minutes_and_enforces_expiry() {
     cfg.claim_memory_ttl = Duration::from_secs(60);
 
     let reg = Registry::new(
-        Arc::clone(&store) as Arc<dyn InstanceVerifier>,
+        Arc::clone(&store) as Arc<dyn DeviceVerifier>,
         RegistryConfig {
             heartbeat_interval: cfg.heartbeat_interval,
             heartbeat_timeout: cfg.heartbeat_timeout,

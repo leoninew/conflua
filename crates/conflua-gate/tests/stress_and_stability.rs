@@ -1,5 +1,5 @@
 //! Local stress & stability verification suite for Rust `conflua-gate` (Flow 3.3 / A03):
-//! 1. >= 8 concurrent PC instances isolated connection & proxying
+//! 1. >= 8 concurrent PC devices isolated connection & proxying
 //! 2. 64 concurrent HTTP streaming uploads/downloads (> 512 KiB window backpressure) + 100% slot reclamation
 //! 3. >= 1,000 bidirectional WebSocket burst messages (text & binary) integrity & strict FIFO ordering
 //! 4. Heartbeat timeout cleanup & rapid multi-generation reconnect takeover stability
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use conflua_gate::config::GateConfig;
-use conflua_gate::instances::InstanceStore;
+use conflua_gate::devices::DeviceStore;
 use conflua_gate::server::GateServer;
 use conflua_protocol::{
     decode_frame, decode_json_payload, encode_frame, encode_json_frame, AccessResponse,
@@ -38,7 +38,7 @@ fn test_client() -> reqwest::Client {
 
 async fn start_stress_gate(
     cfg: GateConfig,
-    store: Arc<InstanceStore>,
+    store: Arc<DeviceStore>,
 ) -> (String, Arc<GateServer>, oneshot::Sender<()>) {
     let gate = GateServer::new(cfg, store).expect("GateServer::new");
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -311,9 +311,9 @@ fn send_http_reply(
 }
 
 #[tokio::test]
-async fn stress_multi_instance_concurrent_connections_and_isolation() {
-    const INSTANCE_COUNT: usize = 12;
-    const REQS_PER_INSTANCE: usize = 5;
+async fn stress_multi_device_concurrent_connections_and_isolation() {
+    const DEVICE_COUNT: usize = 12;
+    const REQS_PER_DEVICE: usize = 5;
 
     let tmp = tempfile::tempdir().unwrap();
     let static_dir = tmp.path().join("dist");
@@ -321,13 +321,13 @@ async fn stress_multi_instance_concurrent_connections_and_isolation() {
     std::fs::write(static_dir.join("index.html"), "<html>ok</html>").unwrap();
 
     let mut seeds = HashMap::new();
-    for i in 0..INSTANCE_COUNT {
+    for i in 0..DEVICE_COUNT {
         seeds.insert(
             format!("pc-stress-{i:02}"),
             format!("sec_stress_token_{i:02}_0123456789"),
         );
     }
-    let store = Arc::new(InstanceStore::new_memory(seeds.clone()).unwrap());
+    let store = Arc::new(DeviceStore::new_memory(seeds.clone()).await.unwrap());
     let mut cfg = GateConfig::default();
     cfg.static_dir = static_dir.to_string_lossy().to_string();
     cfg.allow_insecure_http = true;
@@ -338,10 +338,10 @@ async fn stress_multi_instance_concurrent_connections_and_isolation() {
     let (base_url, gate, stop_gate) = start_stress_gate(cfg, store).await;
     let ws_url = format!("{}/tunnel/v1", base_url.replacen("http://", "ws://", 1));
 
-    // Connect all 12 PC instances concurrently.
+    // Connect all 12 PC devices concurrently.
     let connect_start = Instant::now();
-    let mut connect_tasks = Vec::with_capacity(INSTANCE_COUNT);
-    for i in 0..INSTANCE_COUNT {
+    let mut connect_tasks = Vec::with_capacity(DEVICE_COUNT);
+    for i in 0..DEVICE_COUNT {
         let id = format!("pc-stress-{i:02}");
         let secret = seeds[&id].clone();
         let token = format!("tok-stress-{i:02}");
@@ -352,18 +352,18 @@ async fn stress_multi_instance_concurrent_connections_and_isolation() {
             stop
         }));
     }
-    let mut pc_stops = Vec::with_capacity(INSTANCE_COUNT);
+    let mut pc_stops = Vec::with_capacity(DEVICE_COUNT);
     for task in connect_tasks {
         pc_stops.push(task.await.unwrap());
     }
     let connect_elapsed = connect_start.elapsed();
 
-    // Fan out 60 concurrent HTTP proxy requests across all 12 isolated instances.
+    // Fan out 60 concurrent HTTP proxy requests across all 12 isolated devices.
     let client = test_client();
     let req_start = Instant::now();
-    let mut req_tasks = Vec::with_capacity(INSTANCE_COUNT * REQS_PER_INSTANCE);
-    for i in 0..INSTANCE_COUNT {
-        for r in 0..REQS_PER_INSTANCE {
+    let mut req_tasks = Vec::with_capacity(DEVICE_COUNT * REQS_PER_DEVICE);
+    for i in 0..DEVICE_COUNT {
+        for r in 0..REQS_PER_DEVICE {
             let c = client.clone();
             let url = format!("{base_url}/api/room/{r}");
             let id = format!("pc-stress-{i:02}");
@@ -387,7 +387,7 @@ async fn stress_multi_instance_concurrent_connections_and_isolation() {
     }
     let req_elapsed = req_start.elapsed();
 
-    // Cross-instance isolation check: pc-stress-00 cookie cannot access pc-stress-01.
+    // Cross-device isolation check: pc-stress-00 cookie cannot access pc-stress-01.
     let cross = client
         .get(format!("{base_url}/api/room/cross"))
         .header(DEVICE_HEADER, "pc-stress-01")
@@ -400,10 +400,10 @@ async fn stress_multi_instance_concurrent_connections_and_isolation() {
         .unwrap();
     assert_eq!(cross.status(), StatusCode::UNAUTHORIZED);
 
-    let total_reqs = INSTANCE_COUNT * REQS_PER_INSTANCE;
+    let total_reqs = DEVICE_COUNT * REQS_PER_DEVICE;
     let rps = total_reqs as f64 / req_elapsed.as_secs_f64().max(0.000_001);
     println!(
-        "[stress:multi-instance] instances={INSTANCE_COUNT} connect_ms={:.1} concurrent_reqs={total_reqs} req_ms={:.1} throughput={rps:.0} req/s",
+        "[stress:multi-device] devices={DEVICE_COUNT} connect_ms={:.1} concurrent_reqs={total_reqs} req_ms={:.1} throughput={rps:.0} req/s",
         connect_elapsed.as_secs_f64() * 1000.0,
         req_elapsed.as_secs_f64() * 1000.0
     );
@@ -429,10 +429,11 @@ async fn stress_64_concurrent_streaming_http_uploads_and_downloads_with_backpres
     std::fs::write(static_dir.join("index.html"), "<html>ok</html>").unwrap();
 
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-stream-64".to_string(),
             "sec_stream_64_0123456789".to_string(),
         )]))
+        .await
         .unwrap(),
     );
     let mut cfg = GateConfig::default();
@@ -556,10 +557,11 @@ async fn stress_websocket_bidirectional_burst_1200_messages_ordering_and_integri
     std::fs::write(static_dir.join("index.html"), "<html>ok</html>").unwrap();
 
     let store = Arc::new(
-        InstanceStore::new_memory(HashMap::from([(
+        DeviceStore::new_memory(HashMap::from([(
             "pc-ws-burst".to_string(),
             "sec_ws_burst_0123456789".to_string(),
         )]))
+        .await
         .unwrap(),
     );
     let mut cfg = GateConfig::default();
@@ -664,7 +666,7 @@ async fn stress_websocket_bidirectional_burst_1200_messages_ordering_and_integri
 #[tokio::test]
 async fn stress_heartbeat_timeout_cleanup_and_reconnect_generation_takeover_stability() {
     const TAKEOVER_ROUNDS: u64 = 20;
-    const SILENT_INSTANCES: usize = 8;
+    const SILENT_DEVICES: usize = 8;
 
     let tmp = tempfile::tempdir().unwrap();
     let static_dir = tmp.path().join("dist");
@@ -675,13 +677,13 @@ async fn stress_heartbeat_timeout_cleanup_and_reconnect_generation_takeover_stab
         "pc-takeover".to_string(),
         "sec_takeover_0123456789".to_string(),
     )]);
-    for i in 0..SILENT_INSTANCES {
+    for i in 0..SILENT_DEVICES {
         seeds.insert(
             format!("pc-silent-{i:02}"),
             format!("sec_silent_{i:02}_0123456789"),
         );
     }
-    let store = Arc::new(InstanceStore::new_memory(seeds.clone()).unwrap());
+    let store = Arc::new(DeviceStore::new_memory(seeds.clone()).await.unwrap());
     let mut cfg = GateConfig::default();
     cfg.static_dir = static_dir.to_string_lossy().to_string();
     cfg.allow_insecure_http = true;
@@ -763,8 +765,8 @@ async fn stress_heartbeat_timeout_cleanup_and_reconnect_generation_takeover_stab
 
     // Phase B: 8 silent PCs ignore Ping -> heartbeat watchdog cleans up all 8 automatically.
     let watchdog_start = Instant::now();
-    let mut silent_sockets = Vec::with_capacity(SILENT_INSTANCES);
-    for i in 0..SILENT_INSTANCES {
+    let mut silent_sockets = Vec::with_capacity(SILENT_DEVICES);
+    for i in 0..SILENT_DEVICES {
         let id = format!("pc-silent-{i:02}");
         let (mut ws, _) = tokio_tungstenite::connect_async(&ws_url).await.unwrap();
         let hello = encode_json_frame(
@@ -786,7 +788,7 @@ async fn stress_heartbeat_timeout_cleanup_and_reconnect_generation_takeover_stab
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     loop {
-        let remaining = (0..SILENT_INSTANCES)
+        let remaining = (0..SILENT_DEVICES)
             .filter(|i| gate.registry().get(&format!("pc-silent-{i:02}")).is_some())
             .count();
         if remaining == 0 {
@@ -801,7 +803,7 @@ async fn stress_heartbeat_timeout_cleanup_and_reconnect_generation_takeover_stab
     let watchdog_elapsed = watchdog_start.elapsed();
     drop(silent_sockets);
 
-    // Verify reaped instance cleanly reports offline on /gate/access.
+    // Verify reaped device cleanly reports offline on /gate/access.
     let acc: AccessResponse = client
         .get(format!("{base_url}/gate/access?device=pc-silent-00"))
         .send()
@@ -835,7 +837,7 @@ async fn stress_heartbeat_timeout_cleanup_and_reconnect_generation_takeover_stab
     assert_eq!(rec_res.status(), StatusCode::OK);
 
     println!(
-        "[stress:stability] takeover_gens={TAKEOVER_ROUNDS} takeover_ms={:.1} watchdog_reaped={SILENT_INSTANCES}/{SILENT_INSTANCES} watchdog_ms={:.1} reconnect_gen={re_gen}",
+        "[stress:stability] takeover_gens={TAKEOVER_ROUNDS} takeover_ms={:.1} watchdog_reaped={SILENT_DEVICES}/{SILENT_DEVICES} watchdog_ms={:.1} reconnect_gen={re_gen}",
         takeover_elapsed.as_secs_f64() * 1000.0,
         watchdog_elapsed.as_secs_f64() * 1000.0
     );
