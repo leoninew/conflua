@@ -938,7 +938,6 @@ dependencies = [
  "tower",
  "tracing",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -947,7 +946,6 @@ version = "0.251.0"
 dependencies = [
  "chrono",
  "conflua-domain",
- "conflua-storage",
  "futures-util",
  "hex",
  "regex",
@@ -958,7 +956,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.26",
  "tokio",
- "tokio-stream",
  "tracing",
  "url",
  "uuid",
@@ -969,7 +966,6 @@ name = "conflua-server"
 version = "0.251.0"
 dependencies = [
  "axum",
- "clap",
  "conflua-desktop-host",
  "conflua-domain",
  "conflua-http",
@@ -1011,8 +1007,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.26",
- "tokio",
- "tracing",
 ]
 
 [[package]]
