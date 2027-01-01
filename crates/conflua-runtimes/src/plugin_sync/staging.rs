@@ -66,18 +66,17 @@ pub(crate) fn is_link_or_junction(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 /// If `exe` is a direct Cargo dev binary under `<repo>/target/<profile>/<bin>` or
@@ -454,17 +453,16 @@ fn copy_tree_filtered(src: &Path, dest: &Path) -> Result<(), String> {
 }
 
 fn is_retryable_lock_error(err: &io::Error) -> bool {
-    if err.kind() == io::ErrorKind::PermissionDenied {
-        return true;
-    }
     #[cfg(windows)]
     {
         // ERROR_ACCESS_DENIED (5) or ERROR_SHARING_VIOLATION (32) or ERROR_LOCK_VIOLATION (33)
-        if matches!(err.raw_os_error(), Some(5 | 32 | 33)) {
-            return true;
-        }
+        err.kind() == io::ErrorKind::PermissionDenied
+            || matches!(err.raw_os_error(), Some(5 | 32 | 33))
     }
-    false
+    #[cfg(not(windows))]
+    {
+        err.kind() == io::ErrorKind::PermissionDenied
+    }
 }
 
 fn retry_on_permission_error<F>(mut op: F, description: &str) -> Result<(), String>
