@@ -11,5 +11,5 @@ pub const MIN_VALID_COORDINATE: i32 = -10_000;
 pub const MAX_VALID_COORDINATE: i32 = 30_000;
 pub const GEOMETRY_DEBOUNCE: Duration = Duration::from_millis(300);
 
-pub use bounds::{resolve_restored_geometry, ScreenRect, StoredGeometryInput};
+pub use bounds::{resolve_restored_geometry, RestoredGeometry, ScreenRect, StoredGeometryInput};
 pub use debouncer::GeometryTracker;

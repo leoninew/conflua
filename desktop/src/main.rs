@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_commands;
 mod capabilities;
 mod close_flow;
 mod commands;
@@ -42,7 +43,8 @@ use updater::{
 };
 use url::Url;
 use window_ops::{
-    activate_main_window, parse_hex_color, reveal_main_window_once, MAIN_WINDOW_LABEL,
+    activate_main_window, apply_main_window_options, build_main_window_options,
+    reveal_main_window_once, MAIN_WINDOW_LABEL,
 };
 
 #[derive(Clone)]
@@ -480,13 +482,7 @@ fn main() {
     let state_cell_for_setup = Arc::clone(&shared_state);
     let state_cell_for_run = Arc::clone(&shared_state);
 
-    // Disable opener's injected JS click interceptor (`init-iife.js`): our minimal
-    // dynamic capability intentionally omits `opener:allow-open-url`, so JS interception
-    // would `preventDefault()` and fail ACL silently. Disabling it lets `target="_blank"`
-    // and `window.open` flow through `on_new_window` and `NavigationPolicy`.
-    let opener_plugin = tauri_plugin_opener::Builder::new()
-        .open_js_links_on_click(false)
-        .build();
+    let opener_plugin = capabilities::build_opener_plugin();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -702,7 +698,8 @@ fn main() {
             );
 
             let init_script = build_init_script(&nav_policy.origin_string(), state.updater_mode);
-            let bg_color = parse_hex_color(&state.launch.background_color);
+            let window_options =
+                build_main_window_options(&restored, min_w, min_h, &state.launch.background_color);
 
             let nav_handle = handle.clone();
             let nav_policy_clone = nav_policy.clone();
@@ -711,59 +708,39 @@ fn main() {
             let load_state = state.clone();
             let load_maximize = restored.maximized;
 
-            // Disable Tauri's internal drag-drop handler so the webview retains native
-            // HTML5 drag-and-drop and external file drops. On Windows, Wry otherwise calls
-            // `SetAllowExternalDrop(false)` and `RevokeDragDrop` on WebView2; on macOS,
-            // `tauri-runtime-wry` returns `true` and swallows `WKWebView` drop callbacks.
-            // Neither the shell nor the frontend consumes Tauri `DragDropEvent`.
-            let mut builder =
-                WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::External(app_url))
-                    .title("Conflua")
-                    .inner_size(f64::from(restored.width), f64::from(restored.height))
-                    .min_inner_size(f64::from(min_w), f64::from(min_h))
-                    .resizable(true)
-                    .visible(false)
-                    .background_color(bg_color)
-                    .disable_drag_drop_handler()
-                    .initialization_script(&init_script)
-                    .on_navigation(
-                        move |target_url| match nav_policy_clone.evaluate(target_url) {
-                            NavigationDecision::Allow => true,
-                            NavigationDecision::OpenExternal(external) => {
-                                open_external_url(&nav_handle, external);
-                                false
-                            }
-                            NavigationDecision::Block => false,
-                        },
-                    )
-                    .on_new_window(move |target_url, _features| {
-                        if let NewWindowAction::OpenExternal(external) =
-                            new_win_policy.evaluate_new_window(&target_url)
-                        {
-                            open_external_url(&new_win_handle, external);
-                        }
-                        NewWindowResponse::Deny
-                    })
-                    .on_page_load(move |window, payload| {
-                        if matches!(payload.event(), PageLoadEvent::Finished) {
-                            load_state
-                                .close_state
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                .mark_page_loaded();
-                            reveal_main_window_once(
-                                &window,
-                                &load_state.reveal_done,
-                                load_maximize,
-                            );
-                        }
-                    });
-
-            if let (Some(x), Some(y)) = (restored.x, restored.y) {
-                builder = builder.position(f64::from(x), f64::from(y));
-            } else if restored.center {
-                builder = builder.center();
-            }
+            let mut builder = apply_main_window_options(
+                WebviewWindowBuilder::new(app, window_options.label, WebviewUrl::External(app_url)),
+                &window_options,
+            )
+            .initialization_script(&init_script)
+            .on_navigation(
+                move |target_url| match nav_policy_clone.evaluate(target_url) {
+                    NavigationDecision::Allow => true,
+                    NavigationDecision::OpenExternal(external) => {
+                        open_external_url(&nav_handle, external);
+                        false
+                    }
+                    NavigationDecision::Block => false,
+                },
+            )
+            .on_new_window(move |target_url, _features| {
+                if let NewWindowAction::OpenExternal(external) =
+                    new_win_policy.evaluate_new_window(&target_url)
+                {
+                    open_external_url(&new_win_handle, external);
+                }
+                NewWindowResponse::Deny
+            })
+            .on_page_load(move |window, payload| {
+                if matches!(payload.event(), PageLoadEvent::Finished) {
+                    load_state
+                        .close_state
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .mark_page_loaded();
+                    reveal_main_window_once(&window, &load_state.reveal_done, load_maximize);
+                }
+            });
 
             let data_dir = state.launch.webview_data_dir.clone();
             if std::fs::create_dir_all(&data_dir).is_ok() {

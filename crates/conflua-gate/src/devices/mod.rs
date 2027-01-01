@@ -266,16 +266,40 @@ impl DeviceStore {
             .journal_mode(SqliteJournalMode::Wal)
             .synchronous(SqliteSynchronous::Normal)
             .busy_timeout(Duration::from_secs(SQLITE_BUSY_TIMEOUT_SECS));
-        let write_pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect_with(write_opts)
-            .await
-            .map_err(|err| {
-                DeviceStoreError::Io(format!(
+        let mut last_open_err = None;
+        let mut write_pool = None;
+        for attempt in 0..10u32 {
+            match SqlitePoolOptions::new()
+                .max_connections(1)
+                .connect_with(write_opts.clone())
+                .await
+            {
+                Ok(pool) => {
+                    write_pool = Some(pool);
+                    break;
+                }
+                Err(err) => {
+                    let is_locked = err.as_database_error().is_some_and(|db_err| {
+                        matches!(db_err.code().as_deref(), Some("5" | "6" | "261" | "517"))
+                    }) || err.to_string().contains("database is locked");
+                    if !is_locked || attempt == 9 {
+                        last_open_err = Some(err);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(15 * u64::from(attempt + 1))).await;
+                }
+            }
+        }
+        let write_pool = match write_pool {
+            Some(pool) => pool,
+            None => {
+                let err = last_open_err.expect("connect_with failed without error");
+                return Err(DeviceStoreError::Io(format!(
                     "open gate sqlite write pool {}: {err}",
                     abs_db.display()
-                ))
-            })?;
+                )));
+            }
+        };
 
         apply_migrations(&write_pool).await?;
 

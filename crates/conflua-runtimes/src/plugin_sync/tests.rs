@@ -1,14 +1,10 @@
-use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::path::Path;
 
 use serde_json::{json, Value};
 use tempfile::tempdir;
 
-use super::host_cli::{summarize_output, HostCli};
-use super::sync::{agy_install_with_platform, sync_host_with_cli};
+use super::host_cli::summarize_output;
 use super::*;
 use crate::traits::SkillOption;
 
@@ -393,8 +389,15 @@ fn sync_directory_in_place_updates_prunes_and_blocks_symlinks() {
 
 #[cfg(unix)]
 mod unix_host_sync_tests {
-    use super::*;
+    use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::super::host_cli::HostCli;
+    use super::super::sync::{agy_install_with_platform, sync_host_with_cli};
+    use super::*;
 
     fn write_exec_py(path: &Path, body: &str) -> PathBuf {
         fs::write(path, format!("#!/usr/bin/env python3\n{body}\n")).unwrap();

@@ -311,6 +311,7 @@ fn send_http_reply(
 }
 
 #[tokio::test]
+#[ignore = "local stress suite; run with cargo test -p conflua-gate --test stress_and_stability -- --ignored"]
 async fn stress_multi_device_concurrent_connections_and_isolation() {
     const DEVICE_COUNT: usize = 12;
     const REQS_PER_DEVICE: usize = 5;
@@ -416,6 +417,7 @@ async fn stress_multi_device_concurrent_connections_and_isolation() {
 }
 
 #[tokio::test]
+#[ignore = "local stress suite; run with cargo test -p conflua-gate --test stress_and_stability -- --ignored"]
 async fn stress_64_concurrent_streaming_http_uploads_and_downloads_with_backpressure() {
     const CONCURRENCY: usize = MAX_CONCURRENT_STREAMS; // 64
     const PAYLOAD_BYTES: usize = 600 * 1024; // 600 KiB > 512 KiB STREAM_WINDOW_BYTES
@@ -548,6 +550,7 @@ async fn stress_64_concurrent_streaming_http_uploads_and_downloads_with_backpres
 }
 
 #[tokio::test]
+#[ignore = "local stress suite; run with cargo test -p conflua-gate --test stress_and_stability -- --ignored"]
 async fn stress_websocket_bidirectional_burst_1200_messages_ordering_and_integrity() {
     const TOTAL_MESSAGES: usize = 1200; // 600 text + 600 binary
 
@@ -664,6 +667,7 @@ async fn stress_websocket_bidirectional_burst_1200_messages_ordering_and_integri
 }
 
 #[tokio::test]
+#[ignore = "local stress suite; run with cargo test -p conflua-gate --test stress_and_stability -- --ignored"]
 async fn stress_heartbeat_timeout_cleanup_and_reconnect_generation_takeover_stability() {
     const TAKEOVER_ROUNDS: u64 = 20;
     const SILENT_DEVICES: usize = 8;

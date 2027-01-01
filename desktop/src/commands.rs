@@ -381,7 +381,7 @@ mod tests {
             "core:event:allow-unlisten",
         ] {
             assert!(
-                spec.permissions.contains(&required),
+                spec.permissions.iter().any(|p| p == required),
                 "dynamic capability missing permission {required}"
             );
         }

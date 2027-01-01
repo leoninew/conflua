@@ -1,29 +1,9 @@
+include!("src/app_commands.rs");
+
 fn main() {
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
-        tauri_build::AppManifest::new().commands(&[
-            "exit_app",
-            "cancel_exit",
-            "shell_set_unread",
-            "shell_sync_language",
-            "shell_info",
-            "prepare_update_install",
-            "desktop_shell_get_state",
-            "desktop_shell_set_close_behavior",
-            "desktop_shell_dismiss_portable_migration",
-            "desktop_exit_close_sessions",
-            "desktop_exit_notify_offline",
-            "desktop_exit_ack",
-            "desktop_update_get_state",
-            "desktop_update_check",
-            "desktop_update_download",
-            "desktop_update_cancel",
-            "desktop_update_install",
-            "desktop_update_open_download",
-            "desktop_open_workspace_explorer",
-            "desktop_open_workspace_terminal",
-            "desktop_open_workspace_editor",
-            "desktop_resolve_initial_directory",
-        ]),
-    ))
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(APP_COMMANDS)),
+    )
     .expect("failed to build tauri application");
 }

@@ -1,8 +1,78 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::window::Color;
-use tauri::{AppHandle, Manager, WebviewWindow};
+use tauri::{AppHandle, Manager, WebviewWindow, WebviewWindowBuilder};
+
+use crate::geometry::RestoredGeometry;
 
 pub const MAIN_WINDOW_LABEL: &str = "main";
+
+/// Pure window construction options applied to the programmatic main `WebviewWindowBuilder`.
+///
+/// `disable_drag_drop_handler` stays enabled so the webview retains native HTML5 drag-and-drop
+/// and external file drops across Windows WebView2 and macOS WKWebView.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MainWindowOptions {
+    pub label: &'static str,
+    pub title: &'static str,
+    pub width: f64,
+    pub height: f64,
+    pub min_width: f64,
+    pub min_height: f64,
+    pub resizable: bool,
+    pub visible: bool,
+    pub background_color: Color,
+    pub disable_drag_drop_handler: bool,
+    pub position: Option<(f64, f64)>,
+    pub center: bool,
+}
+
+pub fn build_main_window_options(
+    restored: &RestoredGeometry,
+    min_width: u32,
+    min_height: u32,
+    background_color: &str,
+) -> MainWindowOptions {
+    let position = restored
+        .x
+        .zip(restored.y)
+        .map(|(x, y)| (f64::from(x), f64::from(y)));
+    MainWindowOptions {
+        label: MAIN_WINDOW_LABEL,
+        title: "Conflua",
+        width: f64::from(restored.width),
+        height: f64::from(restored.height),
+        min_width: f64::from(min_width),
+        min_height: f64::from(min_height),
+        resizable: true,
+        visible: false,
+        background_color: parse_hex_color(background_color),
+        disable_drag_drop_handler: true,
+        position,
+        center: position.is_none() && restored.center,
+    }
+}
+
+pub fn apply_main_window_options<'a, R: tauri::Runtime, M: Manager<R>>(
+    mut builder: WebviewWindowBuilder<'a, R, M>,
+    options: &MainWindowOptions,
+) -> WebviewWindowBuilder<'a, R, M> {
+    builder = builder
+        .title(options.title)
+        .inner_size(options.width, options.height)
+        .min_inner_size(options.min_width, options.min_height)
+        .resizable(options.resizable)
+        .visible(options.visible)
+        .background_color(options.background_color);
+    if options.disable_drag_drop_handler {
+        builder = builder.disable_drag_drop_handler();
+    }
+    if let Some((x, y)) = options.position {
+        builder = builder.position(x, y);
+    } else if options.center {
+        builder = builder.center();
+    }
+    builder
+}
 
 /// Parse `#RRGGBB` or `#RGB` into a Tauri `Color`, defaulting to `#f5f7fa`.
 pub fn parse_hex_color(raw: &str) -> Color {
@@ -114,40 +184,53 @@ mod tests {
     }
 
     #[test]
-    fn main_window_builder_disables_native_drag_drop_handler() {
-        let main_rs = include_str!("main.rs");
-        let code_lines: String = main_rs
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect::<Vec<_>>()
-            .join("\n");
+    fn main_window_options_disables_native_drag_drop_and_respects_geometry() {
+        let positioned = build_main_window_options(
+            &RestoredGeometry {
+                width: 1440,
+                height: 900,
+                x: Some(120),
+                y: Some(80),
+                center: true,
+                maximized: false,
+            },
+            900,
+            600,
+            "#101216",
+        );
+        assert_eq!(positioned.label, MAIN_WINDOW_LABEL);
+        assert_eq!(positioned.title, "Conflua");
+        assert_eq!(positioned.width, 1440.0);
+        assert_eq!(positioned.height, 900.0);
+        assert_eq!(positioned.min_width, 900.0);
+        assert_eq!(positioned.min_height, 600.0);
+        assert!(positioned.resizable);
+        assert!(!positioned.visible);
+        assert!(
+            positioned.disable_drag_drop_handler,
+            "main window must disable Tauri native drag-drop handler so HTML5 drag-and-drop works"
+        );
+        assert_eq!(positioned.background_color, Color(0x10, 0x12, 0x16, 255));
+        assert_eq!(positioned.position, Some((120.0, 80.0)));
+        assert!(!positioned.center);
 
-        let marker = "WebviewWindowBuilder::new(";
-        let start = code_lines
-            .find(marker)
-            .expect("main.rs must construct the main window via WebviewWindowBuilder::new");
-        assert!(
-            !code_lines[start + marker.len()..].contains(marker),
-            "unexpected extra WebviewWindowBuilder::new call; ensure every webview window disables the native drag-drop handler"
+        let centered = build_main_window_options(
+            &RestoredGeometry {
+                width: 1200,
+                height: 800,
+                x: None,
+                y: None,
+                center: true,
+                maximized: true,
+            },
+            900,
+            600,
+            "invalid",
         );
-        let builder_end = code_lines[start..]
-            .find("builder.build()?")
-            .map(|offset| start + offset)
-            .expect("expected builder.build()? after WebviewWindowBuilder::new");
-        let builder_section = &code_lines[start..builder_end];
-
-        assert!(
-            builder_section.contains(".disable_drag_drop_handler()"),
-            "WebviewWindowBuilder must call .disable_drag_drop_handler() so HTML5 drag-and-drop and file drops work on Windows WebView2 and macOS WKWebView"
-        );
-        assert!(
-            !builder_section.contains(".drag_and_drop(false)"),
-            "must not disable window-level drag_and_drop on Windows"
-        );
-        assert!(
-            !code_lines.contains("DragDropEvent"),
-            "shell does not consume Tauri native DragDropEvent"
-        );
+        assert!(centered.disable_drag_drop_handler);
+        assert_eq!(centered.position, None);
+        assert!(centered.center);
+        assert_eq!(centered.background_color, Color(0xf5, 0xf7, 0xfa, 255));
     }
 
     #[test]

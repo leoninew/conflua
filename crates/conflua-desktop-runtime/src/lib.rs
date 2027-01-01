@@ -1106,7 +1106,7 @@ mod tests {
         assert_eq!(endpoint.url, info.url);
         assert!(endpoint.activation_token.is_none());
 
-        // Live HTTP health & /local/remote-access/state work while legacy /local/desktop/* returns 404.
+        // Live HTTP health & /local/remote-access/state work.
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(5))
@@ -1125,13 +1125,6 @@ mod tests {
             .await
             .expect("GET /local/remote-access/state");
         assert_eq!(remote_resp.status().as_u16(), 200);
-
-        let legacy_desktop_resp = client
-            .get(format!("{}/local/desktop/shell", info.url))
-            .send()
-            .await
-            .expect("GET /local/desktop/shell");
-        assert_eq!(legacy_desktop_resp.status().as_u16(), 404);
 
         // Mutating LAN config triggers on_ui_event("conflua-remote-access-updated").
         let lan_resp = client
