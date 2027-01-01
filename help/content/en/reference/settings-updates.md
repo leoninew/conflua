@@ -38,6 +38,16 @@ Desktop and PC browsers include default shortcuts for frequent navigation and wo
 - **Customize or disable**: Open **Settings → Keyboard Shortcuts** (or Client Settings in a remote PC browser) to record a new combo (with inline conflict replacement), press `Backspace / Delete` or click **Disable** to unset a binding, reset a single item, or restore all defaults.
 - **Storage scope**: Custom shortcut bindings are stored locally on the current PC client and never overwrite remote hosts.
 
+## PC Right-Click Menus & Blank-Area Policy
+
+- **Settings entity card right-click**: On PC, right-clicking cards in **Connections** (local host card: **Refresh device status** only; remote device cards: **Refresh device status**, **Copy address**, **Rename**, and **Remove device**), **GATE relays** (enabled relays add **Refresh device status** and disable **Delete**; all relays support **Rename**; disabled relays allow **Delete**), and **Authorization** (active grants offer **Revoke**; revoked grant cards open no write menu) matches each card’s `...` menu.
+- **Desktop Release blank-area policy**: Desktop Release builds block the default browser context menu on blank areas while always allowing native menus for:
+  - Inputs (`input`, `textarea`) and the TipTap rich-text editor (`.ProseMirror`, `[contenteditable]`);
+  - `.monaco-editor` (preserving Monaco’s native menu plus Conflua collaboration actions);
+  - Non-empty text selections intersecting the clicked target;
+  - Holding **`Shift + Right-Click`** opens the native menu as a debug escape hatch (development builds also leave native menus unblocked).
+- **Browser & mobile boundaries**: Standard PC browsers never hijack the native blank-area context menu (Conflua menus open only on supported targets). Mobile viewports (`<= 720px`), coarse-pointer touch devices (`pointer: coarse`), and the Android shell have zero intervention.
+
 ## Message Alerts (Client-Local Preferences)
 
 Configure incoming reply alerts under **Settings → General → Alerts** (or Client Settings). Alert preferences stay local to the current browser/client and never overwrite other devices:

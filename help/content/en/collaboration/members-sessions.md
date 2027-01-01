@@ -44,3 +44,12 @@ Create nested groups by role (like `Engineering → Frontend / Backend` or `QA &
 - **Targeting a group**: Delivers to every member in that group and its subgroups, deduplicated and excluding yourself.
 - **Deleting a group**: By default deletes all contained members and subgroups and closes sessions with no bindings elsewhere (chat history stays intact). Drag out anyone you want to keep first.
 - **Removing one member**: Lets you choose whether to close its underlying session at the same time.
+
+## PC Right-Click Menu
+
+On PC, right-clicking human members, agent members, the **All Members** root, or any group in the sidebar opens the same actions as their `...` menus **without changing your current left-click recipient selection or filter**:
+
+- **Human members**: View details and filter messages.
+- **Agent members (active channels)**: View details, send message, view activity (when supported for non-external agents), filter messages, the same row management items as `...` (hosting-mode toggle, edit, interrupt, resume, close session, delete), plus **Copy session ID** when a session is bound.
+- **All Members & groups**: View details, send message (groups only), add member, batch close all sessions, batch resume offline members, and edit/delete (groups only).
+- **Archived read-only channels**: Human and agent members retain only **View details** and **Filter messages** (bound agents also keep **Copy session ID**); root and group rows retain only **View details**.

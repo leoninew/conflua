@@ -13,6 +13,12 @@ Filter tasks by status (`All`, `Todo`, `In Progress`, `Blocked`, `Done`, `Cancel
 
 ![Channel Tasks Dependency Graph (DAG) showing task prerequisites and source message link](../../illustrations/desktop-tasks-dag-en.png)
 
+## PC Right-Click Menu
+
+- **Task list rows, DAG nodes & parent group headers** (right-click **does not change** selection): In active channels, offers **View details**, **Change status** (5-state submenu: Todo, In Progress, Blocked, Done, Cancelled, with the current state checked), **New subtask**, **Edit**, **Locate source message `#seq`** (when linked), **Copy task ID** (copies `T#`), and **Delete**.
+- **DAG canvas blank area**: In active channels, offers **New task**, **Fit to view**, **Reset layout** (enabled when custom node positions exist), **Zoom in**, and **Zoom out**.
+- **Archived read-only channels**: Tasks retain only **View details**, **Locate source message `#seq`** (when linked), and **Copy task ID**; the DAG canvas retains only **Fit to view**, **Zoom in**, and **Zoom out**.
+
 ## Creating Tasks, Linking Messages & Dispatching
 
 1. Click **Add Task**, enter a title, optional notes, and an **Assignee**.
