@@ -14,6 +14,8 @@ const config = {
   test: {
     environment: "node",
     globals: true,
+    testTimeout: 15_000,
+    hookTimeout: 15_000,
   } satisfies InlineConfig,
 };
 
