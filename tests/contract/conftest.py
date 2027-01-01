@@ -224,6 +224,7 @@ def _build_clean_env(home: Path, static_dir: Path) -> dict[str, str]:
     env["CONFLUA_SERVER__PORT"] = "0"
     env["CONFLUA_REMOTE_ACCESS__ENABLED"] = "false"
     env["CONFLUA_REMOTE_ACCESS__VISIBLE"] = "true"
+    env["CONFLUA_PLUGIN_SYNC__ENABLED"] = "false"
     env["CONFLUA_STATIC__DIRECTORY"] = str(static_dir)
     env["PYTHONUTF8"] = "1"
     env["PYTHONUNBUFFERED"] = "1"

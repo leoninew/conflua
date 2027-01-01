@@ -127,6 +127,8 @@ pub struct DesktopRuntimeOptions {
     pub init_logging: bool,
     /// Ignore ambient process `CONFLUA_*` environment variables (for hermetic tests).
     pub ignore_process_env: bool,
+    /// Whether to synchronize the bundled Conflua plugin to installed agent hosts on startup.
+    pub enable_plugin_sync: bool,
 }
 
 impl Default for DesktopRuntimeOptions {
@@ -142,6 +144,7 @@ impl Default for DesktopRuntimeOptions {
             user_root_override: None,
             init_logging: true,
             ignore_process_env: false,
+            enable_plugin_sync: true,
         }
     }
 }
@@ -674,6 +677,33 @@ async fn start_embedded_desktop_async(
         env_or_dotenv("CONFLUA_REMOTE_ACCESS__ENABLED", &dotenv, allow_process_env)
             .map(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
             .unwrap_or(false);
+    let plugin_sync_enabled =
+        env_or_dotenv("CONFLUA_PLUGIN_SYNC__ENABLED", &dotenv, allow_process_env)
+            .map(|s| {
+                !matches!(
+                    s.to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                )
+            })
+            .unwrap_or(true);
+    let plugin_sync_host_timeout = env_or_dotenv(
+        "CONFLUA_PLUGIN_SYNC__HOST_TIMEOUT_SECONDS",
+        &dotenv,
+        allow_process_env,
+    )
+    .and_then(|s| s.parse::<f64>().ok())
+    .filter(|v| v.is_finite() && *v > 0.0)
+    .map(Duration::from_secs_f64)
+    .unwrap_or(Duration::from_secs(45));
+    let plugin_sync_command_timeout = env_or_dotenv(
+        "CONFLUA_PLUGIN_SYNC__COMMAND_TIMEOUT_SECONDS",
+        &dotenv,
+        allow_process_env,
+    )
+    .and_then(|s| s.parse::<f64>().ok())
+    .filter(|v| v.is_finite() && *v > 0.0)
+    .map(Duration::from_secs_f64)
+    .unwrap_or(Duration::from_secs(8));
 
     let mut app_config = AppConfig::new(paths.user_root.clone(), static_dir);
     app_config.remote_access_visible = true;
@@ -728,6 +758,12 @@ async fn start_embedded_desktop_async(
                 sqlite_db_path,
                 current_exe.as_deref(),
             );
+            if options.enable_plugin_sync && plugin_sync_enabled {
+                rt_handle.start_plugin_sync_with_timeouts(
+                    plugin_sync_host_timeout,
+                    plugin_sync_command_timeout,
+                );
+            }
 
             let workspace_resolver = Arc::new(StorageWorkspaceDirectoryResolver::new(
                 storage.clone(),
@@ -1053,6 +1089,7 @@ mod tests {
                 user_root_override: Some(user_root.clone()),
                 init_logging: false,
                 ignore_process_env: true,
+                enable_plugin_sync: false,
             },
             tokio::runtime::Handle::current(),
         )
@@ -1132,6 +1169,7 @@ mod tests {
                 user_root_override: Some(user_root.clone()),
                 init_logging: false,
                 ignore_process_env: true,
+                enable_plugin_sync: false,
             },
             tokio::runtime::Handle::current(),
         );
@@ -1318,6 +1356,7 @@ mod tests {
                 user_root_override: Some(user_root.clone()),
                 init_logging: false,
                 ignore_process_env: true,
+                enable_plugin_sync: false,
             },
             tokio::runtime::Handle::current(),
         )
@@ -1342,6 +1381,201 @@ mod tests {
         assert!(
             !default_lock.exists(),
             "dispatch lock must not fall back to default data/conflua.db.dispatch.lock"
+        );
+
+        assert!(handle.shutdown_blocking(false, Duration::from_secs(5)));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn embedded_desktop_startup_automatically_syncs_bundled_plugin_to_configured_host() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let install_dir = dir.path().join("install");
+        let resources = install_dir.join("_internal").join("resources");
+        let plugin = resources.join("plugins").join("conflua");
+        std::fs::create_dir_all(resources.join("web").join("dist")).unwrap();
+        std::fs::write(
+            resources.join("web").join("dist").join("index.html"),
+            "<!doctype html><html><body>ok</body></html>",
+        )
+        .unwrap();
+
+        let fake_desktop_exe = install_dir.join("conflua");
+        let fake_cli_exe = install_dir.join("conflua-cli");
+        std::fs::write(&fake_desktop_exe, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(&fake_cli_exe, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_desktop_exe, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        std::fs::set_permissions(&fake_cli_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        for rel in [
+            ".antigravity-plugin/plugin.json",
+            ".codex-plugin/plugin.json",
+            ".claude-plugin/plugin.json",
+        ] {
+            let p = plugin.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(
+                &p,
+                serde_json::json!({"name": "conflua", "version": "0.280.1"}).to_string(),
+            )
+            .unwrap();
+        }
+        for rel in [".claude-plugin/mcp.json", ".codex-plugin/mcp.json"] {
+            let p = plugin.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(
+                &p,
+                serde_json::json!({
+                    "mcpServers": { "conflua": { "command": "conflua", "args": ["mcp"] } }
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let skill_dir = plugin.join("skills").join("lead");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: lead\ndescription: Lead\n---\n0.280.1 lead\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(resources.join(".agents").join("plugins")).unwrap();
+        std::fs::write(
+            resources
+                .join(".agents")
+                .join("plugins")
+                .join("marketplace.json"),
+            serde_json::json!({
+                "name": "conflua-local",
+                "plugins": [{
+                    "name": "conflua",
+                    "source": { "source": "local", "path": "./plugins/conflua" }
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(resources.join(".claude-plugin")).unwrap();
+        std::fs::write(
+            resources.join(".claude-plugin").join("marketplace.json"),
+            serde_json::json!({
+                "name": "conflua-local",
+                "owner": { "name": "Conflua" },
+                "plugins": [{ "name": "conflua", "source": "./plugins/conflua" }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let state_file = dir.path().join("agy-startup-state.json");
+        let agy_dest = dir.path().join("agy-installed").join("conflua");
+        std::fs::write(
+            &state_file,
+            serde_json::json!({ "version": "0.247.3", "enabled": true }).to_string(),
+        )
+        .unwrap();
+        let fake_agy = dir.path().join("fake-agy");
+        std::fs::write(
+            &fake_agy,
+            format!(
+                r#"#!/usr/bin/env python3
+import json, shutil, sys
+from pathlib import Path
+state_path = Path({state:?})
+dest = Path({dest:?})
+state = json.loads(state_path.read_text())
+args = sys.argv[1:]
+if args == ["plugin", "list", "--json"]:
+    print(json.dumps([{{"name": "conflua", "version": state["version"], "enabled": state["enabled"], "path": str(dest)}}]))
+elif args[:2] == ["plugin", "validate"]:
+    assert Path(args[2]).is_dir()
+elif args[:2] == ["plugin", "install"]:
+    src = Path(args[2])
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(src, dest)
+    state["version"] = json.loads((src / ".antigravity-plugin/plugin.json").read_text())["version"]
+    state_path.write_text(json.dumps(state))
+else:
+    sys.exit(2)
+"#,
+                state = state_file,
+                dest = agy_dest
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Point all other 3 hosts to a local failing stub so host-failure isolation is exercised
+        // without ever falling back to real host CLIs on the developer's machine.
+        let failing_stub = dir.path().join("fake-failing-host");
+        std::fs::write(&failing_stub, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&failing_stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let user_root = dir.path().join("conflua-startup-sync");
+        std::fs::create_dir_all(&user_root).unwrap();
+        std::fs::write(
+            user_root.join("preferences.json"),
+            serde_json::json!({
+                "agents": {
+                    "antigravity": { "path": fake_agy },
+                    "codex": { "path": failing_stub },
+                    "claude": { "path": failing_stub },
+                    "grok": { "path": failing_stub }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let handle = start_embedded_desktop(
+            DesktopRuntimeOptions {
+                updater_mode: UpdaterMode::Bridge,
+                cli_port: Some(0),
+                current_exe: Some(fake_desktop_exe),
+                tray_available: Some(true),
+                on_activate: None,
+                on_update_exit: None,
+                on_ui_event: None,
+                user_root_override: Some(user_root.clone()),
+                init_logging: false,
+                ignore_process_env: true,
+                enable_plugin_sync: true,
+            },
+            tokio::runtime::Handle::current(),
+        )
+        .expect("embedded desktop with startup plugin sync should start");
+
+        // Wait for the background plugin sync thread to upgrade agy from 0.247.3 -> 0.280.1.
+        let mut upgraded = false;
+        for _ in 0..80 {
+            if let Ok(raw) = std::fs::read_to_string(&state_file) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if val["version"] == "0.280.1" {
+                        upgraded = true;
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(
+            upgraded,
+            "desktop startup must automatically upgrade bundled plugin from 0.247.3 to 0.280.1"
+        );
+        let installed_mcp: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(agy_dest.join(".claude-plugin").join("mcp.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            installed_mcp["mcpServers"]["conflua"]["command"],
+            fake_cli_exe.to_string_lossy().as_ref()
+        );
+        assert!(
+            user_root.join("plugin-stage").is_dir(),
+            "plugin-stage must be populated under user_root"
         );
 
         assert!(handle.shutdown_blocking(false, Duration::from_secs(5)));

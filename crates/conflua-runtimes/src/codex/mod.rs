@@ -13,5 +13,7 @@ pub use parsing::{
     permission_policy, preview_title, same_session_id, workspace_paths_match,
     CODEX_SESSION_MISSING_MESSAGE, CODEX_SOURCE_KINDS,
 };
-pub use rpc::{resolve_codex_command, CodexNotificationHandler, CodexStdioClient};
+pub use rpc::{
+    resolve_codex_command, write_codex_config, CodexNotificationHandler, CodexStdioClient,
+};
 pub use terminal::{CodexEventNormalizer, CodexTerminalBridge, MAX_ITEM_OUTPUT_BYTES};

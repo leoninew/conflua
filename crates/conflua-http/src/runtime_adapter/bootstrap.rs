@@ -213,6 +213,17 @@ pub struct RuntimeBackgroundHandle {
 }
 
 impl RuntimeBackgroundHandle {
+    /// Spawn background bundled plugin synchronization for all configured hosts (`codex`, `agy`,
+    /// `claude`, `grok`) using the active runtime manager's preferences, user root, and CLI path.
+    pub fn start_plugin_sync_with_timeouts(
+        &self,
+        host_timeout: Duration,
+        command_timeout: Duration,
+    ) -> bool {
+        self.manager
+            .start_bundled_plugin_sync_with_timeouts(host_timeout, command_timeout)
+    }
+
     /// Gracefully stop background runners and reap all hosted runtime child processes.
     pub async fn shutdown(mut self) {
         if let Some(runner) = self.delivery_runner.take() {

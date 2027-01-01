@@ -21,8 +21,12 @@ impl RuntimeManager {
         let setup_prefs = Arc::new(ClosureSetupPrefs(Arc::clone(&prefs_fn)));
         let inspector = Arc::new(LocalAgentEnvironmentInspector::default());
         let installer = Arc::new(LocalAgentInstaller::default());
+        let sync_cfg = config.clone();
+        let sync_prefs = Arc::clone(&prefs_fn);
         let agent_setup = AgentSetupService::new(setup_prefs, inspector, installer)
-            .with_on_install_succeeded(Arc::new(sync_bundled_plugin_for_runtime));
+            .with_on_install_succeeded(Arc::new(move |runtime| {
+                sync_bundled_plugin_for_runtime(runtime, &sync_cfg, &sync_prefs)
+            }));
         let terminal_hub = TerminalHub::default();
         let codex_terminal_bridge =
             Arc::new(CodexTerminalBridge::new(Arc::new(terminal_hub.clone())));
@@ -86,6 +90,31 @@ impl RuntimeManager {
 
     pub fn invalidate_setup_cache(&self) {
         self.agent_setup.invalidate_cache(None);
+    }
+
+    /// Spawn background bundled plugin synchronization for all four hosts (`codex`, `agy`, `claude`, `grok`).
+    pub fn start_bundled_plugin_sync(&self) -> bool {
+        self.start_bundled_plugin_sync_with_timeouts(
+            self.config.plugin_sync_host_timeout,
+            self.config.plugin_sync_command_timeout,
+        )
+    }
+
+    /// Same as [`Self::start_bundled_plugin_sync`] with explicit per-host and per-command timeouts.
+    pub fn start_bundled_plugin_sync_with_timeouts(
+        &self,
+        host_timeout: Duration,
+        command_timeout: Duration,
+    ) -> bool {
+        let Some(sync_cfg) =
+            build_plugin_sync_config(&self.config, &self.prefs_fn, host_timeout, command_timeout)
+        else {
+            tracing::debug!(
+                "Skipping Conflua plugin synchronization; bundled plugin resources not found"
+            );
+            return false;
+        };
+        start_plugin_sync(sync_cfg)
     }
 
     pub(super) fn resolve_agent_settings_from_prefs(

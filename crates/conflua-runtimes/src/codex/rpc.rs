@@ -406,6 +406,75 @@ impl CodexStdioClient {
     }
 }
 
+/// Persist a single Codex configuration key via the stdio `codex app-server` JSON-RPC interface.
+pub async fn write_codex_config(
+    executable: &str,
+    key: &str,
+    value: Value,
+    env_overrides: Option<&BTreeMap<String, String>>,
+    timeout: Duration,
+) -> RuntimeResult<()> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let remaining = || -> RuntimeResult<Duration> {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            Err(RuntimeError::Timeout {
+                runtime: "codex".into(),
+                operation: format!("config/batchWrite({key})"),
+            })
+        } else {
+            Ok(rem)
+        }
+    };
+
+    let command = vec![
+        executable.to_string(),
+        "app-server".to_string(),
+        "--listen".to_string(),
+        "stdio://".to_string(),
+    ];
+    let client = CodexStdioClient::spawn(&command, remaining()?, env_overrides, None).await?;
+    let outcome = async {
+        client
+            .call_with_timeout(
+                "initialize",
+                json!({
+                    "clientInfo": {
+                        "name": "conflua",
+                        "version": conflua_domain::VERSION,
+                    }
+                }),
+                remaining()?,
+            )
+            .await?;
+        client.notify("initialized", json!({})).await?;
+        let result = client
+            .call_with_timeout(
+                "config/batchWrite",
+                json!({
+                    "edits": [{
+                        "keyPath": key,
+                        "value": value,
+                        "mergeStrategy": "replace",
+                    }]
+                }),
+                remaining()?,
+            )
+            .await?;
+        let status = result.get("status").and_then(Value::as_str);
+        if status != Some("ok") {
+            return Err(RuntimeError::Process {
+                runtime: "codex".into(),
+                message: format!("Codex settings write was overridden for {key}"),
+            });
+        }
+        Ok(())
+    }
+    .await;
+    client.close().await;
+    outcome
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

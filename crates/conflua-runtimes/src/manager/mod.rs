@@ -5,8 +5,6 @@ mod skills;
 #[cfg(test)]
 mod tests;
 
-use skills::runtime_home_dir;
-
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -23,7 +21,10 @@ use crate::agent_setup::{AgentPrefEntry, AgentSetupPreferencesProvider, AgentSet
 use crate::claude::ClaudeRuntimeAdapter;
 use crate::codex::adapter::CodexResumeError;
 use crate::codex::{CodexAdapter, CodexTerminalBridge};
-use crate::plugin_sync::{resolve_bundled_plugin_dir, sync_plugin_dir};
+use crate::plugin_sync::{
+    resolve_bundled_resources_root, start_plugin_sync, sync_host_plugin_async, HostRuntimeResolver,
+    PluginSyncConfig, DEFAULT_PLUGIN_SYNC_COMMAND_TIMEOUT, DEFAULT_PLUGIN_SYNC_HOST_TIMEOUT,
+};
 use crate::terminal::TerminalHub;
 use crate::traits::{RuntimeKind, SessionActivityCallback, SkillOption};
 
@@ -86,10 +87,13 @@ impl AgentSetupPreferencesProvider for ClosureSetupPrefs {
 pub struct RuntimeManagerConfig {
     pub conflua_url: String,
     pub cli_executable: String,
+    pub current_exe: Option<PathBuf>,
     pub user_root: PathBuf,
     pub default_timeout: Duration,
     pub session_name_max_length: usize,
     pub model_cache_ttl: Duration,
+    pub plugin_sync_host_timeout: Duration,
+    pub plugin_sync_command_timeout: Duration,
 }
 
 /// Resolve the `conflua-cli` executable path injected into managed agent MCP server configs.
@@ -146,10 +150,13 @@ impl RuntimeManagerConfig {
         Self {
             conflua_url: conflua_url.into(),
             cli_executable: resolve_cli_executable(current_exe),
+            current_exe: current_exe.map(Path::to_path_buf),
             user_root,
             default_timeout: Duration::from_secs(30),
             session_name_max_length: 40,
             model_cache_ttl: Duration::from_secs(60),
+            plugin_sync_host_timeout: DEFAULT_PLUGIN_SYNC_HOST_TIMEOUT,
+            plugin_sync_command_timeout: DEFAULT_PLUGIN_SYNC_COMMAND_TIMEOUT,
         }
     }
 }
@@ -210,41 +217,63 @@ impl From<CodexResumeError> for SessionResumeError {
     }
 }
 
-pub(super) fn sync_bundled_plugin_for_runtime(runtime: AgentRuntime) -> bool {
-    let exe = std::env::current_exe().ok();
+pub(super) fn build_plugin_sync_config(
+    config: &RuntimeManagerConfig,
+    prefs_fn: &PreferencesSnapshotFn,
+    host_timeout: Duration,
+    command_timeout: Duration,
+) -> Option<PluginSyncConfig> {
+    let exe = config
+        .current_exe
+        .clone()
+        .or_else(|| std::env::current_exe().ok());
     let cwd = std::env::current_dir().ok();
-    let Some(plugin_dir) = resolve_bundled_plugin_dir(exe.as_deref(), cwd.as_deref()) else {
+    let resources_root = resolve_bundled_resources_root(exe.as_deref(), cwd.as_deref())?;
+    let abs_resources = if resources_root.is_absolute() {
+        resources_root
+    } else if let Some(ref cur) = cwd {
+        cur.join(resources_root)
+    } else {
+        resources_root
+    };
+    let abs_user_root = if config.user_root.is_absolute() {
+        config.user_root.clone()
+    } else if let Some(ref cur) = cwd {
+        cur.join(&config.user_root)
+    } else {
+        config.user_root.clone()
+    };
+    let mcp_command = PluginSyncConfig::resolve_mcp_command_string(&config.cli_executable);
+    let prefs_for_sync = Arc::clone(prefs_fn);
+    let resolve_host_prefs: HostRuntimeResolver = Arc::new(move |runtime: AgentRuntime| {
+        let prefs = (prefs_for_sync)();
+        let (path, _perm, proxy) =
+            RuntimeManager::resolve_agent_settings_from_prefs(&prefs, domain_to_runtime(runtime));
+        (path, proxy)
+    });
+    Some(PluginSyncConfig {
+        resources_root: abs_resources,
+        user_root: abs_user_root,
+        mcp_command,
+        mcp_args: vec!["mcp".to_string()],
+        host_timeout,
+        command_timeout,
+        resolve_host_prefs,
+    })
+}
+
+pub(super) fn sync_bundled_plugin_for_runtime(
+    runtime: AgentRuntime,
+    config: &RuntimeManagerConfig,
+    prefs_fn: &PreferencesSnapshotFn,
+) -> bool {
+    let Some(sync_cfg) = build_plugin_sync_config(
+        config,
+        prefs_fn,
+        config.plugin_sync_host_timeout,
+        config.plugin_sync_command_timeout,
+    ) else {
         return false;
     };
-    let Some(home) = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-    else {
-        return false;
-    };
-    let kind = domain_to_runtime(runtime);
-    let rt_home = runtime_home_dir(&home, kind, true);
-    let dest = match kind {
-        RuntimeKind::Antigravity => rt_home.join("plugins").join("conflua"),
-        RuntimeKind::Codex => rt_home
-            .join("plugins")
-            .join("cache")
-            .join("conflua-local")
-            .join("conflua")
-            .join("local"),
-        RuntimeKind::Claude => rt_home.join("plugins").join("conflua"),
-        RuntimeKind::Grok => rt_home.join("installed-plugins").join("conflua"),
-    };
-    match sync_plugin_dir(&plugin_dir, &dest) {
-        Ok(_) => true,
-        Err(err) => {
-            tracing::warn!(
-                runtime = kind.as_str(),
-                dest = %dest.display(),
-                error = %err,
-                "post-install bundled plugin sync failed"
-            );
-            false
-        }
-    }
+    sync_host_plugin_async(runtime, sync_cfg)
 }

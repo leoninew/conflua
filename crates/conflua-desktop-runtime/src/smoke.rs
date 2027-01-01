@@ -62,6 +62,7 @@ pub fn run_embedded_smoke_with_options(
             user_root_override: options.user_root_override,
             init_logging: options.init_logging,
             ignore_process_env: options.ignore_process_env,
+            enable_plugin_sync: false,
             ..Default::default()
         },
         rt.handle().clone(),

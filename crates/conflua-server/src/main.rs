@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use conflua_domain::config::{default_user_data_root, resolve_path};
 use conflua_domain::tsid::configure_tsid_node;
@@ -36,6 +37,9 @@ struct ServerRuntimeConfig {
     ready_file: Option<PathBuf>,
     remote_auto_enable: bool,
     remote_access_visible: bool,
+    plugin_sync_enabled: bool,
+    plugin_sync_host_timeout: Duration,
+    plugin_sync_command_timeout: Duration,
 }
 
 fn load_dotenv(path: &Path) -> HashMap<String, String> {
@@ -162,6 +166,27 @@ impl ServerRuntimeConfig {
                 None => true,
             };
 
+        let plugin_sync_enabled =
+            match lookup_setting("CONFLUA_PLUGIN_SYNC__ENABLED", env_map, dotenv) {
+                Some(raw) => parse_bool_setting("CONFLUA_PLUGIN_SYNC__ENABLED", &raw)?,
+                None => true,
+            };
+        let plugin_sync_host_timeout =
+            lookup_setting("CONFLUA_PLUGIN_SYNC__HOST_TIMEOUT_SECONDS", env_map, dotenv)
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(Duration::from_secs_f64)
+                .unwrap_or(Duration::from_secs(45));
+        let plugin_sync_command_timeout = lookup_setting(
+            "CONFLUA_PLUGIN_SYNC__COMMAND_TIMEOUT_SECONDS",
+            env_map,
+            dotenv,
+        )
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(Duration::from_secs_f64)
+        .unwrap_or(Duration::from_secs(8));
+
         Ok(Self {
             path_root,
             host,
@@ -178,6 +203,9 @@ impl ServerRuntimeConfig {
             ready_file,
             remote_auto_enable,
             remote_access_visible,
+            plugin_sync_enabled,
+            plugin_sync_host_timeout,
+            plugin_sync_command_timeout,
         })
     }
 }
@@ -382,6 +410,12 @@ async fn main() {
         Some(runtime_cfg.images_root.clone()),
         sqlite_db_path,
     );
+    if runtime_cfg.plugin_sync_enabled {
+        runtime_handle.start_plugin_sync_with_timeouts(
+            runtime_cfg.plugin_sync_host_timeout,
+            runtime_cfg.plugin_sync_command_timeout,
+        );
+    }
     let state = state.with_runtime_adapter(runtime_adapter);
 
     tracing::info!(
@@ -481,6 +515,9 @@ mod tests {
         assert_eq!(cfg.images_backend, "local");
         assert!(cfg.auto_migrate);
         assert!(cfg.remote_access_visible);
+        assert!(cfg.plugin_sync_enabled);
+        assert_eq!(cfg.plugin_sync_host_timeout, Duration::from_secs(45));
+        assert_eq!(cfg.plugin_sync_command_timeout, Duration::from_secs(8));
     }
 
     #[test]
