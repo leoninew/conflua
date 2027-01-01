@@ -1297,7 +1297,103 @@ mod tests {
             handle.clone(),
         );
         assert_eq!(exit_port.active_session_ids(), vec!["sess-1".to_string()]);
+
+        // Offline managed sessions and external sessions must be excluded from active exit counts.
+        for (sid, presence) in [
+            ("sess-busy", Presence::Busy),
+            ("sess-offline", Presence::Offline),
+            ("sess-ext", Presence::Available),
+        ] {
+            storage
+                .upsert_session(
+                    "r1",
+                    &Session {
+                        id: sid.into(),
+                        name: sid.into(),
+                        provider: "codex".into(),
+                        runtime: "codex".into(),
+                        model: None,
+                        reasoning_effort: None,
+                        presence,
+                        observed_at: None,
+                        can_rename: true,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "m_busy".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-busy".into()),
+                    group_id: None,
+                    name: "BotBusy".into(),
+                    initials: "BB".into(),
+                    presence: Presence::Busy,
+                    activity: "running".into(),
+                    activity_source: "codex".into(),
+                    observed_at: None,
+                    deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "m_offline".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-offline".into()),
+                    group_id: None,
+                    name: "BotOffline".into(),
+                    initials: "BO".into(),
+                    presence: Presence::Offline,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: None,
+                    deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::Managed,
+                    last_external_seen_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        storage
+            .insert_member(
+                "r1",
+                "c1",
+                &Member {
+                    id: "m_ext".into(),
+                    kind: MemberKind::Agent,
+                    session_id: Some("sess-ext".into()),
+                    group_id: None,
+                    name: "BotExt".into(),
+                    initials: "BE".into(),
+                    presence: Presence::Available,
+                    activity: "idle".into(),
+                    activity_source: "codex".into(),
+                    observed_at: None,
+                    deleted_at: None,
+                    hosting_mode: conflua_domain::models::HostingMode::External,
+                    last_external_seen_at: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            exit_port.active_session_ids(),
+            vec!["sess-1".to_string(), "sess-busy".to_string()]
+        );
         assert!(exit_port.close_active_sessions().unwrap().is_empty());
+        assert!(exit_port.active_session_ids().is_empty());
 
         let event_bus = DesktopEventBus::default();
         let captured_events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));

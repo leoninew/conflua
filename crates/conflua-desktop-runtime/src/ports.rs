@@ -7,7 +7,7 @@ use conflua_desktop_host::{
     WorkspaceDirectoryResolver,
 };
 use conflua_domain::domain_error::DomainErrorKind;
-use conflua_domain::models::MemberKind;
+use conflua_domain::models::{HostingMode, Presence};
 use conflua_http::desktop_routes::resolve_git_worktree_path_with_channels;
 use conflua_http::ports::RuntimeAdapterPort;
 use conflua_storage::{PreferencesStore, Storage};
@@ -156,25 +156,14 @@ impl ExitSessionPort for LiveExitSessionPort {
         let runtime_adapter = Arc::clone(&self.runtime_adapter);
         run_async_blocking(&self.handle, async move {
             let mut active = BTreeSet::new();
-            if let Ok(rooms) = storage.list_rooms().await {
-                for room in rooms {
-                    let Ok(channels) = storage.list_channels(&room.id, Some("active")).await else {
-                        continue;
-                    };
-                    for ch in channels {
-                        let Ok(members) = storage.list_members(&room.id, &ch.id, false).await
-                        else {
-                            continue;
-                        };
-                        for member in members {
-                            if member.kind == MemberKind::Agent && member.deleted_at.is_none() {
-                                if let Some(sid) = member.session_id {
-                                    let trimmed = sid.trim();
-                                    if !trimmed.is_empty() {
-                                        active.insert(trimmed.to_string());
-                                    }
-                                }
-                            }
+            if let Ok(rows) = storage.list_active_bound_sessions().await {
+                for row in rows {
+                    if row.hosting_mode != HostingMode::External
+                        && matches!(row.current_presence, Presence::Available | Presence::Busy)
+                    {
+                        let trimmed = row.session_id.trim();
+                        if !trimmed.is_empty() {
+                            active.insert(trimmed.to_string());
                         }
                     }
                 }
