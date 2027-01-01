@@ -1,3 +1,4 @@
+mod bootstrap;
 mod channels;
 mod crud;
 mod events;
@@ -6,9 +7,11 @@ mod members;
 #[cfg(test)]
 mod tests;
 
+pub use bootstrap::DEFAULT_DIRECT_ROOM_NAME;
+
 use conflua_domain::models::{
-    Channel, ChannelStatus, HostingMode, Member, MemberGroup, MemberKind, Presence, Room, Session,
-    WorkspaceKind,
+    Channel, ChannelStatus, HostingMode, Member, MemberGroup, MemberKind, Presence, Room, RoomKind,
+    Session, WorkspaceKind,
 };
 use sqlx::{postgres::PgRow, sqlite::SqliteRow, Row};
 
@@ -41,6 +44,7 @@ pub struct ClearChannelResult {
 }
 
 pub(super) fn room_from_sqlite(row: &SqliteRow) -> Room {
+    let kind_raw: String = row.get("room_kind");
     Room {
         id: row.get("id"),
         name: row.get("name"),
@@ -54,10 +58,12 @@ pub(super) fn room_from_sqlite(row: &SqliteRow) -> Room {
             .get::<Option<String>, _>("deleted_at")
             .map(|s| parse_ts(&s)),
         repository_key: None,
+        room_kind: RoomKind::parse(&kind_raw).unwrap_or(RoomKind::Project),
     }
 }
 
 pub(super) fn room_from_pg(row: &PgRow) -> Room {
+    let kind_raw: String = row.get("room_kind");
     Room {
         id: row.get("id"),
         name: row.get("name"),
@@ -67,6 +73,7 @@ pub(super) fn room_from_pg(row: &PgRow) -> Room {
         created_at: row.get("created_at"),
         archived_at: row.get("deleted_at"),
         repository_key: None,
+        room_kind: RoomKind::parse(&kind_raw).unwrap_or(RoomKind::Project),
     }
 }
 

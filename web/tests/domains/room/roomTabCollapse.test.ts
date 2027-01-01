@@ -161,4 +161,65 @@ describe("roomTabCollapse", () => {
       }).map((r) => r.id),
     ).toEqual(["c"]);
   });
+
+  it("pins built-in direct rooms first, excludes them from collapse, and blocks reordering them", () => {
+    const direct: Room = {
+      ...makeRoom("direct"),
+      name: "Chats",
+      roomKind: "direct",
+    };
+    const mixed = [makeRoom("a"), makeRoom("b"), direct, makeRoom("c")];
+
+    // Historical collapsed storage containing direct room ID is ignored
+    expect([...normalizeEffectiveCollapsedRoomIds(mixed, new Set(["direct", "b"]), "a")]).toEqual([
+      "b",
+    ]);
+
+    // Desktop visible tabs pin direct first and keep it visible even if listed in collapsed/collapsing sets
+    expect(
+      resolveVisibleRooms(mixed, new Set(["direct", "b"]), "a", "direct").map((r) => r.id),
+    ).toEqual(["direct", "a", "c"]);
+
+    // Direct room can never be collapsed even when multiple regular rooms exist
+    expect(canCollapseRoom(mixed, new Set(), "a", "direct")).toBe(false);
+    expect(canCollapseRoom(mixed, new Set(), "a", "b")).toBe(true);
+
+    // Mobile picker keeps direct room pinned first and uncollapsed, and supports localized search
+    expect(
+      resolveMobilePickerRooms(mixed, {
+        collapsedRoomIds: new Set(["direct", "b"]),
+        activeRoomId: "a",
+        showCollapsed: false,
+        searchQuery: "",
+      }).map((r) => r.id),
+    ).toEqual(["direct", "a", "c"]);
+
+    const zhT = (key: string) => (key === "navigation.directRoomName" ? "对话" : key);
+    expect(
+      resolveMobilePickerRooms(mixed, {
+        collapsedRoomIds: new Set(["direct"]),
+        activeRoomId: "a",
+        showCollapsed: false,
+        searchQuery: "对话",
+        t: zhT,
+      }).map((r) => r.id),
+    ).toEqual(["direct"]);
+
+    // Drag/reorder merge keeps direct room anchored at index 0 and preserves collapsed slot
+    const ordered = [direct, makeRoom("a"), makeRoom("b"), makeRoom("c")];
+    expect(
+      mergeVisibleRoomOrder(ordered, [makeRoom("c"), direct, makeRoom("a")]).map((r) => r.id),
+    ).toEqual(["direct", "c", "b", "a"]);
+
+    // Direct room cannot be moved, and regular room cannot be moved into direct room slot
+    const visible = [direct, makeRoom("a"), makeRoom("c")];
+    expect(moveVisibleRoomOrder(ordered, visible, "direct", 1)).toBeUndefined();
+    expect(moveVisibleRoomOrder(ordered, visible, "a", -1)).toBeUndefined();
+    expect(moveVisibleRoomOrder(ordered, visible, "a", 1)?.map((r) => r.id)).toEqual([
+      "direct",
+      "c",
+      "b",
+      "a",
+    ]);
+  });
 });

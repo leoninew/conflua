@@ -32,11 +32,11 @@
             v-model="visibleRooms"
             tag="div"
             class="project-tabs-list"
-            draggable=".project-tab-item"
+            draggable=".project-tab-item:not(.is-direct)"
             filter=".project-tab-more"
             :prevent-on-filter="false"
             direction="horizontal"
-            :disabled="visibleRooms.length <= 1 || Boolean(openMenuRoomId)"
+            :disabled="!canDragTabs"
             ghost-class="project-tab-drag-ghost"
             chosen-class="project-tab-drag-chosen"
             :animation="150"
@@ -47,6 +47,7 @@
               :data-room-id="room.id"
               class="project-tab-item"
               :class="{
+                'is-direct': isDirectRoom(room),
                 'is-current': activeRoomId === room.id,
                 'is-menu-open': openMenuRoomId === room.id,
               }"
@@ -57,8 +58,8 @@
                 class="project-tab-select"
                 :aria-current="activeRoomId === room.id ? 'page' : undefined"
                 :aria-label="tabAriaLabel(room)"
-                :title="projectDisplayPath(room) || room.name"
-                aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
+                :title="projectDisplayPath(room) || roomLabel(room)"
+                :aria-keyshortcuts="isDirectRoom(room) ? undefined : 'Alt+ArrowLeft Alt+ArrowRight'"
                 @click="handleSelectRoom(room)"
                 @keydown.alt.left.prevent.stop="moveVisibleTab(room.id, -1)"
                 @keydown.alt.right.prevent.stop="moveVisibleTab(room.id, 1)"
@@ -68,7 +69,8 @@
                   class="navigation-message-dot"
                   aria-hidden="true"
                 />
-                <span class="project-tab-name">{{ room.name }}</span>
+                <AppIcon v-if="isDirectRoom(room)" name="chat" class="project-tab-direct-icon" />
+                <span class="project-tab-name">{{ roomLabel(room) }}</span>
                 <span
                   v-if="roomHasDraft(room.id)"
                   class="project-tab-draft-badge"
@@ -83,8 +85,8 @@
                   <button
                     type="button"
                     class="icon-button project-tab-more"
-                    :aria-label="t('navigation.manageRoom', { name: room.name })"
-                    :title="t('navigation.manageRoom', { name: room.name })"
+                    :aria-label="t('navigation.manageRoom', { name: roomLabel(room) })"
+                    :title="t('navigation.manageRoom', { name: roomLabel(room) })"
                     @pointerdown="skipMenuCloseAutoFocus = true"
                     @keydown="skipMenuCloseAutoFocus = false"
                     @click.stop
@@ -95,7 +97,7 @@
                 <DropdownMenuPortal>
                   <DropdownMenuContent
                     class="room-switcher-menu"
-                    :aria-label="t('navigation.manageRoom', { name: room.name })"
+                    :aria-label="t('navigation.manageRoom', { name: roomLabel(room) })"
                     side="bottom"
                     align="end"
                     :side-offset="6"
@@ -187,7 +189,7 @@
     @open-explorer="handleOpenRoomExplorer"
     @open-terminal="handleOpenRoomTerminal"
     @open-editor="handleOpenRoomEditor"
-    @move="moveRoom"
+    @move="handleMoveRoomFromOverview"
   />
 
   <RoomSetupDialog
@@ -227,7 +229,13 @@
   import AppIcon from "@/components/AppIcon.vue";
   import AppTooltip from "@/components/AppTooltip.vue";
   import MobileRoomPicker from "@/domains/room/MobileRoomPicker.vue";
-  import { projectDisplayPath } from "@/domains/room/projectDisplay";
+  import {
+    displayRoomName,
+    isDirectRoom,
+    omitRoomMenuEntries,
+    pinDirectRoomsFirst,
+    projectDisplayPath,
+  } from "@/domains/room/projectDisplay";
   import RoomDeleteDialog from "@/domains/room/RoomDeleteDialog.vue";
   import RoomOverviewDialog from "@/domains/room/RoomOverviewDialog.vue";
   import {
@@ -313,7 +321,6 @@
 
   const {
     rooms,
-    moveRoom,
     loading,
     saving,
     loadFailed,
@@ -336,6 +343,11 @@
     startDelete,
   } = useRoomCrud({ activeRoomId });
 
+  const roomLabel = (room: Room) => displayRoomName(room, t);
+  const canDragTabs = computed(
+    () =>
+      visibleRooms.value.filter((room) => !isDirectRoom(room)).length > 1 && !openMenuRoomId.value,
+  );
   const collapsedRoomSet = computed(() => new Set(uiOrderStore.collapsedRooms));
   const visibleRooms = computed<Room[]>({
     get: () =>
@@ -376,9 +388,17 @@
     }
   }
 
+  function handleMoveRoomFromOverview(roomId: string, delta: -1 | 1): void {
+    const ordered = pinDirectRoomsFirst(rooms.value);
+    const next = moveVisibleRoomOrder(ordered, ordered, roomId, delta);
+    if (next) {
+      rooms.value = next;
+    }
+  }
+
   function handleCollapseRoom(room: Room): void {
     skipMenuCloseAutoFocus = true;
-    if (!canCollapseTab(room.id)) {
+    if (isDirectRoom(room) || !canCollapseTab(room.id)) {
       return;
     }
     if (activeRoomId.value === room.id) {
@@ -402,6 +422,7 @@
   }
 
   function tabAriaLabel(room: Room): string {
+    const label = roomLabel(room);
     const notes: string[] = [];
     if (roomHasActivity(room.id)) {
       notes.push(t("navigation.newMessages"));
@@ -409,7 +430,7 @@
     if (roomHasDraft(room.id)) {
       notes.push(t("navigation.hasDraft"));
     }
-    return notes.length ? `${room.name} · ${notes.join(" · ")}` : room.name;
+    return notes.length ? `${label} · ${notes.join(" · ")}` : label;
   }
 
   let skipMenuCloseAutoFocus = false;
@@ -446,6 +467,9 @@
 
   function handleDeleteRoom(room: Room): void {
     skipMenuCloseAutoFocus = true;
+    if (isDirectRoom(room)) {
+      return;
+    }
     void startDelete(room);
   }
 
@@ -499,12 +523,12 @@
       canOpenWorkspace: canOpenLocalWorkspace.value,
       collapsed: false,
       canCollapse: canCollapseTab(room.id),
-      showCollapseAction: true,
+      showCollapseAction: !isDirectRoom(room),
     };
   }
 
   function tabMenuEntries(room: Room): RoomMenuEntry[] {
-    return buildRoomActions(tabActionParams(room));
+    return omitRoomMenuEntries(buildRoomActions(tabActionParams(room)), room);
   }
 
   function runRoomAction(actionKey: RoomActionKey, room: Room): void {
@@ -538,12 +562,15 @@
 
   function handleTabContextMenu(event: MouseEvent, room: Room): void {
     openContextMenuFromEvent(event, {
-      ariaLabel: t("navigation.manageRoom", { name: room.name }),
-      items: buildRoomContextMenuItems({
-        ...tabActionParams(room),
-        t,
-        onAction: (key) => runRoomAction(key, room),
-      }),
+      ariaLabel: t("navigation.manageRoom", { name: roomLabel(room) }),
+      items: omitRoomMenuEntries(
+        buildRoomContextMenuItems({
+          ...tabActionParams(room),
+          t,
+          onAction: (key) => runRoomAction(key, room),
+        }),
+        room,
+      ),
     });
   }
 
@@ -730,6 +757,11 @@
   }
   .project-tab-item:has(> .project-tab-select:focus-visible)::before {
     box-shadow: inset 0 0 0 1px hsl(var(--muted-foreground) / 0.7);
+  }
+  .project-tab-direct-icon {
+    flex: none;
+    width: 14px;
+    height: 14px;
   }
   .project-tab-name {
     min-width: 0;

@@ -119,6 +119,7 @@ async fn seed_room_channel_members(
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();

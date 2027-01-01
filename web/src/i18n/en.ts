@@ -406,6 +406,8 @@ export default {
     externalSessionLabel:
       "Attach as unmanaged external session (do not take over terminal process)",
     workspacePath: "Workspace path",
+    directRoomPathLocked:
+      "The workspace directory for the built-in Chats project is locked and cannot be changed.",
     clearPath: "Clear workspace path",
     browsePath: "Browse",
     browsePathLabel: "Browse workspace directory",
@@ -552,6 +554,7 @@ export default {
     newMessages: "New messages",
     hasDraft: "Unsent draft",
     rooms: "Projects",
+    directRoomName: "Chats",
     reorderRoom: "{name} (drag to reorder, or use Alt and the up/down arrow keys)",
     manageRoom: "Manage project: {name}",
     markRoomRead: "Mark as read",
@@ -879,6 +882,10 @@ export default {
       "Channel deleted, but some linked sessions or worktree resources could not be cleaned up.",
     room_delete_partial:
       "Room deleted. Some linked sessions were not closed or their status is unconfirmed.",
+    system_room_protected:
+      "The built-in Chats project is protected and cannot be deleted or have its workspace path changed.",
+    worktree_not_supported:
+      "Git worktree channels are not supported in the built-in Chats project.",
     channel_not_worktree: "This channel is not a Git worktree channel.",
     worktreePreviewLoad:
       "Could not inspect worktree status. Try again or delete the channel without removing the worktree.",

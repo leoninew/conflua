@@ -24,7 +24,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 
 ## 添加频道或 Worktree 开启新任务（必读）
 
-管理类工具（`member_add`、`member_tree`、`member_sessions`、成员/分组管理、`channel_skills`、`member_mcp`）以及只读消息查询（`message_list`、`message_get`、`conflua message list/get/updates`）支持跨频道调用，无需先加入目标频道；`message_publish`、`message_publication_get` 与 `image_upload` 支持**同项目（同 `room_id`）跨频道**调用（同会话加入多个同项目活跃频道时传 `source_channel_id` / `--source-channel-id` 消歧，跨项目仍报 `session_not_joined`）；其余依赖目标频道成员身份的协作工具（`member_context`、`member_catalog`、`task_*` 等）仍要求调用者已加入目标频道。
+管理类工具（`member_add`、`member_tree`、`member_sessions`、成员/分组管理、`channel_skills`、`member_mcp`、**`task_list` / `task_get` / `task_create` / `task_update` / `task_delete`**）以及只读消息查询（`message_list`、`message_get`、`conflua message list/get/updates`）支持**跨频道与跨项目**调用，无需先加入目标频道（目标归档频道仍只读拒写 `409 channel_archived`，未注册会话报 `404 session_not_found`，跨项目/跨频道 `task_create` 自动回退 `createdByMemberId` 为目标频道固定人类成员）；`message_publish`、`message_publication_get` 与 `image_upload` 支持**同项目（同 `room_id`）跨频道**调用（同会话加入多个同项目活跃频道时传 `source_channel_id` / `--source-channel-id` 消歧，跨项目仍报 `session_not_joined`）；其余依赖目标频道成员身份的协作工具（`member_context`、`member_catalog` 等）仍要求调用者已加入目标频道。内置默认直聊项目（`roomKind: "direct"`，界面本地化「对话 / Chats」）受系统保护：不可删除、不可修改工作目录（`409 system_room_protected`），也不可创建 Git Worktree 频道（`409 worktree_not_supported`），其 `repositoryKey` 恒为空。
 
 收到“添加频道”或“添加 Worktree 开启新任务”的需求时，按 `use_worktree` 严格区分两种走法：
 
@@ -34,7 +34,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
 3. 自己加入后，即可在 `NEW_CH` 中 `message_publish` 与管理任务。
 
 ### 场景 B：新频道与当前会话的 `workingPath` 不同（建 `use_worktree=True` 独立 Worktree，或从 Worktree 频道建普通新频道）
-`NEW_CH` 与当前会话目录不同，**禁止**把当前会话（或其他不同目录的已有会话）以 `kind="existing"` 加入 `NEW_CH`（必然报 `session_directory_mismatch`），且 `task_*` / `member_context` / `member_catalog` 仍需目标频道内成员执行。
+`NEW_CH` 与当前会话目录不同，**禁止**把当前会话（或其他不同目录的已有会话）以 `kind="existing"` 加入 `NEW_CH`（必然报 `session_directory_mismatch`），且 `member_context` / `member_catalog` 仍需目标频道内成员执行（`task_*` 已支持跨频道/跨项目管理）。
 
 正确步骤（注意区分新频道 `NEW_CH` 与当前原频道 `OLD_CH`）：
 1. 调 `channel_create(room_id=ROOM, name=NAME, use_worktree=True, worktree_name=SLUG, base_branch=BASE)`（或按需 `use_worktree=False`）建频道；可先调 `room_worktree_context(room_id=ROOM)` 查主仓当前分支与可选基准分支。启用 worktree 时 `worktree_name` 推荐传可读英文短名（如 `ai-mcp`），会在主仓同级目录创建 `<parent>/<repo>-<slug>` 与分支 `conflua/<slug>`（不传时自动推导短名）；`base_branch` 留空沿用主仓当前 `HEAD` 并自动记录分支名，传入不存在引用直接报 `worktree_base_branch_not_found` 而绝不静默回退 `HEAD`。记下 `NEW_CH`、分支、`baseBranch` 与 `workingPath`。
@@ -99,7 +99,7 @@ channelId:<channel_id> messageSeq:<seq> sender:<name>（<sender_id>） recipient
   - 仅 `kind=agent` 成员进入投递队列（Codex 走共享 daemon，Antigravity/Grok/Claude 走托管进程，Grok 与 Claude 忙时在 Conflua 等待空闲）。`queued`/`received`/空队列均不证明任务完成；历史投递从 `message_get` 的 `deliveries` 读取。
   - `queue_clear(clear_codex=true)` 仅在用户明确授权时调用，不中断运行中轮次。
   - `member_context` 单条查询与其他筛选互斥，`before_seq` 与 `after_seq` 二选一，limit 1..200。
-- **任务规则**（界面「流程」页签）：状态为 `todo`/`in_progress`/`blocked`/`done`/`cancelled`；`T1` 对应 `task_seq=1`；`parent_task_id`（拆解）与 `depends_on_task_ids`（前置依赖，传 `[]` 清空）须各自无环；改状态不会自动发消息通知成员。
+- **任务规则**（界面「流程」页签）：`task_list/get/create/update/delete` 支持跨频道/跨项目调用（归档频道只读拒写 `409 channel_archived`，未知会话 `404 session_not_found`，跨项目/跨频道创建时 `createdByMemberId` 自动回退目标频道固定人类成员）；状态为 `todo`/`in_progress`/`blocked`/`done`/`cancelled`；`T1` 对应 `task_seq=1`；`parent_task_id`（拆解）与 `depends_on_task_ids`（前置依赖，传 `[]` 清空）须各自无环；改状态不会自动发消息通知成员。
 
 ## 外部非托管会话与收件箱（`hosting_mode="external"`）
 

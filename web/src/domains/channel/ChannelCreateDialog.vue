@@ -37,7 +37,7 @@
             :clear-label="t('channel.clearDescription')"
           />
         </div>
-        <div class="setup-field">
+        <div v-if="worktreeSupported" class="setup-field">
           <AppCheckbox
             v-model="useWorktree"
             class="channel-worktree-option"
@@ -46,7 +46,7 @@
             {{ t("channel.worktreeOption") }}
           </AppCheckbox>
         </div>
-        <template v-if="useWorktree">
+        <template v-if="worktreeSupported && useWorktree">
           <div class="setup-field">
             <label for="channel-worktree-base-branch">{{ t("channel.worktreeBaseBranch") }}</label>
             <AppInput
@@ -126,6 +126,8 @@
     validateWorktreeBaseBranch,
     validateWorktreeName,
   } from "@/domains/channel/worktreeName";
+  import { isDirectRoom } from "@/domains/room/projectDisplay";
+  import { useRoomsStore } from "@/stores/rooms";
 
   const props = defineProps<{
     open: boolean;
@@ -137,7 +139,12 @@
     created: [channelId: string];
   }>();
   const { t } = useI18n();
+  const roomsStore = useRoomsStore();
   const baseBranchListId = useId();
+  const currentRoom = computed(() =>
+    props.roomId ? roomsStore.rooms.find((room) => room.id === props.roomId) : undefined,
+  );
+  const worktreeSupported = computed(() => !isDirectRoom(currentRoom.value));
   const creation = useChannelCreation(
     () => props.roomId,
     () => props.sourceChannelId,
@@ -161,10 +168,14 @@
   const submitted = ref(false);
   const nameError = computed(() => submitted.value && !name.value.trim());
   const baseBranchError = computed(() =>
-    submitted.value && useWorktree.value ? validateWorktreeBaseBranch(baseBranch.value) : undefined,
+    submitted.value && worktreeSupported.value && useWorktree.value
+      ? validateWorktreeBaseBranch(baseBranch.value)
+      : undefined,
   );
   const worktreeNameError = computed(() =>
-    submitted.value && useWorktree.value ? validateWorktreeName(worktreeName.value) : undefined,
+    submitted.value && worktreeSupported.value && useWorktree.value
+      ? validateWorktreeName(worktreeName.value)
+      : undefined,
   );
   const branchSuggestions = computed(() => worktreeContext.value?.branches ?? []);
 
@@ -173,11 +184,25 @@
     (open) => {
       if (open) {
         reset();
+        if (!worktreeSupported.value) {
+          useWorktree.value = false;
+        }
       } else {
         abortWorktreeContext();
       }
       submitted.value = false;
     },
+  );
+
+  watch(
+    worktreeSupported,
+    (supported) => {
+      if (!supported) {
+        useWorktree.value = false;
+        abortWorktreeContext();
+      }
+    },
+    { immediate: true },
   );
 
   function close(): void {
@@ -192,9 +217,13 @@
       return;
     }
     submitted.value = true;
+    if (!worktreeSupported.value) {
+      useWorktree.value = false;
+    }
+    const effectiveWorktree = worktreeSupported.value && useWorktree.value;
     if (
       !name.value.trim() ||
-      (useWorktree.value &&
+      (effectiveWorktree &&
         (validateWorktreeBaseBranch(baseBranch.value) || validateWorktreeName(worktreeName.value)))
     ) {
       return;

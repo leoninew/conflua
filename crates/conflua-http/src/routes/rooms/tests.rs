@@ -62,6 +62,7 @@ async fn message_heads_and_read_cursors_http_contract_end_to_end() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -2195,6 +2196,7 @@ async fn setup_ws_two_channels() -> (
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -2601,6 +2603,331 @@ async fn concurrent_activity_and_metadata_aggregation_returns_consistent_summary
     assert_eq!(meta.get("eventId").unwrap(), &json!(event_id));
     assert_eq!(meta.get("room").unwrap()["id"], room_id);
     assert_eq!(meta.get("members").unwrap().as_array().unwrap().len(), 2);
+
+    storage.pool().close().await;
+}
+
+#[tokio::test]
+async fn direct_room_guards_protect_delete_workspace_path_worktree_and_repo_key() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("direct-guards.db");
+    let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+    migrate_sqlite(&pool).await.unwrap();
+    let storage = Storage::new(DbPool::Sqlite(pool));
+    let state = AppState::new(
+        crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+        storage.clone(),
+    )
+    .unwrap();
+    let app = crate::build_app(state);
+
+    let chats_dir = dir.path().join("chats");
+    let other_dir = dir.path().join("other");
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let direct_room = storage
+        .ensure_default_direct_room(&chats_dir)
+        .await
+        .unwrap();
+    let direct_id = direct_room.id.clone();
+
+    // 1. list_rooms returns roomKind = "direct" and repositoryKey = null
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/room")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let listed = read_json(list_resp).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["roomKind"], "direct");
+    assert!(listed[0]["repositoryKey"].is_null());
+
+    // 2. delete_room is rejected with 409 system_room_protected
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/room/{direct_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(read_json(del_resp).await["code"], "system_room_protected");
+    assert!(storage.find_room(&direct_id).await.unwrap().is_some());
+
+    // 3. update_room changing workspacePath is rejected with 409 system_room_protected
+    let bad_upd = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/room/{direct_id}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "name": "Renamed",
+                        "workspacePath": other_dir.to_string_lossy().to_string(),
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_upd.status(), StatusCode::CONFLICT);
+    assert_eq!(read_json(bad_upd).await["code"], "system_room_protected");
+
+    // 4. update_room keeping workspacePath (or omitting it) succeeds and keeps repositoryKey null
+    let ok_upd = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/room/{direct_id}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "name": "Chats Updated",
+                        "workspacePath": direct_room.workspace_path,
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_upd.status(), StatusCode::OK);
+    let updated_json = read_json(ok_upd).await;
+    assert_eq!(updated_json["name"], "Chats Updated");
+    assert_eq!(updated_json["roomKind"], "direct");
+    assert!(updated_json["repositoryKey"].is_null());
+
+    // 5. create_channel with useWorktree = true is rejected with 409 worktree_not_supported
+    let wt_ch_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/room/{direct_id}/channel"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "name": "wt-denied",
+                        "useWorktree": true,
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wt_ch_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        read_json(wt_ch_resp).await["code"],
+        "worktree_not_supported"
+    );
+
+    // 6. create_channel with useWorktree = false succeeds
+    let plain_ch_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/room/{direct_id}/channel"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "name": "topic-1",
+                        "useWorktree": false,
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(plain_ch_resp.status(), StatusCode::CREATED);
+
+    // 7. worktree-context returns non-git unsupported semantics cleanly
+    let ctx_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/room/{direct_id}/worktree-context"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ctx_resp.status(), StatusCode::OK);
+    let ctx = read_json(ctx_resp).await;
+    assert_eq!(ctx["isGitRepo"], false);
+    assert_eq!(ctx["isRepositoryRoot"], false);
+    assert_eq!(ctx["errorCode"], "worktree_not_supported");
+
+    storage.pool().close().await;
+}
+
+#[tokio::test]
+async fn direct_room_inside_git_repo_never_leaks_repository_key() {
+    let dir = tempdir().unwrap();
+    let repo_root = dir.path().join("monorepo");
+    let chats_dir = repo_root.join("data").join("chats");
+    std::fs::create_dir_all(&chats_dir).unwrap();
+
+    // Initialize a real Git repo with an origin remote so RepositoryKeyResolver resolves a key.
+    let run_git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&repo_root)
+            .status()
+            .expect("git must be installed");
+        assert!(status.success(), "git {args:?} failed");
+    };
+    run_git(&["init"]);
+    run_git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/example/direct-room-check.git",
+    ]);
+
+    let db_path = dir.path().join("direct-git-repo.db");
+    let pool = open_sqlite_pool(Some(&db_path), 5000, 4).await.unwrap();
+    migrate_sqlite(&pool).await.unwrap();
+    let storage = Storage::new(DbPool::Sqlite(pool));
+    let state = AppState::new(
+        crate::state::AppConfig::new(dir.path().to_path_buf(), dir.path().join("static")),
+        storage.clone(),
+    )
+    .unwrap();
+    let app = crate::build_app(state.clone());
+
+    let direct_room = storage
+        .ensure_default_direct_room(&chats_dir)
+        .await
+        .unwrap();
+    let direct_ch = storage
+        .list_channels(&direct_room.id, Some("active"))
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+
+    // Also add a normal project room pointing to the same repo root.
+    let repo_norm = std::fs::canonicalize(&repo_root)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let now = Utc::now();
+    storage
+        .insert_room(&Room {
+            id: "r_proj_git".into(),
+            name: "Repo Project".into(),
+            workspace_path: repo_norm.clone(),
+            raw_workspace_path: repo_norm,
+            description: String::new(),
+            created_at: Some(now),
+            archived_at: None,
+            repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
+        })
+        .await
+        .unwrap();
+
+    // 1. Direct AppState helper checks (covers sync, async, fresh, and batch peer-projects paths).
+    let mut rooms = storage.list_rooms().await.unwrap();
+    // Seed with non-empty stale value to prove direct rooms are explicitly cleared without probing.
+    for r in &mut rooms {
+        if r.is_direct() {
+            r.repository_key = Some("stale-leak".into());
+        }
+    }
+    state.attach_rooms_repository_keys_async(&mut rooms).await;
+    let d_batch = rooms.iter().find(|r| r.id == direct_room.id).unwrap();
+    let p_batch = rooms.iter().find(|r| r.id == "r_proj_git").unwrap();
+    assert!(d_batch.repository_key.is_none());
+    assert!(p_batch.repository_key.is_some());
+
+    let mut d_sync = d_batch.clone();
+    d_sync.repository_key = Some("stale-sync".into());
+    state.attach_room_repository_key(&mut d_sync);
+    assert!(d_sync.repository_key.is_none());
+
+    let mut d_async = d_batch.clone();
+    d_async.repository_key = Some("stale-async".into());
+    state.attach_room_repository_key_async(&mut d_async).await;
+    assert!(d_async.repository_key.is_none());
+
+    let mut d_fresh = d_batch.clone();
+    d_fresh.repository_key = Some("stale-fresh".into());
+    state
+        .attach_room_repository_key_fresh_async(&mut d_fresh)
+        .await;
+    assert!(d_fresh.repository_key.is_none());
+
+    // 2. HTTP list_rooms, update_room, and channel snapshot all keep repositoryKey == null on direct.
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/room")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_json = read_json(list_resp).await;
+    let list_arr = list_json.as_array().unwrap();
+    let direct_listed = list_arr.iter().find(|r| r["id"] == direct_room.id).unwrap();
+    let proj_listed = list_arr.iter().find(|r| r["id"] == "r_proj_git").unwrap();
+    assert!(direct_listed["repositoryKey"].is_null());
+    assert!(proj_listed["repositoryKey"].is_string());
+
+    let upd_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/room/{}", direct_room.id))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({ "name": "Chats Renamed" })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upd_resp.status(), StatusCode::OK);
+    assert!(read_json(upd_resp).await["repositoryKey"].is_null());
+
+    let snap_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/channel/{}/snapshot", direct_ch.id))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(snap_resp.status(), StatusCode::OK);
+    let snap_json = read_json(snap_resp).await;
+    assert!(snap_json["room"]["repositoryKey"].is_null());
 
     storage.pool().close().await;
 }

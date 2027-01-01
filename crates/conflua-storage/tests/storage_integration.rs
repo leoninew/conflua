@@ -39,6 +39,7 @@ async fn full_16_table_crud_constraints_search_and_dag() {
         created_at: Some(now),
         archived_at: None,
         repository_key: None,
+        room_kind: conflua_domain::models::RoomKind::Project,
     };
     storage.insert_room(&room).await.unwrap();
     assert_eq!(storage.list_rooms().await.unwrap().len(), 1);
@@ -468,6 +469,7 @@ async fn opens_existing_migrated_sqlite_db_directly() {
                 created_at: Some(Utc::now()),
                 archived_at: None,
                 repository_key: None,
+                room_kind: conflua_domain::models::RoomKind::Project,
             })
             .await
             .unwrap();
@@ -504,6 +506,7 @@ async fn setup_channel_fixture(storage: &Storage) -> (String, String, String, St
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1114,6 +1117,7 @@ async fn channel_message_heads_summary_filters_active_excludes_human_and_reports
                 created_at: Some(base_time),
                 archived_at: None,
                 repository_key: None,
+                room_kind: conflua_domain::models::RoomKind::Project,
             })
             .await
             .unwrap();
@@ -1479,6 +1483,7 @@ async fn external_session_inbox_pull_ack_and_push_dispatch_isolation() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -2707,6 +2712,7 @@ async fn task_point_lookups_sql_filtered_tasks_member_bindings_and_channel_pushd
             created_at: Some(base),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();

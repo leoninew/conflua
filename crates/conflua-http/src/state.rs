@@ -259,10 +259,18 @@ impl AppState {
     }
 
     pub fn attach_room_repository_key(&self, room: &mut Room) {
+        if room.is_direct() {
+            room.repository_key = None;
+            return;
+        }
         room.repository_key = self.repository_resolver.resolve(&room.workspace_path);
     }
 
     pub async fn attach_room_repository_key_async(&self, room: &mut Room) {
+        if room.is_direct() {
+            room.repository_key = None;
+            return;
+        }
         if let Some(cached) = self
             .repository_resolver
             .try_get_fresh_cached(&room.workspace_path)
@@ -281,6 +289,10 @@ impl AppState {
     /// Revalidate `room.repository_key` immediately off the Tokio async worker, bypassing
     /// any positive TTL cache so explicit room creation/update reflects recent `.git/config` edits.
     pub async fn attach_room_repository_key_fresh_async(&self, room: &mut Room) {
+        if room.is_direct() {
+            room.repository_key = None;
+            return;
+        }
         self.repository_resolver.invalidate(&room.workspace_path);
         let resolver = Arc::clone(&self.repository_resolver);
         let ws = room.workspace_path.clone();
@@ -293,6 +305,10 @@ impl AppState {
     pub async fn attach_rooms_repository_keys_async(&self, rooms: &mut [Room]) {
         let mut misses: Vec<(usize, String)> = Vec::new();
         for (idx, room) in rooms.iter_mut().enumerate() {
+            if room.is_direct() {
+                room.repository_key = None;
+                continue;
+            }
             if let Some(cached) = self
                 .repository_resolver
                 .try_get_fresh_cached(&room.workspace_path)

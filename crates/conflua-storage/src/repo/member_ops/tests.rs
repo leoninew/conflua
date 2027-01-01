@@ -26,6 +26,7 @@ async fn setup_storage() -> (tempfile::TempDir, Storage) {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();

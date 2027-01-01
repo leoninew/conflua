@@ -49,6 +49,7 @@ async fn storage_delivery_coordinator_probes_claims_atomically_and_completes_wit
         created_at: Some(now),
         archived_at: None,
         repository_key: None,
+        room_kind: conflua_domain::models::RoomKind::Project,
     };
     storage.insert_room(&room).await.unwrap();
     let ch = Channel {
@@ -381,6 +382,7 @@ async fn delivery_outcome_4_state_classification_and_presence_refresher_work() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -914,6 +916,7 @@ for raw in sys.stdin:
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1319,6 +1322,7 @@ async fn coordinator_skips_pull_and_external_and_defers_external_collision_witho
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1629,6 +1633,7 @@ async fn storage_delivery_coordinator_forwards_cross_channel_sender_channel_id()
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();

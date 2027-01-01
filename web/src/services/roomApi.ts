@@ -5,6 +5,7 @@ import { DEVICE_HEADER, isValidServerDeviceId } from "@/services/remoteContext";
 import { roomResourcePath } from "@/domains/channel/channelRoutes";
 
 export type AgentRuntime = "codex" | "antigravity" | "grok" | "claude";
+export type RoomKind = "project" | "direct";
 export type MemberHostingMode = "managed" | "external";
 export type DeliveryMode = "push" | "pull";
 
@@ -325,6 +326,7 @@ export type Room = {
   workspacePath: string;
   rawWorkspacePath: string;
   description: string;
+  roomKind?: RoomKind;
   createdAt?: string | null;
   repositoryKey?: string | null;
 };

@@ -479,6 +479,31 @@ pub struct MessageGroupMention {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoomKind {
+    #[default]
+    Project,
+    Direct,
+}
+
+impl RoomKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Direct => "direct",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "project" => Some(Self::Project),
+            "direct" => Some(Self::Direct),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Room {
@@ -490,6 +515,18 @@ pub struct Room {
     pub created_at: Option<DateTime<Utc>>,
     pub archived_at: Option<DateTime<Utc>>,
     pub repository_key: Option<String>,
+    #[serde(default)]
+    pub room_kind: RoomKind,
+}
+
+impl Room {
+    pub fn is_direct(&self) -> bool {
+        self.room_kind == RoomKind::Direct
+    }
+
+    pub fn is_system(&self) -> bool {
+        self.is_direct()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1152,5 +1189,39 @@ mod tests {
             human.validate().unwrap_err().code,
             "human_member_hosting_mode_forbidden"
         );
+    }
+
+    #[test]
+    fn room_kind_roundtrips_and_defaults_to_project() {
+        assert_eq!(RoomKind::default(), RoomKind::Project);
+        assert_eq!(RoomKind::parse("project"), Some(RoomKind::Project));
+        assert_eq!(RoomKind::parse("direct"), Some(RoomKind::Direct));
+        assert_eq!(RoomKind::parse("other"), None);
+        assert_eq!(RoomKind::Project.as_str(), "project");
+        assert_eq!(RoomKind::Direct.as_str(), "direct");
+
+        let legacy_json = serde_json::json!({
+            "id": "r1",
+            "name": "Legacy",
+            "workspacePath": "/tmp/legacy",
+            "rawWorkspacePath": "/tmp/legacy",
+            "description": "",
+            "createdAt": null,
+            "archivedAt": null,
+            "repositoryKey": null
+        });
+        let legacy_room: Room = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy_room.room_kind, RoomKind::Project);
+        assert!(!legacy_room.is_direct());
+        assert!(!legacy_room.is_system());
+
+        let mut direct_room = legacy_room.clone();
+        direct_room.room_kind = RoomKind::Direct;
+        assert!(direct_room.is_direct());
+        assert!(direct_room.is_system());
+        let encoded = serde_json::to_value(&direct_room).unwrap();
+        assert_eq!(encoded["roomKind"], "direct");
+        let decoded: Room = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.room_kind, RoomKind::Direct);
     }
 }

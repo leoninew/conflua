@@ -1,14 +1,14 @@
 # Plan / 计划：default-direct-room-and-mcp-tasks
 
-最后修改时间: 2027-01-02 00:20:00
+最后修改时间: 2027-01-02 00:40:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Intent basis / 意图依据
 
-- 意图文档：`docs/intent/20270102-default-direct-room-and-mcp-tasks.md`（状态：`Draft`，来源频道 `0SQ6VNN8406ZX` `seq: 5, 7, 9, 11, 13`）
+- 意图文档：`docs/intent/20270102-default-direct-room-and-mcp-tasks.md`（状态：`Accepted`，来源频道 `0SQ6VNN8406ZX` `seq: 5, 7, 9, 11, 13`）
 - 覆盖验收编号：`A01`–`A07`
 - 频道主任务：`T1`
 

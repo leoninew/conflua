@@ -38,21 +38,31 @@
         />
         <div v-if="mode === 'room'" class="setup-field">
           <label for="setup-path"
-            >{{ t("setup.workspacePath") }} <span class="required-mark">*</span></label
+            >{{ t("setup.workspacePath") }}
+            <span v-if="!isEditingDirectRoom" class="required-mark">*</span></label
           >
-          <div class="setup-path-row has-action">
+          <div class="setup-path-row" :class="{ 'has-action': !isEditingDirectRoom }">
             <AppInput
               id="setup-path"
               v-model="workspacePath"
               maxlength="500"
               :disabled="dialogBusy"
+              :readonly="isEditingDirectRoom"
+              :clearable="!isEditingDirectRoom"
               :invalid="!!errors.workspacePath"
               :clear-label="t('setup.clearPath')"
-              :aria-describedby="errors.workspacePath ? 'setup-path-error' : undefined"
+              :aria-describedby="
+                isEditingDirectRoom
+                  ? 'setup-path-locked-hint'
+                  : errors.workspacePath
+                    ? 'setup-path-error'
+                    : undefined
+              "
               placeholder=""
               autocomplete="off"
             />
             <AppButton
+              v-if="!isEditingDirectRoom"
               variant="secondary"
               :disabled="dialogBusy"
               :aria-label="t('setup.browsePathLabel')"
@@ -61,7 +71,10 @@
               {{ t("setup.browsePath") }}
             </AppButton>
           </div>
-          <p v-if="errors.workspacePath" id="setup-path-error" class="field-error">
+          <p v-if="isEditingDirectRoom" id="setup-path-locked-hint" class="setup-path-hint">
+            {{ t("setup.directRoomPathLocked") }}
+          </p>
+          <p v-else-if="errors.workspacePath" id="setup-path-error" class="field-error">
             {{ translateMessage(errors.workspacePath) }}
           </p>
         </div>
@@ -197,7 +210,7 @@
   import MemberGroupSelect from "@/domains/room/MemberGroupSelect.vue";
   import MemberNewSessionTab from "@/domains/room/MemberNewSessionTab.vue";
   import { validateMemberName } from "@/domains/room/memberDisplayName";
-  import { projectDisplayPath } from "@/domains/room/projectDisplay";
+  import { isDirectRoom, projectDisplayPath } from "@/domains/room/projectDisplay";
   import { useRoomSetupMemberState } from "@/domains/room/useRoomSetupMemberState";
   import type {
     AgentRuntime,
@@ -300,6 +313,9 @@
   });
 
   const dialogBusy = computed(() => props.saving || pickingPath.value);
+  const isEditingDirectRoom = computed(
+    () => props.mode === "room" && Boolean(props.room) && isDirectRoom(props.room),
+  );
   const title = computed(() =>
     props.mode === "room"
       ? props.room
@@ -369,7 +385,7 @@
     } else if (!name.value.trim()) {
       errors.value.name = { key: "validation.name" };
     }
-    if (props.mode === "room") {
+    if (props.mode === "room" && !isEditingDirectRoom.value) {
       if (!workspacePath.value.trim()) {
         errors.value.workspacePath = { key: "validation.path" };
       } else if (!/^([a-zA-Z]:[\\/]|\/|\\\\)/.test(workspacePath.value.trim())) {
@@ -395,7 +411,12 @@
       return;
     }
     if (props.mode === "room" && props.room) {
-      emit("updateRoom", { name: name.value.trim(), workspacePath: workspacePath.value });
+      emit(
+        "updateRoom",
+        isEditingDirectRoom.value
+          ? { name: name.value.trim() }
+          : { name: name.value.trim(), workspacePath: workspacePath.value },
+      );
     } else if (props.mode === "room") {
       emit("createRoom", { name: name.value.trim(), workspacePath: workspacePath.value });
     }
@@ -434,5 +455,13 @@
   .setup-path-row.has-action {
     grid-template-columns: minmax(0, 1fr) auto;
     column-gap: 8px;
+  }
+
+  .setup-path-hint {
+    margin: 0;
+    color: hsl(var(--muted-foreground));
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-caption);
+    font-weight: 400;
   }
 </style>

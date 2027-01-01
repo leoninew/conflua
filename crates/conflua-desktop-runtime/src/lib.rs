@@ -716,6 +716,19 @@ async fn start_embedded_desktop_async(
     app_config.images_root = images_root.clone();
 
     let storage = Storage::new(pool.clone());
+    if let Err(err) = storage.ensure_default_direct_room(&paths.chats_dir).await {
+        tracing::error!(
+            error = %err,
+            chats_dir = %paths.chats_dir.display(),
+            "embedded desktop failed to initialize default direct room"
+        );
+        pool.close().await;
+        return Err(DesktopLaunchError::Failed {
+            code: "startup_failed".into(),
+            message: format!("failed to initialize default direct room: {err}"),
+            log_path: Some(log_path_str),
+        });
+    }
     let (
         app_state,
         desktop_service,
@@ -1212,6 +1225,7 @@ mod tests {
                 created_at: None,
                 archived_at: None,
                 repository_key: None,
+                room_kind: conflua_domain::models::RoomKind::Project,
             })
             .await
             .unwrap();

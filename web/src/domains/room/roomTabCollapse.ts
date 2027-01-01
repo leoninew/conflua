@@ -1,8 +1,8 @@
-import { filterProjects } from "@/domains/room/projectDisplay";
+import { filterProjects, isDirectRoom, pinDirectRoomsFirst } from "@/domains/room/projectDisplay";
 import type { Room } from "@/services/roomApi";
 
 /**
- * Filters collapsed room IDs down to existing rooms while ensuring at least one room
+ * Filters collapsed room IDs down to existing non-direct rooms while ensuring at least one room
  * stays uncollapsed whenever `rooms` is non-empty.
  */
 export function normalizeEffectiveCollapsedRoomIds(
@@ -15,7 +15,7 @@ export function normalizeEffectiveCollapsedRoomIds(
   }
   const valid = new Set<string>();
   for (const room of rooms) {
-    if (collapsedRoomIds.has(room.id)) {
+    if (!isDirectRoom(room) && collapsedRoomIds.has(room.id)) {
       valid.add(room.id);
     }
   }
@@ -29,6 +29,7 @@ export function normalizeEffectiveCollapsedRoomIds(
 
 /**
  * Resolves the rooms shown in the mobile project picker before sorting:
+ * - Built-in direct rooms are always pinned first and never collapsed.
  * - A non-empty search query matches across all rooms (including collapsed ones).
  * - When `showCollapsed` is true, all rooms are included.
  * - Otherwise collapsed rooms are hidden while preserving at least one visible room.
@@ -40,6 +41,7 @@ export function resolveMobilePickerRooms(
     activeRoomId?: string;
     showCollapsed: boolean;
     searchQuery: string;
+    t?: (key: string) => string;
   },
 ): Room[] {
   if (!rooms.length) {
@@ -47,10 +49,10 @@ export function resolveMobilePickerRooms(
   }
   const query = options.searchQuery.trim();
   if (query.length > 0) {
-    return filterProjects(rooms, query);
+    return pinDirectRoomsFirst(filterProjects(rooms, query, options.t));
   }
   if (options.showCollapsed) {
-    return [...rooms];
+    return pinDirectRoomsFirst(rooms);
   }
   const collapsed = normalizeEffectiveCollapsedRoomIds(
     rooms,
@@ -58,13 +60,14 @@ export function resolveMobilePickerRooms(
     options.activeRoomId,
   );
   if (collapsed.size === 0) {
-    return [...rooms];
+    return pinDirectRoomsFirst(rooms);
   }
-  return rooms.filter((room) => !collapsed.has(room.id));
+  return pinDirectRoomsFirst(rooms.filter((room) => !collapsed.has(room.id)));
 }
 
 /**
  * Returns the rooms shown in the desktop top tab strip.
+ * Built-in direct rooms are always visible and pinned first.
  * The active room is always shown (unless currently transitioning away during a collapse),
  * and at least one room remains visible whenever `rooms` is non-empty.
  */
@@ -77,18 +80,20 @@ export function resolveVisibleRooms(
   if (rooms.length === 0) {
     return [];
   }
-  const visible = rooms.filter((room) => {
-    if (!collapsedRoomIds.has(room.id)) {
+  const pinned = pinDirectRoomsFirst(rooms);
+  const visible = pinned.filter((room) => {
+    if (isDirectRoom(room) || !collapsedRoomIds.has(room.id)) {
       return true;
     }
     return room.id === activeRoomId && room.id !== collapsingRoomId;
   });
-  return visible.length > 0 ? visible : [rooms[0]];
+  return visible.length > 0 ? visible : [pinned[0]];
 }
 
 /**
  * Returns whether a room can currently be collapsed from the desktop tab strip.
- * Collapsing is disabled once only one visible room remains so the top bar never becomes empty.
+ * Built-in direct rooms can never be collapsed, and collapsing is disabled once only one
+ * visible room remains so the top bar never becomes empty.
  */
 export function canCollapseRoom(
   rooms: readonly Room[],
@@ -97,6 +102,10 @@ export function canCollapseRoom(
   roomId: string,
   collapsingRoomId?: string,
 ): boolean {
+  const target = rooms.find((room) => room.id === roomId);
+  if (!target || isDirectRoom(target)) {
+    return false;
+  }
   const visible = resolveVisibleRooms(rooms, collapsedRoomIds, activeRoomId, collapsingRoomId);
   if (visible.length <= 1) {
     return false;
@@ -123,32 +132,37 @@ export function nextRoomAfterCollapse(
 
 /**
  * Merges a reordered subset of visible rooms back into the full room list while keeping
- * every collapsed room anchored in its existing slot.
+ * built-in direct rooms pinned first and every collapsed room anchored in its existing slot.
  */
 export function mergeVisibleRoomOrder(
   allRooms: readonly Room[],
   nextVisibleRooms: readonly Room[],
 ): Room[] {
-  const visibleIds = new Set(nextVisibleRooms.map((room) => room.id));
+  const directIds = new Set(allRooms.filter((room) => isDirectRoom(room)).map((room) => room.id));
+  const directRooms = allRooms.filter((room) => directIds.has(room.id));
+  const regularAll = allRooms.filter((room) => !directIds.has(room.id));
+  const nextRegularVisible = nextVisibleRooms.filter((room) => !directIds.has(room.id));
+  const visibleRegularIds = new Set(nextRegularVisible.map((room) => room.id));
   let nextIndex = 0;
-  const merged = allRooms.map((room) => {
-    if (!visibleIds.has(room.id)) {
+  const mergedRegular = regularAll.map((room) => {
+    if (!visibleRegularIds.has(room.id)) {
       return room;
     }
-    const replacement = nextVisibleRooms[nextIndex];
+    const replacement = nextRegularVisible[nextIndex];
     nextIndex += 1;
     return replacement ?? room;
   });
-  while (nextIndex < nextVisibleRooms.length) {
-    merged.push(nextVisibleRooms[nextIndex]);
+  while (nextIndex < nextRegularVisible.length) {
+    mergedRegular.push(nextRegularVisible[nextIndex]);
     nextIndex += 1;
   }
-  return merged;
+  return [...directRooms, ...mergedRegular];
 }
 
 /**
  * Moves a visible room left/right by `offset` within the visible tab strip and merges
- * the updated visible order back into the full room list without disturbing collapsed rooms.
+ * the updated visible order back into the full room list without disturbing direct or
+ * collapsed rooms.
  */
 export function moveVisibleRoomOrder(
   allRooms: readonly Room[],
@@ -159,6 +173,9 @@ export function moveVisibleRoomOrder(
   const index = visibleRooms.findIndex((room) => room.id === roomId);
   const target = index + offset;
   if (index < 0 || target < 0 || target >= visibleRooms.length) {
+    return undefined;
+  }
+  if (isDirectRoom(visibleRooms[index]) || isDirectRoom(visibleRooms[target])) {
     return undefined;
   }
   const reorderedVisible = [...visibleRooms];

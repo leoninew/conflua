@@ -229,6 +229,7 @@ async fn handle_connection(
         201 => "Created",
         204 => "No Content",
         404 => "Not Found",
+        409 => "Conflict",
         422 => "Unprocessable Entity",
         500 => "Internal Server Error",
         _ => "OK",
@@ -829,6 +830,7 @@ async fn cli_migrate_sqlite_creates_schema_is_idempotent_and_rejects_invalid_dsn
             created_at: None,
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1509,4 +1511,397 @@ async fn cross_channel_cli_and_mcp_publish_and_publication_skip_target_member_lo
 
     drop(stdin);
     let _ = child.wait();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_and_cli_direct_room_guards_and_cross_project_tasks() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let seen_sessions = Arc::new(Mutex::new(Vec::<(String, String, Option<String>)>::new()));
+    let seen_clone = Arc::clone(&seen_sessions);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let seen = Arc::clone(&seen_clone);
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(&mut stream);
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut parts = req_line.split_whitespace();
+                let method = parts.next().unwrap_or("").to_string();
+                let raw_target = parts.next().unwrap_or("").to_string();
+                let path_only = raw_target
+                    .split('?')
+                    .next()
+                    .unwrap_or(&raw_target)
+                    .to_string();
+
+                let mut content_len = 0usize;
+                let mut session_id = None;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim_end_matches(['\r', '\n']);
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = trimmed.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        } else if k.eq_ignore_ascii_case("x-conflua-session-id") {
+                            session_id = Some(v.trim().to_string());
+                        }
+                    }
+                }
+                let mut body_buf = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = tokio::io::AsyncReadExt::read_exact(&mut reader, &mut body_buf).await;
+                }
+                let body: Value = serde_json::from_slice(&body_buf).unwrap_or_else(|_| json!({}));
+                seen.lock()
+                    .unwrap()
+                    .push((method.clone(), path_only.clone(), session_id.clone()));
+
+                let (status, payload) = match (method.as_str(), path_only.as_str()) {
+                    ("GET", "/api/room") => (
+                        200,
+                        json!([{
+                            "id": "r_direct",
+                            "name": "Chats",
+                            "workspacePath": "/home/u/.conflua/chats",
+                            "rawWorkspacePath": "/home/u/.conflua/chats",
+                            "description": "",
+                            "repositoryKey": null,
+                            "roomKind": "direct",
+                        }]),
+                    ),
+                    ("DELETE", "/api/room/r_direct") => (
+                        409,
+                        json!({
+                            "code": "system_room_protected",
+                            "error": "内置默认对话项目不可删除",
+                            "requestId": "req-guard-del"
+                        }),
+                    ),
+                    ("PATCH", "/api/room/r_direct") => (
+                        409,
+                        json!({
+                            "code": "system_room_protected",
+                            "error": "内置默认对话项目的工作目录不可修改",
+                            "requestId": "req-guard-upd"
+                        }),
+                    ),
+                    ("POST", "/api/room/r_direct/channel/issue-id") => {
+                        (200, json!({"channelId": "ch_wt_denied"}))
+                    }
+                    ("POST", "/api/room/r_direct/channel") => {
+                        if body["useWorktree"].as_bool() == Some(true) {
+                            (
+                                409,
+                                json!({
+                                    "code": "worktree_not_supported",
+                                    "error": "内置默认对话项目不支持创建 Git Worktree 频道",
+                                    "requestId": "req-guard-wt"
+                                }),
+                            )
+                        } else {
+                            (201, json!({"id": "ch_plain", "roomId": "r_direct"}))
+                        }
+                    }
+                    ("GET", "/api/channel/ch_other/task") => {
+                        if session_id.as_deref() == Some("sess-unknown") {
+                            (
+                                404,
+                                json!({
+                                    "code": "session_not_found",
+                                    "error": "未找到对应的会话",
+                                    "requestId": "req-task-unknown"
+                                }),
+                            )
+                        } else {
+                            (
+                                200,
+                                json!({"tasks": [{"id": "t1", "seq": 1, "title": "Cross"}]}),
+                            )
+                        }
+                    }
+                    ("POST", "/api/channel/ch_other/task") => (
+                        201,
+                        json!({"id": "t2", "seq": 2, "title": body["title"], "createdByMemberId": "u_human"}),
+                    ),
+                    ("GET", "/api/channel/ch_other/task/t2") => {
+                        (200, json!({"id": "t2", "seq": 2, "title": "Created Cross"}))
+                    }
+                    ("PATCH", "/api/channel/ch_other/task/t2") => (
+                        200,
+                        json!({"id": "t2", "seq": 2, "title": "Created Cross", "status": body["status"]}),
+                    ),
+                    ("DELETE", "/api/channel/ch_other/task/t2") => (204, json!({})),
+                    ("POST", "/api/channel/ch_arch/task") => (
+                        409,
+                        json!({
+                            "code": "channel_archived",
+                            "error": "频道已归档，当前为只读",
+                            "requestId": "req-task-arch"
+                        }),
+                    ),
+                    _ => (
+                        404,
+                        json!({"code": "not_found", "error": "unhandled", "requestId": "req-404"}),
+                    ),
+                };
+
+                let reason = match status {
+                    200 => "OK",
+                    201 => "Created",
+                    204 => "No Content",
+                    404 => "Not Found",
+                    409 => "Conflict",
+                    _ => "OK",
+                };
+                let body_out = if status == 204 {
+                    Vec::new()
+                } else {
+                    serde_json::to_vec(&payload).unwrap()
+                };
+                let hdr = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nX-Request-Id: req-stub\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body_out.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes()).await;
+                if !body_out.is_empty() {
+                    let _ = stream.write_all(&body_out).await;
+                }
+            });
+        }
+    });
+
+    // CLI room list preserves roomKind="direct", and room delete surfaces system_room_protected
+    let room_list = clean_cli_cmd()
+        .env("CONFLUA_URL", &base_url)
+        .args(["room", "list", "-o", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(room_list.status.code(), Some(0));
+    let listed_json: Value = serde_json::from_slice(&room_list.stdout).unwrap();
+    assert_eq!(listed_json["data"][0]["roomKind"], "direct");
+
+    let room_del = clean_cli_cmd()
+        .env("CONFLUA_URL", &base_url)
+        .args(["room", "delete", "r_direct", "-o", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(room_del.status.code(), Some(3));
+    let del_err: Value = serde_json::from_slice(&room_del.stderr).unwrap();
+    assert_eq!(del_err["error"]["code"], "system_room_protected");
+    assert_eq!(del_err["error"]["httpStatus"], 409);
+
+    // MCP handshake + cross-project task CRUD + protected direct-room guards
+    let mut child = clean_cli_cmd()
+        .env("CONFLUA_URL", &base_url)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+
+    let mut rpc = |msg: Value, expect_reply: bool| -> Option<Value> {
+        let line = serde_json::to_string(&msg).unwrap();
+        stdin.write_all(line.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+        if !expect_reply {
+            return None;
+        }
+        let mut out = String::new();
+        std::io::BufRead::read_line(&mut stdout, &mut out).unwrap();
+        Some(serde_json::from_str(&out).unwrap())
+    };
+
+    let init = rpc(
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "t03", "version": "1"}}
+        }),
+        true,
+    )
+    .unwrap();
+    let instructions = init["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("task_list"));
+    assert!(instructions.contains("cross-project"));
+    assert!(instructions.contains("system_room_protected"));
+    assert!(instructions.contains("worktree_not_supported"));
+    rpc(
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        false,
+    );
+
+    let call = |rpc: &mut dyn FnMut(Value, bool) -> Option<Value>,
+                id: i64,
+                name: &str,
+                sid: &str,
+                args: Value| {
+        rpc(
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {
+                    "_meta": {"sessionId": sid},
+                    "name": name,
+                    "arguments": args
+                }
+            }),
+            true,
+        )
+        .unwrap()
+    };
+
+    let parse_tool_json = |resp: &Value| -> Value {
+        let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
+        serde_json::from_str(txt).unwrap()
+    };
+
+    // room_delete / room_update / channel_create(use_worktree=true) on direct room
+    let r_del = call(
+        &mut rpc,
+        2,
+        "room_delete",
+        "sess-direct",
+        json!({"room_id": "r_direct"}),
+    );
+    assert_eq!(r_del["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_json(&r_del)["error"]["code"],
+        "system_room_protected"
+    );
+
+    let r_upd = call(
+        &mut rpc,
+        3,
+        "room_update",
+        "sess-direct",
+        json!({"room_id": "r_direct", "name": "X", "workspace_path": "/tmp/other"}),
+    );
+    assert_eq!(r_upd["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_json(&r_upd)["error"]["code"],
+        "system_room_protected"
+    );
+
+    let wt_ch = call(
+        &mut rpc,
+        4,
+        "channel_create",
+        "sess-direct",
+        json!({"room_id": "r_direct", "name": "wt", "use_worktree": true}),
+    );
+    assert_eq!(wt_ch["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_json(&wt_ch)["error"]["code"],
+        "worktree_not_supported"
+    );
+
+    // Cross-project task CRUD succeeds without joining target channel
+    let t_list = call(
+        &mut rpc,
+        5,
+        "task_list",
+        "sess-direct",
+        json!({"channel_id": "ch_other"}),
+    );
+    assert_eq!(t_list["result"]["isError"], false);
+
+    let t_create = call(
+        &mut rpc,
+        6,
+        "task_create",
+        "sess-direct",
+        json!({"channel_id": "ch_other", "title": "Created Cross"}),
+    );
+    assert_eq!(t_create["result"]["isError"], false);
+    assert_eq!(
+        parse_tool_json(&t_create)["data"]["createdByMemberId"],
+        "u_human"
+    );
+
+    let t_get = call(
+        &mut rpc,
+        7,
+        "task_get",
+        "sess-direct",
+        json!({"channel_id": "ch_other", "task_id": "t2"}),
+    );
+    assert_eq!(t_get["result"]["isError"], false);
+
+    let t_upd = call(
+        &mut rpc,
+        8,
+        "task_update",
+        "sess-direct",
+        json!({"channel_id": "ch_other", "task_id": "t2", "status": "done"}),
+    );
+    assert_eq!(t_upd["result"]["isError"], false);
+    assert_eq!(parse_tool_json(&t_upd)["data"]["status"], "done");
+
+    let t_del = call(
+        &mut rpc,
+        9,
+        "task_delete",
+        "sess-direct",
+        json!({"channel_id": "ch_other", "task_id": "t2"}),
+    );
+    assert_eq!(t_del["result"]["isError"], false);
+
+    // Archived target channel and unknown session pass through exact error codes
+    let t_arch = call(
+        &mut rpc,
+        10,
+        "task_create",
+        "sess-direct",
+        json!({"channel_id": "ch_arch", "title": "Nope"}),
+    );
+    assert_eq!(t_arch["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_json(&t_arch)["error"]["code"],
+        "channel_archived"
+    );
+
+    let t_unk = call(
+        &mut rpc,
+        11,
+        "task_list",
+        "sess-unknown",
+        json!({"channel_id": "ch_other"}),
+    );
+    assert_eq!(t_unk["result"]["isError"], true);
+    assert_eq!(
+        parse_tool_json(&t_unk)["error"]["code"],
+        "session_not_found"
+    );
+
+    drop(stdin);
+    let _ = child.wait();
+    assert!(seen_sessions
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(m, p, s)| m == "POST"
+            && p == "/api/channel/ch_other/task"
+            && s.as_deref() == Some("sess-direct")));
 }

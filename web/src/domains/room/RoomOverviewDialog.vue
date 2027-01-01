@@ -56,7 +56,7 @@
           tag="ul"
           role="listbox"
           class="project-overview-list"
-          draggable=".project-overview-item"
+          draggable=".project-overview-item:not(.is-direct)"
           handle=".project-overview-grip"
           ghost-class="project-overview-drag-ghost"
           chosen-class="project-overview-drag-chosen"
@@ -78,7 +78,7 @@
             :can-collapse="canCollapseRoom ? canCollapseRoom(room.id) : false"
             :show-collapse-action="Boolean(collapsedRoomIds)"
             :menu-open="openMenuRoomId === room.id"
-            draggable
+            :draggable="!isDirectRoom(room)"
             @update:menu-open="(isOpen) => setMenuOpen(room.id, isOpen)"
             @mouseenter="highlightedIndex = index"
             @select="selectFromOverview(room)"
@@ -166,6 +166,7 @@
     useMobileProjectSort,
     type MobileProjectSortMode,
   } from "@/domains/room/mobileProjectSort";
+  import { isDirectRoom, pinDirectRoomsFirst } from "@/domains/room/projectDisplay";
   import ProjectSortMenu from "@/domains/room/ProjectSortMenu.vue";
   import RoomOverviewItem from "@/domains/room/RoomOverviewItem.vue";
   import {
@@ -238,13 +239,16 @@
       activeRoomId: props.activeRoomId,
       showCollapsed: showCollapsed.value,
       searchQuery: searchQuery.value,
+      t,
     }),
   );
   const displayedRooms = computed(() =>
-    sortProjects(filteredRooms.value, sortPreference.value, {
-      locale: locale.value,
-      hasActivity: props.hasActivity,
-    }),
+    pinDirectRoomsFirst(
+      sortProjects(filteredRooms.value, sortPreference.value, {
+        locale: locale.value,
+        hasActivity: props.hasActivity,
+      }),
+    ),
   );
   const roomHasUnread = (roomId: string) =>
     props.hasUnread ? props.hasUnread(roomId) : props.hasActivity(roomId);
@@ -255,7 +259,7 @@
     () =>
       searchQuery.value.trim().length === 0 &&
       !isCustomSort.value &&
-      displayedRooms.value.length > 1,
+      displayedRooms.value.filter((room) => !isDirectRoom(room)).length > 1,
   );
   const draggableRooms = computed({
     get: () => displayedRooms.value,
@@ -263,11 +267,7 @@
       if (!canDragReorder.value) {
         return;
       }
-      const nextOrder =
-        nextVisible.length < props.rooms.length
-          ? mergeVisibleRoomOrder(props.rooms, nextVisible)
-          : nextVisible;
-      emit("update:rooms", nextOrder);
+      emit("update:rooms", mergeVisibleRoomOrder(props.rooms, nextVisible));
     },
   });
 
@@ -275,11 +275,16 @@
     if (!canDragReorder.value) {
       return;
     }
+    const targetRoom = displayedRooms.value.find((room) => room.id === roomId);
+    if (!targetRoom || isDirectRoom(targetRoom)) {
+      return;
+    }
+    const next = moveVisibleRoomOrder(props.rooms, displayedRooms.value, roomId, delta);
+    if (!next) {
+      return;
+    }
     if (displayedRooms.value.length < props.rooms.length) {
-      const next = moveVisibleRoomOrder(props.rooms, displayedRooms.value, roomId, delta);
-      if (next) {
-        emit("update:rooms", next);
-      }
+      emit("update:rooms", next);
       return;
     }
     emit("move", roomId, delta);
@@ -457,6 +462,9 @@
   function triggerCollapse(room: Room): void {
     openMenuRoomId.value = undefined;
     sortMenuOpen.value = false;
+    if (isDirectRoom(room)) {
+      return;
+    }
     emit("collapse", room);
   }
 
@@ -564,6 +572,9 @@
   function openDeleteFromOverview(room: Room): void {
     openMenuRoomId.value = undefined;
     sortMenuOpen.value = false;
+    if (isDirectRoom(room)) {
+      return;
+    }
     emit("update:open", false);
     emit("delete", room);
   }

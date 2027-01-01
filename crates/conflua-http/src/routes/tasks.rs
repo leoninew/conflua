@@ -14,7 +14,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::error::{
-    deserialize_some, get_req_id, validate_caller_session, AppError, AppResult, JsonBody, RequestId,
+    deserialize_some, get_req_id, validate_cross_project_caller_session, AppError, AppResult,
+    JsonBody, RequestId,
 };
 use crate::state::AppState;
 
@@ -189,7 +190,7 @@ async fn list_tasks(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+    validate_cross_project_caller_session(&state, &headers, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let mut tasks = state
@@ -224,7 +225,7 @@ async fn get_task(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+    validate_cross_project_caller_session(&state, &headers, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let tasks = state
@@ -251,7 +252,7 @@ async fn get_task_by_seq(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+    validate_cross_project_caller_session(&state, &headers, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     let tasks = state
@@ -319,9 +320,10 @@ async fn create_task(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    let caller_member_id = validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
-        .await
-        .map_err(|e| AppError::new(e, rid.clone()))?;
+    let caller_member_id =
+        validate_cross_project_caller_session(&state, &headers, &ch.room_id, &ch.id)
+            .await
+            .map_err(|e| AppError::new(e, rid.clone()))?;
     ch.require_active()
         .map_err(|e| AppError::new(e, rid.clone()))?;
 
@@ -447,7 +449,7 @@ async fn update_task(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+    validate_cross_project_caller_session(&state, &headers, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     ch.require_active()
@@ -486,7 +488,7 @@ async fn delete_task(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+    validate_cross_project_caller_session(&state, &headers, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     ch.require_active()
@@ -539,7 +541,7 @@ async fn clear_tasks(
         .get_channel(&channel_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
-    validate_caller_session(&state, &headers, &ch.room_id, &ch.id)
+    validate_cross_project_caller_session(&state, &headers, &ch.room_id, &ch.id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
     ch.require_active()
@@ -595,6 +597,7 @@ mod tests {
                 created_at: Some(now),
                 archived_at: None,
                 repository_key: None,
+                room_kind: conflua_domain::models::RoomKind::Project,
             })
             .await
             .unwrap();
@@ -727,6 +730,7 @@ mod tests {
                 created_at: Some(now),
                 archived_at: None,
                 repository_key: None,
+                room_kind: conflua_domain::models::RoomKind::Project,
             })
             .await
             .unwrap();
@@ -973,6 +977,7 @@ mod tests {
                 created_at: Some(now),
                 archived_at: None,
                 repository_key: None,
+                room_kind: conflua_domain::models::RoomKind::Project,
             })
             .await
             .unwrap();
@@ -1100,10 +1105,14 @@ mod tests {
             }
         };
 
-        // P0-2: unjoined caller session rejected with 404 session_not_joined
+        // Unknown caller session rejected with 404 session_not_found; malformed rejected with 422 session_id_invalid
         let (st, v) = send("GET", "/api/channel/c1/task", None, Some("sess-nope")).await;
         assert_eq!(st, StatusCode::NOT_FOUND);
-        assert_eq!(v["code"], "session_not_joined");
+        assert_eq!(v["code"], "session_not_found");
+
+        let (st, v) = send("GET", "/api/channel/c1/task", None, Some("bad session")).await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(v["code"], "session_id_invalid");
 
         // P0-2 + P1-9: joined agent caller sets createdByMemberId = "a1", blank description/note -> null
         let (st, t1) = send(
@@ -1172,5 +1181,131 @@ mod tests {
         assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(v["code"], "validation_error");
         assert_eq!(storage.list_tasks("r1", "c1").await.unwrap().len(), 2);
+
+        // Cross-project task CRUD from a registered session in the built-in direct room.
+        let direct_ws = dir.path().join("chats");
+        std::fs::create_dir_all(&direct_ws).unwrap();
+        let direct_room = storage
+            .ensure_default_direct_room(&direct_ws)
+            .await
+            .unwrap();
+        let cross_sid = "sess-global-assistant";
+        storage
+            .upsert_session(
+                &direct_room.id,
+                &Session {
+                    id: cross_sid.into(),
+                    name: "assistant".into(),
+                    provider: "codex".into(),
+                    runtime: "codex".into(),
+                    model: None,
+                    reasoning_effort: None,
+                    presence: Presence::Available,
+                    observed_at: Some(now),
+                    can_rename: false,
+                },
+            )
+            .await
+            .unwrap();
+
+        let (st, listed) = send("GET", "/api/channel/c1/task", None, Some(cross_sid)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(listed["tasks"].as_array().unwrap().len(), 2);
+
+        // Cross-project create falls back createdByMemberId to target channel human member "u1"
+        let (st, created_cross) = send(
+            "POST",
+            "/api/channel/c1/task",
+            Some(json!({ "title": "Cross-project task" })),
+            Some(cross_sid),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED);
+        assert_eq!(created_cross["createdByMemberId"], "u1");
+        let cross_id = created_cross["id"].as_str().unwrap().to_string();
+        let cross_seq = created_cross["seq"].as_i64().unwrap();
+
+        let (st, fetched) = send(
+            "GET",
+            &format!("/api/channel/c1/task/{cross_id}"),
+            None,
+            Some(cross_sid),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(fetched["id"], cross_id);
+
+        let (st, by_seq) = send(
+            "GET",
+            &format!("/api/channel/c1/task/by-seq/{cross_seq}"),
+            None,
+            Some(cross_sid),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(by_seq["id"], cross_id);
+
+        let (st, updated) = send(
+            "PATCH",
+            &format!("/api/channel/c1/task/{cross_id}"),
+            Some(json!({ "status": "done" })),
+            Some(cross_sid),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(updated["status"], "done");
+
+        let (st, _) = send(
+            "DELETE",
+            &format!("/api/channel/c1/task/{cross_id}"),
+            None,
+            Some(cross_sid),
+        )
+        .await;
+        assert_eq!(st, StatusCode::NO_CONTENT);
+
+        // Archived target channel remains read-only for cross-project writes (409 channel_archived)
+        storage
+            .insert_channel(&Channel {
+                id: "c_arch".into(),
+                room_id: "r1".into(),
+                name: "archived".into(),
+                description: String::new(),
+                working_path: dir.path().to_string_lossy().to_string(),
+                is_default: false,
+                status: ChannelStatus::Archived,
+                workspace_kind: WorkspaceKind::Existing,
+                branch: None,
+                base_branch: None,
+                base_commit: None,
+                created_at: Some(now),
+                archived_at: Some(now),
+            })
+            .await
+            .unwrap();
+        let (st, arch_err) = send(
+            "POST",
+            "/api/channel/c_arch/task",
+            Some(json!({ "title": "Should fail" })),
+            Some(cross_sid),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CONFLICT);
+        assert_eq!(arch_err["code"], "channel_archived");
+
+        let (st, arch_list) = send("GET", "/api/channel/c_arch/task", None, Some(cross_sid)).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(arch_list["tasks"].as_array().unwrap().is_empty());
+
+        // Cross-project clear_tasks clears closed tasks on active channel
+        let (st, clear_res) = send(
+            "POST",
+            "/api/channel/c1/task/clear",
+            Some(json!({ "statuses": ["done"] })),
+            Some(cross_sid),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(clear_res["clearedCount"], 1);
     }
 }

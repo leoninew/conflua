@@ -76,6 +76,13 @@ pub const SQLITE_MIGRATIONS: &[MigrationStep] = &[
             "../../../migrations/sqlite/sql/0009_cross_channel_message_sender/01_cross_channel_message_sender.up.sql"
         ),
     },
+    MigrationStep {
+        revision: "sqlite_room_kind_and_direct_chat_20270102",
+        down_revision: Some("sqlite_cross_channel_message_sender_20270101"),
+        sql: include_str!(
+            "../../../migrations/sqlite/sql/0010_room_kind_and_direct_chat/01_room_kind.up.sql"
+        ),
+    },
 ];
 
 /// PostgreSQL migrations matching `migrations/postgresql/versions/*.py` revision IDs verbatim.
@@ -137,6 +144,13 @@ pub const POSTGRESQL_MIGRATIONS: &[MigrationStep] = &[
         down_revision: Some("postgresql_session_reasoning_effort_20261231"),
         sql: include_str!(
             "../../../migrations/postgresql/sql/0009_cross_channel_message_sender/01_cross_channel_message_sender.up.sql"
+        ),
+    },
+    MigrationStep {
+        revision: "postgresql_room_kind_and_direct_chat_20270102",
+        down_revision: Some("postgresql_cross_channel_message_sender_20270101"),
+        sql: include_str!(
+            "../../../migrations/postgresql/sql/0010_room_kind_and_direct_chat/01_room_kind.up.sql"
         ),
     },
 ];
@@ -498,7 +512,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
+        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
 
         // Verify PRAGMAs
         let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
@@ -648,7 +662,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
+        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
 
         let has_tasks: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='tasks'",
@@ -742,7 +756,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
+        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
 
         let (hosting_mode, last_seen): (String, Option<String>) = sqlx::query_as(
             "SELECT hosting_mode, last_external_seen_at FROM members WHERE id = 'm1'",
@@ -792,7 +806,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
+        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
 
         for idx_name in [
             "channels_id",
@@ -846,7 +860,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
+        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
 
         let session_cols: Vec<String> = sqlx::query("PRAGMA table_info(sessions)")
             .fetch_all(&pool)
@@ -1049,7 +1063,7 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(rev, "sqlite_cross_channel_message_sender_20270101");
+        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
 
         // Foreign keys must be restored to ON and pass foreign_key_check with zero violations.
         let fk_on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
@@ -1209,7 +1223,7 @@ mod tests {
 
     #[test]
     fn postgres_0009_sql_splits_into_expected_statements() {
-        let step = POSTGRESQL_MIGRATIONS.last().unwrap();
+        let step = &POSTGRESQL_MIGRATIONS[8];
         assert_eq!(
             step.revision,
             "postgresql_cross_channel_message_sender_20270101"
@@ -1221,5 +1235,111 @@ mod tests {
         assert!(stmts[2].contains("SET NOT NULL"));
         assert!(stmts[3].contains("DO $$") && stmts[3].contains("END $$"));
         assert!(stmts[3].contains("messages_sender_member_fkey"));
+    }
+
+    #[tokio::test]
+    async fn sqlite_incremental_upgrade_from_0009_adds_room_kind_and_unique_direct_index() {
+        let dir = tempdir().unwrap();
+        let db_path = dir.path().join("upgrade-0009.db");
+        let pool = open_sqlite_pool(Some(&db_path), DEFAULT_SQLITE_BUSY_TIMEOUT_MS, 2)
+            .await
+            .unwrap();
+
+        sqlx::query("CREATE TABLE alembic_version (version_num VARCHAR(255) NOT NULL PRIMARY KEY)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for step in &SQLITE_MIGRATIONS[..9] {
+            for stmt in split_sql_statements(step.sql) {
+                sqlx::query(&stmt).execute(&pool).await.unwrap();
+            }
+        }
+        sqlx::query("INSERT INTO alembic_version (version_num) VALUES (?)")
+            .bind("sqlite_cross_channel_message_sender_20270101")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        sqlx::query(
+            "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, is_deleted)
+             VALUES ('r_existing', '/tmp/existing', '/tmp/existing', 'Existing', '', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        migrate_sqlite(&pool).await.unwrap();
+
+        let rev: String = sqlx::query_scalar("SELECT version_num FROM alembic_version")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rev, "sqlite_room_kind_and_direct_chat_20270102");
+
+        let kind: String =
+            sqlx::query_scalar("SELECT room_kind FROM rooms WHERE id = 'r_existing'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kind, "project");
+
+        // Enforce CHECK constraint
+        let bad_kind = sqlx::query(
+            "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, room_kind, is_deleted)
+             VALUES ('r_bad', '/tmp/bad', '/tmp/bad', 'Bad', '', 'invalid', 0)",
+        )
+        .execute(&pool)
+        .await;
+        assert!(bad_kind.is_err());
+
+        // Enforce single active direct room partial unique index
+        sqlx::query(
+            "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, room_kind, is_deleted)
+             VALUES ('r_d1', '/tmp/d1', '/tmp/d1', 'Chats', '', 'direct', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let dup_direct = sqlx::query(
+            "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, room_kind, is_deleted)
+             VALUES ('r_d2', '/tmp/d2', '/tmp/d2', 'Chats 2', '', 'direct', 0)",
+        )
+        .execute(&pool)
+        .await;
+        assert!(dup_direct.is_err());
+
+        // Deleted direct room must not collide with active direct room
+        sqlx::query(
+            "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, room_kind, is_deleted)
+             VALUES ('r_d_del', '/tmp/d_del', '/tmp/d_del', 'Old Chats', '', 'direct', 1)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Idempotent rerun succeeds
+        migrate_sqlite(&pool).await.unwrap();
+        pool.close().await;
+    }
+
+    #[test]
+    fn postgres_0010_sql_splits_into_expected_statements() {
+        let step = POSTGRESQL_MIGRATIONS.last().unwrap();
+        assert_eq!(
+            step.revision,
+            "postgresql_room_kind_and_direct_chat_20270102"
+        );
+        assert_eq!(
+            step.down_revision,
+            Some("postgresql_cross_channel_message_sender_20270101")
+        );
+        let stmts = split_sql_statements(step.sql);
+        assert_eq!(stmts.len(), 3);
+        assert!(
+            stmts[0].contains("ADD COLUMN IF NOT EXISTS room_kind TEXT NOT NULL DEFAULT 'project'")
+        );
+        assert!(stmts[1].contains("rooms_room_kind_check"));
+        assert!(stmts[2].contains("rooms_single_active_direct"));
+        assert!(stmts[2].contains("WHERE room_kind = 'direct' AND NOT is_deleted"));
     }
 }

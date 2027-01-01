@@ -518,4 +518,57 @@ describe("MobileRoomPicker", () => {
 
     app.unmount();
   });
+
+  it("pins built-in direct room first with localized name/icon, hides collapse/delete actions, and supports localized search", async () => {
+    local.setItem(
+      appCacheKey("mobile-projects-sort"),
+      JSON.stringify({ mode: "name-desc", unreadFirst: false }),
+    );
+    const directRoom: Room = {
+      ...makeRoom("direct-1", "Chats"),
+      roomKind: "direct",
+    };
+    const rooms = [makeRoom("r1", "Zebra"), makeRoom("r2", "Alpha"), directRoom];
+
+    const app = createSSRApp({
+      render: () =>
+        h(MobileRoomPicker, {
+          rooms,
+          activeRoomId: "direct-1",
+          collapsedRoomIds: new Set(["direct-1"]),
+          hasActivity: () => false,
+        }),
+    });
+    const i18n = createAppI18n("zh-CN");
+    app.use(i18n);
+
+    const html = await renderToString(app);
+    expect(html).toContain("mobile-room-trigger-direct-icon");
+    expect(html).toContain("mobile-project-direct-icon");
+    expect(extractRenderedProjectNames(html)).toEqual(["对话", "Zebra", "Alpha"]);
+
+    const directMenuLabel = i18n.global.t("navigation.manageRoom", { name: "对话" });
+    const directMenu = capturedMenuItems.filter((item) => item.menuLabel === directMenuLabel);
+    expect(directMenu.map((item) => item.label)).toEqual(["编辑"]);
+
+    const zebraMenuLabel = i18n.global.t("navigation.manageRoom", { name: "Zebra" });
+    const zebraMenu = capturedMenuItems.filter((item) => item.menuLabel === zebraMenuLabel);
+    expect(zebraMenu.map((item) => item.label)).toEqual(["编辑", "折叠", "删除"]);
+
+    // Interactive search matches localized name "对话"
+    const mounted = mountMobileRoomPicker(() => ({
+      rooms,
+      activeRoomId: "r1",
+      collapsedRoomIds: new Set(["direct-1"]),
+      hasActivity: () => false,
+    }));
+    try {
+      mounted.state.searchQuery = "对话";
+      await nextTick();
+      const filtered = mounted.state.displayedRooms as Room[];
+      expect(filtered.map((room) => room.id)).toEqual(["direct-1"]);
+    } finally {
+      mounted.app.unmount();
+    }
+  });
 });

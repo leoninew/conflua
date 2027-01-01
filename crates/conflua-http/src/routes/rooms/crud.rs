@@ -7,7 +7,7 @@ use conflua_domain::domain_error::DomainError;
 use conflua_domain::models::{Channel, ChannelStatus, Room, WorkspaceKind};
 use conflua_domain::tsid::new_tsid;
 use conflua_workspace::{
-    normalize_workspace_identity, normalize_workspace_path, GitWorktreeDriver,
+    normalize_workspace_identity, normalize_workspace_path, GitWorktreeDriver, RoomWorktreeContext,
 };
 use serde_json::json;
 
@@ -71,6 +71,7 @@ pub(super) async fn create_room(
         created_at: Some(now),
         archived_at: None,
         repository_key: None,
+        room_kind: conflua_domain::models::RoomKind::Project,
     };
     let default_ch = Channel {
         id: new_tsid(),
@@ -137,9 +138,23 @@ pub(super) async fn update_room(
             ));
         }
         let ws_norm = normalize_workspace_path(&ws).map_err(|e| AppError::new(e, rid.clone()))?;
-        ws_identity = Some(normalize_workspace_identity(&ws_norm));
-        room.raw_workspace_path = ws;
-        room.workspace_path = ws_norm;
+        let new_identity = normalize_workspace_identity(&ws_norm);
+        if room.is_direct() {
+            let locked_identity = normalize_workspace_identity(&room.workspace_path);
+            if new_identity != locked_identity {
+                return Err(AppError::new(
+                    DomainError::conflict(
+                        "system_room_protected",
+                        "内置默认对话项目的工作目录不可修改",
+                    ),
+                    rid,
+                ));
+            }
+        } else {
+            ws_identity = Some(new_identity);
+            room.raw_workspace_path = ws;
+            room.workspace_path = ws_norm;
+        }
     }
 
     state
@@ -160,6 +175,17 @@ pub(super) async fn delete_room(
     ext: Option<Extension<RequestId>>,
 ) -> AppResult {
     let rid = get_req_id(ext.as_ref());
+    let room = state
+        .storage
+        .get_room(&room_id)
+        .await
+        .map_err(|e| AppError::new(e, rid.clone()))?;
+    if room.is_direct() {
+        return Err(AppError::new(
+            DomainError::conflict("system_room_protected", "内置默认对话项目不可删除"),
+            rid,
+        ));
+    }
     let session_ids = state
         .storage
         .delete_room_atomic(&room_id, Utc::now())
@@ -203,6 +229,18 @@ pub(super) async fn room_worktree_context(
         .get_room(&room_id)
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
+    if room.is_direct() {
+        return Ok(Json(RoomWorktreeContext {
+            is_git_repo: false,
+            is_repository_root: false,
+            current_branch: None,
+            head_commit: None,
+            head_short_commit: None,
+            branches: Vec::new(),
+            error_code: Some("worktree_not_supported".to_string()),
+        })
+        .into_response());
+    }
     let source = room.workspace_path;
     let ctx =
         tokio::task::spawn_blocking(move || GitWorktreeDriver::default().worktree_context(&source))

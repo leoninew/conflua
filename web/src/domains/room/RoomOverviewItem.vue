@@ -2,8 +2,9 @@
   <li
     class="project-overview-item"
     :class="{
+      'is-direct': directRoom,
       'is-current': active,
-      'is-collapsed': collapsed,
+      'is-collapsed': collapsed && !directRoom,
       'is-highlighted': highlighted,
       'is-keyboard-highlighted': keyboardHighlighted,
     }"
@@ -12,11 +13,11 @@
     @contextmenu="handleRowContextMenu"
   >
     <button
-      v-if="draggable"
+      v-if="draggable && !directRoom"
       type="button"
       class="project-overview-grip"
-      :aria-label="t('navigation.reorderRoom', { name: room.name })"
-      :title="t('navigation.reorderRoom', { name: room.name })"
+      :aria-label="t('navigation.reorderRoom', { name: displayName })"
+      :title="t('navigation.reorderRoom', { name: displayName })"
       aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
       @keydown.alt.up.prevent.stop="emit('move', -1)"
       @keydown.alt.down.prevent.stop="emit('move', 1)"
@@ -32,19 +33,20 @@
       :aria-current="active ? 'page' : undefined"
       :aria-description="hasActivity ? t('navigation.newMessages') : undefined"
       :title="displayPath"
-      :aria-keyshortcuts="draggable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
+      :aria-keyshortcuts="draggable && !directRoom ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
       @click="emit('select')"
       @keydown.alt.up="handleAltMove(-1, $event)"
       @keydown.alt.down="handleAltMove(1, $event)"
     >
+      <AppIcon v-if="directRoom" name="chat" class="project-overview-direct-icon" />
       <span class="project-overview-item-main">
-        <span class="project-overview-item-name">{{ room.name }}</span>
+        <span class="project-overview-item-name">{{ displayName }}</span>
         <span v-if="displayPath" class="project-overview-item-path">{{
           formatProjectPathSummary(displayPath)
         }}</span>
       </span>
       <span
-        v-if="collapsed"
+        v-if="collapsed && !directRoom"
         class="status-badge status-badge-pill project-overview-collapsed-badge"
       >
         {{ t("navigation.collapsed") }}
@@ -68,8 +70,8 @@
           <button
             type="button"
             class="icon-button project-overview-row-btn"
-            :aria-label="t('navigation.manageRoom', { name: room.name })"
-            :title="t('navigation.manageRoom', { name: room.name })"
+            :aria-label="t('navigation.manageRoom', { name: displayName })"
+            :title="t('navigation.manageRoom', { name: displayName })"
             @click.stop
           >
             <AppIcon name="more" />
@@ -78,7 +80,7 @@
         <DropdownMenuPortal>
           <DropdownMenuContent
             class="room-switcher-menu"
-            :aria-label="t('navigation.manageRoom', { name: room.name })"
+            :aria-label="t('navigation.manageRoom', { name: displayName })"
             side="bottom"
             align="end"
             :side-offset="4"
@@ -122,7 +124,13 @@
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
-  import { formatProjectPathSummary, projectDisplayPath } from "@/domains/room/projectDisplay";
+  import {
+    displayRoomName,
+    formatProjectPathSummary,
+    isDirectRoom,
+    omitRoomMenuEntries,
+    projectDisplayPath,
+  } from "@/domains/room/projectDisplay";
   import {
     buildRoomActions,
     buildRoomContextMenuItems,
@@ -165,6 +173,8 @@
   }>();
 
   const { t } = useI18n();
+  const directRoom = computed(() => isDirectRoom(props.room));
+  const displayName = computed(() => displayRoomName(props.room, t));
   const showMarkRead = computed(() => props.hasUnread ?? props.hasActivity);
   const displayPath = computed(() => projectDisplayPath(props.room));
   const hasDraft = computed(() => !props.active && hasRoomDraft(props.room.id));
@@ -177,9 +187,11 @@
     canOpenWorkspace: showOpenActions.value,
     collapsed: props.collapsed,
     canCollapse: props.canCollapse,
-    showCollapseAction: props.showCollapseAction,
+    showCollapseAction: !directRoom.value && props.showCollapseAction,
   }));
-  const menuEntries = computed(() => buildRoomActions(actionParams.value));
+  const menuEntries = computed(() =>
+    omitRoomMenuEntries(buildRoomActions(actionParams.value), props.room),
+  );
 
   function runAction(actionKey: RoomActionKey): void {
     switch (actionKey) {
@@ -212,17 +224,20 @@
 
   function handleRowContextMenu(event: MouseEvent): void {
     openContextMenuFromEvent(event, {
-      ariaLabel: t("navigation.manageRoom", { name: props.room.name }),
-      items: buildRoomContextMenuItems({
-        ...actionParams.value,
-        t,
-        onAction: runAction,
-      }),
+      ariaLabel: t("navigation.manageRoom", { name: displayName.value }),
+      items: omitRoomMenuEntries(
+        buildRoomContextMenuItems({
+          ...actionParams.value,
+          t,
+          onAction: runAction,
+        }),
+        props.room,
+      ),
     });
   }
 
   function handleAltMove(delta: -1 | 1, event: KeyboardEvent): void {
-    if (!props.draggable) {
+    if (!props.draggable || directRoom.value) {
       return;
     }
     event.preventDefault();
@@ -232,6 +247,12 @@
 </script>
 
 <style scoped>
+  .project-overview-direct-icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: hsl(var(--primary));
+  }
   .project-overview-item.is-collapsed .project-overview-item-name {
     color: hsl(var(--muted-foreground));
   }

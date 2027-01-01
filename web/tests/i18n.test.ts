@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import en from "@/i18n/en";
 import zhCN from "@/i18n/zh-CN";
 import { i18n, translateMessage } from "@/i18n";
+import { ApiClientError, describeApiError } from "@/services/api";
 import { formatDate, formatMinute, sameLocalDay } from "@/utils/time";
 
 const WEB_SRC_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -153,5 +154,55 @@ describe("translations", () => {
     expect(i18n.global.t("alerts.permissionUnsupportedHint")).not.toContain(
       "Desktop notifications",
     );
+    expect(i18n.global.t("navigation.directRoomName")).toBe("Chats");
+    expect(i18n.global.t("setup.directRoomPathLocked")).toContain("locked");
+    expect(
+      translateMessage(
+        describeApiError(
+          new ApiClientError("protected", "http_error", {
+            code: "system_room_protected",
+            status: 409,
+          }),
+          "errors.remove",
+        ),
+      ),
+    ).toContain("built-in Chats");
+    expect(
+      translateMessage(
+        describeApiError(
+          new ApiClientError("unsupported", "http_error", {
+            code: "worktree_not_supported",
+            status: 409,
+          }),
+          "errors.channelCreate",
+        ),
+      ),
+    ).toContain("worktree");
+
+    i18n.global.locale.value = "zh-CN";
+    expect(i18n.global.t("navigation.directRoomName")).toBe("对话");
+    expect(i18n.global.t("setup.directRoomPathLocked")).toContain("锁定");
+    expect(
+      translateMessage(
+        describeApiError(
+          new ApiClientError("protected", "http_error", {
+            code: "system_room_protected",
+            status: 409,
+          }),
+          "errors.remove",
+        ),
+      ),
+    ).toContain("内置默认对话项目");
+    expect(
+      translateMessage(
+        describeApiError(
+          new ApiClientError("unsupported", "http_error", {
+            code: "worktree_not_supported",
+            status: 409,
+          }),
+          "errors.channelCreate",
+        ),
+      ),
+    ).toContain("worktree");
   });
 });

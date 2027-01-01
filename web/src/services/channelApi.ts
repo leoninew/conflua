@@ -90,7 +90,10 @@ export type CreateChannel = {
 };
 
 export type WorktreeContextErrorCode =
-  "worktree_git_unavailable" | "worktree_repository_root_required" | "worktree_git_failed";
+  | "worktree_git_unavailable"
+  | "worktree_repository_root_required"
+  | "worktree_git_failed"
+  | "worktree_not_supported";
 
 export type RoomWorktreeContext = {
   isGitRepo: boolean;

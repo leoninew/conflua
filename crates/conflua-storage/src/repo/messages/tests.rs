@@ -27,6 +27,7 @@ async fn cancel_unfinished_deliveries_for_channel_scopes_by_member_and_records_e
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -262,6 +263,7 @@ async fn interrupt_submitting_deliveries_transitions_to_unknown_and_records_even
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -448,6 +450,7 @@ async fn select_around_message_window_centers_on_target_seq_with_exact_flags() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -595,6 +598,7 @@ async fn phase3_search_filter_updates_delete_publication_and_queue_pagination() 
             created_at: Some(base_ts),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -982,6 +986,7 @@ async fn defer_delivery_atomic_defers_submitting_with_next_attempt_at_gating() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1211,6 +1216,7 @@ async fn codex_delivery_reconciliation_and_activation_lifecycle() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1685,6 +1691,7 @@ async fn cross_channel_message_publish_hydrate_serde_claim_and_session_lookup() 
                 created_at: Some(now),
                 archived_at: None,
                 repository_key: None,
+                room_kind: conflua_domain::models::RoomKind::Project,
             })
             .await
             .unwrap();

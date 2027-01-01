@@ -768,6 +768,76 @@ pub async fn validate_caller_session(
     }
 }
 
+/// Validate `X-Conflua-Session-Id` for cross-project management endpoints (e.g. tasks).
+///
+/// - When the header is absent or blank, returns `Ok(None)` (Web human caller path).
+/// - When present, validates non-control, non-whitespace UTF-8 format (`<= 128` chars),
+///   returning `422 session_id_invalid` if malformed.
+/// - If the session belongs to an active member of `(room_id, channel_id)`, records external
+///   heartbeat and returns `Ok(Some(member_id))`.
+/// - Otherwise verifies the session is known globally (registered in any non-deleted room or
+///   active in a managed runtime) and returns `Ok(None)` for cross-project management access;
+///   unregistered sessions are rejected with `404 session_not_found`.
+pub async fn validate_cross_project_caller_session(
+    state: &AppState,
+    headers: &HeaderMap,
+    room_id: &str,
+    channel_id: &str,
+) -> Result<Option<String>, DomainError> {
+    let Some(raw) = headers.get("x-conflua-session-id") else {
+        return Ok(None);
+    };
+    let Ok(val) = raw.to_str() else {
+        return Err(DomainError::invalid_input(
+            "session_id_invalid",
+            "会话 ID 格式无效",
+        ));
+    };
+    let sid = val.trim();
+    if sid.is_empty() {
+        return Ok(None);
+    }
+    if sid.chars().count() > 128 || sid.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(DomainError::invalid_input(
+            "session_id_invalid",
+            "会话 ID 格式无效",
+        ));
+    }
+
+    let members = state
+        .storage
+        .list_members(room_id, channel_id, false)
+        .await?;
+    if let Some(member) = members.into_iter().find(|m| {
+        m.session_id
+            .as_deref()
+            .is_some_and(|s| s.eq_ignore_ascii_case(sid))
+    }) {
+        mark_caller_external_seen(state, room_id, channel_id, &member.id, sid).await;
+        return Ok(Some(member.id));
+    }
+
+    if state.storage.find_session_globally(sid).await?.is_some() {
+        return Ok(None);
+    }
+    let managed_ids = state
+        .runtime_adapter
+        .active_managed_session_ids()
+        .await
+        .unwrap_or_default();
+    if managed_ids
+        .iter()
+        .any(|active| active.eq_ignore_ascii_case(sid))
+    {
+        return Ok(None);
+    }
+
+    Err(DomainError::not_found(
+        "session_not_found",
+        "未找到对应的会话",
+    ))
+}
+
 async fn find_target_channel_session_member(
     state: &AppState,
     room_id: &str,
@@ -1447,6 +1517,7 @@ mod tests {
                 created_at: Some(now),
                 archived_at: None,
                 repository_key: None,
+                room_kind: conflua_domain::models::RoomKind::Project,
             })
             .await
             .unwrap();

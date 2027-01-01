@@ -1,10 +1,10 @@
 # Task / 子任务 T02：http-guards-and-cross-project-tasks
 
-最后修改时间: 2027-01-02 00:20:00
+最后修改时间: 2027-01-02 00:40:00
 
 ## Review status / 审查状态
 
-Draft
+Accepted
 
 ## Scope and plan / 范围与方案
 
@@ -34,7 +34,15 @@ Draft
 
 ## Delivery and evidence / 交付与验证证据
 
-- 工作区与基线：待实施
-- 实际变更与偏差：待实施
-- 检查结果：待实施
+- 工作区与基线：`/Users/hui/Documents/SourceCodes/conflua`，基于 T01 工作区继续推进（未改动 T01 已完成逻辑，未改动 `src/`，未执行 `git commit`）
+- 实际变更与偏差：
+  - `crates/conflua-http/src/error.rs`：新增 `validate_cross_project_caller_session`，无/空 `X-Conflua-Session-Id` 走 Web 人类路径返回 `Ok(None)`；非 UTF-8、控制字符、空白或超长（`> 128`）返回 `422 session_id_invalid`；目标频道活跃成员返回 `Ok(Some(member_id))` 并维护外部会话心跳；否则校验全局 `sessions`（非删除房间）或活跃托管会话，已知会话返回 `Ok(None)` 放行跨项目管理，未知会话返回 `404 session_not_found`。
+  - `crates/conflua-http/src/routes/rooms/crud.rs`：`delete_room` 对 `room.is_direct()` 返回 `409 system_room_protected`；`update_room` 对 `room.is_direct()` 试图更改 `workspacePath`（按 `normalize_workspace_identity` 比较）返回 `409 system_room_protected`，允许保留原路径或仅更新非路径字段并强制 `repository_key = None`；`list_rooms` 强制清空直聊项目 `repository_key`；`room_worktree_context` 对直聊项目直接返回 `{ isGitRepo: false, isRepositoryRoot: false, errorCode: "worktree_not_supported" }`，不触发 Git 命令。
+  - `crates/conflua-http/src/routes/rooms/channels.rs`：`create_channel` 对 `body.use_worktree && room.is_direct()` 返回 `409 worktree_not_supported`。
+  - `crates/conflua-http/src/routes/tasks.rs`：全部 7 个任务端点（`list_tasks` / `get_task` / `get_task_by_seq` / `create_task` / `update_task` / `delete_task` / `clear_tasks`）切换为 `validate_cross_project_caller_session`；保留 `create_task` 无 `caller_member_id` 时回退目标频道固定人类成员满足外键约束，以及写操作 `ch.require_active()`（`409 channel_archived`）和无环校验；更新旧 `session_not_joined` 断言为 `404 session_not_found` + `422 session_id_invalid`，新增从内置直聊项目注册会话跨项目执行任务 `list/create/get/by-seq/update/delete/clear` 与归档频道读写守卫测试。
+  - `crates/conflua-http/src/routes/rooms/tests.rs`：新增 `direct_room_guards_protect_delete_workspace_path_worktree_and_repo_key`，覆盖 `list_rooms`、`delete_room`、`update_room`（改目录拒绝/原路径更新成功）、`create_channel`（Worktree 拒绝/普通频道成功）与 `room_worktree_context`。
+- 检查结果：
+  - `cargo test -p conflua-http --locked`：通过（unit 81 passed、`external_session_and_guards` 2 passed、`http_boundaries_and_static` 5 passed、`protocol_and_lifecycle` 6 passed；0 failed）
+  - `cargo clippy --workspace --all-targets -- -D warnings`：通过（0 warnings）
+  - `cargo fmt --all --check`：通过
 - 风险与阻塞：无

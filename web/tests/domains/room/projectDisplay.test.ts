@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 
 import {
   countUnreadProjects,
+  displayRoomName,
   filterProjects,
   formatProjectPathSummary,
+  isDirectRoom,
+  omitRoomMenuEntries,
+  pinDirectRoomsFirst,
   projectDisplayPath,
   resolveChannelDisplayWorkingPath,
 } from "@/domains/room/projectDisplay";
+import { createAppI18n } from "@/i18n";
 import type { Room } from "@/services/roomApi";
 
 const sampleRooms: Room[] = [
@@ -131,5 +136,80 @@ describe("projectDisplay", () => {
         },
       }),
     ).toBe("D:/Workspace/projects/conflua");
+  });
+
+  it("identifies direct rooms, localizes names, pins them first, filters localized queries, and strips collapse/delete menu entries", () => {
+    const directRoom: Room = {
+      id: "direct-1",
+      name: "Chats",
+      roomKind: "direct",
+      workspacePath: "/home/alice/.conflua/chats",
+      rawWorkspacePath: "/home/alice/.conflua/chats",
+      description: "",
+    };
+    const legacyRoom: Room = {
+      id: "legacy-1",
+      name: "Legacy",
+      workspacePath: "/home/alice/legacy",
+      rawWorkspacePath: "/home/alice/legacy",
+      description: "",
+    };
+    const projectRoom: Room = {
+      id: "project-1",
+      name: "Conflua",
+      roomKind: "project",
+      workspacePath: "/home/alice/conflua",
+      rawWorkspacePath: "/home/alice/conflua",
+      description: "",
+    };
+
+    expect(isDirectRoom(directRoom)).toBe(true);
+    expect(isDirectRoom(projectRoom)).toBe(false);
+    expect(isDirectRoom(legacyRoom)).toBe(false);
+    expect(isDirectRoom(undefined)).toBe(false);
+
+    const zhI18n = createAppI18n("zh-CN");
+    const enI18n = createAppI18n("en");
+    expect(displayRoomName(directRoom, zhI18n.global.t)).toBe("对话");
+    expect(displayRoomName(directRoom, enI18n.global.t)).toBe("Chats");
+    expect(displayRoomName(projectRoom, zhI18n.global.t)).toBe("Conflua");
+    expect(displayRoomName(legacyRoom, enI18n.global.t)).toBe("Legacy");
+
+    const mixed = [legacyRoom, projectRoom, directRoom];
+    expect(pinDirectRoomsFirst(mixed).map((r) => r.id)).toEqual([
+      "direct-1",
+      "legacy-1",
+      "project-1",
+    ]);
+
+    expect(filterProjects(mixed, "对话", zhI18n.global.t).map((r) => r.id)).toEqual(["direct-1"]);
+    expect(filterProjects(mixed, "chats", enI18n.global.t).map((r) => r.id)).toEqual(["direct-1"]);
+    expect(filterProjects(mixed, "legacy", zhI18n.global.t).map((r) => r.id)).toEqual(["legacy-1"]);
+    expect(filterProjects(mixed, ".conflua/chats", zhI18n.global.t).map((r) => r.id)).toEqual([
+      "direct-1",
+    ]);
+
+    const actions = [
+      { kind: "action", key: "markRead" },
+      { kind: "action", key: "edit" },
+      { kind: "action", key: "collapse" },
+      { kind: "separator" },
+      { kind: "action", key: "openExplorer" },
+      { kind: "separator" },
+      { kind: "action", key: "delete" },
+    ];
+    expect(omitRoomMenuEntries(actions, directRoom)).toEqual([
+      { kind: "action", key: "markRead" },
+      { kind: "action", key: "edit" },
+      { kind: "separator" },
+      { kind: "action", key: "openExplorer" },
+    ]);
+    expect(
+      omitRoomMenuEntries(
+        [{ kind: "action", key: "edit" }, { kind: "separator" }, { kind: "action", key: "delete" }],
+        directRoom,
+      ),
+    ).toEqual([{ kind: "action", key: "edit" }]);
+    expect(omitRoomMenuEntries(actions, projectRoom)).toEqual(actions);
   });
 });

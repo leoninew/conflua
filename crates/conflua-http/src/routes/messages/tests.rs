@@ -80,6 +80,7 @@ async fn concurrent_publish_assigns_unique_contiguous_seqs() {
         created_at: Some(now),
         archived_at: None,
         repository_key: None,
+        room_kind: conflua_domain::models::RoomKind::Project,
     };
     storage.insert_room(&room).await.unwrap();
     let ch = Channel {
@@ -321,6 +322,7 @@ async fn queue_clear_cancels_unfinished_deliveries_and_returns_cleared_message_q
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -504,6 +506,7 @@ async fn phase3_http_message_updates_search_delete_publication_and_queue_contrac
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -928,6 +931,7 @@ async fn w4_parity_image_paths_caller_guard_publish_validations_and_codex_queue_
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1505,6 +1509,7 @@ async fn external_member_publish_pull_inbox_and_ack_contract() {
         created_at: Some(now),
         archived_at: None,
         repository_key: None,
+        room_kind: conflua_domain::models::RoomKind::Project,
     };
     storage.insert_room(&room).await.unwrap();
     let ch = Channel {
@@ -1825,6 +1830,7 @@ async fn cross_channel_publish_publication_image_disambiguation_and_loop_guard()
                 created_at: Some(now),
                 archived_at: None,
                 repository_key: None,
+                room_kind: conflua_domain::models::RoomKind::Project,
             })
             .await
             .unwrap();

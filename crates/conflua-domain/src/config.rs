@@ -8,6 +8,7 @@ pub struct AppPaths {
     pub logs_dir: PathBuf,
     pub webview_data_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub chats_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -16,12 +17,14 @@ impl AppPaths {
         let logs_dir = user_root.join("logs");
         let webview_data_dir = user_root.join("desktop").join("webview");
         let data_dir = user_root.join("data");
+        let chats_dir = user_root.join("chats");
         Self {
             user_root,
             env_file,
             logs_dir,
             webview_data_dir,
             data_dir,
+            chats_dir,
         }
     }
 }
@@ -95,5 +98,6 @@ mod tests {
             PathBuf::from("/home/u/.conflua/desktop/webview")
         );
         assert_eq!(paths.data_dir, PathBuf::from("/home/u/.conflua/data"));
+        assert_eq!(paths.chats_dir, PathBuf::from("/home/u/.conflua/chats"));
     }
 }

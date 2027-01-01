@@ -7,8 +7,13 @@
     @click="open = true"
   >
     <span class="mobile-room-trigger-text">
+      <AppIcon
+        v-if="currentRoom && isDirectRoom(currentRoom)"
+        name="chat"
+        class="mobile-room-trigger-direct-icon"
+      />
       <span class="mobile-room-trigger-project">{{
-        currentRoom?.name ?? t("navigation.projects")
+        currentRoom ? roomLabel(currentRoom) : t("navigation.projects")
       }}</span>
     </span>
     <span v-if="hasOtherUnread" class="navigation-message-dot" aria-hidden="true" />
@@ -57,8 +62,9 @@
         :key="room.id"
         class="mobile-project-row"
         :class="{
+          'is-direct': isDirectRoom(room),
           'is-current': room.id === activeRoomId,
-          'is-collapsed': isRoomCollapsed(room.id),
+          'is-collapsed': !isDirectRoom(room) && isRoomCollapsed(room.id),
         }"
         role="listitem"
       >
@@ -69,8 +75,9 @@
           :aria-description="hasActivity(room.id) ? t('navigation.newMessages') : undefined"
           @click="selectRoom(room)"
         >
+          <AppIcon v-if="isDirectRoom(room)" name="chat" class="mobile-project-direct-icon" />
           <span class="mobile-project-info">
-            <span class="mobile-project-name">{{ room.name }}</span>
+            <span class="mobile-project-name">{{ roomLabel(room) }}</span>
             <span
               v-if="projectDisplayPath(room)"
               class="mobile-project-path"
@@ -79,7 +86,7 @@
             >
           </span>
           <span
-            v-if="isRoomCollapsed(room.id)"
+            v-if="!isDirectRoom(room) && isRoomCollapsed(room.id)"
             class="status-badge status-badge-pill mobile-project-collapsed-badge"
           >
             {{ t("navigation.collapsed") }}
@@ -97,8 +104,8 @@
             <button
               type="button"
               class="icon-button mobile-project-more"
-              :aria-label="t('navigation.manageRoom', { name: room.name })"
-              :title="t('navigation.manageRoom', { name: room.name })"
+              :aria-label="t('navigation.manageRoom', { name: roomLabel(room) })"
+              :title="t('navigation.manageRoom', { name: roomLabel(room) })"
               @click.stop
             >
               <AppIcon name="more" />
@@ -107,7 +114,7 @@
           <DropdownMenuPortal>
             <DropdownMenuContent
               class="room-switcher-menu"
-              :aria-label="t('navigation.manageRoom', { name: room.name })"
+              :aria-label="t('navigation.manageRoom', { name: roomLabel(room) })"
               side="bottom"
               align="end"
               :side-offset="4"
@@ -123,27 +130,29 @@
               <DropdownMenuItem class="room-menu-action" @select="triggerEdit(room)">
                 <AppIcon name="edit" />{{ t("navigation.edit") }}
               </DropdownMenuItem>
-              <DropdownMenuItem
-                v-if="isRoomCollapsed(room.id)"
-                class="room-menu-action"
-                @select="triggerUncollapse(room)"
-              >
-                <AppIcon name="chevrons-up-down" />{{ t("navigation.uncollapse") }}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                v-else
-                class="room-menu-action"
-                :disabled="!roomCanCollapse(room.id)"
-                @select="triggerCollapse(room)"
-              >
-                <AppIcon name="chevrons-down-up" />{{ t("navigation.collapse") }}
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                class="room-menu-action room-menu-danger"
-                @select="triggerDelete(room)"
-              >
-                <AppIcon name="trash" />{{ t("common.delete") }}
-              </DropdownMenuItem>
+              <template v-if="!isDirectRoom(room)">
+                <DropdownMenuItem
+                  v-if="isRoomCollapsed(room.id)"
+                  class="room-menu-action"
+                  @select="triggerUncollapse(room)"
+                >
+                  <AppIcon name="chevrons-up-down" />{{ t("navigation.uncollapse") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  v-else
+                  class="room-menu-action"
+                  :disabled="!roomCanCollapse(room.id)"
+                  @select="triggerCollapse(room)"
+                >
+                  <AppIcon name="chevrons-down-up" />{{ t("navigation.collapse") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  class="room-menu-action room-menu-danger"
+                  @select="triggerDelete(room)"
+                >
+                  <AppIcon name="trash" />{{ t("common.delete") }}
+                </DropdownMenuItem>
+              </template>
             </DropdownMenuContent>
           </DropdownMenuPortal>
         </DropdownMenuRoot>
@@ -201,7 +210,10 @@
   } from "@/domains/room/mobileProjectSort";
   import {
     countUnreadProjects,
+    displayRoomName,
     formatProjectPathSummary,
+    isDirectRoom,
+    pinDirectRoomsFirst,
     projectDisplayPath,
   } from "@/domains/room/projectDisplay";
   import ProjectSortMenu from "@/domains/room/ProjectSortMenu.vue";
@@ -241,17 +253,23 @@
 
   const { sortPreference, isCustomSort, setSortMode, setUnreadFirst } = useMobileProjectSort();
 
+  const roomLabel = (room: Room) => displayRoomName(room, t);
   const currentRoom = computed(() => props.rooms.find((room) => room.id === props.activeRoomId));
   const effectiveCollapsedSet = computed(() =>
     normalizeEffectiveCollapsedRoomIds(props.rooms, props.collapsedRoomIds, props.activeRoomId),
   );
   const collapsedCount = computed(() => effectiveCollapsedSet.value.size);
   const isRoomCollapsed = (roomId: string) => effectiveCollapsedSet.value.has(roomId);
-  const roomCanCollapse = (roomId: string) =>
-    props.canCollapseRoom
+  const roomCanCollapse = (roomId: string) => {
+    const target = props.rooms.find((room) => room.id === roomId);
+    if (!target || isDirectRoom(target)) {
+      return false;
+    }
+    return props.canCollapseRoom
       ? props.canCollapseRoom(roomId)
       : !effectiveCollapsedSet.value.has(roomId) &&
-        props.rooms.length - effectiveCollapsedSet.value.size > 1;
+          props.rooms.length - effectiveCollapsedSet.value.size > 1;
+  };
   const hasCollapsedActivity = computed(() =>
     props.rooms.some(
       (room) => effectiveCollapsedSet.value.has(room.id) && props.hasActivity(room.id),
@@ -267,13 +285,16 @@
       activeRoomId: props.activeRoomId,
       showCollapsed: showCollapsed.value,
       searchQuery: searchQuery.value,
+      t,
     }),
   );
   const displayedRooms = computed(() =>
-    sortProjects(filteredRooms.value, sortPreference.value, {
-      locale: locale.value,
-      hasActivity: props.hasActivity,
-    }),
+    pinDirectRoomsFirst(
+      sortProjects(filteredRooms.value, sortPreference.value, {
+        locale: locale.value,
+        hasActivity: props.hasActivity,
+      }),
+    ),
   );
   const hasOtherUnread = computed(
     () => countUnreadProjects(props.rooms, props.activeRoomId, props.hasActivity) > 0,
@@ -284,7 +305,9 @@
     () => props.hasAnyUnread ?? props.rooms.some((room) => roomHasUnread(room.id)),
   );
   const triggerAriaLabel = computed(() =>
-    [t("navigation.projects"), currentRoom.value?.name].filter(Boolean).join(" · "),
+    [t("navigation.projects"), currentRoom.value ? roomLabel(currentRoom.value) : undefined]
+      .filter(Boolean)
+      .join(" · "),
   );
 
   function announceSortChange(): void {
@@ -393,7 +416,7 @@
   function triggerCollapse(room: Room): void {
     openMenuRoomId.value = undefined;
     sortMenuOpen.value = false;
-    if (!roomCanCollapse(room.id)) {
+    if (isDirectRoom(room) || !roomCanCollapse(room.id)) {
       return;
     }
     emit("collapse", room);
@@ -408,6 +431,9 @@
   function triggerDelete(room: Room): void {
     openMenuRoomId.value = undefined;
     sortMenuOpen.value = false;
+    if (isDirectRoom(room)) {
+      return;
+    }
     open.value = false;
     emit("remove", room);
   }
@@ -470,6 +496,12 @@
     gap: 5px;
     min-width: 0;
     overflow: hidden;
+  }
+  .mobile-room-trigger-direct-icon {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    color: hsl(var(--primary));
   }
   .mobile-room-trigger-project {
     flex: 1 1 auto;
@@ -545,6 +577,12 @@
     background: transparent;
     color: hsl(var(--foreground));
     text-align: left;
+  }
+  .mobile-project-direct-icon {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    color: hsl(var(--primary));
   }
   .mobile-project-info {
     display: grid;

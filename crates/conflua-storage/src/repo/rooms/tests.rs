@@ -1,7 +1,7 @@
 use chrono::Utc;
 use conflua_domain::models::{
     Channel, ChannelStatus, Delivery, DeliveryStatus, HostingMode, Member, MemberContextQuery,
-    MemberKind, Message, Presence, Room, Session, WorkspaceKind,
+    MemberKind, Message, Presence, Room, RoomKind, Session, WorkspaceKind,
 };
 use tempfile::tempdir;
 
@@ -32,6 +32,7 @@ async fn clear_channel_atomic_soft_deletes_messages_deliveries_context_and_appen
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -248,6 +249,7 @@ async fn delete_channel_and_room_atomic_track_session_bindings() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -348,6 +350,7 @@ async fn create_room_atomic_list_channels_sorting_offline_and_clear_member_event
         created_at: Some(t0),
         archived_at: None,
         repository_key: None,
+        room_kind: conflua_domain::models::RoomKind::Project,
     };
     let default_ch = Channel {
         id: "c_def".into(),
@@ -526,5 +529,268 @@ async fn create_room_atomic_list_channels_sorting_offline_and_clear_member_event
         .iter()
         .any(|e| e.kind == "session" && e.entity_id == "sess-claude"));
 
+    storage.pool().close().await;
+}
+
+#[tokio::test]
+async fn ensure_default_direct_room_is_idempotent_and_repairs_default_channel() {
+    let (dir, storage) = setup_storage().await;
+    let chats_dir = dir.path().join("user-root").join("chats");
+    assert!(!chats_dir.exists());
+
+    // First bootstrap creates directory, direct room, default channel, and human member.
+    let first = storage
+        .ensure_default_direct_room(&chats_dir)
+        .await
+        .unwrap();
+    assert!(chats_dir.is_dir());
+    assert_eq!(first.name, "Chats");
+    assert_eq!(first.description, "");
+    assert!(first.repository_key.is_none());
+    assert_eq!(first.room_kind, RoomKind::Direct);
+    assert!(first.is_direct());
+    assert!(first.is_system());
+
+    let canonical_chats = std::fs::canonicalize(&chats_dir)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    assert_eq!(first.workspace_path, canonical_chats);
+
+    let channels = storage.list_channels(&first.id, Some("all")).await.unwrap();
+    assert_eq!(channels.len(), 1);
+    assert!(channels[0].is_default);
+    assert_eq!(channels[0].status, ChannelStatus::Active);
+
+    let members = storage
+        .list_members(&first.id, &channels[0].id, false)
+        .await
+        .unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].kind, MemberKind::Human);
+
+    // Second bootstrap is strictly idempotent.
+    let second = storage
+        .ensure_default_direct_room(&chats_dir)
+        .await
+        .unwrap();
+    assert_eq!(second.id, first.id);
+    assert_eq!(storage.list_rooms().await.unwrap().len(), 1);
+    assert_eq!(
+        storage
+            .list_channels(&first.id, Some("all"))
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        storage
+            .list_members(&first.id, &channels[0].id, false)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Archiving default channel is repaired on next bootstrap.
+    let mut archived_ch = channels[0].clone();
+    archived_ch.status = ChannelStatus::Archived;
+    archived_ch.archived_at = Some(Utc::now());
+    storage.update_channel(&archived_ch).await.unwrap();
+
+    let third = storage
+        .ensure_default_direct_room(&chats_dir)
+        .await
+        .unwrap();
+    assert_eq!(third.id, first.id);
+    let repaired = storage.list_channels(&first.id, Some("all")).await.unwrap();
+    assert_eq!(repaired.len(), 1);
+    assert_eq!(repaired[0].status, ChannelStatus::Active);
+    assert!(repaired[0].archived_at.is_none());
+
+    storage.pool().close().await;
+}
+
+#[tokio::test]
+async fn ensure_default_direct_room_promotes_legacy_same_path_project_room() {
+    let (dir, storage) = setup_storage().await;
+    let chats_dir = dir.path().join("legacy-root").join("chats");
+    std::fs::create_dir_all(&chats_dir).unwrap();
+    // Use the un-canonicalized path string to verify symlink/lexical matching too.
+    let raw_chats_path = chats_dir.to_string_lossy().replace('\\', "/");
+
+    let now = Utc::now();
+    storage
+        .insert_room(&Room {
+            id: "r_legacy".into(),
+            name: "My Old Chats".into(),
+            workspace_path: raw_chats_path.clone(),
+            raw_workspace_path: raw_chats_path.clone(),
+            description: "legacy".into(),
+            created_at: Some(now),
+            archived_at: None,
+            repository_key: Some("repo-key-should-clear".into()),
+            room_kind: RoomKind::Project,
+        })
+        .await
+        .unwrap();
+    storage
+        .insert_channel(&Channel {
+            id: "c_legacy".into(),
+            room_id: "r_legacy".into(),
+            name: "默认".into(),
+            description: String::new(),
+            working_path: raw_chats_path,
+            is_default: true,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(now),
+            archived_at: None,
+        })
+        .await
+        .unwrap();
+
+    let promoted = storage
+        .ensure_default_direct_room(&chats_dir)
+        .await
+        .unwrap();
+    assert_eq!(promoted.id, "r_legacy");
+    assert_eq!(promoted.room_kind, RoomKind::Direct);
+    assert!(promoted.is_direct());
+    assert!(promoted.repository_key.is_none());
+
+    // Only 1 room exists, persisted as direct, and default channel has a fixed human member.
+    let rooms = storage.list_rooms().await.unwrap();
+    assert_eq!(rooms.len(), 1);
+    assert_eq!(rooms[0].id, "r_legacy");
+    assert_eq!(rooms[0].room_kind, RoomKind::Direct);
+
+    let members = storage
+        .list_members("r_legacy", "c_legacy", false)
+        .await
+        .unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].kind, MemberKind::Human);
+
+    storage.pool().close().await;
+}
+
+#[tokio::test]
+async fn ensure_default_direct_room_revives_soft_deleted_human_and_matches_unnormalized_legacy_path(
+) {
+    let (dir, storage) = setup_storage().await;
+    let chats_dir = dir.path().join("revive-root").join("chats");
+    std::fs::create_dir_all(&chats_dir).unwrap();
+
+    // Store an unnormalized legacy path (extra "." segment + trailing slash).
+    let unnormalized = format!("{}/./", chats_dir.to_string_lossy().replace('\\', "/"));
+    let now = Utc::now();
+    storage
+        .insert_room(&Room {
+            id: "r_legacy_unnorm".into(),
+            name: "Legacy Unnormalized".into(),
+            workspace_path: unnormalized.clone(),
+            raw_workspace_path: unnormalized.clone(),
+            description: String::new(),
+            created_at: Some(now),
+            archived_at: None,
+            repository_key: None,
+            room_kind: RoomKind::Project,
+        })
+        .await
+        .unwrap();
+    storage
+        .insert_channel(&Channel {
+            id: "c_legacy_unnorm".into(),
+            room_id: "r_legacy_unnorm".into(),
+            name: "默认".into(),
+            description: String::new(),
+            working_path: unnormalized,
+            is_default: true,
+            status: ChannelStatus::Active,
+            workspace_kind: WorkspaceKind::Existing,
+            branch: None,
+            base_branch: None,
+            base_commit: None,
+            created_at: Some(now),
+            archived_at: None,
+        })
+        .await
+        .unwrap();
+    storage
+        .insert_member(
+            "r_legacy_unnorm",
+            "c_legacy_unnorm",
+            &Member {
+                id: "m_human_soft_del".into(),
+                kind: MemberKind::Human,
+                session_id: None,
+                group_id: None,
+                name: "用户".into(),
+                initials: "用户".into(),
+                presence: Presence::Offline,
+                activity: "old".into(),
+                activity_source: "user".into(),
+                observed_at: None,
+                deleted_at: Some(now),
+                hosting_mode: HostingMode::Managed,
+                last_external_seen_at: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    // Mark the human row as soft-deleted in SQLite (simulating legacy DB state that still
+    // occupies the unconditional `members_human` unique index).
+    if let DbPool::Sqlite(ref pool) = storage.pool() {
+        sqlx::query("UPDATE members SET is_deleted = 1, deleted_at = '2026-01-01T00:00:00Z' WHERE id = 'm_human_soft_del'")
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+
+    let before_event = storage
+        .latest_event_id("r_legacy_unnorm", "c_legacy_unnorm")
+        .await
+        .unwrap();
+
+    // Must promote the unnormalized legacy room AND revive the soft-deleted human without
+    // hitting `members_human` unique constraint violation.
+    let promoted = storage
+        .ensure_default_direct_room(&chats_dir)
+        .await
+        .unwrap();
+    assert_eq!(promoted.id, "r_legacy_unnorm");
+    assert_eq!(promoted.room_kind, RoomKind::Direct);
+    assert!(promoted.repository_key.is_none());
+
+    let members = storage
+        .list_members("r_legacy_unnorm", "c_legacy_unnorm", false)
+        .await
+        .unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].id, "m_human_soft_del");
+    assert_eq!(members[0].kind, MemberKind::Human);
+    assert_eq!(members[0].presence, Presence::Available);
+    assert!(members[0].deleted_at.is_none());
+
+    let events = storage
+        .list_room_events_after("r_legacy_unnorm", "c_legacy_unnorm", before_event, 50)
+        .await
+        .unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e.kind == "member" && e.entity_id == "m_human_soft_del"));
+
+    // Rerun is strictly idempotent.
+    let again = storage
+        .ensure_default_direct_room(&chats_dir)
+        .await
+        .unwrap();
+    assert_eq!(again.id, "r_legacy_unnorm");
     storage.pool().close().await;
 }

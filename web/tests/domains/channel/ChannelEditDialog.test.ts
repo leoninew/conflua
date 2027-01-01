@@ -1,3 +1,4 @@
+import { createPinia } from "pinia";
 import { describe, expect, it, vi } from "vitest";
 import { createSSRApp, h, ref, type SetupContext } from "vue";
 import { renderToString } from "vue/server-renderer";
@@ -98,6 +99,7 @@ describe("Channel create and edit dialogs clearDescription i18n", () => {
           sourceChannelId: "ch-default",
         }),
     });
+    createApp.use(createPinia());
     createApp.use(createAppI18n(locale));
     const createHtml = await renderToString(createApp);
 

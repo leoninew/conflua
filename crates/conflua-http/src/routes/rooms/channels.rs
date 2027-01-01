@@ -198,6 +198,16 @@ pub(super) async fn create_channel(
         .await
         .map_err(|e| AppError::new(e, rid.clone()))?;
 
+    if body.use_worktree && room.is_direct() {
+        return Err(AppError::new(
+            DomainError::conflict(
+                "worktree_not_supported",
+                "内置默认对话项目不支持创建 Git Worktree 频道",
+            ),
+            rid,
+        ));
+    }
+
     if state
         .storage
         .channel_exists_any(&room.id, &ch_id)

@@ -1477,6 +1477,7 @@ mod tests {
                 created_at: Some(t0),
                 archived_at: None,
                 repository_key: None,
+                room_kind: conflua_domain::models::RoomKind::Project,
             })
             .await
             .unwrap();

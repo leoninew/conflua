@@ -1476,4 +1476,130 @@ describe("RoomOverviewDialog and RoomSwitcher", () => {
     app.unmount();
     resetContextMenuForTest();
   });
+
+  it("pins direct room first with localized name/icon and hides collapse/delete/drag in desktop switcher and overview", async () => {
+    const directRoom: Room = {
+      id: "direct-1",
+      name: "Chats",
+      roomKind: "direct",
+      workspacePath: "/home/alice/.conflua/chats",
+      rawWorkspacePath: "/home/alice/.conflua/chats",
+      description: "",
+    };
+    const roomsWithDirect: Room[] = [sampleRooms[0], sampleRooms[1], directRoom];
+    mockCrudRooms.value = roomsWithDirect;
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: "/", name: "room", component: { render: () => h("div") } },
+        { path: "/room/:roomId", name: "room-entry", component: { render: () => h("div") } },
+      ],
+    });
+    await router.push("/room/room-1");
+    await router.isReady();
+
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    });
+
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const uiOrder = useUiOrderStore(pinia);
+    uiOrder.collapsedRooms = ["direct-1"];
+    const i18nZh = createAppI18n("zh-CN");
+
+    capturedDropdownItems.length = 0;
+    const switcherApp = createSSRApp({ render: () => h(RoomSwitcher) });
+    switcherApp.use(pinia);
+    switcherApp.use(router);
+    switcherApp.use(i18nZh);
+    const switcherHtml = await renderToString(switcherApp);
+
+    // Direct room is pinned first, localized as "对话", carries direct class & icon
+    const directPos = switcherHtml.indexOf('data-room-id="direct-1"');
+    const alphaPos = switcherHtml.indexOf('data-room-id="room-1"');
+    expect(directPos).toBeGreaterThan(-1);
+    expect(alphaPos).toBeGreaterThan(directPos);
+    expect(switcherHtml).toContain("is-direct");
+    expect(switcherHtml).toContain("project-tab-direct-icon");
+    expect(switcherHtml).toContain(">对话<");
+
+    const directMenuLabel = i18nZh.global.t("navigation.manageRoom", { name: "对话" });
+    const directMenuItems = capturedDropdownItems.filter(
+      (item) => item.menuLabel === directMenuLabel,
+    );
+    expect(directMenuItems.map((item) => item.label)).toEqual(["编辑"]);
+
+    const alphaMenuLabel = i18nZh.global.t("navigation.manageRoom", { name: "Alpha" });
+    const alphaMenuItems = capturedDropdownItems.filter(
+      (item) => item.menuLabel === alphaMenuLabel,
+    );
+    expect(alphaMenuItems.map((item) => item.label)).toEqual(["编辑", "折叠", "删除"]);
+
+    // Overview item hides grip, collapse, delete, and collapsed badge for direct rooms
+    capturedDropdownItems.length = 0;
+    const enI18n = createAppI18n("en");
+    const itemApp = createSSRApp({
+      render: () =>
+        h(RoomOverviewItem, {
+          room: directRoom,
+          active: false,
+          hasActivity: false,
+          draggable: true,
+          collapsed: true,
+          showCollapseAction: true,
+        }),
+    });
+    itemApp.use(enI18n);
+    const itemHtml = await renderToString(itemApp);
+    expect(itemHtml).toContain("project-overview-direct-icon");
+    expect(itemHtml).toContain(">Chats<");
+    expect(itemHtml).not.toContain("project-overview-grip");
+    expect(itemHtml).not.toContain("project-overview-collapsed-badge");
+    expect(capturedDropdownItems.map((item) => item.label)).toEqual(["Edit"]);
+
+    // Overview dialog keeps direct room pinned first even under Z-A + unread-first sort
+    const storageValues = new Map<string, string>([
+      [
+        appCacheKey("mobile-projects-sort"),
+        JSON.stringify({ mode: "name-desc", unreadFirst: true }),
+      ],
+    ]);
+    vi.stubGlobal("window", {
+      matchMedia: () => ({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+      localStorage: {
+        getItem: (key: string) => storageValues.get(key) ?? null,
+        setItem: (key: string, value: string) => void storageValues.set(key, value),
+        removeItem: (key: string) => void storageValues.delete(key),
+      },
+    });
+    const overviewApp = createSSRApp({
+      render: () =>
+        h(RoomOverviewDialog, {
+          open: true,
+          rooms: roomsWithDirect,
+          activeRoomId: "room-1",
+          hasActivity: (roomId) => roomId === "room-2",
+          collapsedRoomIds: new Set(["direct-1"]),
+        }),
+    });
+    overviewApp.use(pinia);
+    overviewApp.use(i18nZh);
+    const overviewHtml = await renderToString(overviewApp);
+    const ovDirectPos = overviewHtml.indexOf(">对话<");
+    const ovBetaPos = overviewHtml.indexOf(">Beta<");
+    const ovAlphaPos = overviewHtml.indexOf(">Alpha<");
+    expect(ovDirectPos).toBeGreaterThan(-1);
+    expect(ovBetaPos).toBeGreaterThan(ovDirectPos);
+    expect(ovAlphaPos).toBeGreaterThan(ovBetaPos);
+  });
 });

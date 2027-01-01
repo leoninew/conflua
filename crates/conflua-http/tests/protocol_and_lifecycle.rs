@@ -294,6 +294,7 @@ async fn startup_submitting_delivery_recovery_is_visible_via_http_and_events() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();

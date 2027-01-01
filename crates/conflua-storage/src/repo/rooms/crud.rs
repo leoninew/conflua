@@ -15,7 +15,7 @@ impl Storage {
         match self.read_pool() {
             PoolRef::Sqlite(p) => {
                 let rows = sqlx::query(
-                    "SELECT id, name, workspace_path, raw_workspace_path, description, created_at, deleted_at
+                    "SELECT id, name, workspace_path, raw_workspace_path, description, room_kind, created_at, deleted_at
                      FROM rooms WHERE is_deleted = 0 ORDER BY rowid ASC",
                 )
                 .fetch_all(p)
@@ -25,7 +25,7 @@ impl Storage {
             }
             PoolRef::Postgres(p) => {
                 let rows = sqlx::query(
-                    "SELECT id, name, workspace_path, raw_workspace_path, description, created_at, deleted_at
+                    "SELECT id, name, workspace_path, raw_workspace_path, description, room_kind, created_at, deleted_at
                      FROM rooms WHERE NOT is_deleted ORDER BY insertion_order ASC",
                 )
                 .fetch_all(p)
@@ -40,7 +40,7 @@ impl Storage {
         match self.read_pool() {
             PoolRef::Sqlite(p) => {
                 let row = sqlx::query(
-                    "SELECT id, name, workspace_path, raw_workspace_path, description, created_at, deleted_at
+                    "SELECT id, name, workspace_path, raw_workspace_path, description, room_kind, created_at, deleted_at
                      FROM rooms WHERE id = ? AND is_deleted = 0",
                 )
                 .bind(room_id)
@@ -51,7 +51,7 @@ impl Storage {
             }
             PoolRef::Postgres(p) => {
                 let row = sqlx::query(
-                    "SELECT id, name, workspace_path, raw_workspace_path, description, created_at, deleted_at
+                    "SELECT id, name, workspace_path, raw_workspace_path, description, room_kind, created_at, deleted_at
                      FROM rooms WHERE id = $1 AND NOT is_deleted",
                 )
                 .bind(room_id)
@@ -75,14 +75,15 @@ impl Storage {
             DbPool::Sqlite(p) => {
                 let mut tx = begin_sqlite_write(p).await?;
                 sqlx::query(
-                    "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, created_at, is_deleted)
-                     VALUES (?, ?, ?, ?, ?, ?, 0)",
+                    "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, room_kind, created_at, is_deleted)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
                 )
                 .bind(&room.id)
                 .bind(&room.workspace_path)
                 .bind(&room.raw_workspace_path)
                 .bind(&room.name)
                 .bind(&room.description)
+                .bind(room.room_kind.as_str())
                 .bind(format_ts(created_at))
                 .execute(&mut *tx)
                 .await
@@ -93,14 +94,15 @@ impl Storage {
                 let mut tx = begin_pg_write(p).await?;
                 lock_workspace_pg(&mut tx, &room.workspace_path).await?;
                 sqlx::query(
-                    "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, created_at, is_deleted)
-                     VALUES ($1, $2, $3, $4, $5, $6, false)",
+                    "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, room_kind, created_at, is_deleted)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, false)",
                 )
                 .bind(&room.id)
                 .bind(&room.workspace_path)
                 .bind(&room.raw_workspace_path)
                 .bind(&room.name)
                 .bind(&room.description)
+                .bind(room.room_kind.as_str())
                 .bind(created_at)
                 .execute(&mut *tx)
                 .await
@@ -155,14 +157,15 @@ impl Storage {
                 let ts = format_ts(created_at);
                 let ch_ts = format_ts(ch_created_at);
                 sqlx::query(
-                    "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, created_at, is_deleted)
-                     VALUES (?, ?, ?, ?, ?, ?, 0)",
+                    "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, room_kind, created_at, is_deleted)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
                 )
                 .bind(&room.id)
                 .bind(&room.workspace_path)
                 .bind(&room.raw_workspace_path)
                 .bind(&room.name)
                 .bind(&room.description)
+                .bind(room.room_kind.as_str())
                 .bind(&ts)
                 .execute(&mut *tx)
                 .await
@@ -280,14 +283,15 @@ impl Storage {
                 }
 
                 sqlx::query(
-                    "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, created_at, is_deleted)
-                     VALUES ($1, $2, $3, $4, $5, $6, false)",
+                    "INSERT INTO rooms (id, workspace_path, raw_workspace_path, name, description, room_kind, created_at, is_deleted)
+                     VALUES ($1, $2, $3, $4, $5, $6, $7, false)",
                 )
                 .bind(&room.id)
                 .bind(&room.workspace_path)
                 .bind(&room.raw_workspace_path)
                 .bind(&room.name)
                 .bind(&room.description)
+                .bind(room.room_kind.as_str())
                 .bind(created_at)
                 .execute(&mut *tx)
                 .await

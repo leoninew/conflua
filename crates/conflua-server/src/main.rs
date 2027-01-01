@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use conflua_domain::config::{default_user_data_root, resolve_path};
+use conflua_domain::config::{default_user_data_root, resolve_path, AppPaths};
 use conflua_domain::tsid::configure_tsid_node;
 use conflua_http::runtime_adapter::start_live_runtimes_with_schema_and_images_root;
 use conflua_http::{build_app, prepare_remote_access, AppConfig, AppState};
@@ -360,6 +360,16 @@ async fn main() {
     config.images_root = Some(runtime_cfg.images_root.clone());
     config.remote_access_visible = runtime_cfg.remote_access_visible;
     let storage = Storage::new(pool.clone());
+    let chats_dir = AppPaths::from_user_root(runtime_cfg.data_root.clone()).chats_dir;
+    if let Err(err) = storage.ensure_default_direct_room(&chats_dir).await {
+        tracing::error!(
+            error = %err,
+            chats_dir = %chats_dir.display(),
+            "failed to initialize default direct room"
+        );
+        pool.close().await;
+        std::process::exit(5);
+    }
     let state = match AppState::new(config, storage.clone()) {
         Ok(s) => s,
         Err(err) => {

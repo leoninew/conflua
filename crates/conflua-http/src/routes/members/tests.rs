@@ -145,6 +145,7 @@ async fn setup_app() -> (
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -599,6 +600,7 @@ async fn member_add_bind_archived_guards_and_session_control_contracts() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1113,6 +1115,7 @@ async fn phase3_unbind_member_guards_and_new_session_partial_failures() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1382,6 +1385,7 @@ async fn phase3_unbind_member_guards_and_new_session_partial_failures() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1579,6 +1583,7 @@ async fn symlink_workspace_paths_match_for_candidates_add_existing_and_bind_memb
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1613,6 +1618,7 @@ async fn symlink_workspace_paths_match_for_candidates_add_existing_and_bind_memb
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -1936,6 +1942,7 @@ async fn get_session_hits_unbound_runtime_falls_back_to_db_and_validates_runtime
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -2123,6 +2130,7 @@ async fn member_and_group_dtos_reject_unknown_fields_with_422() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
@@ -2381,6 +2389,7 @@ async fn wave2_members_groups_catalog_context_and_bind_contracts() {
             created_at: Some(now),
             archived_at: None,
             repository_key: None,
+            room_kind: conflua_domain::models::RoomKind::Project,
         })
         .await
         .unwrap();
