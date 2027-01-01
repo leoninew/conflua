@@ -175,6 +175,45 @@ describe("External member UI (T03)", () => {
     expect(await renderIdentity(human, "zh-CN")).not.toContain("member-external-badge");
   });
 
+  it("hides external badge on MemberIdentity when showExternalBadge is false while preserving external tooltip", async () => {
+    const external = makeExternalMember();
+
+    const renderIdentity = async (locale: "zh-CN" | "en", showExternalBadge?: boolean) => {
+      const app = createSSRApp({
+        render: () =>
+          h(MemberIdentity, {
+            member: external,
+            sessionName: "Terminal Session",
+            ...(showExternalBadge === undefined ? {} : { showExternalBadge }),
+          }),
+      });
+      app.use(createPinia());
+      app.use(createAppI18n(locale));
+      return renderToString(app);
+    };
+
+    const zhHiddenHtml = await renderIdentity("zh-CN", false);
+    expect(zhHiddenHtml).not.toContain("member-external-badge");
+    expect(zhHiddenHtml).not.toContain("外部</span>");
+    expect(zhHiddenHtml).toContain("is-external");
+    expect(zhHiddenHtml).toContain('tabindex="0"');
+    expect(zhHiddenHtml).toContain("外部会话 · Terminal Session");
+    expect(zhHiddenHtml).toContain("最近活跃");
+
+    const enHiddenHtml = await renderIdentity("en", false);
+    expect(enHiddenHtml).not.toContain("member-external-badge");
+    expect(enHiddenHtml).not.toContain("External</span>");
+    expect(enHiddenHtml).toContain("is-external");
+    expect(enHiddenHtml).toContain('tabindex="0"');
+    expect(enHiddenHtml).toContain("External session · Terminal Session");
+    expect(enHiddenHtml).toContain("Last active");
+
+    // Default behavior remains unchanged when showExternalBadge is omitted
+    const defaultHtml = await renderIdentity("zh-CN");
+    expect(defaultHtml).toContain("status-badge member-external-badge");
+    expect(defaultHtml).toContain("外部会话 · Terminal Session");
+  });
+
   it("renders hosting mode, recent activity, and external hint in MemberTreeTooltip", async () => {
     const externalWithSeen = makeExternalMember();
     const externalNeverSeen = makeExternalMember({ lastExternalSeenAt: null });

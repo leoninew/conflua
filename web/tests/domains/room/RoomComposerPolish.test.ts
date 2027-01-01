@@ -20,7 +20,7 @@ import {
 import type { FailedSendState } from "@/domains/room/messageSendState";
 import { channelCacheKey } from "@/services/cacheKeys";
 import * as roomApi from "@/services/roomApi";
-import type { Room, RoomMessage, UploadedImage } from "@/services/roomApi";
+import type { Member, Room, RoomMessage, Session, UploadedImage } from "@/services/roomApi";
 import { createMessageDraftStorage, resetDraftPresenceForTest } from "@/stores/messageDrafts";
 import { useRoomsStore } from "@/stores/rooms";
 
@@ -668,5 +668,52 @@ describe("RoomComposer polish & room draft badges", () => {
     uploads.destroy();
     expect(errorSpy).not.toHaveBeenCalled();
     uploadSpy.mockRestore();
+  });
+
+  it("hides external badge in composer recipient choices while preserving external session tooltip", async () => {
+    const externalMember: Member = {
+      id: "m-ext",
+      kind: "agent",
+      sessionId: "sess-ext",
+      groupId: null,
+      name: "外部主责",
+      initials: "外",
+      presence: "offline",
+      activity: "",
+      activitySource: "antigravity",
+      observedAt: null,
+      deletedAt: null,
+      hostingMode: "external",
+      lastExternalSeenAt: "2026-12-30T14:15:00Z",
+    };
+    const externalSession: Session = {
+      id: "sess-ext",
+      name: "External CLI",
+      provider: "antigravity",
+      runtime: "antigravity",
+      presence: "offline",
+      observedAt: null,
+      joinedChannels: [],
+    };
+
+    const app = createSSRApp({
+      render: () =>
+        h(RoomComposer, {
+          roomId: "room-1",
+          channelId: "chan-1",
+          members: [externalMember],
+          sessions: [externalSession],
+          sending: false,
+        }),
+    });
+    app.use(createPinia());
+    app.use(createAppI18n("zh-CN"));
+
+    const html = await renderToString(app);
+    expect(html).toContain("recipient-choice");
+    expect(html).toContain("外部主责");
+    expect(html).not.toContain("member-external-badge");
+    expect(html).toContain("is-external");
+    expect(html).toContain("外部会话 · External CLI");
   });
 });

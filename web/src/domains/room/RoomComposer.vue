@@ -91,6 +91,7 @@
                   :session-name="sessionNameFor(member)"
                   :runtime="sessionRuntimeFor(member)"
                   appearance="text"
+                  :show-external-badge="false"
                 />
               </button>
             </div>
