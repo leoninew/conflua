@@ -1,6 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
-import { createRenderer, createSSRApp, h, nextTick, ref, ssrContextKey } from "vue";
-import type { Component } from "vue";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createRenderer,
+  createSSRApp,
+  effectScope,
+  h,
+  nextTick,
+  ref,
+  ssrContextKey,
+  type Component,
+  type EffectScope,
+} from "vue";
 import { createI18n } from "vue-i18n";
 import { renderToString } from "vue/server-renderer";
 
@@ -101,8 +110,16 @@ function createTestI18n() {
   });
 }
 
+const activeScopes: EffectScope[] = [];
+
+function createScopedWorkspaceStore() {
+  const scope = effectScope();
+  activeScopes.push(scope);
+  return scope.run(() => useWorkspaceMultiRoot({ roomId: "room-1", autoLoad: false }))!;
+}
+
 function createPopulatedStore() {
-  const store = useWorkspaceMultiRoot({ roomId: "room-1", autoLoad: false });
+  const store = createScopedWorkspaceStore();
   store.roots.value = [
     {
       rootId: "main",
@@ -254,6 +271,12 @@ function createPopulatedStore() {
 }
 
 describe("MobileWorkspaceBrowser", () => {
+  afterEach(() => {
+    while (activeScopes.length > 0) {
+      activeScopes.pop()?.stop();
+    }
+  });
+
   it("renders single-line toolbar with exact icon order [Search, FileDiff, RefreshCw] and collapsed search bar", async () => {
     const store = createPopulatedStore();
     const app = createSSRApp({
@@ -390,7 +413,7 @@ describe("MobileWorkspaceBrowser", () => {
 
   it("shows only a single loading indicator during initial tab activation and suppresses pull-to-refresh banner unless pulled", async () => {
     // 1. Initial tab activation: rootsLoading + changesLoading both active, roots empty
-    const initialStore = useWorkspaceMultiRoot({ roomId: "room-1", autoLoad: false });
+    const initialStore = createScopedWorkspaceStore();
     initialStore.rootsLoading.value = true;
     initialStore.changesLoading.value = true;
 

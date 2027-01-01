@@ -618,10 +618,9 @@
     type WorkspaceExternalOpenPayload,
   } from "@/domains/workspace";
   import { useOptionalDesktopPeerSwitcher } from "@/domains/remote/desktopPeerSwitcher";
-  import { usePullToRefresh, type PullToRefreshPhase } from "@/composables/usePullToRefresh";
+  import type { PullToRefreshPhase } from "@/composables/usePullToRefresh";
   import ChannelBar from "@/domains/channel/ChannelBar.vue";
   import { draftScope } from "@/domains/channel/channelRoutes";
-  import { stepActiveChannelId } from "@/domains/channel/channelSelection";
   import { useChannelOrder } from "@/domains/channel/useChannelOrder";
   import MemberPanel from "@/domains/room/MemberPanel.vue";
   import MessageDetails from "@/domains/room/MessageDetails.vue";
@@ -650,8 +649,9 @@
   import { useMemberSessionClose } from "@/domains/room/useMemberSessionClose";
   import { useMessageDelete } from "@/domains/room/useMessageDelete";
   import { useMessageQueue } from "@/domains/room/useMessageQueue";
+  import { useRoomAndroidShare } from "@/domains/room/useRoomAndroidShare";
   import { useRoomCapabilities } from "@/domains/room/useRoomCapabilities";
-  import { useRoomDataSync } from "@/domains/room/useRoomDataSync";
+  import { hasRoomWorkbenchContext, useRoomDataSync } from "@/domains/room/useRoomDataSync";
   import { useRoomDraft } from "@/domains/room/useRoomDraft";
   import { useRoomInteractions } from "@/domains/room/useRoomInteractions";
   import {
@@ -662,11 +662,18 @@
     useRoomPanel,
     type RoomSidebarView,
   } from "@/domains/room/useRoomPanel";
+  import {
+    pullRefreshIndicatorAttrs,
+    pullRefreshLabelKey,
+    pullRefreshListeners,
+    useRoomPullRefresh,
+  } from "@/domains/room/useRoomPullRefresh";
   import { useRoomResourceMutations } from "@/domains/room/useRoomResourceMutations";
   import { useRoomResourceOrder } from "@/domains/room/useRoomResourceOrder";
   import { useRoomSearch } from "@/domains/room/useRoomSearch";
   import { useRoomSidebarBindings } from "@/domains/room/useRoomSidebarBindings";
   import { useRoomTasks } from "@/domains/room/useRoomTasks";
+  import { useRoomWorkbenchShortcuts } from "@/domains/room/useRoomWorkbenchShortcuts";
   import { translateMessage } from "@/i18n";
   import {
     DEFAULT_SESSION_NAME_MAX_LENGTH,
@@ -675,18 +682,11 @@
   } from "@/services/appInfoApi";
   import { markWorkspaceFrameMounted } from "@/services/appFrameReadiness";
   import { roomCacheKey } from "@/services/cacheKeys";
-  import {
-    consumeAndroidPendingShare,
-    sharedImageToFile,
-    subscribeAndroidShareReceived,
-    type AndroidSharedPayload,
-  } from "@/services/capacitorShell";
   import type { Channel } from "@/services/channelApi";
   import {
     hasBlockingModalOpen,
     isMacPlatform,
     isShortcutRecording,
-    useKeyboardShortcut,
   } from "@/services/keyboardShortcuts";
   import {
     canOpenLocalDesktopWorkspace,
@@ -753,12 +753,13 @@
     ),
   );
   const hasRoomContext = computed(() =>
-    Boolean(
-      snapshot.value ||
-      (currentRoomId.value &&
-        currentChannelId.value &&
-        (currentRoom.value || currentRoomChannelsLoaded.value)),
-    ),
+    hasRoomWorkbenchContext({
+      hasSnapshot: Boolean(snapshot.value),
+      roomId: currentRoomId.value,
+      channelId: currentChannelId.value,
+      hasRoom: Boolean(currentRoom.value),
+      channelsLoaded: currentRoomChannelsLoaded.value,
+    }),
   );
   const messageWorkspaceImageContext = computed<WorkspaceImageContext | undefined>(() => {
     const roomId = currentRoomId.value;
@@ -1218,7 +1219,7 @@
       if (currentRoomId.value && currentChannelId.value && mutations.setupMode.value === "member") {
         void mutations.loadSessions();
       }
-      checkIncomingAndroidShare();
+      androidShare.checkIncomingAndroidShare();
     },
     onResetRouteEmpty: () => {
       mutations.invalidateSessions();
@@ -1507,68 +1508,22 @@
       messageGroup,
     });
 
-  function stepChannel(delta: -1 | 1): boolean {
-    const nextId = stepActiveChannelId(orderedActiveChannels.value, currentChannelId.value, delta);
-    if (!nextId || nextId === currentChannelId.value) {
-      return false;
-    }
-    void dataSync.selectChannel(nextId);
-    return true;
-  }
-
-  const workbenchShortcutsEnabled = () => active.value && !mobile.value && hasRoomContext.value;
-
-  useKeyboardShortcut(
-    "focus-composer",
-    () => {
-      sidebarView.value = "channels";
-      void composerFocus.focusEditorInChat();
-    },
-    {
-      enabled: () => workbenchShortcutsEnabled() && !isArchivedChannel.value,
-    },
-  );
-
-  useKeyboardShortcut(
-    "search-messages",
-    () => {
-      sidebarView.value = "channels";
-      void search.openSearch();
-    },
-    {
-      enabled: workbenchShortcutsEnabled,
-    },
-  );
-
-  useKeyboardShortcut("prev-channel", () => stepChannel(-1), {
-    enabled: () => workbenchShortcutsEnabled() && orderedActiveChannels.value.length >= 2,
+  const { workbenchShortcutsEnabled } = useRoomWorkbenchShortcuts({
+    active: () => active.value,
+    mobile: () => mobile.value,
+    hasRoomContext: () => hasRoomContext.value,
+    isArchivedChannel: () => isArchivedChannel.value,
+    drawerOpen: () => drawerOpen.value,
+    orderedActiveChannels: () => orderedActiveChannels.value,
+    currentChannelId: () => currentChannelId.value,
+    sidebarView,
+    activeMainTab,
+    selectChannel: (channelId) => dataSync.selectChannel(channelId),
+    focusEditorInChat: () => composerFocus.focusEditorInChat(),
+    openSearch: () => search.openSearch(),
+    toggleNavigation: () => workbench.value?.toggleNavigation(),
+    toggleDetails: () => workbench.value?.toggleDetails(),
   });
-
-  useKeyboardShortcut("next-channel", () => stepChannel(1), {
-    enabled: () => workbenchShortcutsEnabled() && orderedActiveChannels.value.length >= 2,
-  });
-
-  useKeyboardShortcut(
-    "switch-tab-chat",
-    () => {
-      sidebarView.value = "channels";
-      activeMainTab.value = "chat";
-    },
-    {
-      enabled: workbenchShortcutsEnabled,
-    },
-  );
-
-  useKeyboardShortcut(
-    "switch-tab-tasks",
-    () => {
-      sidebarView.value = "channels";
-      activeMainTab.value = "tasks";
-    },
-    {
-      enabled: workbenchShortcutsEnabled,
-    },
-  );
 
   function resolveChannelWorkspaceRootId(): string {
     const channelId = currentChannelId.value;
@@ -1864,32 +1819,6 @@
     }
   }
 
-  useKeyboardShortcut(
-    "toggle-left-sidebar",
-    () => {
-      workbench.value?.toggleNavigation();
-    },
-    {
-      enabled: workbenchShortcutsEnabled,
-    },
-  );
-
-  useKeyboardShortcut(
-    "toggle-right-panel",
-    () => {
-      workbench.value?.toggleDetails();
-    },
-    {
-      enabled: workbenchShortcutsEnabled,
-      allowWhenModalOpen: () =>
-        drawerOpen.value &&
-        typeof document !== "undefined" &&
-        document.querySelector(
-          '[role="dialog"][data-state="open"]:not(.model-popover):not(.room-details-drawer)',
-        ) === null,
-    },
-  );
-
   async function loadAppConfig(): Promise<void> {
     try {
       const info = await fetchAppInfo();
@@ -1899,196 +1828,45 @@
     }
   }
 
-  const channelsPullRef = ref<unknown>(null);
-  const chatPullRef = ref<unknown>(null);
-  const tasksPullRef = ref<unknown>(null);
-
-  function resolveTabElement(target: unknown): HTMLElement | null {
-    if (!target) {
-      return null;
-    }
-    if (typeof HTMLElement !== "undefined" && target instanceof HTMLElement) {
-      return target;
-    }
-    const el = (target as { $el?: unknown }).$el;
-    return typeof HTMLElement !== "undefined" && el instanceof HTMLElement ? el : null;
-  }
-
   function pullRefreshLabel(phase: PullToRefreshPhase): string {
-    if (phase === "refreshing") {
-      return t("pullRefresh.refreshing");
-    }
-    if (phase === "ready") {
-      return t("pullRefresh.release");
-    }
-    return t("pullRefresh.pull");
+    return t(pullRefreshLabelKey(phase));
   }
 
-  function pullRefreshIndicatorAttrs(ptr: ReturnType<typeof usePullToRefresh>) {
-    const phase = ptr.phase.value;
-    const height = phase === "refreshing" ? 32 : Math.max(28, Math.round(ptr.pullDistance.value));
-    return {
-      "data-phase": phase,
-      style: { height: `${height}px` },
-    };
-  }
-
-  function pullRefreshListeners(ptr: ReturnType<typeof usePullToRefresh>, ignoreSelector?: string) {
-    return {
-      touchstart: (event: TouchEvent) => {
-        if (
-          ignoreSelector &&
-          typeof Element !== "undefined" &&
-          event.target instanceof Element &&
-          event.target.closest(ignoreSelector)
-        ) {
-          return;
-        }
-        ptr.onTouchStart(event);
+  const { channelsPullRef, chatPullRef, tasksPullRef, channelsPull, chatPull, tasksPull } =
+    useRoomPullRefresh({
+      mobile: () => mobile.value,
+      activeMainTab: () => activeMainTab.value,
+      roomLoading: () => dataSync.loading.value,
+      taskLoading: () => tasks.taskLoading.value,
+      searchResultsOpen: () => search.resultsOpen.value,
+      refreshRoom: async () => {
+        await dataSync.loadRoom();
       },
-      touchmove: ptr.onTouchMove,
-      touchend: ptr.onTouchEnd,
-      touchcancel: ptr.onTouchCancel,
-    };
-  }
+      refreshTasks: async () => {
+        await tasks.refreshTasks();
+      },
+    });
 
-  const channelsPull = usePullToRefresh({
-    enabled: () => mobile.value && activeMainTab.value === "channels",
-    refreshing: () => dataSync.loading.value,
-    canPull: () => (resolveTabElement(channelsPullRef.value)?.scrollTop ?? 0) <= 1,
-    onRefresh: async () => {
-      await dataSync.loadRoom();
-    },
+  const androidShare = useRoomAndroidShare({
+    active: () => active.value,
+    mobile: () => mobile.value,
+    activeMainTab,
+    currentRoomId: () => currentRoomId.value,
+    currentChannelId: () => currentChannelId.value,
+    hasSnapshot: () => Boolean(snapshot.value),
+    isArchivedChannel: () => isArchivedChannel.value,
+    closeMobileViewer,
+    getComposer: () => composer.value,
+    toasts,
   });
-
-  const chatPull = usePullToRefresh({
-    enabled: () => mobile.value && activeMainTab.value === "chat",
-    refreshing: () => dataSync.loading.value,
-    canPull: () => {
-      if (search.resultsOpen.value) {
-        return false;
-      }
-      const timelineEl = resolveTabElement(chatPullRef.value)?.querySelector<HTMLElement>(
-        ".message-timeline",
-      );
-      return (timelineEl?.scrollTop ?? 0) <= 1;
-    },
-    onRefresh: async () => {
-      await dataSync.loadRoom();
-    },
-  });
-
-  const tasksPull = usePullToRefresh({
-    enabled: () => mobile.value && activeMainTab.value === "tasks",
-    refreshing: () => tasks.taskLoading.value,
-    canPull: () => {
-      const tabEl = resolveTabElement(tasksPullRef.value);
-      if (!tabEl) {
-        return true;
-      }
-      if (tabEl.querySelector(".task-dag-container")) {
-        return false;
-      }
-      const taskListEl = tabEl.querySelector<HTMLElement>(".task-list");
-      return taskListEl ? taskListEl.scrollTop <= 1 : true;
-    },
-    onRefresh: async () => {
-      await tasks.refreshTasks();
-    },
-  });
-
-  const pendingSharedPayload = ref<AndroidSharedPayload | null>(null);
-  let lastArchivedShareNoticeKey: string | null = null;
-  let applyingSharedDraft = false;
-  let stopAndroidShareListener: (() => void) | undefined;
-
-  async function tryApplyPendingShare(): Promise<void> {
-    if (applyingSharedDraft) {
-      return;
-    }
-    const pending = pendingSharedPayload.value;
-    if (!pending || !active.value || !snapshot.value || !currentChannelId.value) {
-      return;
-    }
-    if (isArchivedChannel.value) {
-      const noticeKey = `${pending.id}:${currentRoomId.value ?? ""}:${currentChannelId.value}`;
-      if (lastArchivedShareNoticeKey !== noticeKey) {
-        lastArchivedShareNoticeKey = noticeKey;
-        toasts.info({ key: "share.archivedChannelNotice" });
-      }
-      return;
-    }
-
-    applyingSharedDraft = true;
-    try {
-      if (mobile.value) {
-        closeMobileViewer();
-        if (activeMainTab.value !== "chat") {
-          activeMainTab.value = "chat";
-          await nextTick();
-        }
-      }
-      const latest = pendingSharedPayload.value;
-      if (!latest || isArchivedChannel.value || !composer.value) {
-        return;
-      }
-      const files: File[] = [];
-      for (const image of latest.images) {
-        try {
-          files.push(sharedImageToFile(image));
-        } catch {
-          // Ignore malformed image entries without aborting valid text/images.
-        }
-      }
-      const text = typeof latest.text === "string" ? latest.text : undefined;
-      if ((!text || !text.trim()) && files.length === 0) {
-        pendingSharedPayload.value = null;
-        lastArchivedShareNoticeKey = null;
-        toasts.info({ key: "share.emptyNotice" });
-        return;
-      }
-      const applied = composer.value.applySharedDraft({
-        ...(text !== undefined ? { text } : {}),
-        ...(files.length > 0 ? { files } : {}),
-      });
-      if (applied) {
-        pendingSharedPayload.value = null;
-        lastArchivedShareNoticeKey = null;
-        toasts.success({ key: "share.appliedToDraft" });
-      }
-    } finally {
-      applyingSharedDraft = false;
-    }
-  }
-
-  function checkIncomingAndroidShare(): void {
-    const incoming = consumeAndroidPendingShare();
-    if (!incoming) {
-      return;
-    }
-    pendingSharedPayload.value = incoming;
-    lastArchivedShareNoticeKey = null;
-    void tryApplyPendingShare();
-  }
-
-  watch(
-    [active, () => Boolean(snapshot.value), isArchivedChannel, () => composer.value],
-    () => {
-      if (pendingSharedPayload.value) {
-        void tryApplyPendingShare();
-      }
-    },
-    { flush: "post" },
-  );
 
   onMounted(() => {
     mobileQuery.addEventListener("change", syncMobileViewport);
     window.addEventListener("keydown", handleWorkspaceShortcuts);
-    stopAndroidShareListener = subscribeAndroidShareReceived(checkIncomingAndroidShare);
     void loadAppConfig();
     void dataSync.initialize();
     markWorkspaceFrameMounted();
-    checkIncomingAndroidShare();
+    androidShare.start();
   });
 
   onActivated(() => {
@@ -2105,8 +1883,7 @@
     memberActivityStore.setActiveScope(null);
     mobileQuery.removeEventListener("change", syncMobileViewport);
     window.removeEventListener("keydown", handleWorkspaceShortcuts);
-    stopAndroidShareListener?.();
-    stopAndroidShareListener = undefined;
+    androidShare.stop();
   });
 
   watch(isArchivedChannel, (archived) => {

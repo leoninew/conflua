@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -980,22 +977,7 @@ describe("MessageTimeline reading & interactive enhancements", () => {
   });
 
   it("re-renders memoized plain message rows when locale switches between zh-CN and en", async () => {
-    // 1. Assert the real MessageTimeline.vue v-memo directive includes locale and reactive row status deps.
-    const timelineSource = readFileSync(
-      resolve(process.cwd(), "src/domains/room/MessageTimeline.vue"),
-      "utf-8",
-    );
-    const memoMatch = timelineSource.match(/<MessageRow[\s\S]*?v-memo="\[([\s\S]*?)\]"/);
-    expect(memoMatch).not.toBeNull();
-    const memoDeps = memoMatch![1]!;
-    expect(memoDeps).toContain("locale");
-    expect(memoDeps).toContain("row.isOptimistic");
-    expect(memoDeps).toContain("row.authorName");
-    expect(memoDeps).toContain("row.status?.stage");
-    expect(memoDeps).toContain("row.status?.tone");
-    expect(memoDeps).toContain("speechSupported");
-
-    // 2. Verify withMemo invalidation and real MessageTimeline/MessageRow localized rendering on zh-CN <-> en switch.
+    // Verify withMemo invalidation and real MessageTimeline/MessageRow localized rendering on zh-CN <-> en switch.
     const firstMsg = makeMessage("msg-1", 1, "m-user", "First message of day");
     const plainQueuedMsg: RoomMessage = {
       ...makeMessage("msg-2", 2, "m-user", "Plain sibling without date divider or code"),

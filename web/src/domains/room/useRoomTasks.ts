@@ -1,4 +1,12 @@
-import { computed, onBeforeUnmount, ref, watch, type ComputedRef, type Ref } from "vue";
+import {
+  computed,
+  getCurrentScope,
+  onScopeDispose,
+  ref,
+  watch,
+  type ComputedRef,
+  type Ref,
+} from "vue";
 
 import type { RoomMainTab, useRoomPanel } from "@/domains/room/useRoomPanel";
 import {
@@ -71,7 +79,9 @@ export function useRoomTasks(options: RoomTasksOptions) {
     }
   });
 
-  onBeforeUnmount(disposeTasks);
+  if (getCurrentScope()) {
+    onScopeDispose(disposeTasks);
+  }
 
   function selectTask(taskId: string): void {
     options.roomPanel.selectTask(taskId);

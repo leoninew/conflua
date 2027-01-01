@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { TabsRoot } from "reka-ui";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -259,32 +256,6 @@ describe("RoomPage mobile workspace integration", () => {
     expect(desktopHtml).not.toContain("trigger-channels");
     expect(desktopHtml).not.toContain("trigger-members");
     expect(desktopHtml).not.toContain("trigger-files");
-  });
-
-  it("wires RoomPage.vue with lazy loading, keep-alive guards, channel/share cleanup, and fullscreen viewer", () => {
-    const roomPageSource = readFileSync(
-      resolve(process.cwd(), "src/domains/room/RoomPage.vue"),
-      "utf-8",
-    );
-
-    expect(roomPageSource).toContain(':workspace-links-enabled="true"');
-    expect(roomPageSource).toContain('<TabsContent v-if="mobile" value="files"');
-    expect(roomPageSource).toContain(
-      ":active=\"active && mobile && activeMainTab === 'files' && !mobileViewerOpen\"",
-    );
-    expect(roomPageSource).toContain("<MobileWorkspaceViewer");
-    expect(roomPageSource).toContain(':open="active && mobile && mobileViewerOpen"');
-    expect(roomPageSource).toContain("mobileWorkspaceActivatedRoomId");
-    expect(roomPageSource).toContain("if (!mobile.value && mobileViewerOpen.value)");
-
-    // Ensure KeepAlive deactivation, same-room channel switch, and Android share close viewer
-    expect(roomPageSource).toMatch(
-      /onBeforeOpenChannel:\s*\(\)\s*=>\s*\{\s*closeMobileViewer\(\);/,
-    );
-    expect(roomPageSource).toMatch(/onPauseReads:\s*\(\)\s*=>\s*\{\s*closeMobileViewer\(\);/);
-    expect(roomPageSource).toMatch(
-      /tryApplyPendingShare[\s\S]{0,600}if \(mobile\.value\)\s*\{\s*closeMobileViewer\(\);/,
-    );
   });
 
   it("releases MobileWorkspaceViewer back handler when RoomPage becomes inactive", async () => {

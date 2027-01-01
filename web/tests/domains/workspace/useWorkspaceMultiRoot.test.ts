@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ref } from "vue";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { effectScope, ref, type EffectScope } from "vue";
 
 vi.mock("@/services/workspaceFilesApi", () => ({
   fetchWorkspaceRoots: vi.fn(),
@@ -28,6 +28,20 @@ const mockedChanges = vi.mocked(fetchWorkspaceGitChanges);
 const mockedDiff = vi.mocked(fetchWorkspaceGitDiff);
 
 describe("useWorkspaceMultiRoot", () => {
+  const scopes: EffectScope[] = [];
+
+  function createStore(options: Parameters<typeof useWorkspaceMultiRoot>[0]) {
+    const scope = effectScope();
+    scopes.push(scope);
+    return scope.run(() => useWorkspaceMultiRoot(options))!;
+  }
+
+  afterEach(() => {
+    while (scopes.length > 0) {
+      scopes.pop()?.stop();
+    }
+  });
+
   beforeEach(() => {
     vi.resetAllMocks();
     mockedRoots.mockResolvedValue({
@@ -132,7 +146,7 @@ describe("useWorkspaceMultiRoot", () => {
   });
 
   it("loads roots, expands main and active worktree channel, and maps git statuses", async () => {
-    const store = useWorkspaceMultiRoot({
+    const store = createStore({
       roomId: "room-1",
       activeChannelId: "ch-wb",
       autoLoad: false,
@@ -147,7 +161,7 @@ describe("useWorkspaceMultiRoot", () => {
   });
 
   it("opens markdown as preview by default, allows separate source tab, and disambiguates cross-root names", async () => {
-    const store = useWorkspaceMultiRoot({
+    const store = createStore({
       roomId: "room-1",
       autoLoad: false,
       searchDebounceMs: 0,
@@ -198,7 +212,7 @@ describe("useWorkspaceMultiRoot", () => {
 
   it("closes active tab gracefully, runs cross-root search, and resets on room change", async () => {
     const roomId = ref("room-1");
-    const store = useWorkspaceMultiRoot({ roomId, autoLoad: false, searchDebounceMs: 0 });
+    const store = createStore({ roomId, autoLoad: false, searchDebounceMs: 0 });
     await store.loadRoots(true);
 
     const tab1 = store.openFile("main", "a.ts", { line: 10 });
@@ -226,7 +240,7 @@ describe("useWorkspaceMultiRoot", () => {
   });
 
   it("reuses initialFileData in openFile without refetching and applies precomputed search matches", async () => {
-    const store = useWorkspaceMultiRoot({ roomId: "room-1", autoLoad: false });
+    const store = createStore({ roomId: "room-1", autoLoad: false });
     const preloaded = {
       rootId: "main",
       path: "src/app.ts",
@@ -271,7 +285,7 @@ describe("useWorkspaceMultiRoot", () => {
   it("defers git changes loading when autoLoadChanges is false and loads new channel worktree on switch", async () => {
     const roomId = ref("");
     const activeChannelId = ref<string | null>("ch-main");
-    const store = useWorkspaceMultiRoot({
+    const store = createStore({
       roomId,
       activeChannelId,
       autoLoad: true,

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createRenderer,
   createSSRApp,
+  effectScope,
   h,
   nextTick,
   ref,
@@ -12,18 +13,16 @@ import {
   ssrContextKey,
   type SetupContext,
 } from "vue";
-import { createMemoryHistory, createRouter } from "vue-router";
 import { renderToString } from "vue/server-renderer";
 
 import { nodeSource } from "@/domains/room/messageEditorCodec";
 import { messageMaxLength } from "@/domains/room/skillEditorModel";
+import { useRoomAndroidShare } from "@/domains/room/useRoomAndroidShare";
+import type { RoomMainTab } from "@/domains/room/useRoomPanel";
+import { pullRefreshListeners, useRoomPullRefresh } from "@/domains/room/useRoomPullRefresh";
 import { createAppI18n } from "@/i18n";
-import { roomCacheKey } from "@/services/cacheKeys";
 import type { AndroidSharedPayload, AndroidVoiceInputResult } from "@/services/capacitorShell";
-import { useChannelsStore } from "@/stores/channels";
-import { useRoomsStore } from "@/stores/rooms";
 import { useToastsStore } from "@/stores/toasts";
-import { roomFixture } from "../../fixtures/room";
 
 const editorSpies = vi.hoisted(() => ({
   insertText: vi.fn((text: string) => Boolean(text)),
@@ -39,21 +38,6 @@ const androidMocks = vi.hoisted(() => ({
   startVoiceInput: vi.fn<(lang?: string) => Promise<AndroidVoiceInputResult>>(),
   pendingShare: null as AndroidSharedPayload | null,
   shareListeners: new Set<() => void>(),
-}));
-
-const mockRoomApi = vi.hoisted(() => ({
-  room: {
-    id: "conflua",
-    name: "Conflua",
-    description: "",
-    workspacePath: "D:/SourceCodes/mywork/conflua",
-    rawWorkspacePath: "D:\\SourceCodes\\mywork\\conflua",
-    repositoryKey: null,
-    createdAt: "2026-12-17T00:00:00Z",
-    updatedAt: "2026-12-17T00:00:00Z",
-  },
-  fetchRoom: vi.fn(),
-  publishMessage: vi.fn(),
 }));
 
 const tiptapEditorRef = shallowRef<unknown>(undefined);
@@ -129,108 +113,6 @@ vi.mock("@/domains/room/RoomModelPicker.vue", () => ({
   },
 }));
 
-vi.mock("@/domains/remote/ProjectDeviceShuttle.vue", () => ({
-  default: { name: "ProjectDeviceShuttle", setup: () => () => null },
-}));
-
-vi.mock("@/domains/remote/DesktopPeerSwitcher.vue", () => ({
-  default: { name: "DesktopPeerSwitcher", setup: () => () => null },
-}));
-
-vi.mock("@/domains/remote/desktopPeerSwitcher", () => ({
-  useDesktopPeerSwitcher: () => ({ available: ref(false) }),
-  useOptionalDesktopPeerSwitcher: () => undefined,
-}));
-
-vi.mock("@/domains/remote/RemoteInstanceButton.vue", () => ({
-  default: { name: "RemoteInstanceButton", setup: () => () => null },
-}));
-
-vi.mock("@/domains/room/useRoomTasks", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return actual;
-});
-
-vi.mock("@/services/roomApi", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    fetchRooms: vi.fn().mockResolvedValue([mockRoomApi.room]),
-    fetchRoom: (...args: unknown[]) => mockRoomApi.fetchRoom(...args),
-    fetchRoomMetadata: vi.fn().mockResolvedValue({
-      room: mockRoomApi.room,
-      members: [],
-      groups: [],
-      sessions: [],
-      channelId: "chan-1",
-      status: "active",
-      archivedAt: null,
-      workingPath: mockRoomApi.room.workspacePath,
-    }),
-    fetchRoomMessages: vi.fn().mockResolvedValue({
-      messages: [],
-      hasMore: false,
-      nextBeforeSeq: null,
-      hasNewer: false,
-    }),
-    fetchRoomSessions: vi.fn().mockResolvedValue([]),
-    fetchRoomSkills: vi.fn().mockResolvedValue({ skills: [], issues: [] }),
-    publishMessage: (...args: unknown[]) => mockRoomApi.publishMessage(...args),
-  };
-});
-
-vi.mock("@/services/channelApi", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  const channels = [
-    {
-      id: "chan-1",
-      roomId: "conflua",
-      name: "Default",
-      description: "",
-      workingPath: mockRoomApi.room.workspacePath,
-      isDefault: true,
-      status: "active",
-      workspaceKind: "existing",
-      createdAt: null,
-    },
-    {
-      id: "chan-arch",
-      roomId: "conflua",
-      name: "Archived",
-      description: "",
-      workingPath: mockRoomApi.room.workspacePath,
-      isDefault: false,
-      status: "archived",
-      workspaceKind: "existing",
-      createdAt: null,
-      archivedAt: "2026-12-17T00:00:00Z",
-    },
-  ];
-  return {
-    ...actual,
-    fetchChannels: vi.fn().mockResolvedValue(channels),
-    fetchChannel: vi
-      .fn()
-      .mockImplementation(async (channelId: string) => channels.find((c) => c.id === channelId)),
-  };
-});
-
-vi.mock("@/services/taskApi", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    fetchTasks: vi.fn().mockResolvedValue([]),
-  };
-});
-
-vi.mock("@/services/appInfoApi", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    fetchAppInfo: vi.fn().mockResolvedValue({ sessionNameMaxLength: 64 }),
-  };
-});
-
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
   const passthrough = (_props: Record<string, unknown>, { slots }: SetupContext) =>
@@ -249,39 +131,10 @@ vi.mock("reka-ui", async (importOriginal) => {
     DropdownMenuPortal: passthrough,
     DropdownMenuContent: passthrough,
     DropdownMenuItem: passthrough,
-    TabsList: (_props: Record<string, unknown>, { attrs, slots }: SetupContext) =>
-      h("div", { role: "tablist", class: attrs.class }, slots.default?.()),
-    TabsTrigger: (props: { value?: string }, { attrs, slots }: SetupContext) =>
-      h(
-        "button",
-        { type: "button", role: "tab", class: attrs.class, "data-tab": props.value },
-        slots.default?.(),
-      ),
-    SplitterGroup: passthrough,
-    SplitterPanel: {
-      name: "SplitterPanel",
-      props: {
-        id: { type: String, default: undefined },
-        defaultSize: { type: Number, default: 280 },
-      },
-      setup(props: { id?: string }, { attrs, slots, expose }: SetupContext) {
-        const isCollapsed = ref(false);
-        expose({ isCollapsed, collapse: vi.fn(), resize: vi.fn() });
-        return () =>
-          h("div", { id: props.id, class: attrs.class }, slots.default?.({ isCollapsed: false }));
-      },
-    },
-    SplitterResizeHandle: () => h("div"),
-    DialogRoot: () => null,
-    DialogPortal: passthrough,
-    DialogOverlay: () => null,
-    DialogContent: passthrough,
-    DialogTitle: passthrough,
   };
 });
 
 import RoomComposer from "@/domains/room/RoomComposer.vue";
-import RoomPage from "@/domains/room/RoomPage.vue";
 
 interface MockNode {
   tag: string;
@@ -331,33 +184,6 @@ function createMockRenderer() {
   });
 }
 
-function stubMatchMedia(isMobile: boolean) {
-  const storage = {
-    getItem: () => null,
-    setItem: vi.fn(),
-    removeItem: vi.fn(),
-    clear: vi.fn(),
-    key: () => null,
-    length: 0,
-  };
-  vi.stubGlobal("window", {
-    localStorage: storage,
-    sessionStorage: storage,
-    matchMedia: vi.fn(() => ({
-      matches: isMobile,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    })),
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    location: { origin: "http://localhost", href: "http://localhost/" },
-  });
-  vi.stubGlobal("sessionStorage", storage);
-  vi.stubGlobal("document", {
-    querySelector: () => null,
-  });
-}
-
 async function flushTicks(count = 4): Promise<void> {
   for (let i = 0; i < count; i += 1) {
     await Promise.resolve();
@@ -365,7 +191,7 @@ async function flushTicks(count = 4): Promise<void> {
   }
 }
 
-describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor insertText", () => {
+describe("RoomComposer voice input, shared draft (D01), SkillMessageEditor insertText, and mobile pull-to-refresh", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     androidMocks.androidShell = false;
@@ -378,8 +204,6 @@ describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor i
     editorSpies.uploadImages.mockClear();
     editorSpies.focus.mockClear();
     editorSpies.blur.mockClear();
-    mockRoomApi.fetchRoom.mockReset();
-    mockRoomApi.publishMessage.mockReset();
     tiptapEditorRef.value = undefined;
   });
 
@@ -607,7 +431,6 @@ describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor i
         schema.node("messageBody", undefined, [schema.text("hello world")]),
       ]),
     });
-    // Place cursor right after "hello"
     pmState = pmState.apply(pmState.tr.setSelection(TextSelection.create(pmState.doc, 6)));
 
     const focusSpy = vi.fn();
@@ -645,7 +468,7 @@ describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor i
       ...RealEditor,
       ssrRender: undefined,
       setup(props: Record<string, unknown>, ctx: SetupContext) {
-        const result = (
+        return (
           RealEditor as unknown as {
             setup: (p: Record<string, unknown>, c: SetupContext) => typeof exposed;
           }
@@ -656,7 +479,6 @@ describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor i
             ctx.expose(obj);
           },
         });
-        return result;
       },
       render: () => h("div"),
     };
@@ -691,12 +513,10 @@ describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor i
     expect(nodeSource(pmState.doc)).toBe("hello, brave world");
     expect(focusSpy).toHaveBeenCalled();
 
-    // Exceeding messageMaxLength rejects insertion cleanly and emits tooLong
     expect(exposed!.insertText!("x".repeat(messageMaxLength))).toBe(false);
     expect(onTooLong).toHaveBeenCalledOnce();
     expect(nodeSource(pmState.doc)).toBe("hello, brave world");
 
-    // Disabled blocks insertion
     disabledRef.value = true;
     await nextTick();
     expect(exposed!.insertText!("ignored")).toBe(false);
@@ -704,224 +524,93 @@ describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor i
     app.unmount();
   });
 
-  it("RoomPage disables pull-to-refresh on desktop, refreshes on mobile pull, and queues/applies Android share safely (D01)", async () => {
-    androidMocks.androidShell = true;
-    androidMocks.voiceSupported = true;
-
+  it("queues Android share on archived channel and applies to draft on active channel switch or warm share (D01)", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
-    const roomsStore = useRoomsStore(pinia);
-    const channelsStore = useChannelsStore(pinia);
     const toasts = useToastsStore(pinia);
 
-    mockRoomApi.fetchRoom.mockImplementation(
-      async (_roomId: string, _query: unknown, _signal: unknown, channelId = "chan-1") => ({
-        eventId: 10,
-        room: mockRoomApi.room,
-        members: [],
-        groups: [],
-        sessions: [],
-        messages: [],
-        hasMore: false,
-        hasNewer: false,
-        nextBeforeSeq: null,
-        nextAfterSeq: null,
-        channelId,
-        status: channelId === "chan-arch" ? "archived" : "active",
-        archivedAt: channelId === "chan-arch" ? "2026-12-17T00:00:00Z" : null,
-        workingPath: mockRoomApi.room.workspacePath,
-      }),
+    const active = ref(true);
+    const mobile = ref(true);
+    const activeMainTab = ref<RoomMainTab>("files");
+    const currentChannelId = ref("chan-arch");
+    const isArchivedChannel = ref(true);
+    const closeMobileViewer = vi.fn();
+    const applySharedDraft = vi.fn((payload: { text?: string; files?: File[] }) =>
+      Boolean(payload.text || payload.files?.length),
     );
 
-    const baseSnapshot = roomFixture();
-    const activeSnapshot = {
-      ...baseSnapshot,
-      room: mockRoomApi.room,
-      channelId: "chan-1",
-      status: "active" as const,
-    };
-    const archivedSnapshot = {
-      ...baseSnapshot,
-      room: mockRoomApi.room,
-      channelId: "chan-arch",
-      status: "archived" as const,
-      archivedAt: "2026-12-17T00:00:00Z",
-    };
-    roomsStore.rooms = [mockRoomApi.room];
-    roomsStore.snapshots[roomsStore.snapshotKey("conflua", "chan-1")] = activeSnapshot;
-    roomsStore.snapshots[roomsStore.snapshotKey("conflua", "chan-arch")] = archivedSnapshot;
-    channelsStore.byRoom[roomCacheKey("conflua", "channels")] = [
-      {
-        id: "chan-1",
-        roomId: "conflua",
-        name: "Default",
-        description: "",
-        workingPath: mockRoomApi.room.workspacePath,
-        isDefault: true,
-        status: "active",
-        workspaceKind: "existing",
-        createdAt: null,
-      },
-    ];
-    channelsStore.archivedByRoom[roomCacheKey("conflua", "channels")] = [
-      {
-        id: "chan-arch",
-        roomId: "conflua",
-        name: "Archived",
-        description: "",
-        workingPath: mockRoomApi.room.workspacePath,
-        isDefault: false,
-        status: "archived",
-        workspaceKind: "existing",
-        createdAt: null,
-        archivedAt: "2026-12-17T00:00:00Z",
-      },
-    ];
-    channelsStore.loadedRooms[roomCacheKey("conflua", "channels")] = true;
-
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: "/", name: "room", component: { render: () => null } },
-        { path: "/room/:roomId", name: "room-entry", component: { render: () => null } },
-        { path: "/channel/:channelId", name: "channel", component: { render: () => null } },
-      ],
-    });
-    await router.push("/channel/chan-arch");
-    await router.isReady();
-
-    stubMatchMedia(true);
     androidMocks.pendingShare = {
       id: "share-arch-1",
       text: "分享给新任务",
       images: [],
     };
 
-    const renderer = createMockRenderer();
-    const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
-    let pageSetup:
-      | {
-          mobile: { value: boolean };
-          activeMainTab: { value: string };
-          chatPull: {
-            pullDistance: { value: number };
-            phase: { value: string };
-            onTouchStart: (e: TouchEvent) => void;
-            onTouchMove: (e: TouchEvent) => void;
-            onTouchEnd: () => void;
-          };
-          tasksPull: {
-            pullDistance: { value: number };
-            phase: { value: string };
-            onTouchStart: (e: TouchEvent) => void;
-            onTouchMove: (e: TouchEvent) => void;
-            onTouchEnd: () => void;
-          };
-          tasksPullRef: { value: unknown };
-          pullRefreshListeners: (
-            ptr: unknown,
-            ignoreSelector?: string,
-          ) => {
-            touchstart: (e: TouchEvent) => void;
-            touchmove: (e: TouchEvent) => void;
-            touchend: () => void;
-            touchcancel: () => void;
-          };
-          composer: { value?: unknown };
-        }
-      | undefined;
+    const scope = effectScope();
+    const share = scope.run(() =>
+      useRoomAndroidShare({
+        active: () => active.value,
+        mobile: () => mobile.value,
+        activeMainTab,
+        currentRoomId: () => "conflua",
+        currentChannelId: () => currentChannelId.value,
+        hasSnapshot: () => true,
+        isArchivedChannel: () => isArchivedChannel.value,
+        closeMobileViewer,
+        getComposer: () => ({ applySharedDraft }),
+        toasts,
+      }),
+    )!;
 
-    const channelIdRef = ref("chan-arch");
-    const RoomPageMount = {
-      ...RoomPage,
-      ssrRender: undefined,
-      setup(props: Record<string, unknown>, ctx: SetupContext) {
-        const result = (
-          RoomPage as unknown as {
-            setup: (
-              p: { roomId?: string; channelId?: string },
-              c: SetupContext,
-            ) => typeof pageSetup;
-          }
-        ).setup(props as { roomId?: string; channelId?: string }, ctx);
-        pageSetup = result;
-        if (result) {
-          // Stub composer ref cleanly on active channel since render() is minimal
-          result.composer.value = {
-            applySharedDraft: (payload: { text?: string; files?: File[] }) => {
-              if (payload.text) {
-                editorSpies.insertText(payload.text);
-              }
-              if (payload.files?.length) {
-                editorSpies.uploadImages(payload.files);
-              }
-              return Boolean(payload.text || payload.files?.length);
-            },
-            reset: vi.fn(),
-            focus: vi.fn(),
-          };
-        }
-        return result;
-      },
-      render: () => h("div"),
-    };
+    try {
+      share.start();
+      await flushTicks();
 
-    const app = renderer.createApp({
-      setup: () => () =>
-        h(RoomPageMount as never, { roomId: "conflua", channelId: channelIdRef.value }),
-    });
-    app.provide(ssrContextKey, { modules: new Set() });
-    app.use(pinia);
-    app.use(router);
-    app.use(createAppI18n("zh-CN"));
-    app.mount(container);
-    await flushTicks(8);
+      // Archived channel does not auto-apply share and notifies user once
+      expect(applySharedDraft).not.toHaveBeenCalled();
+      expect(toasts.items.some((item) => item.message.key === "share.archivedChannelNotice")).toBe(
+        true,
+      );
 
-    // Archived channel does not auto-apply share and notifies user
-    expect(editorSpies.insertText).not.toHaveBeenCalled();
-    expect(toasts.items.some((item) => item.message.key === "share.archivedChannelNotice")).toBe(
-      true,
-    );
-    expect(mockRoomApi.publishMessage).not.toHaveBeenCalled();
+      // Switching to active channel closes mobile viewer, switches to chat tab, and injects draft
+      currentChannelId.value = "chan-1";
+      isArchivedChannel.value = false;
+      await flushTicks();
+      expect(closeMobileViewer).toHaveBeenCalledOnce();
+      expect(activeMainTab.value).toBe("chat");
+      expect(applySharedDraft).toHaveBeenCalledWith({ text: "分享给新任务" });
+      expect(toasts.items.some((item) => item.message.key === "share.appliedToDraft")).toBe(true);
 
-    // Switching to active channel automatically injects queued share into draft without sending
-    channelIdRef.value = "chan-1";
-    await router.replace("/channel/chan-1");
-    await flushTicks(8);
-    expect(editorSpies.insertText).toHaveBeenCalledWith("分享给新任务");
-    expect(toasts.items.some((item) => item.message.key === "share.appliedToDraft")).toBe(true);
-    expect(mockRoomApi.publishMessage).not.toHaveBeenCalled();
+      // Warm incoming share event on active channel injects directly into draft
+      androidMocks.pendingShare = {
+        id: "share-warm-2",
+        text: "热启动分享",
+        images: [],
+      };
+      for (const listener of androidMocks.shareListeners) {
+        listener();
+      }
+      await flushTicks();
+      expect(applySharedDraft).toHaveBeenCalledWith({ text: "热启动分享" });
 
-    // Warm incoming share event on active channel injects into draft and never calls send
-    androidMocks.pendingShare = {
-      id: "share-warm-2",
-      text: "热启动分享",
-      images: [],
-    };
-    for (const listener of androidMocks.shareListeners) {
-      listener();
+      // Empty share payload notifies user and clears pending payload
+      androidMocks.pendingShare = {
+        id: "share-empty-3",
+        text: "   ",
+        images: [],
+      };
+      for (const listener of androidMocks.shareListeners) {
+        listener();
+      }
+      await flushTicks();
+      expect(toasts.items.some((item) => item.message.key === "share.emptyNotice")).toBe(true);
+      expect(share.pendingSharedPayload.value).toBeNull();
+    } finally {
+      scope.stop();
     }
-    await flushTicks();
-    expect(editorSpies.insertText).toHaveBeenCalledWith("热启动分享");
-    expect(mockRoomApi.publishMessage).not.toHaveBeenCalled();
+    expect(androidMocks.shareListeners.size).toBe(0);
+  });
 
-    // Mobile pull-to-refresh triggers dataSync.loadRoom(), desktop disables it completely
-    pageSetup!.activeMainTab.value = "chat";
-    mockRoomApi.fetchRoom.mockClear();
-    pageSetup!.chatPull.onTouchStart({
-      touches: [{ clientX: 100, clientY: 10 }],
-    } as unknown as TouchEvent);
-    pageSetup!.chatPull.onTouchMove({
-      touches: [{ clientX: 100, clientY: 200 }],
-      cancelable: true,
-      preventDefault: vi.fn(),
-    } as unknown as TouchEvent);
-    expect(pageSetup!.chatPull.phase.value).toBe("ready");
-    pageSetup!.chatPull.onTouchEnd();
-    await flushTicks();
-    expect(mockRoomApi.fetchRoom).toHaveBeenCalled();
-
-    // Touch inside .room-composer is ignored by pullRefreshListeners so dragging drafts won't refresh
+  it("controls mobile pull-to-refresh guards for composer, DAG view, task list, and desktop viewport", async () => {
     class FakeElement {
       selectorMatch: string | null;
       scrollTop: number;
@@ -945,7 +634,37 @@ describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor i
     vi.stubGlobal("Element", FakeElement);
     vi.stubGlobal("HTMLElement", FakeElement);
 
-    const chatListeners = pageSetup!.pullRefreshListeners(pageSetup!.chatPull, ".room-composer");
+    const mobile = ref(true);
+    const activeMainTab = ref<RoomMainTab>("chat");
+    const refreshRoom = vi.fn().mockResolvedValue(undefined);
+    const refreshTasks = vi.fn().mockResolvedValue(undefined);
+
+    const pull = useRoomPullRefresh({
+      mobile: () => mobile.value,
+      activeMainTab: () => activeMainTab.value,
+      roomLoading: () => false,
+      taskLoading: () => false,
+      searchResultsOpen: () => false,
+      refreshRoom,
+      refreshTasks,
+    });
+
+    // Mobile chat pull triggers refreshRoom
+    pull.chatPull.onTouchStart({
+      touches: [{ clientX: 100, clientY: 10 }],
+    } as unknown as TouchEvent);
+    pull.chatPull.onTouchMove({
+      touches: [{ clientX: 100, clientY: 200 }],
+      cancelable: true,
+      preventDefault: vi.fn(),
+    } as unknown as TouchEvent);
+    expect(pull.chatPull.phase.value).toBe("ready");
+    pull.chatPull.onTouchEnd();
+    await flushTicks();
+    expect(refreshRoom).toHaveBeenCalledTimes(1);
+
+    // Touch inside .room-composer is ignored by pullRefreshListeners
+    const chatListeners = pullRefreshListeners(pull.chatPull, ".room-composer");
     chatListeners.touchstart({
       target: new FakeElement(".room-composer"),
       touches: [{ clientX: 100, clientY: 10 }],
@@ -955,17 +674,14 @@ describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor i
       cancelable: true,
       preventDefault: vi.fn(),
     } as unknown as TouchEvent);
-    expect(pageSetup!.chatPull.phase.value).toBe("idle");
+    expect(pull.chatPull.phase.value).toBe("idle");
 
     // Tasks DAG view disables pull-to-refresh while list view at top enables it
-    pageSetup!.activeMainTab.value = "tasks";
-    await flushTicks();
-    const dagTabEl = new FakeElement(null, 0, { ".task-dag-container": new FakeElement() });
-    pageSetup!.tasksPullRef.value = { $el: dagTabEl };
-    const tasksListeners = pageSetup!.pullRefreshListeners(
-      pageSetup!.tasksPull,
-      ".task-dag-container",
-    );
+    activeMainTab.value = "tasks";
+    pull.tasksPullRef.value = {
+      $el: new FakeElement(null, 0, { ".task-dag-container": new FakeElement() }),
+    };
+    const tasksListeners = pullRefreshListeners(pull.tasksPull, ".task-dag-container");
     tasksListeners.touchstart({
       target: new FakeElement(".task-dag-container"),
       touches: [{ clientX: 100, clientY: 10 }],
@@ -975,8 +691,8 @@ describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor i
       cancelable: true,
       preventDefault: vi.fn(),
     } as unknown as TouchEvent);
-    expect(pageSetup!.tasksPull.pullDistance.value).toBe(0);
-    expect(pageSetup!.tasksPull.phase.value).toBe("idle");
+    expect(pull.tasksPull.pullDistance.value).toBe(0);
+    expect(pull.tasksPull.phase.value).toBe("idle");
 
     tasksListeners.touchstart({
       target: new FakeElement(null),
@@ -987,11 +703,12 @@ describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor i
       cancelable: true,
       preventDefault: vi.fn(),
     } as unknown as TouchEvent);
-    expect(pageSetup!.tasksPull.pullDistance.value).toBe(0);
-    expect(pageSetup!.tasksPull.phase.value).toBe("idle");
+    expect(pull.tasksPull.pullDistance.value).toBe(0);
+    expect(pull.tasksPull.phase.value).toBe("idle");
 
-    const listTabEl = new FakeElement(null, 0, { ".task-list": new FakeElement(null, 0) });
-    pageSetup!.tasksPullRef.value = { $el: listTabEl };
+    pull.tasksPullRef.value = {
+      $el: new FakeElement(null, 0, { ".task-list": new FakeElement(null, 0) }),
+    };
     tasksListeners.touchstart({
       target: new FakeElement(null),
       touches: [{ clientX: 100, clientY: 10 }],
@@ -1001,27 +718,26 @@ describe("RoomComposer voice input, shared draft (D01), and SkillMessageEditor i
       cancelable: true,
       preventDefault: vi.fn(),
     } as unknown as TouchEvent);
-    expect(pageSetup!.tasksPull.phase.value).toBe("ready");
+    expect(pull.tasksPull.phase.value).toBe("ready");
     tasksListeners.touchend();
     await flushTicks();
+    expect(refreshTasks).toHaveBeenCalledTimes(1);
 
     // Desktop disables pull-to-refresh completely
-    pageSetup!.activeMainTab.value = "chat";
-    pageSetup!.mobile.value = false;
-    mockRoomApi.fetchRoom.mockClear();
-    pageSetup!.chatPull.onTouchStart({
+    activeMainTab.value = "chat";
+    mobile.value = false;
+    refreshRoom.mockClear();
+    pull.chatPull.onTouchStart({
       touches: [{ clientX: 100, clientY: 10 }],
     } as unknown as TouchEvent);
-    pageSetup!.chatPull.onTouchMove({
+    pull.chatPull.onTouchMove({
       touches: [{ clientX: 100, clientY: 200 }],
       cancelable: true,
       preventDefault: vi.fn(),
     } as unknown as TouchEvent);
-    expect(pageSetup!.chatPull.phase.value).toBe("idle");
-    pageSetup!.chatPull.onTouchEnd();
+    expect(pull.chatPull.phase.value).toBe("idle");
+    pull.chatPull.onTouchEnd();
     await flushTicks();
-    expect(mockRoomApi.fetchRoom).not.toHaveBeenCalled();
-
-    app.unmount();
+    expect(refreshRoom).not.toHaveBeenCalled();
   });
 });

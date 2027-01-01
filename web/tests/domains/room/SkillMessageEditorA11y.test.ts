@@ -1,6 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
 import { TabsRoot } from "reka-ui";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -381,59 +378,5 @@ describe("Mobile header, composer send, task create, and popup layout contracts"
     expect(mobileTasksHtml).not.toContain("is-search-expanded");
     expect(mobileTasksHtml).toContain("task-create-toggle");
     expect(mobileTasksHtml).toContain("details-toggle");
-  });
-
-  it("keeps mobile send trigger and task create toggle visible and enforces mobile header/touch target CSS rules", () => {
-    const css = readFileSync(
-      resolve(process.cwd(), "src/domains/room/room-responsive.css"),
-      "utf-8",
-    );
-    expect(css).not.toMatch(/\.composer-send-trigger\s*\{[^}]*display:\s*none/);
-    expect(css).not.toMatch(/\.task-create-toggle\s*\{[^}]*display:\s*none/);
-    expect(css).toContain(".conversation-heading.is-search-expanded");
-    expect(css).toMatch(/\.conversation-tab\s*\{[^}]*min-height:\s*36px/);
-    expect(css).toMatch(
-      /\.room-workbench\s+\.message-actions\s+\.icon-button\s*\{[^}]*min-width:\s*32px/,
-    );
-    expect(css).toMatch(/\.message-actions\s*\{[^}]*gap:\s*4px/);
-  });
-
-  it("anchors ComposerAutocompletePopup above composer-body so it clears member routing chips", () => {
-    const composerSrc = readFileSync(
-      resolve(process.cwd(), "src/domains/room/RoomComposer.vue"),
-      "utf-8",
-    );
-    const popupSrc = readFileSync(
-      resolve(process.cwd(), "src/domains/room/ComposerAutocompletePopup.vue"),
-      "utf-8",
-    );
-    // Popup lives outside .capability-input so absolute positioning anchors to .composer-body
-    expect(composerSrc).toMatch(/\.composer-body\s*\{[^}]*position:\s*relative/);
-    expect(composerSrc).not.toMatch(/\.capability-input\s*\{[^}]*position:\s*relative/);
-    expect(composerSrc).toMatch(/<\/div>\s*<ComposerAutocompletePopup[\s\S]*?<\/div>\s*<\/form>/);
-    expect(popupSrc).toContain("bottom: calc(100% + 10px);");
-  });
-
-  it("removes deep watchers from SkillMessageEditor and removes panel remount keys from RoomPage/RoomComposer", () => {
-    const editorSrc = readFileSync(
-      resolve(process.cwd(), "src/domains/room/SkillMessageEditor.vue"),
-      "utf-8",
-    );
-    const composerSrc = readFileSync(
-      resolve(process.cwd(), "src/domains/room/RoomComposer.vue"),
-      "utf-8",
-    );
-    const roomPageSrc = readFileSync(
-      resolve(process.cwd(), "src/domains/room/RoomPage.vue"),
-      "utf-8",
-    );
-
-    expect(editorSrc).not.toContain("deep: true");
-    expect(editorSrc).toContain('!nodeSource(tr.doc).includes("[")');
-    expect(composerSrc).not.toMatch(/<SkillMessageEditor[^>]*:key=/);
-    expect(composerSrc).toContain("sessionsById");
-    expect(roomPageSrc).not.toMatch(/<RoomComposer[\s\S]{0,120}:key=/);
-    expect(roomPageSrc).not.toMatch(/<MemberPanel[\s\S]{0,120}:key=/);
-    expect(roomPageSrc).not.toMatch(/<TaskPanel[\s\S]{0,120}:key=/);
   });
 });

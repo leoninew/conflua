@@ -133,9 +133,16 @@
   import RemoteGatewaysCard from "@/domains/settings/RemoteGatewaysCard.vue";
   import RemoteHostsSettingsCard from "@/domains/settings/RemoteHostsSettingsCard.vue";
   import RemoteLanAccessCard from "@/domains/settings/RemoteLanAccessCard.vue";
-  import SettingsNav, { type SettingsNavGroup } from "@/domains/settings/SettingsNav.vue";
+  import SettingsNav from "@/domains/settings/SettingsNav.vue";
   import ShortcutsSettingsCard from "@/domains/settings/ShortcutsSettingsCard.vue";
-  import { resolveSettingsHash, type SettingsGroupId } from "@/domains/settings/settingsNavigation";
+  import {
+    buildSettingsNavGroups,
+    resolveActiveAgentRuntime,
+    resolveSettingsCardVisibility,
+    resolveSettingsHash,
+    type SettingsGroupId,
+    type SettingsNavGroup,
+  } from "@/domains/settings/settingsNavigation";
   import {
     findScrollContainer,
     resolveScrollActiveSection,
@@ -147,7 +154,7 @@
   import { isDesktopShell } from "@/services/remoteContext";
   import { onDesktopShellReady } from "@/services/shell/desktopBridge";
   import type { AgentRuntime } from "@/services/roomApi";
-  import { AGENT_RUNTIMES, isAgentRuntime } from "@/services/runtimeRegistry";
+  import { AGENT_RUNTIMES } from "@/services/runtimeRegistry";
   import { useAgentSetupStore } from "@/stores/agentSetup";
 
   const { t } = useI18n();
@@ -155,23 +162,27 @@
   const remoteAccess = useRemoteAccessBridge();
   const agentSetup = useAgentSetupStore();
   const peerSwitcher = useOptionalDesktopPeerSwitcher();
-  const showRemoteHostsCard = computed(() => Boolean(peerSwitcher?.available.value));
-  const hasConnectionGroup = computed(
-    () => remoteAccess.available.value || showRemoteHostsCard.value,
-  );
   const mobileQuery =
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(max-width: 720px)")
       : undefined;
   const mobile = ref(mobileQuery?.matches ?? false);
   const desktopShell = ref(isDesktopShell());
-  const showShortcutsCard = computed(() => !mobile.value && !isAndroidShell());
-  const showDesktopShellCard = computed(
-    () => (desktopShell.value || isDesktopShell()) && !mobile.value,
+  const cardVisibility = computed(() =>
+    resolveSettingsCardVisibility({
+      mobile: mobile.value,
+      androidShell: isAndroidShell(),
+      desktopShell: desktopShell.value || isDesktopShell(),
+      canOpenLocalDesktopWorkspace: canOpenLocalDesktopWorkspace.value,
+      remoteAccessAvailable: remoteAccess.available.value,
+      peerSwitcherAvailable: Boolean(peerSwitcher?.available.value),
+    }),
   );
-  const showExternalEditorCard = computed(
-    () => canOpenLocalDesktopWorkspace.value && !mobile.value,
-  );
+  const showRemoteHostsCard = computed(() => cardVisibility.value.showRemoteHostsCard);
+  const hasConnectionGroup = computed(() => cardVisibility.value.hasConnectionGroup);
+  const showShortcutsCard = computed(() => cardVisibility.value.showShortcutsCard);
+  const showDesktopShellCard = computed(() => cardVisibility.value.showDesktopShellCard);
+  const showExternalEditorCard = computed(() => cardVisibility.value.showExternalEditorCard);
   const pageRoot = useTemplateRef<HTMLElement>("pageRoot");
 
   function syncMobileViewport(): void {
@@ -191,27 +202,9 @@
     agents: AGENT_RUNTIMES[0].id,
   });
 
-  const activeAgentRuntime = computed<AgentRuntime>(() => {
-    const candidate = activeSections.value.agents;
-    return isAgentRuntime(candidate) ? candidate : AGENT_RUNTIMES[0].id;
-  });
-
-  function agentNavHint(runtime: AgentRuntime): string | undefined {
-    const item = agentSetup.items[runtime];
-    if (!item) {
-      return undefined;
-    }
-    if (item.installJob?.status === "running") {
-      return "settings.agentSetup.navHintInstalling";
-    }
-    if (item.status === "missing") {
-      return "settings.agentSetup.navHintMissing";
-    }
-    if (item.status === "invalid_path") {
-      return "settings.agentSetup.navHintInvalidPath";
-    }
-    return undefined;
-  }
+  const activeAgentRuntime = computed<AgentRuntime>(() =>
+    resolveActiveAgentRuntime(activeSections.value.agents),
+  );
 
   function ensureAgentsSetupLoaded(): void {
     if (agentsSetupLoadedOnce.value || agentSetup.loadingAll) {
@@ -227,90 +220,17 @@
 
   const pendingCount = computed(() => remoteAccess.snapshot.value?.pendingPairings.length ?? 0);
 
-  const navGroups = computed<SettingsNavGroup[]>(() => [
-    {
-      id: "general",
-      label: "settings.tabGeneral",
-      items: [
-        { id: "appearance", label: "settings.appearanceTitle", icon: "palette" },
-        { id: "language", label: "settings.language", icon: "language" },
-        { id: "auto-read", label: "settings.autoReadTitle", icon: "volume" },
-        { id: "alerts", label: "alerts.navLabel", icon: "bell" },
-        { id: "user-name", label: "settings.userName", icon: "user" },
-        ...(showDesktopShellCard.value
-          ? [{ id: "desktop-shell", label: "desktopShell.navLabel", icon: "monitor" as const }]
-          : []),
-        ...(showExternalEditorCard.value
-          ? [{ id: "external-editor", label: "externalEditor.navLabel", icon: "wrench" as const }]
-          : []),
-        { id: "about", label: "appMenu.about", icon: "info" },
-      ],
-    },
-    ...(showShortcutsCard.value
-      ? [
-          {
-            id: "shortcuts" as const,
-            label: "shortcuts.settings.navLabel",
-            hideTitle: true,
-            items: [
-              { id: "shortcuts", label: "shortcuts.settings.navLabel", icon: "keyboard" as const },
-            ],
-          },
-        ]
-      : []),
-    ...(hasConnectionGroup.value
-      ? [
-          {
-            id: "connection" as const,
-            label: "settings.tabConnection",
-            items: [
-              ...(remoteAccess.available.value
-                ? [
-                    { id: "remote-lan", label: "remoteAccess.lanTitle", icon: "network" as const },
-                    {
-                      id: "remote-gateways",
-                      label: "gateways.relayTitle",
-                      icon: "globe" as const,
-                    },
-                  ]
-                : []),
-              ...(showRemoteHostsCard.value
-                ? [
-                    {
-                      id: "remote-hosts",
-                      label: "peers.connectionsTitle",
-                      icon: "monitor-cloud" as const,
-                    },
-                  ]
-                : []),
-              ...(remoteAccess.available.value
-                ? [
-                    {
-                      id: "remote-auth",
-                      label: "remoteAccess.authTitle",
-                      icon: "shield" as const,
-                      badge: pendingCount.value > 0 ? pendingCount.value : undefined,
-                    },
-                  ]
-                : []),
-            ],
-          },
-        ]
-      : []),
-    {
-      id: "agents",
-      label: "settings.agents",
-      items: AGENT_RUNTIMES.map(({ id, icon, settingsSectionKey }) => {
-        const hint = agentNavHint(id);
-        return {
-          id,
-          icon,
-          label: settingsSectionKey,
-          ...(hint ? { hint } : {}),
-        };
-      }),
-    },
-  ]);
+  const navGroups = computed<SettingsNavGroup[]>(() =>
+    buildSettingsNavGroups({
+      showDesktopShellCard: showDesktopShellCard.value,
+      showExternalEditorCard: showExternalEditorCard.value,
+      showShortcutsCard: showShortcutsCard.value,
+      remoteAccessAvailable: remoteAccess.available.value,
+      showRemoteHostsCard: showRemoteHostsCard.value,
+      pendingCount: pendingCount.value,
+      agentItems: agentSetup.items,
+    }),
+  );
 
   const activeGroupItems = computed(
     () => navGroups.value.find((group) => group.id === activeGroup.value)?.items ?? [],

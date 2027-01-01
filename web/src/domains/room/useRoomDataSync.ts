@@ -118,6 +118,19 @@ export function resolveRequestedRoomId(options: {
   return { kind: "fallback", roomId: options.entryRoomId() };
 }
 
+export function hasRoomWorkbenchContext(input: {
+  hasSnapshot: boolean;
+  roomId: string | undefined;
+  channelId: string | undefined;
+  hasRoom: boolean;
+  channelsLoaded: boolean;
+}): boolean {
+  return Boolean(
+    input.hasSnapshot ||
+    (input.roomId && input.channelId && (input.hasRoom || input.channelsLoaded)),
+  );
+}
+
 export type RoomDataSyncOptions = {
   getProps: () => { roomId?: string; channelId?: string };
   active: Ref<boolean>;

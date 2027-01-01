@@ -32,22 +32,14 @@
   import { useI18n } from "vue-i18n";
 
   import AppIcon from "@/components/AppIcon.vue";
-  import type { SettingsGroupId } from "@/domains/settings/settingsNavigation";
+  import type {
+    SettingsGroupId,
+    SettingsNavGroup,
+    SettingsNavIcon,
+    SettingsNavItem,
+  } from "@/domains/settings/settingsNavigation";
 
-  export type SettingsNavIcon = InstanceType<typeof AppIcon>["$props"]["name"];
-  export interface SettingsNavItem {
-    id: string;
-    label: string;
-    icon?: SettingsNavIcon;
-    badge?: string | number;
-    hint?: string;
-  }
-  export interface SettingsNavGroup {
-    id: SettingsGroupId;
-    label: string;
-    hideTitle?: boolean;
-    items: SettingsNavItem[];
-  }
+  export type { SettingsNavGroup, SettingsNavIcon, SettingsNavItem };
 
   defineProps<{
     label: string;

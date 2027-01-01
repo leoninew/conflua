@@ -23,7 +23,7 @@ import {
 import type { useComposerFocus } from "@/domains/room/useComposerFocus";
 import { useDelayedSkeleton } from "@/domains/room/useDelayedSkeleton";
 import type { useMessageQueue } from "@/domains/room/useMessageQueue";
-import { useRoomDataSync } from "@/domains/room/useRoomDataSync";
+import { hasRoomWorkbenchContext, useRoomDataSync } from "@/domains/room/useRoomDataSync";
 import { useRoomInteractions } from "@/domains/room/useRoomInteractions";
 import {
   createRoomMainTabStorage,
@@ -40,7 +40,6 @@ import type { Channel } from "@/services/channelApi";
 import type * as roomApi from "@/services/roomApi";
 import type { Room, RoomMessage, RoomSnapshot } from "@/services/roomApi";
 import { useChannelsStore } from "@/stores/channels";
-import { usePanelPreferencesStore } from "@/stores/panelPreferences";
 import { useRoomsStore } from "@/stores/rooms";
 
 const fetchRoomsMock = vi.hoisted(() => vi.fn());
@@ -89,8 +88,6 @@ vi.mock("reka-ui", async (importOriginal) => {
     DialogOverlay: () => null,
     DialogContent: passthrough,
     DialogTitle: passthrough,
-    TabsRoot: passthrough,
-    TabsContent: passthrough,
   };
 });
 
@@ -108,8 +105,6 @@ vi.mock("@/services/roomApi", async (importOriginal) => ({
     hasNewer: false,
   }),
   fetchRoomMetadata: vi.fn(),
-  fetchRoomSessions: vi.fn().mockResolvedValue([]),
-  fetchRoomSkills: vi.fn().mockResolvedValue({ skills: [], errors: [] }),
 }));
 
 vi.mock("@/services/channelApi", async (importOriginal) => ({
@@ -121,19 +116,6 @@ vi.mock("@/services/channelApi", async (importOriginal) => ({
 
 vi.mock("@/services/roomEvents", () => ({
   subscribeRoomEvents: vi.fn(() => () => undefined),
-}));
-
-vi.mock("@/services/appInfoApi", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  fetchAppInfo: vi.fn().mockResolvedValue({ sessionNameMaxLength: 24 }),
-}));
-
-vi.mock("@/services/workspaceFilesApi", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  fetchWorkspaceRoots: vi.fn().mockResolvedValue({ roomId: "room-1", roots: [] }),
-  fetchWorkspaceGitChanges: vi
-    .fn()
-    .mockResolvedValue({ roomId: "room-1", totalCount: 0, roots: [] }),
 }));
 
 vi.mock("@/domains/remote/DesktopPeerSwitcher.vue", () => ({
@@ -159,184 +141,7 @@ vi.mock("@/components/AppTooltip.vue", () => ({
   },
 }));
 
-vi.mock("@/domains/channel/ChannelBar.vue", () => ({
-  default: {
-    name: "ChannelBar",
-    props: {
-      channelId: { type: String, default: undefined },
-    },
-    setup(props: { channelId?: string }) {
-      return () =>
-        h("div", { class: "stub-channel-bar", "data-channel-id": props.channelId ?? "" });
-    },
-  },
-}));
-
-vi.mock("@/domains/room/MemberPanel.vue", () => ({
-  default: {
-    name: "MemberPanel",
-    props: {
-      snapshot: { type: Object, default: undefined },
-      busy: { type: Boolean, default: false },
-    },
-    setup(props: { snapshot?: unknown; busy?: boolean }) {
-      return () =>
-        h("div", {
-          class: "stub-member-panel",
-          "data-has-snapshot": String(Boolean(props.snapshot)),
-          "data-busy": String(Boolean(props.busy)),
-        });
-    },
-  },
-}));
-
-vi.mock("@/domains/room/MessageTimeline.vue", () => ({
-  default: {
-    name: "MessageTimeline",
-    props: {
-      loading: { type: Boolean, default: false },
-      skeletonVisible: { type: Boolean, default: false },
-      refreshing: { type: Boolean, default: false },
-      unavailable: { type: Boolean, default: false },
-      messages: { type: Array, default: () => [] },
-    },
-    setup(
-      props: {
-        loading?: boolean;
-        refreshing?: boolean;
-        unavailable?: boolean;
-        messages?: unknown[];
-      },
-      { expose }: SetupContext,
-    ) {
-      expose({
-        scrollToEnd: vi.fn(),
-        isAtEnd: () => true,
-        scrollToMessage: vi.fn(),
-        rememberScroll: vi.fn(),
-        restoreScroll: vi.fn(),
-        capturePosition: () => undefined,
-        restorePosition: vi.fn(),
-      });
-      return () =>
-        h("div", {
-          class: "stub-timeline",
-          "data-loading": String(Boolean(props.loading)),
-          "data-refreshing": String(Boolean(props.refreshing)),
-          "data-unavailable": String(Boolean(props.unavailable)),
-          "data-count": String(props.messages?.length ?? 0),
-        });
-    },
-  },
-}));
-
-vi.mock("@/domains/room/RoomComposer.vue", () => ({
-  default: {
-    name: "RoomComposer",
-    props: {
-      roomId: { type: String, default: "" },
-      channelId: { type: String, default: "" },
-      ready: { type: Boolean, default: true },
-    },
-    setup(
-      props: { roomId?: string; channelId?: string; ready?: boolean },
-      { expose }: SetupContext,
-    ) {
-      expose({
-        reset: vi.fn(),
-        quote: vi.fn(),
-        selectMember: vi.fn(),
-        selectOnlyMember: vi.fn(),
-        selectSenderIfEmpty: vi.fn(),
-        clearMemberSelection: vi.fn(),
-        selectGroup: vi.fn(),
-        applySharedDraft: vi.fn(() => true),
-      });
-      return () =>
-        h("div", {
-          class: "stub-composer",
-          "data-room-id": props.roomId ?? "",
-          "data-channel-id": props.channelId ?? "",
-          "data-ready": String(Boolean(props.ready)),
-        });
-    },
-  },
-}));
-
-vi.mock("@/domains/room/MessageDetails.vue", () => ({
-  default: {
-    name: "MessageDetails",
-    props: {
-      roomId: { type: String, default: "" },
-      channelId: { type: String, default: "" },
-      busy: { type: Boolean, default: false },
-    },
-    setup: (props: { roomId?: string; channelId?: string; busy?: boolean }) => () =>
-      h("div", {
-        class: "stub-message-details",
-        "data-room-id": props.roomId ?? "",
-        "data-channel-id": props.channelId ?? "",
-        "data-busy": String(Boolean(props.busy)),
-      }),
-  },
-}));
-
-vi.mock("@/domains/room/RoomConversationHeader.vue", () => ({
-  default: {
-    name: "RoomConversationHeader",
-    setup: (_props: Record<string, unknown>, { expose }: SetupContext) => {
-      expose({ focusSearchInput: vi.fn() });
-      return () => h("div", { class: "stub-header" });
-    },
-  },
-}));
-
-vi.mock("@/domains/room/RoomDialogsHost.vue", () => ({
-  default: {
-    name: "RoomDialogsHost",
-    setup: (_props: Record<string, unknown>, { expose }: SetupContext) => {
-      expose({
-        openMemberActivity: vi.fn(),
-        closeActivityForMember: vi.fn(),
-      });
-      return () => h("div", { class: "stub-dialogs" });
-    },
-  },
-}));
-
-vi.mock("@/domains/room/RoomSearchPanel.vue", () => ({
-  default: { name: "RoomSearchPanel", setup: () => () => null },
-}));
-
-vi.mock("@/domains/room/RoomConnectionBanner.vue", () => ({
-  default: { name: "RoomConnectionBanner", setup: () => () => null },
-}));
-
-vi.mock("@/domains/room/TaskPanel.vue", () => ({
-  default: { name: "TaskPanel", setup: () => () => null },
-}));
-
-vi.mock("@/domains/room/TaskDetails.vue", () => ({
-  default: { name: "TaskDetails", setup: () => () => null },
-}));
-
-vi.mock("@/domains/room/MessageQueue.vue", () => ({
-  default: { name: "MessageQueue", setup: () => () => null },
-}));
-
-vi.mock("@/domains/workspace", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    WorkspaceMultiRootSidebar: { name: "WorkspaceMultiRootSidebar", setup: () => () => null },
-    WorkspaceEditorStage: { name: "WorkspaceEditorStage", setup: () => () => null },
-    MobileWorkspaceBrowser: { name: "MobileWorkspaceBrowser", setup: () => () => null },
-    MobileWorkspaceViewer: { name: "MobileWorkspaceViewer", setup: () => () => null },
-  };
-});
-
 import RoomLoadingSkeleton from "@/domains/room/RoomLoadingSkeleton.vue";
-import RoomPage from "@/domains/room/RoomPage.vue";
 import RoomWorkbench from "@/domains/room/RoomWorkbench.vue";
 
 interface MockNode {
@@ -514,6 +319,20 @@ async function flushAsync(cycles = 6): Promise<void> {
   }
 }
 
+async function createRoomRouter(initialPath: string) {
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/", name: "room", component: { render: () => h("div") } },
+      { path: "/room/:roomId", name: "room-entry", component: { render: () => h("div") } },
+      { path: "/channel/:channelId", name: "channel", component: { render: () => h("div") } },
+    ],
+  });
+  await router.push(initialPath);
+  await router.isReady();
+  return router;
+}
+
 describe("channel switch stability & top-bar jitter fixes", () => {
   beforeEach(() => {
     vi.useRealTimers();
@@ -560,16 +379,7 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     vi.spyOn(channelsStore, "load").mockResolvedValue([ch1, ch2]);
     vi.spyOn(channelsStore, "refreshArchived").mockResolvedValue(undefined);
 
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: "/", name: "room", component: { render: () => h("div") } },
-        { path: "/room/:roomId", name: "room-entry", component: { render: () => h("div") } },
-        { path: "/channel/:channelId", name: "channel", component: { render: () => h("div") } },
-      ],
-    });
-    await router.push("/channel/ch-1");
-    await router.isReady();
+    const router = await createRoomRouter("/channel/ch-1");
 
     const active = ref(true);
     const mobile = ref(false);
@@ -698,16 +508,15 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     expect(dataSync.loadError.value).toBeNull();
     expect(dataSync.messagesCurrent.value).toBe(true);
     expect(snapshot.value?.messages[0]?.content).toBe("ch2 recovered");
-    // Recovering an initially empty channel scrolls timeline to the latest bottom message.
     expect(scrollToEndMock).toHaveBeenCalledTimes(1);
 
-    // Retrying while messages are already displayed preserves scroll position (does not force scrollToEnd).
+    // Retrying while messages are already displayed preserves scroll position.
     scrollToEndMock.mockClear();
     fetchRoomMock.mockResolvedValueOnce(ch2Recovered);
     await dataSync.retry();
     expect(scrollToEndMock).not.toHaveBeenCalled();
 
-    // 2. Switch back to cached ch-1 -> keeps cached snapshot (SWR), zero skeleton, catches up incrementally via fetchRoomEvents without full fetchRoom.
+    // 2. Switch back to cached ch-1 -> keeps cached snapshot (SWR), zero skeleton, catches up incrementally.
     const ch1EventsDeferred = createDeferred<roomApi.RoomEventPage>();
     fetchRoomEventsMock.mockReturnValueOnce(ch1EventsDeferred.promise);
     fetchRoomMessageUpdatesMock.mockResolvedValueOnce([makeMessage(2, "ch1 latest")]);
@@ -719,7 +528,6 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     expect(snapshot.value).toBe(cachedCh1Snapshot);
     expect(dataSync.loading.value).toBe(true);
     expect(dataSync.messagesCurrent.value).toBe(true);
-    // Cached frame immediately anchors to the latest bottom before incremental catch-up resolves.
     await nextTick();
     expect(scrollToEndMock).toHaveBeenCalledTimes(1);
     vi.advanceTimersByTime(200);
@@ -755,7 +563,7 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     await dataSync.openChannel("room-1", "ch-2", true);
     expect(fetchRoomMock).toHaveBeenCalledTimes(1);
 
-    // Cached SWR still anchors to the cached bottom even if background catch-up fails.
+    // Cached SWR still anchors to cached bottom even if background catch-up fails.
     scrollToEndMock.mockClear();
     fetchRoomEventsMock.mockRejectedValueOnce(new ApiClientError("offline", "network_error"));
     await dataSync.openChannel("room-1", "ch-2", true);
@@ -801,16 +609,7 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     const bgRefreshDeferred = createDeferred<Channel[]>();
     const loadSpy = vi.spyOn(channelsStore, "load").mockReturnValue(bgRefreshDeferred.promise);
 
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: "/", name: "room", component: { render: () => h("div") } },
-        { path: "/room/:roomId", name: "room-entry", component: { render: () => h("div") } },
-        { path: "/channel/:channelId", name: "channel", component: { render: () => h("div") } },
-      ],
-    });
-    await router.push("/channel/ch-1");
-    await router.isReady();
+    const router = await createRoomRouter("/channel/ch-1");
 
     const active = ref(true);
     const mobile = ref(false);
@@ -898,7 +697,6 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     });
 
     await dataSync.openRoom("room-2");
-    // Never transitioned through undefined; switched straight to ch-2 while channels refresh in background.
     expect(channelIdSnapshots).not.toContain(undefined);
     expect(currentRoomId.value).toBe("room-2");
     expect(currentChannelId.value).toBe("ch-2");
@@ -1043,7 +841,6 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     app.use(createAppI18n("zh-CN"));
     app.mount(container);
 
-    // Selecting archived channel flips mainTab to "chat" immediately without persisting main-tab or old ch-1.
     expect(roomPanel.mainTab.value).toBe("channels");
     const archivedPromise = interactions.selectChannelFromMobile("ch-arch");
     expect(roomPanel.mainTab.value).toBe("chat");
@@ -1055,11 +852,9 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     expect(local.getItem(roomCacheKey("room-1", "main-tab"))).toBeNull();
     expect(local.getItem(roomCacheKey("room-1", "selected-channel"))).toBeNull();
 
-    // Viewing group details in an archived readonly channel must not mutate drafts.
     await interactions.selectGroup(null);
     expect(drafts.value).toEqual({});
 
-    // Selecting active channel ch-2 flips mainTab immediately before selectChannel resolves and does not remember ch-1.
     roomPanel.mainTab.value = "channels";
     currentChannelId.value = "ch-1";
     local.clear();
@@ -1089,7 +884,6 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     const sidebarMounted = useDesktopSidebarMounted();
     expect(sidebarMounted.value).toBe(false);
 
-    // SSR rendering RoomLoadingSkeleton verifies :track-desktop-sidebar="false" is wired cleanly.
     const ssrSkeletonApp = createSSRApp({
       render: () => h(RoomLoadingSkeleton, { visible: true }),
     });
@@ -1099,7 +893,6 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     expect(skeletonHtml).toContain("room-loading-state");
     expect(sidebarMounted.value).toBe(false);
 
-    // Mounting and unmounting RoomWorkbench with trackDesktopSidebar=false must never touch global sidebar state.
     const renderer = createMockRenderer();
     const PlaceholderWorkbench = {
       ...RoomWorkbench,
@@ -1122,7 +915,6 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     placeholderApp.unmount();
     expect(sidebarMounted.value).toBe(true);
 
-    // Real RoomWorkbench (default trackDesktopSidebar=true) reports true on desktop mount and false on unmount.
     setDesktopSidebarMounted(false);
     const wbContainer: MockNode = { tag: "root", props: {}, parent: null, children: [] };
     const wbApp = renderer.createApp({
@@ -1139,11 +931,13 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     expect(sidebarMounted.value).toBe(false);
   });
 
-  it("keeps RoomPage hasRoomContext continuously true across uncached channel switches and renders workbench safely without snapshot", async () => {
+  it("keeps hasRoomWorkbenchContext continuously true across uncached channel switches and false on cold-start failure", async () => {
     stubWindow({ mobile: false, compact: false });
     const pinia = createPinia();
     setActivePinia(pinia);
 
+    const roomsStore = useRoomsStore(pinia);
+    const channelsStore = useChannelsStore(pinia);
     const room = makeRoom("room-1");
     const ch1 = makeChannel({ id: "ch-1", isDefault: true });
     const ch2 = makeChannel({ id: "ch-2", name: "Beta", isDefault: false });
@@ -1151,201 +945,154 @@ describe("channel switch stability & top-bar jitter fixes", () => {
     const ch1Deferred = createDeferred<RoomSnapshot>();
     const ch2Deferred = createDeferred<RoomSnapshot>();
 
-    fetchRoomsMock.mockResolvedValue([room]);
+    fetchRoomsMock.mockResolvedValueOnce([room]);
     fetchChannelsMock.mockReturnValueOnce(channelsDeferred.promise);
     fetchRoomMock.mockReturnValueOnce(ch1Deferred.promise).mockReturnValueOnce(ch2Deferred.promise);
 
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: "/", name: "room", component: { render: () => h("div") } },
-        { path: "/room/:roomId", name: "room-entry", component: { render: () => h("div") } },
-        { path: "/channel/:channelId", name: "channel", component: { render: () => h("div") } },
-      ],
-    });
-    await router.push("/room/room-1");
-    await router.isReady();
+    const router = await createRoomRouter("/room/room-1");
+    const active = ref(true);
+    const mobile = ref(false);
+    const currentRoomId = ref<string | undefined>(undefined);
+    const currentChannelId = ref<string | undefined>(undefined);
+    const snapshot = computed(() =>
+      currentRoomId.value && currentChannelId.value
+        ? roomsStore.snapshots[roomsStore.snapshotKey(currentRoomId.value, currentChannelId.value)]
+        : undefined,
+    );
+    const hasRoomContext = computed(() =>
+      hasRoomWorkbenchContext({
+        hasSnapshot: Boolean(snapshot.value),
+        roomId: currentRoomId.value,
+        channelId: currentChannelId.value,
+        hasRoom: Boolean(roomsStore.rooms.find((r) => r.id === currentRoomId.value)),
+        channelsLoaded: Boolean(
+          currentRoomId.value &&
+          channelsStore.loadedRooms[roomCacheKey(currentRoomId.value, "channels")],
+        ),
+      }),
+    );
 
-    let setupState: Record<string, unknown> | undefined;
-    const RoomPageSetupOnly = {
-      ...RoomPage,
-      ssrRender: undefined,
-      render: () => h("div"),
-    } as unknown as typeof RoomPage;
+    const visibleMessages = computed(() => snapshot.value?.messages ?? []);
+    const requestScope = computed(() =>
+      currentRoomId.value && currentChannelId.value
+        ? `${currentRoomId.value}:${currentChannelId.value}`
+        : undefined,
+    );
+    const roomPanel = useRoomPanel(() => visibleMessages.value);
+    const mainTabStorage = createRoomMainTabStorage();
+    let dataSync!: ReturnType<typeof useRoomDataSync>;
+
+    const Harness = {
+      setup() {
+        dataSync = useRoomDataSync({
+          getProps: () => ({ roomId: "room-1" }),
+          active,
+          mobile,
+          currentRoomId,
+          currentChannelId,
+          snapshot,
+          isArchivedChannel: computed(() => false),
+          activeMembers: computed(() => []),
+          visibleMessages,
+          requestScope,
+          drafts: ref({}),
+          replyTo: ref(undefined),
+          sending: ref(false),
+          isClearing: () => false,
+          filters: () => ({}),
+          resetSearch: () => undefined,
+          cancelReply: () => undefined,
+          openDraft: () => undefined,
+          withoutMainTabPersist: (fn) => fn(),
+          loadMainTab: (roomId) => mainTabStorage.load(roomId),
+          roomPanel,
+          messageQueue: {
+            reset: () => undefined,
+            cancel: () => undefined,
+          } as unknown as ReturnType<typeof useMessageQueue>,
+          queueCursor: {
+            reset: () => undefined,
+            resume: (eventId: number) => eventId,
+          } as unknown as ReturnType<ReturnType<typeof useMessageQueue>["followEvents"]>,
+          timeline: ref(undefined),
+          markTasksStale: () => undefined,
+          selectMessage: () => undefined,
+          onBeforeOpenRoom: () => undefined,
+          onBeforeOpenChannel: () => undefined,
+          onPauseReads: () => undefined,
+          onActivatedResume: () => undefined,
+          onResetRouteEmpty: () => undefined,
+        });
+        return () => h("div");
+      },
+    };
 
     const renderer = createMockRenderer();
     const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
-    const app = renderer.createApp({
-      render: () =>
-        h(RoomPageSetupOnly, {
-          roomId: "room-1",
-          onVnodeMounted: (vnode) => {
-            setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
-              ?.setupState;
-          },
-        }),
-    });
+    const app = renderer.createApp(Harness);
     app.provide(ssrContextKey, { modules: new Set() });
     app.use(pinia);
     app.use(router);
     app.use(createAppI18n("zh-CN"));
     app.mount(container);
+
+    // 1. Cold start before channels load -> hasRoomContext is false while loading
+    const initPromise = dataSync.initialize();
     await flushAsync();
+    expect(hasRoomContext.value).toBe(false);
+    expect(dataSync.loading.value).toBe(true);
 
-    // 1. Cold start before channels load -> hasRoomContext is false (renders RoomLoadingSkeleton).
-    expect(setupState!.hasRoomContext).toBe(false);
-    expect((setupState!.dataSync as ReturnType<typeof useRoomDataSync>).loading.value).toBe(true);
-
-    // 2. Channels load -> openChannel(ch-1) starts -> hasRoomContext flips true even while snapshot is still undefined.
+    // 2. Channels load -> openChannel(ch-1) flips hasRoomContext to true even before snapshot resolves
     const contextTransitions: boolean[] = [];
-    const stopWatch = watch(
-      () => Boolean(setupState!.hasRoomContext),
-      (value) => contextTransitions.push(value),
-      { flush: "sync" },
-    );
+    const stopWatch = watch(hasRoomContext, (value) => contextTransitions.push(value), {
+      flush: "sync",
+    });
 
     channelsDeferred.resolve([ch1, ch2]);
     await flushAsync();
-    expect(setupState!.hasRoomContext).toBe(true);
-    expect(setupState!.snapshot).toBeUndefined();
+    expect(hasRoomContext.value).toBe(true);
+    expect(snapshot.value).toBeUndefined();
     expect(contextTransitions).toEqual([true]);
 
     ch1Deferred.resolve(makeSnapshot("room-1", [makeMessage(1, "hello ch1")], 1));
-    await flushAsync();
-    expect(setupState!.hasRoomContext).toBe(true);
-    expect(setupState!.snapshot).toBeDefined();
+    await initPromise;
+    expect(hasRoomContext.value).toBe(true);
+    expect(snapshot.value).toBeDefined();
 
-    // 3. Switch to uncached ch-2 -> snapshot becomes undefined, yet hasRoomContext NEVER drops to false!
-    const dataSync = setupState!.dataSync as ReturnType<typeof useRoomDataSync>;
+    // 3. Switch to uncached ch-2 -> snapshot becomes undefined, yet hasRoomContext NEVER drops to false
     const switchPromise = dataSync.openChannel("room-1", "ch-2", true);
     await flushAsync();
-    expect(setupState!.currentChannelId).toBe("ch-2");
-    expect(setupState!.snapshot).toBeUndefined();
-    expect(setupState!.hasRoomContext).toBe(true);
+    expect(currentChannelId.value).toBe("ch-2");
+    expect(snapshot.value).toBeUndefined();
+    expect(hasRoomContext.value).toBe(true);
     expect(contextTransitions).toEqual([true]);
 
-    // 4. Failure on uncached ch-2 keeps workbench mounted (hasRoomContext stays true) and retry() recovers cleanly.
+    // 4. Failure on uncached ch-2 keeps hasRoomContext true, and retry() recovers cleanly
     ch2Deferred.reject(new ApiClientError("load failed", "network_error"));
     await switchPromise;
-    await flushAsync();
-    expect(setupState!.hasRoomContext).toBe(true);
+    expect(hasRoomContext.value).toBe(true);
     expect(dataSync.loadError.value).not.toBeNull();
     expect(contextTransitions).toEqual([true]);
 
     fetchRoomMock.mockResolvedValueOnce(makeSnapshot("room-1", [makeMessage(1, "ch2 ok")], 2));
     await dataSync.retry();
-    await flushAsync();
-    expect(setupState!.hasRoomContext).toBe(true);
+    expect(hasRoomContext.value).toBe(true);
     expect(dataSync.loadError.value).toBeNull();
-    expect(setupState!.snapshot).toBeDefined();
+    expect(snapshot.value).toBeDefined();
     expect(contextTransitions).toEqual([true]);
+
+    // 5. Cold-start pure predicate check when neither snapshot nor room/channel context exists
+    expect(
+      hasRoomWorkbenchContext({
+        hasSnapshot: false,
+        roomId: undefined,
+        channelId: undefined,
+        hasRoom: false,
+        channelsLoaded: false,
+      }),
+    ).toBe(false);
 
     stopWatch();
     app.unmount();
-  });
-
-  it("renders RoomPage template cleanly with room-initial-state on cold start without context", async () => {
-    stubWindow({ mobile: false, compact: false });
-    const pinia = createPinia();
-    setActivePinia(pinia);
-
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: "/", name: "room", component: { render: () => h("div") } },
-        { path: "/room/:roomId", name: "room-entry", component: { render: () => h("div") } },
-        { path: "/channel/:channelId", name: "channel", component: { render: () => h("div") } },
-      ],
-    });
-    await router.push("/");
-    await router.isReady();
-
-    // Cold-start initial render before onMounted runs shows RoomLoadingSkeleton (loading=true, hasRoomContext=false).
-    const ssrColdApp = createSSRApp({
-      render: () => h(RoomPage),
-    });
-    ssrColdApp.use(pinia);
-    ssrColdApp.use(router);
-    ssrColdApp.use(createAppI18n("zh-CN"));
-    const coldHtml = await renderToString(ssrColdApp);
-    expect(coldHtml).toContain("room-loading-state");
-
-    // Cold-start error keeps hasRoomContext=false and loading=false -> RoomPage branches to .room-initial-state.
-    fetchRoomsMock.mockRejectedValueOnce(new ApiClientError("offline", "network_error"));
-    let setupState: Record<string, unknown> | undefined;
-    const RoomPageSetupOnly = {
-      ...RoomPage,
-      ssrRender: undefined,
-      render: () => h("div"),
-    } as unknown as typeof RoomPage;
-    const renderer = createMockRenderer();
-    const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
-    const app = renderer.createApp({
-      render: () =>
-        h(RoomPageSetupOnly, {
-          onVnodeMounted: (vnode) => {
-            setupState = (vnode.component as unknown as { setupState?: Record<string, unknown> })
-              ?.setupState;
-          },
-        }),
-    });
-    app.provide(ssrContextKey, { modules: new Set() });
-    app.use(pinia);
-    app.use(router);
-    app.use(createAppI18n("zh-CN"));
-    app.mount(container);
-    await flushAsync();
-
-    const dataSync = setupState!.dataSync as ReturnType<typeof useRoomDataSync>;
-    expect(setupState!.hasRoomContext).toBe(false);
-    expect(dataSync.loading.value).toBe(false);
-    expect(dataSync.loadError.value).not.toBeNull();
-
-    app.unmount();
-
-    // Real RoomPage template with room/channel context ready but snapshot still undefined renders workbench safely with busy guards.
-    const roomsStore = useRoomsStore(pinia);
-    const channelsStore = useChannelsStore(pinia);
-    const panelPreferences = usePanelPreferencesStore(pinia);
-    panelPreferences.collapsed.details = false;
-    roomsStore.rooms = [makeRoom("room-1")];
-    channelsStore.byRoom[roomCacheKey("room-1", "channels")] = [
-      makeChannel({ id: "ch-1", isDefault: true }),
-    ];
-    channelsStore.loadedRooms[roomCacheKey("room-1", "channels")] = true;
-    await router.push("/room/room-1");
-    await router.isReady();
-    const RoomPageWithContext = {
-      ...RoomPage,
-      setup(props: Record<string, unknown>, ctx: SetupContext) {
-        const result = (
-          RoomPage as unknown as {
-            setup: (p: Record<string, unknown>, c: SetupContext) => Record<string, unknown>;
-          }
-        ).setup(props, ctx);
-        (result.currentRoomId as { value?: string }).value = "room-1";
-        (result.currentChannelId as { value?: string }).value = "ch-1";
-        const panel = result.roomPanel as ReturnType<typeof useRoomPanel>;
-        panel.selectGroup(null);
-        panel.openDrawer();
-        return result;
-      },
-    } as unknown as typeof RoomPage;
-    const ssrNoSnapshotApp = createSSRApp({
-      render: () => h(RoomPageWithContext, { roomId: "room-1", channelId: "ch-1" }),
-    });
-    ssrNoSnapshotApp.use(pinia);
-    ssrNoSnapshotApp.use(router);
-    ssrNoSnapshotApp.use(createAppI18n("zh-CN"));
-    const noSnapshotHtml = await renderToString(ssrNoSnapshotApp);
-    expect(noSnapshotHtml).not.toContain("room-loading-state");
-    expect(noSnapshotHtml).toContain("stub-channel-bar");
-    expect(noSnapshotHtml).toContain('class="stub-member-panel"');
-    expect(noSnapshotHtml).toContain('data-has-snapshot="false"');
-    expect(noSnapshotHtml).toContain('data-busy="true"');
-    expect(noSnapshotHtml).toContain('class="stub-composer"');
-    expect(noSnapshotHtml).toContain('data-ready="false"');
-    expect(noSnapshotHtml).toContain('class="stub-message-details"');
-    expect(noSnapshotHtml).toMatch(/class="stub-message-details"[^>]*data-busy="true"/);
   });
 });

@@ -4,6 +4,7 @@ import {
   computed,
   createRenderer,
   createSSRApp,
+  effectScope,
   h,
   nextTick,
   ref,
@@ -362,16 +363,19 @@ describe("TaskPanel responsive layout and columns", () => {
     const roomPanel = useRoomPanel(() => []);
     const openDrawerSpy = vi.spyOn(roomPanel, "openDrawer");
     const openDetails = vi.fn();
+    const scope = effectScope();
 
-    const tasks = useRoomTasks({
-      taskChannelId: computed(() => "ch-1"),
-      active: ref(true),
-      isArchivedChannel: computed(() => false),
-      activeMainTab: ref("chat"),
-      roomPanel,
-      toasts: useToastsStore(),
-      openDetails,
-    });
+    const tasks = scope.run(() =>
+      useRoomTasks({
+        taskChannelId: computed(() => "ch-1"),
+        active: ref(true),
+        isArchivedChannel: computed(() => false),
+        activeMainTab: ref("chat"),
+        roomPanel,
+        toasts: useToastsStore(),
+        openDetails,
+      }),
+    )!;
 
     try {
       tasks.selectTask("task-42");
@@ -379,6 +383,7 @@ describe("TaskPanel responsive layout and columns", () => {
       expect(openDetails).toHaveBeenCalledTimes(1);
       expect(openDrawerSpy).not.toHaveBeenCalled();
     } finally {
+      scope.stop();
       fetchSpy.mockRestore();
     }
   });

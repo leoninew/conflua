@@ -1,5 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
-import { createRenderer, createSSRApp, h, nextTick, ref, ssrContextKey, type Component } from "vue";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createRenderer,
+  createSSRApp,
+  effectScope,
+  h,
+  nextTick,
+  ref,
+  ssrContextKey,
+  type Component,
+  type EffectScope,
+} from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import { ApiClientError } from "@/services/api";
@@ -21,8 +31,12 @@ import {
 import { useWorkspaceMultiRoot } from "@/domains/workspace/useWorkspaceMultiRoot";
 import { WORKSPACE_I18N_KEYS } from "@/domains/workspace/workspaceI18n";
 
+const activeScopes: EffectScope[] = [];
+
 function createPopulatedStore() {
-  const store = useWorkspaceMultiRoot({ roomId: "room-1", autoLoad: false });
+  const scope = effectScope();
+  activeScopes.push(scope);
+  const store = scope.run(() => useWorkspaceMultiRoot({ roomId: "room-1", autoLoad: false }))!;
   store.roots.value = [
     {
       rootId: "main",
@@ -114,6 +128,12 @@ function createPopulatedStore() {
 }
 
 describe("workspace components and monaco config", () => {
+  afterEach(() => {
+    while (activeScopes.length > 0) {
+      activeScopes.pop()?.stop();
+    }
+  });
+
   it("renders WorkspaceMultiRootSidebar files mode without add-root button or capsule bar", async () => {
     const store = createPopulatedStore();
     const html = await renderToString(

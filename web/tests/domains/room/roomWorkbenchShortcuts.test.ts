@@ -1,28 +1,26 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  KeepAlive,
   createRenderer,
   createSSRApp,
+  effectScope,
   h,
   nextTick,
   ref,
   ssrContextKey,
   type SetupContext,
 } from "vue";
-import { createMemoryHistory, createRouter } from "vue-router";
 import { renderToString } from "vue/server-renderer";
 
+import { useRoomPanel } from "@/domains/room/useRoomPanel";
+import { useRoomWorkbenchShortcuts } from "@/domains/room/useRoomWorkbenchShortcuts";
 import { createAppI18n } from "@/i18n";
-import { roomCacheKey } from "@/services/cacheKeys";
 import {
   clearShortcutBinding,
   resetKeyboardShortcutsForTest,
   setShortcutBinding,
 } from "@/services/keyboardShortcuts";
-import { useChannelsStore } from "@/stores/channels";
 import { usePanelPreferencesStore } from "@/stores/panelPreferences";
-import { useRoomsStore } from "@/stores/rooms";
 
 const capturedSearchInputHandlers: Array<(event: KeyboardEvent) => void> = [];
 
@@ -77,30 +75,17 @@ vi.mock("@/components/AppInput.vue", () => ({
   },
 }));
 
-vi.mock("@/domains/remote/ProjectDeviceShuttle.vue", () => ({
-  default: {
-    name: "ProjectDeviceShuttle",
-    setup: () => () => null,
-  },
+vi.mock("@/domains/remote/DesktopPeerSwitcher.vue", () => ({
+  default: { name: "DesktopPeerSwitcher", setup: () => () => null },
 }));
 
-vi.mock("@/domains/remote/DesktopPeerSwitcher.vue", () => ({
-  default: {
-    name: "DesktopPeerSwitcher",
-    setup: () => () => null,
-  },
+vi.mock("@/domains/remote/RemoteInstanceButton.vue", () => ({
+  default: { name: "RemoteInstanceButton", setup: () => () => null },
 }));
 
 vi.mock("@/domains/remote/desktopPeerSwitcher", () => ({
   useDesktopPeerSwitcher: () => ({ available: ref(false) }),
   useOptionalDesktopPeerSwitcher: () => undefined,
-}));
-
-vi.mock("@/domains/remote/RemoteInstanceButton.vue", () => ({
-  default: {
-    name: "RemoteInstanceButton",
-    setup: () => () => null,
-  },
 }));
 
 vi.mock("@/domains/room/SkillMessageEditor.vue", () => ({
@@ -136,115 +121,6 @@ vi.mock("@/domains/room/RoomModelPicker.vue", () => ({
     setup: () => () => null,
   },
 }));
-
-const mockRoomFixture = vi.hoisted(() => ({
-  room: {
-    id: "conflua",
-    name: "Conflua",
-    description: "",
-    workspacePath: "D:/SourceCodes/mywork/conflua",
-    repositoryKey: null,
-    createdAt: "2026-12-17T00:00:00Z",
-    updatedAt: "2026-12-17T00:00:00Z",
-  },
-}));
-
-vi.mock("@/services/roomApi", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    fetchRooms: vi.fn().mockResolvedValue([mockRoomFixture.room]),
-    fetchRoom: vi
-      .fn()
-      .mockImplementation(
-        async (_roomId: string, _query: unknown, _signal: unknown, channelId = "chan-1") => ({
-          eventId: 10,
-          room: mockRoomFixture.room,
-          members: [],
-          groups: [],
-          sessions: [],
-          messages: [],
-          hasMore: false,
-          hasNewer: false,
-          nextBeforeSeq: null,
-          nextAfterSeq: null,
-          channelId,
-          status: channelId === "chan-arch" ? "archived" : "active",
-          archivedAt: channelId === "chan-arch" ? "2026-12-17T00:00:00Z" : null,
-          workingPath: mockRoomFixture.room.workspacePath,
-        }),
-      ),
-    fetchRoomMetadata: vi.fn().mockResolvedValue({
-      room: mockRoomFixture.room,
-      members: [],
-      groups: [],
-      sessions: [],
-      channelId: "chan-1",
-      status: "active",
-      archivedAt: null,
-      workingPath: mockRoomFixture.room.workspacePath,
-    }),
-    fetchRoomMessages: vi.fn().mockResolvedValue({
-      messages: [],
-      hasMore: false,
-      nextBeforeSeq: null,
-      hasNewer: false,
-    }),
-    fetchRoomSessions: vi.fn().mockResolvedValue([]),
-    fetchRoomSkills: vi.fn().mockResolvedValue({ skills: [], issues: [] }),
-  };
-});
-
-vi.mock("@/services/channelApi", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    fetchChannels: vi.fn().mockResolvedValue([
-      {
-        id: "chan-1",
-        roomId: "conflua",
-        name: "Default",
-        description: "",
-        workingPath: mockRoomFixture.room.workspacePath,
-        isDefault: true,
-        status: "active",
-        workspaceKind: "existing",
-        createdAt: null,
-      },
-      {
-        id: "chan-2",
-        roomId: "conflua",
-        name: "API",
-        description: "",
-        workingPath: mockRoomFixture.room.workspacePath,
-        isDefault: false,
-        status: "active",
-        workspaceKind: "existing",
-        createdAt: null,
-      },
-      {
-        id: "chan-arch",
-        roomId: "conflua",
-        name: "Old",
-        description: "",
-        workingPath: mockRoomFixture.room.workspacePath,
-        isDefault: false,
-        status: "archived",
-        workspaceKind: "existing",
-        createdAt: null,
-        archivedAt: "2026-12-17T00:00:00Z",
-      },
-    ]),
-  };
-});
-
-vi.mock("@/services/appInfoApi", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return {
-    ...actual,
-    fetchAppInfo: vi.fn().mockResolvedValue({ sessionNameMaxLength: 64 }),
-  };
-});
 
 vi.mock("reka-ui", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -338,7 +214,6 @@ vi.mock("reka-ui", async (importOriginal) => {
 import MessageDetails from "@/domains/room/MessageDetails.vue";
 import RoomComposer from "@/domains/room/RoomComposer.vue";
 import RoomConversationHeader from "@/domains/room/RoomConversationHeader.vue";
-import RoomPage from "@/domains/room/RoomPage.vue";
 import RoomWorkbench from "@/domains/room/RoomWorkbench.vue";
 import TaskDetails from "@/domains/room/TaskDetails.vue";
 import { roomFixture } from "../../fixtures/room";
@@ -432,7 +307,7 @@ function createMockRenderer(onInputCreated?: (node: MockNode) => void) {
   });
 }
 
-describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () => {
+describe("RoomConversationHeader, RoomComposer, RoomWorkbench & workbench shortcuts", () => {
   let compactMatches = false;
   let mobileMatches = false;
   let keydownListeners: Array<(event: KeyboardEvent) => void> = [];
@@ -544,7 +419,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     expect(desktopHtml).toContain('data-tooltip-shortcut="Ctrl+\\"');
     expect(desktopHtml).toContain('aria-keyshortcuts="Control+\\"');
 
-    // Customizing and cancelling shortcuts updates tooltips and aria-keyshortcuts reactively
     setShortcutBinding("search-messages", {
       code: "KeyS",
       keyFallback: "s",
@@ -564,7 +438,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     expect(updatedHtml).not.toContain('data-tooltip-shortcut="Ctrl+\\"');
     expect(updatedHtml).not.toContain('aria-keyshortcuts="Control+\\"');
 
-    // Mobile view hides all PC shortcut hints
     const mobileApp = createSSRApp({
       render: () => h(RoomConversationHeader, { ...baseProps, mobile: true }),
     });
@@ -574,7 +447,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     expect(mobileHtml).not.toContain("Ctrl+");
     expect(mobileHtml).not.toContain("Alt+");
 
-    // Desktop expanded right panel hides details-toggle; archived tasks tab still shows it when collapsed
     resetKeyboardShortcutsForTest();
     const expandedDetailsApp = createSSRApp({
       render: () => h(RoomConversationHeader, { ...baseProps, detailsVisible: true }),
@@ -598,7 +470,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     expect(archivedTasksCollapsedHtml).toContain("lucide-info");
     expect(archivedTasksCollapsedHtml).toContain('data-tooltip-shortcut="Ctrl+\\"');
 
-    // Compact/mobile open drawer keeps details-toggle mounted with aria-expanded="true" for focus return
     const openDrawerApp = createSSRApp({
       render: () =>
         h(RoomConversationHeader, {
@@ -694,7 +565,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     } as unknown as KeyboardEvent);
     expect(onClose).toHaveBeenCalledOnce();
 
-    // Changed keyword falls back to regular form submission instead of stepping
     capturedSearchInputHandlers.length = 0;
     const changedApp = createSSRApp({
       render: () =>
@@ -791,7 +661,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     expect(searchInputNode!.select).toHaveBeenCalledTimes(1);
     headerApp.unmount();
 
-    // RoomComposer exposes focus() delegating to SkillMessageEditor.focus()
     let editorFocus: (() => void) | undefined;
     const MockEditor = {
       setup(_props: Record<string, unknown>, { expose }: SetupContext) {
@@ -903,7 +772,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     await nextTick();
     expect(preferences.collapsed.navigation).toBe(false);
 
-    // Passive drawer-open requests (e.g. clicking a sidebar member or task) must not auto-expand a collapsed desktop right panel
     onCollapseDetails.mockClear();
     detailsOpen.value = true;
     await nextTick();
@@ -928,7 +796,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
 
     app.unmount();
 
-    // Compact mode (721-1024px): toggleDetails emits toggleDetails and expandDetails emits openDetails
     compactMatches = true;
     exposed = null;
     const compactApp = renderer.createApp({
@@ -953,7 +820,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     expect(onOpenDetails).toHaveBeenCalledOnce();
     compactApp.unmount();
 
-    // SSR check for RoomWorkbench: default state collapses right panel with zero rail and hides/disables resize handle
     compactMatches = false;
     const ssrPinia = createPinia();
     const collapsedSsrApp = createSSRApp({
@@ -974,7 +840,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     expect(collapsedHtml).not.toContain("room-context-panel");
     expect(collapsedHtml).not.toContain("room-panel-rail");
 
-    // Expanded right panel re-enables resize handle and mounts context panel without footer/rail
     usePanelPreferencesStore(ssrPinia).setCollapsed("details", false);
     const expandedSsrApp = createSSRApp({
       render: () =>
@@ -997,7 +862,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     expect(expandedHtml).toContain('data-slot-drawer="false"');
     expect(expandedHtml).not.toContain("panel-right-close");
 
-    // Compact/mobile drawer passes drawer=true to #details slot
     compactMatches = true;
     const drawerSsrApp = createSSRApp({
       render: () =>
@@ -1016,7 +880,6 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     expect(drawerHtml).toContain('data-slot-drawer="true"');
     compactMatches = false;
 
-    // Right panel close buttons in MessageDetails & TaskDetails carry the toggle-right-panel shortcut tooltip
     const detailsCloseApp = createSSRApp({
       render: () =>
         h("div", [
@@ -1050,184 +913,49 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
     expect(cancelledHtml).not.toContain('aria-keyshortcuts="Control+B"');
   });
 
-  it("registers all 8 RoomPage shortcuts with KeepAlive activation, archived, and mobile guards", async () => {
-    const pinia = createPinia();
-    setActivePinia(pinia);
-    const roomsStore = useRoomsStore(pinia);
-    const channelsStore = useChannelsStore(pinia);
-
+  it("registers all 8 workbench shortcuts with active, archived, modal/drawer, channel-stepping, and mobile guards", async () => {
     const fixture = roomFixture();
-    fixture.room = { ...fixture.room, ...mockRoomFixture.room };
-    roomsStore.rooms = [fixture.room];
-    const channel1 = {
-      id: "chan-1",
-      roomId: fixture.room.id,
-      name: "Default",
-      description: "",
-      workingPath: fixture.room.workspacePath,
-      isDefault: true,
-      status: "active" as const,
-      workspaceKind: "existing" as const,
-      createdAt: null,
-    };
-    const channel2 = {
-      ...channel1,
-      id: "chan-2",
-      name: "API",
-      isDefault: false,
-    };
-    const archivedChannel = {
-      ...channel1,
-      id: "chan-arch",
-      name: "Old",
-      isDefault: false,
-      status: "archived" as const,
-      archivedAt: "2026-12-17T00:00:00Z",
-    };
+    const active = ref(true);
+    const mobile = ref(false);
+    const hasRoomContext = ref(true);
+    const isArchivedChannel = ref(false);
+    const drawerOpen = ref(false);
+    const currentChannelId = ref("chan-1");
+    const sidebarView = ref<"channels" | "files">("files");
+    const activeChannels = ref([{ id: "chan-1" }, { id: "chan-2" }]);
 
-    roomsStore.snapshots[roomsStore.snapshotKey(fixture.room.id, "chan-1")] = {
-      ...fixture,
-      status: "active",
-    };
-    roomsStore.snapshots[roomsStore.snapshotKey(fixture.room.id, "chan-2")] = {
-      ...fixture,
-      status: "active",
-    };
-    roomsStore.snapshots[roomsStore.snapshotKey(fixture.room.id, "chan-arch")] = {
-      ...fixture,
-      status: "archived",
-      archivedAt: "2026-12-17T00:00:00Z",
-    };
-    channelsStore.byRoom[roomCacheKey(fixture.room.id, "channels")] = [
-      channel1,
-      channel2,
-      archivedChannel,
-    ];
-    channelsStore.loadedRooms[roomCacheKey(fixture.room.id, "channels")] = true;
-
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        {
-          path: "/",
-          name: "room",
-          component: { render: () => h("div") },
-        },
-        {
-          path: "/room/:roomId",
-          name: "room-entry",
-          component: { render: () => h("div") },
-        },
-        {
-          path: "/channel/:channelId",
-          name: "channel",
-          component: { render: () => h("div") },
-        },
-        {
-          path: "/preferences",
-          name: "preferences",
-          component: { render: () => h("div") },
-        },
-      ],
+    const roomPanel = useRoomPanel(() => fixture.messages);
+    const selectChannel = vi.fn((nextId: string) => {
+      currentChannelId.value = nextId;
     });
-    await router.push("/channel/chan-1");
-    await router.isReady();
-    const pushSpy = vi.spyOn(router, "push").mockImplementation(async (to) => {
-      const target = to as { name?: string; params?: { channelId?: string } };
-      if (target.name === "channel" && target.params?.channelId) {
-        await router.replace(`/channel/${target.params.channelId}`);
-      }
+    const focusEditorInChat = vi.fn(() => {
+      roomPanel.mainTab.value = "chat";
     });
-
-    const composerFocusMock = vi.fn();
-    const headerFocusSearchMock = vi.fn();
-    const toggleNavigationMock = vi.fn();
-    const toggleDetailsMock = vi.fn();
-
-    const MockWorkbench = {
-      setup(_props: Record<string, unknown>, { expose }: SetupContext) {
-        expose({
-          toggleNavigation: toggleNavigationMock,
-          toggleDetails: toggleDetailsMock,
-        });
-        return () => h("div");
-      },
-    };
-    const MockComposer = {
-      setup(_props: Record<string, unknown>, { expose }: SetupContext) {
-        expose({
-          focus: composerFocusMock,
-          reset: vi.fn(),
-          quote: vi.fn(),
-          expand: vi.fn(),
-          collapse: vi.fn(),
-          selectOnlyMember: vi.fn(),
-          selectMember: vi.fn(),
-          selectSenderIfEmpty: vi.fn(),
-          clearMemberSelection: vi.fn(),
-          selectGroup: vi.fn(),
-          focusMember: vi.fn().mockResolvedValue(undefined),
-          focusGroup: vi.fn().mockResolvedValue(undefined),
-        });
-        return () => h("div");
-      },
-    };
-    const MockHeader = {
-      setup(_props: Record<string, unknown>, { expose }: SetupContext) {
-        expose({
-          focusSearchInput: headerFocusSearchMock,
-          focusSearch: headerFocusSearchMock,
-        });
-        return () => h("div");
-      },
-    };
-
-    const RoomPageForMount = {
-      ...RoomPage,
-      ssrRender: undefined,
-      render: () =>
-        h("div", [
-          h(MockWorkbench, { ref: "workbench" }),
-          h(MockComposer, { ref: "composer" }),
-          h(MockHeader, { ref: "conversationHeader" }),
-        ]),
-    } as unknown as typeof RoomPage;
-
-    const showRoom = ref(true);
-    const routeChannelId = ref("chan-1");
-    let roomPageSetupState: Record<string, unknown> | undefined;
-    const renderer = createMockRenderer();
-    const container: MockNode = { tag: "root", props: {}, parent: null, children: [] };
-    const app = renderer.createApp({
-      render: () =>
-        h(KeepAlive, null, {
-          default: () =>
-            showRoom.value
-              ? h(RoomPageForMount, {
-                  key: "room-workbench",
-                  roomId: fixture.room.id,
-                  channelId: routeChannelId.value,
-                  onVnodeMounted: (vnode) => {
-                    roomPageSetupState = (
-                      vnode.component as unknown as { setupState?: Record<string, unknown> }
-                    )?.setupState;
-                  },
-                })
-              : h("div", { key: "secondary" }),
-        }),
+    const openSearch = vi.fn(() => {
+      roomPanel.mainTab.value = "chat";
     });
-    app.provide(ssrContextKey, { modules: new Set() });
-    app.use(pinia);
-    app.use(router);
-    app.use(createAppI18n("zh-CN"));
-    app.mount(container);
-    await vi.waitFor(() => {
-      expect(roomPageSetupState).toBeDefined();
-      expect(roomPageSetupState!.snapshot).toBeDefined();
+    const toggleNavigation = vi.fn();
+    const toggleDetails = vi.fn();
+
+    const scope = effectScope();
+    scope.run(() => {
+      useRoomWorkbenchShortcuts({
+        active: () => active.value,
+        mobile: () => mobile.value,
+        hasRoomContext: () => hasRoomContext.value,
+        isArchivedChannel: () => isArchivedChannel.value,
+        drawerOpen: () => drawerOpen.value,
+        orderedActiveChannels: () => activeChannels.value,
+        currentChannelId: () => currentChannelId.value,
+        sidebarView,
+        activeMainTab: roomPanel.mainTab,
+        selectChannel,
+        focusEditorInChat,
+        openSearch,
+        toggleNavigation,
+        toggleDetails,
+      });
     });
-    expect(roomPageSetupState!.active).toBe(true);
-    expect(roomPageSetupState!.mobile).toBe(false);
-    expect(keydownListeners.length).toBeGreaterThan(0);
 
     function fireShortcut(init: {
       code: string;
@@ -1254,101 +982,95 @@ describe("RoomConversationHeader, RoomComposer & RoomWorkbench shortcuts", () =>
       return event;
     }
 
-    // 1. switch-tab-tasks (Alt+2) & switch-tab-chat (Alt+1)
-    // Switching from chat to tasks clears stale message detail target so TaskDetails shows instead
-    const selectedMessage = fixture.messages[0]!;
-    (
-      roomPageSetupState!.roomPanel as { selectMessage: (msg: typeof selectedMessage) => void }
-    ).selectMessage(selectedMessage);
-    expect(roomPageSetupState!.showingTaskDetails).toBe(false);
-    fireShortcut({ code: "Digit2", key: "2", altKey: true });
-    expect(roomPageSetupState!.activeMainTab).toBe("tasks");
-    expect(roomPageSetupState!.showingTaskDetails).toBe(true);
-    expect(roomPageSetupState!.detailTarget).toBeUndefined();
+    try {
+      expect(keydownListeners.length).toBeGreaterThan(0);
 
-    // 2. focus-composer (Ctrl+I) switches from tasks back to chat and focuses composer
-    fireShortcut({ code: "KeyI", key: "i", ctrlKey: true });
-    await nextTick();
-    expect(roomPageSetupState!.activeMainTab).toBe("chat");
-    expect(composerFocusMock).toHaveBeenCalledOnce();
+      // 1. switch-tab-tasks (Alt+2) switches sidebarView to channels and mainTab to tasks
+      fireShortcut({ code: "Digit2", key: "2", altKey: true });
+      await nextTick();
+      expect(sidebarView.value).toBe("channels");
+      expect(roomPanel.mainTab.value).toBe("tasks");
 
-    // 3. search-messages (Ctrl+F) from tasks tab switches back to chat and focuses search input
-    fireShortcut({ code: "Digit2", key: "2", altKey: true });
-    expect(roomPageSetupState!.activeMainTab).toBe("tasks");
-    fireShortcut({ code: "KeyF", key: "f", ctrlKey: true });
-    await nextTick();
-    expect(roomPageSetupState!.activeMainTab).toBe("chat");
-    expect(headerFocusSearchMock).toHaveBeenCalledOnce();
+      // 2. focus-composer (Ctrl+I) restores sidebarView and delegates to focusEditorInChat
+      sidebarView.value = "files";
+      fireShortcut({ code: "KeyI", key: "i", ctrlKey: true });
+      expect(sidebarView.value).toBe("channels");
+      expect(roomPanel.mainTab.value).toBe("chat");
+      expect(focusEditorInChat).toHaveBeenCalledOnce();
 
-    // 4. switch-tab-chat (Alt+1)
-    fireShortcut({ code: "Digit2", key: "2", altKey: true });
-    fireShortcut({ code: "Digit1", key: "1", altKey: true });
-    expect(roomPageSetupState!.activeMainTab).toBe("chat");
+      // 3. search-messages (Ctrl+F) from tasks tab switches back to chat and calls openSearch
+      fireShortcut({ code: "Digit2", key: "2", altKey: true });
+      sidebarView.value = "files";
+      fireShortcut({ code: "KeyF", key: "f", ctrlKey: true });
+      expect(sidebarView.value).toBe("channels");
+      expect(roomPanel.mainTab.value).toBe("chat");
+      expect(openSearch).toHaveBeenCalledOnce();
 
-    // 5. toggle-left-sidebar (Ctrl+B) & toggle-right-panel (Ctrl+\)
-    fireShortcut({ code: "KeyB", key: "b", ctrlKey: true });
-    expect(toggleNavigationMock).toHaveBeenCalledOnce();
-    fireShortcut({ code: "Backslash", key: "\\", ctrlKey: true });
-    expect(toggleDetailsMock).toHaveBeenCalledOnce();
+      // 4. switch-tab-chat (Alt+1)
+      fireShortcut({ code: "Digit2", key: "2", altKey: true });
+      fireShortcut({ code: "Digit1", key: "1", altKey: true });
+      expect(roomPanel.mainTab.value).toBe("chat");
 
-    // Compact details drawer open still allows Ctrl+\ self-toggle, while real modal blocks it
-    roomPageSetupState!.drawerOpen = true;
-    activeModalSelector = "drawer";
-    fireShortcut({ code: "Backslash", key: "\\", ctrlKey: true });
-    expect(toggleDetailsMock).toHaveBeenCalledTimes(2);
+      // 5. toggle-left-sidebar (Ctrl+B) & toggle-right-panel (Ctrl+\)
+      fireShortcut({ code: "KeyB", key: "b", ctrlKey: true });
+      expect(toggleNavigation).toHaveBeenCalledOnce();
+      fireShortcut({ code: "Backslash", key: "\\", ctrlKey: true });
+      expect(toggleDetails).toHaveBeenCalledOnce();
 
-    activeModalSelector = "modal";
-    fireShortcut({ code: "Backslash", key: "\\", ctrlKey: true });
-    expect(toggleDetailsMock).toHaveBeenCalledTimes(2);
-    activeModalSelector = null;
-    roomPageSetupState!.drawerOpen = false;
+      // Compact drawer open allows Ctrl+\ self-toggle, while blocking modal prevents it
+      drawerOpen.value = true;
+      activeModalSelector = "drawer";
+      fireShortcut({ code: "Backslash", key: "\\", ctrlKey: true });
+      expect(toggleDetails).toHaveBeenCalledTimes(2);
 
-    // 6. prev-channel (Ctrl+[) & next-channel (Ctrl+])
-    const nextEvent = fireShortcut({ code: "BracketRight", key: "]", ctrlKey: true });
-    expect(nextEvent.preventDefault).toHaveBeenCalledOnce();
-    await vi.waitFor(() => {
-      expect(roomPageSetupState!.currentChannelId).toBe("chan-2");
-      expect(pushSpy).toHaveBeenCalledTimes(1);
-    });
+      activeModalSelector = "modal";
+      fireShortcut({ code: "Backslash", key: "\\", ctrlKey: true });
+      expect(toggleDetails).toHaveBeenCalledTimes(2);
+      activeModalSelector = null;
+      drawerOpen.value = false;
 
-    const prevEvent = fireShortcut({ code: "BracketLeft", key: "[", ctrlKey: true });
-    expect(prevEvent.preventDefault).toHaveBeenCalledOnce();
-    await vi.waitFor(() => {
-      expect(roomPageSetupState!.currentChannelId).toBe("chan-1");
-      expect(pushSpy).toHaveBeenCalledTimes(2);
-    });
+      // 6. prev-channel (Ctrl+[) & next-channel (Ctrl+])
+      const nextEvent = fireShortcut({ code: "BracketRight", key: "]", ctrlKey: true });
+      expect(nextEvent.preventDefault).toHaveBeenCalledOnce();
+      expect(selectChannel).toHaveBeenNthCalledWith(1, "chan-2");
+      expect(currentChannelId.value).toBe("chan-2");
 
-    // 7. Archived channel disables focus-composer
-    roomPageSetupState!.currentChannelId = "chan-arch";
-    fireShortcut({ code: "Digit2", key: "2", altKey: true });
-    await nextTick();
-    const archivedComposerEvent = fireShortcut({ code: "KeyI", key: "i", ctrlKey: true });
-    await nextTick();
-    expect(archivedComposerEvent.preventDefault).not.toHaveBeenCalled();
-    expect(roomPageSetupState!.activeMainTab).toBe("tasks");
-    expect(composerFocusMock).toHaveBeenCalledOnce();
-    roomPageSetupState!.currentChannelId = "chan-1";
+      const prevEvent = fireShortcut({ code: "BracketLeft", key: "[", ctrlKey: true });
+      expect(prevEvent.preventDefault).toHaveBeenCalledOnce();
+      expect(selectChannel).toHaveBeenNthCalledWith(2, "chan-1");
+      expect(currentChannelId.value).toBe("chan-1");
 
-    // 8. KeepAlive deactivation blocks all workbench shortcuts until re-activated
-    showRoom.value = false;
-    await nextTick();
-    const deactivatedTabEvent = fireShortcut({ code: "Digit1", key: "1", altKey: true });
-    const deactivatedSidebarEvent = fireShortcut({ code: "KeyB", key: "b", ctrlKey: true });
-    expect(deactivatedTabEvent.preventDefault).not.toHaveBeenCalled();
-    expect(deactivatedSidebarEvent.preventDefault).not.toHaveBeenCalled();
-    expect(toggleNavigationMock).toHaveBeenCalledTimes(1);
+      // 7. Archived channel disables focus-composer
+      isArchivedChannel.value = true;
+      fireShortcut({ code: "Digit2", key: "2", altKey: true });
+      const archivedComposerEvent = fireShortcut({ code: "KeyI", key: "i", ctrlKey: true });
+      expect(archivedComposerEvent.preventDefault).not.toHaveBeenCalled();
+      expect(roomPanel.mainTab.value).toBe("tasks");
+      expect(focusEditorInChat).toHaveBeenCalledOnce();
+      isArchivedChannel.value = false;
 
-    showRoom.value = true;
-    await nextTick();
-    fireShortcut({ code: "KeyB", key: "b", ctrlKey: true });
-    expect(toggleNavigationMock).toHaveBeenCalledTimes(2);
+      // 8. KeepAlive deactivation blocks all shortcuts until re-activated
+      active.value = false;
+      expect(
+        fireShortcut({ code: "Digit1", key: "1", altKey: true }).preventDefault,
+      ).not.toHaveBeenCalled();
+      expect(
+        fireShortcut({ code: "KeyB", key: "b", ctrlKey: true }).preventDefault,
+      ).not.toHaveBeenCalled();
+      expect(toggleNavigation).toHaveBeenCalledTimes(1);
 
-    // 9. Mobile viewport disables all workbench shortcuts
-    roomPageSetupState!.mobile = true;
-    const mobileSidebarEvent = fireShortcut({ code: "KeyB", key: "b", ctrlKey: true });
-    expect(mobileSidebarEvent.preventDefault).not.toHaveBeenCalled();
-    expect(toggleNavigationMock).toHaveBeenCalledTimes(2);
+      active.value = true;
+      fireShortcut({ code: "KeyB", key: "b", ctrlKey: true });
+      expect(toggleNavigation).toHaveBeenCalledTimes(2);
 
-    app.unmount();
+      // 9. Mobile viewport disables all workbench shortcuts
+      mobile.value = true;
+      expect(
+        fireShortcut({ code: "KeyB", key: "b", ctrlKey: true }).preventDefault,
+      ).not.toHaveBeenCalled();
+      expect(toggleNavigation).toHaveBeenCalledTimes(2);
+    } finally {
+      scope.stop();
+    }
   });
 });

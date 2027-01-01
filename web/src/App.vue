@@ -242,6 +242,15 @@
     notifyAppFrameReadinessChanged,
     scheduleInitialAppFrameReady,
   } from "@/services/appFrameReadiness";
+  import {
+    computeUnreadSummary,
+    executeSoftRefresh,
+    resolveActiveTitleRoomName,
+    resolveGlobalNetworkBannerKind,
+    resolveRouteRoomId,
+    shouldShowGlobalNetworkBanner,
+    shouldWakeActivityOnRouteChange,
+  } from "@/services/appShellLogic";
   import { initAppUpdate } from "@/services/appUpdate";
   import { upgradeCacheStorage } from "@/services/cacheStorageUpgrade";
   import {
@@ -445,45 +454,31 @@
   const showRemoteHostButton = computed(
     () => remote.accessMode.value !== "local" || isAndroidShell(),
   );
-  const globalNetworkBannerKind = computed<"offline" | "reconnected" | null>(() => {
-    if (!network.isOnline.value) {
-      return "offline";
-    }
-    if (network.reconnectedRecently.value) {
-      return "reconnected";
-    }
-    return null;
-  });
-  const showGlobalNetworkBanner = computed(
-    () =>
-      (!showRoomNavigation.value || isSecondaryHeader.value) &&
-      globalNetworkBannerKind.value !== null,
+  const globalNetworkBannerKind = computed(() =>
+    resolveGlobalNetworkBannerKind({
+      isOnline: network.isOnline.value,
+      reconnectedRecently: network.reconnectedRecently.value,
+    }),
+  );
+  const showGlobalNetworkBanner = computed(() =>
+    shouldShowGlobalNetworkBanner({
+      showRoomNavigation: showRoomNavigation.value,
+      isSecondaryHeader: isSecondaryHeader.value,
+      bannerKind: globalNetworkBannerKind.value,
+    }),
   );
 
-  function firstRouteParam(value: string | string[] | undefined): string | undefined {
-    return typeof value === "string" ? value : Array.isArray(value) ? value[0] : undefined;
-  }
-
-  const activeTitleRoomName = computed(() => {
-    if (!canRunWorkspaceSession.value || !isWorkspaceRouteName(currentRoute.name)) {
-      return undefined;
-    }
-    const routeRoomId = firstRouteParam(currentRoute.params.roomId);
-    if (routeRoomId) {
-      return roomsStore.rooms.find((room) => room.id === routeRoomId)?.name;
-    }
-    const routeChannelId = firstRouteParam(currentRoute.params.channelId);
-    if (routeChannelId) {
-      const matched = roomsStore.rooms.find((room) =>
-        Boolean(channelsStore.channel(room.id, routeChannelId)),
-      );
-      if (matched) {
-        return matched.name;
-      }
-    }
-    const preferredId = roomsStore.preferredRoomId();
-    return preferredId ? roomsStore.rooms.find((room) => room.id === preferredId)?.name : undefined;
-  });
+  const activeTitleRoomName = computed(() =>
+    resolveActiveTitleRoomName({
+      canRunWorkspaceSession: canRunWorkspaceSession.value,
+      routeName: currentRoute.name,
+      roomIdParam: currentRoute.params.roomId,
+      channelIdParam: currentRoute.params.channelId,
+      rooms: roomsStore.rooms,
+      hasChannel: (roomId, channelId) => Boolean(channelsStore.channel(roomId, channelId)),
+      preferredRoomId: roomsStore.preferredRoomId(),
+    }),
+  );
 
   useDocumentTitle(() => ({
     pageTitle: isSecondaryHeader.value ? secondaryHeaderTitle.value : undefined,
@@ -494,15 +489,7 @@
   watch(
     () => activity.unread,
     (unread) => {
-      let unreadChannelCount = 0;
-      for (const channels of unread.values()) {
-        unreadChannelCount += channels.size;
-      }
-      publishUnreadSummary({
-        hasUnread: unreadChannelCount > 0,
-        unreadRoomCount: unread.size,
-        unreadChannelCount,
-      });
+      publishUnreadSummary(computeUnreadSummary(unread));
     },
     { immediate: true },
   );
@@ -735,18 +722,16 @@
   };
 
   async function handleSoftRefresh(): Promise<"soft" | "reload"> {
-    if (switching.value) {
-      return "reload";
-    }
-    const assetsChanged = await checkEntryAssetsChanged("/", { timeoutMs: 2500 });
-    if (assetsChanged) {
-      return "reload";
-    }
-    resetInstanceStores();
-    softRefreshNonce.value += 1;
-    await nextTick();
-    notifyAndroidAppReady();
-    return "soft";
+    return executeSoftRefresh({
+      switching: switching.value,
+      checkAssetsChanged: () => checkEntryAssetsChanged("/", { timeoutMs: 2500 }),
+      resetStores: () => resetInstanceStores(),
+      bumpNonce: () => {
+        softRefreshNonce.value += 1;
+      },
+      waitNextTick: () => nextTick(),
+      notifyReady: () => notifyAndroidAppReady(),
+    });
   }
 
   let stopUiZoom: (() => void) | undefined;
@@ -913,40 +898,32 @@
     { immediate: true },
   );
 
-  function resolveRouteRoomId(
-    routeName: typeof currentRoute.name,
-    params: typeof currentRoute.params,
-  ): string | undefined {
-    const routeRoomId = firstRouteParam(params.roomId);
-    if (routeRoomId) {
-      return routeRoomId;
-    }
-    if (routeName === "channel") {
-      const routeChannelId = firstRouteParam(params.channelId);
-      if (routeChannelId) {
-        return roomsStore.rooms.find((room) =>
-          Boolean(channelsStore.channel(room.id, routeChannelId)),
-        )?.id;
-      }
-    }
-    return undefined;
+  function currentRouteRoomId(): string | undefined {
+    return resolveRouteRoomId({
+      routeName: currentRoute.name,
+      roomIdParam: currentRoute.params.roomId,
+      channelIdParam: currentRoute.params.channelId,
+      rooms: roomsStore.rooms,
+      hasChannel: (roomId, channelId) => Boolean(channelsStore.channel(roomId, channelId)),
+    });
   }
 
-  let lastActivityWakeRoomId = resolveRouteRoomId(currentRoute.name, currentRoute.params);
+  let lastActivityWakeRoomId = currentRouteRoomId();
 
   watch(
     () => currentRoute.fullPath,
     () => {
-      const nextRoomId = resolveRouteRoomId(currentRoute.name, currentRoute.params);
+      const nextRoomId = currentRouteRoomId();
       const prevRoomId = lastActivityWakeRoomId;
       lastActivityWakeRoomId = nextRoomId;
-      if (currentRoute.name === "room" || currentRoute.name === "room-entry") {
-        return;
-      }
-      if (currentRoute.name === "channel" && nextRoomId && nextRoomId === prevRoomId) {
-        return;
-      }
-      if (canRunWorkspaceSession.value) {
+      if (
+        shouldWakeActivityOnRouteChange({
+          routeName: currentRoute.name,
+          prevRoomId,
+          nextRoomId,
+          canRunWorkspaceSession: canRunWorkspaceSession.value,
+        })
+      ) {
         activity.wake({ minIntervalMs: 2000 });
       }
     },

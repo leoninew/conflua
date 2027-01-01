@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h } from "vue";
+import { createSSRApp, effectScope, h } from "vue";
 import { renderToString } from "vue/server-renderer";
 
 import ExternalEditorSettingsCard from "@/domains/settings/ExternalEditorSettingsCard.vue";
@@ -136,59 +136,64 @@ describe("T04 workspace integration", () => {
   });
 
   it("renders guard card for empty truncated diff and banner for partial truncated diff", async () => {
-    const store = useWorkspaceMultiRoot({ roomId: "room-1", autoLoad: false });
-    store.tabs.value = [
-      {
-        key: "main\0big.sql\0diff",
-        rootId: "main",
-        path: "big.sql",
-        viewKind: "diff",
-        name: "big.sql",
-        loading: false,
-        error: null,
-        fileData: null,
-        diffData: {
+    const scope = effectScope();
+    const store = scope.run(() => useWorkspaceMultiRoot({ roomId: "room-1", autoLoad: false }))!;
+    try {
+      store.tabs.value = [
+        {
+          key: "main\0big.sql\0diff",
           rootId: "main",
           path: "big.sql",
-          oldPath: null,
-          status: "M",
-          languageHint: "sql",
-          originalExists: true,
-          modifiedExists: true,
-          originalContent: "",
-          modifiedContent: "",
-          isBinary: false,
-          truncated: true,
-          unifiedDiff: "",
+          viewKind: "diff",
+          name: "big.sql",
+          loading: false,
+          error: null,
+          fileData: null,
+          diffData: {
+            rootId: "main",
+            path: "big.sql",
+            oldPath: null,
+            status: "M",
+            languageHint: "sql",
+            originalExists: true,
+            modifiedExists: true,
+            originalContent: "",
+            modifiedContent: "",
+            isBinary: false,
+            truncated: true,
+            unifiedDiff: "",
+          },
+          requestSeq: 1,
         },
-        requestSeq: 1,
-      },
-    ];
-    store.activeTabKey.value = "main\0big.sql\0diff";
+      ];
+      store.activeTabKey.value = "main\0big.sql\0diff";
 
-    const guardHtml = await renderToString(
-      createSSRApp({
-        render: () =>
-          h(WorkspaceEditorStage, {
-            workspace: store,
-            showExternalIdeButton: true,
-            externalIdeLabel: "VS Code",
-          }),
-      }),
-    );
-    expect(guardHtml).toContain("ws-guard-card");
-    expect(guardHtml).toContain("VS Code");
-    expect(guardHtml).not.toContain("ws-diff-host");
+      const guardHtml = await renderToString(
+        createSSRApp({
+          render: () =>
+            h(WorkspaceEditorStage, {
+              workspace: store,
+              showExternalIdeButton: true,
+              externalIdeLabel: "VS Code",
+            }),
+        }),
+      );
+      expect(guardHtml).toContain("ws-guard-card");
+      expect(guardHtml).toContain("VS Code");
+      expect(guardHtml).not.toContain("ws-diff-host");
 
-    store.tabs.value[0].diffData!.originalContent = "select 1;";
-    store.tabs.value[0].diffData!.modifiedContent = "select 2;";
-    const bannerHtml = await renderToString(
-      createSSRApp({
-        render: () => h(WorkspaceEditorStage, { workspace: store }),
-      }),
-    );
-    expect(bannerHtml).toContain("ws-truncated-banner");
-    expect(bannerHtml).toContain("ws-diff-host");
+      store.tabs.value[0].diffData!.originalContent = "select 1;";
+      store.tabs.value[0].diffData!.modifiedContent = "select 2;";
+      const bannerHtml = await renderToString(
+        createSSRApp({
+          render: () => h(WorkspaceEditorStage, { workspace: store }),
+        }),
+      );
+      expect(bannerHtml).toContain("ws-truncated-banner");
+      expect(bannerHtml).toContain("ws-diff-host");
+    } finally {
+      scope.stop();
+    }
   });
 
   it("renders ExternalEditorSettingsCard options and custom command input", async () => {

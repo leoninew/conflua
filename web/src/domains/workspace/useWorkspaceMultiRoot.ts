@@ -1,4 +1,13 @@
-import { computed, onBeforeUnmount, reactive, ref, shallowRef, toValue, watch } from "vue";
+import {
+  computed,
+  getCurrentScope,
+  onScopeDispose,
+  reactive,
+  ref,
+  shallowRef,
+  toValue,
+  watch,
+} from "vue";
 import type { MaybeRefOrGetter } from "vue";
 
 import {
@@ -793,10 +802,12 @@ export function useWorkspaceMultiRoot(options: UseWorkspaceMultiRootOptions) {
     }
   }
 
-  onBeforeUnmount(() => {
-    disposed = true;
-    abortAll();
-  });
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      disposed = true;
+      abortAll();
+    });
+  }
 
   return {
     roomId: activeRoomId,
